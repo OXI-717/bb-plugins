@@ -1,3 +1,4 @@
+import {readOperationalStatus} from './operational-status.js';
 import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
@@ -523,7 +524,10 @@ export function createAccountPoolPlugin(
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb, management), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
+    registerPoolCli(managementCli(bb, management,()=>readOperationalStatus({
+      accounts, quotas, nativeSessions, nativeQuota, now, httpInFlight:()=>hub.inFlightCount(),
+      nativeAdmission:()=>maintenance.nativeAdmission,
+    })), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import type { BbPluginApi, PluginRpcHandlers } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import type { readOperationalStatus } from './operational-status.js';
 import { nativeCheckStoppedInputSchema } from './contracts.js';
 import { accountPoolRpcContract } from './rpc.js';
 import { ManagementAccess, PoolManagementLocked } from './management-access.js';
@@ -71,7 +72,7 @@ export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, access: Mana
 const cliUnlockSchema = managementUnlockSchema.extend({ output: z.string().min(1).max(4096) }).strict();
 const cliExecuteSchema = z.object({ token: z.string().max(256), argv: z.array(z.string()).min(1).max(128) }).strict();
 
-export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'>, access: ManagementAccess): Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'> {
+export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'>, access: ManagementAccess, readStatus?: () => ReturnType<typeof readOperationalStatus>): Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'> {
   return {
     server: bb.server, pluginId: bb.pluginId,
     cli: { register(registration) {
@@ -94,8 +95,13 @@ export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId
               if (argv[0] === 'native' && argv[1] === 'leases' && argv.length === 3 && argv[2] === '--json') {
                 return await registration.run(argv, context);
               }
+              if (readStatus && argv[0] === 'status' &&
+                (argv.length === 2 && argv[1] === '--read-only' ||
+                 argv.length === 3 && argv.slice(1).includes('--read-only') && argv.slice(1).includes('--json'))) {
+                return { exitCode: 0, stdout: JSON.stringify(await readStatus(), null, 2) + '\n' };
+              }
               if ((argv[0] === 'status' || argv[0] === 'readiness') && argv.slice(1).every(arg => arg === '--json')) return { exitCode: 0, stdout: JSON.stringify({ management: 'locked' }) + '\n' };
-              if (argv.length === 0 || argv.includes('--help')) return { exitCode: 0, stdout: 'Pool management requires an operator-issued grant.\nUse: bb pool management <unlock|execute|lock> --request-stdin\nPublic status: bb pool status --json\nRead-only native leases: bb pool native leases --json\nVerify a native process: bb pool native check-stopped <lease-id>\n' };
+              if (argv.length === 0 || argv.includes('--help')) return { exitCode: 0, stdout: 'Pool management requires an operator-issued grant.\nUse: bb pool management <unlock|execute|lock> --request-stdin\nPublic status: bb pool status --json\nRead-only telemetry: bb pool status --read-only --json\nRead-only native leases: bb pool native leases --json\nVerify a native process: bb pool native check-stopped <lease-id>\n' };
               throw new PoolManagementLocked();
             }
             if (argv.length !== 4 || argv[2] !== '--request') throw new Error('Use management <unlock|execute|lock> --request-stdin.');

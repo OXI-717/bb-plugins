@@ -11,6 +11,25 @@ const acquire=(executorId='mac-official',sessionId=randomUUID())=>({action:'acqu
 const poll=(leaseId:string)=>({action:'poll',leaseId});
 const release=(leaseId:string)=>({action:'release',leaseId,stopped:true});
 
+it('classifies queued and expired leases in the operational snapshot without writing',async()=>{
+  const {sessions,kv,clock}=await fixture();
+  const active=await sessions.request(caller,acquire());
+  clock(2000);
+  const next=await sessions.request({...caller,threadId:'waiting'},acquire());
+  const writes=vi.spyOn(kv,'set');
+  const read=async()=> (await sessions.accounts(true)).accounts[0];
+  expect(await read()).toMatchObject({active:1,queued:1,uncertain:0,leases:[
+    {leaseId:active.leaseId,phase:'active'}, {leaseId:next.leaseId,phase:'queued',waitReason:'account-capacity'},
+  ]});
+  clock(1000+NATIVE_LEASE_MS);
+  expect(await read()).toMatchObject({active:0,queued:1,uncertain:1,leases:[
+    {leaseId:active.leaseId,phase:'uncertain',ageMs:NATIVE_LEASE_MS},
+    {leaseId:next.leaseId,phase:'queued',waitReason:'uncertain'},
+  ]});
+  expect((await sessions.accounts()).accounts[0].leases?.[1]).not.toHaveProperty('waitReason');
+  expect(writes).not.toHaveBeenCalled();
+});
+
 it('selects an explicit second account without rebinding active processes, and persists the choice',async()=>{
   const {sessions,kv}=await fixture();
   const active=await sessions.request(caller,acquire());

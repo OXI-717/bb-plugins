@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import {projectTier} from './project-policy.js';
-import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, summarizeNativeAccounts} from './native-accounts.js';
+import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts} from './native-accounts.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeExecutionSchema=z.object({
@@ -86,7 +86,6 @@ export const nativeRequestSchema=z.discriminatedUnion('action',[
 export class NativeSessionError extends Error {constructor(readonly status:number,readonly code:string,readonly detail?:NativeRejectionDetail){super(code);}}
 
 /** Bounded queue view for admission diagnostics: fixed enum and integers only. */
-export type NativeWaitReason='account-capacity'|'uncertain'|'diagnostic'|'queued-ahead';
 export interface NativeAdmissionView {reason:NativeWaitReason;active:number;capacity:number;uncertain:number;diagnostic:number;}
 export interface NativeRejectionDetail {sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';}
 export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';}
@@ -292,8 +291,8 @@ export class NativeSessions {
   }
   /** Bounded, classification-only view of why a lease is not active.
    * Mirrors the admission lane logic; never includes host, thread or caller data. */
-  private queueView(lease:Lease):NativeAdmissionView{
-    const same=this.state.leases.filter(l=>l.executor.accountId===lease.executor.accountId);
+  private queueView(lease:Pick<Lease,'kind'|'executor'>,leases:ReadonlyArray<Pick<Lease,'kind'|'executor'|'state'>>=this.state.leases):NativeAdmissionView{
+    const same=leases.filter(l=>l.executor.accountId===lease.executor.accountId);
     const catalog=lease.kind==='catalog';
     const lane=same.filter(l=>(l.kind==='catalog')===catalog);
     const capacity=catalog?1:this.accountCapacity(lease.executor.accountId);
@@ -307,7 +306,7 @@ export class NativeSessions {
       active>=capacity?'account-capacity':'queued-ahead';
     return {reason,active,capacity,uncertain,diagnostic};
   }
-  async accounts(){
+  async accounts(includeWaitReasons=false){
     // Read-only: wait for pending writes, then project the post-sweep view
     // without sweeping or persisting. An expired active lease is already a
     // blocker (uncertain), an expired waiter is already gone.
@@ -322,7 +321,8 @@ export class NativeSessions {
       return {...summarizeNativeAccounts({
         managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
         ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
-        executors:this.state.executors,leases,
+        executors:this.state.executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
+          ? {...lease,waitReason:this.queueView(lease,leases).reason} : lease):leases,
       },()=>now),selectionRevision:this.selectionRevision()};
     });
   }

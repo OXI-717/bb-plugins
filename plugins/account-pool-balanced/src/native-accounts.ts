@@ -24,6 +24,9 @@ export const nativeAccountUpdateSchema = z.object({
 }).strict();
 export type NativeAccountUpdate = z.infer<typeof nativeAccountUpdateSchema>;
 
+const nativeWaitReasonSchema = z.enum(['account-capacity', 'uncertain', 'diagnostic', 'queued-ahead']);
+export type NativeWaitReason = z.infer<typeof nativeWaitReasonSchema>;
+
 /** Operator-facing bounded lease view: fixed fields only, never credentials or caller authority. */
 export const nativeLeaseSummarySchema = z.object({
   leaseId: z.string().uuid(),
@@ -35,6 +38,7 @@ export const nativeLeaseSummarySchema = z.object({
   hostId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
   threadId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional(),
   purpose: z.literal('autopilot').optional(),
+  waitReason: nativeWaitReasonSchema.optional(),
 }).strict();
 export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
 
@@ -72,7 +76,7 @@ export function summarizeNativeAccounts(state: {
   executors: Array<{id: string; accountId: string; hostId?:string; label?:string; enabled: boolean; autopilotAllowed: boolean; projectIds: string[]; projects?: AccountProjects}>;
   leases: Array<{
     id?: string; sessionId?: string; executorId?: string; kind?: z.infer<typeof nativeLeaseKindSchema>;
-    state: "active" | "queued" | "uncertain"; createdAt?: number;
+    state: "active" | "queued" | "uncertain"; createdAt?: number; waitReason?: NativeWaitReason;
     executor: {accountId: string; id?: string};
     caller?: {hostId?: string; threadId?: string; purpose?: 'autopilot'};
   }>;
@@ -109,6 +113,7 @@ export function summarizeNativeAccounts(state: {
     };
     if (lease.caller.threadId !== undefined) summary.threadId = lease.caller.threadId;
     if (lease.caller.purpose !== undefined) summary.purpose = lease.caller.purpose;
+    if (lease.waitReason !== undefined) summary.waitReason = lease.waitReason;
     account.leases = [...(account.leases ?? []), summary];
   }
   return {managed: state.managed, accounts};

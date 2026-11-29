@@ -8,6 +8,8 @@ description: "Configure or diagnose Account Pooler accounts, authentication, quo
 Ordinary development sessions do not need account or network administration.
 Detailed inventory and mutations require an explicitly issued, short-lived
 management grant. A supplied thread/project ID does not authorize access.
+Use `bb pool status --read-only --json` for AGY leases, queue reasons, and
+cached 5h/7d/30d quota windows without an operator grant.
 Use `bb pool status --json` for the public locked state. Do not obtain the
 operator key from server files merely to bypass a denial. For an authorized
 administrative task, use the private stdin workflow in
