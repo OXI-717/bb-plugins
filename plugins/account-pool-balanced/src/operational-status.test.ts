@@ -26,8 +26,8 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
       {group:'display@example.invalid',window:'weekly',remainingPercent:70,resetAt:now+1000},
     ]}));
   const nativeQuota=new NativeQuota(async()=>[target],collect,()=>now);
-  const read=()=>readOperationalStatus({
-    accounts:{list:async()=>[account]},quotas:{get:()=>quota},
+  const read=(provider:Account['provider']=account.provider, observation=quota)=>readOperationalStatus({
+    accounts:{list:async()=>[{...account,provider}]},quotas:{get:()=>observation},
     nativeSessions:{accounts:async()=>native,quotaTargets:async()=>[{...target,label:'private@example.invalid'}]},nativeQuota,
     now:()=>now,httpInFlight:()=>2,nativeAdmission:()=>'open',
   });
@@ -45,5 +45,16 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
       {windowMinutes:10_080,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:70,resetAt:now+1000,observedAt:now},
     ]});
   expect(JSON.stringify(status)).not.toMatch(/example\.invalid|arbitrary text|private provider body|configuration-fingerprint/);
+  const fiveHour={...quota.limitWindows[0],windowMinutes:60,slot:'primary' as const};
+  const kimi=await read('kimi',{...quota,limitWindows:[fiveHour]});
+  expect(kimi.accounts[0].windows).toEqual([]);
+  const cursor=await read('cursor',{...quota,fiveHourUtilization:null,sevenDayResetAt:now+4000,limitWindows:[]});
+  expect(cursor.accounts[0].windows).toEqual([]);
+  const globalWeek={id:'weekly',durationMinutes:10_080,remainingPercent:80,resetAt:now+4000};
+  const claude=await read('claude',{...quota,limitWindows:[],providerBudgetEvidence:{
+    provider:'claude',source:'usage',observedAt:now,
+    windows:[globalWeek,{...globalWeek,id:'family:opus',remainingPercent:10}],
+  }});
+  expect(claude.accounts[0].windows.find(window=>window.windowMinutes===10_080)?.remainingPercent).toBe(80);
   expect(collect).toHaveBeenCalledOnce();
 });
