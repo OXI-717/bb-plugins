@@ -313,9 +313,10 @@ describe("Account Pool settings", () => {
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
     expect(concurrency.value).toBe('2');
     expect((await slot.findByRole('option',{name:'1'}) as HTMLOptionElement).disabled).toBe(true);
-    expect((await slot.findByRole('option',{name:'3'}) as HTMLOptionElement).disabled).toBe(false);
-    fireEvent.change(concurrency,{target:{value:'3'}});
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',maxConcurrentSessions:3,expectedRevision:'c'.repeat(64)}}));
+    expect((await slot.findByRole('option',{name:'16'}) as HTMLOptionElement).disabled).toBe(false);
+    expect(slot.queryByRole('option',{name:'17'})).toBeNull();
+    fireEvent.change(concurrency,{target:{value:'8'}});
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',maxConcurrentSessions:8,expectedRevision:'c'.repeat(64)}}));
   });
 
   it('saves native role, project role and automation switches in the same account settings without legacy preference calls',async()=>{
