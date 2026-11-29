@@ -22,6 +22,7 @@ Registration is an operator operation, disabled by default:
 ```sh
 bb pool native configure '{"id":"native-mac","accountId":"subscription-one","hostId":"host-one","callerIds":["host-one"],"projectIds":["project-one"],"enabled":false,"autopilotAllowed":false}'
 bb pool native status --json
+bb pool native leases --json
 ```
 
 Open the Google subscription card in Accounts to use the existing Projects form.
@@ -140,12 +141,41 @@ tasks admitted during rollback, use manual attestation after verifying cleanup.
 Drain tracked catalog leases before downgrading to a version that predates
 their binding.
 
-A canonical lowercase UUID in `X-Request-ID` is echoed in the response and
-included in rejection logs, including authentication and request-shape errors.
+A canonical lowercase UUID in `X-Request-ID` is echoed in the response header
+and included in rejection logs, including authentication and request-shape
+errors. When the header is missing or not a canonical UUID, the server
+generates one, so every response and rejection stays attributable.
+
+- A reply with `state: queued` also carries a bounded `wait` object with a
+  fixed `reason` (`account-capacity`, `uncertain`, `diagnostic` or
+  `queued-ahead`) and four integers: `active`, `capacity`, `uncertain` and
+  `diagnostic`. Counts follow the admission lanes; no host, thread, lease or
+  session identifiers of other callers are included. Other response bodies
+  stay exactly as before: release replies remain `{"released":true}` and error
+  replies remain `{"error":code}`, because installed clients compare them as
+  a whole.
+- `503 native-guard-unavailable` responses add a single
+  `X-BB-Native-Guard-Failure` response header with the fixed value `timeout`,
+  `invalid_decision` or `rpc_failed`. The Guard category stays in the
+  server-side Guard permission log; no raw provider errors are returned.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
 Metadata serialization is bounded independently of request history. No additional
 scheduler, account policy toggle or model request is introduced.
+
+## Read-only lease status
+
+`bb pool native leases --json` is an ordinary read-only view on the trusted CLI
+path: the same bounded subscription summary the settings UI reads, extended with
+per-account lease entries (`leaseId`, `sessionId`, `executorId`, `kind`,
+`phase`, `ageMs`, `hostId`, and `threadId`/`purpose` when recorded). It
+requires no management grant, never returns credentials, executor
+configuration or event history, and never mutates state: an expired active
+lease is projected as `uncertain` and an expired waiter is omitted, exactly as
+the next sweep would see them, without sweeping or persisting. The same
+bounded lease entries are available to management read callers and the
+settings UI through `native.accounts`. The deep `bb pool native status
+--json` snapshot remains a management-gated operator view.
 
 ## Readiness and acceptance limits
 
