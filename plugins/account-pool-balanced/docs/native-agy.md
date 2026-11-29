@@ -163,6 +163,17 @@ Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
 Metadata serialization is bounded independently of request history. No additional
 scheduler, account policy toggle or model request is introduced.
 
+## Account session capacity
+
+Pooler 0.4.114 accepts a managed account capacity between 1 and 16 task
+sessions. The default for a newly configured account is one. The configured
+capacity is shared across its executors on all hosts. The catalog lane has
+its own single slot.
+
+Before rolling back to 0.4.113 or earlier, drain leases for every account whose
+capacity exceeds four and lower each of those settings to four or less in
+the current version. Earlier versions reject persisted values above four.
+
 ## Read-only lease status
 
 `bb pool native leases --json` is an ordinary read-only view on the trusted CLI

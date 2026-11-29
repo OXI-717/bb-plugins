@@ -188,6 +188,31 @@ describe('official native session admission',()=>{
     expect((await restored.request(caller,acquire())).state).toBe('active');
     expect((await restored.request(secondCaller,acquire('lw-official'))).state).toBe('queued');
   });
+  it('persists higher capacity, admits eight across hosts and rejects values over sixteen',async()=>{
+    const {sessions,kv}=await fixture();
+    await sessions.configure({...executor,id:'lw-official',hostId:'lw',callerIds:['lw']});
+    const setCapacity=async(maxConcurrentSessions:number)=>sessions.updateAccount({
+      accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions,
+    });
+    expect((await sessions.accounts()).accounts[0]).not.toHaveProperty('maxConcurrentSessions');
+    await setCapacity(16);
+    const atMaximum=new NativeSessions(kv,()=>1000);
+    await atMaximum.initialize();
+    expect((await atMaximum.accounts()).accounts[0].maxConcurrentSessions).toBe(16);
+    await expect(setCapacity(17)).rejects.toThrow();
+    await setCapacity(8);
+
+    const restored=new NativeSessions(kv,()=>1000);
+    await restored.initialize();
+    expect((await restored.accounts()).accounts[0].maxConcurrentSessions).toBe(8);
+    for (const [index,hostId] of ['mac','lw','mac','lw','mac','lw','mac','lw'].entries()) {
+      const lease=await restored.request({...caller,hostId,threadId:`thread-${index}`},
+        acquire(hostId==='lw'?'lw-official':executor.id));
+      expect(lease.state).toBe('active');
+    }
+    const ninth=await restored.request({...caller,threadId:'thread-ninth'},acquire());
+    expect(ninth).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:8,capacity:8}});
+  });
   it('leaves a pre-existing same-thread waiter queued when raising account capacity',async()=>{
     const {sessions}=await fixture();
     const first=await sessions.request(caller,acquire());
