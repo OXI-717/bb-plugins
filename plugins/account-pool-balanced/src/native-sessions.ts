@@ -31,7 +31,7 @@ interface NativeReply {
   released?:boolean;leaseId?:string;state?:'queued'|'active';ttlMs?:number;heartbeatMs?:number;accountId?:string;hostId?:string;
   binding?:z.infer<typeof nativeExecutionSchema>&{schema:'bb-account-pool/native-execution/1';leaseId:string;sessionId:string;executorId:string;accountId:string;hostId:string;kind:'task'|'catalog'|'diagnostic';caller:NativeCaller};
   unlock?:{mode:'automatic';state:string;requestId?:string;deadline?:number};
-  requestId?:string;deadline?:number;stopped?:boolean;
+  requestId?:string;deadline?:number;stopped?:boolean;wait?:NativeAdmissionView;
 }
 function sameCaller(a:NativeCaller,b:NativeCaller){return a.hostId===b.hostId&&a.projectId===b.projectId&&a.threadId===b.threadId&&a.purpose===b.purpose;}
 const leaseSchema = z.object({
@@ -83,7 +83,13 @@ export const nativeRequestSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('release'),leaseId:z.string().uuid(),stopped:z.literal(true).optional(),completed:z.literal(true).optional()}).strict()
     .refine(value=>(value.stopped===true)!==(value.completed===true)),
 ]);
-export class NativeSessionError extends Error {constructor(readonly status:number,readonly code:string){super(code);}}
+export class NativeSessionError extends Error {constructor(readonly status:number,readonly code:string,readonly detail?:NativeRejectionDetail){super(code);}}
+
+/** Bounded queue view for admission diagnostics: fixed enum and integers only. */
+export type NativeWaitReason='account-capacity'|'uncertain'|'diagnostic'|'queued-ahead';
+export interface NativeAdmissionView {reason:NativeWaitReason;active:number;capacity:number;uncertain:number;diagnostic:number;}
+export interface NativeRejectionDetail {sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';}
+export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';}
 
 /** Admission for official processes, not an OAuth or model proxy.
  * Expiry never frees an active slot: a disconnected process could still run.
@@ -284,7 +290,42 @@ export class NativeSessions {
     const concurrency=this.state.accountConcurrency;
     return concurrency&&Object.hasOwn(concurrency,accountId)?concurrency[accountId]!:1;
   }
-  async accounts(){return this.serial(()=>({...summarizeNativeAccounts(this.state),selectionRevision:this.selectionRevision()}));}
+  /** Bounded, classification-only view of why a lease is not active.
+   * Mirrors the admission lane logic; never includes host, thread or caller data. */
+  private queueView(lease:Lease):NativeAdmissionView{
+    const same=this.state.leases.filter(l=>l.executor.accountId===lease.executor.accountId);
+    const catalog=lease.kind==='catalog';
+    const lane=same.filter(l=>(l.kind==='catalog')===catalog);
+    const capacity=catalog?1:this.accountCapacity(lease.executor.accountId);
+    const active=lane.filter(l=>l.state==='active').length;
+    const uncertain=same.filter(l=>l.state==='uncertain').length;
+    const diagnostic=same.filter(l=>l.kind==='diagnostic'&&l.state==='active').length;
+    // Uncertain and diagnostic holds block even with free capacity; a full lane
+    // blocks before queue order matters.
+    const blockedUncertain=same.some(l=>l.state==='uncertain'&&(l.kind!=='catalog'||catalog));
+    const reason:NativeWaitReason=blockedUncertain?'uncertain':diagnostic>0?'diagnostic':
+      active>=capacity?'account-capacity':'queued-ahead';
+    return {reason,active,capacity,uncertain,diagnostic};
+  }
+  async accounts(){
+    // Read-only: wait for pending writes, then project the post-sweep view
+    // without sweeping or persisting. An expired active lease is already a
+    // blocker (uncertain), an expired waiter is already gone.
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      const now=this.now();
+      const leases=this.state.leases
+        .filter(lease=>lease.state!=='queued'||lease.deadline>now)
+        .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
+          state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
+          createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller}));
+      return {...summarizeNativeAccounts({
+        managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
+        ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
+        executors:this.state.executors,leases,
+      },()=>now),selectionRevision:this.selectionRevision()};
+    });
+  }
   async uncertainLeases() {
     await this.tail;
     const now = this.now();
@@ -407,7 +448,10 @@ export class NativeSessions {
         if(reservation&&reservation.deadline<=this.now())throw new NativeSessionError(403,'native-diagnostic-expired');
         if(!reservation||reservation.sessionId||executor.id!==reservation.input.executorId||executor.accountId!==reservation.input.accountId||executor.hostId!==reservation.input.hostId)
           throw new NativeSessionError(403,'native-diagnostic-consumed');
-        if(this.state.leases.some(l=>l.executor.accountId===executor.accountId))throw new NativeSessionError(409,'native-diagnostic-busy');
+        if(this.state.leases.some(l=>l.executor.accountId===executor.accountId)){
+          const blocker=this.state.leases.find(l=>l.executor.accountId===executor.accountId);
+          throw new NativeSessionError(409,'native-diagnostic-busy',blocker?{admission:this.queueView(blocker)}:undefined);
+        }
         reservation.sessionId=input.sessionId;
       }
       // Idempotent acquisition prevents losing a slot on an uncertain response.
@@ -418,7 +462,8 @@ export class NativeSessions {
       else{
         if(input.kind==='task'&&caller.threadId!==undefined&&this.accountCapacity(executor.accountId)>1&&
             this.state.leases.some(l=>l.kind==='task'&&l.executor.accountId===executor.accountId&&l.caller.threadId===caller.threadId)){
-          throw new NativeSessionError(409,'native-thread-already-bound');
+          const blocker=this.state.leases.find(l=>l.kind==='task'&&l.executor.accountId===executor.accountId&&l.caller.threadId===caller.threadId);
+          throw new NativeSessionError(409,'native-thread-already-bound',blocker?{admission:this.queueView(blocker)}:undefined);
         }
         if(this.state.leases.length>=128)throw new NativeSessionError(429,'native-queue-full');
         const now=this.now();
@@ -428,7 +473,7 @@ export class NativeSessions {
       }
     }else lease=this.owned(caller,input.leaseId);
     if(lease.kind==='diagnostic'&&lease.sessionId!==reservation?.sessionId)throw new NativeSessionError(403,'native-diagnostic-denied');
-    if(lease.state==='uncertain')throw new NativeSessionError(409,'native-stop-unconfirmed');
+    if(lease.state==='uncertain')throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
     const executor=this.state.executors.find(e=>e.id===lease.executor.id);
     if(!executor||executor.hostId!==checkedHost||!this.allowed(executor,caller,lease.kind))throw new NativeSessionError(403,'native-executor-denied');
     this.validateExecution(lease.executor);
@@ -451,7 +496,11 @@ export class NativeSessions {
       lease.state='active';this.event(lease,'active');
     }
     lease.deadline=this.now()+NATIVE_LEASE_MS;
+    // Bounded queue diagnostics for waiting callers only: classification and
+    // counts, never another session's host, thread or identifier.
+    const wait=lease.state==='queued'&&lease.kind!=='diagnostic'?{wait:this.queueView(lease)}:{};
     return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state:lease.state,ttlMs:NATIVE_LEASE_MS,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
+      ...wait,
       ...(lease.executor.unlock?{unlock:{mode:'automatic' as const,state:lease.unlock?.state??'idle',...(lease.unlock?{requestId:lease.unlock.requestId,deadline:lease.unlock.deadline}:{})}}:{}),
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
@@ -558,7 +607,10 @@ export class NativeSessions {
       // This implementation supports the fixed Linux host profile only. Prepared
       // Secret Service bindings must never be silently downgraded to this path.
       this.validateDiagnosticRuntime(executor);
-      if(this.state.leases.some(l=>l.executor.accountId===input.accountId))throw new NativeSessionError(409,'native-diagnostic-busy');
+      if(this.state.leases.some(l=>l.executor.accountId===input.accountId)){
+        const blocker=this.state.leases.find(l=>l.executor.accountId===input.accountId);
+        throw new NativeSessionError(409,'native-diagnostic-busy',blocker?{admission:this.queueView(blocker)}:undefined);
+      }
     };
     if(this.diagnostics.size>=32)return result('not-started');
     try{await this.serial(check);}catch(error){if(error instanceof NativeSessionError&&error.code==='native-diagnostic-runtime-unavailable')return result('runtime-unavailable');throw error;}
@@ -615,13 +667,21 @@ export async function nativeHttp(
   authenticate:(token:string|null)=>Promise<NativeCaller|null>,
   observe?:(event:NativeHttpRejection)=>void,
 ){
+  // A canonical lowercase UUID is validated and echoed; anything else gets a
+  // server-generated correlation id so every rejection is attributable.
   const correlation=request.headers.get('x-request-id');
-  const requestId=correlation?.length===36&&correlation===correlation.toLowerCase()&&nativeRequestIdSchema.safeParse(correlation).success?correlation:undefined;
-  const headers=requestId?{'x-request-id':requestId}:undefined;
+  const requestId=correlation?.length===36&&correlation===correlation.toLowerCase()&&nativeRequestIdSchema.safeParse(correlation).success?correlation:randomUUID();
+  const headers={'x-request-id':requestId};
   let callerHostId:string|null=null;
   let action:string|null=null;
-  const emit=(status:number,code:string)=>{
-    try{observe?.({status,code,action,hostId:callerHostId,...(requestId?{requestId}:{})});}catch{/* Diagnostics cannot alter admission. */}
+  let correlationSessionId:string|undefined;
+  const emit=(status:number,code:string,detail?:NativeRejectionDetail)=>{
+    const correlatedSessionId=detail?.sessionId??correlationSessionId;
+    try{observe?.({status,code,action,hostId:callerHostId,requestId,
+      ...(correlatedSessionId!==undefined?{sessionId:correlatedSessionId}:{}),
+      ...(detail?.admission?{admission:detail.admission}:{}),
+      ...(detail?.guard?{guard:detail.guard}:{}),
+    });}catch{/* Diagnostics cannot alter admission. */}
   };
   try{
     const bearer=request.headers.get('authorization');
@@ -644,16 +704,24 @@ export async function nativeHttp(
     if(parsed&&typeof parsed==='object'&&typeof (parsed as {action?:unknown}).action==='string'&&NATIVE_ACTIONS.has((parsed as {action:string}).action)){
       action=(parsed as {action:string}).action;
     }
+    // Correlate acquire rejections with the caller's own session identifier;
+    // only a canonical UUID shape is recorded, never arbitrary body text.
+    const sessionCandidate=parsed&&typeof parsed==='object'&&action==='acquire'?(parsed as {sessionId?:unknown}).sessionId:undefined;
+    if(typeof sessionCandidate==='string'&&sessionCandidate.length===36&&nativeRequestIdSchema.safeParse(sessionCandidate).success)correlationSessionId=sessionCandidate;
     const taskProcess=parseTaskProcessHeader(request.headers.get('x-bb-native-task-process'));
     return Response.json(await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess),{headers});
   }catch(error){
     let status=400,code='native-invalid-request';
-    if(error instanceof NativeSessionError){status=error.status;code=error.code;}
+    let detail:NativeRejectionDetail|undefined;
+    if(error instanceof NativeSessionError){status=error.status;code=error.code;detail=error.detail;}
     else if(error instanceof GuardRequiredError){
       if(error.code==='VPN_GUARD_BLOCKED'){status=403;code='native-guard-blocked';}
-      else{status=503;code='native-guard-unavailable';}
+      else{status=503;code='native-guard-unavailable';detail={guard:error.failureReason};}
     }
-    emit(status,code);
-    return Response.json({error:code},{status,headers});
+    emit(status,code,detail);
+    // Error bodies stay exactly {"error":code} for installed clients; the
+    // bounded Guard classification travels in a separate response header.
+    const guardFailure:Record<string,string>=code==='native-guard-unavailable'&&detail?.guard!==undefined?{'x-bb-native-guard-failure':detail.guard}:{};
+    return Response.json({error:code},{status,headers:{...headers,...guardFailure}});
   }
 }

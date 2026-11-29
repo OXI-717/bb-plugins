@@ -482,3 +482,41 @@ it('reconciles an authenticated route lease through the assigned host on the nat
     vi.useRealTimers();
   }
 });
+
+it('serves bounded queue diagnostics and generated correlations on the ordinary admission route',async()=>{
+  const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
+  let now=1000;
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  try{
+    await createAccountPoolPlugin({now:()=>now,fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
+    expect((await host.harness.behavior.runCli(['native','configure',JSON.stringify(executor)])).exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
+    const scoped=await Promise.all(['thread-one','thread-two'].map(threadId=>
+      host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'project-one',threadId})));
+    const tokens=scoped.map(env=>env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string);
+    const post=(token:string,sessionId:string)=>host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{authorization:`Bearer ${token}`},
+      body:JSON.stringify({action:'acquire',executorId:'native-one',sessionId}),
+    });
+    // No client correlation: the server generates and returns a canonical UUID.
+    const active=await post(tokens[0]!,randomUUID());
+    expect(active.status).toBe(200);
+    expect(active.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(await active.json()).not.toHaveProperty('wait');
+    // A queued waiter gets the bounded reason and counts, nothing about other sessions.
+    const queued=await post(tokens[1]!,randomUUID());
+    expect(queued.status).toBe(200);
+    const waiting=await queued.json();
+    expect(waiting).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:1,capacity:1,uncertain:0,diagnostic:0}});
+    expect(JSON.stringify(waiting.wait)).not.toMatch(/thread-one|leaseId|sessionId|host/);
+    // The ordinary read-only CLI lease view surfaces bounded lease phases and ages.
+    const status=await host.harness.behavior.runCli(['native','leases','--json']);
+    expect(status.exitCode).toBe(0);
+    const parsed=nativeAccountsSchema.parse(JSON.parse(status.stdout!));
+    expect(parsed.accounts[0]).toMatchObject({accountId:'subscription-one',active:1,queued:1,uncertain:0});
+    expect(parsed.accounts[0]!.leases).toHaveLength(2);
+    expect(parsed.accounts[0]!.leases!.every(lease=>['active','queued'].includes(lease.phase)&&lease.hostId==='host-one')).toBe(true);
+    expect(parsed.accounts[0]!.leases!.map(lease=>lease.kind)).toEqual(['task','task']);
+  }finally{await host.harness.lifecycle.dispose();}
+});

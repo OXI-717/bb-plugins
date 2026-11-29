@@ -151,7 +151,15 @@ it('closes CLI inventory and mutation paths including forged identities and help
   expect((await run(['native', 'check-stopped', leaseId], {})).exitCode).toBe(0);
   expect(actual).toHaveBeenCalledExactlyOnceWith(['native', 'check-stopped', leaseId], {});
   actual.mockClear();
+  // The bounded ordinary lease view stays on the trusted CLI path; the legacy
+  // snapshot command and every other native surface remain grant-gated.
+  expect((await run(['native', 'leases', '--json'], {})).exitCode).toBe(0);
+  expect(actual).toHaveBeenCalledExactlyOnceWith(['native', 'leases', '--json'], {});
+  actual.mockClear();
   for (const argv of [
+    ['native', 'status', '--json'],
+    ['native', 'leases'],
+    ['native', 'leases', '--json', 'extra'],
     ['native', 'check-stopped', 'invalid'],
     ['native', 'check-stopped', leaseId, '--confirmed'],
     ['native', 'attest-stopped', leaseId, '--confirmed'],

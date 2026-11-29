@@ -386,14 +386,17 @@ it('projects registered subscriptions without exposing execution authority, and 
   const {sessions,clock}=await fixture();
   await sessions.configure({...executor,id:'worker-official',hostId:'worker',callerIds:['worker'],autopilotAllowed:true});
   await sessions.configure({...executor,id:'disabled-official',accountId:'subscription-two',enabled:false});
-  await sessions.request(caller,acquire());
-  await sessions.request({...caller,hostId:'worker'},acquire('worker-official'));
+  const macLease=await sessions.request(caller,acquire());
+  const workerLease=await sessions.request({...caller,hostId:'worker'},acquire('worker-official'));
   expect(await sessions.accounts()).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[
-    {accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'mac-official',hostId:'mac',enabled:true,autopilotAllowed:false},{id:'worker-official',hostId:'worker',enabled:true,autopilotAllowed:true}],active:1,queued:1,uncertain:0},
+    {accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'mac-official',hostId:'mac',enabled:true,autopilotAllowed:false},{id:'worker-official',hostId:'worker',enabled:true,autopilotAllowed:true}],active:1,queued:1,uncertain:0,leases:[
+      {leaseId:macLease.leaseId,sessionId:expect.any(String),executorId:'mac-official',kind:'task',phase:'active',ageMs:0,hostId:'mac',threadId:'thread-one'},
+      {leaseId:workerLease.leaseId,sessionId:expect.any(String),executorId:'worker-official',kind:'task',phase:'queued',ageMs:0,hostId:'worker',threadId:'thread-one'},
+    ]},
     {accountId:'subscription-two',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'disabled-official',hostId:'mac',enabled:false,autopilotAllowed:false}],active:0,queued:0,uncertain:0},
   ]});
   clock(1000+NATIVE_LEASE_MS+1);
-  expect((await sessions.accounts()).accounts[0]).toMatchObject({active:0,queued:0,uncertain:1});
+  expect((await sessions.accounts()).accounts[0]).toMatchObject({active:0,queued:0,uncertain:1,leases:[expect.objectContaining({phase:'uncertain',executorId:'mac-official',ageMs:NATIVE_LEASE_MS+1})]});
 });
 
 
@@ -508,6 +511,74 @@ it('treats account identifiers as opaque keys even when they match object proper
   expect(await restarted.executorFor(caller)).toBe('other-executor');
 });
 
+it('projects an expired active lease as uncertain in the read-only summary without sweeping',async()=>{
+  const {sessions,kv,clock}=await fixture();
+  const lease=await sessions.request(caller,acquire());
+  clock(1000+NATIVE_LEASE_MS+1);
+  const summary=await sessions.accounts();
+  expect(summary.accounts[0]).toMatchObject({active:0,queued:0,uncertain:1,leases:[{leaseId:lease.leaseId,phase:'uncertain',ageMs:NATIVE_LEASE_MS+1}]});
+  // The read neither swept nor persisted: the stored lease is unchanged.
+  const stored=await kv.get<{leases:Array<{state:string}>}>();
+  expect(stored!.leases[0]!.state).toBe('active');
+});
+
+it('reports bounded queue reasons with counts on queued leases only',async()=>{
+  const {sessions,clock}=await fixture();
+  await sessions.updateAccount({accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions:2});
+  const thread=(id:string)=>({...caller,threadId:id});
+  const one=await sessions.request(thread('thread-one'),acquire());
+  const two=await sessions.request(thread('thread-two'),acquire());
+  expect([one.state,two.state]).toEqual(['active','active']);
+  expect(one).not.toHaveProperty('wait');
+  expect(two).not.toHaveProperty('wait');
+  // A full lane reports the bounded capacity reason, never other sessions' data.
+  const three=await sessions.request(thread('thread-three'),acquire());
+  expect(three).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:2,capacity:2,uncertain:0,diagnostic:0}});
+  expect(JSON.stringify(three.wait)).not.toMatch(/thread-two|host|leaseId|sessionId/);
+  await sessions.request(thread('thread-one'),{action:'release',leaseId:one.leaseId!,stopped:true});
+  // Capacity is free again, but an eligible waiter is already queued ahead.
+  const four=await sessions.request(thread('thread-four'),acquire());
+  expect(four).toMatchObject({state:'queued',wait:{reason:'queued-ahead',active:1,capacity:2,uncertain:0,diagnostic:0}});
+  // An unconfirmed stop blocks even with free capacity; counts stay lane/account scoped.
+  clock(1000+2*NATIVE_LEASE_MS);
+  const five=await sessions.request(thread('thread-five'),acquire());
+  expect(five).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:2,uncertain:1,diagnostic:0}});
+  const polled=await sessions.request(thread('thread-five'),poll(five.leaseId!));
+  expect(polled).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:2,uncertain:1,diagnostic:0}});
+});
+
+it('reports the diagnostic hold as a bounded queue reason',async()=>{
+  const {sessions}=await fixture();
+  const diagnosticInput={accountId:executor.accountId,executorId:executor.id,hostId:executor.hostId,projectId:'project-one',model:'model-one'};
+  const diagnosticCaller={hostId:executor.hostId,projectId:'project-one'};
+  await sessions.probe(diagnosticInput,async()=>true,async request=>{
+    const held=await sessions.request(diagnosticCaller,{action:'acquire',kind:'diagnostic',executorId:executor.id,sessionId:randomUUID()},request.token);
+    expect(held).not.toHaveProperty('wait');
+    return {...diagnosticInput,status:'model-responded' as const,verified:false,observedAt:Date.now(),catalog:[]};
+  });
+  const waiting=await sessions.request(caller,acquire());
+  expect(waiting).toMatchObject({state:'queued',wait:{reason:'diagnostic',active:1,capacity:1,uncertain:0,diagnostic:1}});
+});
+
+it('keeps release and error bodies exactly compatible with installed clients',async()=>{
+  const {sessions,clock}=await fixture();
+  const input=acquire();
+  const lease=await sessions.request(caller,input);
+  const auth=async(token:string|null)=>token==='valid'?caller:null;
+  const post=(body:object)=>new Request('https://pool.example/native/agy',{method:'POST',body:JSON.stringify(body),headers:{authorization:'Bearer valid'}});
+  clock(1000+NATIVE_LEASE_MS+1);
+  // An unconfirmed stop refuses the poll with the exact one-key error body,
+  // while the server-side rejection carries the session and bounded reason.
+  const refused=await nativeHttp(post({action:'poll',leaseId:lease.leaseId}),sessions,auth,
+    event=>{expect(event).toMatchObject({code:'native-stop-unconfirmed',sessionId:input.sessionId,admission:{reason:'uncertain'},requestId:expect.any(String)});});
+  expect(refused.status).toBe(409);
+  expect(Object.keys(await refused.json())).toEqual(['error']);
+  // Release responses stay byte-equal to {"released":true} for exact-match clients.
+  const released=await nativeHttp(post({action:'release',leaseId:lease.leaseId,stopped:true}),sessions,auth);
+  expect(Object.keys(await released.json())).toEqual(['released']);
+});
+
+
 it('maps Guard block and unavailability distinctly and reports safe structured HTTP rejections',async()=>{
   let mode:'ok'|'blocked'|'unavailable'='ok';
   const sessions=new NativeSessions(storage(),()=>1000,async()=>{
@@ -527,18 +598,22 @@ it('maps Guard block and unavailability distinctly and reports safe structured H
   const blocked=await nativeHttp(req(JSON.stringify(poll(leaseId))),sessions,auth,e=>observed.push(e));
   expect(blocked.status).toBe(403);
   expect(await blocked.json()).toEqual({error:'native-guard-blocked'});
+  expect(blocked.headers.has('x-bb-native-guard-failure')).toBe(false);
 
   mode='unavailable';
   const unavailable=await nativeHttp(req(JSON.stringify(poll(leaseId))),sessions,auth,e=>observed.push(e));
   expect(unavailable.status).toBe(503);
   expect(await unavailable.json()).toEqual({error:'native-guard-unavailable'});
+  // The bounded Guard classification travels in a dedicated response header,
+  // never in the error body that installed clients compare exactly.
+  expect(unavailable.headers.get('x-bb-native-guard-failure')).toBe('timeout');
 
   const badAction=await nativeHttp(req(JSON.stringify({action:'synthetic-secret-action'})),sessions,auth,e=>observed.push(e));
   expect(badAction.status).toBe(400);
   expect(observed).toEqual([
-    {status:403,code:'native-guard-blocked',action:'poll',hostId:'mac'},
-    {status:503,code:'native-guard-unavailable',action:'poll',hostId:'mac'},
-    {status:400,code:'native-invalid-request',action:null,hostId:'mac'},
+    {status:403,code:'native-guard-blocked',action:'poll',hostId:'mac',requestId:expect.any(String)},
+    {status:503,code:'native-guard-unavailable',action:'poll',hostId:'mac',requestId:expect.any(String),guard:'timeout'},
+    {status:400,code:'native-invalid-request',action:null,hostId:'mac',requestId:expect.any(String)},
   ]);
   expect(NATIVE_REQUEST_BODY_TIMEOUT_MS).toBeGreaterThanOrEqual(5_000);
   // Failing observer never alters HTTP admission outcomes.
@@ -551,8 +626,8 @@ describe('task process reconciliation',()=>{
   const binding={groupId:23456,bootId:'1858e38e-2aa0-4f82-a565-1e154b3adcf9'};
   const processHeader=`${binding.bootId}/${binding.groupId}`;
   const requestId='fbcbd81a-9cf1-4e68-86c2-540cf3bf47af';
-  function post(sessions:NativeSessions,input:unknown,identity:NativeCaller|null=caller,process:string|null=processHeader,correlation=requestId,observe?:(event:NativeHttpRejection)=>void){
-    const headers=new Headers({authorization:'Bearer fixture-credential','x-request-id':correlation});
+  function post(sessions:NativeSessions,input:unknown,identity:NativeCaller|null=caller,process:string|null=processHeader,correlation:string|null=requestId,observe?:(event:NativeHttpRejection)=>void){
+    const headers=new Headers({authorization:'Bearer fixture-credential',...(correlation===null?{}:{'x-request-id':correlation})});
     if(process!==null)headers.set('x-bb-native-task-process',process);
     return nativeHttp(new Request('https://pool.example/native/agy',{method:'POST',headers,body:JSON.stringify(input)}),sessions,
       async token=>token==='fixture-credential'?identity:null,observe);
@@ -618,15 +693,21 @@ describe('task process reconciliation',()=>{
     const unauthorized=await post(sessions,{action:'private-body'},null,processHeader,requestId,observe);
     const invalid=await post(sessions,{action:'private-body'},caller,processHeader,requestId,observe);
     const unsafe=await post(sessions,{action:'private-body'},caller,processHeader,'private-correlation',observe);
+    const uncorrelated=await post(sessions,{action:'private-body'},caller,processHeader,null,observe);
     expect(unauthorized.status).toBe(401);
     expect(invalid.status).toBe(400);
     expect(unauthorized.headers.get('x-request-id')).toBe(requestId);
     expect(invalid.headers.get('x-request-id')).toBe(requestId);
-    expect(unsafe.headers.has('x-request-id')).toBe(false);
+    // An invalid or missing correlation never reaches responses or logs; the
+    // server generates a fresh canonical UUID instead.
+    expect(unsafe.headers.get('x-request-id')).not.toBe('private-correlation');
+    expect(unsafe.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(uncorrelated.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(observed).toEqual([
       {status:401,code:'native-unauthorized',action:null,hostId:null,requestId},
       {status:400,code:'native-invalid-request',action:null,hostId:'mac',requestId},
-      {status:400,code:'native-invalid-request',action:null,hostId:'mac'},
+      {status:400,code:'native-invalid-request',action:null,hostId:'mac',requestId:expect.any(String)},
+      {status:400,code:'native-invalid-request',action:null,hostId:'mac',requestId:expect.any(String)},
     ]);
   });
 

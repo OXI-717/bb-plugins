@@ -25,7 +25,7 @@ const readCli = (argv: string[]) =>
   (argv[0] === 'account' && argv[1] === 'list') ||
   (argv[0] === 'config' && (argv.slice(1).every(arg => arg === '--json') || argv[1] === 'get')) ||
   (argv[0] === 'browser' && argv[1] === 'list') ||
-  (['egress', 'native', 'maintenance'].includes(argv[0] ?? '') && argv[1] === 'status');
+  (['egress', 'native', 'maintenance'].includes(argv[0] ?? '') && ['status', 'leases'].includes(argv[1] ?? ''));
 
 export function managementInvoke(access: ManagementAccess, handlers: Handlers) {
   return async (token: string, method: string, input: unknown): Promise<unknown> => {
@@ -88,8 +88,14 @@ export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId
                   nativeCheckStoppedInputSchema.safeParse({ leaseId: argv[2] }).success) {
                 return await registration.run(argv, context);
               }
+              // Ordinary read-only bounded lease status on the trusted CLI path.
+              // It exposes only the same summary the settings UI reads; the full
+              // snapshot, mutations and every other method stay grant-gated.
+              if (argv[0] === 'native' && argv[1] === 'leases' && argv.length === 3 && argv[2] === '--json') {
+                return await registration.run(argv, context);
+              }
               if ((argv[0] === 'status' || argv[0] === 'readiness') && argv.slice(1).every(arg => arg === '--json')) return { exitCode: 0, stdout: JSON.stringify({ management: 'locked' }) + '\n' };
-              if (argv.length === 0 || argv.includes('--help')) return { exitCode: 0, stdout: 'Pool management requires an operator-issued grant.\nUse: bb pool management <unlock|execute|lock> --request-stdin\nPublic status: bb pool status --json\nVerify a native process: bb pool native check-stopped <lease-id>\n' };
+              if (argv.length === 0 || argv.includes('--help')) return { exitCode: 0, stdout: 'Pool management requires an operator-issued grant.\nUse: bb pool management <unlock|execute|lock> --request-stdin\nPublic status: bb pool status --json\nRead-only native leases: bb pool native leases --json\nVerify a native process: bb pool native check-stopped <lease-id>\n' };
               throw new PoolManagementLocked();
             }
             if (argv.length !== 4 || argv[2] !== '--request') throw new Error('Use management <unlock|execute|lock> --request-stdin.');

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { accountProjectsSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
+import { accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
 import {nativeQuotaViewSchema} from './native-quota-wire.js';
 import { z } from "zod";
 
@@ -24,6 +24,20 @@ export const nativeAccountUpdateSchema = z.object({
 }).strict();
 export type NativeAccountUpdate = z.infer<typeof nativeAccountUpdateSchema>;
 
+/** Operator-facing bounded lease view: fixed fields only, never credentials or caller authority. */
+export const nativeLeaseSummarySchema = z.object({
+  leaseId: z.string().uuid(),
+  sessionId: z.string().uuid(),
+  executorId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+  kind: nativeLeaseKindSchema,
+  phase: z.enum(['queued', 'active', 'uncertain']),
+  ageMs: z.number().int().nonnegative(),
+  hostId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+  threadId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional(),
+  purpose: z.literal('autopilot').optional(),
+}).strict();
+export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
+
 export const nativeAccountsSchema = z.object({
   managed: z.boolean(),
   selectionRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -44,6 +58,7 @@ export const nativeAccountsSchema = z.object({
     active: z.number().int().nonnegative(),
     queued: z.number().int().nonnegative(),
     uncertain: z.number().int().nonnegative(),
+    leases: z.array(nativeLeaseSummarySchema).max(128).optional(),
   }).strict()),
 }).strict();
 export type NativeAccounts = z.infer<typeof nativeAccountsSchema>;
@@ -55,8 +70,13 @@ export function summarizeNativeAccounts(state: {
   accountRouting?:Record<string,z.infer<typeof nativeAccountRoutingSchema>>;
   accountConcurrency?:Record<string,number>;
   executors: Array<{id: string; accountId: string; hostId?:string; label?:string; enabled: boolean; autopilotAllowed: boolean; projectIds: string[]; projects?: AccountProjects}>;
-  leases: Array<{executor: {accountId: string}; state: "active" | "queued" | "uncertain"}>;
-}): NativeAccounts {
+  leases: Array<{
+    id?: string; sessionId?: string; executorId?: string; kind?: z.infer<typeof nativeLeaseKindSchema>;
+    state: "active" | "queued" | "uncertain"; createdAt?: number;
+    executor: {accountId: string; id?: string};
+    caller?: {hostId?: string; threadId?: string; purpose?: 'autopilot'};
+  }>;
+}, now: () => number = Date.now): NativeAccounts {
   const accounts: NativeAccounts["accounts"] = [];
   for (const executor of state.executors) {
     let account = accounts.find(item => item.accountId === executor.accountId);
@@ -78,6 +98,18 @@ export function summarizeNativeAccounts(state: {
   for (const lease of state.leases) {
     const account = accounts.find(item => item.accountId === lease.executor.accountId);
     if (account) account[lease.state]++;
+    // Lease details appear only when the caller supplied them; fixed bounded
+    // fields only (never credentials, execution bindings or caller authority).
+    if (!account || lease.id === undefined || lease.sessionId === undefined ||
+        lease.executorId === undefined || lease.kind === undefined ||
+        lease.createdAt === undefined || lease.caller?.hostId === undefined) continue;
+    const summary: NativeLeaseSummary = {
+      leaseId: lease.id, sessionId: lease.sessionId, executorId: lease.executorId, kind: lease.kind,
+      phase: lease.state, ageMs: Math.max(0, Math.floor(now() - lease.createdAt)), hostId: lease.caller.hostId,
+    };
+    if (lease.caller.threadId !== undefined) summary.threadId = lease.caller.threadId;
+    if (lease.caller.purpose !== undefined) summary.purpose = lease.caller.purpose;
+    account.leases = [...(account.leases ?? []), summary];
   }
   return {managed: state.managed, accounts};
 }

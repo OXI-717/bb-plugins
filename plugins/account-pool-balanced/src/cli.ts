@@ -81,6 +81,7 @@ const HELP = [
   "  bb pool status [--json]",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
+  '  bb pool native leases --json',
   '  bb pool native preflight <target-json>',
   '  bb pool native configure <executor-json>',
   '  bb pool native prefer <executor-id>',
@@ -551,6 +552,10 @@ export function registerPoolCli(
           let result:object;
           if(argv[1]==='preflight'&&argv.length===3&&nativePreflight){result=await nativePreflight(nativeProbeInputSchema.parse(JSON.parse(argv[2]!)));return {exitCode:(result as {status:string}).status==='ready'?0:2,stdout:json(result)};}
           else if(argv[1]==='status'&&argv.length===3&&argv[2]==='--json')result=await nativeSessions.snapshot();
+          // Ordinary read-only bounded lease view on the trusted CLI path: the
+          // accounts summary (counts, capacity, lease phases and ages), never
+          // executor configuration, credentials or stored event history.
+          else if(argv[1]==='leases'&&argv.length===3&&argv[2]==='--json')result=await nativeSessions.accounts();
           else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!));
           else if(argv[1]==='prefer'&&argv.length===3){await nativeSessions.prefer(argv[2]!, (await nativeSessions.accounts()).selectionRevision);result={executorId:argv[2]!};}
           else if(argv[1]==='mode'&&argv.length===3&&['managed','off'].includes(argv[2]!))result=await nativeSessions.setManaged(argv[2]==='managed');
