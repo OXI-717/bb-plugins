@@ -37,6 +37,16 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   expect(list.ok).toBe(true); expect(list.result).toHaveLength(1);
   await call('management.lock', { token: grant.token });
   await expect(call('management.call', { token: grant.token, method: 'account.list', input: null })).resolves.toEqual({ ok: false, code: 'pool-management-locked' });
+  const snapshot = await host.harness.behavior.runCli(['status', '--read-only', '--json']);
+  expect(snapshot.exitCode).toBe(0);
+  expect(JSON.parse(snapshot.stdout)).toEqual({
+    schemaVersion: 1, sampledAt: expect.any(Number), httpInFlight: 0,
+    native: { managed: false, admission: 'open', accounts: [] },
+    accounts: [{ accountId: created.result.id, provider: 'claude', enabled: true, windows: [] }],
+  });
+  expect((await host.harness.behavior.runCli(['status', '--read-only', '--json', '--refresh'])).exitCode).toBe(1);
+  expect((await host.harness.behavior.runCli(['native', 'status', '--read-only'])).exitCode).toBe(1);
+  expect(JSON.parse((await host.harness.behavior.runCli(['status', '--json'])).stdout)).toEqual({ management: 'locked' });
   expect(upstream).not.toHaveBeenCalled();
 });
 

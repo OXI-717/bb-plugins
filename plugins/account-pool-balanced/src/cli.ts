@@ -79,6 +79,7 @@ const HELP = [
   "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
+  "  bb pool status --read-only --json",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
   '  bb pool native leases --json',
@@ -476,7 +477,7 @@ export function registerPoolCli(
       {
         name: "status",
         summary: "Show hub, machine token, routing, and account status",
-        usage: "bb pool status [--json]",
+        usage: "bb pool status [--read-only] [--json]",
       },
       {
         name: "routing",
