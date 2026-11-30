@@ -7,7 +7,9 @@ import {hostContract,hostSignals,requestSchema} from './contract.ts';
 import {classifyRequest,routingIds,type Inventory} from './policy.ts';
 import {parseServers,publicServer,type RemoteConfig} from './configuration.ts';
 import {assertExclusive,entityPath,PrimaryCollisionError} from './ownership.ts';
-import {createAgentReads,registerAgentReads} from './agent-read.ts';
+import {createAgentReads,registerAgentReads,RemoteHttpError} from './agent-read.ts';
+import {createBindings,registerBindingTools} from './bindings.ts';
+import {createWatcher} from './watcher.ts';
 import {registerImageRoutes} from './image-routes.ts';
 import {handoffRpc} from './handoff-contract.ts';
 import {createHandoffs} from './handoff-service.ts';
@@ -48,11 +50,11 @@ export default function plugin(bb:BbPluginApi){
     if(r.status!==200)throw Error('federation:remote_bb_unavailable');
     try{if(JSON.parse(Buffer.from(r.bodyBase64,'base64').toString()).id!==c.projectId)throw Error();}catch{throw Error('federation:remote_bb_unavailable');}
    },
-   notify:async()=>{const r=await bb.sdk.plugins.callRpc({pluginId:'push-notifications',method:'notifications.send',input:{title:'OXI Federation: connection unavailable',body:'Automatic recovery is running. Check Federation connection status.'},outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),signal:AbortSignal.timeout(10000)});if(!r.channels.length)throw Error('No notification channel');},
+   notify:async()=>{const call=bb.sdk.plugins.callRpc as (input:any)=>Promise<{channels:string[]}>;const r=await call({pluginId:'push-notifications',method:'notifications.send',input:{title:'OXI Federation: connection unavailable',body:'Automatic recovery is running. Check Federation connection status.'},outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),signal:AbortSignal.timeout(10000)});if(!r.channels.length)throw Error('No notification channel');},
   });monitors.set(c.serverId,{key:keyOf(c),c,recovery});return recovery;
  }
  async function assertCurrent(c:RemoteConfig){try{if(stopped||keyOf(await selected(c.serverId))!==keyOf(c))throw Error();}catch{throw new ConfigurationChangedError('Federation configuration changed');}}
- async function upstream(c:RemoteConfig,method:string,path:string,body:string|null=null){if(stopped||keyOf(await selected(c.serverId))!==keyOf(c))throw Error('Federation configuration changed');return monitor(c).run(method,async signal=>{await assertCurrent(c);return host.call('request',{sshTarget:c.sshTarget,port:c.remotePort,...requestSchema.parse({method,path,body})},{hostId:c.bridgeHostId,signal,timeoutMs:30000});});}
+ async function upstream(c:RemoteConfig,method:string,path:string,body:string|null=null,externalSignal?:AbortSignal){if(stopped||keyOf(await selected(c.serverId))!==keyOf(c))throw Error('Federation configuration changed');return monitor(c).run(method,async signal=>{externalSignal?.throwIfAborted();await assertCurrent(c);return host.call('request',{sshTarget:c.sshTarget,port:c.remotePort,...requestSchema.parse({method,path,body})},{hostId:c.bridgeHostId,signal:externalSignal?AbortSignal.any([signal,externalSignal]):signal,timeoutMs:30000});});}
  const reconciler=createReconciler((hostId,keys,signal)=>host.call('reconcile',{keys},{hostId,signal,timeoutMs:5000}));
  let configTimer:ReturnType<typeof setTimeout>|null=null,connectionTopology='';
  async function refreshConnections(){
@@ -68,7 +70,7 @@ export default function plugin(bb:BbPluginApi){
  }
  configTimer=setTimeout(refreshConnections,0);
  bb.http.route('GET','/connections',ctx=>ctx.json({servers:[...monitors].map(([serverId,e])=>({serverId,...e.recovery.state}))}));
- async function json(c:RemoteConfig,path:string){const r=await upstream(c,'GET',path);if(r.status>=300)throw Error(`Remote API ${r.status}: GET ${path}`);return JSON.parse(Buffer.from(r.bodyBase64,'base64').toString('utf8'));}
+ async function json(c:RemoteConfig,path:string){const r=await upstream(c,'GET',path);if(r.status>=300)throw new RemoteHttpError(r.status,path);return JSON.parse(Buffer.from(r.bodyBase64,'base64').toString('utf8'));}
  async function primaryExists(id:string){
   try{
    if(id.startsWith('thr_'))await bb.sdk.threads.get({threadId:id});
@@ -131,7 +133,31 @@ export default function plugin(bb:BbPluginApi){
    if(id.startsWith('env_')&&!i.environments.has(id)){const e=await json(c,entityPath(id));if(e.id!==id||e.projectId!==c.projectId)throw Error('Environment outside configured project');i.environments.add(id);if(e.hostId)i.hosts.add(e.hostId);}
   }
  }
- registerAgentReads(bb,createAgentReads({configurations,exclusive,get:json}));
+ const reads=createAgentReads({configurations,exclusive,get:json});
+ const bindings=createBindings(bb,{configurations,reads,exclusive});
+ registerBindingTools(bb,bindings);
+ registerAgentReads(bb,reads,['federation_attach','federation_detach','federation_list_attached']);
+ const watcher=createWatcher(bb,bindings,(c,path,signal)=>upstream(c,'GET',path,null,signal));
+ bb.http.route('GET','/attached',async ctx=>{
+  const threadId=ctx.req.query('threadId');
+  if(!threadId||!/^thr_[a-z0-9]+$/.test(threadId))return ctx.json({bindings:[]},400);
+  try{const thread=await bb.sdk.threads.get({threadId});if(thread.deletedAt!==null)return ctx.json({bindings:[]});
+   const entries=await Promise.all(bindings.own(threadId).filter(b=>b.ownerProjectId===thread.projectId).slice(0,100).map(async b=>{
+    let title:string|null=null,status:string='unavailable';
+    try{const result=await reads.status({serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId});title=result.thread.title;status=result.thread.status??'unknown';}catch{}
+    return {serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId,alias:b.alias,capability:b.capability,title,status};
+   }));
+   return ctx.json({bindings:entries});
+  }catch{return ctx.json({bindings:[]},404);}
+ });
+ bb.http.route('GET','/preview',async ctx=>{
+  const serverId=ctx.req.query('serverId'),projectId=ctx.req.query('projectId'),threadId=ctx.req.query('threadId');
+  try{const result=await reads.status({serverId,projectId,threadId});
+   const escape=(s:unknown)=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]!));
+   const body=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Federation preview</title><style>body{font:16px system-ui;background:#10161d;color:#e9eef4;max-width:45rem;margin:3rem auto;padding:1rem}small{color:#9daebd}article{border:1px solid #405263;border-radius:12px;padding:1.3rem;overflow-wrap:anywhere}</style><article><small>Read-only remote thread preview</small><h1>${escape(result.thread.title??result.source.threadId)}</h1><p>${escape(result.source.serverId)} / ${escape(result.source.projectId)} / ${escape(result.source.threadId)}</p><p>Status: ${escape(result.thread.status)}</p></article>`;
+   return new Response(body,{headers:{'content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",'cache-control':'no-store'}});
+  }catch{return ctx.json({error:'Preview unavailable'},404);}
+ });
  const handoffs=createHandoffs({configurations,selected,exclusive,get:json,
   upload:(c,input)=>monitor(c).run('POST',async signal=>{await assertCurrent(c);return host.call('handoffUpload',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal});}),
   create:(c,body)=>upstream(c,'POST','/api/v1/threads',body),
@@ -226,5 +252,5 @@ export default function plugin(bb:BbPluginApi){
    async onClose(){ended=true;early.length=0;await closeClient(id);},
   };
  });
- bb.onDispose(async()=>{stopped=true;reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
+ bb.onDispose(async()=>{stopped=true;watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
 }

@@ -24,6 +24,12 @@ test('encoded type exemption is limited to one latest-boundary read',()=>{
  for(const query of [stopQuery.replace('limit=1','limit=10'),stopQuery.replace('order=desc','order=asc'),stopQuery+'&types=turn%2Fstarted',stopQuery.replace('turn%2Fstarted%2Csystem%2Fthread%2Finterrupted','client%2Fturn%2Frequested')])assert.equal(classifyRequest('GET',base+query,null,i,true).ok,false,query);
  assert.equal(classifyRequest('POST',base+stopQuery,null,i,true).ok,false);
 });
+test('completion wait has one bounded GET-only encoded event type',()=>{
+ const path='/api/v1/threads/thr_remote/events/wait?type=turn%2Fcompleted&afterSeq=10&waitMs=12000';
+ assert.equal(classifyRequest('GET',path,null,i,false).ok,true);
+ for(const changed of [path.replace('turn%2Fcompleted','system%2Ferror'),path.replace('12000','60000'),path.replace('afterSeq=10','afterSeq=10&afterSeq=0')])assert.equal(classifyRequest('GET',changed,null,i,false).ok,false);
+ assert.equal(classifyRequest('POST',path,null,i,true).ok,false);
+});
 test('plugin RPC refused',()=>assert.equal(classifyRequest('POST','/api/v1/plugins/anything/rpc/run',{threadId:'thr_remote'},i,true).ok,false));
 test('routing does not inspect prompt text',()=>assert.deepEqual(routingIds('/api/v1/threads',{projectId:'proj_remote',input:[{type:'text',text:'host_primary'}]}),['proj_remote']));
 
