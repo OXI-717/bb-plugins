@@ -85,7 +85,7 @@ An owner must explicitly prepare all three matching configurations later:
   host, `authentication: "service-account"`, `tokenSetting: "projectServiceAccounts"`,
   `requireApproval: false`, no credential host, and exactly one named operation
   with empty `references`. Its fixed argv is the installed Python path, `-I`, the
-  installed `native_unlock.py` path and `--automatic`.
+  absolute path to the installed, fixed host-side unlock entrypoint, and `--automatic`.
 - Root-owned unlock authority in the managed host runtime with matching `automaticProfile`, pinned
   manager binary digest, fixed vault/item and existing prepared runtime identity.
   The new field is absent by default. It does not enable any account or executor.

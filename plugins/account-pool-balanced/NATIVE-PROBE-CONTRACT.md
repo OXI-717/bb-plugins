@@ -32,7 +32,8 @@ Google challenge не повторяется. Модельные запросы 
 ## Совместимость и доставка
 
 Нужны обе части: Pooler server+host с nativeProbeCapabilities/nativeProbe и пакет
-управляемой среды хоста с agy_native_probe.py, включённым в immutable receipt. Протокол 1;
+управляемой среды хоста с обработчиком протокола diagnostic v1. Обработчик
+должен входить в immutable receipt. Протокол 1;
 номера выпуска не изменены. Старый host entry/отсутствующий модуль возвращает
 runtime-unavailable до выдачи разрешения. Старый Pooler не принимает diagnostic kind.
 Несогласованная пара отказывает до запуска официального клиента.
