@@ -86,7 +86,7 @@ An owner must explicitly prepare all three matching configurations later:
   `requireApproval: false`, no credential host, and exactly one named operation
   with empty `references`. Its fixed argv is the installed Python path, `-I`, the
   installed `native_unlock.py` path and `--automatic`.
-- Root-owned Fleet unlock authority with matching `automaticProfile`, pinned
+- Root-owned unlock authority in the managed host runtime with matching `automaticProfile`, pinned
   manager binary digest, fixed vault/item and existing prepared runtime identity.
   The new field is absent by default. It does not enable any account or executor.
 
@@ -113,7 +113,7 @@ or same-UID hostile processes. An incompatible installed manager process topolog
 refuses; its real compatibility still needs a separately approved test window.
 
 `task.test.mjs` exercises actual SDK validation/attribution, Pooler consumption and
-Oxi Op server dispatch with synthetic host calls. The companion Fleet integration
+Oxi Op server dispatch with synthetic host calls. The companion host integration
 uses `test/native-task-host.mjs` to dispatch the **actual host handler**, fake
 manager, private Unix channel and existing native supervisor. Set
 `OXI_TEST_OP_SOURCE` to this prepared source directory for that optional test after

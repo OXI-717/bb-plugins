@@ -127,7 +127,7 @@ export function workSummary(
   if (!local)
     return {
       label: "Нужна проверка хоста",
-      reason: "Открой проект: запросим текущую диагностику fleet",
+      reason: "Открой проект: запросим диагностику среды хоста",
       tone: "warning",
     };
   const latest = runs[0];

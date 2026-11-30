@@ -86,9 +86,9 @@ Revoke uses the same binding/fingerprint and expected acceptance ID. A stale
 revoke cannot revoke a replacement record. Restart preserves declarations and
 revocation; malformed persisted records fail closed.
 
-A declaration and its timestamps do **not** prove VPN. Production uses the on-demand Fleet managed CONNECT adapter. Its fixed root-owned
-helper must be installed and independently accepted for the exact runtime. Missing
-helper, permission, timeout or unknown runtime keeps HTTP scope denied. The adapter
+A declaration and its timestamps do **not** prove VPN. Production uses an external
+host-side adapter for on-demand managed CONNECT. Its fixed root-owned helper must
+be installed and independently accepted for the exact runtime. Missing helper, permission, timeout or unknown runtime keeps HTTP scope denied. The adapter
 prepares observations asynchronously before secret access/transport and supplies
 them to the synchronous final fence; it is not an RPC/config setting; it must supply
 independently accepted fail-closed VPN enforcement for the same account, pool
@@ -97,9 +97,8 @@ confirm remote DNS, IPv6 deny, tunnel-loss closure, no direct fallback and the
 actual accepted IPv4 exit. Its observation must be current (maximum thirty
 seconds) and unexpired. Unknown, invalid, absent, mismatched or throwing sources
 deny. A recent receipt file or global Guard readiness cannot implement this
-capability. The Fleet companion tool supplies readback, preflight and isolated
-process checks; current bm4/kz compatibility is unverified because the LW
-management route to those hosts is unavailable. No network path is activated.
+capability. The adapter supplies readback, preflight and isolated process checks.
+Compatibility depends on verification for the exact managed host runtime. No network path is activated.
 
 HTTP acceptance is checked before provider-secret access, at the final metadata
 snapshot and immediately before assigned transport starts (including refresh,

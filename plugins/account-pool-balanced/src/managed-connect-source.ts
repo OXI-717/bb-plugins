@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import type {HttpScopeAcceptance,HttpScopeEnforcementSource} from './http-scope-acceptance.js';
 
 const key=(a:Readonly<HttpScopeAcceptance>)=>JSON.stringify(a);
-/** On-demand Fleet readback. No timer, RPC authority, ambient proxy or fallback. */
+/** On-demand readback from an external host-side adapter. No timer, RPC authority, ambient proxy or fallback. */
 export function createManagedConnectSource(now:()=>number=Date.now):HttpScopeEnforcementSource {
   const observations=new Map<string,{at:number,value:unknown}>();
   const flights=new Map<string,Promise<void>>();
@@ -15,7 +15,7 @@ export function createManagedConnectSource(now:()=>number=Date.now):HttpScopeEnf
     observations.delete(id);
     if(flights.size>=128)return Promise.resolve();
     const flight=new Promise<void>(resolve=>{
-      // This exact root-owned executable is installed by Fleet in the coordinated window.
+      // This exact root-owned executable is provisioned as part of the managed host runtime.
       // Missing helper/sudo permission, timeout and malformed/big output all deny.
       const child=execFile('/usr/bin/sudo',['-n','/usr/local/libexec/pooler-connect-observe'],
         {timeout:8_000,maxBuffer:32_768,env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin'}},(error,stdout)=>{

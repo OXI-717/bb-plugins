@@ -93,7 +93,7 @@ export function ExecutionSettings({ row, onSave }: { row: Row;onSave?:(plan:Mode
         перечислены в сохранённом порядке; движки на паузе пропускаются; строки не означают, что все они работают
         одновременно.
       </p>
-      {!p.local&&<p className="text-xs text-muted-foreground">Сохранение запишет модельный план в репозиторий конфигурации. Хост применит его при следующем fleet-sync; до этого здесь показана сохранённая конфигурация.</p>}
+      {!p.local&&<p className="text-xs text-muted-foreground">Сохранение запишет модельный план в репозиторий конфигурации. Хост применит его при следующей синхронизации; до этого здесь показана сохранённая конфигурация.</p>}
       {(p.local||p.fleetRevision)?<ModelPlanEditor row={row} onSave={onSave}/>:<p className="text-xs text-muted-foreground">Не получена ревизия репозитория конфигурации. Укажите fleetPath в настройках источника и обновите сводку.</p>}
     </Section>
   );
