@@ -1,5 +1,24 @@
 # OXI Federation (experimental)
 
+## Remote threads in the context card and Info tab
+
+When federation is enabled and a server permits agent reads, a live local
+thread shows **Remote threads** even with no bindings. **+ Привязать** opens a
+page-limited picker. Search checks at most four remote pages per request;
+**More** continues at the next remote offset. Selection attaches an existing
+remote thread to that local owner, and × removes only that binding. The UI uses BB's local-origin JSON routes,
+checks the primary SDK thread and project, and reuses the scoped read path;
+these actions send no remote mutation. The server never treats the slot's
+thread ID as an agent tool context.
+
+An attached title opens BB's native thread route only after the installed
+transport has claimed that exact project and thread ID for the configured
+server. Until then it opens a local read-only preview. The picker hides for
+remote, archived, deleted, disabled or unverified local threads. Browser
+origins are enforced by BB's `local` HTTP auth mode; the SDK exposes no
+per-user HTTP principal, so this is a BB-local UI feature rather than
+per-user authorization.
+
 Work with independent BB servers in one ordinary BB thread tree. Each configured remote project keeps its original threads, provider and execution environment. The plugin merges lists, routes HTTP to the owning server, and forwards change notifications into BB's native client. It does not modify BB core, copy conversations or enroll the primary machine on a remote server.
 
 This is an **experimental client transport**, tested against BB 0.46.0/0.46.1 and plugin SDK 0.6.49. It replaces browser `fetch` and the core WebSocket constructor; BB updates can break it. Pin and test upgrades. This is not a native BB multi-server API or a per-user access-control system.

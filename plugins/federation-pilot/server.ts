@@ -138,17 +138,74 @@ export default function plugin(bb:BbPluginApi){
  registerBindingTools(bb,bindings);
  registerAgentReads(bb,reads,['federation_attach','federation_detach','federation_list_attached']);
  const watcher=createWatcher(bb,bindings,(c,path,signal)=>upstream(c,'GET',path,null,signal));
+ async function uiOwner(threadId:string,projectId:string){
+  const owner=await bindings.validateOwner({threadId,projectId});
+  // The SDK resolves only primary threads. The UI slot's IDs are selectors,
+  // never authority to mutate a remote or a virtual sidebar entry.
+  const all=await configurations();
+  const servers=all.enabled?all.servers.filter(c=>c.enabled&&c.allowAgentReads):[];
+  return {owner,servers};
+ }
+ const uiBody=z.object({ownerThreadId:z.string().regex(/^thr_[a-z0-9]+$/),ownerProjectId:z.string().regex(/^proj_[a-z0-9]+$/),serverId:z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),projectId:z.string().regex(/^proj_[a-z0-9]+$/),threadId:z.string().regex(/^thr_[a-z0-9]+$/),alias:z.string().trim().min(1).max(80).optional()}).strict();
+ async function mutation(ctx:any,kind:'attach'|'detach'){
+  const contentType=ctx.req.header('content-type')??'';
+  if(!/^application\/json(?:\s*;|\s*$)/i.test(contentType))return ctx.json({error:'JSON required'},415);
+  const length=Number(ctx.req.header('content-length')??0);
+  if(length>2048)return ctx.json({error:'Request too large'},413);
+  let input;try{const raw=await ctx.req.text();if(raw.length>2048)throw Error();input=uiBody.parse(JSON.parse(raw));}catch{return ctx.json({error:'Invalid request'},400);}
+  try{
+   const {servers}=await uiOwner(input.ownerThreadId,input.ownerProjectId);
+   if(!servers.some(c=>c.serverId===input.serverId&&c.projectId===input.projectId))return ctx.json({error:'Remote scope unavailable'},403);
+   const context={threadId:input.ownerThreadId,projectId:input.ownerProjectId};
+   const target={serverId:input.serverId,projectId:input.projectId,threadId:input.threadId};
+   const result=kind==='attach'?await bindings.attach({...target,...(input.alias?{alias:input.alias}:{})},context):await bindings.detach(target,context);
+   // A change of owner or scope while awaiting remote reads cannot return success.
+   const now=await uiOwner(input.ownerThreadId,input.ownerProjectId);
+   if(!now.servers.some(c=>c.serverId===input.serverId&&c.projectId===input.projectId))return ctx.json({error:'Remote scope changed'},409);
+   return ctx.json(result);
+  }catch(e){return ctx.json({error:e instanceof ReadError?e.message:'Binding unavailable or owner invalid'},e instanceof ReadError?403:503);}
+ }
+ bb.http.route('POST','/attach',ctx=>mutation(ctx,'attach'),{auth:'local'});
+ bb.http.route('POST','/detach',ctx=>mutation(ctx,'detach'),{auth:'local'});
+ bb.http.route('GET','/candidates',async ctx=>{
+  const ownerThreadId=ctx.req.query('ownerThreadId')??'',ownerProjectId=ctx.req.query('ownerProjectId')??'';
+  const serverId=ctx.req.query('serverId')??'',offset=Number(ctx.req.query('offset')??0);
+  const search=(ctx.req.query('q')??'').trim().toLocaleLowerCase();
+  if(!Number.isInteger(offset)||offset<0||offset>1000||search.length>80)return ctx.json({error:'Invalid page'},400);
+  try{
+   const {servers}=await uiOwner(ownerThreadId,ownerProjectId);
+   const choices=servers.map(c=>({serverId:c.serverId,projectId:c.projectId,label:c.label}));
+   if(!serverId)return ctx.json({servers:choices,threads:[],nextOffset:null});
+   const choice=choices.find(c=>c.serverId===serverId);if(!choice)return ctx.json({error:'Remote scope unavailable'},403);
+   let cursor=offset,more=false,found:Array<{id:string,title:string|null,status:string|null}>=[];
+   // Search at most four bounded pages per request. The cursor remains the
+   // remote offset, so an incomplete search can continue without replay.
+   for(let pageNumber=0;pageNumber<(search?4:1);pageNumber++){
+    const page=await reads.list({serverId,projectId:choice.projectId,offset:cursor,limit:25,archived:false});
+    found.push(...page.threads.filter(t=>!search||`${t.title??''} ${t.id}`.toLocaleLowerCase().includes(search)));
+    cursor=page.nextOffset;more=page.mayHaveMore;
+    if(!more||found.length>=25)break;
+   }
+   const now=await uiOwner(ownerThreadId,ownerProjectId);
+   if(!now.servers.some(c=>c.serverId===serverId&&c.projectId===choice.projectId))return ctx.json({error:'Remote scope changed'},409);
+   const attached=new Set(bindings.own(ownerThreadId).filter(b=>b.ownerProjectId===ownerProjectId).map(b=>`${b.serverId}/${b.projectId}/${b.remoteThreadId}`));
+   return ctx.json({servers:choices,threads:found.filter(t=>!attached.has(`${serverId}/${choice.projectId}/${t.id}`)).map(t=>({serverId,projectId:choice.projectId,threadId:t.id,title:t.title,status:t.status})),nextOffset:more?cursor:null});
+  }catch(e){return ctx.json({error:e instanceof ReadError?e.message:'Candidates unavailable'},e instanceof ReadError?403:503);}
+ },{auth:'local'});
  bb.http.route('GET','/attached',async ctx=>{
   const threadId=ctx.req.query('threadId');
-  if(!threadId||!/^thr_[a-z0-9]+$/.test(threadId))return ctx.json({bindings:[]},400);
-  try{const thread=await bb.sdk.threads.get({threadId});if(thread.deletedAt!==null)return ctx.json({bindings:[]});
-   const entries=await Promise.all(bindings.own(threadId).filter(b=>b.ownerProjectId===thread.projectId).slice(0,100).map(async b=>{
+  const projectId=ctx.req.query('projectId');
+  if(!threadId||!projectId)return ctx.json({bindings:[],eligible:false},400);
+  try{const {servers}=await uiOwner(threadId,projectId);if(!servers.length)return ctx.json({bindings:[],eligible:false});
+   const thread=await bb.sdk.threads.get({threadId});
+   const entries=await Promise.all(bindings.own(threadId).filter(b=>b.ownerProjectId===thread.projectId&&servers.some(c=>c.serverId===b.serverId&&c.projectId===b.projectId)).slice(0,100).map(async b=>{
     let title:string|null=null,status:string='unavailable',error:string|null=null;
     try{const result=await reads.status({serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId});title=result.thread.title;status=result.thread.status??'unknown';}catch(e){error=e instanceof ReadError?e.code:'federation_read_unavailable';}
     return {serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId,alias:b.alias,capability:b.capability,title,status,error};
    }));
-   return ctx.json({bindings:entries});
-  }catch{return ctx.json({bindings:[]},404);}
+   await uiOwner(threadId,projectId);
+   return ctx.json({bindings:entries,eligible:true});
+  }catch{return ctx.json({bindings:[],eligible:false},404);}
  });
  bb.http.route('GET','/preview',async ctx=>{
   const serverId=ctx.req.query('serverId'),projectId=ctx.req.query('projectId'),threadId=ctx.req.query('threadId');

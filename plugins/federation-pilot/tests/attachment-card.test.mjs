@@ -2,26 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {createElement as h,act} from 'react';
-import {createRoot} from 'react-dom/client';
-import {FederationInfoRows,previewHref} from '../attachment-card.mjs';
-import {installTestPluginRuntime} from '@get-bb/plugin-sdk/testing/app';
+import {FederationInfoRows,previewHref,threadHref,navigationHref} from '../attachment-card.mjs';
+import {renderSlot} from '@get-bb/plugin-sdk/testing/app';
 const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
-test('thread switch clears previous rows before a new response; unsupported and errors are explicit',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});
- globalThis.window=dom.window;globalThis.document=dom.window.document;globalThis.IS_REACT_ACT_ENVIRONMENT=true;
- installTestPluginRuntime();
- const pending=[];globalThis.fetch=async url=>new Promise(resolve=>pending.push({url,resolve}));
- const root=createRoot(document.getElementById('root'));
+test('empty enabled row, bounded picker, attach and detach, then owner switch clears state',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});globalThis.window=dom.window;globalThis.document=dom.window.document;globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ const calls=[];let attached=[];globalThis.fetch=async(url,options={})=>{calls.push({url,options});let data;
+  if(url.includes('/candidates'))data=url.includes('serverId=')?{servers:[],threads:[{serverId:'demo',projectId:'proj_remote',threadId:'thr_remote',title:'Synthetic',status:'idle'}],nextOffset:null}:{servers:[{serverId:'demo',projectId:'proj_remote',label:'Demo'}],threads:[],nextOffset:null};
+  else if(url.includes('/attached?'))data={bindings:attached,eligible:!url.includes('thr_other')};
+  else if(url.endsWith('/attach')){attached=[{serverId:'demo',projectId:'proj_remote',threadId:'thr_remote',title:'Synthetic',status:'idle',capability:'supported'}];data={binding:attached[0]};}
+  else if(url.includes('/detach')){attached=[];data={detached:true};}
+  else data={bindings:attached,eligible:true};
+  return {ok:true,json:async()=>data};
+ };
+ let slot;
  try{
-  await act(async()=>{root.render(h(FederationInfoRows,{threadId:'thr_first'}));});
-  assert.match(pending[0].url,/thr_first/);
-  await act(async()=>{pending.shift().resolve({ok:true,json:async()=>({bindings:[{serverId:'demo',projectId:'proj_demo',threadId:'thr_remote',title:'First thread',status:'idle',capability:'unsupported'}]})});await flush();});
-  assert.match(document.body.textContent,/watch unsupported/);
-  await act(async()=>{root.render(h(FederationInfoRows,{threadId:'thr_second'}));});
-  assert.doesNotMatch(document.body.textContent,/First thread/);
-  await act(async()=>{pending.shift().resolve({ok:false,status:503});await flush();});
-  assert.match(document.body.textContent,/Unavailable: Attachment status unavailable \(503\)/);
-  assert.doesNotMatch(document.body.textContent,/First thread/);
-  assert.match(previewHref({serverId:'demo',projectId:'proj_demo',threadId:'thr_remote'}),/^\/api\/v1\/plugins\/federation-pilot\/http\/preview\?/);
- }finally{await act(async()=>root.unmount());dom.window.close();delete globalThis.window;delete globalThis.document;delete globalThis.fetch;}
+  slot=renderSlot({component:FederationInfoRows},{threadId:'thr_owner',projectId:'proj_owner'});
+  await act(async()=>{await flush();});
+  await new Promise(r=>setTimeout(r,30));
+  await act(async()=>{await flush();});
+  assert.match(document.body.textContent,/Remote threads.*Привязать/);
+  await act(async()=>document.querySelector('button').click());
+  await act(async()=>{await new Promise(r=>setTimeout(r,220));await flush();});
+  assert.match(document.body.textContent,/Synthetic · idle/);
+  await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Synthetic · idle')).click();await flush();});
+  assert.match(document.body.textContent,/watching/);
+  window.__federationPilot={state:{servers:[{serverId:'demo',projectId:'proj_remote'}]},knownRemoteIds:()=>['proj_remote','thr_remote'],conflicts:new Set()};
+  await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('watching')).click();});
+  assert.deepEqual(slot.inspection.navigateCalls.at(-1),{method:'toThread',threadId:'thr_remote'});
+  const beforeDetach=slot.inspection.navigateCalls.length;
+  await act(async()=>{document.querySelector('[aria-label="Detach Synthetic"]').click();await flush();});
+  assert.equal(slot.inspection.navigateCalls.length,beforeDetach);
+  assert.doesNotMatch(document.body.textContent,/watching/);
+  assert.equal(calls.filter(c=>c.options.method==='POST').length,2);
+  await act(async()=>{slot.rerender(h(FederationInfoRows,{threadId:'thr_other',projectId:'proj_owner'}));await flush();});
+  assert.doesNotMatch(document.body.textContent,/Synthetic/);
+  assert.doesNotMatch(document.body.textContent,/Remote threads/);
+  assert.equal(calls.at(-1).url.includes('thr_other'),true);
+ }finally{slot?.unmount();dom.window.close();delete globalThis.window;delete globalThis.document;delete globalThis.fetch;}
+});
+test('native route requires proven transport ownership; fallback stays local',()=>{
+ const b={serverId:'demo',projectId:'proj_remote',threadId:'thr_remote'};
+ const win={__federationPilot:{state:{servers:[{serverId:'demo',projectId:'proj_remote'}]},knownRemoteIds:()=>['proj_remote','thr_remote'],conflicts:new Set()}};
+ assert.equal(navigationHref(b,win),threadHref(b));
+ win.__federationPilot.conflicts.add('thr_remote');assert.equal(navigationHref(b,win),previewHref(b));
+ assert.match(previewHref(b),/^\/api\/v1\/plugins\/federation-pilot\/http\/preview\?/);
 });

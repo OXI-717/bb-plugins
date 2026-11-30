@@ -9,7 +9,7 @@ function harness(store=new Map()){
  const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{};
- const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
+ const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner')return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null};if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(':memory:');db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
  const bb={rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:()=>{}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
@@ -31,8 +31,36 @@ function harness(store=new Map()){
   const url=`http://primary.invalid${path}`;
   return routes.get(`${method} ${path}`)({req:{json:async()=>body,url,raw:new Request(url,{method,...(method==='POST'?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {setProbe:fn=>onProbe=fn,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ async function uiRequest(method,path,body,contentType='application/json'){
+  const url=new URL(path,'http://primary.invalid');
+  const raw=body===undefined?'':JSON.stringify(body);
+  return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
+ }
+ return {setProbe:fn=>onProbe=fn,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
+test('registered UI routes require a real local owner and scoped read permission; attach and detach never POST remotely',async()=>{
+ const h=harness();try{
+  const owner='ownerThreadId=thr_owner&ownerProjectId=proj_owner';
+  const input={ownerThreadId:'thr_owner',ownerProjectId:'proj_owner',serverId:'alpha',projectId:'proj_alpha',threadId:'thr_alpha'};
+  assert.equal((await h.uiRequest('GET',`/candidates?${owner}`)).status,200);
+  assert.equal((await h.uiRequest('POST','/attach',input)).status,403);
+  h.remotes[0].allowAgentReads=true;h.config.servers=JSON.stringify(h.remotes);
+  assert.equal((await h.uiRequest('POST','/attach',{...input,ownerThreadId:'thr_remote'})).status,503);
+  assert.equal((await h.uiRequest('POST','/attach',{...input,ownerProjectId:'proj_wrong'})).status,403);
+  assert.equal((await h.uiRequest('POST','/attach',input,'text/plain')).status,415);
+  const candidates=await(await h.uiRequest('GET',`/candidates?${owner}&serverId=alpha&offset=0`)).json();
+  assert.equal(candidates.threads[0].threadId,'thr_alpha');
+  const searched=await(await h.uiRequest('GET',`/candidates?${owner}&serverId=alpha&offset=0&q=Saved`)).json();
+  assert.equal(searched.threads[0].title,'Saved thread');
+  assert.equal((await h.uiRequest('GET',`/candidates?${owner}&serverId=alpha&offset=0&q=${'x'.repeat(81)}`)).status,400);
+  const attached=await h.uiRequest('POST','/attach',input);assert.equal(attached.status,200);
+  const listed=await(await h.uiRequest('GET','/attached?threadId=thr_owner&projectId=proj_owner')).json();
+  assert.equal(listed.eligible,true);assert.equal(listed.bindings.length,1);
+  assert.equal((await h.uiRequest('POST','/detach',input)).status,200);
+  assert.equal((await(await h.uiRequest('GET','/attached?threadId=thr_owner&projectId=proj_owner')).json()).bindings.length,0);
+  assert.ok(h.calls.every(c=>c.method==='GET'||c.method==='connect'||c.method==='reconcile'),'UI route did not send a remote mutation');
+ }finally{await h.dispose();}
+});
 const send=(id='thr_alpha')=>({serverId:'alpha',method:'POST',path:`/api/v1/threads/${id}/send`,body:'{"input":"private text"}'});
 
 test('registered image route uses the selected bridge and actual primary/neighbor ownership gates',async()=>{
