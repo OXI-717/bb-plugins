@@ -63,3 +63,28 @@ test('unsupported desc is explicit; 403, 5xx, malformed and ignored order never 
  const bad=fixture();bad.enable();bad.events([{threadId:'thr_alpha',seq:2},{threadId:'thr_alpha',seq:1}]);await assert.rejects(bad.reads.tail(target),/descending event/);
  const wrong=fixture();wrong.enable();wrong.events([{threadId:'thr_other',seq:2}]);await assert.rejects(wrong.reads.tail(target),/identity/);
 });
+test('one-row earliest response is unknown and cannot establish an attach baseline',async()=>{
+ const h=fixture();h.enable();h.events([{threadId:'thr_alpha',seq:1}]);
+ const result=await h.reads.tail({...target,limit:1});
+ assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(result.nextBeforeSeq,null);
+});
+test('a server ignoring beforeSeq cannot claim descending capability',async()=>{
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const paths=[];const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
+  paths.push(path);
+  return path.includes('/events?')?[{threadId:'thr_alpha',seq:3},{threadId:'thr_alpha',seq:2}]:{id:'thr_alpha',projectId:'proj_alpha'};
+ }});
+ const result=await reads.tail({...target,limit:1});
+ assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(paths.filter(p=>p.includes('/events?')).length,2);
+});
+test('an old descending slice cannot masquerade as the latest baseline',async()=>{
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const paths=[];const event=seq=>({threadId:'thr_alpha',seq});
+ const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
+  paths.push(path);if(!path.includes('/events?'))return {id:'thr_alpha',projectId:'proj_alpha'};
+  const u=new URL(path,'http://remote.invalid');if(u.searchParams.has('afterSeq'))return [event(3)];
+  if(u.searchParams.has('beforeSeq'))return [event(1)];return [event(2),event(1)];
+ }});
+ const result=await reads.tail({...target,limit:1});assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);
+ assert.equal(paths.filter(p=>p.includes('/events?')).length,3);
+});

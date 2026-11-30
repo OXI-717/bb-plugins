@@ -21,13 +21,17 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.0.0",
+    "esbuild": "^0.25.12",
     "jsdom": "^26.1.0",
     "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "typescript": "^5.7.0"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "preview:build": "esbuild preview/fixture.mjs --bundle --format=esm --platform=browser --outfile=preview/main.js --alias:@get-bb/plugin-sdk/app=./preview/sdk-fixture.mjs",
     "test:policy": "node --experimental-strip-types policy.test.ts",
     "test": "node --experimental-strip-types policy.test.ts && node --test tests/*.test.mjs"
   },

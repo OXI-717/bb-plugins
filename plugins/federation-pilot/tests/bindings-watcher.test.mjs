@@ -62,3 +62,67 @@ test('confirmed unsupported event wait degrades without replay or a local send',
  const w=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(20);w.dispose();
  assert.equal(f.bindings.rows()[0].capability,'watch-unsupported');assert.equal(f.sent.length,0);f.db.close();
 });
+test('root completion after a distinct nested start is notified, nested completion is refused',async()=>{
+ const f=fixture();await f.bindings.attach(f.remote,f.owner);
+ const body=x=>({status:200,bodyBase64:Buffer.from(JSON.stringify(x)).toString('base64')});
+ let provider='provider_root';
+ const request=async(_c,path)=>path.includes('/events/wait')?body({threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status:'completed',providerThreadId:provider}}):path.includes('/events?')?body([
+  {threadId:'thr_remote',seq:10,type:'turn/started',data:{providerThreadId:'provider_nested',parentToolCallId:'tool_one'}},
+  {threadId:'thr_remote',seq:9,type:'turn/started',data:{providerThreadId:'provider_root'}}
+ ]):body({id:'thr_remote',projectId:'proj_remote',status:'idle',title:'Synthetic'});
+ const w=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(30);w.dispose();assert.equal(f.sent.length,1);
+ f.db.close();
+ const n=fixture();await n.bindings.attach(n.remote,n.owner);provider='provider_nested';
+ const v=createWatcher(n.bb,n.bindings,request,{intervalMs:5});await delay(30);v.dispose();assert.equal(n.sent.length,0);n.db.close();
+});
+test('detach and reattach invalidates a stale event claim and in-flight watcher',async()=>{
+ const f=fixture();await f.bindings.attach(f.remote,f.owner);const stale=f.bindings.rows()[0];
+ let release;const waiting=new Promise(resolve=>{release=resolve;});
+ const body=x=>({status:200,bodyBase64:Buffer.from(JSON.stringify(x)).toString('base64')});
+ const request=async(_c,path)=>path.includes('/events/wait')?waiting:path.includes('/events?')?body([{threadId:'thr_remote',seq:9,type:'turn/started',data:{providerThreadId:'provider_root'}}]):body({id:'thr_remote',projectId:'proj_remote',status:'idle',title:'Synthetic'});
+ const watcher=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(15);
+ await f.bindings.detach(f.remote,f.owner);f.setSeq(11);await f.bindings.attach(f.remote,f.owner);
+ assert.notEqual(f.bindings.rows()[0].bindingEpoch,stale.bindingEpoch);
+ assert.equal(f.bindings.claim(stale,11),false);
+ release(body({threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status:'completed',providerThreadId:'provider_root'}}));
+ await delay(15);watcher.dispose();assert.equal(f.sent.length,0);f.db.close();
+});
+test('five bound remote groups all receive a request with maxConcurrent four',async()=>{
+ const f=fixture();for(let i=0;i<5;i++)await f.bindings.attach({...f.remote,threadId:`thr_remote${i}`},f.owner);
+ const seen=new Set();const request=async(_c,path)=>{
+  if(path.includes('/events/wait')){seen.add(path.match(/threads\/(thr_[a-z0-9]+)/)[1]);await delay(8);return {status:204,bodyBase64:''};}
+  throw Error('unexpected request');
+ };
+ const watcher=createWatcher(f.bb,f.bindings,request,{intervalMs:2,maxConcurrent:4});await delay(100);watcher.dispose();
+ assert.equal(seen.size,5);f.db.close();
+});
+test('unknown tail baseline persists a disabled binding and performs no watch request',async()=>{
+ const f=fixture();const disabled=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'unknown',events:[]}),status:async()=>({thread:{id:'thr_remote',projectId:'proj_remote'}})}});
+ const result=await disabled.attach(f.remote,f.owner);assert.equal(result.capability,'unknown');assert.equal(result.binding.watchCursor,0);
+ const watcher=createWatcher(f.bb,disabled,f.request,{intervalMs:5});await delay(25);watcher.dispose();assert.equal(f.requests.length,0);assert.equal(f.sent.length,0);f.db.close();
+});
+test('ambiguous reused provider ID, failed nested turn and interrupted nested turn never notify',async()=>{
+ for(const status of ['completed','failed','interrupted']){
+  const f=fixture();await f.bindings.attach(f.remote,f.owner);
+  const body=x=>({status:200,bodyBase64:Buffer.from(JSON.stringify(x)).toString('base64')});
+  const request=async(_c,path)=>path.includes('/events/wait')?body({threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status,providerThreadId:'provider_root'}}):path.includes('/events?')?body([
+   {threadId:'thr_remote',seq:10,type:'turn/started',data:{providerThreadId:'provider_root',parentToolCallId:'tool_one'}},
+   {threadId:'thr_remote',seq:9,type:'turn/started',data:{providerThreadId:'provider_root'}}
+  ]):body({id:'thr_remote',projectId:'proj_remote',status:'idle',title:'Synthetic'});
+  const watcher=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(25);watcher.dispose();assert.equal(f.sent.length,0,status);f.db.close();
+ }
+});
+test('matching root failed and interrupted outcomes notify once each',async()=>{
+ for(const status of ['failed','interrupted']){
+  const f=fixture();await f.bindings.attach(f.remote,f.owner);
+  const body=x=>({status:200,bodyBase64:Buffer.from(JSON.stringify(x)).toString('base64')});
+  const request=async(_c,path)=>path.includes('/events/wait')?body({threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status,providerThreadId:'provider_root'}}):path.includes('/events?')?body([{threadId:'thr_remote',seq:9,type:'turn/started',data:{providerThreadId:'provider_root'}}]):body({id:'thr_remote',projectId:'proj_remote',status:'idle',title:'Synthetic'});
+  const watcher=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(25);watcher.dispose();assert.equal(f.sent.length,1,status);assert.match(f.sent[0].input[0].text,new RegExp(status));f.db.close();
+ }
+});
+test('providerless failed root needs a unique root start and remote error status',async()=>{
+ const f=fixture();await f.bindings.attach(f.remote,f.owner);
+ const body=x=>({status:200,bodyBase64:Buffer.from(JSON.stringify(x)).toString('base64')});
+ const request=async(_c,path)=>path.includes('/events/wait')?body({threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status:'failed',providerThreadId:null}}):path.includes('/events?')?body([{threadId:'thr_remote',seq:9,type:'turn/started',data:{providerThreadId:null}}]):body({id:'thr_remote',projectId:'proj_remote',status:'error',title:'Synthetic'});
+ const watcher=createWatcher(f.bb,f.bindings,request,{intervalMs:5});await delay(25);watcher.dispose();assert.equal(f.sent.length,1);f.db.close();
+});

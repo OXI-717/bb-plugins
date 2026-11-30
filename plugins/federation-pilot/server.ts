@@ -7,7 +7,7 @@ import {hostContract,hostSignals,requestSchema} from './contract.ts';
 import {classifyRequest,routingIds,type Inventory} from './policy.ts';
 import {parseServers,publicServer,type RemoteConfig} from './configuration.ts';
 import {assertExclusive,entityPath,PrimaryCollisionError} from './ownership.ts';
-import {createAgentReads,registerAgentReads,RemoteHttpError} from './agent-read.ts';
+import {createAgentReads,registerAgentReads,RemoteHttpError,ReadError} from './agent-read.ts';
 import {createBindings,registerBindingTools} from './bindings.ts';
 import {createWatcher} from './watcher.ts';
 import {registerImageRoutes} from './image-routes.ts';
@@ -143,9 +143,9 @@ export default function plugin(bb:BbPluginApi){
   if(!threadId||!/^thr_[a-z0-9]+$/.test(threadId))return ctx.json({bindings:[]},400);
   try{const thread=await bb.sdk.threads.get({threadId});if(thread.deletedAt!==null)return ctx.json({bindings:[]});
    const entries=await Promise.all(bindings.own(threadId).filter(b=>b.ownerProjectId===thread.projectId).slice(0,100).map(async b=>{
-    let title:string|null=null,status:string='unavailable';
-    try{const result=await reads.status({serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId});title=result.thread.title;status=result.thread.status??'unknown';}catch{}
-    return {serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId,alias:b.alias,capability:b.capability,title,status};
+    let title:string|null=null,status:string='unavailable',error:string|null=null;
+    try{const result=await reads.status({serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId});title=result.thread.title;status=result.thread.status??'unknown';}catch(e){error=e instanceof ReadError?e.code:'federation_read_unavailable';}
+    return {serverId:b.serverId,projectId:b.projectId,threadId:b.remoteThreadId,alias:b.alias,capability:b.capability,title,status,error};
    }));
    return ctx.json({bindings:entries});
   }catch{return ctx.json({bindings:[]},404);}

@@ -11,26 +11,37 @@ const safeTitle=(value:unknown)=>typeof value==='string'?value.replace(/[\r\n\t<
 const validEvent=(e:any,b:Binding,after:number)=>e&&e.threadId===b.remoteThreadId&&Number.isSafeInteger(e.seq)&&e.seq>after&&e.type==='turn/completed'&&e.data?.threadId===b.remoteThreadId&&['completed','failed','interrupted'].includes(e.data?.status);
 export function createWatcher(bb:BbPluginApi,bindings:ReturnType<typeof createBindings>,request:(c:RemoteConfig,path:string,signal:AbortSignal)=>Promise<Raw>,options:{intervalMs?:number,maxConcurrent?:number}={}){
  const intervalMs=options.intervalMs??2000,maxConcurrent=options.maxConcurrent??4;
- const jobs=new Map<string,{controller:AbortController,promise:Promise<void>,fingerprint:string}>();
+ const jobs=new Map<string,{controller:AbortController,promise:Promise<void>,fingerprint:string,epochs:string}>();
  const retry=new Map<string,{failures:number,nextAt:number}>();
- let timer:ReturnType<typeof setTimeout>|null=null,disposed=false;
+ let timer:ReturnType<typeof setTimeout>|null=null,disposed=false,nextGroup=0;
  const decode=(r:Raw)=>r.status===204?null:JSON.parse(Buffer.from(r.bodyBase64,'base64').toString('utf8'));
  async function checked(c:RemoteConfig,path:string,signal:AbortSignal){signal.throwIfAborted();const r=await request(c,path,signal);signal.throwIfAborted();if(r.status!==200&&r.status!==204)throw new WatchHttpError(r.status);return decode(r);}
  async function rootStart(c:RemoteConfig,b:Binding,e:any,signal:AbortSignal){
-  const p=`/api/v1/threads/${b.remoteThreadId}/events?order=desc&limit=1&beforeSeq=${e.seq}&types=turn/started`;
-  const rows=await checked(c,p,signal);
-  if(!Array.isArray(rows)||rows.length>1)return false;
-  const start=rows[0];
-  if(start?.threadId!==b.remoteThreadId||start?.type!=='turn/started'||start.data?.parentToolCallId!==undefined)return false;
-  if(typeof e.data.providerThreadId==='string')return start.data.providerThreadId===e.data.providerThreadId;
-  if(e.data.providerThreadId===null&&e.data.status==='failed'){
+  const provider=e.data.providerThreadId;
+  if(typeof provider!=='string'&&!(provider===null&&e.data.status==='failed'))return false;
+  let before=e.seq,root=0,nested=0;
+  // A bounded search for the matching start. A nested start after the root
+  // must not hide it; a reused provider ID is ambiguous and fails closed.
+  for(let page=0;page<2;page++){
+   const p=`/api/v1/threads/${b.remoteThreadId}/events?order=desc&limit=100&beforeSeq=${before}&types=turn/started`;
+   const rows=await checked(c,p,signal);
+   if(!Array.isArray(rows)||rows.length>100)return false;
+   for(const start of rows){
+    if(start?.threadId!==b.remoteThreadId||start.type!=='turn/started'||!Number.isSafeInteger(start.seq)||start.seq>=before)return false;
+    before=start.seq;
+    if(start.data?.providerThreadId===provider){if(start.data.parentToolCallId===undefined)root++;else nested++;}
+   }
+   if(rows.length<100)break;
+  }
+  if(root===1&&nested===0){
+   if(typeof provider==='string')return true;
    const thread=await checked(c,`/api/v1/threads/${b.remoteThreadId}`,signal);
    return thread?.id===b.remoteThreadId&&thread.projectId===b.projectId&&thread.status==='error';
   }
   return false;
  }
  async function notify(b:Binding,e:any,signal:AbortSignal){
-  const current=bindings.same(b);if(!current||current.watchCursor>=e.seq||current.configFingerprint!==b.configFingerprint)return;
+  const current=bindings.same(b);if(!current||current.watchCursor>=e.seq||current.bindingEpoch!==b.bindingEpoch||current.configFingerprint!==b.configFingerprint)return;
   const c=await bindings.validateBinding(current);
   const owner=await bindings.validateOwner({threadId:current.localOwnerThreadId,projectId:current.ownerProjectId});
   const remote=await checked(c,`/api/v1/threads/${b.remoteThreadId}`,signal);
@@ -68,7 +79,7 @@ export function createWatcher(bb:BbPluginApi,bindings:ReturnType<typeof createBi
   if(!validEvent(event,reference,min))throw Error('Malformed remote completion event');
   const root=await rootStart(c,reference,event,signal);
   for(const previous of group){
-   const b=bindings.same(previous);if(!b||b.watchCursor>=event.seq)continue;
+   const b=bindings.same(previous);if(!b||b.bindingEpoch!==previous.bindingEpoch||b.watchCursor>=event.seq)continue;
    if(root)await notify(b,event,signal);
    bindings.cursor(b,event.seq);
   }
@@ -79,10 +90,14 @@ export function createWatcher(bb:BbPluginApi,bindings:ReturnType<typeof createBi
   for(const b of bindings.rows())if(b.capability==='supported'){
    const k=identity(b);const arr=groups.get(k)??[];arr.push(b);groups.set(k,arr);
   }
-  for(const [k,j]of jobs){const current=groups.get(k)?.[0];if(!current||current.configFingerprint!==j.fingerprint){j.controller.abort();jobs.delete(k);retry.delete(k);}else void bindings.matchesConfig(current).then(ok=>{if(!ok){j.controller.abort();jobs.delete(k);retry.delete(k);}});}
-  for(const [k,group]of groups){
+  for(const [k,j]of jobs){const current=groups.get(k)?.[0],epochs=groups.get(k)?.map(b=>b.bindingEpoch).sort().join(',');if(!current||current.configFingerprint!==j.fingerprint||epochs!==j.epochs){j.controller.abort();jobs.delete(k);retry.delete(k);}else void bindings.matchesConfig(current).then(ok=>{if(!ok){j.controller.abort();jobs.delete(k);retry.delete(k);}});}
+  const candidates=[...groups.entries()];
+  const startIndex=nextGroup;
+  for(let step=0;step<candidates.length;step++){
+   const [k,group]=candidates[(startIndex+step)%candidates.length];
    const existing=jobs.get(k);if(existing||jobs.size>=maxConcurrent||Date.now()<(retry.get(k)?.nextAt??0))continue;
-   const controller=new AbortController();const job={controller,promise:Promise.resolve(),fingerprint:group[0].configFingerprint};
+   nextGroup=(startIndex+step+1)%candidates.length;
+   const controller=new AbortController();const job={controller,promise:Promise.resolve(),fingerprint:group[0].configFingerprint,epochs:group.map(b=>b.bindingEpoch).sort().join(',')};
    job.promise=cycle(group,controller.signal).then(()=>{retry.delete(k);},()=>{if(!controller.signal.aborted){const failures=(retry.get(k)?.failures??0)+1;retry.set(k,{failures,nextAt:Date.now()+Math.min(60000,1000*2**Math.min(failures,6))});}}).finally(()=>{if(jobs.get(k)===job)jobs.delete(k);});
    jobs.set(k,job);
   }

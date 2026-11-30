@@ -94,7 +94,30 @@ export function createAgentReads(deps:Dependencies){
    if(!Array.isArray(events)||events.length>wireLimit)throw new ReadError('federation_read_response','Invalid descending event page.');
    let previous=args.beforeSeq??Number.MAX_SAFE_INTEGER;
    for(const event of events){if(!Number.isSafeInteger(event?.seq)||event.seq<1||event.seq>=previous||event.threadId!==args.threadId)throw new ReadError('federation_read_response','Invalid descending event identity or sequence.');previous=event.seq;}
+   // A single row cannot establish ordering: a legacy server may silently
+   // return the first ascending event. Prove both order and exclusive cursor
+   // with one bounded predecessor query. Unknown never supplies a baseline.
+   let proven=events.length>=2;
+   if(proven){
+    const probeSeq=events[0].seq;
+    const probeQuery=new URLSearchParams({order:'desc',limit:'1',beforeSeq:String(probeSeq)});
+    let probe:any[];
+    try{probe=await get(c,`/api/v1/threads/${args.threadId}/events?${probeQuery}`,signal);}
+    catch(e){if(e instanceof RemoteHttpError&&(e.status===400||e.status===404))proven=false;else throw e;probe=[];}
+    if(!Array.isArray(probe)||probe.length!==1||probe[0]?.threadId!==args.threadId||probe[0]?.seq!==events[1].seq)proven=false;
+   }
+   if(proven&&args.beforeSeq===undefined){
+    // The first descending row must also be the latest. A legacy endpoint
+    // can return an old descending slice while ignoring the requested limit.
+    const newest=events[0].seq;
+    const afterQuery=new URLSearchParams({order:'asc',limit:'1',afterSeq:String(newest)});
+    let later:any[];
+    try{later=await get(c,`/api/v1/threads/${args.threadId}/events?${afterQuery}`,signal);}
+    catch(e){if(e instanceof RemoteHttpError&&(e.status===400||e.status===404))proven=false;else throw e;later=[];}
+    if(!Array.isArray(later)||later.length!==0)proven=false;
+   }
    const thread=await member(c,args.threadId,signal);
+   if(!proven)return {source:source(c,args.threadId),thread:brief(thread),events:[],nextBeforeSeq:null,mayHaveMore:false,capability:'unknown',degraded:'Descending order and exclusive beforeSeq could not be established with bounded queries; no tail or watch baseline is available.'};
    const result={source:source(c,args.threadId),thread:brief(thread),events:[] as any[],nextBeforeSeq:null as number|null,mayHaveMore:events.length>=args.limit,capability:'supported',degraded:null as string|null};
    for(const event of events.slice(0,args.limit)){result.events.push(event);result.nextBeforeSeq=event.seq;if(bytes(result)>OUTPUT_LIMIT){result.events.pop();result.nextBeforeSeq=result.events.at(-1)?.seq??null;result.mayHaveMore=true;break;}}
    if(events.length&&!result.events.length)throw new ReadError('federation_event_too_large','One event exceeds the output limit; open the original BB.');
