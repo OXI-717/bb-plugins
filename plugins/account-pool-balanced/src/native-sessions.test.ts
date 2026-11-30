@@ -30,6 +30,33 @@ it('classifies queued and expired leases in the operational snapshot without wri
   expect(writes).not.toHaveBeenCalled();
 });
 
+it('notifies about durable lease transitions without publishing heartbeats',async()=>{
+  const kv=storage();
+  const writes=vi.spyOn(kv,'set');
+  const writeCounts:number[]=[];
+  const sessions=new NativeSessions(kv,()=>1000,undefined,undefined,undefined,()=>{
+    writeCounts.push(writes.mock.calls.length);
+  });
+  await sessions.initialize();
+  await sessions.configure(executor);
+  await sessions.setManaged(true);
+  const active=await sessions.request(caller,acquire());
+  expect(writeCounts).toEqual([writes.mock.calls.length]);
+  await sessions.request(caller,poll(active.leaseId!));
+  expect(writeCounts).toHaveLength(1);
+  const waiting={...caller,threadId:'waiting'};
+  const queued=await sessions.request(waiting,acquire());
+  expect(writeCounts).toHaveLength(2);
+  await sessions.request(caller,release(active.leaseId!));
+  expect(writeCounts).toHaveLength(3);
+  const next=await sessions.request(waiting,poll(queued.leaseId!));
+  expect(next.state).toBe('active');
+  const count=writeCounts.length;
+  writes.mockRejectedValueOnce(Error('write failed'));
+  await expect(sessions.request(waiting,release(next.leaseId!))).rejects.toThrow('native-storage-unavailable');
+  expect(writeCounts).toHaveLength(count);
+});
+
 it('selects an explicit second account without rebinding active processes, and persists the choice',async()=>{
   const {sessions,kv}=await fixture();
   const active=await sessions.request(caller,acquire());

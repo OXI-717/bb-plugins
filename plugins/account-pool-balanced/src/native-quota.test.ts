@@ -43,6 +43,23 @@ it('publishes one managed resource per enrolled account, with real zero and inde
   await expect(read()).rejects.toThrow('no longer exists');
 });
 
+it('notifies after a newer quota snapshot is readable, without repeating cached observations',async()=>{
+  let now=time;
+  let value=report;
+  const observations:(number|undefined)[]=[];
+  const quota=new NativeQuota(async()=>[primary],async()=>value,()=>now,()=>{
+    observations.push(quota.readAccount([primary])?.observedAt);
+  });
+  await quota.refreshAccount([primary]);
+  now+=61_000;
+  await quota.refreshAccount([primary],true);
+  expect(observations).toEqual([time]);
+  now+=61_000;
+  value={...report,observedAt:now,rows:report.rows.map(row=>({...row,resetAt:row.resetAt+now-time}))};
+  await quota.refreshAccount([primary],true);
+  expect(observations).toEqual([time,now]);
+});
+
 it('does not attach foreign host, executor or account evidence to a row',async()=>{
   for(const bad of [{...report,hostId:'other'},{...report,executorId:'other'},{...report,accountId:'other'}]){
     const quota=new NativeQuota(async()=>[primary],async()=>bad,()=>time);

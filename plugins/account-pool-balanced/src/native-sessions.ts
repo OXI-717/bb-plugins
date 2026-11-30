@@ -104,7 +104,8 @@ export class NativeSessions {
   private unlockJobs=new Map<string,{abort:AbortController;done:Promise<void>}>();
   constructor(private storage:Storage,private now=Date.now,private admit: (hostId:string,caller:NativeCaller)=>Promise<void>=async()=>{},
     private validateExecution:(executor:Executor)=>void=executor=>{if(executor.execution)throw new NativeSessionError(503,'native-execution-unprepared');},
-    private launchUnlock:(requestId:string,signal:AbortSignal)=>Promise<void>=async()=>{throw new NativeSessionError(503,'native-unlock-unavailable');}){}
+    private launchUnlock:(requestId:string,signal:AbortSignal)=>Promise<void>=async()=>{throw new NativeSessionError(503,'native-unlock-unavailable');},
+    private onChange:()=>void=()=>{}){}
   async initialize(){
     const stored=await this.storage.get(KEY);
     this.state=stored==null?this.state:stateSchema.parse(stored);
@@ -137,11 +138,14 @@ export class NativeSessions {
   }
   private serial<T>(fn:()=>T|Promise<T>):Promise<T>{
     return this.enqueue(async()=>{
+      const leaseCount=this.state.leases.length;
+      const lastEvent=this.state.events.at(-1);
       this.sweep();
       const result=await fn();
       try{await this.storage.set(KEY,structuredClone(this.state));}
       catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
       this.persistedBlockers=this.countBlockers();
+      if(leaseCount!==this.state.leases.length||lastEvent!==this.state.events.at(-1))this.onChange();
       return result;
     });
   }

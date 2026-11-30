@@ -94,6 +94,7 @@ import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
   ACCOUNT_POOL_ACCOUNTS_CHANGED,
   ACCOUNT_POOL_CONFIG_CHANGED,
+  ACCOUNT_POOL_NATIVE_CHANGED,
 } from "./src/realtime.js";
 import type { GrokDeviceLoginStart } from "./src/grok-device-login.js";
 
@@ -1222,19 +1223,29 @@ function UnlockedAccountPoolSettings() {
       if (mounted.current) setLeaseCheck(null);
     }
   }
+  const nativeRequest = useRef(0);
   const refreshNative = useCallback(async () => {
+    const request = ++nativeRequest.current;
     try {
       const next = await rpc.call("native.accounts", null);
-      if (mounted.current) { setNativeAccounts(next); setNativeError(null); }
+      if (mounted.current && request === nativeRequest.current) { setNativeAccounts(next); setNativeError(null); }
     } catch (loadError) {
-      if (mounted.current) { setNativeAccounts(null); setNativeError(errorText(loadError)); }
+      if (mounted.current && request === nativeRequest.current) { setNativeAccounts(null); setNativeError(errorText(loadError)); }
     }
   }, [rpc]);
   useEffect(() => {
     void refreshNative();
     const timer = window.setInterval(() => void refreshNative(), 15_000);
-    return () => window.clearInterval(timer);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refreshNative();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
   }, [refreshNative]);
+  useRealtime(ACCOUNT_POOL_NATIVE_CHANGED, () => { void refreshNative(); });
   const refreshConfig = useCallback(async () => {
     try {
       const next = await rpc.call("config.get", null);
