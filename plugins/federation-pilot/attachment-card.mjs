@@ -1,43 +1,51 @@
-import {createElement as h,useEffect,useState} from 'react';
-import {experimental_ThreadContextCardRow,experimental_DetailRow} from '@get-bb/plugin-sdk/app';
+import {createElement as h,useEffect,useState,useRef} from 'react';
+import {experimental_ThreadContextCardRow,experimental_DetailRow,useBbNavigate} from '@get-bb/plugin-sdk/app';
 const PLUGIN_ID=typeof __BB_PLUGIN_ID__==='string'?__BB_PLUGIN_ID__:'federation-pilot';
 const base=`/api/v1/plugins/${PLUGIN_ID}/http`;
-export function previewHref(b){
- const q=new URLSearchParams({serverId:b.serverId,projectId:b.projectId,threadId:b.threadId});
- return `${base}/preview?${q}`;
+const key=b=>`${b.serverId}/${b.projectId}/${b.threadId}`;
+export function previewHref(b){return `${base}/preview?${new URLSearchParams({serverId:b.serverId,projectId:b.projectId,threadId:b.threadId})}`;}
+export function threadHref(b){return `/projects/${encodeURIComponent(b.projectId)}/threads/${encodeURIComponent(b.threadId)}`;}
+export function navigationHref(b,win=window){
+ const transport=win.__federationPilot;
+ return transport?.ownsRemoteThread?.(b)===true?threadHref(b):previewHref(b);
 }
-export function useAttachments(threadId){
- const [state,setState]=useState({threadId:null,rows:[],error:null});
+async function request(path,options){const response=await fetch(`${base}${path}`,{credentials:'same-origin',...options});const data=await response.json();if(!response.ok){const error=Error(data?.error||`Federation unavailable (${response.status})`);error.status=response.status;throw error;}return data;}
+export function useAttachments(threadId,projectId){
+ const [state,setState]=useState({threadId:null,projectId:null,rows:[],eligible:false,error:null});
+ const owner=useRef(null),mounted=useRef(true);
+ const ownerKey=`${threadId}/${projectId}`;owner.current=ownerKey;
+ const refresh=async signal=>{const activeSignal=signal??new AbortController().signal;const data=await request(`/attached?${new URLSearchParams({threadId,projectId})}`,{signal:activeSignal});if(!Array.isArray(data.bindings)||typeof data.eligible!=='boolean')throw Error('Invalid attachment status');if(!activeSignal.aborted&&mounted.current&&owner.current===ownerKey)setState({threadId,projectId,rows:data.bindings,eligible:data.eligible,error:null});};
  useEffect(()=>{
-  let live=true;const controller=new AbortController();
-  setState({threadId,rows:[],error:null});
-  const read=async()=>{try{
-   const r=await fetch(`${base}/attached?threadId=${encodeURIComponent(threadId)}`,{signal:controller.signal,headers:{accept:'application/json'}});
-   if(!r.ok)throw Error(`Attachment status unavailable (${r.status})`);
-   const data=await r.json();if(!Array.isArray(data.bindings))throw Error('Invalid attachment status');
-   if(live)setState({threadId,rows:data.bindings,error:null});
-  }catch(e){if(live)setState({threadId,rows:[],error:e.message||'Attachment status unavailable'});}};
-  if(threadId)void read();const timer=setInterval(()=>{if(threadId)void read();},10000);
-  return ()=>{live=false;clearInterval(timer);controller.abort();};
- },[threadId]);
- return state.threadId===threadId?state:{threadId,rows:[],error:null};
+  mounted.current=true;const controller=new AbortController();setState({threadId,projectId,rows:[],eligible:false,error:null});
+  const read=()=>{if(threadId&&projectId)void refresh(controller.signal).catch(e=>{if(!controller.signal.aborted&&mounted.current&&owner.current===ownerKey)setState({threadId,projectId,rows:[],eligible:false,error:e.status===403||e.status===404?null:e.message});});};
+  read();const timer=setInterval(read,10000);return ()=>{clearInterval(timer);controller.abort();mounted.current=false;};
+ },[threadId,projectId]);
+ return {state:state.threadId===threadId&&state.projectId===projectId?state:{rows:[],eligible:false,error:null},refresh};
 }
-function watchStatus(b){
- if(b.capability==='supported')return 'watching';
- if(b.capability==='watch-unsupported'||b.capability==='unsupported')return 'watch unsupported';
- if(b.capability==='unknown')return 'watch unknown';
- if(b.capability==='disabled')return 'watch disabled';
- return `watch ${b.capability||'unknown'}`;
+const watchStatus=b=>b.capability==='supported'?'watching':`watch ${b.capability||'unknown'}`;
+const description=b=>`${b.serverId} · ${b.alias||b.title||b.threadId} · ${b.status||'unknown'} · ${watchStatus(b)}${b.error?` · ${b.error}`:''}`;
+function Picker({threadId,projectId,attached,onAttached}){
+ const [servers,setServers]=useState([]),[server,setServer]=useState(''),[rows,setRows]=useState([]),[offset,setOffset]=useState(null),[query,setQuery]=useState(''),[error,setError]=useState(null),[busy,setBusy]=useState(false),[limitReached,setLimitReached]=useState(false);
+ const controller=useRef(null),mutation=useRef(null),attachPending=useRef(false),mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;const abort=new AbortController();void request(`/candidates?${new URLSearchParams({ownerThreadId:threadId,ownerProjectId:projectId})}`,{signal:abort.signal}).then(d=>{if(!Array.isArray(d.servers))throw Error('Invalid candidate servers');if(!abort.signal.aborted&&mounted.current){setServers(d.servers);setServer(d.servers[0]?.serverId||'');}}).catch(e=>{if(!abort.signal.aborted&&mounted.current)setError(e.message);});return ()=>{mounted.current=false;abort.abort();controller.current?.abort();mutation.current?.abort();};},[threadId,projectId]);
+ useEffect(()=>{if(!server)return;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRows([]);setOffset(null);setLimitReached(false);setError(null);
+  const timer=setTimeout(()=>{void request(`/candidates?${new URLSearchParams({ownerThreadId:threadId,ownerProjectId:projectId,serverId:server,offset:'0',q:query})}`,{signal:abort.signal}).then(d=>{if(!Array.isArray(d.threads))throw Error('Invalid candidate page');if(!abort.signal.aborted&&mounted.current){setRows(d.threads);setOffset(d.nextOffset);setLimitReached(d.limitReached===true);}}).catch(e=>{if(!abort.signal.aborted&&mounted.current)setError(e.message);});},180);
+  return ()=>{clearTimeout(timer);abort.abort();};},[threadId,projectId,server,query]);
+ async function more(){if(offset===null)return;controller.current?.abort();const abort=new AbortController();controller.current=abort;try{const d=await request(`/candidates?${new URLSearchParams({ownerThreadId:threadId,ownerProjectId:projectId,serverId:server,offset:String(offset),q:query})}`,{signal:abort.signal});if(!abort.signal.aborted&&mounted.current){setRows(v=>[...v,...d.threads]);setOffset(d.nextOffset);setLimitReached(d.limitReached===true);}}catch(e){if(!abort.signal.aborted&&mounted.current)setError(e.message);}}
+ async function attach(b){if(attachPending.current)return;attachPending.current=true;const abort=new AbortController();mutation.current=abort;setBusy(true);setError(null);try{await request('/attach',{method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,body:JSON.stringify({ownerThreadId:threadId,ownerProjectId:projectId,serverId:b.serverId,projectId:b.projectId,threadId:b.threadId})});if(!mounted.current||abort.signal.aborted)return;await onAttached(abort.signal);if(mounted.current&&!abort.signal.aborted)setRows(v=>v.filter(row=>key(row)!==key(b)));}catch(e){if(mounted.current&&!abort.signal.aborted)setError(e.message);}finally{attachPending.current=false;if(mounted.current&&!abort.signal.aborted)setBusy(false);}}
+ const shown=rows.filter(b=>!attached.has(key(b)));
+ return h('div',{className:'federation-picker'},h('label',null,'Server ',h('select',{value:server,onChange:e=>{setServer(e.target.value);setQuery('');}},servers.map(s=>h('option',{key:s.serverId,value:s.serverId},`${s.label} (${s.serverId})`)))),h('input',{type:'search',placeholder:'Search remote threads',value:query,onChange:e=>setQuery(e.target.value),'aria-label':'Search remote threads'}),error&&h('p',{role:'alert'},error),h('div',{className:'federation-candidates'},shown.map(b=>h('button',{type:'button',key:key(b),disabled:busy,onClick:()=>attach(b),title:b.title||b.threadId},`${b.title||b.threadId} · ${b.status||'unknown'}`))),offset!==null&&h('button',{type:'button',onClick:more},'More'),limitReached&&h('p',null,'Remote list limit reached; refine the search.'));
 }
-function description(b){return `${b.alias||b.title||b.threadId} · ${b.status||'unknown'} · ${watchStatus(b)}${b.error?` · ${b.error}`:''}`;}
-function openPreview(b){window.open(previewHref(b),'_blank','noopener,noreferrer');}
-function cardRow(b){return h(experimental_ThreadContextCardRow,{key:`${b.serverId}/${b.projectId}/${b.threadId}`,icon:'Network',label:`${b.serverId} / ${b.projectId} · ${b.alias||b.title||b.threadId} · ${b.status||'unknown'}${b.error?` · ${b.error}`:''}`,trailing:watchStatus(b),title:description(b),onClick:()=>openPreview(b)});}
-function infoRow(b){return h(experimental_DetailRow,{key:`${b.serverId}/${b.projectId}/${b.threadId}`,label:`${b.serverId} / ${b.projectId}`,icon:'Network'},h('a',{href:previewHref(b),target:'_blank',rel:'noopener noreferrer',title:description(b)},description(b)));}
-export function FederationCardRows({threadId}){
- const {rows,error}=useAttachments(threadId);
- return error?h(experimental_ThreadContextCardRow,{label:`Remote attachments · ${error}`,trailing:'unavailable',title:error,disabled:true}):rows.map(cardRow);
+function Attachments({threadId,projectId,kind}){
+ const {state,refresh}=useAttachments(threadId,projectId),[open,setOpen]=useState(false),[error,setError]=useState(null),[busy,setBusy]=useState(null),controller=useRef(null),detachPending=useRef(false),owner=useRef(null),mounted=useRef(true);
+ const ownerKey=`${threadId}/${projectId}`;owner.current=ownerKey;
+ const navigate=useBbNavigate();
+ useEffect(()=>{mounted.current=true;setOpen(false);setError(null);setBusy(null);return ()=>{mounted.current=false;controller.current?.abort();detachPending.current=false;};},[threadId,projectId]);
+ const row=(label,child,props={})=>kind==='card'?h(experimental_ThreadContextCardRow,{icon:'Network',label,action:child,...props}):h(experimental_DetailRow,{label,icon:'Network',key:props.key},child);
+ if(!state.eligible)return state.error?row('Remote threads',h('span',{role:'alert'},`Unavailable: ${state.error}`)):null;
+ const openThread=b=>{const href=navigationHref(b);if(href===previewHref(b))window.open(href,'_blank','noopener,noreferrer');else navigate.toThread(b.threadId);};
+ async function detach(b,e){e.stopPropagation();e.preventDefault();if(detachPending.current)return;detachPending.current=true;setBusy(key(b));setError(null);const abort=new AbortController();controller.current=abort;try{const result=await request('/detach',{method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,body:JSON.stringify({ownerThreadId:threadId,ownerProjectId:projectId,serverId:b.serverId,projectId:b.projectId,threadId:b.threadId,...(b.bindingEpoch?{bindingEpoch:b.bindingEpoch}:{})})});if(!mounted.current||abort.signal.aborted||owner.current!==ownerKey)return;if(!result.detached)throw Error('Binding was already removed');await refresh(abort.signal);}catch(err){if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setError(err.message);}finally{detachPending.current=false;if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setBusy(null);}}
+ return h('div',{className:'federation-attachments'},row('Remote threads',h('button',{type:'button',onClick:()=>setOpen(v=>!v)},open?'Close':'+ Привязать')),state.rows.map(b=>row(kind==='card'?description(b):h('button',{type:'button',onClick:()=>openThread(b),title:description(b)},description(b)),h('button',{type:'button','aria-label':`Detach ${b.alias||b.title||b.threadId}`,disabled:busy===key(b),onClick:e=>detach(b,e)},'×'),{key:key(b),trailing:watchStatus(b),title:description(b),onClick:()=>openThread(b)})),(error||state.error)&&h('p',{role:'alert'},error||state.error),open&&h(Picker,{key:ownerKey,threadId,projectId,attached:new Set(state.rows.map(key)),onAttached:refresh}));
 }
-export function FederationInfoRows({threadId}){
- const {rows,error}=useAttachments(threadId);
- return error?h(experimental_DetailRow,{label:'Remote attachments'},`Unavailable: ${error}`):rows.map(infoRow);
-}
+export function FederationCardRows(props){return h(Attachments,{...props,kind:'card'});}
+export function FederationInfoRows(props){return h(Attachments,{...props,kind:'info'});}

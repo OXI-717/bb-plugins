@@ -40,7 +40,7 @@ export async function mountFederation(context, win, pluginId, deps = {}) {
         if(diagnostics.length>500)diagnostics.splice(0,diagnostics.length-500);
       }});
       fingerprint=next;
-      win.__federationPilot = {state:current.state,diagnostics,knownRemoteIds:current.knownRemoteIds,conflicts:current.conflicts,generation:context.generation};
+      win.__federationPilot = {state:current.state,diagnostics,knownRemoteIds:current.knownRemoteIds,conflicts:current.conflicts,ownsRemoteThread:current.ownsRemoteThread,generation:context.generation};
     } catch (e) {
       if (!stopped) console.warn('[federation-pilot] config refresh failed:', String(e));
     } finally {
