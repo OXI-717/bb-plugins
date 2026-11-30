@@ -68,7 +68,7 @@ export function ModelPlanEditor({row,onSave}:{row:Row;onSave?:(plan:ModelPlan)=>
       {chain("dev")}{chain("review")}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={plan.allow_premium_auto} onChange={e=>update({...plan,allow_premium_auto:e.target.checked})}/>Разрешить выбранные премиум-модели в автоматическом проходе проекта</label>
       <div className="flex gap-2">
-        <button type="button" className="rounded bg-foreground px-3 py-1 text-sm text-background disabled:opacity-50" disabled={saving} onClick={async()=>{setSaving(true);setError(null);try{modelPlanSchema.parse(plan);await onSave(plan);setNotice(row.project.local?"Сохранено; статус обновляется":"Сохранено в репозиторий конфигурации; ждём ближайший fleet-sync на хосте");setEditing(false);}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setSaving(false);}}}>{saving?"Сохраняем…":row.project.local?"Сохранить в автопилот":"Сохранить в репозиторий конфигурации"}</button>
+        <button type="button" className="rounded bg-foreground px-3 py-1 text-sm text-background disabled:opacity-50" disabled={saving} onClick={async()=>{setSaving(true);setError(null);try{modelPlanSchema.parse(plan);await onSave(plan);setNotice(row.project.local?"Сохранено; статус обновляется":"Сохранено в репозиторий конфигурации; ждём следующей синхронизации на хосте");setEditing(false);}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setSaving(false);}}}>{saving?"Сохраняем…":row.project.local?"Сохранить в автопилот":"Сохранить в репозиторий конфигурации"}</button>
         <button type="button" className="rounded border border-border px-3 py-1 text-sm" onClick={()=>setEditing(false)}>Отмена</button>
       </div>
     </>}

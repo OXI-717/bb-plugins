@@ -79,7 +79,7 @@ import {
 } from "./store.js";
 
 export interface AccountPoolPluginOptions {
-  // Internal override; production uses the root-owned Fleet observer by default.
+  // Internal override; production uses the root-owned host-side observer by default.
   // Never substitute Guard readiness, a receipt file or caller-supplied metadata.
   httpScopeEnforcement?:HttpScopeEnforcementSource;
   agyAppConfig?:()=>Promise<AgyAppConfig>;

@@ -8,7 +8,7 @@ const sshProfileSchema = z.object({
   id, version: z.number().int().positive(), label: z.string().min(1).max(120),
   node: id, hostIds: z.array(id).min(1).max(32),
   transport: z.literal('ssh-connect'),
-  // A fleet-owned SSH LocalForward. Never a credential-bearing public proxy.
+  // An SSH LocalForward managed by the host. Never a credential-bearing public proxy.
   endpoint: z.string().url().refine(value => {
     const u = new URL(value);
     return u.protocol === 'http:' && u.hostname === '127.0.0.1' && !!u.port &&
