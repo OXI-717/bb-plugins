@@ -33,7 +33,7 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
  async function attach(input:unknown,ctx:{threadId:string,projectId:string,signal?:AbortSignal}){
   const a=attachSchema.parse(input),o=await validateOwner(ctx),c=await config(a);
   await deps.exclusive(c,[a.projectId,a.threadId]);
-  const latest=await deps.reads.tail({...a,limit:1},ctx.signal);
+  const latest=await deps.reads.tail({serverId:a.serverId,projectId:a.projectId,threadId:a.threadId,limit:1},ctx.signal);
   const seq=latest.capability==='supported'?latest.events[0]?.seq??0:0;
   if(!Number.isSafeInteger(seq)||seq<0)throw new ReadError('federation_read_response','Cannot establish a reliable baseline.');
   await validateOwner(ctx);if(fingerprint(await config(a))!==fingerprint(c))throw new ReadError('federation_read_changed','Configuration changed during attach.');

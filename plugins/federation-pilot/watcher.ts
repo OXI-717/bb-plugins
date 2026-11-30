@@ -19,22 +19,27 @@ export function createWatcher(bb:BbPluginApi,bindings:ReturnType<typeof createBi
  async function rootStart(c:RemoteConfig,b:Binding,e:any,signal:AbortSignal){
   const provider=e.data.providerThreadId;
   if(typeof provider!=='string'&&!(provider===null&&e.data.status==='failed'))return false;
-  let before=e.seq,root=0,nested=0;
-  // A bounded search for the matching start. A nested start after the root
-  // must not hide it; a reused provider ID is ambiguous and fails closed.
+  let before=e.seq,nullRoot=0,nullNested=0;
+  // The provider ID is a durable session handle, not a turn ID. The nearest
+  // matching start is the current turn; older completed roots may reuse it.
+  // A matching nested start is ambiguous and must not wake the owner.
   for(let page=0;page<2;page++){
    const p=`/api/v1/threads/${b.remoteThreadId}/events?order=desc&limit=100&beforeSeq=${before}&types=turn/started`;
    const rows=await checked(c,p,signal);
    if(!Array.isArray(rows)||rows.length>100)return false;
+   let nearest:any=null;
    for(const start of rows){
     if(start?.threadId!==b.remoteThreadId||start.type!=='turn/started'||!Number.isSafeInteger(start.seq)||start.seq>=before)return false;
     before=start.seq;
-    if(start.data?.providerThreadId===provider){if(start.data.parentToolCallId===undefined)root++;else nested++;}
+    if(start.data?.providerThreadId===provider){
+     if(provider===null){if(start.data.parentToolCallId===undefined)nullRoot++;else nullNested++;}
+     else if(nearest===null)nearest=start;
+    }
    }
+   if(nearest)return nearest.data.parentToolCallId===undefined;
    if(rows.length<100)break;
   }
-  if(root===1&&nested===0){
-   if(typeof provider==='string')return true;
+  if(provider===null&&nullRoot===1&&nullNested===0){
    const thread=await checked(c,`/api/v1/threads/${b.remoteThreadId}`,signal);
    return thread?.id===b.remoteThreadId&&thread.projectId===b.projectId&&thread.status==='error';
   }
