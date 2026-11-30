@@ -73,6 +73,19 @@ test('candidate continuation accepts read API offsets and terminates at its uppe
   assert.equal((await h.uiRequest('GET',`/candidates?${owner}&offset=1000001`)).status,400);
  }finally{await h.dispose();}
 });
+test('candidates refuse old rows after a same-ID connection change during final owner lookup',async()=>{
+ for(const [field,value] of [['sshTarget','remote-replacement'],['bridgeHostId','host_replacement'],['remotePort',39999]]){
+  const h=harness();try{
+   h.remotes[0].allowAgentReads=true;h.config.servers=JSON.stringify(h.remotes);
+   let gets=0;h.setOwnerGet(()=>{if(++gets===2){h.remotes[0][field]=value;h.config.servers=JSON.stringify(h.remotes);}});
+   const response=await h.uiRequest('GET','/candidates?ownerThreadId=thr_owner&ownerProjectId=proj_owner&serverId=alpha&offset=0');
+   const data=await response.json();
+   assert.equal(response.status,409,`${field} changed after the read`);
+   assert.equal(data.threads?.length??0,0);
+   assert.ok(h.calls.every(c=>c.method!=='POST'));
+  }finally{await h.dispose();}
+ }
+});
 test('registered UI routes require a real local owner and scoped read permission; attach and detach never POST remotely',async()=>{
  const h=harness();try{
   const owner='ownerThreadId=thr_owner&ownerProjectId=proj_owner';

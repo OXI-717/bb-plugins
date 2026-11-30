@@ -173,7 +173,8 @@ export default function plugin(bb:BbPluginApi){
    const {servers}=await uiOwner(ownerThreadId,ownerProjectId);
    const choices=servers.map(c=>({serverId:c.serverId,projectId:c.projectId,label:c.label}));
    if(!serverId)return ctx.json({servers:choices,threads:[],nextOffset:null});
-   const choice=choices.find(c=>c.serverId===serverId);if(!choice)return ctx.json({error:'Remote scope unavailable'},403);
+   const choice=choices.find(c=>c.serverId===serverId),connection=servers.find(c=>c.serverId===serverId&&c.projectId===choice?.projectId);
+   if(!choice||!connection)return ctx.json({error:'Remote scope unavailable'},403);
    let cursor=offset,more=false,limitReached=false,found:Array<{id:string,title:string|null,status:string|null}>=[];
    // Search at most four bounded pages per request. The cursor remains the
    // remote offset, so an incomplete search can continue without replay.
@@ -185,7 +186,8 @@ export default function plugin(bb:BbPluginApi){
     if(!more||found.length>=25)break;
    }
    const now=await uiOwner(ownerThreadId,ownerProjectId);
-   if(!now.servers.some(c=>c.serverId===serverId&&c.projectId===choice.projectId))return ctx.json({error:'Remote scope changed'},409);
+   const current=now.servers.find(c=>c.serverId===serverId&&c.projectId===choice.projectId);
+   if(!current||keyOf(current)!==keyOf(connection))return ctx.json({error:'Remote scope changed'},409);
    const attached=new Set(bindings.own(ownerThreadId).filter(b=>b.ownerProjectId===ownerProjectId).map(b=>`${b.serverId}/${b.projectId}/${b.remoteThreadId}`));
    return ctx.json({servers:choices,threads:found.filter(t=>!attached.has(`${serverId}/${choice.projectId}/${t.id}`)).map(t=>({serverId,projectId:choice.projectId,threadId:t.id,title:t.title,status:t.status})),nextOffset:more&&!limitReached?cursor:null,limitReached});
   }catch(e){return ctx.json({error:e instanceof ReadError?e.message:'Candidates unavailable'},e instanceof ReadError?403:503);}
