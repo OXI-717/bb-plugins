@@ -40,6 +40,8 @@ export function NativeAccountRow({
         : {label: 'Выключен', dot: 'bg-muted-foreground'};
   const projects = account.projects;
   const maxSessions = account.maxConcurrentSessions ?? 1;
+  const activeSessions = account.leases?.filter(lease => lease.phase === "active" && lease.kind !== "catalog").length
+    ?? account.active;
 
   return (
     <AccountListRow
@@ -71,8 +73,8 @@ export function NativeAccountRow({
       }
       metrics={
         <div className="text-left text-xs tabular-nums" title="Сеансы в работе / предел">
-          <div className="font-semibold text-foreground">Сеансы <span>{account.active} / {maxSessions}</span></div>
-          {quota ?? <QuotaEmpty state={managed ? "not-connected" : "no-data"} />}
+          <div className="font-semibold text-foreground">Сеансы <span>{activeSessions} / {maxSessions}</span></div>
+          {quota ?? <QuotaEmpty state={managed ? "stale" : "no-data"} />}
         </div>
       }
       actions={
