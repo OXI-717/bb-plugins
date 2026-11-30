@@ -16,6 +16,7 @@ export class NativeQuota {
     private readonly targets: () => Promise<NativeQuotaCandidate[]>,
     private readonly collect: (target: NativeQuotaTarget) => Promise<unknown>,
     private readonly now: () => number = Date.now,
+    private readonly onChange: () => void = () => {},
   ) {}
 
   async inventory() {
@@ -71,7 +72,9 @@ export class NativeQuota {
         const at = this.now();
         if (key(report) !== id || report.observedAt > at || at - report.observedAt >= maxAge) return;
         if (!(await this.inventory()).some(candidate => key(candidate) === id)) return;
+        if ((this.cache.get(id)?.observedAt ?? -Infinity) >= report.observedAt) return;
         this.cache.set(id, {observedAt:report.observedAt, rows:report.rows});
+        this.onChange();
       } catch {
         this.retryAfter.set(id, this.now() + retryDelay);
       } finally {

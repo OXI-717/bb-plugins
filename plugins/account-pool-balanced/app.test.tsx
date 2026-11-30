@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { ACCOUNT_POOL_CONFIG_CHANGED } from "./src/realtime.js";
+import { ACCOUNT_POOL_CONFIG_CHANGED, ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 import { version } from "./package.json";
 import { egressStateSchema } from "./src/account-egress.js";
 import type {
@@ -414,7 +414,7 @@ describe("Account Pool settings", () => {
     expect(within(second).queryByText(/Активные допуски/)).toBeNull();
     for (const row of [first, second]) {
       const metrics = within(row).getByTitle("Сеансы в работе / предел");
-      expect(within(metrics).getByText("Pooler пока не получает квоты", {exact: true})).toBeTruthy();
+      expect(within(metrics).getByText("Нет свежих квот", {exact: true})).toBeTruthy();
       expect(within(row).queryByText("Источник не отдаёт данные о квотах")).toBeNull();
     }
     expect(slot.getByText(/Активные допуски: 1; в очереди: 2/)).toBeTruthy();
@@ -428,6 +428,35 @@ describe("Account Pool settings", () => {
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({
       method:"native.updateAccount", input:{accountId:"first", expectedRevision:"b".repeat(64), priority:4},
     }));
+  });
+
+  it("refreshes managed session slots and quota when native telemetry changes", async () => {
+    const now = Date.now();
+    const initial = {
+      accountId: "google-primary", label: "Google primary", maxConcurrentSessions: 8,
+      executors: [{id: "fixture", enabled: true, autopilotAllowed: false}],
+      active: 3, queued: 0, uncertain: 0,
+    };
+    const updated = {
+      ...initial, active: 9,
+      leases: Array.from({length: 9}, (_, i) => ({phase: "active", kind: i === 8 ? "catalog" : "task"})),
+      quota: {observedAt: now, rows: [
+        {group: "Gemini Pro", window: "fiveHour", remainingPercent: 79, resetAt: now + 3_600_000},
+        {group: "Gemini Pro", window: "weekly", remainingPercent: 37, resetAt: now + 86_400_000},
+      ]},
+    };
+    let current: typeof initial = initial;
+    const slot = render([], {"native.accounts": () => ({managed: true, accounts: [current]})});
+    const row = await slot.findByRole("button", {name: "Открыть Google primary"});
+    expect(within(row).getByText("3 / 8")).toBeTruthy();
+    current = updated;
+    await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
+    expect(await within(row).findByText("8 / 8")).toBeTruthy();
+    expect(within(row).getByText("Активные допуски: 9")).toBeTruthy();
+    expect(within(row).getByText("5 часов")).toBeTruthy();
+    expect(within(row).getByText("Осталось 79%")).toBeTruthy();
+    expect(within(row).getByText("7 дней")).toBeTruthy();
+    expect(within(row).getByText("Осталось 37%")).toBeTruthy();
   });
 
   it("shows counts, real cycle reset, zero and distinct quota collection states", async () => {
@@ -461,7 +490,7 @@ describe("Account Pool settings", () => {
     expect(within(slot.getByRole("button", {name:"Открыть error@example.com"})).getByText("Ошибка сбора квот")).toBeTruthy();
     expect(within(slot.getByRole("button", {name:"Открыть pending@example.com"})).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     expect(within(slot.getByRole("button", {name:"Открыть grok@example.com"})).getByText("Источник не отдаёт данные о квотах")).toBeTruthy();
-    expect(slot.queryByText("Pooler пока не получает квоты")).toBeNull();
+    expect(slot.queryByText("Нет свежих квот")).toBeNull();
   });
 
   it("uses only fresh matching OAuth Antigravity evidence and clears each value at its real reset", async () => {

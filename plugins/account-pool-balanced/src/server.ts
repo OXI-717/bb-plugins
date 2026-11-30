@@ -67,6 +67,7 @@ import { GrokDeviceLogin } from "./grok-device-login.js";
 import {
   ACCOUNT_POOL_ACCOUNTS_CHANGED,
   ACCOUNT_POOL_CONFIG_CHANGED,
+  ACCOUNT_POOL_NATIVE_CHANGED,
 } from "./realtime.js";
 import {
   AccountStore,
@@ -192,6 +193,13 @@ export function createAccountPoolPlugin(
       }
       return check;
     };
+    const notifyNative = () => {
+      try {
+        bb.realtime.publish(ACCOUNT_POOL_NATIVE_CHANGED, {});
+      } catch {
+        bb.log.warn('Account Pooler native realtime notification unavailable.');
+      }
+    };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
       if(!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
@@ -203,7 +211,7 @@ export function createAccountPoolPlugin(
       catch{throw new NativeSessionError(503,'native-execution-unprepared');}}},async(requestId,signal)=>{
       await bb.sdk.plugins.callRpc({pluginId:'oxi-op',method:'runPreparedTask',input:{requestId},
         outputSchema:z.object({completed:z.literal(true)}).strict(),signal});
-    });
+    },notifyNative);
     nativeSessions.admissionCheck=activePoll=>{
       const admission=maintenance.nativeAdmission;
       if(admission==='open'||(admission==='draining'&&activePoll?.()))return;
@@ -215,7 +223,7 @@ export function createAccountPoolPlugin(
       (await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
     const nativeQuota=new NativeQuota(()=>nativeSessions.quotaTargets(),
-      target=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000}),now);
+      target=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000}),now,notifyNative);
     const nativeAccountsWithQuota=async()=>{
       const accounts=await nativeSessions.accounts();
       const targets=await nativeQuota.inventory();
