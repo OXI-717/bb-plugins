@@ -57,6 +57,9 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   const BRIDGE = `/api/v1/plugins/${pluginId}/http`;
   const remoteIds = new Set(peers.map(p => p.projectId));
   const owners = new Map(peers.map(p => [p.projectId,p]));
+  // A route hint can claim an ID before any remote response. Navigation must
+  // rely on a scoped response, not on that hint or on the union of known IDs.
+  const provenThreads = new Map();
   const primaryIds = new Set();
   const conflicts = new Set();
   const rowStatusIds = new Set();
@@ -125,6 +128,17 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   const learnRemote = (path,json,peer) => {
     learnResponse(path,json,id=>addRemote(id,peer));
     const route=path.split('?')[0];
+    const prove=(thread,containerProjectId)=>{
+      if(!thread || !/^thr_[a-z0-9]+$/.test(thread.id))return;
+      if((thread.projectId??containerProjectId)!==peer.projectId)return;
+      provenThreads.set(thread.id,peer);
+    };
+    if(route==='/api/v1/sidebar-bootstrap'||route==='/api/v1/projects'){
+      for(const project of Array.isArray(json)?json:json?.projects??[])
+        if(project?.id===peer.projectId)for(const thread of project.threads??[])prove(thread,project.id);
+    }else if(route==='/api/v1/threads'){
+      for(const thread of Array.isArray(json)?json:[])prove(thread);
+    }else if(/^\/api\/v1\/threads\/thr_[a-z0-9]+$/.test(route))prove(json);
     if(route==='/api/v1/hosts' || /^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(route)){
       for(const host of Array.isArray(json)?json:[json])if(host && /^host_[a-z0-9]+$/.test(host.id) && owners.get(host.id)===peer && !conflicts.has(host.id))remoteMachines.set(host.id,{host,serverId:peer.serverId,label:peer.label,peer});
       machineView?.refresh();
@@ -584,6 +598,14 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     isRemote,
     knownRemoteIds: () => [...remoteIds],
     conflicts: () => [...conflicts],
+    ownsRemoteThread: ({serverId,projectId,threadId}) => {
+      const peer=peerById.get(serverId);
+      return !state.disposed && peer?.projectId===projectId &&
+        owners.get(projectId)===peer && owners.get(threadId)===peer &&
+        provenThreads.get(threadId)===peer &&
+        !primaryIds.has(projectId) && !primaryIds.has(threadId) &&
+        !conflicts.has(projectId) && !conflicts.has(threadId);
+    },
     _internals: { FederatedSocket, federatedFetch, patchedSend, coreUrl, remoteUrl, RETRY_MIN_MS, RETRY_MAX_MS },
   };
 }

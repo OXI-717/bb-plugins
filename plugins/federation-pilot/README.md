@@ -5,7 +5,8 @@
 When federation is enabled and a server permits agent reads, a live local
 thread shows **Remote threads** even with no bindings. **+ Привязать** opens a
 page-limited picker. Search checks at most four remote pages per request;
-**More** continues at the next remote offset. Selection attaches an existing
+**More** continues at the next remote offset, up to the read API's offset limit.
+At that limit the picker asks for a narrower search. Selection attaches an existing
 remote thread to that local owner, and × removes only that binding. The UI uses BB's local-origin JSON routes,
 checks the primary SDK thread and project, and reuses the scoped read path;
 these actions send no remote mutation. The server never treats the slot's
@@ -14,7 +15,8 @@ thread ID as an agent tool context.
 An attached title opens BB's native thread route only after the installed
 transport has claimed that exact project and thread ID for the configured
 server. Until then it opens a local read-only preview. The picker hides for
-remote, archived, deleted, disabled or unverified local threads. Browser
+remote, archived, deleted, disabled or unverified local threads. Attachment
+read failures show an unavailable row without an active picker. Browser
 origins are enforced by BB's `local` HTTP auth mode; the SDK exposes no
 per-user HTTP principal, so this is a BB-local UI feature rather than
 per-user authorization.

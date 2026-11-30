@@ -38,12 +38,27 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
   if(!Number.isSafeInteger(seq)||seq<0)throw new ReadError('federation_read_response','Cannot establish a reliable baseline.');
   await validateOwner(ctx);if(fingerprint(await config(a))!==fingerprint(c))throw new ReadError('federation_read_changed','Configuration changed during attach.');
   await deps.exclusive(c,[a.projectId,a.threadId]);
+  await validateOwner(ctx);if(fingerprint(await config(a))!==fingerprint(c))throw new ReadError('federation_read_changed','Configuration changed during attach.');
   db.prepare(`INSERT INTO federation_bindings VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(localOwnerThreadId,serverId,projectId,remoteThreadId) DO UPDATE SET alias=excluded.alias`).run(o.threadId,o.projectId,a.serverId,a.projectId,a.threadId,a.alias??null,seq,seq,'federation-pilot/v1',fingerprint(c),latest.capability,randomUUID());
   return {binding:own(o.threadId).find(b=>key(b)===key({serverId:a.serverId,projectId:a.projectId,remoteThreadId:a.threadId})),capability:latest.capability,degraded:latest.capability==='supported'?null:'No reliable tail baseline; watcher disabled for this binding.'};
  }
  async function detach(input:unknown,ctx:{threadId:string,projectId:string}){
   const a=remote.parse(input),o=await validateOwner(ctx);
   const result=db.prepare('DELETE FROM federation_bindings WHERE localOwnerThreadId=? AND ownerProjectId=? AND serverId=? AND projectId=? AND remoteThreadId=?').run(o.threadId,o.projectId,a.serverId,a.projectId,a.threadId);
+  return {detached:result.changes===1};
+ }
+ async function detachUi(input:unknown,ctx:{threadId:string,projectId:string},expectedEpoch?:string){
+  const a=remote.parse(input),o=await validateOwner(ctx);
+  const original=own(o.threadId).find(b=>b.ownerProjectId===o.projectId&&key(b)===key({serverId:a.serverId,projectId:a.projectId,remoteThreadId:a.threadId}));
+  if(!original)return {detached:false};
+  if(expectedEpoch&&original.bindingEpoch!==expectedEpoch)throw new ReadError('federation_binding_changed','Binding changed before detach.');
+  const c=await config(a);
+  if(fingerprint(c)!==original.configFingerprint)throw new ReadError('federation_read_changed','Binding configuration changed.');
+  await validateOwner(ctx);
+  if(fingerprint(await config(a))!==original.configFingerprint)throw new ReadError('federation_read_changed','Binding configuration changed.');
+  const current=same(original);
+  if(current?.bindingEpoch!==original.bindingEpoch||current.configFingerprint!==original.configFingerprint)throw new ReadError('federation_binding_changed','Binding changed before detach.');
+  const result=db.prepare('DELETE FROM federation_bindings WHERE localOwnerThreadId=? AND ownerProjectId=? AND serverId=? AND projectId=? AND remoteThreadId=? AND bindingEpoch=? AND configFingerprint=?').run(o.threadId,o.projectId,a.serverId,a.projectId,a.threadId,original.bindingEpoch,original.configFingerprint);
   return {detached:result.changes===1};
  }
  async function list(ctx:{threadId:string,projectId:string}){const o=await validateOwner(ctx);return {bindings:own(o.threadId).filter(b=>b.ownerProjectId===o.projectId)};}
@@ -60,7 +75,7 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
  function outcome(b:Binding,seq:number,state:'notified'|'uncertain'){db.prepare('UPDATE federation_notifications SET state=? WHERE localOwnerThreadId=? AND serverId=? AND projectId=? AND remoteThreadId=? AND eventSeq=? AND state=?').run(state,b.localOwnerThreadId,b.serverId,b.projectId,b.remoteThreadId,seq,'notifying');}
  // A process crash leaves `notifying` durable. Treat it as uncertain, never retry automatically.
  db.prepare("UPDATE federation_notifications SET state='uncertain' WHERE state='notifying'").run();
- return {attach,detach,list,rows,own,same,cursor,degrade,claim,outcome,validateOwner,validateBinding,validateRemote,matchesConfig,config};
+ return {attach,detach,detachUi,list,rows,own,same,cursor,degrade,claim,outcome,validateOwner,validateBinding,validateRemote,matchesConfig,config};
 }
 export function registerBindingTools(bb:BbPluginApi,bindings:ReturnType<typeof createBindings>){
  const tools=[
