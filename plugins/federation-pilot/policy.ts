@@ -49,7 +49,10 @@ export function validRequestPath(method:string,path:string):boolean{
   const stopMetadata=(method==='GET'||method==='HEAD')&&/^\/api\/v1\/threads\/thr_[a-z0-9]+\/events$/.test(path.split('?')[0])&&
     types.length===1&&['turn/started,system/thread/interrupted','system/thread/interrupted,turn/started'].includes(types[0]!)&&
     query.getAll('limit').length===1&&query.get('limit')==='1'&&query.getAll('order').length===1&&query.get('order')==='desc';
-  const guarded=stopMetadata?path.replace(/([?&]types=)[^&#]*/,'$1stop-boundaries'):path;
+  const completionWait=method==='GET'&&/^\/api\/v1\/threads\/thr_[a-z0-9]+\/events\/wait$/.test(path.split('?')[0])&&
+    query.getAll('type').length===1&&query.get('type')==='turn/completed'&&query.getAll('afterSeq').length===1&&/^\d+$/.test(query.get('afterSeq')??'')&&
+    query.getAll('waitMs').length===1&&query.get('waitMs')==='12000';
+  const guarded=completionWait?path.replace(/([?&]type=)[^&#]*/,'$1completion'):stopMetadata?path.replace(/([?&]types=)[^&#]*/,'$1stop-boundaries'):path;
   if(!path.startsWith('/api/v1/')||/[\\\r\n#]/.test(path)||/%2f|%5c|%2e/i.test(guarded)||path.split('?')[0].split('/').some(s=>s==='.'||s==='..'))return false;
   return true;
 }

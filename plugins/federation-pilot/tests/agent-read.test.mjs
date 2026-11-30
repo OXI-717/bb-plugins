@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createAgentReads,OUTPUT_LIMIT} from '../agent-read.ts';
+import {createAgentReads,OUTPUT_LIMIT,RemoteHttpError} from '../agent-read.ts';
 import {parseServers} from '../configuration.ts';
 function fixture(){
  const server={serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true,allowAgentReads:false,enabled:true};
@@ -8,7 +8,7 @@ function fixture(){
  let detail={id:'thr_alpha',projectId:'proj_alpha',title:'Saved thread',status:'idle'};
  let events=[{threadId:'thr_alpha',seq:1,type:'user.message',data:{text:'Saved message'}},{threadId:'thr_alpha',seq:2,type:'agent.message',data:{text:'Saved answer'}}];
  let hook=()=>{},collision=null;
- const reads=createAgentReads({configurations:async()=>structuredClone(cfg),exclusive:async(c,ids)=>{checks.push(ids);if(collision&&ids.includes(collision))throw Error('collision');},get:async(c,path)=>{calls.push(path);await hook(path);const u=new URL(path,'http://remote.invalid');if(u.pathname==='/api/v1/threads')return [detail];if(u.pathname.endsWith('/events'))return events.filter(e=>e.seq>Number(u.searchParams.get('afterSeq'))).slice(0,Number(u.searchParams.get('limit')));return detail;}});
+ const reads=createAgentReads({configurations:async()=>structuredClone(cfg),exclusive:async(c,ids)=>{checks.push(ids);if(collision&&ids.includes(collision))throw Error('collision');},get:async(c,path)=>{calls.push(path);await hook(path);const u=new URL(path,'http://remote.invalid');if(u.pathname==='/api/v1/threads')return [detail];if(u.pathname.endsWith('/output'))return {output:'Synthetic result'};if(u.pathname.endsWith('/events')){let page=events.filter(e=>u.searchParams.has('afterSeq')?e.seq>Number(u.searchParams.get('afterSeq')):e.seq<Number(u.searchParams.get('beforeSeq')??Number.MAX_SAFE_INTEGER));if(u.searchParams.get('order')==='desc')page=page.toReversed();return page.slice(0,Number(u.searchParams.get('limit')));}return detail;}});
  return {reads,cfg,server,calls,checks,enable(){server.allowAgentReads=true;server.allowWrites=false;},events(v){events=v},detail(v){detail=v},hook(v){hook=v},collision(v){collision=v}};
 }
 const scope={serverId:'alpha',projectId:'proj_alpha'},target={...scope,threadId:'thr_alpha'};
@@ -49,4 +49,42 @@ test('list is project bounded and primary collisions fail closed',async()=>{
  const h=fixture();h.enable();const list=await h.reads.list({...scope,limit:1,archived:true});assert.equal(list.threads[0].id,'thr_alpha');assert.equal(list.nextOffset,1);assert.match(h.calls[0],/archived=true/);
  h.collision('thr_alpha');await assert.rejects(h.reads.list(scope));h.collision(null);
  h.detail({id:'thr_alpha',projectId:'proj_other'});await assert.rejects(h.reads.list(scope),/Invalid scoped/);
+});
+test('descending tail uses latest rows and an exclusive beforeSeq cursor; legacy read stays ascending',async()=>{
+ const h=fixture();h.enable();h.events(Array.from({length:50},(_,i)=>({threadId:'thr_alpha',seq:i+1,data:{text:'synthetic'}})));
+ const page=await h.reads.tail({...target,limit:1});assert.deepEqual(page.events.map(e=>e.seq),[50]);assert.equal(page.nextBeforeSeq,50);assert.match(h.calls.find(p=>p.includes('/events')),/order=desc&limit=2/);
+ const older=await h.reads.tail({...target,limit:3,beforeSeq:page.nextBeforeSeq});assert.deepEqual(older.events.map(e=>e.seq),[49,48,47]);
+ const old=await h.reads.read({...target,limit:2});assert.deepEqual(old.events.map(e=>e.seq),[1,2]);assert.equal(old.nextAfterSeq,2);
+ const output=await h.reads.output(target);assert.equal(output.output,'Synthetic result');
+});
+test('unsupported desc is explicit; 403, 5xx, malformed and ignored order never fall back',async()=>{
+ const h=fixture();h.enable();h.hook(path=>{if(path.includes('/events'))throw new RemoteHttpError(400,path);});const unsupported=await h.reads.tail(target);assert.equal(unsupported.capability,'unsupported');assert.deepEqual(unsupported.events,[]);
+ for(const status of [403,500]){const x=fixture();x.enable();x.hook(path=>{if(path.includes('/events'))throw new RemoteHttpError(status,path);});await assert.rejects(x.reads.tail(target),e=>e.status===status);}
+ const bad=fixture();bad.enable();bad.events([{threadId:'thr_alpha',seq:2},{threadId:'thr_alpha',seq:1}]);await assert.rejects(bad.reads.tail(target),/descending event/);
+ const wrong=fixture();wrong.enable();wrong.events([{threadId:'thr_other',seq:2}]);await assert.rejects(wrong.reads.tail(target),/identity/);
+});
+test('one-row earliest response is unknown and cannot establish an attach baseline',async()=>{
+ const h=fixture();h.enable();h.events([{threadId:'thr_alpha',seq:1}]);
+ const result=await h.reads.tail({...target,limit:1});
+ assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(result.nextBeforeSeq,null);
+});
+test('a server ignoring beforeSeq cannot claim descending capability',async()=>{
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const paths=[];const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
+  paths.push(path);
+  return path.includes('/events?')?[{threadId:'thr_alpha',seq:3},{threadId:'thr_alpha',seq:2}]:{id:'thr_alpha',projectId:'proj_alpha'};
+ }});
+ const result=await reads.tail({...target,limit:1});
+ assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(paths.filter(p=>p.includes('/events?')).length,2);
+});
+test('an old descending slice cannot masquerade as the latest baseline',async()=>{
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const paths=[];const event=seq=>({threadId:'thr_alpha',seq});
+ const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
+  paths.push(path);if(!path.includes('/events?'))return {id:'thr_alpha',projectId:'proj_alpha'};
+  const u=new URL(path,'http://remote.invalid');if(u.searchParams.has('afterSeq'))return [event(3)];
+  if(u.searchParams.has('beforeSeq'))return [event(1)];return [event(2),event(1)];
+ }});
+ const result=await reads.tail({...target,limit:1});assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);
+ assert.equal(paths.filter(p=>p.includes('/events?')).length,3);
 });
