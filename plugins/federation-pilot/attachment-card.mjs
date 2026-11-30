@@ -1,5 +1,4 @@
 import {createElement as h,useEffect,useState} from 'react';
-import {experimental_ThreadContextCardRow,experimental_DetailRow} from '@get-bb/plugin-sdk/app';
 const PLUGIN_ID=typeof __BB_PLUGIN_ID__==='string'?__BB_PLUGIN_ID__:'federation-pilot';
 const base=`/api/v1/plugins/${PLUGIN_ID}/http`;
 export function previewHref(b){
@@ -16,12 +15,17 @@ export function useAttachments(threadId){
  },[threadId]);return rows;
 }
 function title(b){return `${b.alias||b.title||b.threadId} · ${b.status}`;}
-function open(b){window.open(previewHref(b),'_blank','noopener,noreferrer');}
+function row(b,kind){
+ const href=previewHref(b);
+ return h('div',{key:`${b.serverId}/${b.projectId}/${b.threadId}`,style:{borderTop:'1px solid var(--border, #435262)',padding:'8px 0',overflowWrap:'anywhere'}},
+  h('a',{href,target:'_blank',rel:'noopener noreferrer',style:{color:'inherit',textDecoration:'underline'},'aria-label':`Open read-only preview for ${b.serverId} / ${b.projectId} / ${b.threadId}`},`${kind==='card'?'Remote · ':''}${b.serverId} / ${b.projectId}`),
+  h('div',{style:{fontSize:'0.85em',opacity:0.75}},title(b)));
+}
 export function FederationCardRows({threadId}){
  const rows=useAttachments(threadId);
- return rows.map(b=>h(experimental_ThreadContextCardRow,{key:`${b.serverId}/${b.projectId}/${b.threadId}`,icon:'Network',label:`${b.serverId} / ${b.projectId}`,trailing:title(b),title:`${b.serverId} / ${b.projectId} / ${b.threadId} · ${title(b)}`,onClick:()=>open(b)}));
+ return rows.map(b=>row(b,'card'));
 }
 export function FederationInfoRows({threadId}){
  const rows=useAttachments(threadId);
- return rows.map(b=>h(experimental_DetailRow,{key:`${b.serverId}/${b.projectId}/${b.threadId}`,label:`Remote · ${b.serverId} / ${b.projectId}`},h('a',{href:previewHref(b),target:'_blank',rel:'noopener noreferrer'},title(b))));
+ return rows.map(b=>row(b,'info'));
 }
