@@ -1,5 +1,5 @@
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread } from "../app/model/fixtures.js";
+import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { makePluginProject, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
 import { defaultPreferences } from "../shared/preferences.js";
 import { setPreferencesMirrorStorageForTest } from "../app/preferences/preferences-sync.js";
 import { createElement } from "react";
@@ -8,28 +8,64 @@ const laptop = { id: "host_laptop", name: "Mac" };
 const server = { id: "host_server", name: "Сервер" };
 const threads = [
   makeSidebarThread({ id: "thr_parent", projectId: "proj_app", title: "Подготовить выпуск", host: laptop }),
-  makeSidebarThread({ id: "thr_child", projectId: "proj_app", title: "Проверить на сервере", parentThreadId: "thr_parent", host: server }),
+  makeSidebarThread({ id: "thr_child", projectId: "proj_app", title: "Проверить на сервере", status: "error", parentThreadId: "thr_parent", host: server }),
   makeSidebarThread({ id: "thr_build", projectId: "proj_app", title: "Собрать приложение", host: server }),
   makeSidebarThread({ id: "thr_mobile", projectId: "proj_site", title: "Проверить мобильную версию", host: laptop }),
   makeSidebarThread({ id: "thr_site", projectId: "proj_site", title: "Обновить сайт", host: server }),
 ];
-const app = await loadPluginApp(() => import("../app.js"));
+installTestPluginRuntime();
 // Test SDK icons are empty spans. Give the synthetic preview visible control glyphs.
 const host = globalThis as typeof globalThis & { __bbPluginRuntime: { pluginSdkApp: Record<string, unknown> } };
 host.__bbPluginRuntime.pluginSdkApp.experimental_Icon = ({ name, ...props }: { name: string; className?: string }) => {
   const paths: Record<string, string> = {
     ChevronRight: "M9 5l7 7-7 7", ChevronDown: "M5 9l7 7 7-7", ChevronLeft: "M15 5l-7 7 7 7",
+    Play: "M7 4l13 8-13 8z", Server: "M3 4h18v7H3zM3 13h18v7H3z",
     Laptop: "M4 4h16v13H4zM2 20h20", MoreHorizontal: "M4 12h1m6 0h1m6 0h1",
     MessageSquarePlus: "M4 4h16v13H9l-5 4zM8 10h8m-4-4v8", Check: "M4 12l5 5L20 6",
   };
   return createElement("svg", { ...props, "data-icon-root": "", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
     createElement("path", { d: paths[name] ?? "M5 5h14v14H5z" }));
 };
+const app = await loadPluginApp(() => import("../app.js"));
 setPreferencesMirrorStorageForTest(null);
 const compact = innerWidth < 768;
-renderSlot(app.threadLists[0]!, {
-  activeThreadId: null, activeProjectId: null, isCompactViewport: compact, searchQuery: "", onNavigate() {},
-}, {
+const { useSdk, useBbNavigate, experimental_useAppPanel, experimental_ThreadActionsMenu: Menu } = await import("@get-bb/plugin-sdk/app");
+const { toThreadActionTarget } = await import("../app/rows/threadActionTarget.js");
+const List = app.threadLists[0]!.component;
+const header = app.threadActions.find(action => action.placement === "header")!;
+const foldedHeader = compact || new URLSearchParams(location.search).get("split") === "narrow";
+function Preview() {
+  const sdk = useSdk();
+  const common = { sdk, navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel() };
+  const selected = toThreadActionTarget(threads[1]);
+  const headerData = header.useData!({ threadIds: [selected.id] });
+  const action = header.item({ ...common, data: headerData, thread: selected });
+  return <>
+    <header className="mb-3 flex items-center justify-between border-b p-2">
+      <strong>{threads[1].title}</strong>
+      {foldedHeader ? <Menu
+        thread={selected}
+        trigger={(props) => <button {...props} aria-label="Действия треда">⋯</button>}
+        inline={action ? [{ key: header.id, group: header.group, action }] : []}
+      /> : action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
+    </header>
+    <List activeThreadId={selected.id} activeProjectId={selected.projectId} isCompactViewport={compact} searchQuery="" onNavigate={() => {}} />
+  </>;
+}
+renderSlot({ component: Preview }, {}, {
+  sdk: {
+    plugins: { callRpc: async ({ outputSchema }) => outputSchema.parse({ config: { enabled: true,
+      hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },
+    } }) },
+    threads: {
+      events: { list: async ({ threadId }) => threadId === "thr_build"
+        ? sdkResult([{ type: "system/thread/interrupted", data: { reason: "manual-stop" } }])() : [] },
+      get: async ({ threadId }) => sdkResult({ ...threads.find(row => row.id === threadId),
+        deletedAt: null, archivedAt: null, visibility: "visible", queuedMessageCount: 0,
+        runtime: { displayStatus: threadId === "thr_child" ? "error" : "idle" } })(),
+      retry: sdkResult({ delivery: "sent" }), send: sdkResult({ delivery: "sent" }),
+    },
+  },
   pluginId: "oxi-thread-list",
   sidebarThreads: {
     projects: [makePluginProject({ id: "proj_app", name: "Приложение" }), makePluginProject({ id: "proj_site", name: "Сайт" })],

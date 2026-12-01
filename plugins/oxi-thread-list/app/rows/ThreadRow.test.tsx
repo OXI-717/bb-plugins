@@ -52,6 +52,21 @@ import {
   ThreadRowActionsCustomizingContext,
 } from "../list/customizeRowActionsContext.js";
 
+const snapshotReaders = vi.hoisted(() => new Set<string>());
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const { useId } = await import("react");
+  return {
+    ...sdk,
+    experimental_useSidebarThreads(...args: Parameters<typeof sdk.experimental_useSidebarThreads>) {
+      snapshotReaders.add(useId());
+      const snapshot = sdk.experimental_useSidebarThreads(...args);
+      // The host can return different arrays to separate hook instances.
+      return { ...snapshot, threads: snapshot.threads.slice() };
+    },
+  };
+});
+
 installTestPluginRuntime();
 const { SidebarDraftPresenceSync } =
   await import("../list/sidebarDraftPresence.js");
@@ -158,7 +173,7 @@ function ThreadRowHarness({
                           thread={sibling}
                           crossProjectId={crossProjectId}
                           isActive={false}
-                          options={options}
+                          options={DEFAULT_OPTIONS}
                         />
                       ))}
                     </div>
@@ -184,6 +199,7 @@ interface RenderThreadRowArgs extends Omit<HarnessProps, "thread"> {
   thread?: PluginSidebarThread;
   hasComposerDraft?: boolean;
   hiddenDraftThreadIds?: string[];
+  unmountedThreads?: PluginSidebarThread[];
   shortcutKey?: string;
   pluginStatus?: PluginSidebarThreadRowStatus;
   splitLayout?: PluginSidebarSplitLayout;
@@ -199,6 +215,7 @@ function renderThreadRow({
   thread = createThread(),
   hasComposerDraft = false,
   hiddenDraftThreadIds = [],
+  unmountedThreads = [],
   shortcutKey,
   pluginStatus,
   splitLayout,
@@ -217,7 +234,7 @@ function renderThreadRow({
     { thread, projects, providers, ...harness },
     {
       sidebarThreads: {
-        threads: [thread, ...(harness.siblings ?? [])],
+        threads: [thread, ...(harness.siblings ?? []), ...unmountedThreads],
         projects,
       },
       providers: { providers },
@@ -628,6 +645,16 @@ describe("ThreadRow", () => {
     expect(
       screen.getByRole("button", { name: "Notifications, Muted" }),
     ).not.toBeNull();
+  });
+
+  it("exposes Continue in the row controls and its menu without a global menu registration", () => {
+    renderThreadRow({
+      thread: createThread({ status: "error", runtimeStatus: "error" }),
+      threadActions: () => [],
+    });
+    expect(screen.getAllByRole("button", { name: "Продолжить" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(screen.getAllByRole("menuitem", { name: "Продолжить" })).toHaveLength(1);
   });
 
   it("shows the configured row actions in order and reserves their width", async () => {
@@ -1233,7 +1260,7 @@ describe("ThreadRow", () => {
         name: "Open Nested discussion with enough text to fill the sidebar width",
       });
       expect(
-        link.parentElement?.classList.contains(
+        link.closest("[style*='--bb-sidebar-hover-actions-inset']")?.classList.contains(
           "pr-(--bb-sidebar-hover-actions-inset)",
         ),
       ).toBe(true);
@@ -1637,7 +1664,11 @@ describe("ThreadRow", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => {
-      expect(slot.inspection.sdkCalls).toEqual([
+      expect(
+        slot.inspection.sdkCalls.filter(
+          (call) => call.method === "threads.update",
+        ),
+      ).toEqual([
         {
           method: "threads.update",
           args: [{ threadId: "thr_test", title: "Renamed thread" }],
@@ -1827,5 +1858,142 @@ describe("ThreadRow", () => {
     expect(
       await screen.findByRole("textbox", { name: "Thread name" }),
     ).toHaveProperty("value", "Thread");
+  });
+});
+
+describe("native machine and health marks", () => {
+  it("uses one sidebar snapshot subscriber for a group of rows", () => {
+    snapshotReaders.clear();
+    const siblings = Array.from({ length: 16 }, (_, i) =>
+      createThread({ id: `thr_example_${i}`, status: "error" }),
+    );
+    renderThreadRow({ siblings });
+    expect(screen.getAllByRole("img", { name: "Ошибка" })).toHaveLength(16);
+    expect(snapshotReaders.size).toBe(1);
+  });
+
+  it("owns its title and leaves no insertion target for the released Projects decorator", () => {
+    renderThreadRow({ thread: createThread({ status: "error" }) });
+    const nativeLink = screen.getByRole("link", { name: "Open Thread" });
+    const nativeRow = nativeLink.closest("[data-sidebar-rename-row]")!;
+    expect(nativeLink.closest('[data-oxi-machine-mark-owner="oxi-thread-list"]')).toBeTruthy();
+    expect(nativeRow.querySelectorAll("[data-machine-glyph]")).toHaveLength(1);
+    // Released Projects searches only the link parent's subtree for a title.
+    const hostRow = document.createElement("div");
+    hostRow.innerHTML = '<a data-sidebar-thread-id="thr_host"></a><span class="bb-thread-title">Host title</span>';
+    const target = (link: Element) => link.parentElement?.querySelector(".bb-thread-title");
+    expect(target(hostRow.querySelector("a")!)?.textContent).toBe("Host title");
+    expect(target(nativeLink)).toBeNull();
+    expect(nativeRow.querySelector(".bb-thread-title")?.textContent).toBe("Thread");
+  });
+
+  const host = { id: "host_example", name: "Example" };
+  const child = createThread({
+    id: "thr_child",
+    parentThreadId: "thr_test",
+    host,
+  });
+  const collapsed: ThreadRowOptions = {
+    ...DEFAULT_OPTIONS,
+    kind: "parent",
+    isCollapsed: true,
+    childCount: 1,
+    childActivity: { ...NO_COLLAPSED_CHILD_ACTIVITY, threadIds: [child.id] },
+    onToggleCollapsed() {},
+  };
+  it("uses the configured host icon, sharing one Projects RPC across rows", async () => {
+    const callRpc = vi.fn().mockResolvedValue({
+      config: {
+        enabled: true,
+        hosts: { [host.id]: { kind: "primary", icon: "terminal" } },
+      },
+    });
+    renderThreadRow({
+      thread: createThread({ host, status: "error" }),
+      siblings: [child],
+      sdk: {
+        plugins: { callRpc },
+        threads: { events: { list: vi.fn().mockResolvedValue([]) } },
+      },
+    });
+    const mark = await screen.findByRole("img", {
+      name: "Основной сервер · Example · Ошибка",
+    });
+    expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
+      "terminal",
+    );
+    expect(mark.style.color).toBe("var(--destructive)");
+    expect(
+      screen.getByRole("img", { name: "Основной сервер · Example" }).style
+        .color,
+    ).toBe("var(--muted-foreground)");
+    expect(callRpc).toHaveBeenCalledTimes(1);
+    expect(callRpc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: "oxi-projects",
+        method: "machineMarksRead",
+      }),
+    );
+  });
+
+  it("shows own and descendant conditions even when Projects is unavailable, without reading collapsed idle children", () => {
+    const list = vi.fn().mockResolvedValue([]);
+    const idle = createThread({ id: "thr_idle" });
+    renderThreadRow({
+      thread: createThread({ status: "error" }),
+      options: {
+        ...collapsed,
+        childActivity: {
+          ...collapsed.childActivity,
+          threadIds: [child.id, idle.id],
+        },
+      },
+      unmountedThreads: [{ ...child, status: "error" }, idle],
+      sdk: { threads: { events: { list } } },
+    });
+    expect(
+      screen.getByRole("img", {
+        name: "Ошибка · Есть упавшие или остановленные дочерние сессии",
+      }),
+    ).toBeDefined();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("rolls a visible manual stop up to a healthy parent, independently of machine settings", async () => {
+    const list = vi.fn(({ threadId }: { threadId: string }) =>
+      Promise.resolve(
+        threadId === child.id
+          ? ([
+              {
+                type: "system/thread/interrupted",
+                data: { reason: "manual-stop" },
+              },
+            ] as never)
+          : ([] as never),
+      ),
+    );
+    renderThreadRow({
+      thread: createThread(),
+      siblings: [child],
+      options: { ...collapsed, isCollapsed: false },
+      sdk: { threads: { events: { list } } },
+    });
+    expect(
+      await screen.findByRole("img", {
+        name: "Есть упавшие или остановленные дочерние сессии",
+      }),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("img", { name: /Остановлена вручную/ }),
+    ).toBeDefined();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: child.id,
+        limit: "1",
+        order: "desc",
+        types: ["turn/started", "system/thread/interrupted"],
+      }),
+    );
   });
 });
