@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
+import { continueHeaderAction } from "./app/rows/continueThreadAction.js";
 import { moveThreadAction } from "./app/rows/moveThreadAction.js";
 import { ThreadSelectionProvider } from "./app/selection/threadSelection.js";
 
@@ -40,4 +41,5 @@ export default definePluginApp((app) => {
     component: ThreadList,
   });
   app.slots.experimental_threadAction(moveThreadAction);
+  app.slots.experimental_threadAction(continueHeaderAction);
 });

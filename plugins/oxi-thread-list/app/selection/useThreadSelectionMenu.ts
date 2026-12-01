@@ -1,10 +1,9 @@
-import { useMemo, useRef } from "react";
+import { useContext, useMemo, useRef } from "react";
 import type {
   PluginThreadActionsInlineItem,
   PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
-import type { SidebarThread } from "../model/sidebar-thread.js";
-import { useSidebarData } from "../model/use-sidebar-data.js";
+import { SidebarThreadIndexContext } from "../model/sidebar-thread-index.js";
 import { toThreadActionTarget } from "../rows/threadActionTarget.js";
 import { useThreadSelectionStore } from "./threadSelection.js";
 
@@ -21,19 +20,15 @@ export function useThreadSelectionMenu(
   threadIds: readonly string[] | null,
 ): ThreadSelectionMenu | null {
   const store = useThreadSelectionStore();
-  const { projects } = useSidebarData();
+  const byId = useContext(SidebarThreadIndexContext);
   const dismissedWithEscape = useRef(false);
   const selection = useMemo(() => {
     if (threadIds === null) return null;
-    const byId = new Map<string, SidebarThread>();
-    for (const project of projects) {
-      for (const thread of project.threads) byId.set(thread.id, thread);
-    }
     return threadIds.flatMap((threadId) => {
       const thread = byId.get(threadId);
       return thread === undefined ? [] : [toThreadActionTarget(thread)];
     });
-  }, [projects, threadIds]);
+  }, [byId, threadIds]);
   return useMemo(
     () =>
       selection === null
