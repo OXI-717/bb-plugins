@@ -96,7 +96,7 @@ it('persists queue renewals and unrelated expiry during a heartbeat',async()=>{
   clock(31_001);
   expect(await sessions.request(caller,poll(first.leaseId!))).toMatchObject({state:'active'});
   expect(writes).toHaveBeenCalledTimes(2);
-  expect(await kv.get('native-agy-sessions-v1')).toMatchObject({leases:expect.arrayContaining([
+  expect(await kv.get()).toMatchObject({leases:expect.arrayContaining([
     expect.objectContaining({id:second.leaseId,state:'uncertain'}),
   ])});
 });
