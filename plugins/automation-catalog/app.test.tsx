@@ -46,7 +46,7 @@ afterEach(() => {
   cleanup();
   sessionStorage.clear();
 });
-async function mount() {
+async function mount(options: { managedHere?: boolean; refreshError?: Error } = {}) {
   const app = await loadPluginApp(() => import("./app"));
   expect(app.navPanels[0]!.title).toBe("OXI Automation Catalog");
   return renderSlot(
@@ -55,8 +55,11 @@ async function mount() {
     {
       rpc: {
         catalog_compose_context: () => ({ parentThreadId: "thread_catalog", parentTitle: "Automation discussions", projectId: "project_catalog" }),
-        catalog_list: () => ({ tasks: [task], sources: [source] }),
-        catalog_refresh: () => ({ refreshed: ["bb-main"], deferred: ["example"] }),
+        catalog_list: () => ({ tasks: [task], sources: [{ ...source, managedHere: options.managedHere ?? false }] }),
+        catalog_refresh: () => {
+          if (options.refreshError) throw options.refreshError;
+          return { refreshed: ["bb-main"], deferred: ["example"] };
+        },
         catalog_detail: () => ({
           task,
           source,
@@ -86,12 +89,12 @@ describe("automation workflows", () => {
     const app = await loadPluginApp(() => import("./app"));
     const slot = renderSlot(app.navPanels[0]!, { subPath: "ext_sample" }, { rpc: {
       catalog_list: () => ({ tasks: [task], sources: [source] }),
-      catalog_detail: () => ({ task: { ...task, projectId: "project_sample" }, source: { ...source, managedHere: true }, runs: [task.lastRun], total: 1 }),
-      catalog_definition: () => ({ kind: "relay", prompt: "Check team messages", targetThreadId: "thr_target", targetTitle: "Team monitor", targetHost: "Remote worker", note: "Отправка задания в тред", nativeUrl: "/plugins/automations/automations/project_sample/auto_sample" }),
+      catalog_detail: () => ({ task: { ...task, projectId: "p1" }, source: { ...source, managedHere: true }, runs: [task.lastRun], total: 1 }),
+      catalog_definition: () => ({ kind: "relay", prompt: "Check team messages", targetThreadId: "thr_target", targetTitle: "Team monitor", targetHost: "Remote worker", note: "Отправка задания в тред", nativeUrl: "/plugins/automations/automations/p1/a1" }),
     } });
     expect(await slot.findByRole("button", { name: "Team monitor" })).toBeTruthy();
     expect(slot.getByText("Check team messages")).toBeTruthy();
-    expect(slot.getByRole("link", { name: "Открыть расписание в BB" }).getAttribute("href")).toContain("auto_sample");
+    expect(slot.getByRole("link", { name: "Открыть расписание в BB" }).getAttribute("href")).toBe("/plugins/automations/automations/p1/a1");
     expect(slot.getByRole("button", { name: "Отключить" })).toBeTruthy();
     fireEvent.click(slot.getByRole("button", { name: "← Автоматизации" }));
     expect(slot.navigateCalls.at(-1)).toMatchObject({ method: "toPluginPanel", path: "catalog", options: { replace: true } });
@@ -210,13 +213,28 @@ describe("automation workflows", () => {
     expect(slot.getByRole("button", { name: "Daily report" })).toBeTruthy();
     slot.lifecycle.unmount();
   });
-  it("uses the scheduler refresh RPC before reloading the table", async () => {
+  it("disables manual BB refresh for a catalog with only remote BB tasks", async () => {
     const slot = await mount();
+    await slot.findByText("Daily report");
+    const refresh = slot.getByRole("button", { name: "Обновить BB" });
+    expect(refresh.hasAttribute("disabled")).toBe(true);
+    expect(slot.getByText("Ручное обновление недоступно: источник этого BB не подключён.")).toBeTruthy();
+    fireEvent.click(refresh);
+    expect(slot.inspection.rpcCalls.some(call => call.method === "catalog_refresh")).toBe(false);
+  });
+  it("uses the scheduler refresh RPC before reloading the table", async () => {
+    const slot = await mount({ managedHere: true });
     await slot.findByText("Daily report");
     fireEvent.click(slot.getByRole("button", { name: "Обновить BB" }));
     await slot.findByText("BB обновлён. Остальные источники обновляются по своему расписанию.");
     expect(slot.inspection.rpcCalls.map((call) => call.method).slice(-2)).toEqual(["catalog_refresh", "catalog_list"]);
     slot.lifecycle.unmount();
+  });
+  it("shows a real scheduler refresh failure when the local source is connected", async () => {
+    const slot = await mount({ managedHere: true, refreshError: new Error("Scheduler unavailable") });
+    await slot.findByText("Daily report");
+    fireEvent.click(slot.getByRole("button", { name: "Обновить BB" }));
+    expect(await slot.findByText(/Не удалось опросить BB:.*Scheduler unavailable/)).toBeTruthy();
   });
   it("counts attention only within the visible source and search filters", async () => {
     sessionStorage.setItem("bb:automation-catalog:filters:v2", JSON.stringify({ query: "no-match", source: "", scope: "", host: "", state: "", project: "" }));
