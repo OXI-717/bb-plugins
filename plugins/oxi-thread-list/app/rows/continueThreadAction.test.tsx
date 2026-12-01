@@ -8,7 +8,8 @@ import type { ThreadHealthReason } from "./threadHealth.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
 const { experimental_useAppPanel, useBbNavigate, useSdk } = await import("@get-bb/plugin-sdk/app");
-const registrations = app.threadActions.filter(({ id }) => id === "continue" || id === "continue-header");
+const { makeContinueAction } = await import("./continueThreadAction.js");
+const registrations = app.threadActions.filter(({ title }) => title === "Продолжить");
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -35,19 +36,21 @@ function renderActions(
     const sdk = useSdk();
     const navigate = useBbNavigate();
     const experimental_panel = experimental_useAppPanel();
-    return registrations.map((registration) => {
-      const action = registration.item({
-        sdk, navigate, experimental_panel, thread: { ...thread, environment: null }, data: new Map([[id, reason]]),
-      });
-      return action && <button key={registration.id} onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>;
+    const target = { ...thread, environment: null };
+    const sidebar = makeContinueAction(sdk, target, reason);
+    const header = registrations.find(({ placement }) => placement === "header")!.item({
+      sdk, navigate, experimental_panel, thread: target, data: new Map([[id, reason]]),
     });
+    return <>
+      {sidebar && <button onClick={() => void sidebar.run()}>{sidebar.label}</button>}
+      {header && <button onClick={() => void header.run({ requestRename() {} })}>{header.label}</button>}
+    </>;
   }
   renderSlot({ component: Probe }, {}, { sdk: { threads: { get, retry, send, events: { list } } } });
   return { current, get, retry, send, list };
 }
 
-it("registers both native surfaces and retries a failed thread only once across them", async () => {
-  expect(registrations.map(({ placement }) => placement ?? "menu")).toEqual(["menu", "header"]);
+it("retries a failed thread only once across them", async () => {
   const { get, retry, send, list } = renderActions("failed", "error");
   const [sidebar, header] = screen.getAllByRole("button", { name: "Продолжить" });
   fireEvent.click(sidebar);
@@ -145,4 +148,34 @@ it("displays the header failure in the host toaster without mounting the session
   fireEvent.click(screen.getAllByRole("button", { name: "Продолжить" })[1]);
   const message = await screen.findByText(/Не удалось продолжить тред/);
   expect(message.closest("[data-sonner-toast]")?.getAttribute("data-type")).toBe("error");
+});
+
+it("shows one Continue item when the host folds header actions into the thread menu", async () => {
+  const { experimental_ThreadActionsMenu: Menu } = await import("@get-bb/plugin-sdk/app");
+  const thread = { ...makeSidebarThread({ status: "error" }), environment: null };
+  type Entry = import("@get-bb/plugin-sdk/app").PluginThreadActionEntry;
+  let menuEntries: Entry[] = [];
+  function Header() {
+    const common = {
+      thread, data: new Map([[thread.id, "error"]]), sdk: useSdk(),
+      navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel(),
+    };
+    const inline = [];
+    menuEntries = [];
+    for (const registration of registrations) {
+      const action = registration.item(common);
+      if (!action) continue;
+      const key = "test/" + registration.id;
+      const entry = {
+        key, pluginId: "test", group: registration.group,
+        action: { ...action, run: async () => { await action.run({ requestRename() {} }); } },
+      };
+      if (registration.placement === "header") inline.push(entry);
+      else menuEntries.push(entry);
+    }
+    return <Menu thread={thread} inline={inline} trigger={(props) => <button {...props}>Actions</button>} />;
+  }
+  renderSlot({ component: Header }, {}, { threadActions: () => menuEntries });
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getAllByRole("menuitem", { name: "Продолжить" })).toHaveLength(1);
 });

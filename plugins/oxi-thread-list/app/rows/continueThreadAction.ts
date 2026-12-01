@@ -2,6 +2,7 @@ import {
   experimental_THREAD_ACTION_GROUPS,
   type PluginBrowserBbSdk,
   type PluginThreadActionRegistration,
+  type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
@@ -66,19 +67,25 @@ async function continueThread(
   }
 }
 
-export const continueThreadAction: PluginThreadActionRegistration<
+export function makeContinueAction(
+  sdk: PluginBrowserBbSdk,
+  thread: PluginThreadActionTarget,
+  reason: ThreadHealthReason,
+) {
+  if (!reason || thread.archivedAt !== null) return null;
+  if (thread.status !== "idle" && thread.status !== "error") return null;
+  if (reason === "manual-stop" && thread.status !== "idle") return null;
+  return { label, icon: "Play", run: () => continueThread(sdk, thread.id, reason) };
+}
+
+export const continueHeaderAction: PluginThreadActionRegistration<
   ReadonlyMap<string, ThreadHealthReason>
 > = {
-  id: "continue",
+  id: "continue-header",
+  placement: "header",
   title: label,
   icon: "Play",
   group: experimental_THREAD_ACTION_GROUPS.state,
   useData: ({ threadIds }) => useThreadHealthReasons(threadIds),
-  item: ({ thread, data, sdk }) => {
-    const reason = data.get(thread.id);
-    if (!reason || thread.archivedAt !== null) return null;
-    if (thread.status !== "idle" && thread.status !== "error") return null;
-    if (reason === "manual-stop" && thread.status !== "idle") return null;
-    return { label, icon: "Play", run: () => continueThread(sdk, thread.id, reason) };
-  },
+  item: ({ thread, data, sdk }) => makeContinueAction(sdk, thread, data.get(thread.id) ?? null),
 };

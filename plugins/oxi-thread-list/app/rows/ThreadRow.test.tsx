@@ -632,6 +632,16 @@ describe("ThreadRow", () => {
     ).not.toBeNull();
   });
 
+  it("exposes Continue in the row controls and its menu without a global menu registration", () => {
+    renderThreadRow({
+      thread: createThread({ status: "error", runtimeStatus: "error" }),
+      threadActions: () => [],
+    });
+    expect(screen.getAllByRole("button", { name: "Продолжить" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(screen.getAllByRole("menuitem", { name: "Продолжить" })).toHaveLength(1);
+  });
+
   it("shows the configured row actions in order and reserves their width", async () => {
     getDefaultStore().set(preferenceValueAtom("rowActions"), [
       "bb--core/pin",

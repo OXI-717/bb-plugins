@@ -1,4 +1,4 @@
-import { loadPluginApp, renderSlot, type TestThreadActionsResolver } from "@get-bb/plugin-sdk/testing/app";
+import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makePluginProject, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
 import { defaultPreferences } from "../shared/preferences.js";
 import { setPreferencesMirrorStorageForTest } from "../app/preferences/preferences-sync.js";
@@ -13,7 +13,7 @@ const threads = [
   makeSidebarThread({ id: "thr_mobile", projectId: "proj_site", title: "Проверить мобильную версию", host: laptop }),
   makeSidebarThread({ id: "thr_site", projectId: "proj_site", title: "Обновить сайт", host: server }),
 ];
-const app = await loadPluginApp(() => import("../app.js"));
+installTestPluginRuntime();
 // Test SDK icons are empty spans. Give the synthetic preview visible control glyphs.
 const host = globalThis as typeof globalThis & { __bbPluginRuntime: { pluginSdkApp: Record<string, unknown> } };
 host.__bbPluginRuntime.pluginSdkApp.experimental_Icon = ({ name, ...props }: { name: string; className?: string }) => {
@@ -26,37 +26,33 @@ host.__bbPluginRuntime.pluginSdkApp.experimental_Icon = ({ name, ...props }: { n
   return createElement("svg", { ...props, "data-icon-root": "", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
     createElement("path", { d: paths[name] ?? "M5 5h14v14H5z" }));
 };
+const app = await loadPluginApp(() => import("../app.js"));
 setPreferencesMirrorStorageForTest(null);
 const compact = innerWidth < 768;
-const { useSdk, useBbNavigate, experimental_useAppPanel } = await import("@get-bb/plugin-sdk/app");
+const { useSdk, useBbNavigate, experimental_useAppPanel, experimental_ThreadActionsMenu: Menu } = await import("@get-bb/plugin-sdk/app");
 const { toThreadActionTarget } = await import("../app/rows/threadActionTarget.js");
 const List = app.threadLists[0]!.component;
-const menu = app.threadActions.find(action => action.id === "continue")!;
 const header = app.threadActions.find(action => action.placement === "header")!;
-const ids = threads.map(thread => thread.id);
-let resolveRow: TestThreadActionsResolver = () => [];
+const foldedHeader = compact || new URLSearchParams(location.search).get("split") === "narrow";
 function Preview() {
   const sdk = useSdk();
   const common = { sdk, navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel() };
-  const data = menu.useData!({ threadIds: ids });
   const selected = toThreadActionTarget(threads[1]);
   const headerData = header.useData!({ threadIds: [selected.id] });
   const action = header.item({ ...common, data: headerData, thread: selected });
-  resolveRow = (thread, input) => {
-    const item = menu.item({ ...common, data, thread });
-    return item ? [{ pluginId: "oxi-thread-list", key: "oxi-thread-list/continue", group: menu.group,
-      action: { ...item, run: async () => { await item.run(input); } } }] : [];
-  };
   return <>
     <header className="mb-3 flex items-center justify-between border-b p-2">
       <strong>{threads[1].title}</strong>
-      {action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
+      {foldedHeader ? <Menu
+        thread={selected}
+        trigger={(props) => <button {...props} aria-label="Действия треда">⋯</button>}
+        inline={action ? [{ key: header.id, group: header.group, action }] : []}
+      /> : action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
     </header>
     <List activeThreadId={selected.id} activeProjectId={selected.projectId} isCompactViewport={compact} searchQuery="" onNavigate={() => {}} />
   </>;
 }
 renderSlot({ component: Preview }, {}, {
-  threadActions: (thread, options) => resolveRow(thread, options),
   sdk: {
     plugins: { callRpc: async ({ outputSchema }) => outputSchema.parse({ config: { enabled: true,
       hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },

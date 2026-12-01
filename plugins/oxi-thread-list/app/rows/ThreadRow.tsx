@@ -107,6 +107,7 @@ import { SidebarThreadDragChip } from "../dnd/sidebarThreadDragChip.js";
 import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
 import { useThreadHealthReasons } from "./threadHealth.js";
 import { MachineMark } from "./MachineMark.js";
+import { makeContinueAction } from "./continueThreadAction.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
 import { toThreadActionTarget } from "./threadActionTarget.js";
 import {
@@ -476,17 +477,22 @@ function ThreadRowComponent({
     : childIds.some((id) => health.get(id) === "manual-stop")
       ? "manual-stop"
       : null;
-  const continueKey = experimental_usePluginId() + "/continue";
-  const activeRowKeys = ownReason
-    ? [continueKey, ...rowActionKeys.filter((key) => key !== continueKey)]
-    : rowActionKeys;
+  const pluginId = experimental_usePluginId();
   const actionTarget = toThreadActionTarget(thread);
-  const quickActions = experimental_useThreadActions(actionTarget, {
-    keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : activeRowKeys,
+  const continueAction = makeContinueAction(sdk, actionTarget, ownReason);
+  const continueEntry = continueAction && {
+    key: pluginId + "/continue",
+    pluginId,
+    group: experimental_THREAD_ACTION_GROUPS.state,
+    action: continueAction,
+  };
+  const configuredActions = experimental_useThreadActions(actionTarget, {
+    keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : rowActionKeys,
     requestRename: () => {
       startEditing();
     },
   });
+  const quickActions = continueEntry ? [continueEntry, ...configuredActions] : configuredActions;
   const customizeRowActions = useCustomizeThreadRowActions();
   const isCompactViewport = useIsCompactViewport();
   const pendingMenuCustomize = useRef<(() => void) | null>(null);
@@ -508,6 +514,7 @@ function ThreadRowComponent({
             },
           },
         ];
+  if (continueEntry) inlineMenuActions.unshift(continueEntry);
   const requestRenameFromMenu = () => {
     rename.startEditingFromMenu();
   };
