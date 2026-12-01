@@ -57,6 +57,50 @@ it('notifies about durable lease transitions without publishing heartbeats',asyn
   expect(writeCounts).toHaveLength(count);
 });
 
+it('keeps task heartbeats in memory but durably records expiry and release',async()=>{
+  const {sessions,kv,clock}=await fixture();
+  const active=await sessions.request(caller,acquire());
+  const writes=vi.spyOn(kv,'set');
+  for(let i=1;i<=12;i++){
+    clock(1000+i*5000);
+    expect(await sessions.request(caller,poll(active.leaseId!))).toMatchObject({state:'active',ttlMs:NATIVE_LEASE_MS});
+  }
+  expect(writes).not.toHaveBeenCalled();
+  expect(await sessions.upgradeBlockers()).toBe(1);
+
+  const restarted=new NativeSessions(kv,()=>61_000);
+  await restarted.initialize();
+  expect((await restarted.accounts()).accounts[0]).toMatchObject({active:0,uncertain:1});
+  await expect(restarted.request(caller,poll(active.leaseId!))).rejects.toThrow('native-stop-unconfirmed');
+
+  writes.mockClear();
+  await sessions.request(caller,release(active.leaseId!));
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(sessions.upgradeBlockers()).toBe(0);
+});
+
+it('persists queue renewals and unrelated expiry during a heartbeat',async()=>{
+  const {sessions,kv,clock}=await fixture();
+  await sessions.updateAccount({accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions:2});
+  const first=await sessions.request(caller,acquire());
+  const other={...caller,threadId:'other'};
+  const second=await sessions.request(other,acquire());
+  const waiting={...caller,threadId:'waiting'};
+  const queued=await sessions.request(waiting,acquire());
+  const writes=vi.spyOn(kv,'set');
+  clock(6000);
+  await sessions.request(caller,poll(first.leaseId!));
+  expect(writes).not.toHaveBeenCalled();
+  expect(await sessions.request(waiting,poll(queued.leaseId!))).toMatchObject({state:'queued'});
+  expect(writes).toHaveBeenCalledTimes(1);
+  clock(31_001);
+  expect(await sessions.request(caller,poll(first.leaseId!))).toMatchObject({state:'active'});
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(await kv.get('native-agy-sessions-v1')).toMatchObject({leases:expect.arrayContaining([
+    expect.objectContaining({id:second.leaseId,state:'uncertain'}),
+  ])});
+});
+
 it('selects an explicit second account without rebinding active processes, and persists the choice',async()=>{
   const {sessions,kv}=await fixture();
   const active=await sessions.request(caller,acquire());

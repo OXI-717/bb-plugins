@@ -152,7 +152,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       if(records++>=12)return;
       // Trusted opaque identifiers and fixed enums only; never SDK exception text.
       const safeId=(value:string)=>/^[a-zA-Z0-9_-]{1,160}$/.test(value)?value:undefined;
-      try{bb.log.warn('Pooler network retry diagnostic '+JSON.stringify({
+      try{bb.log.debug('Pooler network retry diagnostic '+JSON.stringify({
         phase,outcome:result,attempt:failure.attemptNumber,elapsedMs:Math.max(0,now()-started),
         threadId:safeId(failure.threadId),requestId:safeId(failure.requestId),
       }));}catch{/* Logging must not change retry behavior. */}

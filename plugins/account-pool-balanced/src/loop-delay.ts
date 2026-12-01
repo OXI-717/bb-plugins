@@ -27,9 +27,12 @@ const defaults = (): LoopDelaySources => ({
   },
 });
 
+const diagnosticIntervalMs = 60_000;
+const severeDelayMs = 4_000;
+
 /** Diagnostics must never interrupt pool initialization, requests or disposal. */
 export function startLoopDelay(
-  warn: (message: string) => void,
+  log: (level: "debug" | "warn", message: string) => void,
   inFlight: () => number,
   sources?: LoopDelaySources,
 ): () => void {
@@ -46,6 +49,7 @@ export function startLoopDelay(
     let start = s.now();
     let previous = s.utilization();
     let maxGcPauseMs = 0;
+    let nextDiagnostic = start;
     cleanup.push(() => s.histogram.disable());
     s.histogram.enable();
     cleanup.push(s.observeGc(duration => {
@@ -67,6 +71,10 @@ export function startLoopDelay(
         maxGcPauseMs = 0;
         s.histogram.reset();
         if (maxDelayMs < 1000) return;
+        const level = maxDelayMs >= severeDelayMs ? "warn" : "debug";
+        // BB appends plugin log lines synchronously even at debug level.
+        if (level === "debug" && end < nextDiagnostic) return;
+        nextDiagnostic = end + diagnosticIntervalMs;
         const memory = s.memory();
         const fields = {
           maxDelayMs, p99DelayMs, windowMs,
@@ -75,7 +83,7 @@ export function startLoopDelay(
           rssMb: memory.rss / 1024 ** 2, inFlight: inFlight(),
         };
         if (Object.values(fields).every(Number.isFinite)) {
-          warn('Account Pooler event loop delay ' + JSON.stringify(fields));
+          log(level, 'Account Pooler event loop delay ' + JSON.stringify(fields));
         }
       } catch { stop(); }
     }));
