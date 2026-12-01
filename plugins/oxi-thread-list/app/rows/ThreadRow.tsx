@@ -44,6 +44,7 @@ import {
   experimental_ThreadRowMetadata as ThreadRowMetadata,
   experimental_THREAD_ACTION_GROUPS,
   experimental_useExperiment,
+  experimental_usePluginId,
   experimental_useThreadActions,
   experimental_useSidebarThreadSplit,
   experimental_ProviderIcon as ProviderIcon,
@@ -104,6 +105,8 @@ import type {
 import type { SidebarSortableDragBindings } from "@/components/ui/sortable-motion";
 import { SidebarThreadDragChip } from "../dnd/sidebarThreadDragChip.js";
 import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
+import { useThreadHealthReasons } from "./threadHealth.js";
+import { MachineMark } from "./MachineMark.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
 import { toThreadActionTarget } from "./threadActionTarget.js";
 import {
@@ -460,9 +463,26 @@ function ThreadRowComponent({
     openThreadInSplit(thread.id);
   }, [openThreadInSplit, thread.id]);
   const rowActionKeys = useAtomValue(threadRowActionsAtom);
+  const childIds =
+    options.kind === "parent" ? options.childActivity.threadIds : NO_THREAD_IDS;
+  const health = useThreadHealthReasons(
+    [thread.id, ...childIds],
+    thread.projectId,
+    thread.id,
+  );
+  const ownReason = health.get(thread.id) ?? null;
+  const descendantReason = childIds.some((id) => health.get(id) === "error")
+    ? "error"
+    : childIds.some((id) => health.get(id) === "manual-stop")
+      ? "manual-stop"
+      : null;
+  const continueKey = experimental_usePluginId() + "/continue";
+  const activeRowKeys = ownReason
+    ? [continueKey, ...rowActionKeys.filter((key) => key !== continueKey)]
+    : rowActionKeys;
   const actionTarget = toThreadActionTarget(thread);
   const quickActions = experimental_useThreadActions(actionTarget, {
-    keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : rowActionKeys,
+    keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : activeRowKeys,
     requestRename: () => {
       startEditing();
     },
@@ -740,6 +760,13 @@ function ThreadRowComponent({
                 </TooltipContent>
               </Tooltip>
             ) : null}
+            {!isEditing && (
+              <MachineMark
+                host={thread.host}
+                ownReason={ownReason}
+                descendantReason={descendantReason}
+              />
+            )}
             {isEditing ? (
               <span className="pointer-events-auto relative z-10 min-w-0 flex-1 overflow-visible">
                 {editor}

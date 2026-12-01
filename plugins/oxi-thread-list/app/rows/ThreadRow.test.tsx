@@ -158,7 +158,7 @@ function ThreadRowHarness({
                           thread={sibling}
                           crossProjectId={crossProjectId}
                           isActive={false}
-                          options={options}
+                          options={DEFAULT_OPTIONS}
                         />
                       ))}
                     </div>
@@ -184,6 +184,7 @@ interface RenderThreadRowArgs extends Omit<HarnessProps, "thread"> {
   thread?: PluginSidebarThread;
   hasComposerDraft?: boolean;
   hiddenDraftThreadIds?: string[];
+  unmountedThreads?: PluginSidebarThread[];
   shortcutKey?: string;
   pluginStatus?: PluginSidebarThreadRowStatus;
   splitLayout?: PluginSidebarSplitLayout;
@@ -199,6 +200,7 @@ function renderThreadRow({
   thread = createThread(),
   hasComposerDraft = false,
   hiddenDraftThreadIds = [],
+  unmountedThreads = [],
   shortcutKey,
   pluginStatus,
   splitLayout,
@@ -217,7 +219,7 @@ function renderThreadRow({
     { thread, projects, providers, ...harness },
     {
       sidebarThreads: {
-        threads: [thread, ...(harness.siblings ?? [])],
+        threads: [thread, ...(harness.siblings ?? []), ...unmountedThreads],
         projects,
       },
       providers: { providers },
@@ -1637,7 +1639,11 @@ describe("ThreadRow", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => {
-      expect(slot.inspection.sdkCalls).toEqual([
+      expect(
+        slot.inspection.sdkCalls.filter(
+          (call) => call.method === "threads.update",
+        ),
+      ).toEqual([
         {
           method: "threads.update",
           args: [{ threadId: "thr_test", title: "Renamed thread" }],
@@ -1827,5 +1833,117 @@ describe("ThreadRow", () => {
     expect(
       await screen.findByRole("textbox", { name: "Thread name" }),
     ).toHaveProperty("value", "Thread");
+  });
+});
+
+describe("native machine and health marks", () => {
+  const host = { id: "host_example", name: "Example" };
+  const child = createThread({
+    id: "thr_child",
+    parentThreadId: "thr_test",
+    host,
+  });
+  const collapsed: ThreadRowOptions = {
+    ...DEFAULT_OPTIONS,
+    kind: "parent",
+    isCollapsed: true,
+    childCount: 1,
+    childActivity: { ...NO_COLLAPSED_CHILD_ACTIVITY, threadIds: [child.id] },
+    onToggleCollapsed() {},
+  };
+  it("uses the configured host icon, sharing one Projects RPC across rows", async () => {
+    const callRpc = vi.fn().mockResolvedValue({
+      config: {
+        enabled: true,
+        hosts: { [host.id]: { kind: "primary", icon: "terminal" } },
+      },
+    });
+    renderThreadRow({
+      thread: createThread({ host, status: "error" }),
+      siblings: [child],
+      sdk: {
+        plugins: { callRpc },
+        threads: { events: { list: vi.fn().mockResolvedValue([]) } },
+      },
+    });
+    const mark = await screen.findByRole("img", {
+      name: "Основной сервер · Example · Ошибка",
+    });
+    expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
+      "terminal",
+    );
+    expect(mark.style.color).toBe("var(--destructive)");
+    expect(
+      screen.getByRole("img", { name: "Основной сервер · Example" }).style
+        .color,
+    ).toBe("var(--muted-foreground)");
+    expect(callRpc).toHaveBeenCalledTimes(1);
+    expect(callRpc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: "oxi-projects",
+        method: "machineMarksRead",
+      }),
+    );
+  });
+
+  it("shows own and descendant conditions even when Projects is unavailable, without reading collapsed idle children", () => {
+    const list = vi.fn().mockResolvedValue([]);
+    const idle = createThread({ id: "thr_idle" });
+    renderThreadRow({
+      thread: createThread({ status: "error" }),
+      options: {
+        ...collapsed,
+        childActivity: {
+          ...collapsed.childActivity,
+          threadIds: [child.id, idle.id],
+        },
+      },
+      unmountedThreads: [{ ...child, status: "error" }, idle],
+      sdk: { threads: { events: { list } } },
+    });
+    expect(
+      screen.getByRole("img", {
+        name: "Ошибка · Есть упавшие или остановленные дочерние сессии",
+      }),
+    ).toBeDefined();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("rolls a visible manual stop up to a healthy parent, independently of machine settings", async () => {
+    const list = vi.fn(({ threadId }: { threadId: string }) =>
+      Promise.resolve(
+        threadId === child.id
+          ? ([
+              {
+                type: "system/thread/interrupted",
+                data: { reason: "manual-stop" },
+              },
+            ] as never)
+          : ([] as never),
+      ),
+    );
+    renderThreadRow({
+      thread: createThread(),
+      siblings: [child],
+      options: { ...collapsed, isCollapsed: false },
+      sdk: { threads: { events: { list } } },
+    });
+    expect(
+      await screen.findByRole("img", {
+        name: "Есть упавшие или остановленные дочерние сессии",
+      }),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("img", { name: /Остановлена вручную/ }),
+    ).toBeDefined();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: child.id,
+        limit: "1",
+        order: "desc",
+        types: ["turn/started", "system/thread/interrupted"],
+      }),
+    );
   });
 });

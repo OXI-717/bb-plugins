@@ -36,6 +36,20 @@ row metadata and configured row actions keep their existing behavior. Federation
 uses its existing transport and permission checks; this plugin grants no new
 remote permissions. A remote machine unavailable to that transport stays unavailable.
 
+## Session status and resume
+
+The sidebar uses the host's destructive color for a failed or manually stopped
+session. A parent can inherit the warning from a descendant. Resume acts only
+on the selected session: it retries a failed turn or sends a continuation after
+a manual stop. The same action appears in the thread header. BB can fold header
+actions into its menu on narrow screens.
+
+Machine assignments are read from the existing `machineMarksRead` settings
+provider. The tree does not rewrite `threadMachineMarks`. When upgrading both
+plugins, keep the settings service and editor available. Disable the previous
+sidebar content script and its overlay controller when switching to native
+rows. Restore the previous renderer together with the old tree on rollback.
+
 ## CLI
 
 `bb oxi-thread-list prefs list --json` lists the current preferences.
