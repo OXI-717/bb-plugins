@@ -197,7 +197,8 @@ it('reports expired native leases through pool status until the operator confirm
 
 it('shares in-flight native Guard checks per host without caching completed decisions and distinguishes block vs unavailability',async()=>{
   let decision:{allowed:boolean;reason:string;temporary?:boolean}={allowed:true,reason:'direct'};
-  let rpcMode:'resolve'|'deferred'|'fail'|'legacy'='resolve';
+  let rpcMode:'resolve'|'deferred'|'fail'|'legacy'|'legacy-late'='resolve';
+  let monotonicNow=0;
   let rpcCalls=0;
   let legacyCalls=0;
   let releaseDeferred:(()=>void)|undefined;
@@ -210,7 +211,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
           if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV3'){
             const input=request.input as {hostId:string;provider:string;checkId:string};
             rpcCalls+=1;
-            if(rpcMode==='legacy')throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
+            if(rpcMode==='legacy'||rpcMode==='legacy-late')throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
             if(rpcMode==='fail')throw Error('guard rpc failed');
             if(rpcMode==='deferred'){
               await new Promise<void>(resolve=>{releaseDeferred=resolve;});
@@ -220,6 +221,10 @@ it('shares in-flight native Guard checks per host without caching completed deci
           if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV2'){
             legacyCalls+=1;
             const input=request.input as {hostId:string};
+            if(rpcMode==='legacy-late'){
+              monotonicNow+=2600;
+              return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:true,reason:'connected'};
+            }
             return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:false,reason:'vpn_unavailable'};
           }
           throw Error(`unexpected rpc ${request.pluginId}.${request.method}`);
@@ -282,6 +287,27 @@ it('shares in-flight native Guard checks per host without caching completed deci
     expect(legacy.status).toBe(403);
     expect(await legacy.json()).toEqual({error:'native-guard-blocked'});
     expect(legacyCalls).toBe(1);
+    const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
+    try {
+      rpcMode='legacy-late';
+      const late=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+      expect(late.status).toBe(503);
+      expect(late.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    } finally {clock.mockRestore();}
+
+    rpcMode='deferred';
+    decision={allowed:true,reason:'direct'};
+    releaseDeferred=undefined;
+    const pendingPolicy=post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+    const resumeGuard=await vi.waitFor(()=>{
+      if(!releaseDeferred)throw Error('Guard has not started');
+      return releaseDeferred;
+    });
+    expect((await cli('bypass','thread-one')).exitCode).toBe(0);
+    resumeGuard();
+    const policyDenied=await pendingPolicy;
+    expect(policyDenied.status).toBe(403);
+    expect(await policyDenied.json()).toEqual({error:'native-thread-bypassed'});
     // Release still succeeds without Guard check.
     expect((await post(tokA,{action:'release',leaseId:leaseA.leaseId,stopped:true})).status).toBe(200);
     expect((await post(tokB,{action:'release',leaseId:leaseB.leaseId,stopped:true})).status).toBe(200);

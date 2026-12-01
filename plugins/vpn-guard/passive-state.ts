@@ -17,8 +17,9 @@ const iface=(route:string)=>/^\s*interface:\s*(utun[0-9]+)\s*$/m.exec(route)?.[1
 const TAILSCALE='/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 
 async function snapshot(read:Reader) {
-  const [route,processes]=await Promise.all([
+  const [route,trafficRoute,processes]=await Promise.all([
     read('/sbin/route',['-n','get','default']),
+    read('/sbin/route',['-n','get','1.1.1.1']),
     read('/bin/ps',['-axo','pid=,lstart=,comm=']),
   ]);
   const tunnel=iface(route);
@@ -26,11 +27,8 @@ async function snapshot(read:Reader) {
   // Require both INCY and its fixed tunnel; an unrelated utun is insufficient.
   const core=processes.split('\n').find(line=>/^\s*[1-9][0-9]*\s+/.test(line)&&(/\s\/Applications\/[^\n]+\/resources\/bin\/xray\s*$/.test(line)||/\s\/Applications\/(?:incy|INCY)\.app\/Contents\/MacOS\/(?:incy|INCY)\s*$/.test(line)));
   if(tunnel==='utun244'&&core)return {source:'incy' as const,epoch:core.trim(),tunnel};
-  const [trafficRoute,raw]=await Promise.all([
-    read('/sbin/route',['-n','get','1.1.1.1']),
-    read(TAILSCALE,['status','--json']).catch(()=>''),
-  ]);
   if(iface(trafficRoute)!==tunnel)return null;
+  const raw=await read(TAILSCALE,['status','--json']).catch(()=>'');
   const schema=z.object({BackendState:z.string(),ExitNodeStatus:z.object({ID:z.string(),Online:z.boolean()}).nullable().optional(),Self:z.object({TailscaleIPs:z.array(z.string())})});
   let status:z.infer<typeof schema>;
   try {status=schema.parse(JSON.parse(raw));}catch{return null;}

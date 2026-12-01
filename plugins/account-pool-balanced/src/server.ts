@@ -203,7 +203,7 @@ export function createAccountPoolPlugin(
           }
           trace.stage('validate-host');
           return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-        },3000,event=>{
+        },2500,event=>{
           if(event.outcome==='allowed'||event.outcome==='direct')return;
           bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
         },'native');
@@ -220,12 +220,15 @@ export function createAccountPoolPlugin(
     };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
-      if(currentSettings.vpnGuardEnabled){
-        await nativeGuardCheckFor(hostId)('agy');
-      }else {
-        if(!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
-        if(currentSettings.vpnOnlyProviders.includes('agy'))throw new NativeSessionError(503,'native-guard-required');
+      try {
+        if(currentSettings.vpnGuardEnabled){
+          await nativeGuardCheckFor(hostId)('agy');
+        }else {
+          if(!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
+          if(currentSettings.vpnOnlyProviders.includes('agy'))throw new NativeSessionError(503,'native-guard-required');
+        }
+      } finally {
+        if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
       }
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}
       catch{throw new NativeSessionError(503,'native-execution-unprepared');}}},async(requestId,signal)=>{
