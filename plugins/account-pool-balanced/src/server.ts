@@ -187,7 +187,9 @@ export function createAccountPoolPlugin(
           return bindGuardNetworkDecision(decision,hostId);
         },undefined,event=>{
           if(event.attempt===1&&(event.outcome==='allowed'||event.outcome==='direct'))return;
-          bb.log.warn('Account Pooler native Guard permission '+JSON.stringify(event));
+          const recovered=event.outcome==='allowed'||event.outcome==='direct';
+        const level=recovered||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
+        bb.log[level]('Account Pooler native Guard permission '+JSON.stringify(event));
         });
         nativeGuardChecks.set(hostId,check);
       }
@@ -316,7 +318,9 @@ export function createAccountPoolPlugin(
       vpnPayload: options.vpnPayload,
       guardCheck:createGuardNetworkCheck(serverGuardRead(guardAccess),undefined,event=>{
         if(event.attempt===1&&(event.outcome==='allowed'||event.outcome==='direct'))return;
-        bb.log.warn('Account Pooler Guard permission '+JSON.stringify(event));
+        const recovered=event.outcome==='allowed'||event.outcome==='direct';
+        const level=recovered||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
+        bb.log[level]('Account Pooler Guard permission '+JSON.stringify(event));
       }),
       now,
       refreshUrl: options.refreshUrl,
@@ -458,7 +462,7 @@ export function createAccountPoolPlugin(
       localList:async()=>listBrowserProfiles({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId}),
     });
     maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers();
-    bb.onDispose(startLoopDelay(message=>bb.log.warn(message),()=>hub.inFlightCount()));
+    bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
       status:()=>maintenance.status(),
       acquire:(owner:string)=>maintenance.acquire(owner),

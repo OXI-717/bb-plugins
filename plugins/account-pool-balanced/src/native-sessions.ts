@@ -101,6 +101,7 @@ export class NativeSessions {
   private failed=false;
   private reconcileClosed=false;
   private persistedBlockers=0;
+  private writePending=false;
   private unlockJobs=new Map<string,{abort:AbortController;done:Promise<void>}>();
   constructor(private storage:Storage,private now=Date.now,private admit: (hostId:string,caller:NativeCaller)=>Promise<void>=async()=>{},
     private validateExecution:(executor:Executor)=>void=executor=>{if(executor.execution)throw new NativeSessionError(503,'native-execution-unprepared');},
@@ -136,16 +137,28 @@ export class NativeSessions {
     this.tail=run.catch(()=>{});
     return run;
   }
-  private serial<T>(fn:()=>T|Promise<T>):Promise<T>{
+  private serial<T>(fn:()=>T|Promise<T>,isHeartbeat?:(result:T)=>boolean):Promise<T>{
     return this.enqueue(async()=>{
       const leaseCount=this.state.leases.length;
       const lastEvent=this.state.events.at(-1);
       this.sweep();
-      const result=await fn();
+      let result:T;
+      try{result=await fn();}
+      catch(error){
+        // A rejected operation may have swept expiry before failing.
+        this.writePending=true;
+        throw error;
+      }
+      const changed=leaseCount!==this.state.leases.length||lastEvent!==this.state.events.at(-1);
+      // A pure renewal affects only the live deadline. The active reservation
+      // itself is already durable and is quarantined on restart.
+      if(!this.writePending&&!changed&&isHeartbeat?.(result))return result;
       try{await this.storage.set(KEY,structuredClone(this.state));}
       catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
+      const notify=changed||this.writePending;
+      this.writePending=false;
       this.persistedBlockers=this.countBlockers();
-      if(leaseCount!==this.state.leases.length||lastEvent!==this.state.events.at(-1))this.onChange();
+      if(notify)this.onChange();
       return result;
     });
   }
@@ -430,7 +443,7 @@ export class NativeSessions {
       // Do network I/O outside the serialization lane, then repeat policy below.
       await this.admit(checkedHost,caller);
     }
-    return this.serial(()=>{
+    return this.serial<NativeReply>(()=>{
     if(input.action==='release'){
       const lease=this.owned(caller,input.leaseId);
       if(lease.unlock&&lease.unlock.state!=='completed')throw new NativeSessionError(409,'native-unlock-stop-unconfirmed');
@@ -509,7 +522,7 @@ export class NativeSessions {
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
         hostId:lease.executor.hostId,kind:lease.kind,caller:structuredClone(lease.caller),...structuredClone(lease.executor.execution)}}:{})};
-  });}
+  },input.action==='poll'&&!diagnostic?result=>result.state==='active':undefined);}
   private currentUnlock(requestId:string){
     const lease=this.state.leases.find(l=>l.unlock?.requestId===requestId);
     const executor=lease&&this.state.executors.find(e=>e.id===lease.executor.id);
