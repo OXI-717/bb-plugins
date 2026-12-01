@@ -1,7 +1,14 @@
 import Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { catalogMigration, createCatalog } from "./catalog.js";
 import { refreshBbCatalog } from "./bb-refresh.js";
+
+const sdkExtensions = vi.hoisted(() => ({ experimental_PluginRpcRefusal: undefined as
+  (new (options: { code: "conflict"; message: string }) => Error) | undefined }));
+vi.mock("@get-bb/plugin-sdk", async importOriginal => {
+  const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk")>();
+  return { ...sdk, get experimental_PluginRpcRefusal() { return sdkExtensions.experimental_PluginRpcRefusal; } };
+});
 
 describe("BB refresh", () => {
   it("refreshes model settings and clears them on an agent-to-script transition", async () => {
@@ -43,9 +50,23 @@ describe("BB refresh", () => {
       db.exec(catalogMigration);
       const catalog = createCatalog(db);
       catalog.publish({ source: { id: "bb-remote", name: "Remote", staleAfterMs: 60000, bbServerUrl: "http://127.0.0.1:38887" }, observedAt: 1, error: null, tasks: [], runs: [] }, "http://127.0.0.1:38886");
-      await expect(refreshBbCatalog(catalog, async () => { throw new Error("called"); }, "http://127.0.0.1:38886"))
-        .rejects.toThrow(/не подключён/);
-    } finally { db.close(); }
+      const command = vi.fn(async () => { throw new Error("Unexpected scheduler call"); });
+      const localUrl = "http://127.0.0.1:38886";
+      await expect(refreshBbCatalog(catalog, command, localUrl)).rejects.toThrow("Источник BB не подключён к каталогу");
+      sdkExtensions.experimental_PluginRpcRefusal = class extends Error {
+        readonly code;
+        constructor(options: { code: "conflict"; message: string }) {
+          super(options.message);
+          this.code = options.code;
+        }
+      };
+      await expect(refreshBbCatalog(catalog, command, localUrl))
+        .rejects.toMatchObject({ code: "conflict", message: "Источник BB не подключён к каталогу" });
+      expect(command).not.toHaveBeenCalled();
+    } finally {
+      sdkExtensions.experimental_PluginRpcRefusal = undefined;
+      db.close();
+    }
   });
   it("reads the scheduler, updates a deleted task as missing, and preserves history", async () => {
     const db = new Database(":memory:");

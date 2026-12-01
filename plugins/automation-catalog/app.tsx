@@ -34,6 +34,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
   const navigate = useBbNavigate();
   const [compose, setCompose] = useState<ComposeIntent | null>(null);
   const [data, setData] = useState<CatalogList | null>(null);
+  const canRefreshBb = data?.sources.some(source => source.managedHere) ?? false;
   const [names, setNames] = useState<DisplayNames | null>(null);
   useEffect(() => {
     let active = true;
@@ -84,6 +85,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [rpc, filters.query, data]);
   async function refreshSources() {
+    if (!canRefreshBb) return;
     setRefreshing(true);
     setRefreshMessage(null);
     try {
@@ -228,7 +230,9 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
               onClick={() => { if (data) setCompose(triageIntent(data, triage, filters, Date.now())); }}>
               Разобрать проблемы ({triage.length})
             </Button></span>
-            <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refreshSources()}>
+            <Button size="sm" variant="outline" disabled={refreshing || !canRefreshBb}
+              aria-describedby={data && !canRefreshBb ? "catalog-refresh-unavailable" : undefined}
+              onClick={() => void refreshSources()}>
               {refreshing ? "Обновляем BB…" : "Обновить BB"}
             </Button>
             <Button
@@ -241,6 +245,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
             </Button>
           </div>
         </header>
+        {data && !canRefreshBb && <p id="catalog-refresh-unavailable" className="text-sm text-muted-foreground">Ручное обновление недоступно: источник этого BB не подключён.</p>}
         {data && <section className="rounded-md border bg-card p-3 space-y-1" aria-label="Сводка автоматизаций">
           <div className="hidden flex-wrap gap-x-4 gap-y-1 text-sm font-medium sm:flex">
             <button className="hover:underline" onClick={() => setFilters(f => ({ ...f, state: "current" }))}>Текущие задачи: {filteredTasks.filter(t => category(t) === "current").length}</button>
