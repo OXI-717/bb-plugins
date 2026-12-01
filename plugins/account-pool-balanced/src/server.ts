@@ -220,16 +220,20 @@ export function createAccountPoolPlugin(
     };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
+      if(!currentSettings.vpnGuardEnabled&&!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))
+        throw new NativeSessionError(403,'native-host-not-enrolled');
+      // Enrollment may have completed under different settings. Use the
+      // current policy, then reject a permission made stale by a later edit.
+      const guarded=currentSettings.vpnGuardEnabled;
+      const vpnOnly=currentSettings.vpnOnlyProviders.includes('agy');
       try {
-        if(currentSettings.vpnGuardEnabled){
-          await nativeGuardCheckFor(hostId)('agy');
-        }else {
-          if(!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
-          if(currentSettings.vpnOnlyProviders.includes('agy'))throw new NativeSessionError(503,'native-guard-required');
-        }
+        if(guarded)await nativeGuardCheckFor(hostId)('agy');
+        else if(vpnOnly)throw new NativeSessionError(503,'native-guard-required');
       } finally {
         if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
       }
+      if(guarded!==currentSettings.vpnGuardEnabled||vpnOnly!==currentSettings.vpnOnlyProviders.includes('agy'))
+        throw new NativeSessionError(503,'native-network-policy-changed');
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}
       catch{throw new NativeSessionError(503,'native-execution-unprepared');}}},async(requestId,signal)=>{
       await bb.sdk.plugins.callRpc({pluginId:'oxi-op',method:'runPreparedTask',input:{requestId},

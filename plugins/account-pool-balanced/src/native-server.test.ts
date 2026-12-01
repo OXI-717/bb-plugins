@@ -316,11 +316,18 @@ it('shares in-flight native Guard checks per host without caching completed deci
 
 const upgradeOwner = '11111111-1111-4111-8111-111111111111';
 
-async function upgradeFixture(now = Date.now, checkHost = async()=>{}) {
-  const host = createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>{
-    await checkHost();
-    return [{id:'host-one',name:'One'}];
-  }}}});
+async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBlocked = false) {
+  const host = createFakePluginHost({pluginId:'account-pool',sdk:{
+    hosts:{list:async()=>{
+      await checkHost();
+      return [{id:'host-one',name:'One'}];
+    }},
+    ...(guardBlocked?{plugins:{callRpc:async request=>{
+      if(request.pluginId!=='vpn-guard'||request.method!=='networkDecisionV3')throw Error('Unexpected RPC');
+      const {hostId,checkId}=request.input as {hostId:string;checkId:string};
+      return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:false,temporary:false,reason:'manual_block'};
+    }}}:{}),
+  }});
   const plugin = createAccountPoolPlugin({now,fetch:vi.fn(async()=>new Response('{}'))});
   await plugin(host.bb);
   const cli = (...args:string[]) => host.harness.behavior.runCli(args);
@@ -340,6 +347,33 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}) {
   const acquire = () => ({action:'acquire',executorId:executor.id,sessionId:randomUUID()});
   return {host, plugin, cli, post, maintenance, acquire, foreign};
 }
+
+it.each(['acquire','poll'])('uses Guard enabled during enrollment before native %s',async action=>{
+  let waitForEnrollment:Promise<void>|undefined;
+  let entered!:()=>void;
+  let resume!:()=>void;
+  const enrollmentStarted=new Promise<void>(resolve=>{entered=resolve;});
+  const enrollment=new Promise<void>(resolve=>{resume=resolve;});
+  const f=await upgradeFixture(Date.now,async()=>{
+    if(!waitForEnrollment)return;
+    const pending=waitForEnrollment;
+    waitForEnrollment=undefined;
+    entered();
+    await pending;
+  },true);
+  try {
+    expect((await f.cli('config','set','vpnGuardEnabled','false')).exitCode).toBe(0);
+    const input=action==='acquire'?f.acquire():{action,leaseId:(await (await f.post(f.acquire())).json()).leaseId};
+    waitForEnrollment=enrollment;
+    const response=f.post(input);
+    await enrollmentStarted;
+    expect((await f.cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
+    resume();
+    const denied=await response;
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({error:'native-guard-blocked'});
+  } finally {resume();await f.host.harness.lifecycle.dispose();}
+});
 
 it('drains only owned active native polls and seals once only queued leases remain', async()=>{
   const f = await upgradeFixture();
