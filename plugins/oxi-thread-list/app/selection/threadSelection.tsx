@@ -3,14 +3,14 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
-  useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { experimental_useExperiment } from "@get-bb/plugin-sdk/app";
-import { useSidebarData } from "../model/use-sidebar-data.js";
+import { experimental_useExperiment, experimental_useSidebarThreads } from "@get-bb/plugin-sdk/app";
+import { useAtomValue } from "jotai";
+import { sidebarThreadLifecyclesAtom } from "../preferences/atoms.js";
+import { SidebarThreadIndexContext, useThreadIndex } from "../model/sidebar-thread-index.js";
 import { SIDEBAR_CONTENT_SELECTOR } from "../ui/sidebar.js";
 import { SIDEBAR_WINDOWED_NAV_ATTRIBUTE } from "../list/sidebarThreadShortcuts.js";
 
@@ -207,25 +207,14 @@ export function ThreadSelectionProvider({
   useLayoutEffect(() => {
     store.setEnabled(enabled);
   }, [enabled, store]);
-  const { projects } = useSidebarData();
-  const listedThreadIds = useMemo(
-    () =>
-      new Set(
-        projects.flatMap((project) =>
-          project.threads.map((thread) => thread.id),
-        ),
-      ),
-    [projects],
-  );
-  const previousListedThreadIds = useRef(listedThreadIds);
+  const lifecycles = useAtomValue(sidebarThreadLifecyclesAtom);
+  const { threads, status } = experimental_useSidebarThreads({ experimental_lifecycles: lifecycles });
+  const threadIndex = useThreadIndex(threads, status === "ready");
   useLayoutEffect(() => {
-    const previous = previousListedThreadIds.current;
-    previousListedThreadIds.current = listedThreadIds;
-    const removed = new Set(
-      [...previous].filter((threadId) => !listedThreadIds.has(threadId)),
-    );
-    if (removed.size > 0) store.remove(removed);
-  }, [listedThreadIds, store]);
+    if (status !== "ready") return;
+    const removed = store.getSelected().filter(id => !threadIndex.has(id));
+    if (removed.length) store.remove(new Set(removed));
+  }, [threadIndex, status, store]);
   const hasSelection = useSyncExternalStore(
     store.subscribe,
     () => store.getSelected().length > 0,
@@ -256,7 +245,9 @@ export function ThreadSelectionProvider({
   }, [hasSelection, store]);
   return (
     <ThreadSelectionContext.Provider value={store}>
-      {children}
+      <SidebarThreadIndexContext.Provider value={threadIndex}>
+        {children}
+      </SidebarThreadIndexContext.Provider>
     </ThreadSelectionContext.Provider>
   );
 }

@@ -105,7 +105,7 @@ import type {
 import type { SidebarSortableDragBindings } from "@/components/ui/sortable-motion";
 import { SidebarThreadDragChip } from "../dnd/sidebarThreadDragChip.js";
 import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
-import { useThreadHealthReasons } from "./threadHealth.js";
+import { useSidebarRowHealth } from "./threadHealth.js";
 import { MachineMark } from "./MachineMark.js";
 import { makeContinueAction } from "./continueThreadAction.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
@@ -466,7 +466,7 @@ function ThreadRowComponent({
   const rowActionKeys = useAtomValue(threadRowActionsAtom);
   const childIds =
     options.kind === "parent" ? options.childActivity.threadIds : NO_THREAD_IDS;
-  const health = useThreadHealthReasons(
+  const health = useSidebarRowHealth(
     [thread.id, ...childIds],
     thread.projectId,
     thread.id,
@@ -685,46 +685,50 @@ function ThreadRowComponent({
         )}
         style={getHoverActionsInsetStyle(quickActions.length)}
       >
-        <a
-          ref={rowLinkRef}
-          href={thread.href}
-          draggable={false}
-          data-sidebar-thread-shortcut-target=""
-          data-sidebar-thread-id={thread.id}
-          data-sidebar-rename-anchor=""
-          onClick={(event) => {
-            if (isEditing) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            if (
-              selectionStore.handleClick(thread.id, event, event.currentTarget)
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            if (splitAvailable && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              openInSplit();
-              return;
-            }
-            if (
-              consumeSidebarTitleDoubleClick(thread.id) &&
-              startEditingFromDoubleClick()
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            onProjectSelect?.();
-          }}
-          onDoubleClick={isEditing ? undefined : startTitleEditing}
-          aria-label={linkLabel}
-          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-          className="absolute inset-0 rounded-md outline-none"
-        />
+        {/* Keep the navigation surface separate from the native title and marks.
+            Older Projects versions decorate titles inside the link's parent. */}
+        <span className="contents" data-oxi-machine-mark-owner="oxi-thread-list">
+          <a
+            ref={rowLinkRef}
+            href={thread.href}
+            draggable={false}
+            data-sidebar-thread-shortcut-target=""
+            data-sidebar-thread-id={thread.id}
+            data-sidebar-rename-anchor=""
+            onClick={(event) => {
+              if (isEditing) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              if (
+                selectionStore.handleClick(thread.id, event, event.currentTarget)
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              if (splitAvailable && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                openInSplit();
+                return;
+              }
+              if (
+                consumeSidebarTitleDoubleClick(thread.id) &&
+                startEditingFromDoubleClick()
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              onProjectSelect?.();
+            }}
+            onDoubleClick={isEditing ? undefined : startTitleEditing}
+            aria-label={linkLabel}
+            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+            className="absolute inset-0 rounded-md outline-none"
+          />
+        </span>
         <span
           className={
             showRowMetadata

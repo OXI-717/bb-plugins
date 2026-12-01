@@ -52,6 +52,21 @@ import {
   ThreadRowActionsCustomizingContext,
 } from "../list/customizeRowActionsContext.js";
 
+const snapshotReaders = vi.hoisted(() => new Set<string>());
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const { useId } = await import("react");
+  return {
+    ...sdk,
+    experimental_useSidebarThreads(...args: Parameters<typeof sdk.experimental_useSidebarThreads>) {
+      snapshotReaders.add(useId());
+      const snapshot = sdk.experimental_useSidebarThreads(...args);
+      // The host can return different arrays to separate hook instances.
+      return { ...snapshot, threads: snapshot.threads.slice() };
+    },
+  };
+});
+
 installTestPluginRuntime();
 const { SidebarDraftPresenceSync } =
   await import("../list/sidebarDraftPresence.js");
@@ -1245,7 +1260,7 @@ describe("ThreadRow", () => {
         name: "Open Nested discussion with enough text to fill the sidebar width",
       });
       expect(
-        link.parentElement?.classList.contains(
+        link.closest("[style*='--bb-sidebar-hover-actions-inset']")?.classList.contains(
           "pr-(--bb-sidebar-hover-actions-inset)",
         ),
       ).toBe(true);
@@ -1847,6 +1862,31 @@ describe("ThreadRow", () => {
 });
 
 describe("native machine and health marks", () => {
+  it("uses one sidebar snapshot subscriber for a group of rows", () => {
+    snapshotReaders.clear();
+    const siblings = Array.from({ length: 16 }, (_, i) =>
+      createThread({ id: `thr_example_${i}`, status: "error" }),
+    );
+    renderThreadRow({ siblings });
+    expect(screen.getAllByRole("img", { name: "Ошибка" })).toHaveLength(16);
+    expect(snapshotReaders.size).toBe(1);
+  });
+
+  it("owns its title and leaves no insertion target for the released Projects decorator", () => {
+    renderThreadRow({ thread: createThread({ status: "error" }) });
+    const nativeLink = screen.getByRole("link", { name: "Open Thread" });
+    const nativeRow = nativeLink.closest("[data-sidebar-rename-row]")!;
+    expect(nativeLink.closest('[data-oxi-machine-mark-owner="oxi-thread-list"]')).toBeTruthy();
+    expect(nativeRow.querySelectorAll("[data-machine-glyph]")).toHaveLength(1);
+    // Released Projects searches only the link parent's subtree for a title.
+    const hostRow = document.createElement("div");
+    hostRow.innerHTML = '<a data-sidebar-thread-id="thr_host"></a><span class="bb-thread-title">Host title</span>';
+    const target = (link: Element) => link.parentElement?.querySelector(".bb-thread-title");
+    expect(target(hostRow.querySelector("a")!)?.textContent).toBe("Host title");
+    expect(target(nativeLink)).toBeNull();
+    expect(nativeRow.querySelector(".bb-thread-title")?.textContent).toBe("Thread");
+  });
+
   const host = { id: "host_example", name: "Example" };
   const child = createThread({
     id: "thr_child",

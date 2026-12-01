@@ -1,9 +1,9 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { SidebarThreadIndexContext, useThreadIndex, type ThreadIndex } from "../model/sidebar-thread-index.js";
 import {
   experimental_useSidebarThreads,
   useSdk,
   type PluginBrowserBbSdk,
-  type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 
 export type ThreadHealthReason = "error" | "manual-stop" | null;
@@ -172,40 +172,32 @@ function boundaryStore(sdk: PluginBrowserBbSdk) {
   return store;
 }
 
-const indexes = new WeakMap<
-  readonly PluginSidebarThread[],
-  Map<string, PluginSidebarThread>
->();
-function threadIndex(threads: readonly PluginSidebarThread[]) {
-  let index = indexes.get(threads);
-  if (!index) {
-    index = new Map(
-      threads
-        .filter((thread) => !thread.isHidden)
-        .map((thread) => [thread.id, thread]),
-    );
-    indexes.set(threads, index);
-  }
-  return index;
-}
-
 const lifecycles = { experimental_lifecycles: ["active", "archived"] as const };
 
-export function useThreadHealthReasons(
+// Native action slots receive one batch of IDs and can mount outside the list.
+export function useThreadHealthReasons(threadIds: readonly string[]): ReadonlyMap<string, ThreadHealthReason> {
+  const { status, threads } = experimental_useSidebarThreads(lifecycles);
+  const index = useThreadIndex(threads, status === "ready");
+  return useIndexedHealthReasons(index, threadIds);
+}
+
+export function useSidebarRowHealth(threadIds: readonly string[], projectId: string, readableId: string) {
+  return useIndexedHealthReasons(useContext(SidebarThreadIndexContext), threadIds, projectId, readableId);
+}
+
+function useIndexedHealthReasons(
+  index: ThreadIndex,
   threadIds: readonly string[],
   projectId?: string,
   readableId?: string,
 ): ReadonlyMap<string, ThreadHealthReason> {
-  const { status, threads } = experimental_useSidebarThreads(lifecycles);
-  const index = threadIndex(threads);
   const store = boundaryStore(useSdk());
   const errors: string[] = [];
   const idle: [string, string][] = [];
   for (const id of new Set(threadIds)) {
     const thread = index.get(id);
     if (
-      status !== "ready" ||
-      !thread ||
+      !thread || thread.isHidden ||
       (projectId !== undefined && thread.projectId !== projectId)
     )
       continue;
