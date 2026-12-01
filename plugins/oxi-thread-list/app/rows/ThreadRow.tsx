@@ -44,6 +44,7 @@ import {
   experimental_ThreadRowMetadata as ThreadRowMetadata,
   experimental_THREAD_ACTION_GROUPS,
   experimental_useExperiment,
+  experimental_usePluginId,
   experimental_useThreadActions,
   experimental_useSidebarThreadSplit,
   experimental_ProviderIcon as ProviderIcon,
@@ -104,6 +105,9 @@ import type {
 import type { SidebarSortableDragBindings } from "@/components/ui/sortable-motion";
 import { SidebarThreadDragChip } from "../dnd/sidebarThreadDragChip.js";
 import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
+import { useSidebarRowHealth } from "./threadHealth.js";
+import { MachineMark } from "./MachineMark.js";
+import { makeContinueAction } from "./continueThreadAction.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
 import { toThreadActionTarget } from "./threadActionTarget.js";
 import {
@@ -460,13 +464,35 @@ function ThreadRowComponent({
     openThreadInSplit(thread.id);
   }, [openThreadInSplit, thread.id]);
   const rowActionKeys = useAtomValue(threadRowActionsAtom);
+  const childIds =
+    options.kind === "parent" ? options.childActivity.threadIds : NO_THREAD_IDS;
+  const health = useSidebarRowHealth(
+    [thread.id, ...childIds],
+    thread.projectId,
+    thread.id,
+  );
+  const ownReason = health.get(thread.id) ?? null;
+  const descendantReason = childIds.some((id) => health.get(id) === "error")
+    ? "error"
+    : childIds.some((id) => health.get(id) === "manual-stop")
+      ? "manual-stop"
+      : null;
+  const pluginId = experimental_usePluginId();
   const actionTarget = toThreadActionTarget(thread);
-  const quickActions = experimental_useThreadActions(actionTarget, {
+  const continueAction = makeContinueAction(sdk, actionTarget, ownReason);
+  const continueEntry = continueAction && {
+    key: pluginId + "/continue",
+    pluginId,
+    group: experimental_THREAD_ACTION_GROUPS.state,
+    action: continueAction,
+  };
+  const configuredActions = experimental_useThreadActions(actionTarget, {
     keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : rowActionKeys,
     requestRename: () => {
       startEditing();
     },
   });
+  const quickActions = continueEntry ? [continueEntry, ...configuredActions] : configuredActions;
   const customizeRowActions = useCustomizeThreadRowActions();
   const isCompactViewport = useIsCompactViewport();
   const pendingMenuCustomize = useRef<(() => void) | null>(null);
@@ -488,6 +514,7 @@ function ThreadRowComponent({
             },
           },
         ];
+  if (continueEntry) inlineMenuActions.unshift(continueEntry);
   const requestRenameFromMenu = () => {
     rename.startEditingFromMenu();
   };
@@ -658,46 +685,50 @@ function ThreadRowComponent({
         )}
         style={getHoverActionsInsetStyle(quickActions.length)}
       >
-        <a
-          ref={rowLinkRef}
-          href={thread.href}
-          draggable={false}
-          data-sidebar-thread-shortcut-target=""
-          data-sidebar-thread-id={thread.id}
-          data-sidebar-rename-anchor=""
-          onClick={(event) => {
-            if (isEditing) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            if (
-              selectionStore.handleClick(thread.id, event, event.currentTarget)
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            if (splitAvailable && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              openInSplit();
-              return;
-            }
-            if (
-              consumeSidebarTitleDoubleClick(thread.id) &&
-              startEditingFromDoubleClick()
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            onProjectSelect?.();
-          }}
-          onDoubleClick={isEditing ? undefined : startTitleEditing}
-          aria-label={linkLabel}
-          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-          className="absolute inset-0 rounded-md outline-none"
-        />
+        {/* Keep the navigation surface separate from the native title and marks.
+            Older Projects versions decorate titles inside the link's parent. */}
+        <span className="contents" data-oxi-machine-mark-owner="oxi-thread-list">
+          <a
+            ref={rowLinkRef}
+            href={thread.href}
+            draggable={false}
+            data-sidebar-thread-shortcut-target=""
+            data-sidebar-thread-id={thread.id}
+            data-sidebar-rename-anchor=""
+            onClick={(event) => {
+              if (isEditing) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              if (
+                selectionStore.handleClick(thread.id, event, event.currentTarget)
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              if (splitAvailable && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                openInSplit();
+                return;
+              }
+              if (
+                consumeSidebarTitleDoubleClick(thread.id) &&
+                startEditingFromDoubleClick()
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              onProjectSelect?.();
+            }}
+            onDoubleClick={isEditing ? undefined : startTitleEditing}
+            aria-label={linkLabel}
+            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+            className="absolute inset-0 rounded-md outline-none"
+          />
+        </span>
         <span
           className={
             showRowMetadata
@@ -740,6 +771,13 @@ function ThreadRowComponent({
                 </TooltipContent>
               </Tooltip>
             ) : null}
+            {!isEditing && (
+              <MachineMark
+                host={thread.host}
+                ownReason={ownReason}
+                descendantReason={descendantReason}
+              />
+            )}
             {isEditing ? (
               <span className="pointer-events-auto relative z-10 min-w-0 flex-1 overflow-visible">
                 {editor}
