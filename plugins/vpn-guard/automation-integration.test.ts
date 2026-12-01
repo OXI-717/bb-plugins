@@ -75,9 +75,12 @@ it('strict mode rejects an old host response and controller failures remain visi
  await fake.harness.behavior.callRpc('setMode',{mode:'enforce'});
  expect(await fake.harness.behavior.callRpc('networkDecision',{hostId:'host-a',provider:'codex'})).toMatchObject({allowed:false});
  await fake.harness.behavior.callRpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});
- await vi.waitFor(async()=>expect(statusSchema.parse(await fake.harness.behavior.callRpc('status',null)).automations.error).toContain('offline'));
- expect(statusSchema.parse(await fake.harness.behavior.callRpc('status',null)).automations.error).toContain('offline');
+ await vi.waitFor(async()=>expect(statusSchema.parse(await fake.harness.behavior.callRpc('status',null)).automations.error).toBe('Error: Automation controller unavailable.'));
+ expect(statusSchema.parse(await fake.harness.behavior.callRpc('status',null)).automations.error).toBe('Error: Automation controller unavailable.');
  expect(statusSchema.parse(await fake.harness.behavior.callRpc('status',null)).coordinateAutomations).toBe(true);
+ const logs=JSON.stringify(fake.harness.logEntries);
+ expect(logs).toContain('controller_unavailable stage=host_rpc action=hold category=rpc_error');
+ expect(logs).not.toContain('Controller offline');
 });
 
 it('only coordinates a machine block on the pinned controller host',async()=>{

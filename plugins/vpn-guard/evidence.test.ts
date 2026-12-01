@@ -21,3 +21,10 @@ it('verifies only coherent fresh IPv4 evidence',()=>{
 it('recognizes a valid explicit denial without requiring successful proof',()=>{
  expect(evaluateVpnEvidence({...proof(),state:'disconnected',reason:'probe_failed',traffic_probe_ok:false,traffic_probe_unix:null,traffic_probe_epoch_hash:'-'},now).state).toBe('disconnected');
 });
+
+it('records a failed probe timestamp only when the writer confirms the failed attempt',()=>{
+ const negative={...proof(),state:'disconnected',reason:'probe_failed'};
+ expect(evaluateVpnEvidence(negative,now)).not.toHaveProperty('failedProbeAt');
+ expect(evaluateVpnEvidence({...negative,last_probe_attempt:{ts:now/1000,ok:false}},now)).toMatchObject({failedProbeAt:now});
+ expect(evaluateVpnEvidence({...negative,updated_unix:now/1000-1,last_probe_attempt:{ts:now/1000,ok:false}},now)).not.toHaveProperty('failedProbeAt');
+});

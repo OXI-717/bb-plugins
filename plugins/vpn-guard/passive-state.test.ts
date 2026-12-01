@@ -24,8 +24,9 @@ it('accepts a stable Tailscale exit route using only status commands',async()=>{
  expect(calls.every(([file,args])=>['/sbin/route','/sbin/ifconfig','/bin/ps','/Applications/Tailscale.app/Contents/MacOS/Tailscale'].includes(file)&&!args.some(arg=>['up','down','set','connect','disconnect'].includes(arg)))).toBe(true);
 });
 it('accepts INCY without a Tailscale installation',async()=>{
- const {read}=fixture({iface:'utun244',core:true,raw:'invalid'});
+ const {read,calls}=fixture({iface:'utun244',core:true,raw:'invalid'});
  expect(await readPassiveState(read,'darwin')).toMatchObject({state:'connected',source:'incy'});
+ expect(calls.map(([file])=>file)).toEqual(['/sbin/route','/bin/ps','/sbin/route','/bin/ps']);
 });
 it.each([{exit:false},{online:false},{backend:'Stopped'},{iface:'en0'},{external:'en0'},{bound:'100.80.1.3'},{raw:'bad json'},{iface:'utun244',raw:'null'}])('denies unconfirmed or ambiguous VPN state %#',async options=>{
  expect(await readPassiveState(fixture(options).read,'darwin')).toMatchObject({state:'unknown',assurance:'invalid'});

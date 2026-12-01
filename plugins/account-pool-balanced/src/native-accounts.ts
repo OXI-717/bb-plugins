@@ -24,7 +24,7 @@ export const nativeAccountUpdateSchema = z.object({
 }).strict();
 export type NativeAccountUpdate = z.infer<typeof nativeAccountUpdateSchema>;
 
-const nativeWaitReasonSchema = z.enum(['account-capacity', 'uncertain', 'diagnostic', 'queued-ahead']);
+const nativeWaitReasonSchema = z.enum(['account-capacity', 'uncertain', 'diagnostic', 'queued-ahead', 'guard-unavailable']);
 export type NativeWaitReason = z.infer<typeof nativeWaitReasonSchema>;
 
 /** Operator-facing bounded lease view: fixed fields only, never credentials or caller authority. */

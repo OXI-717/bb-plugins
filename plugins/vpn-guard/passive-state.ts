@@ -7,9 +7,9 @@ import type {VpnEvidence as FileVpnEvidence} from './vpn-evidence.js';
 export type VpnEvidence=Omit<FileVpnEvidence,'assurance'> & {assurance:FileVpnEvidence['assurance']|'system_ipv4';source?:'incy'|'tailscale'};
 
 // Only OS observations: no shell, network probes, VPN controls or state files.
-export type Reader=(file:string,args:string[])=>Promise<string>;
-export const readCommand:Reader=(file,args)=>new Promise((resolve,reject)=>{
-  execFile(file,args,{timeout:1200,maxBuffer:1048576,encoding:'utf8',env:{...process.env,LC_ALL:'C',...(file===TAILSCALE?{TAILSCALE_BE_CLI:'1'}:{})}},
+export type Reader=(file:string,args:string[],signal?:AbortSignal)=>Promise<string>;
+export const readCommand:Reader=(file,args,signal)=>new Promise((resolve,reject)=>{
+  execFile(file,args,{signal,timeout:1200,maxBuffer:1048576,encoding:'utf8',env:{...process.env,LC_ALL:'C',...(file===TAILSCALE?{TAILSCALE_BE_CLI:'1'}:{})}},
     (error,stdout)=>error?reject(Error('VPN state command unavailable')):resolve(stdout));
 });
 const unknown=():VpnEvidence=>({state:'unknown',assurance:'invalid',reason:'invalid_evidence',updatedAt:null,probeAt:null});
@@ -17,17 +17,19 @@ const iface=(route:string)=>/^\s*interface:\s*(utun[0-9]+)\s*$/m.exec(route)?.[1
 const TAILSCALE='/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 
 async function snapshot(read:Reader) {
-  const [route,trafficRoute,processes,raw]=await Promise.all([
+  const [route,processes]=await Promise.all([
     read('/sbin/route',['-n','get','default']),
-    read('/sbin/route',['-n','get','1.1.1.1']),
     read('/bin/ps',['-axo','pid=,lstart=,comm=']),
-    read(TAILSCALE,['status','--json']).catch(()=>''),
   ]);
   const tunnel=iface(route);
   if(!tunnel)return null;
   // Require both INCY and its fixed tunnel; an unrelated utun is insufficient.
   const core=processes.split('\n').find(line=>/^\s*[1-9][0-9]*\s+/.test(line)&&(/\s\/Applications\/[^\n]+\/resources\/bin\/xray\s*$/.test(line)||/\s\/Applications\/(?:incy|INCY)\.app\/Contents\/MacOS\/(?:incy|INCY)\s*$/.test(line)));
   if(tunnel==='utun244'&&core)return {source:'incy' as const,epoch:core.trim(),tunnel};
+  const [trafficRoute,raw]=await Promise.all([
+    read('/sbin/route',['-n','get','1.1.1.1']),
+    read(TAILSCALE,['status','--json']).catch(()=>''),
+  ]);
   if(iface(trafficRoute)!==tunnel)return null;
   const schema=z.object({BackendState:z.string(),ExitNodeStatus:z.object({ID:z.string(),Online:z.boolean()}).nullable().optional(),Self:z.object({TailscaleIPs:z.array(z.string())})});
   let status:z.infer<typeof schema>;

@@ -6,6 +6,7 @@ export type VpnEvidence = {
   reason: string;
   updatedAt: number | null;
   probeAt: number | null;
+  failedProbeAt?: number;
 };
 const reasons = new Set(['ok','no_route','no_core','probe_failed','probe_stale','healing']);
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -27,7 +28,11 @@ export function evaluateVpnEvidence(payload: unknown, nowMs: number): VpnEvidenc
       payload.traffic_probe_max_age !== 390 || payload.file_ttl !== 90 ||
       (payload.state === 'connected') !== (payload.reason === 'ok')) return invalid();
   const evidence: VpnEvidence = {state:payload.state as VpnState,assurance:'unverified',reason:payload.reason,updatedAt:payload.updated_unix*1000,probeAt:integer(payload.traffic_probe_unix)?payload.traffic_probe_unix*1000:null};
-  if (payload.state === 'disconnected') return evidence;
+  if (payload.state === 'disconnected') {
+    if (payload.reason === 'probe_failed' && attempt.ok === false && integer(attempt.ts) && attempt.ts <= payload.updated_unix)
+      evidence.failedProbeAt=attempt.ts*1000;
+    return evidence;
+  }
   if (tunnel.iface !== 'utun244' || tunnel.core_pid <= 0 || !payload.traffic_probe_ok ||
       payload.epoch_hash !== payload.traffic_probe_epoch_hash || !fresh(payload.traffic_probe_unix,nowMs,390) ||
       (payload.traffic_probe_unix as number) > payload.updated_unix) return invalid('probe_unverified');

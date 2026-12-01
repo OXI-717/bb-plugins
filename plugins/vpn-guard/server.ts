@@ -1,9 +1,9 @@
-import {readRemoteEvidence} from './remote-evidence.js';
+import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence} from './remote-evidence.js';
 import {randomUUID} from 'node:crypto';
 import {automationStatusSchema,type AutomationStatus} from './automation-contract.js';
-import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import { configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
+import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
 import { abortableDelay } from './delay.js';
 import {eventJournal,type GuardEvent} from './event-journal.js';
 import {automaticStopRecovery} from './auto-recovery.js';
@@ -132,6 +132,8 @@ export default async function plugin(bb: BbPluginApi) {
   let previousStates=new Map<string,VpnState>();
   let policyVersion=0;
   let recheckDirty=false;
+  const dispatchWaiting=new Set<string>();
+  const dispatchReasons=new Map<string,string>();
 
   function serial<T>(operation:()=>Promise<T>):Promise<T> {
     const run=tail.then(operation,operation);
@@ -173,8 +175,8 @@ export default async function plugin(bb: BbPluginApi) {
     catch {return 'unknown';}
   }
   const poolPolicySchema=z.object({vpnGuardEnabled:z.boolean(),vpnPolicyVersion:z.literal(2),vpnOnlyProviders:z.array(z.string())});
-  async function poolPolicy() {
-    return poolPolicySchema.parse(await bb.sdk.plugins.callRpc({pluginId:'account-pool-balanced',method:'vpnPolicy.get',input:null,outputSchema:poolPolicySchema,signal:AbortSignal.timeout(1000)}));
+  async function poolPolicy(signal=AbortSignal.timeout(1000)) {
+    return poolPolicySchema.parse(await bb.sdk.plugins.callRpc({pluginId:'account-pool-balanced',method:'vpnPolicy.get',input:null,outputSchema:poolPolicySchema,signal}));
   }
   async function status() {
     const readAt=Date.now();
@@ -208,6 +210,10 @@ export default async function plugin(bb: BbPluginApi) {
   async function saveConfig(next:Configuration) {
     await bb.storage.kv.set(CONFIG,next);
     const previous=config;config=next;automationPolicyVersion++;automationRetryAt=null;
+    for(const id of previous.hostIds)if(!next.hostIds.includes(id)){
+      dispatchWaiting.delete(id);
+      dispatchReasons.delete(id);
+    }
     policyVersion++;
     recheckDirty=true;
     if(previous.manualBlock!==next.manualBlock)event({kind:next.manualBlock?'manual_block_on':'manual_block_off',reason:'manual_block'});
@@ -333,10 +339,20 @@ export default async function plugin(bb: BbPluginApi) {
   async function controller(action:'status'|'hold'|'release'|'pause'|'resume',binding:{hostId:string;executable:string},reviewed=false,restoreRevision:string|null=null,schedulesOnly=false) {
     assertAutomationCurrent();
     if(bindingCorrupt)throw Error('Automation ownership journal is malformed; manual review required');
-    const value=await host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:32_000,signal:lifetime.signal});
-    assertAutomationCurrent();
-    automationStatus=automationStatusSchema.parse(value);automationError=null;
-    return automationStatus;
+    let stage:'host_rpc'|'response_validation'='host_rpc';
+    try {
+      const value=await host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:32_000,signal:lifetime.signal});
+      assertAutomationCurrent();
+      stage='response_validation';
+      automationStatus=automationStatusSchema.parse(value);automationError=null;
+      return automationStatus;
+    } catch(error) {
+      assertAutomationCurrent();
+      if(invalidRpcOutput(error))stage='response_validation';
+      const category=stage==='response_validation'?'invalid_response':errorCategory(error);
+      bb.log.warn(`VPN Guard controller_unavailable stage=${stage} action=${action} category=${category}`);
+      throw Error('Automation controller unavailable.');
+    }
   }
   async function resumeAutomations(binding:{hostId:string;executable:string},automatic:boolean) {
     // Always inspect immediately before resume: release responses do not carry a
@@ -420,12 +436,18 @@ export default async function plugin(bb: BbPluginApi) {
       catch(error) {if(nativeProblem!=='restore'){nativeProblem='restore';event({kind:'native_restore_failed',reason:String(error).includes('connected')?'vpn_unavailable':'operation_failed'});}failures.push(new Error(`native recovery: ${String(error)}`));}
     }
     requestCoordination();
-    if(recheckDirty || [...states].some(([id,state])=>previousStates.get(id)!==state) || previousStates.size!==states.size) {
+    const readyForRecheck=[...dispatchWaiting].filter(id=>states.get(id)==='connected'&&!manuallyBlocked(id));
+    if(recheckDirty || readyForRecheck.length || [...states].some(([id,state])=>previousStates.get(id)!==state) || previousStates.size!==states.size) {
       try {
+        // A queue retry runs the same dispatch hook and can mark the host waiting again.
+        for(const id of readyForRecheck)dispatchWaiting.delete(id);
         await bb.experimental_hooks.recheck('message.dispatch');
         previousStates=states;
         recheckDirty=false;
-      } catch(error) {failures.push(new Error(`dispatch recheck: ${String(error)}`));}
+      } catch(error) {
+        for(const id of readyForRecheck)dispatchWaiting.add(id);
+        failures.push(new Error(`dispatch recheck: ${String(error)}`));
+      }
     }
     if(failures.length) throw new AggregateError(failures,`VPN Guard reconcile failed: ${failures.map(error=>error.message).join('; ')}`);
   }
@@ -484,22 +506,22 @@ export default async function plugin(bb: BbPluginApi) {
     return providerId==='codex'?'provider-codex':providerId==='claude'||providerId==='claude-code'?'provider-claude-code':'';
   }
   bb.experimental_hooks.on('message.dispatch',async context=>{
-    const id=context.requestedExecution.providerId;
-    if(!protectedProvider(id)) return {action:'proceed'};
+    const provider=context.requestedExecution.providerId;
+    if(!protectedProvider(provider))return {action:'proceed'};
     const hostId=context.host?.id;
-    while(true) {
-      const version=policyVersion;
-      if(owned.has(nativePluginFor(id)) || pending.has(nativePluginFor(id))) return {action:'wait',reason:'VPN Guard: native plugin change awaits review or restore'};
-      if(!hostId || !config.hostIds.includes(hostId)) return {action:'proceed'};
-      if(manuallyBlocked(hostId)) return {action:'wait',reason:'VPN Guard: manual block on selected host'};
-      if(config.mode!=='enforce') return {action:'proceed'};
-      let available=false;
-      try {available=(await bb.sdk.hosts.list()).some(h=>h.id===hostId);}
-      catch { /* unavailable host catalog fails closed */ }
-      const state=available?await networkState(hostId):'unknown';
-      if(version!==policyVersion) continue;
-      return state==='connected'?{action:'proceed'}:{action:'wait',reason:`VPN Guard: ${state} on selected host`};
+    const decision=await freshAdmission(hostId,provider,'dispatch');
+    if(hostId&&config.hostIds.includes(hostId)&&decision.reason!=='cancelled') {
+      const previous=dispatchReasons.get(hostId);
+      dispatchReasons.set(hostId,decision.reason);
+      if(previous!==decision.reason&&(previous!==undefined||!decision.allowed))
+        bb.log.info(`VPN Guard dispatch action=${decision.allowed?'proceed':'wait'} reason=${decision.reason}`);
+      if(!decision.allowed&&decision.reason!=='manual_block'&&decision.reason!=='restore_required')
+        dispatchWaiting.add(hostId);
     }
+    if(decision.allowed)return {action:'proceed'};
+    if(decision.reason==='restore_required')return {action:'wait',reason:'VPN Guard: native plugin change awaits review or restore'};
+    if(decision.reason==='manual_block')return {action:'wait',reason:'VPN Guard: manual block on selected host'};
+    return {action:'wait',reason:`VPN Guard: ${decision.reason} on selected host`};
   });
   async function networkDecision(hostId:string,provider:string,versioned=false) {
     while(true) {
@@ -525,6 +547,117 @@ export default async function plugin(bb: BbPluginApi) {
       const state=available?await networkState(hostId):'unknown';
       if(version!==policyVersion) continue;
       return state==='connected'?decision(true,'connected'):decision(false,'vpn_unavailable');
+    }
+  }
+  async function networkDecisionV3(
+    {hostId,provider,checkId}:z.infer<typeof rpcContract.networkDecisionV3.input>,
+    context:ExperimentalPluginRpcHandlerContext&{readonly experimental_signal?:AbortSignal},
+  ):Promise<z.infer<typeof rpcContract.networkDecisionV3.output>> {
+    // Current BB supplies the caller signal even though older SDK types omit it.
+    const decision=await freshAdmission(hostId,provider,'native',context?.experimental_signal);
+    return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,...decision};
+  }
+  async function freshAdmission(hostId:string|undefined,provider:string,source:'dispatch'|'native',callerSignal?:AbortSignal) {
+    const allow=(reason:z.infer<typeof admissionAllowed>)=>({allowed:true as const,temporary:false as const,reason});
+    const deny=(reason:z.infer<typeof admissionHardDenial>)=>({allowed:false as const,temporary:false as const,reason});
+    const temporary=(reason:z.infer<typeof admissionTemporaryDenial>)=>({allowed:false as const,temporary:true as const,reason});
+
+    const budgetMs=2500;
+    const deadline=performance.now()+budgetMs;
+    const deadlineAbort=new AbortController();
+    const signal=AbortSignal.any([lifetime.signal,deadlineAbort.signal,...(callerSignal?[callerSignal]:[])]);
+    const expired=()=>deadlineAbort.signal.aborted||performance.now()>=deadline;
+    const interrupted=()=>expired()?'timeout' as const:signal.aborted?'cancelled' as const:null;
+    const assertActive=()=>{if(interrupted())throw new Error('Admission check ended');};
+    const timer=setTimeout(()=>deadlineAbort.abort(),budgetMs);
+    let resolveAbort:()=>void=()=>{};
+    const aborted=new Promise<ReturnType<typeof temporary>>(resolve=>{
+      resolveAbort=()=>resolve(temporary(expired()?'timeout':'cancelled'));
+      signal.addEventListener('abort',resolveAbort,{once:true});
+    });
+
+    let evaluatedVersion=policyVersion;
+    async function check() {
+      while(true) {
+        assertActive();
+        const version=evaluatedVersion=policyVersion;
+        const nativeId=nativePluginFor(provider);
+        if(owned.has(nativeId)||pending.has(nativeId))return deny('restore_required');
+        if(!hostId||!config.hostIds.includes(hostId))return allow('outside_scope');
+        if(manuallyBlocked(hostId))return deny('manual_block');
+        const direct=directHost(hostId);
+        if(config.mode==='observe'&&(source==='dispatch'||!direct))return allow('observe');
+        if(!direct&&source==='native') {
+          const pool=await poolPolicy(signal).catch(()=>null);
+          assertActive();
+          if(version!==policyVersion)continue;
+          if(!pool)return temporary('pool_policy_unavailable');
+          if(!pool.vpnGuardEnabled||(provider!=='opencode-go'&&!pool.vpnOnlyProviders.includes(provider)))
+            return deny('pool_policy_denied');
+        }
+        const readAt=Date.now();
+        const hosts=await bb.sdk.hosts.list({signal}).catch(()=>null);
+        assertActive();
+        if(version!==policyVersion)continue;
+        const selectedHost=hosts?.find(h=>h.id===hostId);
+        const networkMode=direct?'direct':'vpn-required';
+        if(selectedHost?.status!=='connected') {
+          observations.record(hostId,networkMode,{kind:'unobservable',reason:'host_catalog_unavailable'},readAt,Date.now());
+          return temporary('host_unavailable');
+        }
+        if(direct) {
+          observations.record(hostId,networkMode,{kind:'evidence',state:'connected',reason:undefined},readAt,Date.now());
+          return allow('direct');
+        }
+        let invalidOutput=false;
+        const result=await readRemoteEvidence(()=>host.call('readState',null,{
+          hostId,signal,timeoutMs:Math.max(1,Math.ceil(deadline-performance.now())),
+        }).catch(error=>{
+          invalidOutput=invalidRpcOutput(error);
+          throw error;
+        }),()=>{});
+        assertActive();
+        if(version!==policyVersion)continue;
+        if(result.rpc.category!=='cancelled')
+          observations.record(hostId,networkMode,readingOf(result),readAt,Date.now());
+        switch(result.rpc.category) {
+          case 'timeout':return temporary('timeout');
+          case 'cancelled':return temporary('cancelled');
+          case 'host_unavailable':return temporary('host_unavailable');
+          case 'rpc_error':return temporary(invalidOutput?'invalid_evidence':'host_rpc_failed');
+        }
+        if(trustedState(result)==='connected')return allow('connected');
+        const evidence=result.evidence;
+        if(!evidence||evidence.state!==result.state)return temporary('invalid_evidence');
+        const reason=evidence.reason;
+        if(reason==='no_route'||reason==='no_core'||reason==='probe_failed') {
+          if(evidence.state!=='disconnected'||evidence.assurance!=='unverified')return temporary('invalid_evidence');
+          const now=Date.now();
+          if(!fileEvidenceIsFresh(evidence.updatedAt,now))return temporary('file_stale_or_schema');
+          if(reason==='probe_failed') {
+            if(evidence.failedProbeAt===undefined||evidence.updatedAt===null||evidence.failedProbeAt>evidence.updatedAt)
+              return temporary('probe_unverified');
+            if(!probeEvidenceIsFresh(evidence.failedProbeAt,now))return temporary('probe_stale');
+          }
+          return deny(reason);
+        }
+        const parsed=admissionTemporaryDenial.safeParse(reason);
+        return temporary(parsed.success&&stopReasonSchema.safeParse(reason).success?parsed.data:'invalid_evidence');
+      }
+    }
+
+    try {
+      while(true) {
+        const result=await Promise.race([aborted,check()]);
+        const reason=interrupted();
+        if(reason)return temporary(reason);
+        if(evaluatedVersion===policyVersion)return result;
+      }
+    } catch(error) {
+      return temporary(interrupted()??(errorCategory(error)==='cancelled'?'cancelled':'invalid_evidence'));
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',resolveAbort);
     }
   }
   const resumeClaimSchema=z.array(z.object({threadId:z.string().min(1).max(160),stoppedAt:z.number().int().nonnegative()}));
@@ -659,6 +792,7 @@ export default async function plugin(bb: BbPluginApi) {
     });},
     networkDecision:async({hostId,provider})=>{const d=await networkDecision(hostId,provider);if(d.schema!=='bb-vpn-guard/network-decision/1')throw Error('Invalid decision version');return d;},
     networkDecisionV2:async({hostId,provider})=>{const d=await networkDecision(hostId,provider,true);if(d.schema!=='bb-vpn-guard/network-decision/2')throw Error('Invalid decision version');return d;},
+    networkDecisionV3,
     setDirectHosts:({hostIds})=>serial(()=>setDirectHosts(hostIds)),
     status:()=>status(),
     setHostManualBlock:({hostId,blocked})=>serial(()=>setHostManualBlock(hostId,blocked)),
