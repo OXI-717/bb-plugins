@@ -196,9 +196,11 @@ it('reports expired native leases through pool status until the operator confirm
 });
 
 it('shares in-flight native Guard checks per host without caching completed decisions and distinguishes block vs unavailability',async()=>{
-  let decision:{allowed:boolean;reason:string}={allowed:true,reason:'direct'};
-  let rpcMode:'resolve'|'deferred'|'fail'='resolve';
+  let decision:{allowed:boolean;reason:string;temporary?:boolean}={allowed:true,reason:'direct'};
+  let rpcMode:'resolve'|'deferred'|'fail'|'legacy'|'legacy-late'='resolve';
+  let monotonicNow=0;
   let rpcCalls=0;
+  let legacyCalls=0;
   let releaseDeferred:(()=>void)|undefined;
   const host=createFakePluginHost({
     pluginId:'account-pool',
@@ -206,14 +208,24 @@ it('shares in-flight native Guard checks per host without caching completed deci
       hosts:{list:async()=>[{id:'host-one',name:'One'}]},
       plugins:{
         callRpc:async(request)=>{
-          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV2'){
-            const input=request.input as {hostId:string;provider:string};
+          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV3'){
+            const input=request.input as {hostId:string;provider:string;checkId:string};
             rpcCalls+=1;
+            if(rpcMode==='legacy'||rpcMode==='legacy-late')throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
             if(rpcMode==='fail')throw Error('guard rpc failed');
             if(rpcMode==='deferred'){
               await new Promise<void>(resolve=>{releaseDeferred=resolve;});
             }
-            return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,...decision};
+            return {schema:'bb-vpn-guard/network-decision/3',hostId:input.hostId,checkId:input.checkId,temporary:false,...decision};
+          }
+          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV2'){
+            legacyCalls+=1;
+            const input=request.input as {hostId:string};
+            if(rpcMode==='legacy-late'){
+              monotonicNow+=2600;
+              return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:true,reason:'connected'};
+            }
+            return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:false,reason:'vpn_unavailable'};
           }
           throw Error(`unexpected rpc ${request.pluginId}.${request.method}`);
         },
@@ -258,11 +270,44 @@ it('shares in-flight native Guard checks per host without caching completed deci
     const blocked=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
     expect(blocked.status).toBe(403);
     expect(await blocked.json()).toEqual({error:'native-guard-blocked'});
-    // Guard RPC unavailability returns 503 native-guard-unavailable.
+    const denial=host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry));
+    expect(denial.some(line=>line.includes('native-guard-blocked')&&line.includes('manual_block')&&line.includes('checkId'))).toBe(true);
+    // Verified transient evidence and transport failure are both 503 for an active lease.
+    decision={allowed:false,reason:'host_unavailable',temporary:true};
+    const temporary=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+    expect(temporary.status).toBe(503);
+    expect(await temporary.json()).toEqual({error:'native-guard-unavailable'});
     rpcMode='fail';
     const unavailable=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
     expect(unavailable.status).toBe(503);
     expect(await unavailable.json()).toEqual({error:'native-guard-unavailable'});
+    expect(legacyCalls).toBe(0);
+    rpcMode='legacy';
+    const legacy=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+    expect(legacy.status).toBe(403);
+    expect(await legacy.json()).toEqual({error:'native-guard-blocked'});
+    expect(legacyCalls).toBe(1);
+    const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
+    try {
+      rpcMode='legacy-late';
+      const late=await post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+      expect(late.status).toBe(503);
+      expect(late.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    } finally {clock.mockRestore();}
+
+    rpcMode='deferred';
+    decision={allowed:true,reason:'direct'};
+    releaseDeferred=undefined;
+    const pendingPolicy=post(tokA,{action:'poll',leaseId:leaseA.leaseId});
+    const resumeGuard=await vi.waitFor(()=>{
+      if(!releaseDeferred)throw Error('Guard has not started');
+      return releaseDeferred;
+    });
+    expect((await cli('bypass','thread-one')).exitCode).toBe(0);
+    resumeGuard();
+    const policyDenied=await pendingPolicy;
+    expect(policyDenied.status).toBe(403);
+    expect(await policyDenied.json()).toEqual({error:'native-thread-bypassed'});
     // Release still succeeds without Guard check.
     expect((await post(tokA,{action:'release',leaseId:leaseA.leaseId,stopped:true})).status).toBe(200);
     expect((await post(tokB,{action:'release',leaseId:leaseB.leaseId,stopped:true})).status).toBe(200);
@@ -271,11 +316,18 @@ it('shares in-flight native Guard checks per host without caching completed deci
 
 const upgradeOwner = '11111111-1111-4111-8111-111111111111';
 
-async function upgradeFixture(now = Date.now, checkHost = async()=>{}) {
-  const host = createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>{
-    await checkHost();
-    return [{id:'host-one',name:'One'}];
-  }}}});
+async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBlocked = false) {
+  const host = createFakePluginHost({pluginId:'account-pool',sdk:{
+    hosts:{list:async()=>{
+      await checkHost();
+      return [{id:'host-one',name:'One'}];
+    }},
+    ...(guardBlocked?{plugins:{callRpc:async request=>{
+      if(request.pluginId!=='vpn-guard'||request.method!=='networkDecisionV3')throw Error('Unexpected RPC');
+      const {hostId,checkId}=request.input as {hostId:string;checkId:string};
+      return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:false,temporary:false,reason:'manual_block'};
+    }}}:{}),
+  }});
   const plugin = createAccountPoolPlugin({now,fetch:vi.fn(async()=>new Response('{}'))});
   await plugin(host.bb);
   const cli = (...args:string[]) => host.harness.behavior.runCli(args);
@@ -295,6 +347,33 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}) {
   const acquire = () => ({action:'acquire',executorId:executor.id,sessionId:randomUUID()});
   return {host, plugin, cli, post, maintenance, acquire, foreign};
 }
+
+it.each(['acquire','poll'])('uses Guard enabled during enrollment before native %s',async action=>{
+  let waitForEnrollment:Promise<void>|undefined;
+  let entered!:()=>void;
+  let resume!:()=>void;
+  const enrollmentStarted=new Promise<void>(resolve=>{entered=resolve;});
+  const enrollment=new Promise<void>(resolve=>{resume=resolve;});
+  const f=await upgradeFixture(Date.now,async()=>{
+    if(!waitForEnrollment)return;
+    const pending=waitForEnrollment;
+    waitForEnrollment=undefined;
+    entered();
+    await pending;
+  },true);
+  try {
+    expect((await f.cli('config','set','vpnGuardEnabled','false')).exitCode).toBe(0);
+    const input=action==='acquire'?f.acquire():{action,leaseId:(await (await f.post(f.acquire())).json()).leaseId};
+    waitForEnrollment=enrollment;
+    const response=f.post(input);
+    await enrollmentStarted;
+    expect((await f.cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
+    resume();
+    const denied=await response;
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({error:'native-guard-blocked'});
+  } finally {resume();await f.host.harness.lifecycle.dispose();}
+});
 
 it('drains only owned active native polls and seals once only queued leases remain', async()=>{
   const f = await upgradeFixture();
