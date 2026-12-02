@@ -147,8 +147,8 @@ errors. When the header is missing or not a canonical UUID, the server
 generates one, so every response and rejection stays attributable.
 
 - A reply with `state: queued` also carries a bounded `wait` object with a
-  fixed `reason` (`account-capacity`, `uncertain`, `diagnostic` or
-  `queued-ahead`) and four integers: `active`, `capacity`, `uncertain` and
+  fixed `reason` (`account-capacity`, `uncertain`, `diagnostic`,
+  `queued-ahead` or `guard-unavailable`) and four integers: `active`, `capacity`, `uncertain` and
   `diagnostic`. Counts follow the admission lanes; no host, thread, lease or
   session identifiers of other callers are included. Other response bodies
   stay exactly as before: release replies remain `{"released":true}` and error
@@ -157,7 +157,12 @@ generates one, so every response and rejection stays attributable.
 - `503 native-guard-unavailable` responses add a single
   `X-BB-Native-Guard-Failure` response header with the fixed value `timeout`,
   `invalid_decision` or `rpc_failed`. The Guard category stays in the
-  server-side Guard permission log; no raw provider errors are returned.
+  server-side log alongside the Guard check ID and admission request ID.
+- With Guard V3, a missing fresh confirmation keeps a new or waiting lease queued.
+  This queue entry does not block eligible work on another host. An active lease
+  receives a retryable 503 with its previous expiry intact. A definite denial
+  still receives 403. Only a fresh permission from Guard may activate or renew a
+  protected lease. Guard versions without V3 retain their V2 denial behavior.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
 Metadata serialization is bounded independently of request history. No additional

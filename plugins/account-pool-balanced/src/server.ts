@@ -19,7 +19,9 @@ import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
-import {createGuardNetworkCheck,bindGuardNetworkDecision,hostGuardDecisionSchema} from "./guard-network.js";
+import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
+import {GuardRequiredError} from "./network-errors.js";
+import {acceptNativeGuardDecision,nativeGuardDecisionSchema} from "./native-guard.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import { registerNetworkRetry } from "./network-retry.js";
@@ -181,16 +183,30 @@ export function createAccountPoolPlugin(
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
         check=createGuardNetworkCheck(async(provider,signal,trace)=>{
           trace.host(hostId);
+          trace.stage('server-host');
+          if(!(await bb.sdk.hosts.list({signal})).some(host=>host.id===hostId))
+            throw new GuardRequiredError('agy',true,'rpc_failed',{checkId:trace.checkId,reason:'host_unavailable'});
           trace.stage('guard-rpc');
-          const decision=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal});
+          let decision:unknown;
+          try {
+            decision=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV3',
+              input:{hostId,provider,checkId:trace.checkId},outputSchema:nativeGuardDecisionSchema,signal});
+          } catch(error) {
+            // Older Guard versions lack V3. Its explicit denials stay hard,
+            // and failures from a registered V3 never fall back.
+            const missing=z.object({status:z.literal(404),code:z.literal('unknown_method')}).safeParse(error);
+            if(!missing.success)throw error;
+            signal.throwIfAborted();
+            const legacy=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',
+              input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal});
+            decision={...legacy,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
+          }
           trace.stage('validate-host');
-          return bindGuardNetworkDecision(decision,hostId);
-        },undefined,event=>{
-          if(event.attempt===1&&(event.outcome==='allowed'||event.outcome==='direct'))return;
-          const recovered=event.outcome==='allowed'||event.outcome==='direct';
-        const level=recovered||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
-        bb.log[level]('Account Pooler native Guard permission '+JSON.stringify(event));
-        });
+          return acceptNativeGuardDecision(decision,hostId,trace.checkId);
+        },2500,event=>{
+          if(event.outcome==='allowed'||event.outcome==='direct')return;
+          bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
+        },'native');
         nativeGuardChecks.set(hostId,check);
       }
       return check;
@@ -204,11 +220,20 @@ export function createAccountPoolPlugin(
     };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      if(!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
-      if(currentSettings.vpnGuardEnabled){
-        await nativeGuardCheckFor(hostId)('agy');
-      }else if(currentSettings.vpnOnlyProviders.includes('agy'))throw new NativeSessionError(503,'native-guard-required');
-      if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
+      if(!currentSettings.vpnGuardEnabled&&!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))
+        throw new NativeSessionError(403,'native-host-not-enrolled');
+      // Enrollment may have completed under different settings. Use the
+      // current policy, then reject a permission made stale by a later edit.
+      const guarded=currentSettings.vpnGuardEnabled;
+      const vpnOnly=currentSettings.vpnOnlyProviders.includes('agy');
+      try {
+        if(guarded)await nativeGuardCheckFor(hostId)('agy');
+        else if(vpnOnly)throw new NativeSessionError(503,'native-guard-required');
+      } finally {
+        if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
+      }
+      if(guarded!==currentSettings.vpnGuardEnabled||vpnOnly!==currentSettings.vpnOnlyProviders.includes('agy'))
+        throw new NativeSessionError(503,'native-network-policy-changed');
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}
       catch{throw new NativeSessionError(503,'native-execution-unprepared');}}},async(requestId,signal)=>{
       await bb.sdk.plugins.callRpc({pluginId:'oxi-op',method:'runPreparedTask',input:{requestId},
@@ -615,7 +640,8 @@ export function createAccountPoolPlugin(
     bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
       async token=>{const caller=await combinedTokens(hubTokens,externalClients.tokens).authenticateContext(token);return caller?.accountScope?null:caller;},
-      event=>bb.log.warn('Account Pooler native admission rejected '+JSON.stringify(event))),{auth:'none'});
+      event=>bb.log[event.status===200?'debug':'warn'](
+        (event.status===200?'Account Pooler native admission waiting ':'Account Pooler native admission rejected ')+JSON.stringify(event))),{auth:'none'});
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;

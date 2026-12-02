@@ -24,7 +24,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/account-pool-balanced",
-          "range": "^0.4.115",
+          "range": "^0.4.116",
           "tagPrefix": "account-pool-balanced/"
         }
       }
@@ -72,7 +72,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/vpn-guard",
-          "range": "^0.1.26",
+          "range": "^0.1.27",
           "tagPrefix": "vpn-guard/"
         }
       }
@@ -244,7 +244,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-thread-list",
-          "range": "^0.1.0",
+          "range": "^0.1.1",
           "tagPrefix": "oxi-thread-list/"
         }
       }

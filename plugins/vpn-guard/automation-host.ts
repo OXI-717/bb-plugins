@@ -20,7 +20,10 @@ export async function automationCommand(input:unknown) {
     const partial=error&&error.code===1&&!error.killed&&!error.signal&&status.success&&status.data.errors.length>0;
     if(status.success&&(!error||partial)){resolve(status.data);return;}
    }catch{}
-   reject(new Error(error?'Automation controller unavailable or timed out.':'Invalid automation controller response.'));
+   const message=error?.killed&&error.signal==='SIGTERM'
+    ? 'Automation controller timed out.'
+    : error?'Automation controller unavailable.':'Invalid automation controller response.';
+   reject(new Error(message));
   });
  });
 }

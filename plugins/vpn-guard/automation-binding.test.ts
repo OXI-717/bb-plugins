@@ -69,7 +69,7 @@ it('does not send a pinned controller operation to the direct server when Mac is
   await s.rpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});await s.settle();
   s.move();s.calls.length=0;s.offline();
   await s.rpc('setMode',{mode:'enforce'});
-  await vi.waitFor(async()=>{const value:any=await s.rpc('status',null);expect(value.automations.error).toContain('Mac offline');expect(value.automations.busy).toBe(false);});
+  await vi.waitFor(async()=>{const value:any=await s.rpc('status',null);expect(value.automations.error).toBe('Error: Automation controller unavailable.');expect(value.automations.busy).toBe(false);});
   expect(s.calls.some(c=>c.hostId==='vm')).toBe(false);
   await expect(s.rpc('automationAction',{action:'resume'})).rejects.toThrow();
  }finally{await s.fake.harness.lifecycle.dispose();}

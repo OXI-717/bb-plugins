@@ -101,6 +101,53 @@ it('persists queue renewals and unrelated expiry during a heartbeat',async()=>{
   ])});
 });
 
+it('queues missing Guard evidence without granting a slot or blocking a confirmed host',async()=>{
+  let now=1000;
+  let temporary=true;
+  const checkId=randomUUID();
+  const kv=storage();
+  const sessions=new NativeSessions(kv,()=>now,async host=>{
+    if(host==='mac'&&temporary)throw new GuardRequiredError('agy',true,'timeout',{checkId,reason:'timeout'});
+  });
+  await sessions.initialize();
+  await sessions.configure(executor);
+  await sessions.configure({...executor,id:'second-host',hostId:'linux',callerIds:['linux']});
+  await sessions.setManaged(true);
+
+  const observed=vi.fn();
+  const token='synthetic';
+  const post=(body:object,identity=caller)=>nativeHttp(new Request('http://localhost/native/agy',{
+    method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body),
+  }),sessions,async()=>identity,observed);
+  const input=acquire();
+  const first=await post(input);
+  const queued=await first.json();
+  expect(first.status).toBe(200);
+  expect(queued).toMatchObject({state:'queued',wait:{reason:'guard-unavailable'}});
+  expect(queued).not.toHaveProperty('guardPending');
+  expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({requestId:first.headers.get('x-request-id'),
+    code:'native-guard-pending',guardDecision:{checkId,reason:'timeout'}}));
+  expect((await sessions.accounts(true)).accounts[0]).toMatchObject({active:0,queued:1,leases:[{waitReason:'guard-unavailable'}]});
+  expect(await (await post(poll(queued.leaseId))).json()).toMatchObject({state:'queued',leaseId:queued.leaseId});
+
+  const linux={...caller,hostId:'linux',threadId:'other'};
+  const other=await (await post(acquire('second-host'),linux)).json();
+  expect(other.state).toBe('active');
+  await post(release(other.leaseId),linux);
+  temporary=false;
+  expect(await (await post(poll(queued.leaseId))).json()).toMatchObject({state:'active',leaseId:queued.leaseId});
+
+  temporary=true;
+  now+=5000;
+  const unavailable=await post(poll(queued.leaseId));
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({error:'native-guard-unavailable'});
+  expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({requestId:unavailable.headers.get('x-request-id'),
+    code:'native-guard-unavailable',guardDecision:{checkId,reason:'timeout'}}));
+  now=1000+NATIVE_LEASE_MS;
+  expect((await sessions.accounts()).accounts[0]).toMatchObject({active:0,uncertain:1});
+});
+
 it('selects an explicit second account without rebinding active processes, and persists the choice',async()=>{
   const {sessions,kv}=await fixture();
   const active=await sessions.request(caller,acquire());
