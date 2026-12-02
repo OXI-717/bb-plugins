@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {automationInputSchema,automationStatusSchema} from './automation-contract.js';
 import {guardEventSchema} from './event-journal.js';
 
-export const evidenceSchema=z.object({state:z.enum(['connected','disconnected','unknown']),assurance:z.enum(['verified_ipv4','system_ipv4','unverified','invalid']),source:z.enum(['incy','tailscale']).optional(),reason:z.string(),updatedAt:z.number().nullable(),probeAt:z.number().nullable()});
+export const evidenceSchema=z.object({state:z.enum(['connected','disconnected','unknown']),assurance:z.enum(['verified_ipv4','system_ipv4','unverified','invalid']),source:z.enum(['incy','tailscale']).optional(),reason:z.string(),updatedAt:z.number().nullable(),probeAt:z.number().nullable(),failedProbeAt:z.number().int().nonnegative().optional()});
 export const hostContract = defineRpcContract({
   automation: {input:automationInputSchema,output:automationStatusSchema},
   readState: { input: z.null(), output: z.object({ state: z.enum(['connected','disconnected','unknown']),evidence:evidenceSchema.optional() }) },
@@ -51,14 +51,31 @@ export const statusSchema = z.object({
   automations:z.object({status:automationStatusSchema.nullable(),error:z.string().nullable(),held:z.boolean(),needsReconcile:z.boolean(),busy:z.boolean().default(false),lastAttemptAt:z.number().nullable().default(null),lastSuccessAt:z.number().nullable().default(null),retryAt:z.number().nullable().default(null)}),
   pool:z.object({linked:z.boolean().nullable(),vpnPolicyVersion:z.literal(2).nullable(),error:z.string().nullable()}),
 });
+const decisionIdentity={schema:z.literal('bb-vpn-guard/network-decision/3'),hostId:z.string().min(1),checkId:z.uuid()};
+export const admissionAllowed=z.enum(['outside_scope','observe','connected','direct']);
+export const admissionHardDenial=z.enum(['manual_block','vpn_unavailable','restore_required','pool_policy_denied','no_route','no_core','probe_failed']);
+export const admissionTemporaryDenial=z.enum([
+  'pool_policy_unavailable','host_unavailable','host_rpc_failed','timeout','cancelled',
+  'invalid_evidence','file_stale_or_schema','probe_unverified','probe_stale',
+  'healing','epoch_changed','sleep_gap','starting',
+]);
+const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
   automationIdentity:{input:z.null(),output:z.object({instanceId:z.string()})},
   setAutomationCoordination:{input:z.object({enabled:z.boolean(),executable:z.string().nullable()}),output:statusSchema},
   automationAction:{input:z.object({action:z.enum(["pause","resume"])}),output:statusSchema},
-  networkDecision: {input:z.object({hostId:z.string().min(1),provider:z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok'])}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/1'),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required'])}).strict()},
+  networkDecision: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/1'),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required'])}).strict()},
   setDirectHosts: {input:z.object({hostIds:z.array(z.string().min(1)).max(256)}).strict(),output:statusSchema},
-  networkDecisionV2: {input:z.object({hostId:z.string().min(1),provider:z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok'])}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/2'),hostId:z.string().min(1),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required','direct'])}).strict()},
+  networkDecisionV2: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/2'),hostId:z.string().min(1),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required','direct'])}).strict()},
+  networkDecisionV3:{
+    input:z.strictObject({hostId:z.string().min(1),provider:providerSchema,checkId:z.uuid()}),
+    output:z.union([
+      z.strictObject({...decisionIdentity,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
+      z.strictObject({...decisionIdentity,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
+      z.strictObject({...decisionIdentity,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
+    ]),
+  },
   resumeThread: {input:z.object({threadId:z.string().min(1).max(160),stoppedAt:z.number().int().nonnegative()}).strict(),output:z.object({accepted:z.literal(true)})},
   status: {input:z.null(),output:statusSchema},
   setHostManualBlock: {input:z.object({hostId:z.string().min(1).max(160),blocked:z.boolean()}).strict(),output:statusSchema},

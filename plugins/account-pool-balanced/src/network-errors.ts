@@ -1,4 +1,5 @@
 import type {PoolProvider} from './contracts.js';
+import type {NativeGuardDenial} from './native-guard.js';
 export class VpnRequiredError extends Error {
   readonly code:string = 'VPN_REQUIRED';
   constructor(readonly provider: PoolProvider) {
@@ -9,7 +10,7 @@ export class VpnRequiredError extends Error {
 
 export class GuardRequiredError extends VpnRequiredError {
   override readonly code:string;
-  constructor(provider:PoolProvider,unavailable=false,readonly failureReason?:'timeout'|'invalid_decision'|'rpc_failed') {
+  constructor(provider:PoolProvider,unavailable=false,readonly failureReason?:'timeout'|'invalid_decision'|'rpc_failed',readonly nativeDenial?:NativeGuardDenial) {
     super(provider);this.code=unavailable?'VPN_GUARD_UNAVAILABLE':'VPN_GUARD_BLOCKED';
     this.message=`${this.code}: protected pool traffic requires VPN Guard permission.${failureReason?` Guard check: ${failureReason}.`:''}`;
   }

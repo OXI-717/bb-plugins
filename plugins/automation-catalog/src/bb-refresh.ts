@@ -1,9 +1,11 @@
 import { hostname } from "node:os";
+import * as sdk from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { createCatalog } from "./catalog.js";
 
 type Catalog = ReturnType<typeof createCatalog>;
 type Command = (...args: string[]) => Promise<unknown>;
+type RpcRefusal = new (options: { code: "conflict"; message: string }) => Error;
 
 const automation = z.object({
   id: z.string(),
@@ -41,7 +43,15 @@ const runsSchema = z.object({ runs: z.array(z.object({
 export async function refreshBbCatalog(catalog: Catalog, command: Command, localBbServerUrl: string) {
   const current = catalog.list();
   const source = current.sources.find((item) => item.managedHere);
-  if (!source) throw new Error("Источник BB не подключён к каталогу");
+  if (!source) {
+    const message = "Источник BB не подключён к каталогу";
+    // Older supported BB hosts do not expose structured refusals.
+    const RpcRefusal: unknown = Reflect.get(sdk, "experimental_PluginRpcRefusal");
+    if (typeof RpcRefusal === "function") {
+      throw new (RpcRefusal as RpcRefusal)({ code: "conflict", message });
+    }
+    throw new Error(message);
+  }
   const overview = overviewSchema.parse(await command("plugin", "rpc", "call", "automations", "automations_overview"));
   let hosts: { id: string; name: string }[] = [];
   try {

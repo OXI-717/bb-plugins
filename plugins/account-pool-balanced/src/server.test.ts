@@ -8412,7 +8412,7 @@ describe('bounded request metadata observations',()=>{
       'x-codex-primary-used-percent':'21','x-codex-primary-window-minutes':'10080','x-codex-primary-reset-at':String((now+86400000)/1000),
       'x-codex-secondary-window-minutes':'0','x-codex-secondary-used-percent':'0','x-codex-secondary-over-limit':'false',
       'set-cookie':'synthetic private cookie','x-other':'synthetic private header'}}));
-    const fixture=await createFixture({upstreamUrl:'https://upstream.example',provider:'codex',source:'import',options:{fetch:outbound,
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',provider:'codex',source:'import',options:{fetch:outbound,now:()=>now,
       importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'synthetic-refresh',idToken:null,accountId:'fixture-account',email:'fixture@example.com',expiresAt:now+3600000})}});
     const quotas=new QuotaStore(fixture.host.bb.storage.database());
     quotas.put(codexQuotaFromUsage(fixture.account.id,{rate_limit:{allowed:true,limit_reached:false,
@@ -8430,7 +8430,7 @@ describe('bounded request metadata observations',()=>{
   });
   it('attributes upstream429 with supplied delay without leaking body or headers',async()=>{
     const outbound=vi.fn().mockResolvedValue(new Response('synthetic private response',{status:429,headers:{'retry-after':'60','x-private':'synthetic-private'}}));
-    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound,now:()=>1_800_000_000_000}});
     const response=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),body:JSON.stringify({model:'claude-opus-4-6',messages:[{role:'user',content:'synthetic private prompt'}]})});
     expect(response.status).toBe(429);await response.text();
     const result=await records(fixture);
@@ -8441,18 +8441,24 @@ describe('bounded request metadata observations',()=>{
     expect(result.minutes[0]).toMatchObject({logicalRequests:1,attempts:1,upstream429:1,localHeld429:0});
     expect(JSON.stringify(result)).not.toMatch(/private|authorization|messages|sk-account/);
   });
-  it('queues an existing hold without manufacturing an upstream429 and preserves one logical ID per request',async()=>{
+  it('queues an existing hold across a minute boundary and keeps one logical ID per request',async()=>{
+    const boundary=1_800_000_000_000;
+    let now=boundary-1;
     const outbound=vi.fn().mockImplementation(async()=>Response.json({}));
-    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound,now:()=>now}});
     const body=JSON.stringify({model:'claude-opus-4-6',metadata:{user_id:'user_session_11111111-1111-4111-8111-111111111111'}});
     const first=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),body});await first.text();
-    fixture.host.bb.storage.database().prepare('UPDATE account_quota SET held_until=? WHERE account_id=?').run(Date.now()+60000,fixture.account.id);
+    now=boundary;
+    fixture.host.bb.storage.database().prepare('UPDATE account_quota SET held_until=? WHERE account_id=?').run(now+60000,fixture.account.id);
     const second=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),body,signal:AbortSignal.timeout(30)});expect(second.status).toBe(499);await second.text();
     const r=await records(fixture);
     expect(outbound).toHaveBeenCalledTimes(1);
     expect(r.rows.filter(e=>e.event==='local-held')).toEqual([]);
     expect(new Set(r.rows.filter(e=>e.event==='request').map(e=>e.requestId)).size).toBe(2);
-    expect(r.minutes[0]).toMatchObject({logicalRequests:2,attempts:1,upstream429:0,localHeld429:0});
+    expect(r.minutes).toMatchObject([
+      {at:boundary-60000,logicalRequests:1,attempts:1,upstream429:0,localHeld429:0},
+      {at:boundary,logicalRequests:1,attempts:0,upstream429:0,localHeld429:0},
+    ]);
   });
   it('records recoverable upstream403 holds with a different causal source',async()=>{
     const outbound=vi.fn().mockResolvedValue(new Response('<html>synthetic block</html>',{status:403,headers:{'content-type':'text/html'}}));
@@ -8469,7 +8475,7 @@ describe('bounded request metadata observations',()=>{
   });
   it('counts failover attempts separately and reports final account outcome',async()=>{
     const outbound=vi.fn().mockResolvedValueOnce(new Response('synthetic fail',{status:500})).mockResolvedValueOnce(Response.json({}));
-    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound,now:()=>1_800_000_000_000}});
     await fixture.host.harness.behavior.callRpc('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-second-key'},label:null,priority:200});
     const response=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),body:'{}'});expect(response.status).toBe(200);await response.text();
     const r=await records(fixture);expect(r.minutes[0]).toMatchObject({logicalRequests:1,attempts:2});
