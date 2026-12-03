@@ -455,3 +455,29 @@ test('bootstrap preserves native unread, interaction and running fields without 
  assert.equal(t.env.calls.some(c=>c.method==='POST'),false,'loading does not mark threads read');
  t.fed.dispose();
 });
+
+test('attachment ownership requires the configured tuple and a matching scoped response', async () => {
+  const b={serverId:'default',projectId:CONFIG.projectId,threadId:'thr_attached'};
+  let response={id:'thr_other',projectId:b.projectId};
+  const {fed,env,fetch}=setup({remote:{'GET /api/v1/threads/thr_attached':()=>response},
+    primary:{'GET /api/v1/threads':[{id:b.threadId}]}});
+  try {
+    assert.equal(await fed.ensureRemoteThread({...b,serverId:'other'}),false);
+    assert.equal(await fed.ensureRemoteThread({...b,projectId:'proj_other'}),false);
+    assert.equal(await fed.ensureRemoteThread({...b,threadId:'invalid'}),false);
+    assert.equal(env.bridgeCalls().length,0);
+    assert.equal(await fed.ensureRemoteThread(b),false);
+    assert.equal(fed.isRemote('thr_other'),false);
+    response={id:b.threadId,projectId:'proj_other'};
+    assert.equal(await fed.ensureRemoteThread(b),false);
+    assert.equal(fed.isRemote(b.threadId),false);
+    response={id:b.threadId,projectId:b.projectId};
+    assert.equal(await fed.ensureRemoteThread(b),true);
+    env.win.remoteBridgeDown=true;
+    await assert.rejects(fed.ensureRemoteThread(b));
+    env.win.remoteBridgeDown=false;
+    await fetch('/api/v1/threads');
+    assert.equal(await fed.ensureRemoteThread(b),false);
+  } finally {fed.dispose();}
+  assert.equal(await fed.ensureRemoteThread(b),false);
+});

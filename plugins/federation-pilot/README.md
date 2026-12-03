@@ -12,9 +12,10 @@ checks the primary SDK thread and project, and reuses the scoped read path;
 these actions send no remote mutation. The server never treats the slot's
 thread ID as an agent tool context.
 
-An attached title opens BB's native thread route only after the installed
-transport has claimed that exact project and thread ID for the configured
-server. Until then it opens a local read-only preview. The picker hides for
+Clicking an attached title verifies its server, project and thread through the
+configured read bridge and opens it inside BB. This also works before the
+remote project has been opened in the sidebar. If verification fails, the
+attachment shows an inline error. The picker hides for
 remote, archived, deleted, disabled or unverified local threads. Attachment
 read failures show an unavailable row without an active picker. Browser
 origins are enforced by BB's `local` HTTP auth mode; the SDK exposes no

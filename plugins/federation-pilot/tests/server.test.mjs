@@ -691,3 +691,14 @@ for(const action of ['send','stop']){
   }finally{await h.dispose();}
  });
 }
+test('attachment navigation rechecks both identities after a successful cached detail read',async()=>{
+ for(const collision of ['primary-project','peer-project','peer-thread']){
+  const h=harness();try{
+   const input={...detail(), navigationProjectId:'proj_alpha'};
+   assert.equal((await h.request('/proxy',input)).status,200);
+   if(collision==='primary-project')h.primaryIds.add('proj_alpha');
+   else h.remoteIds.beta.add(collision==='peer-thread'?'thr_alpha':'proj_alpha');
+   assert.notEqual((await h.request('/proxy',input)).status,200);
+  }finally{await h.dispose();}
+ }
+});

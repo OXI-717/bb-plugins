@@ -88,7 +88,7 @@ export default function plugin(bb:BbPluginApi){
    return true;
   }catch(e){if((e as {status?:number})?.status===404)return false;throw e;}
  }
- async function exclusive(c:RemoteConfig,ids:string[],checkPeers=true){
+ async function exclusive(c:RemoteConfig,ids:string[],checkPeers=true,refresh=false){
   const all=await configurations(),topology=createHash('sha256').update(JSON.stringify(all.servers.map(({serverId,projectId,bridgeHostId,sshTarget,remotePort})=>({serverId,projectId,bridgeHostId,sshTarget,remotePort})).sort((a,b)=>a.serverId.localeCompare(b.serverId)))).digest('hex');
   if(topology!==verifiedTopology){verifiedOwners.clear();verifiedTopology=topology;}
   for(const id of new Set(ids)){
@@ -97,7 +97,7 @@ export default function plugin(bb:BbPluginApi){
    const saved=await bb.storage.kv.get<{topology:string,serverId:string}>(`owner:${id}`);
    if(saved?.topology===topology&&!verifiedOwners.has(id))verifiedOwners.set(id,saved.serverId);
    const known=verifiedOwners.get(id);if(known&&known!==c.serverId)throw Error(`Identifier collision between remotes: ${id}`);
-   if(!checkPeers||known===c.serverId)continue;
+   if(!checkPeers||(!refresh&&known===c.serverId))continue;
    await assertExclusive([id],async()=>false,all.servers.filter(other=>other.serverId!==c.serverId).map(other=>async entityId=>{
     const r=await upstream(other,'GET',entityPath(entityId));if(r.status===404)return false;if(r.status>=200&&r.status<300)return true;throw Error(`Cannot verify new ownership on ${other.serverId}`);
    }));
@@ -280,13 +280,16 @@ export default function plugin(bb:BbPluginApi){
  bb.http.route('POST','/proxy',async ctx=>{
   const d={at:Date.now(),serverId:'',method:'',path:'',error:''};
   try{
-   const raw=await ctx.req.json();const {serverId='default',...envelope}=raw;
+   const raw=await ctx.req.json();const {serverId='default',navigationProjectId,...envelope}=raw;
    const parsed=requestSchema.safeParse(envelope);if(!parsed.success||typeof serverId!=='string')return ctx.json({error:{message:'Invalid federation request'}},400);
    const {method,path,body}=parsed.data;
    const scope=proxyScope(method,path,body);
    if(!scope)return ctx.json({error:{code:'federation_scope',message:'Route unavailable through the federation read proxy.'}},403);
    const c=await selected(serverId);d.serverId=c.serverId;d.method=method;d.path=path.split('?')[0];
    if(!c.permissions.includes(scope))return ctx.json({error:{code:'federation_scope',message:'Remote scope is disabled.'}},403);
+   const navigation=navigationProjectId!==undefined;
+   if(navigation&&(navigationProjectId!==c.projectId||method!=='GET'||!/^\/api\/v1\/threads\/thr_[a-z0-9]+$/.test(path)))
+    return ctx.json({error:{message:'Invalid navigation target'}},400);
    const url=new URL(path,'http://remote.invalid');
    const data=await inventory(c,scope==='list');const i=data.inventory;
    await verifyUnknown(c,i,routingIds(path));
@@ -302,6 +305,7 @@ export default function plugin(bb:BbPluginApi){
     return ctx.json((await json(c,url.pathname+url.search)).filter((e:any)=>e.projectId===c.projectId));
    }
    const r=await upstream(c,method,path);
+   if(navigation&&r.status===200)await exclusive(c,[c.projectId,...routingIds(path)],true,true);
    await assertCurrent(c);
    return new Response(method==='HEAD'||[204,205,304].includes(r.status)?null:Buffer.from(r.bodyBase64,'base64'),{status:r.status,headers:{'content-type':r.contentType,'cache-control':'no-store'}});
   }catch(e){if(e instanceof PrimaryCollisionError){const response=ctx.json({error:{code:'federation_primary_owner',message:e.message}},409);response.headers.set('x-bb-federation-primary',e.id);return response;}d.error=failureLabels[failureKind(e)];failures.push(d);if(failures.length>30)failures.shift();bb.log.warn(`Federation request failed (${d.serverId}): ${d.error}`);return ctx.json({error:{code:'federation_unavailable',message:d.error}},503);}
