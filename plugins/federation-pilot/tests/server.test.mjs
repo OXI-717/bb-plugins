@@ -10,12 +10,12 @@ function harness(store=new Map(),filename=':memory:'){
  const remotes=[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true},{serverId:'beta',label:'Beta',projectId:'proj_beta',bridgeHostId:'host_bridge',sshTarget:'remote-beta',remotePort:38886,allowWrites:true}];
  const config={enabled:true,servers:JSON.stringify(remotes)};
  const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active',ownerStatus='active';
- const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli;
+ const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli,configureAgent;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
  const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,status:ownerStatus};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
- const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:()=>{}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
+ const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
    calls.push({method,...input});
    if(method==='sendMessage'){sends.push(input);return sendResponse(input);}
@@ -50,7 +50,7 @@ function harness(store=new Map(),filename=':memory:'){
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {bb,db,stops,sends,approvals,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,stops,sends,approvals,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -176,6 +176,16 @@ test('thread moved outside configured project loses authorization after fresh in
   assert.equal((await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap',body:null})).status,200);
   h.calls.length=0;const response=await h.request('/proxy',detail());
   assert.equal(response.status,503);assert.ok(!h.calls.some(c=>c.body),'moved thread remains outside scope');
+ }finally{await h.dispose();}
+});
+
+test('agent configuration exposes the registered federation write tools',async()=>{
+ const h=harness();
+ try{
+  const configured=h.agentTools();
+  assert.ok(configured.includes('federation_send'));
+  assert.ok(configured.includes('federation_stop'));
+  assert.deepEqual([...configured].sort(),[...h.tools.keys()].sort());
  }finally{await h.dispose();}
 });
 
@@ -634,4 +644,50 @@ for(const action of ['send','stop']){
    }finally{await h.dispose();}
   });
  }
+}
+
+for(const action of ['send','stop']){
+ for(const event of ['new root','late steer']){
+  test(`detached ${action} refuses a ${event} during final owner validation`,async()=>{
+   const h=harness();try{
+    enableSend(h,{approval:true});
+    h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+    let ownerReads=0;
+    h.setApprovalResponse(()=>{
+     h.setOwnerGet(async()=>{
+      if(++ownerReads!==2)return;
+      await new Promise(resolve=>setImmediate(resolve));
+      h.setOrigin(id=>event==='new root'?rootEvents(id,20):[
+       {threadId:id,seq:13,type:'client/turn/requested',scope:{kind:'thread'},data:{target:{kind:'steer',expectedTurnId:'turn_10'}}},
+       ...rootEvents(id),
+      ]);
+     });
+     return {outcome:'submitted',value:{decision:'approve'}};
+    });
+    const result=await h.tools.get(`federation_${action}`).execute(action==='send'?sendInput():actionInput(),nativeOwner);
+    assert.equal(ownerReads,2);
+    assert.equal(h.stops.length+h.sends.length,0);
+    assert.equal(errorCode(result),'federation_origin_unverified');
+   }finally{await h.dispose();}
+  });
+ }
+
+ test(`detached ${action} observes policy revocation during final origin read`,async()=>{
+  const h=harness();try{
+   enableSend(h,{approval:true});
+   h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+   h.setApprovalResponse(()=>{
+    h.setOrigin(async id=>{
+     const rows=rootEvents(id);
+     await new Promise(resolve=>setImmediate(resolve));
+     h.remotes[0].permissions=[];h.config.servers=JSON.stringify(h.remotes);h.settingsChanged();
+     return rows;
+    });
+    return {outcome:'submitted',value:{decision:'approve'}};
+   });
+   const result=await h.tools.get(`federation_${action}`).execute(action==='send'?sendInput():actionInput(),nativeOwner);
+   assert.equal(h.stops.length+h.sends.length,0);
+   assert.equal(errorCode(result),'federation_unverified');
+  }finally{await h.dispose();}
+ });
 }

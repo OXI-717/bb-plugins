@@ -143,7 +143,9 @@ export default function plugin(bb:BbPluginApi){
  const reads=createAgentReads({configurations,exclusive,get:json});
  const bindings=createBindings(bb,{configurations,reads,exclusive});
  registerBindingTools(bb,bindings);
- registerAgentReads(bb,reads,['federation_attach','federation_detach','federation_list_attached']);
+ registerAgentReads(bb,reads,[
+  'federation_attach','federation_detach','federation_list_attached','federation_send','federation_stop',
+ ]);
  const watcher=createWatcher(bb,bindings,(c,path,signal)=>upstream(c,'GET',path,null,signal));
  async function uiOwner(threadId:string,projectId:string){
   const owner=await bindings.validateOwner({threadId,projectId});

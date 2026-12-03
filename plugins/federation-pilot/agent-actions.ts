@@ -175,10 +175,13 @@ export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
     try {
       if (config.requireApproval || binding) status = await verify();
       if (!message && status !== 'active') return 'inactive';
-      if (await readOrigin(config.requireApproval) !== origin) return 'origin_unverified';
       await deps.validateOwner(ctx);
-      // Read the current grant again after the last remote and origin checks.
       await current();
+      // Keep the native origin snapshot last. Settings changes during this read
+      // abort the policy signal without another round trip before admission.
+      const finalOrigin = await readOrigin(config.requireApproval);
+      signal.throwIfAborted();
+      if (finalOrigin !== origin) return 'origin_unverified';
     } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
 
     // Notification claims and write admission serialize on the same DB.
