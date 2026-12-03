@@ -457,6 +457,7 @@ export function planRoot(
   }
   const root = threads.find((t) => t.id === rootId && !t.archived);
   if (!root) return "root is no longer live";
+  if (!targetId && owners(root).length > 0) return "thread is no longer a sweep root";
   return actionFor(
     root,
     threads,

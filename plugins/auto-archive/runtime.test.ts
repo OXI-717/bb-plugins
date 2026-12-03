@@ -480,3 +480,19 @@ it.each([true, false])("probes a protected sibling only when it can decide root 
   const siblingReads = h.events.mock.calls.filter(([args]) => args?.threadId === "child2");
   expect(siblingReads).toHaveLength(recentRoot ? 2 : 3);
 });
+
+it.each(["parentThreadId", "lifecycleOwnerThreadId"] as const)(
+  "cancels a root archive when the candidate acquires a %s before the write",
+  async owner => {
+    const h = host({}, [{}, { parentThreadId: "child0", pinnedAt: 1 }]);
+    const original = h.list.getMockImplementation()!;
+    let scans = 0;
+    h.list.mockImplementation(async args => {
+      if (!args.archived && ++scans === 3) h.rows[0][owner] = "child0";
+      return original(args);
+    });
+    await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
+    expect(h.archive).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+  },
+);
