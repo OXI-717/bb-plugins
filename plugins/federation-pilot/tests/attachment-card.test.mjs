@@ -9,11 +9,11 @@ import {renderSlot} from '@get-bb/plugin-sdk/testing/app';
 const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
 test('empty enabled row, bounded picker, attach and detach, then owner switch clears state',async()=>{
  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});globalThis.window=dom.window;globalThis.document=dom.window.document;globalThis.IS_REACT_ACT_ENVIRONMENT=true;
- const calls=[];let attached=[];globalThis.fetch=async(url,options={})=>{calls.push({url,options});let data;
+ const calls=[];let attached=[], finishDetach; const detachGate=new Promise(resolve=>{finishDetach=resolve;});globalThis.fetch=async(url,options={})=>{calls.push({url,options});let data;
   if(url.includes('/candidates'))data=url.includes('serverId=')?{servers:[],threads:[{serverId:'demo',projectId:'proj_remote',threadId:'thr_remote',title:'Synthetic',status:'idle'}],nextOffset:null}:{servers:[{serverId:'demo',projectId:'proj_remote',label:'Demo'}],threads:[],nextOffset:null};
   else if(url.includes('/attached?'))data={bindings:attached,eligible:!url.includes('thr_other')};
   else if(url.endsWith('/attach')){attached=[{serverId:'demo',projectId:'proj_remote',threadId:'thr_remote',title:'Synthetic',status:'idle',capability:'supported'}];data={binding:attached[0]};}
-  else if(url.includes('/detach')){attached=[];data={detached:true};}
+  else if(url.includes('/detach')){await detachGate;attached=[];data={detached:true};}
   else data={bindings:attached,eligible:true};
   return {ok:true,json:async()=>data};
  };
@@ -45,8 +45,13 @@ test('empty enabled row, bounded picker, attach and detach, then owner switch cl
    assert.equal(transport.ownsRemoteThread(binding),true);
    assert.equal(opens,0);
   } finally { transport.dispose(); }
+  let probes=0;
+  window.__federationPilot={ensureRemoteThread:async()=>{probes++;return true;},ownsRemoteThread:()=>true};
   const beforeDetach=slot.inspection.navigateCalls.length;
   await act(async()=>{document.querySelector('[aria-label="Detach Synthetic"]').click();await flush();});
+  await clickAttached();
+  assert.equal(probes,0);
+  await act(async()=>{finishDetach();await flush();});
   assert.equal(slot.inspection.navigateCalls.length,beforeDetach);
   assert.doesNotMatch(document.body.textContent,/watching/);
   assert.equal(calls.filter(c=>c.options.method==='POST').length,2);

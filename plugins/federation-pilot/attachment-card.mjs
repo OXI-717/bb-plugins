@@ -34,11 +34,13 @@ function Attachments({threadId,projectId,kind}){
  const {state,refresh}=useAttachments(threadId,projectId),[open,setOpen]=useState(false),[error,setError]=useState(null),[busy,setBusy]=useState(null),controller=useRef(null),detachPending=useRef(false),owner=useRef(null),mounted=useRef(true);
  const ownerKey=`${threadId}/${projectId}`;owner.current=ownerKey;
  const navigate=useBbNavigate();
- const navigation=useRef(null);
+ const navigation=useRef(null), bindings=useRef([]);
+ bindings.current=state.rows;
  useEffect(()=>{mounted.current=true;setOpen(false);setError(null);setBusy(null);return ()=>{mounted.current=false;controller.current?.abort();navigation.current?.abort();detachPending.current=false;};},[threadId,projectId]);
  const row=(label,child,props={})=>kind==='card'?h(experimental_ThreadContextCardRow,{icon:'Network',label,action:child,...props}):h(experimental_DetailRow,{label,icon:'Network',key:props.key},child);
  if(!state.eligible)return state.error?row('Remote threads',h('span',{role:'alert'},`Unavailable: ${state.error}`)):null;
  async function openThread(binding) {
+  if(detachPending.current)return;
   navigation.current?.abort();
   const controller = new AbortController();
   navigation.current = controller;
@@ -46,7 +48,8 @@ function Attachments({threadId,projectId,kind}){
   setError(null);
   try {
    const verified = await transport?.ensureRemoteThread?.(binding, controller.signal);
-   if (controller.signal.aborted || owner.current !== ownerKey) return;
+   if (controller.signal.aborted || owner.current !== ownerKey || detachPending.current ||
+       !bindings.current.some(row => key(row) === key(binding) && row.bindingEpoch === binding.bindingEpoch)) return;
    if (!verified || window.__federationPilot !== transport || !transport.ownsRemoteThread(binding))
     throw Error('unverified');
    await navigate.toThread(binding.threadId);

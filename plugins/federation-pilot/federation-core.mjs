@@ -193,13 +193,13 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     state.counters.remote++;
     return r;
   }
-  async function viaBridge(peer, method, path, body, {learn = true, signal} = {}) {
+  async function viaBridge(peer, method, path, body, {navigationProjectId, signal} = {}) {
     let r;
     try {
       r = await nativeFetch.call(win, `${BRIDGE}/proxy`, {
         method: "POST", signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...(config.servers?{serverId:peer.serverId}:{}), method, path, body: body ?? null }),
+        body: JSON.stringify({ ...(config.servers?{serverId:peer.serverId}:{}), method, path, body: body ?? null, navigationProjectId }),
       });
     } catch (e) {
       throw new FederationError("federation_remote_unreachable", 503, `Remote server "${label}" is unreachable: ${String(e)}`);
@@ -210,7 +210,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     log("fetch", { method, path, owner: "remote", status: r.status });
     // Learn new ids BEFORE bb sees the response: a just-created thread is
     // opened by the very next request and must already be remote-owned.
-    if (learn && r.headers.get("content-type")?.includes("application/json")) {
+    if (!navigationProjectId && r.headers.get("content-type")?.includes("application/json")) {
       try { if(r.ok){
         const data=await r.clone().json();learnRemote(path,data,peer);
         if(/^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(path.split('?')[0]))return json({...data,name:remoteMachineName(data,peer)},r.status);
@@ -587,8 +587,8 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     const path = `/api/v1/threads/${threadId}`;
     // The bridge verifies the configured scope and exclusive ownership. Learn
     // IDs only after checking that the response belongs to this exact binding.
-    const response = await viaBridge(peer, "GET", path, null, {learn: false, signal});
-    if (!response.ok) return false;
+    const response = await viaBridge(peer, "GET", path, null, {navigationProjectId: projectId, signal});
+    if (response.status !== 200) return false;
     const thread = await response.json();
     if (signal?.aborted || !matches() || thread?.id !== threadId || thread.projectId !== projectId) return false;
     learnRemote(path, thread, peer);
