@@ -1,4 +1,4 @@
-import {nativeCatalogProcessSchema,type NativeCatalogProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema} from './native-probe-wire.js';
+import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects} from './contracts.js';
@@ -41,7 +41,7 @@ const leaseSchema = z.object({
   caller: z.object({hostId:id,projectId:id.nullable(),threadId:id.optional(),purpose:z.literal('autopilot').optional()}).strict(),
   state: z.enum(['queued','active','uncertain']), deadline: z.number(), createdAt: z.number(),
   catalogProcess:nativeCatalogProcessSchema.optional(),
-  taskProcess:nativeCatalogProcessSchema.optional(),
+  taskProcess:nativeTaskProcessSchema.optional(),
   unlock:z.object({requestId:z.string().uuid(),deadline:z.number(),state:z.enum(['issued','consumed','completed','uncertain'])}).strict().optional(),
 }).strict();
 type Lease = z.infer<typeof leaseSchema>;
@@ -50,8 +50,13 @@ function localTaskProcessScope(caller:NativeCaller,executor:Executor){
   // A header must not extend that authority to another host or runtime.
   return caller.threadId!==undefined&&caller.projectId!==null&&caller.hostId===executor.hostId&&!executor.execution&&!executor.unlock;
 }
-function sameProcess(a:NativeCatalogProcess|undefined,b:NativeCatalogProcess|undefined){
-  return a?.groupId===b?.groupId&&a?.bootId===b?.bootId;
+function sameProcess(a:NativeTaskProcess|undefined,b:NativeTaskProcess|undefined){
+  if(!a||!b)return a===b;
+  if(a.bootId!==b.bootId)return false;
+  if('unit' in a){
+    return 'unit' in b&&a.unit===b.unit&&a.controllerPid===b.controllerPid&&a.pidNamespace===b.pidNamespace;
+  }
+  return 'groupId' in b&&a.groupId===b.groupId;
 }
 function reconcileBinding(lease:Lease,now:number){
   if(lease.kind==='catalog')return lease.catalogProcess;
@@ -369,7 +374,7 @@ export class NativeSessions {
     if(!lease||lease.state!=='uncertain')throw new NativeSessionError(409,'native-not-uncertain');
     this.event(lease,'attested-stopped');this.state.leases=this.state.leases.filter(l=>l!==lease);return {released:true};
   });}
-  async reconcileNativeProcesses(verify:(hostId:string,binding:NativeCatalogProcess)=>Promise<boolean>,leaseId?:string){
+  async reconcileNativeProcesses(verify:(hostId:string,binding:NativeTaskProcess)=>Promise<boolean>,leaseId?:string){
     const needsCheck=await this.enqueue(async()=>{
       const now=this.now();
       return this.state.leases.some(lease=>
@@ -410,16 +415,16 @@ export class NativeSessions {
     });
   }
 
-  async checkStopped(leaseId:string,verify:(hostId:string,binding:NativeCatalogProcess)=>Promise<boolean>){
+  async checkStopped(leaseId:string,verify:(hostId:string,binding:NativeTaskProcess)=>Promise<boolean>){
     if(await this.reconcileNativeProcesses(verify,leaseId))return {state:'released' as const};
     return this.enqueue(async()=>({state:this.state.leases.some(lease=>lease.id===leaseId)?'kept' as const:'absent' as const}));
   }
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
-  async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeCatalogProcess):Promise<NativeReply>{
+  async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess):Promise<NativeReply>{
     return this.handleRequest(caller,nativeRequestSchema.parse(raw),diagnosticToken,true,taskProcess);
   }
-  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeCatalogProcess):Promise<NativeReply>{
+  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
       throw new NativeSessionError(403,'native-task-process-denied');
     if(input.action==='acquire'&&input.catalogProcess&&input.kind!=='catalog')
@@ -691,7 +696,15 @@ export class NativeSessions {
   }
 }
 
-function parseTaskProcessHeader(header:string|null){
+function parseTaskProcessHeaders(headers:Headers){
+  const header=headers.get('x-bb-native-task-process');
+  const linuxHeader=headers.get('x-bb-native-linux-task-process');
+  if(linuxHeader!==null){
+    if(header!==null)throw new NativeSessionError(400,'native-invalid-request');
+    const linux=/^linux-systemd\/([a-f0-9-]{36})\/([1-9][0-9]{0,9})\/(pid:\[[1-9][0-9]{0,19}\])\/(oxi-agy-[a-f0-9]{32}\.service)$/.exec(linuxHeader);
+    if(!linux)throw new NativeSessionError(400,'native-invalid-request');
+    return nativeLinuxTaskProcessSchema.parse({bootId:linux[1],controllerPid:Number(linux[2]),pidNamespace:linux[3],unit:linux[4]});
+  }
   if(header===null)return undefined;
   const match=/^([a-f0-9-]{36})\/([1-9][0-9]{0,9})$/.exec(header);
   if(!match)throw new NativeSessionError(400,'native-invalid-request');
@@ -746,7 +759,7 @@ export async function nativeHttp(
     // only a canonical UUID shape is recorded, never arbitrary body text.
     const sessionCandidate=parsed&&typeof parsed==='object'&&action==='acquire'?(parsed as {sessionId?:unknown}).sessionId:undefined;
     if(typeof sessionCandidate==='string'&&sessionCandidate.length===36&&nativeRequestIdSchema.safeParse(sessionCandidate).success)correlationSessionId=sessionCandidate;
-    const taskProcess=parseTaskProcessHeader(request.headers.get('x-bb-native-task-process'));
+    const taskProcess=parseTaskProcessHeaders(request.headers);
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess);
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     return Response.json(reply,{headers});

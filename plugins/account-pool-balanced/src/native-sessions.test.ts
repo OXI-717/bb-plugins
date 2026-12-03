@@ -790,7 +790,7 @@ describe('task process reconciliation',()=>{
   const requestId='fbcbd81a-9cf1-4e68-86c2-540cf3bf47af';
   function post(sessions:NativeSessions,input:unknown,identity:NativeCaller|null=caller,process:string|null=processHeader,correlation:string|null=requestId,observe?:(event:NativeHttpRejection)=>void){
     const headers=new Headers({authorization:'Bearer fixture-credential',...(correlation===null?{}:{'x-request-id':correlation})});
-    if(process!==null)headers.set('x-bb-native-task-process',process);
+    if(process!==null)headers.set(process.startsWith('linux-systemd/')?'x-bb-native-linux-task-process':'x-bb-native-task-process',process);
     return nativeHttp(new Request('https://pool.example/native/agy',{method:'POST',headers,body:JSON.stringify(input)}),sessions,
       async token=>token==='fixture-credential'?identity:null,observe);
   }
@@ -814,7 +814,7 @@ describe('task process reconciliation',()=>{
     const restarted=new NativeSessions(kv,()=>now);
     await restarted.initialize();
     const checked:unknown[]=[];
-    const stopped=async(hostId:string,process:typeof binding)=>{
+    const stopped=async(hostId:string,process:unknown)=>{
       checked.push({hostId,process});
       expect(await restarted.uncertainLeases()).toHaveLength(1);
       return true;
@@ -830,6 +830,37 @@ describe('task process reconciliation',()=>{
     const reacquired=await (await post(restarted,acquire(),caller,`${binding.bootId}/23457`)).json();
     expect(reacquired).toMatchObject({state:'active'});
     expect(reacquired.leaseId).not.toBe(active.leaseId);
+  });
+
+  it('recovers a Linux systemd task only after verified expiry on its assigned host',async()=>{
+    const {sessions,kv}=await fixture();
+    await sessions.updateAccount({accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions:2});
+    const linux={
+      bootId:binding.bootId,controllerPid:23456,pidNamespace:'pid:[4026531836]',
+      unit:'oxi-agy-0123456789abcdef0123456789abcdef.service',
+    };
+    const header=`linux-systemd/${linux.bootId}/${linux.controllerPid}/${linux.pidNamespace}/${linux.unit}`;
+    const input=acquire();
+    const admitted=await post(sessions,input,caller,header);
+    expect(admitted.status).toBe(200);
+    expect((await post(sessions,input,caller,header)).status).toBe(200);
+    expect((await post(sessions,input,caller,header.replace('23456','23457'))).status).toBe(409);
+    expect((await post(sessions,acquire(),{...caller,threadId:undefined},header)).status).toBe(403);
+    expect((await post(sessions,acquire(),caller,header.replace('.service','.scope'))).status).toBe(400);
+    expect((await post(sessions,{...acquire(),kind:'catalog'},caller,header)).status).toBe(403);
+
+    let now=1001;
+    const restarted=new NativeSessions(kv,()=>now);
+    await restarted.initialize();
+    const verify=vi.fn(async()=>true);
+    expect(await restarted.reconcileNativeProcesses(verify)).toBe(0);
+    expect(verify).not.toHaveBeenCalled();
+    now=1001+NATIVE_LEASE_MS;
+    expect((await post(restarted,acquire(),caller,header)).status).toBe(409);
+    expect(await restarted.reconcileNativeProcesses(async()=>false)).toBe(0);
+    expect(await restarted.reconcileNativeProcesses(verify)).toBe(1);
+    expect(verify).toHaveBeenCalledExactlyOnceWith(executor.hostId,linux);
+    expect((await post(restarted,acquire(),caller,header)).status).toBe(200);
   });
 
   it('rejects task evidence outside the authenticated local task scope and validates the header',async()=>{

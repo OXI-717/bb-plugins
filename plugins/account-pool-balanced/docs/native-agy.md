@@ -132,7 +132,17 @@ the hold. Legacy tasks, incompatible hosts and unconfirmed unlocks also
 preserve their holds. An expired lease cannot be freed by `completed=true`.
 Catalog reconciliation continues to use its existing binding and policy.
 
-Before rolling back to a Pooler version without task process binding, drain
+Interactive Linux tasks started by the systemd launcher send
+`X-BB-Native-Linux-Task-Process: linux-systemd/<boot-uuid>/<controller-pid>/<pid-namespace>/<unit>`.
+The binding is immutable on retries and uses the same scoped task admission.
+Older Pooler versions ignore this header. For an expired lease on Linux, a
+verified reboot confirms termination. Within the same boot, the host verifier
+requires the matching PID namespace, a gone controller, a stopped or missing
+systemd unit, and an empty or removed unit cgroup. A live controller, a populated
+cgroup, or an inaccessible check preserves the lease. The controller can still
+start a worker after admission, so an absent unit alone is insufficient.
+
+Before rolling back to a Pooler version without support for the recorded binding type, drain
 bound task leases using the current version so its older storage reader sees
 no task binding fields. If a bound process has already stopped and automatic
 verification is unavailable, confirm actual cleanup and attest it manually
