@@ -224,6 +224,13 @@ No account, service credential or live archive is needed for tests.
 
 ## Permanent threads
 
+`bb auto-archive permanent list` returns a JSON array of unarchived permanent
+thread IDs. Use `bb auto-archive permanent set <thread-id> [<thread-id> ...]`
+or `permanent unset` to update the same flag as the header checkbox. These
+explicit commands apply even in preview mode. They validate the entire list
+before writing. If a write fails, the result lists confirmed updates and the
+failed ID. Repeating the requested setting is safe.
+
 The thread header contains a **Постоянный тред** checkbox. Its boolean value is
 stored in this plugin's thread metadata. Permanent threads protect their ancestors
 from both the hourly sweep and manual prune. Pinning and 📌 title prefixes remain

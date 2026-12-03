@@ -372,9 +372,8 @@ export function summarize(report: Report) {
 }
 
 /** Read-only live counts need only list fields, no workspace/event probes. */
-export async function exclusionStatus(
+export async function liveThreadProtection(
   bb: BbPluginApi,
-  config: Pick<Config, "keepThreadIds">,
   signal?: AbortSignal,
 ) {
   const rows = new Map<
@@ -402,6 +401,15 @@ export async function exclusionStatus(
       throw new Error("Thread inventory exceeds safety limit");
   }
   const permanent = await permanentIds(bb, [...rows.keys()], signal);
+  return { rows, permanent };
+}
+
+export async function exclusionStatus(
+  bb: BbPluginApi,
+  config: Pick<Config, "keepThreadIds">,
+  signal?: AbortSignal,
+) {
+  const { rows, permanent } = await liveThreadProtection(bb, signal);
   return {
     scanned: rows.size,
     reasons: countThreadExclusions([...rows.values()].map(t => ({ ...t, permanent: permanent.has(t.id) })), config),
