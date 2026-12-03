@@ -29,6 +29,11 @@ export default function plugin(bb:BbPluginApi){
   requireApproval:{type:'boolean',label:'Require approval for every remote action',default:false},
   allowAgentReads:{type:'boolean',label:'Legacy agent list/read permission',default:false},
  });
+ let sendPolicy = new AbortController();
+ settings.onChange(()=>{
+  sendPolicy.abort();
+  sendPolicy = new AbortController();
+ });
  const host=bb.hosts.experimental_client({contract:hostContract,experimental_signals:hostSignals});
  type Snapshot={key:string,at:number,inventory:Inventory,project:any};
  type Client={socket:ExperimentalPluginWebSocket,config:RemoteConfig,ready:boolean,closed:boolean,queue:string[],lastSeen:number,timelineSubscriptions:Set<string>};
@@ -231,9 +236,11 @@ export default function plugin(bb:BbPluginApi){
  registerAgentActions(bb,{
   select:selected,
   validateOwner:bindings.validateOwner,
-  async verifyTarget(c,target,signal){
+  attach:async (target,ctx)=>(await bindings.attach(target,ctx,true)).binding,
+  sendPolicySignal:()=>sendPolicy.signal,
+  async verifyTarget(c,target,signal,relayThreadId){
    const all=await configurations();
-   const ids=[target.projectId,target.threadId];
+   const ids=[target.projectId,target.threadId,...(relayThreadId?[relayThreadId]:[])];
    await assertExclusive(ids,primaryExists,all.servers.filter(other=>other.serverId!==c.serverId).map(other=>async id=>{
     const result=await upstream(other,'GET',entityPath(id),null,signal);
     if(result.status===404)return false;
@@ -241,16 +248,26 @@ export default function plugin(bb:BbPluginApi){
     throw Error('Cannot verify current ownership');
    }));
    const project=await json(c,entityPath(target.projectId),signal);
+   if(relayThreadId){
+    if(relayThreadId!==c.relayThreadId||relayThreadId===target.threadId)throw Error('Relay outside configured scope');
+    const relay=await json(c,entityPath(relayThreadId),signal);
+    if(relay.id!==relayThreadId||relay.projectId!==target.projectId||relay.deletedAt!==null||relay.archivedAt!==null)
+      throw Error('Relay outside configured scope');
+   }
    const thread=await json(c,entityPath(target.threadId),signal);
    if(project.id!==target.projectId||thread.id!==target.threadId||thread.projectId!==target.projectId||
       thread.deletedAt!==null||thread.archivedAt!==null)throw Error('Target outside configured scope');
    signal.throwIfAborted();
    return thread.status;
   },
+  send(c,input,signal){
+   return host.call('sendMessage',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal,timeoutMs:30000})
+     .then(result=>result.delivery);
+  },
   async stop(c,threadId,signal){
    await assertCurrent(c);
    signal.throwIfAborted();
-   // This is the only production remote write. Do not recover/retry a stop.
+   // Do not recover/retry a stop.
    const result=await host.call('stop',{sshTarget:c.sshTarget,port:c.remotePort,threadId},{hostId:c.bridgeHostId,signal,timeoutMs:30000});
    return result.acknowledged;
   },
@@ -351,5 +368,5 @@ export default function plugin(bb:BbPluginApi){
    async onClose(){ended=true;early.length=0;await closeClient(id);},
   };
  });
- bb.onDispose(async()=>{stopped=true;watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
+ bb.onDispose(async()=>{stopped=true;sendPolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
 }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {IMAGE_MAX_BYTES, IMAGE_MAX_BASE64, IMAGE_MIMES, isImagePath} from './image-format.ts';
 import {isAttachmentPath} from './attachment-format.ts';
 import {threadIdSchema} from './configuration.ts';
+import {sendDelivery,sendMessageInput} from './send-contract.ts';
 
 export const imageUploadSchema = z.object({
   projectId: z.string().regex(/^proj_[a-z0-9]+$/),
@@ -31,6 +32,10 @@ export const requestSchema = z.object({
 }).strict();
 export const hostContract = defineRpcContract({
   reconcile:{input:z.object({keys:z.array(z.string()).max(100)}),output:z.object({ok:z.boolean()})},
+  sendMessage: {
+    input: sendMessageInput.extend(destination),
+    output: z.object({delivery:sendDelivery}),
+  },
   stop: {
     input: z.object({...destination, threadId:threadIdSchema}).strict(),
     output: z.object({acknowledged:z.boolean()}),

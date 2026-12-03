@@ -15,6 +15,7 @@ export const serverSchema = z.object({
   remotePort: z.number().int().min(1).max(65535).default(38886),
   permissions: z.array(permission).max(6).refine(items => items.length === new Set(items).size).default(['list', 'read']),
   requireApproval: z.boolean().default(false),
+  relayThreadId: threadIdSchema.optional(),
   // Accepted for migration only. It never grants any operation.
   allowWrites: z.boolean().optional(),
   allowAgentReads: z.boolean().default(false),

@@ -12,7 +12,7 @@ These internal browser routes are registered under the federation plugin on the 
 | `GET /image-content` | Reads a saved raster by exact server, project and single stored filename. |
 | WebSocket `/remote-ws` | Forwards scoped subscriptions and change notifications on the selected connection. |
 
-The proxy maps exact collection paths to `list`, and exact resource/thread-history paths and scoped execution selectors to `read`. It validates resource ownership and rejects duplicate or out-of-project routing selectors. Personal projects, permissions, approval routes, settings, credentials, file routes and arbitrary thread/project subpaths are excluded. Explicit action grants never widen this proxy. The stop transport has a separate, fixed native endpoint. WebSocket forwarding rebuilds approved subscriptions from the permitted fields.
+The proxy maps exact collection paths to `list`, and exact resource/thread-history paths and scoped execution selectors to `read`. It validates resource ownership and rejects duplicate or out-of-project routing selectors. Personal projects, permissions, approval routes, settings, credentials, file routes and arbitrary thread/project subpaths are excluded. Explicit action grants never widen this proxy. The send and stop transports have separate, fixed native endpoints. WebSocket forwarding rebuilds approved subscriptions from the permitted fields.
 
 A primary ownership collision returns 409 and a server-generated `x-bb-federation-primary` header so the browser can drop a tentative remote owner. Failed checks are refusals. Remote response headers cannot inject this marker.
 

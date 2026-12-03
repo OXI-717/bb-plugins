@@ -2,6 +2,7 @@ import {boundedFrame} from './realtime-frame.ts';
 import {proxyScope,validRequestPath} from './policy.ts';
 import {isImagePath} from './image-format.ts';
 import {requestStop} from './stop-transport.ts';
+import {requestSend} from './send-transport.ts';
 import {randomUUID} from 'node:crypto';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { createServer, connect as connectTcp } from 'node:net';
@@ -63,6 +64,14 @@ export default experimental_defineHostEntry({
   experimental_signals:hostSignals,
   handlers:{
     async reconcile({keys}){tunnels.reconcile(keys);return {ok:true};},
+    async sendMessage({sshTarget,port:remotePort,...input},context){
+      retain=()=>context.experimental_retainWorker();
+      const signal=AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]);
+      signal.throwIfAborted();
+      const {port}=await ensureTunnel(sshTarget,remotePort);
+      signal.throwIfAborted();
+      return {delivery:await requestSend(port,input,signal)};
+    },
     async stop(input,context){
       retain=()=>context.experimental_retainWorker();
       const signal=AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]);

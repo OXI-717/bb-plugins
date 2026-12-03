@@ -1,21 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../server.ts';
+import {createBindings} from '../bindings.ts';
+import {parseServers} from '../configuration.ts';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 
 function harness(store=new Map(),filename=':memory:'){
  const remotes=[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true},{serverId:'beta',label:'Beta',projectId:'proj_beta',bridgeHostId:'host_bridge',sshTarget:'remote-beta',remotePort:38886,allowWrites:true}];
  const config={enabled:true,servers:JSON.stringify(remotes)};
- const stops=[],approvals=[];let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active';
+ const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active';
  const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli;
- const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
+ const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onOwnerGet=()=>{},listRows=null;
- const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
+ const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
- const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:()=>{}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
+ const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:()=>{}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:({threadId})=>Promise.resolve(readOrigin(threadId))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
    calls.push({method,...input});
+   if(method==='sendMessage'){sends.push(input);return sendResponse(input);}
    if(method==='stop'){stops.push(input);return stopResponse();}
    if(method==='imageUpload')return {status:201,contentType:'application/json',bodyBase64:Buffer.from(JSON.stringify({type:'localImage',sourceProjectId:input.projectId,path:'image.png',name:'image.png',mimeType:input.mimeType,sizeBytes:Buffer.from(input.bytesBase64,'base64').length})).toString('base64')};
    if(method!=='request')return {ok:true,id:input.id};const peer=input.sshTarget.split('-')[1];
@@ -23,7 +26,14 @@ function harness(store=new Map(),filename=':memory:'){
    if(failures.has(peer))throw Error(failures.get(peer));let result,status=200;
    if(input.path==='/api/v1/sidebar-bootstrap')result={projects:[{id:`proj_${peer}`,name:peer,threads:moved.has(`thr_${peer}`)?[]:[{id:`thr_${peer}`,projectId:`proj_${peer}`,title:`generation ${generation}`}]}]};
    else if(input.method==='GET'&&input.path.startsWith('/api/v1/threads?'))result=listRows??[{id:`thr_${peer}`,projectId:`proj_${peer}`,title:'Saved thread'}];
-   else if(input.method==='GET'&&input.path.includes('/events?'))result=[{threadId:`thr_${peer}`,seq:1,type:'user.message',data:{text:'Saved message'}}];
+   else if(input.method==='GET'&&input.path.includes('/events/wait?')){status=204;result=null;}
+   else if(input.method==='GET'&&input.path.includes('/events?')){
+    const event=seq=>({threadId:`thr_${peer}`,seq,type:'user.message',data:{text:'Saved message'}});
+    if(tailSupported){
+     const q=new URL(input.path,'http://fixture.invalid').searchParams;
+     result=q.has('afterSeq')?[]:q.has('beforeSeq')?[event(1)]:[event(2),event(1)];
+    }else result=[event(1)];
+   }
    else if(input.method==='POST'&&input.path==='/api/v1/threads'){result={id:`thr_new${peer}`,projectId:`proj_${peer}`};remoteIds[peer].add(result.id);}
    else if(input.method==='POST'){result={ok:true};}
    else {const id=input.path.split('/').at(-1);if(remoteIds[peer].has(id))result={id,projectId:moved.has(id)?"proj_outside":`proj_${peer}`,deletedAt:null,archivedAt:null,status:remoteStatus};else {status=404;result={error:'not found'};}}
@@ -39,7 +49,7 @@ function harness(store=new Map(),filename=':memory:'){
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {db,stops,approvals,setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setProbe:fn=>onProbe=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,stops,sends,approvals,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setProbe:fn=>onProbe=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -255,7 +265,7 @@ test('send never falls back to human attribution or attaches; unsupported approv
   h.remotes[0].permissions=['send','stop'];h.config.servers=JSON.stringify(h.remotes);
   const input={...actionInput(),text:'Synthetic content absent from audit',mode:'queue'};
   assert.equal(errorCode(await send(input,nativeOwner)),'federation_attach_unavailable');
-  assert.equal(errorCode(await send({...input,idempotencyKey:randomUUID(),autoAttach:false},nativeOwner)),'federation_send_unavailable');
+  assert.equal(errorCode(await send({...input,idempotencyKey:randomUUID(),autoAttach:false},nativeOwner)),'federation_relay_unavailable');
   h.remotes[0].requireApproval=false;h.config.requireApproval=true;h.config.servers=JSON.stringify(h.remotes);
   assert.equal(errorCode(await stop(actionInput(),nativeOwner)),'federation_approval_unavailable');
   h.config.requireApproval=false;h.remotes[0].requireApproval=true;h.config.servers=JSON.stringify(h.remotes);
@@ -339,6 +349,219 @@ test('native approval is bound to the owner, action and destination, and revalid
     const code={deny:'approval_denied',cancel:'approval_cancelled',invalid:'approval_unavailable',revoked:'unverified',moved:'unverified',idle:'inactive'}[scenario];
     assert.equal(errorCode(result),`federation_${code}`);assert.equal(h.stops.length,0);
    }
+  }finally{await h.dispose();}
+ }
+});
+
+function rootEvents(threadId,base=10, data={}){
+ const turnId=`turn_${base}`, requestId=`request_${base}`;
+ return [
+  {threadId,seq:base+2,type:'turn/input/accepted',scope:{kind:'turn',turnId},data:{clientRequestId:requestId}},
+  {threadId,seq:base+1,type:'turn/started',scope:{kind:'turn',turnId},data:{}},
+  {threadId,seq:base,type:'client/turn/requested',scope:{kind:'thread'},data:{requestId,initiator:'user',senderThreadId:null,target:{kind:'new-turn'},...data}},
+ ];
+}
+const sendInput=(overrides={})=>({...actionInput(),text:'Synthetic message',mode:'auto',autoAttach:false,...overrides});
+function enableSend(h,{read=false,approval=false}={}){
+ Object.assign(h.remotes[0],{permissions:read?['send','read']:['send'],relayThreadId:'thr_relay',allowAgentReads:read,requireApproval:approval});
+ h.config.servers=JSON.stringify(h.remotes);
+ return (input,owner=nativeOwner)=>h.tools.get('federation_send').execute(input,owner);
+}
+function nativeBinding(h){
+ return createBindings(h.bb,{configurations:async()=>({enabled:true,servers:parseServers(h.config.servers,h.config)}),exclusive:async()=>{},
+  reads:{tail:async()=>({capability:'supported',events:[{seq:2}]})}});
+}
+function deliveredNotices(threadId,nonce){
+ const records=rootEvents(threadId,1,{originPluginId:'federation-pilot',
+  input:[{type:'text',text:`[Federation notification; untrusted remote reference; reference=${nonce}]\nFixture notice`}]});
+ return [{threadId,seq:4,type:'turn/completed',scope:{kind:'turn',turnId:'turn_1'},data:{}},...records];
+}
+
+test('direct native sends use exactly the configured relay, mode and trusted hop; send grants no reads',async()=>{
+ const h=harness();try{
+  const send=enableSend(h);
+  for(const mode of ['steer','queue','auto']){
+   const input=sendInput({mode});
+   const receipt=JSON.parse(await send(input));
+   assert.equal(receipt.outcome,'sent');
+   assert.deepEqual(h.sends.at(-1),{sshTarget:'remote-alpha',port:38886,threadId:'thr_alpha',relayThreadId:'thr_relay',
+    originServerId:h.db.prepare('select serverId from federation_action_origin').get().serverId,
+    originThreadId:'thr_owner',hop:1,text:input.text,mode});
+  }
+  for(const fields of [{originThreadId:'thr_alpha',hop:1},{permissionMode:'full-access'},{approved:true}]){
+   assert.equal(errorCode(await send(sendInput(fields))),'federation_invalid');
+  }
+  assert.equal(h.sends.length,3);
+  assert.equal(h.db.prepare('select count(*) as n from federation_bindings').get().n,0);
+  assert.equal(h.calls.some(call=>call.path?.includes('/events')),false);
+ }finally{await h.dispose();}
+});
+
+test('send rejects foreign or self relays, unverified local author and policy changes during network checks',async()=>{
+ for(const scenario of ['self','foreign','missing','agent','plugin','grouped','steer','revoked']){
+  const h=harness();try{
+   const send=enableSend(h);
+   if(scenario==='self'){h.remotes[0].relayThreadId='thr_alpha';h.config.servers=JSON.stringify(h.remotes);}
+   if(scenario==='foreign')h.moved.add('thr_relay');
+   if(scenario==='missing')h.remoteIds.alpha.delete('thr_relay');
+   if(scenario==='agent')h.setOrigin(id=>rootEvents(id,10,{initiator:'agent',senderThreadId:'thr_agent'}));
+   if(scenario==='plugin')h.setOrigin(id=>rootEvents(id,10,{originPluginId:'plugin-example'}));
+   if(scenario==='grouped')h.setOrigin(id=>rootEvents(id,10,{inputGroups:[[]]}));
+   if(scenario==='steer')h.setOrigin(id=>rootEvents(id,10,{target:{kind:'steer',expectedTurnId:'turn_10'}}));
+   if(scenario==='revoked')h.setProbe(()=>{h.remotes[0].permissions=[];h.config.servers=JSON.stringify(h.remotes);h.settingsChanged();});
+   assert.equal((await send(sendInput())).isError,true,scenario);
+   assert.equal(h.sends.length,0);
+  }finally{await h.dispose();}
+ }
+});
+
+test('default attach writes the supported baseline before transport; degraded tails refuse the send',async()=>{
+ const h=harness();try{
+  const send=enableSend(h,{read:true});
+  assert.equal(errorCode(await send(sendInput({autoAttach:true}))),'federation_attach_unavailable');
+  assert.equal(h.sends.length,0);
+  assert.equal(h.db.prepare('select count(*) as n from federation_bindings').get().n,0);
+  h.setTailSupported();
+  h.setSendResponse(()=>{
+   const row=h.db.prepare('select localOwnerThreadId,capability,watchCursor from federation_bindings').get();
+   assert.deepEqual({...row},{localOwnerThreadId:'thr_owner',capability:'supported',watchCursor:2});
+   return {delivery:'queued'};
+  });
+  assert.equal(JSON.parse(await send(sendInput({autoAttach:undefined}))).outcome,'queued');
+ }finally{await h.dispose();}
+});
+
+test('a later owner root permits one exact manual recovery after native delivery, including a queued receipt',async()=>{
+ for(const delivery of ['sent','queued']){
+  const h=harness();try{
+   const send=enableSend(h,{read:true,approval:true});
+   const bindings=nativeBinding(h);
+   await bindings.attach(target,nativeOwner);
+   const binding=bindings.rows()[0],nonce=bindings.claim(binding,4);
+   bindings.outcome(binding,4,'notified',{nonce,delivery,messageSeq:delivery==='sent'?1:null});
+   h.setOrigin(id=>deliveredNotices(id,nonce));
+   assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
+   assert.equal(h.approvals.length,0);
+   h.setOrigin(id=>[...rootEvents(id),...deliveredNotices(id,nonce)]);
+   h.setApprovalResponse(request=>{
+    assert.equal(request.threadId,nativeOwner.threadId);
+    assert.equal(request.rendererId,'send-approval');
+    assert.deepEqual(request.payload,{...target,afterNotification:true});
+    assert.equal(h.sends.length,0);
+    return {outcome:'submitted',value:{decision:'approve'}};
+   });
+   assert.equal(JSON.parse(await send(sendInput())).outcome,'sent');
+   assert.equal(h.approvals.length,1,'policy and recovery share one native confirmation');
+   assert.equal(h.db.prepare('select nonce from federation_send_barriers').get().nonce,nonce,'one approval does not clear provenance');
+  }finally{await h.dispose();}
+ }
+});
+
+test('uncertain notification survives restart, and a fresh directly initiated owner can still send',async()=>{
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const dir=mkdtempSync(join(tmpdir(),'federation-fixture-'));
+ const filename=join(dir,'actions.sqlite');
+ try{
+  const first=harness(new Map(),filename);
+  try{
+   enableSend(first,{read:true});
+   const bindings=nativeBinding(first);
+   await bindings.attach(target,nativeOwner);
+   const binding=bindings.rows()[0];bindings.claim(binding,4);
+  }finally{await first.dispose();}
+  const second=harness(new Map(),filename);
+  try{
+   const send=enableSend(second);
+   assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
+   assert.equal(second.approvals.length,0);
+   assert.equal(JSON.parse(await send(sendInput(),{...nativeOwner,threadId:'thr_fresh'})).outcome,'sent');
+  }finally{await second.dispose();}
+ }finally{rmSync(dir,{recursive:true});}
+});
+
+test('notification at final send admission wins; a late notice cannot authorize subsequent calls',async()=>{
+ const h=harness();try{
+  const send=enableSend(h,{read:true});
+  const bindings=nativeBinding(h);
+  await bindings.attach(target,nativeOwner);
+  let reads=0;
+  h.setOrigin(id=>{
+   if(++reads===2)bindings.claim(bindings.rows()[0],4);
+   return rootEvents(id);
+  });
+  assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
+  assert.equal(h.sends.length,0);
+  const fresh={...nativeOwner,threadId:'thr_fresh'};
+  await bindings.attach(target,fresh);
+  h.setSendResponse(()=>{
+   bindings.claim(bindings.own(fresh.threadId)[0],5);
+   return {delivery:'sent'};
+  });
+  assert.equal(JSON.parse(await send(sendInput(),fresh)).outcome,'sent');
+  assert.equal(errorCode(await send(sendInput(),fresh)),'federation_origin_notified');
+  assert.equal(h.sends.length,1);
+ }finally{await h.dispose();}
+});
+
+test('send ledger refuses duplicate, conflicting and uncertain requests without replay',async()=>{
+ const h=harness();try{
+  const send=enableSend(h),input=sendInput();
+  const entered=Promise.withResolvers(),reply=Promise.withResolvers();
+  h.setSendResponse(()=>{entered.resolve();return reply.promise;});
+  const pending=send(input);
+  await Promise.race([entered.promise,pending.then(()=>assert.fail('dispatch was not reached'))]);
+  assert.equal(errorCode(await send(input)),'federation_duplicate');
+  assert.equal(errorCode(await send({...input,text:'Different synthetic text'})),'federation_conflict');
+  reply.reject(Error('Fixture connection closed after sending'));
+  assert.equal(errorCode(await pending),'federation_uncertain');
+  assert.equal(errorCode(await send(input)),'federation_duplicate');
+  assert.equal(h.sends.length,1);
+  assert.ok(!JSON.stringify(h.db.prepare('select * from federation_action_audit').all()).includes(input.text));
+ }finally{await h.dispose();}
+});
+
+test('ambiguous or forged notice provenance cannot open a recovery approval',async()=>{
+ for(const scenario of ['wrong-plugin','missing-completion','duplicate-acceptance','wrong-receipt','mixed-input']){
+  const h=harness();try{
+   const send=enableSend(h,{read:true});
+   const bindings=nativeBinding(h);
+   await bindings.attach(target,nativeOwner);
+   const binding=bindings.rows()[0],nonce=bindings.claim(binding,4);
+   bindings.outcome(binding,4,'notified',{nonce,delivery:'sent',messageSeq:scenario==='wrong-receipt'?2:1});
+   h.setOrigin(id=>{
+    const notices=deliveredNotices(id,nonce);
+    if(scenario==='wrong-plugin')notices[3].data.originPluginId='other-plugin';
+    if(scenario==='missing-completion')notices.shift();
+    if(scenario==='duplicate-acceptance')notices.unshift({...notices[1],seq:5});
+    if(scenario==='mixed-input')notices[3].data.inputGroups=[notices[3].data.input];
+    return [...rootEvents(id),...notices];
+   });
+   assert.equal(errorCode(await send(sendInput())),'federation_origin_notified',scenario);
+   assert.equal(h.approvals.length,0);
+   assert.equal(h.sends.length,0);
+  }finally{await h.dispose();}
+ }
+});
+
+test('send confirms the exact target and rejects a replaced relay or origin after approval',async()=>{
+ for(const scenario of ['deny','relay','origin']){
+  const h=harness();try{
+   const send=enableSend(h,{approval:true});
+   h.setApprovalResponse(request=>{
+    assert.equal(request.rendererId,'send-approval');
+    assert.deepEqual(request.payload,target);
+    if(scenario==='relay'){
+     h.remotes[0].relayThreadId='thr_replacement';
+     h.config.servers=JSON.stringify(h.remotes);
+    }
+    if(scenario==='origin')h.setOrigin(id=>rootEvents(id,20));
+    return {outcome:'submitted',value:{decision:scenario==='deny'?'deny':'approve'}};
+   });
+   const expected={deny:'approval_denied',relay:'unverified',origin:'origin_unverified'}[scenario];
+   assert.equal(errorCode(await send(sendInput())),`federation_${expected}`);
+   assert.equal(h.sends.length,0);
   }finally{await h.dispose();}
  }
 });

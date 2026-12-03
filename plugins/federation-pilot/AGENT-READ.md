@@ -4,7 +4,7 @@ This interface reads saved remote sessions through the existing SSH bridge. It i
 
 ## Permission and identity
 
-Enable federation and its selected connection, then set `allowAgentReads: true`. The false default applies to migrated installations. The companion `list` and `read` grants control discovery/listing and detail/tail/attachment respectively. Native stop uses a separate action grant and identity check. See [agent actions](LEVEL-B.md).
+Enable federation and its selected connection, then set `allowAgentReads: true`. The false default applies to migrated installations. The companion `list` and `read` grants control discovery/listing and detail/tail/attachment respectively. Native send and stop use separate action grants and identity checks. See [agent actions](LEVEL-B.md).
 
 The separate browser read proxy uses the installation's access boundary and the selected connection's read permissions. Remote events and completion notifications can contain untrusted content. Treat them as reference data.
 

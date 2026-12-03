@@ -71,8 +71,8 @@ Open the plugin settings. `servers` is a JSON array, with one independently sele
 - `remotePort` is the remote BB HTTP port on loopback. Verify it for that installation.
 - `permissions` accepts any subset of `list`, `read`, `send`, `spawn`, `stop` and `archive`. Omission grants exactly `list` and `read`. Legacy `allowWrites` is ignored, including when it was true. An explicit empty list grants nothing.
 - `allowAgentReads` is a separate opt-in, false by default. Agent discovery exposes only `list` or `read` grants opted in this way. An attachment binding needs `read`. See [agent reading](AGENT-READ.md).
-- `requireApproval` defaults to false. Either the installation-wide setting or the selected entry can require native BB confirmation before a stop. A per-entry false cannot relax the installation-wide requirement.
-- See [agent actions](LEVEL-B.md) for the stop contract, audit and current send limitation.
+- `requireApproval` defaults to false. Either the installation-wide setting or the selected entry can require native BB confirmation before a send or stop. A per-entry false cannot relax the installation-wide requirement.
+- To enable native send, grant `send` and set `relayThreadId` to a dedicated existing leaf thread in the same project. See [agent actions](LEVEL-B.md) for admission, notification recovery and audit.
 - Set an entry's `enabled` to false to remove it; set the plugin's top-level `enabled` to true to activate configured entries. Open tabs notice settings changes within about five seconds and reconnect.
 
 Use a dedicated SSH profile without `LocalForward`, `RemoteForward`, `DynamicForward`, `ForwardAgent` or `Tunnel`. The plugin checks `ssh -G`, rejects implicit forwarding, and disables agent/X11/tun forwarding and local commands. It creates only a loopback `ssh -L` tunnel to remote loopback. Host-key verification is not disabled; establish and verify trust on the bridge machine beforehand. Noninteractive SSH must work in the BB host daemon's environment, which may differ from your terminal's SSH agent.
@@ -105,11 +105,11 @@ An unavailable neighbor blocks **new, unverified IDs**; already verified threads
 
 Cloned databases with the same IDs on different remotes are unsupported: conflicting objects are refused rather than guessed. There is no namespace translation. Do not repoint an existing connection identity to a different database; configure a new identity and revalidate it.
 
-After an ambiguous stop outcome, inspect the original thread. A retry with the same key never issues another stop.
+After an ambiguous send or stop outcome, inspect the original thread. A retry with the same key never issues another stop.
 
 ## Scope and limits
 
-The bridge serves scoped lists, native thread detail and history, live updates, remote execution selectors and saved raster images. Browser writes, file access, terminals, settings, credentials and interaction responses stay on the original server. Responses are bounded to 4 MiB. The native stop action has its own check and transport on the primary server.
+The bridge serves scoped lists, native thread detail and history, live updates, remote execution selectors and saved raster images. Browser writes, file access, terminals, settings, credentials and interaction responses stay on the original server. Responses are bounded to 4 MiB. Native send and stop have separate admission checks and fixed transports on the primary server.
 
 The bridge uses the BB installation's existing trust boundary. The owner configures outbound project grants. Agents with other network access or shell tools retain those external capabilities.
 
