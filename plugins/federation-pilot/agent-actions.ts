@@ -176,6 +176,7 @@ export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
       if (config.requireApproval || binding) status = await verify();
       if (!message && status !== 'active') return 'inactive';
       if (await readOrigin(config.requireApproval) !== origin) return 'origin_unverified';
+      await deps.validateOwner(ctx);
       // Read the current grant again after the last remote and origin checks.
       await current();
     } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }

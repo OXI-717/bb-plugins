@@ -1,7 +1,7 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 
 type ThreadEvents = BbPluginApi['sdk']['threads']['events'];
-const types = ['client/turn/requested','turn/started','turn/input/accepted','turn/completed'] as const;
+const types = ['client/turn/requested','turn/started','turn/input/accepted','turn/completed','system/thread/interrupted'] as const;
 
 // Tool context supplies no turn ID. Match a bounded native request, root
 // start and input acceptance. A detached approval may outlive that same root.
@@ -32,7 +32,10 @@ export async function inspectWriteOrigin(events: ThreadEvents, threadId: string,
   let acceptedSeq: number | undefined;
   let completedSeq: number | undefined;
   for (const row of rows) {
-    if (row.seq <= start.seq || row.scope.kind !== 'turn' || row.scope.turnId !== turnId) continue;
+    if (row.seq <= start.seq) break;
+    // BB records the stop request at thread scope before the daemon settles.
+    if (row.type === 'system/thread/interrupted') return null;
+    if (row.scope.kind !== 'turn' || row.scope.turnId !== turnId) continue;
     if (row.type === 'turn/completed') {
       if (!allowCompleted || row.data.status !== 'completed' || completedSeq !== undefined) return null;
       completedSeq = row.seq;

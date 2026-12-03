@@ -21,9 +21,10 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
  db.prepare('INSERT OR IGNORE INTO federation_write_barriers SELECT DISTINCT localOwnerThreadId,? FROM federation_notifications').run(Date.now());
  const rows=()=>db.prepare('SELECT * FROM federation_bindings').all() as Binding[];
  const own=(owner:string)=>db.prepare('SELECT * FROM federation_bindings WHERE localOwnerThreadId=?').all(owner) as Binding[];
- async function validateOwner(ctx:{threadId:string,projectId:string}){
+ async function validateOwner(ctx:{threadId:string,projectId:string},forWrite=false){
   const o=ownerSchema.parse(ctx),thread=await bb.sdk.threads.get({threadId:o.threadId});
   if(thread.id!==o.threadId||thread.projectId!==o.projectId||thread.deletedAt!==null||thread.archivedAt!==null)throw new ReadError('federation_owner','Current live local thread/project could not be verified.');
+  if(forWrite&&thread.status==='stopping')throw new ReadError('federation_owner','The local thread is stopping.');
   return o;
  }
  async function config(b:{serverId:string,projectId:string}){

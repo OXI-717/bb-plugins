@@ -235,7 +235,7 @@ export default function plugin(bb:BbPluginApi){
  registerImageRoutes(bb,{selected,exclusive,get:(c,path)=>upstream(c,'GET',path)});
  registerAgentActions(bb,{
   select:selected,
-  validateOwner:bindings.validateOwner,
+  validateOwner:ctx=>bindings.validateOwner(ctx,true),
   attach:async (target,ctx)=>(await bindings.attach(target,ctx,true)).binding,
   writePolicySignal:()=>writePolicy.signal,
   async verifyTarget(c,target,signal,relayThreadId){
