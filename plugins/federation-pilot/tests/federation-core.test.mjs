@@ -37,7 +37,7 @@ test("disabled or invalid config installs nothing", async () => {
   const env2 = createEnv({ primary: { "GET /api/v1/plugins/federation-pilot/http/config": { enabled: true, projectId: "proj_personal" } } });
   await assert.rejects(loadConfig({ win: env2.win, pluginId: PID }), /concrete remote project/);
   const env3 = createEnv({ primary: { "GET /api/v1/plugins/federation-pilot/http/config": { enabled: true, projectId: "proj_remote01", label: "Remote Alpha" } } });
-  assert.deepEqual(await loadConfig({ win: env3.win, pluginId: PID }), { enabled: true, projectId: "proj_remote01", label: "Remote Alpha", allowWrites: false });
+  assert.deepEqual(await loadConfig({ win: env3.win, pluginId: PID }), { enabled: true, projectId: "proj_remote01", label: "Remote Alpha", permissions: ["list","read"] });
 });
 
 // ---------------- lists ----------------
@@ -116,7 +116,7 @@ test("system selectors: remote host/project/environment -> bridge; unscoped -> p
 // ---------------- creation ----------------
 const createBody = (environment, extra = {}) => JSON.stringify({ projectId: "proj_remote01", providerId: "codex", origin: "user", input: [{ type: "text", text: "hi" }], environment, ...extra });
 
-test("ordinary new-thread POST: every environment shape with remote ids goes to the bridge unchanged", async () => {
+test("ordinary new-thread POST refuses each remote environment shape", async () => {
   const t = setup({ remote: {
     "POST /api/v1/threads": R({ id: "thr_created01", projectId: "proj_remote01", environmentId: "env_remote02", providerId: "codex" }, 201),
     "GET /api/v1/hosts": [{ id: "host_remote01", name: "Remote Alpha host" }],
@@ -132,22 +132,18 @@ test("ordinary new-thread POST: every environment shape with remote ids goes to 
     assert.ok(!env.machine || t.fed.isRemote("host_remote01"));
     const body = createBody(env);
     const r = await t.fetch("/api/v1/threads", { method: "POST", headers: { "content-type": "application/json" }, body });
-    assert.equal(r.status, 201);
-    const last = t.env.bridgeCalls().at(-1);
-    assert.equal(last.body, body, "body forwarded byte-for-byte (provider untouched)");
+    assert.equal(r.status, 403);
   }
-  assert.equal(t.env.primaryCalls().filter((c) => c.method === "POST").length, 0);
-  // the created id is known before the client opens it
-  t.env.calls.length = 0;
-  await t.fetch("/api/v1/threads/thr_created01");
-  assert.equal(t.env.calls[0].to, "bridge");
+  assert.equal(t.env.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(t.fed.isRemote('thr_created01'),false);
+  t.fed.dispose();
 });
 
 test("creation via Request object, mixed owners, new machine, local section, read-only", async () => {
   const t = setup({ remote: { "POST /api/v1/threads": R({ id: "thr_created02", projectId: "proj_remote01" }, 201) } });
   await boot(t);
   const viaRequest = await t.fetch(new Request("http://primary.invalid/api/v1/threads", { method: "POST", headers: { "content-type": "application/json" }, body: createBody({ type: "project-default" }) }));
-  assert.equal(viaRequest.status, 201);
+  assert.equal(viaRequest.status, 403);
   t.env.calls.length = 0;
   const mixed = await t.fetch("/api/v1/threads", { method: "POST", body: createBody({ type: "host", hostId: "host_local01", workspace: { type: "personal" } }) });
   assert.equal((await mixed.json()).error.code, "federation_mixed_owner");
@@ -194,7 +190,7 @@ test("malformed attachment multipart is refused without sending", async () => {
   await boot(t);
   const fd = new FormData(); fd.append("f", new Blob(["x"]), "x.txt");
   const r = await t.fetch("/api/v1/projects/proj_remote01/attachments", { method: "POST", body: fd });
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 403);
   assert.equal(t.env.bridgeCalls().filter((c) => c.method === "POST").length, 0);
 });
 
@@ -332,11 +328,11 @@ test("dispose: ordinary changed for remote rows, statuses cleared, globals resto
   t.fed.dispose(); // idempotent
 });
 
-test('cold remote route sends to its owner before bootstrap and invalidates a cached 404 without subscription',async()=>{
- const env=createEnv({remote:{'POST /api/v1/threads/thr_remote01/send':{ok:true}}});
+test('cold remote route reads from its owner before bootstrap and invalidates a cached 404 without subscription',async()=>{
+ const env=createEnv({remote:{'GET /api/v1/threads/thr_remote01':{id:'thr_remote01',projectId:'proj_remote01'}}});
  env.win.location.href='http://primary.invalid/projects/proj_remote01/threads/thr_remote01';
  const fed=createFederation({win:env.win,config:CONFIG,pluginId:PID});
- const r=await env.win.fetch('/api/v1/threads/thr_remote01/send',{method:'POST',body:'{}'});
+ const r=await env.win.fetch('/api/v1/threads/thr_remote01');
  assert.equal(r.status,200);assert.equal(env.primaryCalls().length,0);
  const ws=new env.win.WebSocket('ws://primary.invalid/ws');const frames=[];
  ws.addEventListener('message',e=>frames.push(JSON.parse(e.data)));
@@ -357,14 +353,14 @@ test('late bootstrap moves a premature subscription off primary and refreshes re
  t.fed.dispose();
 });
 
-test('send keeps cross-server mention bytes and timeline read never claims referenced local ids',async()=>{
+test('blocked send with a local mention leaves ownership untouched; timeline keeps the reference',async()=>{
  const reference={type:'text',text:'See @local',mentions:[{start:4,end:10,resource:{kind:'thread',threadId:'thr_local01',projectId:'proj_local01',label:'Local'}}]};
  const response={id:'thr_remote01',projectId:'proj_remote01',input:[reference]};
  const t=setup({remote:{'POST /api/v1/threads/thr_remote01/send':response,'GET /api/v1/threads/thr_remote01/timeline':{events:[{input:[reference]}]}}});
  await boot(t);
  const body=JSON.stringify({input:[reference],mode:'queue-if-active'});
- assert.equal((await t.fetch('/api/v1/threads/thr_remote01/send',{method:'POST',body})).status,200);
- assert.equal(t.env.bridgeCalls().at(-1).body,body);
+ assert.equal((await t.fetch('/api/v1/threads/thr_remote01/send',{method:'POST',body})).status,403);
+ assert.ok(!t.env.calls.some(c=>c.body===body));
  await t.fetch('/api/v1/threads/thr_remote01/timeline');
  assert.deepEqual(t.fed.conflicts(),[]);
  assert.equal(t.fed.isRemote('thr_local01'),false);

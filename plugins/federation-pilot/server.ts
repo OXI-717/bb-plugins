@@ -4,10 +4,11 @@ import {ConfigurationChangedError,createRecovery,failureKind,failureLabels} from
 import {randomUUID,createHash} from 'node:crypto';
 import type {BbPluginApi,ExperimentalPluginWebSocket} from '@get-bb/plugin-sdk';
 import {hostContract,hostSignals,requestSchema} from './contract.ts';
-import {classifyRequest,routingIds,type Inventory} from './policy.ts';
-import {parseServers,publicServer,type RemoteConfig} from './configuration.ts';
+import {classifyRequest,proxyScope,routingIds,type Inventory} from './policy.ts';
+import {allowsAgentRead,parseServers,publicServer,type RemoteConfig} from './configuration.ts';
 import {assertExclusive,entityPath,PrimaryCollisionError} from './ownership.ts';
 import {createAgentReads,registerAgentReads,RemoteHttpError,ReadError} from './agent-read.ts';
+import {registerAgentActions} from './agent-actions.ts';
 import {createBindings,registerBindingTools} from './bindings.ts';
 import {createWatcher} from './watcher.ts';
 import {registerImageRoutes} from './image-routes.ts';
@@ -24,8 +25,14 @@ export default function plugin(bb:BbPluginApi){
   bridgeHostId:{type:'string',label:'Legacy bridge machine ID',default:''},
   sshTarget:{type:'string',label:'Legacy SSH target',default:''},
   remotePort:{type:'number',label:'Legacy remote API port',default:38886},
-  allowWrites:{type:'boolean',label:'Legacy remote writes',default:false},
+  allowWrites:{type:'boolean',label:'Ignored legacy remote writes setting',default:false},
+  requireApproval:{type:'boolean',label:'Require approval for every remote action',default:false},
   allowAgentReads:{type:'boolean',label:'Legacy agent list/read permission',default:false},
+ });
+ let writePolicy = new AbortController();
+ settings.onChange(()=>{
+  writePolicy.abort();
+  writePolicy = new AbortController();
  });
  const host=bb.hosts.experimental_client({contract:hostContract,experimental_signals:hostSignals});
  type Snapshot={key:string,at:number,inventory:Inventory,project:any};
@@ -70,7 +77,7 @@ export default function plugin(bb:BbPluginApi){
  }
  configTimer=setTimeout(refreshConnections,0);
  bb.http.route('GET','/connections',ctx=>ctx.json({servers:[...monitors].map(([serverId,e])=>({serverId,...e.recovery.state}))}));
- async function json(c:RemoteConfig,path:string){const r=await upstream(c,'GET',path);if(r.status>=300)throw new RemoteHttpError(r.status,path);return JSON.parse(Buffer.from(r.bodyBase64,'base64').toString('utf8'));}
+ async function json(c:RemoteConfig,path:string,signal?:AbortSignal){const r=await upstream(c,'GET',path,null,signal);if(r.status>=300)throw new RemoteHttpError(r.status,path);return JSON.parse(Buffer.from(r.bodyBase64,'base64').toString('utf8'));}
  async function primaryExists(id:string){
   try{
    if(id.startsWith('thr_'))await bb.sdk.threads.get({threadId:id});
@@ -136,14 +143,16 @@ export default function plugin(bb:BbPluginApi){
  const reads=createAgentReads({configurations,exclusive,get:json});
  const bindings=createBindings(bb,{configurations,reads,exclusive});
  registerBindingTools(bb,bindings);
- registerAgentReads(bb,reads,['federation_attach','federation_detach','federation_list_attached']);
+ registerAgentReads(bb,reads,[
+  'federation_attach','federation_detach','federation_list_attached','federation_send','federation_stop',
+ ]);
  const watcher=createWatcher(bb,bindings,(c,path,signal)=>upstream(c,'GET',path,null,signal));
  async function uiOwner(threadId:string,projectId:string){
   const owner=await bindings.validateOwner({threadId,projectId});
   // The SDK resolves only primary threads. The UI slot's IDs are selectors,
   // never authority to mutate a remote or a virtual sidebar entry.
   const all=await configurations();
-  const servers=all.enabled?all.servers.filter(c=>c.enabled&&c.allowAgentReads):[];
+  const servers=all.enabled?all.servers.filter(c=>allowsAgentRead(c,'read')):[];
   return {owner,servers};
  }
  const uiBody=z.object({ownerThreadId:z.string().regex(/^thr_[a-z0-9]+$/),ownerProjectId:z.string().regex(/^proj_[a-z0-9]+$/),serverId:z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),projectId:z.string().regex(/^proj_[a-z0-9]+$/),threadId:z.string().regex(/^thr_[a-z0-9]+$/),alias:z.string().trim().min(1).max(80).optional(),bindingEpoch:z.string().uuid().optional()}).strict();
@@ -171,7 +180,7 @@ export default function plugin(bb:BbPluginApi){
   if(!Number.isInteger(offset)||offset<0||offset>1000000||search.length>80)return ctx.json({error:'Invalid page'},400);
   try{
    const {servers}=await uiOwner(ownerThreadId,ownerProjectId);
-   const choices=servers.map(c=>({serverId:c.serverId,projectId:c.projectId,label:c.label}));
+   const choices=servers.filter(c=>allowsAgentRead(c,'list')).map(c=>({serverId:c.serverId,projectId:c.projectId,label:c.label}));
    if(!serverId)return ctx.json({servers:choices,threads:[],nextOffset:null});
    const choice=choices.find(c=>c.serverId===serverId),connection=servers.find(c=>c.serverId===serverId&&c.projectId===choice?.projectId);
    if(!choice||!connection)return ctx.json({error:'Remote scope unavailable'},403);
@@ -187,7 +196,7 @@ export default function plugin(bb:BbPluginApi){
    }
    const now=await uiOwner(ownerThreadId,ownerProjectId);
    const current=now.servers.find(c=>c.serverId===serverId&&c.projectId===choice.projectId);
-   if(!current||keyOf(current)!==keyOf(connection))return ctx.json({error:'Remote scope changed'},409);
+   if(!current||!allowsAgentRead(current,'list')||keyOf(current)!==keyOf(connection))return ctx.json({error:'Remote scope changed'},409);
    const attached=new Set(bindings.own(ownerThreadId).filter(b=>b.ownerProjectId===ownerProjectId).map(b=>`${b.serverId}/${b.projectId}/${b.remoteThreadId}`));
    return ctx.json({servers:choices,threads:found.filter(t=>!attached.has(`${serverId}/${choice.projectId}/${t.id}`)).map(t=>({serverId,projectId:choice.projectId,threadId:t.id,title:t.title,status:t.status})),nextOffset:more&&!limitReached?cursor:null,limitReached});
   }catch(e){return ctx.json({error:e instanceof ReadError?e.message:'Candidates unavailable'},e instanceof ReadError?403:503);}
@@ -218,20 +227,49 @@ export default function plugin(bb:BbPluginApi){
    return new Response(body,{headers:{'content-type':'text/html; charset=utf-8','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",'cache-control':'no-store'}});
   }catch{return ctx.json({error:'Preview unavailable'},404);}
  });
- const handoffs=createHandoffs({configurations,selected,exclusive,get:json,
-  upload:(c,input)=>monitor(c).run('POST',async signal=>{await assertCurrent(c);return host.call('handoffUpload',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal});}),
-  create:(c,body)=>upstream(c,'POST','/api/v1/threads',body),
-  load:id=>bb.storage.kv.get(`handoff:${id}`),save:(id,value)=>bb.storage.kv.set(`handoff:${id}`,value),
- });
+ const handoffs=createHandoffs({selected,exclusive,get:json,load:id=>bb.storage.kv.get(`handoff:${id}`)});
  bb.rpc.register(handoffRpc,{
   handoffSource:input=>handoffs.source(input),
-  handoffTargets:()=>handoffs.targets(),handoffOptions:input=>handoffs.options(input),
-  handoffBegin:input=>handoffs.begin(input),handoffUpload:input=>handoffs.upload(input),
-  handoffCommit:input=>handoffs.commit(input),handoffStatus:input=>handoffs.status(input),
+  handoffTargets:()=>handoffs.targets(),handoffOptions:()=>handoffs.options(),
+  handoffBegin:()=>handoffs.begin(),handoffUpload:()=>handoffs.upload(),
+  handoffCommit:()=>handoffs.commit(),handoffStatus:input=>handoffs.status(input),
  });
- registerImageRoutes(bb,{selected,exclusive,
-  upload:(c,input)=>monitor(c).run('POST',async signal=>{await assertCurrent(c);return host.call('imageUpload',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal});}),
-  get:(c,path)=>upstream(c,'GET',path),
+ registerImageRoutes(bb,{selected,exclusive,get:(c,path)=>upstream(c,'GET',path)});
+ registerAgentActions(bb,{
+  select:selected,
+  validateOwner:ctx=>bindings.validateOwner(ctx,true),
+  attach:async (target,ctx)=>(await bindings.attach(target,ctx,true)).binding,
+  writePolicySignal:()=>writePolicy.signal,
+  async verifyTarget(c,target,signal,relayThreadId){
+   const all=await configurations();
+   const ids=[target.projectId,target.threadId,...(relayThreadId?[relayThreadId]:[])];
+   await assertExclusive(ids,primaryExists,all.servers.filter(other=>other.serverId!==c.serverId).map(other=>async id=>{
+    const result=await upstream(other,'GET',entityPath(id),null,signal);
+    if(result.status===404)return false;
+    if(result.status===200)return true;
+    throw Error('Cannot verify current ownership');
+   }));
+   const project=await json(c,entityPath(target.projectId),signal);
+   if(relayThreadId){
+    if(relayThreadId!==c.relayThreadId||relayThreadId===target.threadId)throw Error('Relay outside configured scope');
+    const relay=await json(c,entityPath(relayThreadId),signal);
+    if(relay.id!==relayThreadId||relay.projectId!==target.projectId||relay.deletedAt!==null||relay.archivedAt!==null)
+      throw Error('Relay outside configured scope');
+   }
+   const thread=await json(c,entityPath(target.threadId),signal);
+   if(project.id!==target.projectId||thread.id!==target.threadId||thread.projectId!==target.projectId||
+      thread.deletedAt!==null||thread.archivedAt!==null)throw Error('Target outside configured scope');
+   signal.throwIfAborted();
+   return thread.status;
+  },
+  send(c,input,signal){
+   return host.call('sendMessage',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal,timeoutMs:30000})
+     .then(result=>result.delivery);
+  },
+  stop(c,threadId,signal){
+   return host.call('stop',{sshTarget:c.sshTarget,port:c.remotePort,threadId},{hostId:c.bridgeHostId,signal,timeoutMs:30000})
+     .then(result=>result.acknowledged);
+  },
  });
  bb.http.route('GET','/config',async ctx=>{try{const c=await configurations();return ctx.json({enabled:c.enabled,servers:c.servers.map(publicServer)});}catch{return ctx.json({enabled:false,servers:[],error:'Invalid server settings'},400);}});
  bb.http.route('GET','/diagnostics',ctx=>ctx.json({failures}));
@@ -242,35 +280,41 @@ export default function plugin(bb:BbPluginApi){
  bb.http.route('POST','/proxy',async ctx=>{
   const d={at:Date.now(),serverId:'',method:'',path:'',error:''};
   try{
-   const raw=await ctx.req.json();const {serverId='default',...envelope}=raw;d.serverId=serverId;
+   const raw=await ctx.req.json();const {serverId='default',...envelope}=raw;
    const parsed=requestSchema.safeParse(envelope);if(!parsed.success||typeof serverId!=='string')return ctx.json({error:{message:'Invalid federation request'}},400);
-   const c=await selected(serverId);const {method,path,body}=parsed.data;d.method=method;d.path=path;
-   let object:unknown=null;if(body!==null){try{object=JSON.parse(body);}catch{return ctx.json({error:{message:'Only JSON is supported'}},415);}}
-   const data=await inventory(c,method==='GET'&&['/api/v1/sidebar-bootstrap','/api/v1/projects'].includes(path.split('?')[0]));const i=data.inventory;
-   await verifyUnknown(c,i,routingIds(path,object));
-   const verdict=classifyRequest(method,path,object,i,c.allowWrites);if(!verdict.ok)return ctx.json({error:{code:'federation_scope',message:verdict.reason}},403);
+   const {method,path,body}=parsed.data;
+   const scope=proxyScope(method,path,body);
+   if(!scope)return ctx.json({error:{code:'federation_scope',message:'Route unavailable through the federation read proxy.'}},403);
+   const c=await selected(serverId);d.serverId=c.serverId;d.method=method;d.path=path.split('?')[0];
+   if(!c.permissions.includes(scope))return ctx.json({error:{code:'federation_scope',message:'Remote scope is disabled.'}},403);
    const url=new URL(path,'http://remote.invalid');
-   if(method==='GET'){
+   const data=await inventory(c,scope==='list');const i=data.inventory;
+   await verifyUnknown(c,i,routingIds(path));
+   const verdict=classifyRequest(method,path,body,i,c.permissions);
+   if(!verdict.ok)return ctx.json({error:{code:'federation_scope',message:verdict.reason}},403);
+   await assertCurrent(c);
+   if(scope==='list'){
+    if(method==='HEAD')return new Response(null,{status:200,headers:{'cache-control':'no-store'}});
     if(url.pathname==='/api/v1/sidebar-bootstrap')return ctx.json({sections:[],projects:[data.project],personalProject:null});
     if(url.pathname==='/api/v1/projects')return ctx.json([data.project]);
     if(url.pathname==='/api/v1/hosts')return ctx.json((await json(c,path)).filter((h:any)=>i.hosts.has(h.id)));
-    if(['/api/v1/threads','/api/v1/environments'].includes(url.pathname)){url.searchParams.set('projectId',c.projectId);return ctx.json((await json(c,url.pathname+url.search)).filter((e:any)=>e.projectId===c.projectId));}
+    url.searchParams.set('projectId',c.projectId);
+    return ctx.json((await json(c,url.pathname+url.search)).filter((e:any)=>e.projectId===c.projectId));
    }
-   const r=await upstream(c,method,path,body);
-   if(method!=='GET'&&method!=='HEAD')data.at=0;
-   if(method==='POST'&&url.pathname==='/api/v1/threads'&&r.status<300){const created=JSON.parse(Buffer.from(r.bodyBase64,'base64').toString());if(created.projectId!==c.projectId||typeof created.id!=='string')throw Error('Invalid created thread');await exclusive(c,[created.id]);i.threads.add(created.id);if(created.environmentId)i.environments.add(created.environmentId);}
-   return new Response([204,205,304].includes(r.status)?null:Buffer.from(r.bodyBase64,'base64'),{status:r.status,headers:{'content-type':r.contentType,'cache-control':'no-store'}});
+   const r=await upstream(c,method,path);
+   await assertCurrent(c);
+   return new Response(method==='HEAD'||[204,205,304].includes(r.status)?null:Buffer.from(r.bodyBase64,'base64'),{status:r.status,headers:{'content-type':r.contentType,'cache-control':'no-store'}});
   }catch(e){if(e instanceof PrimaryCollisionError){const response=ctx.json({error:{code:'federation_primary_owner',message:e.message}},409);response.headers.set('x-bb-federation-primary',e.id);return response;}d.error=failureLabels[failureKind(e)];failures.push(d);if(failures.length>30)failures.shift();bb.log.warn(`Federation request failed (${d.serverId}): ${d.error}`);return ctx.json({error:{code:'federation_unavailable',message:d.error}},503);}
  });
  host.experimental_onSignal('frame',({hostId,payload})=>{
   const client=clients.get(payload.id);if(!client||client.config.bridgeHostId!==hostId||client.closed)return;
   let m:any;try{m=JSON.parse(payload.data);}catch{return;}client.lastSeen=Date.now();
-  if(m.type==='thread-timeline'){
+  if(m.type==='thread-timeline'&&client.config.permissions.includes('read')){
    const t=m.target,i=caches.get(client.config.serverId)?.inventory;
    if(t?.kind==='thread-timeline'&&i?.threads.has(t.threadId)&&client.timelineSubscriptions.has(JSON.stringify([t.threadId,t.segmentLimit,t.deferContent]))&&client.socket.readyState===1)client.socket.send(payload.data);
    return;
   }
-  if(m.type!=='changed')return;
+  if(m.type!=='changed'||!client.config.permissions.includes('list'))return;
   const cached=caches.get(client.config.serverId),i=cached?.inventory;if(!i)return;
   // Unknown IDs never gain ownership from a signal. Refresh the verified project list instead.
   if(m.entity==='thread'&&!i.threads.has(m.id)){
@@ -289,17 +333,28 @@ export default function plugin(bb:BbPluginApi){
   const id=randomUUID(),serverId=context.url.searchParams.get('serverId')??'default';let ended=false;const early:string[]=[];
   async function forward(data:string){
    const c=clients.get(id);if(!c||c.closed)return;let m:any;try{m=JSON.parse(data);}catch{return;}
-   if(!['subscribe','unsubscribe','ping'].includes(m.type))return;
+   if(!['subscribe','unsubscribe','ping'].includes(m?.type))return;
+   await assertCurrent(c.config);
+   if(m.type==='ping')data=JSON.stringify({type:'ping'});
    if(m.type!=='ping'){
     const t=m.target,i=caches.get(serverId)?.inventory;if(!i||!t)return;
-    if(['thread-detail','thread-timeline'].includes(t.kind)&&!i.threads.has(t.threadId)){if(!/^thr_[a-z0-9]+$/.test(t.threadId??''))return;await verifyUnknown(c.config,i,[t.threadId]);}
-    const valid=['thread-list','project-list','host-list','environment-list'].includes(t.kind)||['thread-detail','thread-timeline'].includes(t.kind)&&i.threads.has(t.threadId)||t.kind==='project-detail'&&t.projectId===i.projectId||t.kind==='environment-detail'&&i.environments.has(t.environmentId)||t.kind==='host-detail'&&i.hosts.has(t.hostId);if(!valid)return;
+    if(c.config.permissions.includes('read')&&['thread-detail','thread-timeline'].includes(t.kind)&&!i.threads.has(t.threadId)){if(!/^thr_[a-z0-9]+$/.test(t.threadId??''))return;await verifyUnknown(c.config,i,[t.threadId]);}
+    const selectors:Record<string,string>={'thread-detail':'threadId','thread-timeline':'threadId','project-detail':'projectId','environment-detail':'environmentId','host-detail':'hostId'};
+    const list=['thread-list','project-list','host-list','environment-list'].includes(t.kind);
+    const valid=list?c.config.permissions.includes('list'):c.config.permissions.includes('read')&&(
+     ['thread-detail','thread-timeline'].includes(t.kind)&&i.threads.has(t.threadId)||t.kind==='project-detail'&&t.projectId===i.projectId||t.kind==='environment-detail'&&i.environments.has(t.environmentId)||t.kind==='host-detail'&&i.hosts.has(t.hostId));
+    if(!valid)return;
+    const target:Record<string,unknown>={kind:t.kind};
+    if(!list)target[selectors[t.kind]]=t[selectors[t.kind]];
     if(t.kind==='thread-timeline'){
      if(!(t.segmentLimit===null||Number.isInteger(t.segmentLimit)&&t.segmentLimit>0)||typeof t.deferContent!=='boolean')return;
+     target.segmentLimit=t.segmentLimit;target.deferContent=t.deferContent;
      if(m.type==='subscribe')c.timelineSubscriptions.add(JSON.stringify([t.threadId,t.segmentLimit,t.deferContent]));else c.timelineSubscriptions.delete(JSON.stringify([t.threadId,t.segmentLimit,t.deferContent]));
     }
+    data=JSON.stringify({type:m.type,target});
    }
    if(!c.ready){if(c.queue.length<128)c.queue.push(data);return;}
+   await assertCurrent(c.config);
    const result=await host.call('send',{id,data},{hostId:c.config.bridgeHostId});if(!result.ok)throw Error('Remote disconnected');
   }
   return {
@@ -312,5 +367,5 @@ export default function plugin(bb:BbPluginApi){
    async onClose(){ended=true;early.length=0;await closeClient(id);},
   };
  });
- bb.onDispose(async()=>{stopped=true;watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
+ bb.onDispose(async()=>{stopped=true;writePolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
 }

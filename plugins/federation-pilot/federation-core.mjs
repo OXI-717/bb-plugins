@@ -1,4 +1,3 @@
-import {validateAttachment} from './attachment-format.ts';
 // Frontend transport core of the federation pilot. Pure module: every browser
 // global arrives through `win`, so narrow tests run in Node.
 //
@@ -14,8 +13,7 @@ import {validateAttachment} from './attachment-format.ts';
 //  - an id known on both servers is refused (cloned databases);
 //  - unscoped lists are merged; unscoped system APIs stay primary;
 //  - other plugins' RPC/HTTP calls carrying remote ids are refused;
-//  - writes to the remote require config.allowWrites; only the bounded raster
-//    image route accepts multipart, other non-JSON bodies are refused;
+//  - generic remote HTTP routes are read-only;
 //  - only the exact core realtime URL is federated; other sockets pass through;
 //  - remote realtime frames are filtered: `changed` for remote-owned
 //    thread/project/environment/host ids only.
@@ -24,7 +22,7 @@ import {validateAttachment} from './attachment-format.ts';
 
 import {remoteMachineName, mountRemoteMachines} from './machine-presentation.mjs';
 import {mountImageUrls} from './image-presentation.mjs';
-import {IMAGE_MAX_BYTES, IMAGE_MIMES, ImageTransferError, isImagePath, validateImage} from './image-format.ts';
+import {IMAGE_MIMES, ImageTransferError, isImagePath, validateImage} from './image-format.ts';
 export const ID_RE = /^(thr|proj|env|host)_[a-z0-9]+$/u;
 export const PERSONAL = "proj_personal";
 const OWNER_KEYS = new Set([
@@ -195,26 +193,6 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     state.counters.remote++;
     return r;
   }
-  async function uploadImage(peer, req, init) {
-    requireWrites(peer,'POST');
-    const Form=win.FormData??globalThis.FormData;
-    let form;
-    if(init?.body instanceof Form)form=init.body;
-    else if(req && !init?.body && req.headers.get('content-type')?.startsWith('multipart/form-data'))form=await req.clone().formData();
-    else throw new FederationError('federation_image_invalid',400,'An image upload requires one multipart file.');
-    const fields=[...form.keys()],file=form.get('file');
-    if(fields.length!==1||fields[0]!=='file'||!file||typeof file==='string'||typeof file.arrayBuffer!=='function')throw new FederationError('federation_image_invalid',400,'Upload exactly one attachment file.');
-    if(file.size<1||file.size>IMAGE_MAX_BYTES)throw new FederationError('federation_image_too_large',413,'Remote attachments must be between 1 byte and 4 MiB.');
-    const mimeType=file.type||'application/octet-stream';
-    const bytes=new Uint8Array(await file.arrayBuffer());validateAttachment(bytes,mimeType);
-    if(state.disposed)throw new FederationError('federation_disabled',503,'Federation was disabled during image upload.');
-    // Ownership may change while reading a file; never send its bytes then.
-    if(ownerOf([peer.projectId])!==peer)throw new FederationError('federation_image_owner',409,'Image project ownership changed.');
-    let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
-    return imageFetch(`${BRIDGE}/image-upload`,{method:'POST',headers:{'content-type':'application/json'},signal:init?.signal??req?.signal,
-      body:JSON.stringify({serverId:peer.serverId,projectId:peer.projectId,filename:file.name,mimeType,bytesBase64:(win.btoa??globalThis.btoa)(binary)})});
-  }
-
   async function viaBridge(peer, method, path, body) {
     let r;
     try {
@@ -374,8 +352,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       if (body?.sectionId != null) {
         throw new FederationError("federation_section_unsupported", 409, `Local thread sections cannot hold "${label}" threads.`);
       }
-      requireWrites(owner,method);
-      return viaBridge(owner,method, path, raw);
+      refuseWrite();
     }
 
     // File APIs address hosts in the JSON body; not federated in the pilot.
@@ -406,7 +383,6 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       }
       return null;
     }
-    if(method==='POST' && url.pathname===`/api/v1/projects/${owner.projectId}/attachments`)return uploadImage(owner,req,init);
     if(method==='GET' && url.pathname===`/api/v1/projects/${owner.projectId}/attachments/content`){
       const target=imageContentUrl(url.href);
       if(!target||target.startsWith('about:'))throw new FederationError('federation_image_invalid',400,'Invalid remote image address.');
@@ -416,13 +392,11 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     if (url.pathname.startsWith("/api/v1/system/") && !SYSTEM_SELECTOR_ROUTES.has(url.pathname)) {
       throw new FederationError("federation_system_unsupported", 409, `${url.pathname} is not federated for "${label}".`);
     }
-    if (!READ_METHODS.has(method)) requireWrites(owner,method);
-    const raw = READ_METHODS.has(method) ? null : await readBody(req, init);
-    if (raw === NON_JSON) throw new FederationError("federation_body_unsupported", 415, `Uploads and binary bodies to "${label}" are not supported yet.`);
-    return viaBridge(owner,method, path, raw);
+    if (!READ_METHODS.has(method)) refuseWrite();
+    return viaBridge(owner,method, path, null);
   }
-  function requireWrites(peer,method) {
-    if (!peer.allowWrites) throw new FederationError("federation_read_only", 403, `"${label}" is read-only in this pilot (${method} refused).`);
+  function refuseWrite() {
+    throw new FederationError("federation_read_only", 403, "Remote writes are unavailable through the browser federation proxy.");
   }
 
   const federatedFetch = async function (input, init) {
@@ -619,12 +593,12 @@ export async function loadConfig({ win, pluginId, signal }) {
     const seen=new Set(),projects=new Set();
     const servers=c.servers.map(p=>{
       if(!p || !/^[a-z][a-z0-9-]{0,39}$/.test(p.serverId) || seen.has(p.serverId) || !/^proj_[a-z0-9]+$/.test(p.projectId) || p.projectId===PERSONAL || projects.has(p.projectId))throw Error("Invalid or duplicate federation server/project");
-      seen.add(p.serverId);projects.add(p.projectId);return {serverId:p.serverId,projectId:p.projectId,label:String(p.label||p.serverId),allowWrites:p.allowWrites===true};
+      seen.add(p.serverId);projects.add(p.projectId);return {serverId:p.serverId,projectId:p.projectId,label:String(p.label||p.serverId),permissions:Array.isArray(p.permissions)?p.permissions.filter(v=>v==='list'||v==='read'):['list','read']};
     });
     return servers.length?{enabled:true,servers}:null;
   }
   if (typeof c.projectId !== "string" || !ID_RE.test(c.projectId) || c.projectId === PERSONAL) {
     throw new Error("federation config: projectId must be a concrete remote project id");
   }
-  return { enabled: true, projectId: c.projectId, label: typeof c.label === "string" && c.label ? c.label : "remote", allowWrites: c.allowWrites === true };
+  return { enabled: true, projectId: c.projectId, label: typeof c.label === "string" && c.label ? c.label : "remote", permissions: ['list','read'] };
 }

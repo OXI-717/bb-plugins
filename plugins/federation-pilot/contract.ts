@@ -2,7 +2,8 @@ import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import {IMAGE_MAX_BYTES, IMAGE_MAX_BASE64, IMAGE_MIMES, isImagePath} from './image-format.ts';
 import {isAttachmentPath} from './attachment-format.ts';
-import {handoffUploadSchema} from './handoff-contract.ts';
+import {threadIdSchema} from './configuration.ts';
+import {sendDelivery,sendMessageInput} from './send-contract.ts';
 
 export const imageUploadSchema = z.object({
   projectId: z.string().regex(/^proj_[a-z0-9]+$/),
@@ -31,16 +32,16 @@ export const requestSchema = z.object({
 }).strict();
 export const hostContract = defineRpcContract({
   reconcile:{input:z.object({keys:z.array(z.string()).max(100)}),output:z.object({ok:z.boolean()})},
-  handoffUpload: {
-    input: handoffUploadSchema.extend(destination),
-    output: z.object({status:z.number().int(), contentType:z.string(), bodyBase64:z.string()}),
+  sendMessage: {
+    input: sendMessageInput.extend(destination),
+    output: z.object({delivery:sendDelivery}),
   },
-  imageUpload: {
-    input: imageUploadSchema.extend(destination),
-    output: z.object({status:z.number().int(), contentType:z.string(), bodyBase64:z.string()}),
+  stop: {
+    input: z.object({...destination, threadId:threadIdSchema}).strict(),
+    output: z.object({acknowledged:z.boolean()}),
   },
   request: {
-    input: requestSchema.extend(destination),
+    input: requestSchema.extend(destination).refine(r => (r.method === 'GET' || r.method === 'HEAD') && r.body === null),
     output: z.object({status:z.number().int(), contentType:z.string(), bodyBase64:z.string()}),
   },
   connect: {input:z.object({...destination,id}),output:z.object({id})},

@@ -1,5 +1,8 @@
 import {boundedFrame} from './realtime-frame.ts';
-import {validRequestPath} from './policy.ts';
+import {proxyScope,validRequestPath} from './policy.ts';
+import {isImagePath} from './image-format.ts';
+import {requestStop} from './stop-transport.ts';
+import {requestSend} from './send-transport.ts';
 import {randomUUID} from 'node:crypto';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { createServer, connect as connectTcp } from 'node:net';
@@ -8,8 +11,6 @@ import { promisify } from 'node:util';
 import { assertSafeSshConfig, SSH_OPTIONS } from './ssh-policy.ts';
 import { hostContract, hostSignals } from './contract.ts';
 import {createTunnelCache} from './tunnel-cache.ts';
-import {uploadImage} from './image-upload.ts';
-import {uploadHandoffFile,handoffHostPayload} from './handoff-upload.ts';
 
 // The SSH child belongs to this host worker. No shell, enrollment or agent runs.
 const socketDestinations=new Map<string,string>();
@@ -63,25 +64,33 @@ export default experimental_defineHostEntry({
   experimental_signals:hostSignals,
   handlers:{
     async reconcile({keys}){tunnels.reconcile(keys);return {ok:true};},
-    async handoffUpload(input,context){
+    async sendMessage({sshTarget,port:remotePort,...input},context){
       retain=()=>context.experimental_retainWorker();
-      const payload=handoffHostPayload(input);
-      const tunnel=await ensureTunnel(input.sshTarget,input.port);const port=tunnel.port;
-      return uploadHandoffFile(port,payload,AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]));
+      const signal=AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]);
+      signal.throwIfAborted();
+      const {port}=await ensureTunnel(sshTarget,remotePort);
+      signal.throwIfAborted();
+      return {delivery:await requestSend(port,input,signal)};
     },
-    async imageUpload(input,context){
+    async stop(input,context){
       retain=()=>context.experimental_retainWorker();
-      const tunnel=await ensureTunnel(input.sshTarget,input.port);const port=tunnel.port;
-      return uploadImage(port,input,AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]));
+      const signal=AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]);
+      signal.throwIfAborted();
+      const {port}=await ensureTunnel(input.sshTarget,input.port);
+      return requestStop(port,input.threadId,signal);
     },
     async request(input,context){
       retain=()=>context.experimental_retainWorker();
-      if(!validRequestPath(input.method,input.path)) throw Error('Invalid upstream path');
+      if(input.body!==null||!validRequestPath(input.method,input.path)) throw Error('Invalid upstream path');
+      if(!proxyScope(input.method,input.path,null)){
+        const url=new URL(input.path,'http://remote.invalid');
+        const image=input.method==='GET'&&/^\/api\/v1\/projects\/proj_[a-z0-9]+\/attachments\/content$/.test(url.pathname)
+          &&[...url.searchParams.keys()].length===1&&isImagePath(url.searchParams.get('path')??'');
+        if(!image)throw Error('Unsupported upstream read');
+      }
       const tunnel=await ensureTunnel(input.sshTarget,input.port);const port=tunnel.port;
       let response:Response;try{response=await fetch(`http://127.0.0.1:${port}${input.path}`,{
         method:input.method,redirect:'error',
-        headers:input.body===null?{}:{'content-type':'application/json'},
-        body:input.body??undefined,
         signal:AbortSignal.any([context.signal,context.lifecycle.signal,AbortSignal.timeout(20000)]),
       });
       }catch{tunnels.invalidate(`${input.sshTarget}:${input.port}`,tunnel.generation);throw Error('federation:remote_bb_unavailable');}

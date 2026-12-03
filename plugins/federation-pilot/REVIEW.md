@@ -1,5 +1,7 @@
 # Review and validation
 
+The findings below describe the older pilot. For the current route and permission boundary see [the bridge contract](CONTRACT.md) and [agent actions](LEVEL-B.md).
+
 ## Raster attachments candidate 0.2.2
 
 This delta adds single-image uploads and persisted raster previews through the existing outgoing bridge. It leaves SSH, machine enrollment, thread send semantics and agent-read permissions unchanged. General file APIs, SVG and host filesystem paths remain unsupported.

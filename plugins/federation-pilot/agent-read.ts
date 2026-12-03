@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {cliCommand,defineCli,PluginCliError,type BbPluginApi} from '@get-bb/plugin-sdk';
-import type {RemoteConfig} from './configuration.ts';
+import {allowsAgentRead, type RemoteConfig} from './configuration.ts';
 
 const scope={serverId:z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),projectId:z.string().regex(/^proj_[a-z0-9]+$/).refine(id=>id!=='proj_personal')};
 const count=z.number().int().min(1).max(100).default(25);
@@ -23,17 +23,17 @@ const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value),'utf8');
 // Fixed GET operations only. This module has no method/body/path input, send,
 // provider start, thread creation, file access or primary conversation reader.
 export function createAgentReads(deps:Dependencies){
- async function select(serverId:string,projectId:string){
+ async function select(serverId:string,projectId:string,action:'list'|'read'='read'){
   const cfg=await deps.configurations(),c=cfg.servers.find(c=>c.serverId===serverId);
-  if(!cfg.enabled||!c||!c.enabled||!c.allowAgentReads)throw new ReadError('federation_read_denied','Agent reads are not enabled for this server.');
+  if(!cfg.enabled||!c||!allowsAgentRead(c,action))throw new ReadError('federation_read_denied','Agent reads are not enabled for this server.');
   if(c.projectId!==projectId)throw new ReadError('federation_read_scope','Project does not match the selected server.');
   return c;
  }
- async function current(c:RemoteConfig,signal?:AbortSignal){
+ async function current(c:RemoteConfig,signal?:AbortSignal,action:'list'|'read'='read'){
   signal?.throwIfAborted();
-  if(identity(await select(c.serverId,c.projectId))!==identity(c))throw new ReadError('federation_read_changed','Remote connection changed during the read.');
+  if(identity(await select(c.serverId,c.projectId,action))!==identity(c))throw new ReadError('federation_read_changed','Remote connection changed during the read.');
  }
- async function get(c:RemoteConfig,path:string,signal?:AbortSignal){await current(c,signal);const result=await deps.get(c,path);await current(c,signal);return result;}
+ async function get(c:RemoteConfig,path:string,signal?:AbortSignal,action:'list'|'read'='read'){await current(c,signal,action);const result=await deps.get(c,path);await current(c,signal,action);return result;}
  async function member(c:RemoteConfig,threadId:string,signal?:AbortSignal){
   await current(c,signal);await deps.exclusive(c,[c.projectId,threadId]);
   const thread=await get(c,`/api/v1/threads/${threadId}`,signal);
@@ -43,14 +43,14 @@ export function createAgentReads(deps:Dependencies){
  return {
   async servers(signal?:AbortSignal){
    signal?.throwIfAborted();const cfg=await deps.configurations();
-   return {servers:cfg.enabled?cfg.servers.filter(c=>c.enabled&&c.allowAgentReads).map(c=>({...source(c),label:c.label,permissions:['list','read']})):[]};
+   return {servers:cfg.enabled?cfg.servers.filter(c=>allowsAgentRead(c,'list')||allowsAgentRead(c,'read')).map(c=>({...source(c),label:c.label,permissions:c.permissions.filter(p=>p==='list'||p==='read')})):[]};
   },
   async list(input:unknown,signal?:AbortSignal){
-   const args=listSchema.parse(input),c=await select(args.serverId,args.projectId);await current(c,signal);await deps.exclusive(c,[c.projectId]);
+   const args=listSchema.parse(input),c=await select(args.serverId,args.projectId,'list');await current(c,signal,'list');await deps.exclusive(c,[c.projectId]);
    const query=new URLSearchParams({projectId:c.projectId,limit:String(args.limit),offset:String(args.offset),archived:String(args.archived)});
-   const rows=await get(c,`/api/v1/threads?${query}`,signal);
+   const rows=await get(c,`/api/v1/threads?${query}`,signal,'list');
    if(!Array.isArray(rows)||rows.length>args.limit||rows.some(t=>!/^thr_[a-z0-9]+$/.test(t?.id)||t.projectId!==c.projectId))throw new ReadError('federation_read_response','Invalid scoped thread list.');
-   await deps.exclusive(c,rows.map(t=>t.id));await current(c,signal);
+   await deps.exclusive(c,rows.map(t=>t.id));await current(c,signal,'list');
    const result={source:source(c),threads:rows.map(brief),nextOffset:args.offset+rows.length,mayHaveMore:rows.length===args.limit};
    if(bytes(result)>OUTPUT_LIMIT)throw new ReadError('federation_read_limit','Page exceeds the output limit; use a smaller limit.');
    return result;

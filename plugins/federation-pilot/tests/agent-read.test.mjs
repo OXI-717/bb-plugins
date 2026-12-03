@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {createAgentReads,OUTPUT_LIMIT,RemoteHttpError} from '../agent-read.ts';
 import {parseServers} from '../configuration.ts';
 function fixture(){
- const server={serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true,allowAgentReads:false,enabled:true};
+ const server={serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,permissions:['list','read'],allowAgentReads:false,enabled:true};
  const cfg={enabled:true,servers:[server]},calls=[],checks=[];
  let detail={id:'thr_alpha',projectId:'proj_alpha',title:'Saved thread',status:'idle'};
  let events=[{threadId:'thr_alpha',seq:1,type:'user.message',data:{text:'Saved message'}},{threadId:'thr_alpha',seq:2,type:'agent.message',data:{text:'Saved answer'}}];
  let hook=()=>{},collision=null;
  const reads=createAgentReads({configurations:async()=>structuredClone(cfg),exclusive:async(c,ids)=>{checks.push(ids);if(collision&&ids.includes(collision))throw Error('collision');},get:async(c,path)=>{calls.push(path);await hook(path);const u=new URL(path,'http://remote.invalid');if(u.pathname==='/api/v1/threads')return [detail];if(u.pathname.endsWith('/output'))return {output:'Synthetic result'};if(u.pathname.endsWith('/events')){let page=events.filter(e=>u.searchParams.has('afterSeq')?e.seq>Number(u.searchParams.get('afterSeq')):e.seq<Number(u.searchParams.get('beforeSeq')??Number.MAX_SAFE_INTEGER));if(u.searchParams.get('order')==='desc')page=page.toReversed();return page.slice(0,Number(u.searchParams.get('limit')));}return detail;}});
- return {reads,cfg,server,calls,checks,enable(){server.allowAgentReads=true;server.allowWrites=false;},events(v){events=v},detail(v){detail=v},hook(v){hook=v},collision(v){collision=v}};
+ return {reads,cfg,server,calls,checks,enable(){server.allowAgentReads=true;},events(v){events=v},detail(v){detail=v},hook(v){hook=v},collision(v){collision=v}};
 }
 const scope={serverId:'alpha',projectId:'proj_alpha'},target={...scope,threadId:'thr_alpha'};
 test('agent reads default off even with broad writes; discovery is safe and separate',async()=>{
@@ -69,7 +69,7 @@ test('one-row earliest response is unknown and cannot establish an attach baseli
  assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(result.nextBeforeSeq,null);
 });
 test('a server ignoring beforeSeq cannot claim descending capability',async()=>{
- const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,permissions:['list','read'],enabled:true};
  const paths=[];const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
   paths.push(path);
   return path.includes('/events?')?[{threadId:'thr_alpha',seq:3},{threadId:'thr_alpha',seq:2}]:{id:'thr_alpha',projectId:'proj_alpha'};
@@ -78,7 +78,7 @@ test('a server ignoring beforeSeq cannot claim descending capability',async()=>{
  assert.equal(result.capability,'unknown');assert.deepEqual(result.events,[]);assert.equal(paths.filter(p=>p.includes('/events?')).length,2);
 });
 test('an old descending slice cannot masquerade as the latest baseline',async()=>{
- const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,enabled:true};
+ const server={serverId:'alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'synthetic',remotePort:38886,allowAgentReads:true,permissions:['list','read'],enabled:true};
  const paths=[];const event=seq=>({threadId:'thr_alpha',seq});
  const reads=createAgentReads({configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},get:async(_c,path)=>{
   paths.push(path);if(!path.includes('/events?'))return {id:'thr_alpha',projectId:'proj_alpha'};

@@ -5,14 +5,14 @@ import {createBindings} from '../bindings.ts';
 import {createWatcher} from '../watcher.ts';
 import {createAgentReads} from '../agent-read.ts';
 
-const server={serverId:'remote',projectId:'proj_remote',bridgeHostId:'host_bridge',sshTarget:'synthetic-bridge',remotePort:38886,label:'Synthetic',allowAgentReads:true,allowWrites:true,enabled:true};
+const server={serverId:'remote',projectId:'proj_remote',bridgeHostId:'host_bridge',sshTarget:'synthetic-bridge',remotePort:38886,label:'Synthetic',allowAgentReads:true,permissions:['list','read'],enabled:true};
 const remote={serverId:'remote',projectId:'proj_remote',threadId:'thr_remote'};
 const owner={threadId:'thr_owner',projectId:'proj_owner'};
 const other={threadId:'thr_other',projectId:'proj_owner'};
 function fixture(){
  const db=new DatabaseSync(':memory:');db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const value=fn(...args);db.exec('COMMIT');return value;}catch(e){db.exec('ROLLBACK');throw e;}};
  const sent=[],requests=[];let seq=10,allowed=true,ownerProject='proj_owner',ownerDeleted=false,nested=false,sendFails=false,remoteProject='proj_remote';
- const bb={storage:{database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},sdk:{threads:{get:async({threadId})=>({id:threadId,projectId:ownerProject,deletedAt:ownerDeleted?'2026-01-01T00:00:00Z':null,archivedAt:null}),send:async x=>{sent.push(x);if(sendFails)throw Error('ambiguous transport timeout');return {delivery:'sent'};}}}};
+ const bb={storage:{database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},sdk:{threads:{get:async({threadId})=>({id:threadId,projectId:ownerProject,deletedAt:ownerDeleted?'2026-01-01T00:00:00Z':null,archivedAt:null}),send:async x=>{sent.push(x);if(sendFails)throw Error('ambiguous transport timeout');return {delivery:'sent',messageSequence:42};}}}};
  const deps={configurations:async()=>({enabled:true,servers:[{...server,allowAgentReads:allowed}]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq}]}),status:async()=>({thread:{id:'thr_remote',projectId:remoteProject}})}};
  const bindings=createBindings(bb,deps);
  const completion={threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status:'completed',providerThreadId:'provider_root'}};
@@ -42,10 +42,11 @@ test('watcher stays idle, sends only root completion, and durable claim survives
  const f=fixture();const idle=createWatcher(f.bb,f.bindings,f.request,{intervalMs:5});await delay(20);assert.equal(f.requests.length,0);idle.dispose();
  await f.bindings.attach(f.remote,f.owner);
  const watcher=createWatcher(f.bb,f.bindings,f.request,{intervalMs:5});await delay(35);watcher.dispose();
- assert.equal(f.sent.length,1);assert.equal(f.sent[0].threadId,'thr_owner');assert.equal(f.sent[0].mode,'queue-if-active');assert.ok(f.requests.every(p=>!p.includes('POST')));
+ assert.equal(f.sent.length,1);assert.equal(f.sent[0].originPluginId,'federation-pilot');assert.equal(f.sent[0].threadId,'thr_owner');assert.equal(f.sent[0].mode,'queue-if-active');assert.ok(f.requests.every(p=>!p.includes('POST')));
  const loaded=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq:10}]})}});
  const next=createWatcher(f.bb,loaded,f.request,{intervalMs:5});await delay(20);next.dispose();assert.equal(f.sent.length,1);
- assert.equal(f.db.prepare('SELECT state FROM federation_notifications').get().state,'notified');f.db.close();
+ assert.equal(f.db.prepare('SELECT state FROM federation_notifications').get().state,'notified');
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM federation_write_barriers WHERE ownerThreadId=?').get(f.owner.threadId).n,1);f.db.close();
 });
 test('revocation and nested completion never notify',async()=>{
  const f=fixture();await f.bindings.attach(f.remote,f.owner);f.revoke();const w=createWatcher(f.bb,f.bindings,f.request,{intervalMs:5});await delay(20);w.dispose();assert.equal(f.sent.length,0);f.db.close();
@@ -158,4 +159,17 @@ test('attach with alias passes only remote identity to real strict tail reader',
  const bindings=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads});
  try{const result=await bindings.attach({...f.remote,alias:'Synthetic alias'},f.owner);assert.equal(result.binding.alias,'Synthetic alias');assert.equal(result.binding.capability,'supported');assert.equal(result.binding.watchCursor,2);assert.equal(paths.filter(p=>p.includes('/events?')).length,3);}
  finally{f.db.close();}
+});
+
+test('notification claim stores an origin barrier before local delivery, including on restart and uncertain delivery',async()=>{
+ const f=fixture();try{
+  await f.bindings.attach(f.remote,f.owner);
+  assert.equal(f.bindings.claim(f.bindings.rows()[0],11),true);
+  const barrier=()=>f.db.prepare('select markedAt from federation_write_barriers where ownerThreadId=?').get(f.owner.threadId)?.markedAt;
+  const markedAt=barrier();
+  assert.ok(Number.isSafeInteger(markedAt));
+  f.bindings.outcome(f.bindings.rows()[0],11,'uncertain');
+  await f.bindings.detach(f.remote,f.owner);
+  assert.equal(barrier(),markedAt);
+ }finally{f.db.close();}
 });

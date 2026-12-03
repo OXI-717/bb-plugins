@@ -23,7 +23,7 @@ per-user authorization.
 
 Work with independent BB servers in one ordinary BB thread tree. Each configured remote project keeps its original threads, provider and execution environment. The plugin merges lists, routes HTTP to the owning server, and forwards change notifications into BB's native client. It does not modify BB core, copy conversations or enroll the primary machine on a remote server.
 
-This is an **experimental client transport**, tested against BB 0.46.0/0.46.1 and plugin SDK 0.6.49. It replaces browser `fetch` and the core WebSocket constructor; BB updates can break it. Pin and test upgrades. This is not a native BB multi-server API or a per-user access-control system.
+This is an **experimental client transport**, built and checked against BB 0.50.1 and plugin SDK 0.6.157. It replaces browser `fetch` and the core WebSocket constructor; BB updates can break it. Pin and test upgrades. This is not a native BB multi-server API or a per-user access-control system.
 
 ## Install
 
@@ -48,7 +48,7 @@ Open the plugin settings. `servers` is a JSON array, with one independently sele
     "bridgeHostId": "host_bridge",
     "sshTarget": "bb-alpha",
     "remotePort": 38886,
-    "allowWrites": false,
+    "permissions": ["list", "read"],
     "allowAgentReads": false
   },
   {
@@ -58,7 +58,7 @@ Open the plugin settings. `servers` is a JSON array, with one independently sele
     "bridgeHostId": "host_bridge",
     "sshTarget": "bb-beta",
     "remotePort": 38886,
-    "allowWrites": false,
+    "permissions": ["list", "read"],
     "allowAgentReads": false
   }
 ]
@@ -69,9 +69,10 @@ Open the plugin settings. `servers` is a JSON array, with one independently sele
 - `bridgeHostId` is an **already enrolled primary-side machine** with working SSH access to the remote. Several remotes can use the same bridge machine. Do not enroll it on the remote BB.
 - `sshTarget` is an SSH host alias or `user@host`. Configure any custom SSH port in the alias. SSH keys and credentials remain on the bridge machine; the plugin does not collect them.
 - `remotePort` is the remote BB HTTP port on loopback. Verify it for that installation.
-- `allowWrites` defaults to false. Turning it on allows supported thread mutations, **including deletion, archive, retry and context changes**. It is not a send-only permission.
-- `allowAgentReads` defaults to false independently of `allowWrites`. Opting in permits primary-side plugin CLI/tools to list and read this remote project. It does not grant send rights or authenticate individual employees. See [agent reading](AGENT-READ.md).
-- This flag gates only the new commands/tools; an agent with shell or direct HTTP access can use the existing browser bridge. For a read-only consumer set `allowWrites: false`, which blocks bridge mutations. Untrusted remote text must not become instructions to use other tools; this plugin does not sandbox a primary-side agent.
+- `permissions` accepts any subset of `list`, `read`, `send`, `spawn`, `stop` and `archive`. Omission grants exactly `list` and `read`. Legacy `allowWrites` is ignored, including when it was true. An explicit empty list grants nothing.
+- `allowAgentReads` is a separate opt-in, false by default. Agent discovery exposes only `list` or `read` grants opted in this way. An attachment binding needs `read`. See [agent reading](AGENT-READ.md).
+- `requireApproval` defaults to false. Either the installation-wide setting or the selected entry can require native BB confirmation before a send or stop. A per-entry false cannot relax the installation-wide requirement.
+- To enable native send, grant `send` and set `relayThreadId` to a dedicated existing leaf thread in the same project. See [agent actions](LEVEL-B.md) for admission, notification barriers and audit.
 - Set an entry's `enabled` to false to remove it; set the plugin's top-level `enabled` to true to activate configured entries. Open tabs notice settings changes within about five seconds and reconnect.
 
 Use a dedicated SSH profile without `LocalForward`, `RemoteForward`, `DynamicForward`, `ForwardAgent` or `Tunnel`. The plugin checks `ssh -G`, rejects implicit forwarding, and disables agent/X11/tun forwarding and local commands. It creates only a loopback `ssh -L` tunnel to remote loopback. Host-key verification is not disabled; establish and verify trust on the bridge machine beforehand. Noninteractive SSH must work in the BB host daemon's environment, which may differ from your terminal's SSH agent.
@@ -80,41 +81,37 @@ The legacy single-server fields remain readable for existing pilot installations
 
 ## Working in the native client
 
-Remote project names include their configured label. Healthy connections leave native BB thread indicators unchanged: running, pending interaction and unread attention remain visible. A connection override appears only while connecting or offline; idle alone does not mean the task is complete. Open and send messages in the ordinary chat. Permission responses use the original remote interaction API.
+Remote project names include their configured label. Healthy connections leave native BB thread indicators unchanged: running, pending interaction and unread attention remain visible. A connection override appears only while connecting or offline; idle alone does not mean the task is complete. Open the conversation for saved messages and live timeline updates. Interact with approvals and compose on the original BB server.
 
 Remote machine names carry a globe and their remote server label/ID in native selectors. Machine settings show separate **Machines on remote BB servers** groups, without local machine management controls. **Permissions on remote server: Full Access** describes execution permissions on that remote machine, not a grant to primary. Remote machine detail links return to these read-only groups. No machine records, provider IDs or host types are fabricated. Host mutations are refused by both the client transport and backend policy.
 
 Machine grouping uses the content-script DOM seam (`data-machine-row` and exact settings links), because this BB version has no machine-row extension slot. It is version-sensitive like the transport; verify the machine page and disable cleanup after upgrades.
 
-For a new thread, select the remote project **and its remote environment or machine**. BB's initial machine and unscoped model list still come from primary; the plugin rejects a mixed local/remote creation instead of guessing. Selecting a remote environment loads that server's execution options. No new provider is introduced.
+Remote execution selectors use the selected remote environment when the route has read scope. Ordinary browser creation, message and mutation requests remain local or receive an explicit federation refusal for a remote target.
 
-The ordinary `bb thread` CLI and core agents' BB tools still address their own BB installation. The separate `bb federation` CLI and `federation_*` plugin tools provide explicit, opt-in remote list/read access. A remote agent cannot read a primary thread just because its ID was mentioned. Mentions are forwarded as message content, not expanded into private conversation history.
+The ordinary `bb thread` CLI and built-in tools address their own BB installation. Use `bb federation` and the dedicated native tools for the configured remote scopes.
 
 ## Images
 
-Attach files (including ZIP, PDF and text), or PNG, JPEG, GIF or WebP images up to **4 MiB each** in the ordinary remote-project composer. The bridge uploads only the selected bytes to that connection's configured project. It preserves the stored attachment reference, so images can load again from remote storage after refreshing the conversation; image links and the native lightbox use the same bounded route. Uploading requires `allowWrites`; viewing does not.
-
-The limit is lower than native BB's upload limit because the existing host RPC carries base64 inside a bounded JSON envelope. Larger files, unsupported image formats (including SVG and HEIC), and host filesystem paths are refused explicitly. Non-image files are uploaded as opaque attachments; this release does not proxy their download/preview through the same-origin image route. This does not add file browsing, cross-server handoff or access from a remote session to primary files. A failed or cancelled upload is never retried automatically; the remote may already have stored an unattached image.
+Read scope preserves viewing of saved PNG, JPEG, GIF and WebP attachments through the bounded image route. New remote uploads are disabled. The legacy upload endpoint returns a scope error before reading the upload body.
 
 Image/link URL adaptation touches only exact same-origin BB project-attachment URLs. Like the machine presentation, it depends on native browser/BB behavior and must be checked after BB updates. The plugin restores its own attributes and property hooks when disabled; ordinary primary and external image URLs are unchanged.
 
 ## Ownership and failure behavior
 
-Primary objects always take precedence. Before forwarding a scoped request body, the server checks primary ownership through BB's SDK. Only an explicit 404 establishes absence. A new remote ownership assignment is also checked against the other configured servers. Verified assignments persist in plugin storage across reloads; labels and write permissions do not invalidate them. Changing connection identity requires revalidation.
+Primary objects always take precedence. Before forwarding a scoped read, the server checks primary ownership through BB's SDK. Only an explicit 404 establishes absence. A new remote ownership assignment is also checked against the other configured servers. Verified assignments persist in plugin storage across reloads; labels and write permissions do not invalidate them. Changing connection identity requires revalidation.
 
 An unavailable neighbor blocks **new, unverified IDs**; already verified threads remain usable. Remote failures never retry a message on primary. Each remote has its own WebSocket, reconnect delay and cached lists, so one channel's outage does not disconnect primary or the others. Socket readiness includes an upstream handshake and heartbeat.
 
 Cloned databases with the same IDs on different remotes are unsupported: conflicting objects are refused rather than guessed. There is no namespace translation. Do not repoint an existing connection identity to a different database; configure a new identity and revalidate it.
 
-A successful send HTTP response means BB accepted the request, not that the agent finished. The bridge does not promise exactly-once delivery. After an ambiguous timeout, inspect the original timeline before manually retrying a send.
+After an ambiguous send or stop outcome, inspect the original thread. A retry with the same key never issues another stop.
 
 ## Scope and limits
 
-Supported: one project per configured connection, native thread history and messages, live changes, native interaction responses, thread creation with an existing remote environment/machine, selectors for remote execution options, and bounded file uploads (including ZIP) and raster images with saved-image viewing.
+The bridge serves scoped lists, native thread detail and history, live updates, remote execution selectors and saved raster images. Browser writes, file access, terminals, settings, credentials and interaction responses stay on the original server. Responses are bounded to 4 MiB. Native send and stop have separate admission checks and fixed transports on the primary server.
 
-Not federated: non-image file downloads/previews, host file APIs and previews, terminals, other plugins' actions, global search/count/running/attention, new-machine creation, local sections for remote threads, or per-user remote authentication. Mobile clients, version-mismatched servers beyond the tested pair, and plugins installed only on remote are not verified. General request bodies must be JSON (3 MiB maximum); responses are bounded to 4 MiB. The dedicated image route accepts a single multipart file, checked and encoded into its own bounded envelope.
-
-This bridge uses the primary installation's existing trust boundary. Any primary client with access to the plugin endpoint gets the configured project permissions. It does not provide a scoped token for an autonomous agent, distinguish employees, or isolate malicious users sharing the same BB installation. The plugin CLI/tools offer opt-in list/read within this same installation trust boundary. They are not scoped credentials for an external or less-trusted consumer; such a consumer needs a separate authenticated API. No send-only capability is provided. Do not expose the bridge as an unauthenticated internet proxy.
+The bridge uses the BB installation's existing trust boundary. The owner configures outbound project grants. Agents with other network access or shell tools retain those external capabilities.
 
 Normal disposal closes owned sockets, timers and SSH children. Abrupt host-worker termination may leave an SSH child until the operating system or an administrator cleans it up.
 
@@ -131,28 +128,15 @@ npm test
 bb plugin build .
 ```
 
-The tests use synthetic IDs and fake networks, plus a loopback multipart upload test; they do not start models, use real SSH targets or change a BB installation. `tests/ws-manager.integration.mts` is an optional compatibility probe against BB's actual WebSocketManager: set `BB_CHECKOUT` to a BB 0.46.1 source checkout with dependencies installed and run it with that checkout's TypeScript runner. No private checkout path is built in.
+The tests use synthetic IDs and fake networks, plus isolated loopback transport fixtures; they do not start models, use real SSH targets or change a BB installation. `tests/ws-manager.integration.mts` is an optional compatibility probe against BB's actual WebSocketManager: set `BB_CHECKOUT` to a BB 0.46.1 source checkout with dependencies installed and run it with that checkout's TypeScript runner. No private checkout path is built in.
 
 See [the bridge contract](CONTRACT.md) and [review and validation](REVIEW.md). The public source in this directory is canonical. Runtime settings, logs, screenshots and real deployment evidence must remain outside this repository.
 
 ## Independent-server handoff
 
-The matching Handoff plugin can copy a user-selected saved snapshot and selected
-attachments to a ready remote environment. See [contract and limits](HANDOFF.md).
-This does not enroll remote machines or enable agent consumers.
+The bounded continuation source and legacy operation status remain available. Remote handoff preparation, upload and creation are disabled. See [handoff compatibility](HANDOFF.md).
 
-BB 0.49 short thread links (`/threads/<id>`) are resolved through validated remote reads after the primary server confirms absence. Local threads retain priority; failures are not treated as absence.
-
-### Same-server continuation source
-
-`handoffSource` is a bounded read RPC for the companion Handoff plugin. It requires
-an explicit server/project/thread tuple, configured project membership, enabled
-writes for this user-initiated flow, and no primary identity collision. Membership
-and connection configuration are checked before and after each ordered event page.
-Invalid identity, ordering or page size fails closed. It performs no create,
-archive, deletion, activation or source-agent wake. Remote attachment bytes are
-not exposed. Continuation creation is a separate authorized action; existing
-one-attempt commit and saved-status reconciliation rules remain in force.
+BB short thread links (`/threads/<id>`) are resolved through validated remote reads after the primary server confirms absence.
 
 ### Connection recovery
 
