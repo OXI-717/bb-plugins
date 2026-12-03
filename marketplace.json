@@ -196,7 +196,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/pool-maintenance",
-          "range": "^0.1.1",
+          "range": "^0.1.2",
           "tagPrefix": "pool-maintenance/"
         }
       }
