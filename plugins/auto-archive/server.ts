@@ -2,6 +2,7 @@ import { migratePermanentThreads, recordThreadUnarchived } from "./permanent.js"
 // Fork of bb-plugin-auto-archive 0.1.0 by Shane Logsdon, MIT (see LICENSE).
 import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  liveThreadProtection,
   runOperation,
   parseDays,
   parseKeep,
@@ -233,11 +234,53 @@ export default async function plugin(bb: BbPluginApi) {
     },
     json: { type: "boolean" as const, description: "Return JSON" },
   };
+  const permanentCommand = (permanent: boolean) => cliCommand({
+    summary: permanent ? "Mark threads as permanent" : "Clear permanent thread protection",
+    options: { json: options.json },
+    positionals: [{ name: "thread-id", required: true, variadic: true, description: "Thread IDs" }],
+    async run(input, ctx) {
+      if (running) throw new Error("An auto-archive operation is already running");
+      running = true;
+      const ids = [...new Set(input.positionals["thread-id"])];
+      const updated: string[] = [];
+      let current: string | undefined;
+      try {
+        for (const id of ids) {
+          current = id;
+          const thread = await bb.sdk.threads.get({ threadId: id, signal: ctx.signal });
+          if (thread.id !== id || thread.deletedAt !== null) throw new Error("Thread unavailable");
+        }
+        for (const id of ids) {
+          current = id;
+          ctx.signal?.throwIfAborted();
+          await bb.sdk.threads.updatePluginMetadata({ threadId: id, set: { permanent }, signal: ctx.signal });
+          updated.push(id);
+        }
+        return { exitCode: 0, stdout: JSON.stringify({ permanent, updated }) };
+      } catch {
+        return { exitCode: 1, stdout: JSON.stringify({ permanent, updated, failed: current }),
+          stderr: "Could not verify or update the requested thread." };
+      } finally {
+        running = false;
+      }
+    },
+  });
   bb.cli.register(
     defineCli({
       name: "auto-archive",
       summary: "Preview or archive quiet thread trees and manage archived retention",
       commands: {
+        "permanent set": permanentCommand(true),
+        "permanent unset": permanentCommand(false),
+        "permanent list": cliCommand({
+          summary: "List IDs of unarchived permanent threads",
+          options: { json: options.json },
+          async run(_input, ctx) {
+            const { rows, permanent } = await liveThreadProtection(bb, ctx.signal);
+            const ids = [...rows.keys()].filter(id => permanent.has(id)).sort();
+            return { exitCode: 0, stdout: JSON.stringify(ids) };
+          },
+        }),
         run: cliCommand({
           summary: "Sweep post-install inactive roots and child branches",
           options: {

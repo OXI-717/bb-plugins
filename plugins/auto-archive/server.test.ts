@@ -265,3 +265,51 @@ it("runs root sweeps hourly, adds children once per UTC day across reloads, and 
     vi.useRealTimers();
   }
 });
+
+it("manages permanent metadata through the registered CLI without changing other protections", async () => {
+  const register = vi.fn();
+  const ids = Array.from({ length: 101 }, (_, index) => "thr_example" + index);
+  const rows = ids.map(id => ({ id, archivedAt: null, deletedAt: null as number | null }));
+  rows[5].deletedAt = 1;
+  const metadata = new Map<string, { permanent: boolean; unarchiveCount: number }>([
+    [ids[100], { permanent: true, unarchiveCount: 2 }],
+    [ids[5], { permanent: true, unarchiveCount: 0 }],
+  ]);
+  const get = vi.fn(async ({ threadId }) => rows.find(row => row.id === threadId));
+  const update = vi.fn(async ({ threadId, set }) => {
+    metadata.set(threadId, { ...metadata.get(threadId), ...set });
+  });
+  const bb = {
+    settings: { define: (defaults: Record<string, { default: unknown }>) => ({
+      get: async () => Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, v.default])),
+    }) },
+    storage: { kv: { get: async () => 1 } }, background: { service: vi.fn() }, cli: { register },
+    sdk: { threads: {
+      list: async ({ offset, limit, archived }: { offset: number; limit: number; archived: boolean }) =>
+        archived ? [] : rows.slice(offset, offset + limit),
+      experimental_listPluginMetadata: async ({ threadIds }: { threadIds: string[] }) => ({
+        threads: threadIds.filter(id => metadata.has(id)).map(threadId => ({ threadId, metadata: metadata.get(threadId) })),
+      }),
+      get, updatePluginMetadata: update,
+    } },
+  } as unknown as BbPluginApi;
+  await plugin(bb);
+  const run = (...args: string[]) => register.mock.calls[0][0].run(["permanent", ...args], {
+    signal: new AbortController().signal,
+  });
+  expect(JSON.parse((await run("list")).stdout)).toEqual([ids[100]]);
+  for (const invalid of ["thr_missing", ids[5]]) {
+    expect((await run("set", ids[0], invalid)).exitCode).not.toBe(0);
+    expect(update).not.toHaveBeenCalled();
+  }
+  expect((await run("set")).exitCode).not.toBe(0);
+  expect(JSON.parse((await run("set", ids[0], ids[1], ids[0])).stdout).updated).toEqual(ids.slice(0, 2));
+  expect(update).toHaveBeenCalledTimes(2);
+  expect(JSON.parse((await run("unset", ids[0], ids[100])).stdout).updated).toEqual([ids[0], ids[100]]);
+  expect(metadata.get(ids[100])).toEqual({ permanent: false, unarchiveCount: 2 });
+  expect(JSON.parse((await run("list")).stdout)).toEqual([ids[1]]);
+  update.mockImplementationOnce(async () => {}).mockRejectedValueOnce(new Error("unavailable"));
+  const partial = await run("set", ids[0], ids[1]);
+  expect(partial.exitCode).toBe(1);
+  expect(JSON.parse(partial.stdout)).toMatchObject({ updated: [ids[0]], failed: ids[1] });
+});
