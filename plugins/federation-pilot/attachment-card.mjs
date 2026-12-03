@@ -3,12 +3,6 @@ import {experimental_ThreadContextCardRow,experimental_DetailRow,useBbNavigate} 
 const PLUGIN_ID=typeof __BB_PLUGIN_ID__==='string'?__BB_PLUGIN_ID__:'federation-pilot';
 const base=`/api/v1/plugins/${PLUGIN_ID}/http`;
 const key=b=>`${b.serverId}/${b.projectId}/${b.threadId}`;
-export function previewHref(b){return `${base}/preview?${new URLSearchParams({serverId:b.serverId,projectId:b.projectId,threadId:b.threadId})}`;}
-export function threadHref(b){return `/projects/${encodeURIComponent(b.projectId)}/threads/${encodeURIComponent(b.threadId)}`;}
-export function navigationHref(b,win=window){
- const transport=win.__federationPilot;
- return transport?.ownsRemoteThread?.(b)===true?threadHref(b):previewHref(b);
-}
 async function request(path,options){const response=await fetch(`${base}${path}`,{credentials:'same-origin',...options});const data=await response.json();if(!response.ok){const error=Error(data?.error||`Federation unavailable (${response.status})`);error.status=response.status;throw error;}return data;}
 export function useAttachments(threadId,projectId){
  const [state,setState]=useState({threadId:null,projectId:null,rows:[],eligible:false,error:null});
@@ -40,11 +34,28 @@ function Attachments({threadId,projectId,kind}){
  const {state,refresh}=useAttachments(threadId,projectId),[open,setOpen]=useState(false),[error,setError]=useState(null),[busy,setBusy]=useState(null),controller=useRef(null),detachPending=useRef(false),owner=useRef(null),mounted=useRef(true);
  const ownerKey=`${threadId}/${projectId}`;owner.current=ownerKey;
  const navigate=useBbNavigate();
- useEffect(()=>{mounted.current=true;setOpen(false);setError(null);setBusy(null);return ()=>{mounted.current=false;controller.current?.abort();detachPending.current=false;};},[threadId,projectId]);
+ const navigation=useRef(null);
+ useEffect(()=>{mounted.current=true;setOpen(false);setError(null);setBusy(null);return ()=>{mounted.current=false;controller.current?.abort();navigation.current?.abort();detachPending.current=false;};},[threadId,projectId]);
  const row=(label,child,props={})=>kind==='card'?h(experimental_ThreadContextCardRow,{icon:'Network',label,action:child,...props}):h(experimental_DetailRow,{label,icon:'Network',key:props.key},child);
  if(!state.eligible)return state.error?row('Remote threads',h('span',{role:'alert'},`Unavailable: ${state.error}`)):null;
- const openThread=b=>{const href=navigationHref(b);if(href===previewHref(b))window.open(href,'_blank','noopener,noreferrer');else navigate.toThread(b.threadId);};
- async function detach(b,e){e.stopPropagation();e.preventDefault();if(detachPending.current)return;detachPending.current=true;setBusy(key(b));setError(null);const abort=new AbortController();controller.current=abort;try{const result=await request('/detach',{method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,body:JSON.stringify({ownerThreadId:threadId,ownerProjectId:projectId,serverId:b.serverId,projectId:b.projectId,threadId:b.threadId,...(b.bindingEpoch?{bindingEpoch:b.bindingEpoch}:{})})});if(!mounted.current||abort.signal.aborted||owner.current!==ownerKey)return;if(!result.detached)throw Error('Binding was already removed');await refresh(abort.signal);}catch(err){if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setError(err.message);}finally{detachPending.current=false;if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setBusy(null);}}
+ async function openThread(binding) {
+  navigation.current?.abort();
+  const controller = new AbortController();
+  navigation.current = controller;
+  const transport = window.__federationPilot;
+  setError(null);
+  try {
+   const verified = await transport?.ensureRemoteThread?.(binding, controller.signal);
+   if (controller.signal.aborted || owner.current !== ownerKey) return;
+   if (!verified || window.__federationPilot !== transport || !transport.ownsRemoteThread(binding))
+    throw Error('unverified');
+   await navigate.toThread(binding.threadId);
+  } catch {
+   if (!controller.signal.aborted && owner.current === ownerKey)
+    setError('Cannot open this remote thread. Check the federation connection and thread ownership.');
+  }
+ }
+ async function detach(b,e){e.stopPropagation();e.preventDefault();if(detachPending.current)return;navigation.current?.abort();detachPending.current=true;setBusy(key(b));setError(null);const abort=new AbortController();controller.current=abort;try{const result=await request('/detach',{method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,body:JSON.stringify({ownerThreadId:threadId,ownerProjectId:projectId,serverId:b.serverId,projectId:b.projectId,threadId:b.threadId,...(b.bindingEpoch?{bindingEpoch:b.bindingEpoch}:{})})});if(!mounted.current||abort.signal.aborted||owner.current!==ownerKey)return;if(!result.detached)throw Error('Binding was already removed');await refresh(abort.signal);}catch(err){if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setError(err.message);}finally{detachPending.current=false;if(mounted.current&&!abort.signal.aborted&&owner.current===ownerKey)setBusy(null);}}
  return h('div',{className:'federation-attachments'},row('Remote threads',h('button',{type:'button',onClick:()=>setOpen(v=>!v)},open?'Close':'+ Привязать')),state.rows.map(b=>row(kind==='card'?description(b):h('button',{type:'button',onClick:()=>openThread(b),title:description(b)},description(b)),h('button',{type:'button','aria-label':`Detach ${b.alias||b.title||b.threadId}`,disabled:busy===key(b),onClick:e=>detach(b,e)},'×'),{key:key(b),trailing:watchStatus(b),title:description(b),onClick:()=>openThread(b)})),(error||state.error)&&h('p',{role:'alert'},error||state.error),open&&h(Picker,{key:ownerKey,threadId,projectId,attached:new Set(state.rows.map(key)),onAttached:refresh}));
 }
 export function FederationCardRows(props){return h(Attachments,{...props,kind:'card'});}

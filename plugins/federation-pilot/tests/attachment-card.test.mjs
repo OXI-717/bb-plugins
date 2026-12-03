@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {createElement as h,act} from 'react';
-import {FederationInfoRows,previewHref,threadHref,navigationHref} from '../attachment-card.mjs';
+import {FederationInfoRows} from '../attachment-card.mjs';
 import {createFederation} from '../federation-core.mjs';
-import {createEnv,PRIMARY_BOOTSTRAP} from './fake-env.mjs';
+import {createEnv} from './fake-env.mjs';
 import {renderSlot} from '@get-bb/plugin-sdk/testing/app';
 const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
 test('empty enabled row, bounded picker, attach and detach, then owner switch clears state',async()=>{
@@ -29,9 +29,22 @@ test('empty enabled row, bounded picker, attach and detach, then owner switch cl
   assert.match(document.body.textContent,/Synthetic · idle/);
   await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Synthetic · idle')).click();await flush();});
   assert.match(document.body.textContent,/watching/);
-  window.__federationPilot={ownsRemoteThread:b=>b.serverId==='demo'&&b.projectId==='proj_remote'&&b.threadId==='thr_remote'};
-  await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('watching')).click();});
-  assert.deepEqual(slot.inspection.navigateCalls.at(-1),{method:'toThread',threadId:'thr_remote'});
+  let opens=0; window.open=()=>{opens++;};
+  const clickAttached=()=>act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('watching')).click();await flush();});
+  await clickAttached();
+  assert.match(document.querySelector('[role=alert]').textContent,/Cannot open/);
+  assert.equal(slot.inspection.navigateCalls.length,0);
+  const binding=attached[0];
+  const e=createEnv({remotes:{demo:{'GET /api/v1/threads/thr_remote':{id:binding.threadId,projectId:binding.projectId}}}});
+  const transport=createFederation({win:e.win,config:{servers:[{serverId:'demo',projectId:binding.projectId}]},pluginId:'federation-pilot'});
+  window.__federationPilot=transport;
+  try {
+   assert.equal(transport.ownsRemoteThread(binding),false);
+   await clickAttached();
+   assert.deepEqual(slot.inspection.navigateCalls.at(-1),{method:'toThread',threadId:'thr_remote'});
+   assert.equal(transport.ownsRemoteThread(binding),true);
+   assert.equal(opens,0);
+  } finally { transport.dispose(); }
   const beforeDetach=slot.inspection.navigateCalls.length;
   await act(async()=>{document.querySelector('[aria-label="Detach Synthetic"]').click();await flush();});
   assert.equal(slot.inspection.navigateCalls.length,beforeDetach);
@@ -42,17 +55,4 @@ test('empty enabled row, bounded picker, attach and detach, then owner switch cl
   assert.doesNotMatch(document.body.textContent,/Remote threads/);
   assert.equal(calls.at(-1).url.includes('thr_other'),true);
  }finally{slot?.unmount();dom.window.close();delete globalThis.window;delete globalThis.document;delete globalThis.fetch;}
-});
-test('native route uses actual transport ownership of the complete tuple',async()=>{
- const peers=[{serverId:'alpha',projectId:'proj_alpha',label:'Alpha'},{serverId:'beta',projectId:'proj_beta',label:'Beta'}];
- const e=createEnv({primary:{'GET /api/v1/sidebar-bootstrap':PRIMARY_BOOTSTRAP},remotes:{alpha:{'GET /api/v1/sidebar-bootstrap':{projects:[{id:'proj_alpha',threads:[{id:'thr_alpha',projectId:'proj_alpha'}]}]}},beta:{'GET /api/v1/sidebar-bootstrap':{projects:[{id:'proj_beta',threads:[{id:'thr_beta',projectId:'proj_beta'}]}]}}}});
- const transport=createFederation({win:e.win,config:{servers:peers},pluginId:'federation-pilot'});e.win.__federationPilot=transport;
- try{
-  const b={serverId:'alpha',projectId:'proj_alpha',threadId:'thr_alpha'};
-  assert.equal(navigationHref(b,e.win),previewHref(b));
-  await e.win.fetch('/api/v1/sidebar-bootstrap');
-  assert.equal(navigationHref(b,e.win),threadHref(b));
-  for(const wrong of [{...b,serverId:'beta'},{...b,projectId:'proj_beta'},{...b,threadId:'thr_beta'}])assert.equal(navigationHref(wrong,e.win),previewHref(wrong));
-  assert.equal(typeof transport.conflicts,'function');
- }finally{transport.dispose();}
 });
