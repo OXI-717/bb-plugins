@@ -11,7 +11,7 @@ import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
 import {PoolUpdate} from './pool-update.js';
 import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
-import type { NativeCatalogProcess } from './native-probe-wire.js';
+import type { NativeTaskProcess } from './native-probe-wire.js';
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable } from "./account-egress.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
@@ -246,8 +246,10 @@ export function createAccountPoolPlugin(
     };
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
-    const verifyNativeStopped=async(hostId:string,binding:NativeCatalogProcess)=>
-      (await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
+    const verifyNativeStopped=async(hostId:string,binding:NativeTaskProcess)=>
+      ('unit' in binding
+        ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
+        : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
     const nativeQuota=new NativeQuota(()=>nativeSessions.quotaTargets(),
       target=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000}),now,notifyNative);

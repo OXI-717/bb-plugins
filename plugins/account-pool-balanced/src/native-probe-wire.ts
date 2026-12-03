@@ -18,3 +18,13 @@ export const nativeCatalogProcessSchema = z.object({
   bootId: nativeCatalogBootIdSchema,
 }).strict();
 export type NativeCatalogProcess = z.infer<typeof nativeCatalogProcessSchema>;
+
+export const nativeLinuxTaskProcessSchema = z.object({
+  bootId: nativeCatalogBootIdSchema,
+  pidNamespace: z.string().regex(/^pid:\[[1-9][0-9]{0,19}\]$/),
+  controllerPid: z.number().int().min(2).max(2_147_483_647),
+  unit: z.string().regex(/^oxi-agy-[a-f0-9]{32}\.service$/),
+}).strict();
+export type NativeLinuxTaskProcess = z.infer<typeof nativeLinuxTaskProcessSchema>;
+export const nativeTaskProcessSchema = z.union([nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema]);
+export type NativeTaskProcess = z.infer<typeof nativeTaskProcessSchema>;
