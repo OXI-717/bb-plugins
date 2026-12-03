@@ -6,6 +6,20 @@ import {parseServers} from '../configuration.ts';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 
+// Model the persistent statement-by-index contract of BB's storage.migrate.
+function migrate(db, statements) {
+ db.exec('CREATE TABLE IF NOT EXISTS fixture_migrations (idx INTEGER PRIMARY KEY, statement TEXT NOT NULL)');
+ for (const [index, statement] of statements.entries()) {
+  const prior = db.prepare('SELECT statement FROM fixture_migrations WHERE idx=?').get(index);
+  if (prior) {
+   if (prior.statement !== statement) throw Error(`migration ${index} does not match the recorded statement`);
+   continue;
+  }
+  db.exec(statement);
+  db.prepare('INSERT INTO fixture_migrations VALUES (?, ?)').run(index, statement);
+ }
+}
+
 function harness(store=new Map(),filename=':memory:'){
  const remotes=[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true},{serverId:'beta',label:'Beta',projectId:'proj_beta',bridgeHostId:'host_bridge',sshTarget:'remote-beta',remotePort:38886,allowWrites:true}];
  const config={enabled:true,servers:JSON.stringify(remotes)};
@@ -15,7 +29,7 @@ function harness(store=new Map(),filename=':memory:'){
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
  const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,status:ownerStatus};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
- const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
+ const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
    calls.push({method,...input});
    if(method==='sendMessage'){sends.push(input);return sendResponse(input);}
@@ -379,7 +393,7 @@ function enableSend(h,{read=false,approval=false}={}){
  return (input,owner=nativeOwner)=>h.tools.get('federation_send').execute(input,owner);
 }
 function nativeBinding(h){
- return createBindings(h.bb,{configurations:async()=>({enabled:true,servers:parseServers(h.config.servers,h.config)}),exclusive:async()=>{},
+ return createBindings(h.bb,h.db,{configurations:async()=>({enabled:true,servers:parseServers(h.config.servers,h.config)}),exclusive:async()=>{},
   reads:{tail:async()=>({capability:'supported',events:[{seq:2}]})}});
 }
 test('direct native sends use exactly the configured relay, mode and trusted hop; send grants no reads',async()=>{
@@ -700,5 +714,42 @@ test('attachment navigation rechecks both identities after a successful cached d
    else h.remoteIds.beta.add(collision==='peer-thread'?'thr_alpha':'proj_alpha');
    assert.notEqual((await h.request('/proxy',input)).status,200);
   }finally{await h.dispose();}
+ }
+});
+
+test('upgrades the recorded 0.2.13 database and preserves state across reactivation', async t => {
+ const {mkdtempSync, rmSync} = await import('node:fs');
+ const {tmpdir} = await import('node:os');
+ const {join} = await import('node:path');
+ const dir = mkdtempSync(join(tmpdir(), 'archive-upgrade-'));
+ t.after(() => rmSync(dir, {recursive:true, force:true}));
+ const file = join(dir, 'fixture.sqlite');
+ const legacy = new DatabaseSync(file);
+ // Frozen release statements, independent of the current migration list.
+ const original = [
+  `CREATE TABLE IF NOT EXISTS federation_bindings (localOwnerThreadId TEXT NOT NULL, ownerProjectId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, alias TEXT, lastNotifiedSeq INTEGER NOT NULL, watchCursor INTEGER NOT NULL, namespace TEXT NOT NULL, configFingerprint TEXT NOT NULL, capability TEXT NOT NULL, bindingEpoch TEXT NOT NULL, PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId))`,
+  `CREATE TABLE IF NOT EXISTS federation_notifications (localOwnerThreadId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, eventSeq INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('notifying','notified','uncertain')), PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId,eventSeq))`,
+ ];
+ try {
+  migrate(legacy, original);
+  legacy.exec("INSERT INTO federation_bindings VALUES ('owner','project','peer','remote','thread','saved',11,14,'ns','cfg','supported','epoch')");
+  legacy.exec("INSERT INTO federation_notifications VALUES ('owner','peer','remote','thread',11,'notified')");
+ } finally {legacy.close();}
+ const schema = ['federation_bindings','federation_notifications','federation_write_barriers',
+  'federation_action_audit','federation_action_claims','federation_action_origin_rate',
+  'federation_action_destination_rate','federation_action_fingerprint_key','federation_action_origin'];
+ let origin;
+ for (let activation=0; activation<2; activation++) {
+  const h=harness(new Map(),file);
+  try {
+   const journal=h.db.prepare('SELECT statement FROM fixture_migrations ORDER BY idx').all().map(row=>row.statement);
+   assert.deepEqual(journal.slice(0,2),original);
+   assert.deepEqual(journal.map(sql=>sql.split(' ')[5]),schema);
+   assert.equal(h.db.prepare('SELECT watchCursor FROM federation_bindings').get().watchCursor,14);
+   assert.equal(h.db.prepare('SELECT state FROM federation_notifications').get().state,'notified');
+   const identity=h.db.prepare('SELECT serverId FROM federation_action_origin').get().serverId;
+   if(activation===0) origin=identity;
+   else assert.equal(identity,origin);
+  } finally {await h.dispose();}
  }
 });

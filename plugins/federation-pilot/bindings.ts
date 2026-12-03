@@ -11,12 +11,7 @@ const ownerSchema=z.object({threadId:id,projectId:z.string().regex(/^proj_[a-z0-
 export type Binding={localOwnerThreadId:string,ownerProjectId:string,serverId:string,projectId:string,remoteThreadId:string,alias:string|null,lastNotifiedSeq:number,watchCursor:number,namespace:string,configFingerprint:string,capability:string,bindingEpoch:string};
 const fingerprint=(c:RemoteConfig)=>createHash('sha256').update(JSON.stringify([c.serverId,c.projectId,c.bridgeHostId,c.sshTarget,c.remotePort,c.allowAgentReads])).digest('hex');
 const key=(b:Pick<Binding,'serverId'|'projectId'|'remoteThreadId'>)=>`${b.serverId}/${b.projectId}/${b.remoteThreadId}`;
-export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{enabled:boolean,servers:RemoteConfig[]}>,reads:ReturnType<typeof createAgentReads>,exclusive(c:RemoteConfig,ids:string[]):Promise<void>}){
- const db=bb.storage.database();
- bb.storage.migrate(db,[`CREATE TABLE IF NOT EXISTS federation_bindings (localOwnerThreadId TEXT NOT NULL, ownerProjectId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, alias TEXT, lastNotifiedSeq INTEGER NOT NULL, watchCursor INTEGER NOT NULL, namespace TEXT NOT NULL, configFingerprint TEXT NOT NULL, capability TEXT NOT NULL, bindingEpoch TEXT NOT NULL, PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId))`,
-  `CREATE TABLE IF NOT EXISTS federation_notifications (localOwnerThreadId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, eventSeq INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('notifying','notified','uncertain')), PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId,eventSeq))`,
-  'CREATE TABLE IF NOT EXISTS federation_write_barriers (ownerThreadId TEXT PRIMARY KEY, markedAt INTEGER NOT NULL)',
- ]);
+export function createBindings(bb:BbPluginApi,db:ReturnType<BbPluginApi["storage"]["database"]>,deps:{configurations():Promise<{enabled:boolean,servers:RemoteConfig[]}>,reads:ReturnType<typeof createAgentReads>,exclusive(c:RemoteConfig,ids:string[]):Promise<void>}){
  // Every old claim might have woken its owner, even without a receipt.
  db.prepare('INSERT OR IGNORE INTO federation_write_barriers SELECT DISTINCT localOwnerThreadId,? FROM federation_notifications').run(Date.now());
  const rows=()=>db.prepare('SELECT * FROM federation_bindings').all() as Binding[];

@@ -1,3 +1,4 @@
+import {openDatabase} from './database.ts';
 import {createReconciler} from './reconcile.ts';
 import {z} from 'zod';
 import {ConfigurationChangedError,createRecovery,failureKind,failureLabels} from './recovery.ts';
@@ -16,6 +17,7 @@ import {handoffRpc} from './handoff-contract.ts';
 import {createHandoffs} from './handoff-service.ts';
 
 export default function plugin(bb:BbPluginApi){
+ const db=openDatabase(bb);
  const settings=bb.settings.define({
   enabled:{type:'boolean',label:'Enable federation',default:false},
   servers:{type:'string',label:'Servers (JSON array; see plugin README)',default:''},
@@ -141,7 +143,7 @@ export default function plugin(bb:BbPluginApi){
   }
  }
  const reads=createAgentReads({configurations,exclusive,get:json});
- const bindings=createBindings(bb,{configurations,reads,exclusive});
+ const bindings=createBindings(bb,db,{configurations,reads,exclusive});
  registerBindingTools(bb,bindings);
  registerAgentReads(bb,reads,[
   'federation_attach','federation_detach','federation_list_attached','federation_send','federation_stop',
@@ -235,7 +237,7 @@ export default function plugin(bb:BbPluginApi){
   handoffCommit:()=>handoffs.commit(),handoffStatus:input=>handoffs.status(input),
  });
  registerImageRoutes(bb,{selected,exclusive,get:(c,path)=>upstream(c,'GET',path)});
- registerAgentActions(bb,{
+ registerAgentActions(bb,db,{
   select:selected,
   validateOwner:ctx=>bindings.validateOwner(ctx,true),
   attach:async (target,ctx)=>(await bindings.attach(target,ctx,true)).binding,
