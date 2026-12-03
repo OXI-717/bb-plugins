@@ -31,6 +31,8 @@ it("starts observation-only and preserves install timestamp across reloads", asy
   } as unknown as BbPluginApi;
   await plugin(bb);
   expect(definitions.dryRun.default).toBe(true);
+  expect(definitions.childMinDepth.default).toBe("3");
+  expect(definitions.childInactivityDays.default).toBe("1");
   expect(definitions.inactivityDays.default).toBe("14");
   expect(definitions.detachActiveDescendants.default).toBe(false);
   expect(definitions.keepThreadIds.default).toBe("[]");
@@ -62,8 +64,9 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   const set = vi.fn(async () => {});
   const archive = vi.fn();
   const update = vi.fn();
-  const list = vi.fn(async () => [
+  const list = vi.fn(async ({ archived }: { archived: boolean }) => archived ? [] : [
     {
+      activity: {},
       id: "thr_upper",
       title: "DB",
       titleFallback: null,
@@ -72,6 +75,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
       deletedAt: null,
     },
     {
+      activity: {},
       id: "thr_kept",
       title: "📌 lowercase",
       pinnedAt: 1,
@@ -93,6 +97,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
     signal: new AbortController().signal,
   });
   const status = JSON.parse(result.stdout);
+  expect(status.plannedBranches).toEqual({ root: 0, child: 0 });
   expect(status.exclusions).toEqual({
     scanned: 2,
     reasons: { pinned: 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
@@ -101,6 +106,8 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   expect(status.config).toEqual({
     ...saved,
     inactivityDays: 14,
+    childMinDepth: 3,
+    childInactivityDays: 1,
     keepThreadIds: ["thr_kept"],
     sinceInstallAt: 123,
     unarchiveGraceMultiplier: 2,
@@ -187,4 +194,74 @@ it("records thread.unarchived events and exposes retention --dry-run CLI command
   expect(parsed.dryRun).toBe(true);
   expect(parsed.fileCleanup.clearedCount).toBe(0);
   expect(parsed.exportDelete.deletedCount).toBe(0);
+});
+
+it("runs root sweeps hourly, adds children once per UTC day across reloads, and always previews both scopes on demand", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-20T22:30:00Z"));
+  const data = new Map<string, unknown>([["installed-at", 1], ["permanent-migration-v1", true]]);
+  const row = (id: string, parentThreadId: string | null, days: number) => ({
+    id, parentThreadId, lifecycleOwnerThreadId: null, sourceThreadId: null,
+    title: id, archivedAt: null, deletedAt: null, visibility: "visible", pinnedAt: null,
+    latestAttentionAt: Date.now() - days * 86_400_000, status: "idle",
+    queuedWork: "none", hasPendingInteraction: false, activity: {},
+  });
+  const rows = [row("root", null, 0), row("branch", "root", 0), row("leaf", "branch", 2),
+    row("independent", null, 20), row("permanent", null, 20)];
+  const service = vi.fn();
+  const register = vi.fn();
+  const error = vi.fn();
+  const bb = {
+    settings: { define: (defs: Record<string, { default: unknown }>) => ({
+      get: async () => Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])),
+    }) },
+    sdk: { threads: {
+      list: async ({ archived, limit, offset }: { archived: boolean; limit: number; offset: number }) =>
+        archived ? [] : rows.slice(offset, offset + limit),
+      events: { list: async () => [] },
+      experimental_listPluginMetadata: async () => ({ threads: [{ threadId: "permanent", metadata: { permanent: true } }] }),
+    } },
+    storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => data.set(k, v) } },
+    cli: { register }, background: { service }, log: { info: vi.fn(), error },
+  } as unknown as BbPluginApi;
+  let controller = new AbortController();
+  let running: Promise<void> | undefined;
+  try {
+    await plugin(bb);
+    running = service.mock.calls[0][1].start(controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(data.get("last-sweep")).toMatchObject({ plannedBranches: { root: 1, child: 1 } });
+    controller.abort();
+    await running;
+    await plugin(bb);
+    controller = new AbortController();
+    running = service.mock.calls[1][1].start(controller.signal);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 1, child: 0 } });
+    for (const args of [["run", "--dry-run"], ["status"]]) {
+      const result = await register.mock.calls[1][0].run(args, { signal: controller.signal });
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        plannedBranches: { root: 1, child: 1 }, exclusions: { reasons: { permanent: 1 } },
+      });
+    }
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 1, child: 1 } });
+    const extra = Array.from({ length: 105 }, (_, i) => row("leaf-" + i, "branch", 2));
+    rows.push(...extra);
+    const command = register.mock.calls[1][0];
+    const context = { signal: controller.signal };
+    const listed = JSON.parse((await command.run(["run", "--dry-run", "--list-ids"], context)).stdout);
+    expect(listed.config).toMatchObject({ childMinDepth: 3, childInactivityDays: 1 });
+    expect(listed.plannedBranchIds.root).toEqual(["independent"]);
+    expect(listed.plannedBranchIds.child.sort()).toEqual(["leaf", ...extra.map(r => r.id)].sort());
+    expect(listed.truncated).toBe(true);
+    expect(listed.candidates).toHaveLength(100);
+    expect(data.get("last-sweep")).not.toHaveProperty("plannedBranchIds");
+    await expect(command.run(["run", "--list-ids"], context)).rejects.toThrow("--list-ids requires --dry-run");
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    await running;
+    vi.useRealTimers();
+  }
 });

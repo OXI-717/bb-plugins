@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   countThreadExclusions,
   planSweep,
+  planRoot,
   planPrune,
   DAY,
   type Snapshot,
@@ -330,5 +331,112 @@ describe("unarchive grace extension", () => {
     expect(
       ids(planSweep([extended, expired, freshlyUnarchived], extConfig, now)),
     ).toEqual(["exp"]);
+  });
+});
+
+describe("child inactivity", () => {
+  const branch = (extra: Partial<Snapshot> = {}) => [
+    t("root", { permanent: true }),
+    t("parent", { parentThreadId: "root", status: "running" }),
+    t("worker", {
+      lifecycleOwnerThreadId: "parent",
+      latestAttentionAt: now - DAY,
+      ...extra,
+    }),
+  ];
+  const childAction = (rows: Snapshot[], settings = config) =>
+    planRoot(rows, settings, now, "worker", undefined, [], "child");
+
+  it.each(["idle", "error"])("archives a quiet %s cascade once", (status) => {
+    const rows = [
+      t("leaf", { parentThreadId: "worker" }),
+      ...branch({ status }),
+    ];
+    const actions = planSweep(rows, config, now).actions;
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({
+      scope: "child", rootId: "worker", detachIds: [],
+    });
+    expect([...actions[0].archiveIds].sort()).toEqual(["leaf", "worker"]);
+    expect(childAction(rows)).toEqual(actions[0]);
+    expect(planSweep(rows, config, now, false).actions).toEqual([]);
+  });
+
+  it("uses root level one and configurable child depth and age", () => {
+    const rows = branch().slice(0, 2);
+    rows[1].status = "idle";
+    expect(ids(planSweep(rows, config, now))).toEqual([]);
+    expect(ids(planSweep(rows, { ...config, childMinDepth: 2 }, now))).toEqual(["parent"]);
+    expect(ids(planSweep(branch(), { ...config, childInactivityDays: 2 }, now))).toEqual([]);
+  });
+
+  it.each([
+    { latestAttentionAt: now - DAY + 1 }, { latestAttentionAt: NaN },
+    { latestAttentionAt: 0 }, { busy: true }, { status: "running" },
+    { pinnedAt: 1 }, { titleFallback: "📌 worker", title: null },
+    { permanent: true }, { visibility: "hidden" },
+    { workspace: "dirty" }, { workspace: "unknown" },
+    { lastUnarchivedAt: now }, { unarchiveCount: 1 },
+  ] satisfies Partial<Snapshot>[])("keeps an ineligible cascade member: %j", (extra) => {
+    const rows = [...branch(), t("leaf", {
+      parentThreadId: "worker", latestAttentionAt: now - DAY, ...extra,
+    })];
+    const settings = { ...config, unarchiveGraceMultiplier: 2 };
+    expect(planSweep(rows, settings, now).actions).toEqual([]);
+    expect(typeof childAction(rows, settings)).toBe("string");
+  });
+
+  it("checks live descendants across archived intermediaries", () => {
+    const rows = [
+      ...branch(),
+      t("bridge", { archived: true, parentThreadId: "worker" }),
+      t("leaf", { parentThreadId: "bridge" }),
+    ];
+    expect(childAction(rows)).toMatchObject({ archiveIds: ["worker", "leaf"] });
+    rows[4].busy = true;
+    expect(planSweep(rows, config, now).actions).toEqual([]);
+    expect(typeof childAction(rows)).toBe("string");
+  });
+
+  it("archives quiet siblings while preserving pinned ancestors and their branches", () => {
+    const rows = [
+      ...branch({ pinnedAt: 1 }),
+      t("child", { parentThreadId: "worker" }),
+      t("sibling", { parentThreadId: "parent" }),
+    ];
+    expect(ids(planSweep(rows, config, now))).toEqual(["sibling"]);
+  });
+
+  it("rechecks exclusions and current ancestry", () => {
+    expect(typeof childAction(branch(), { ...config, keepThreadIds: ["worker"] })).toBe("string");
+    for (const extra of [
+      { lifecycleOwnerThreadId: "root" },
+      { lifecycleOwnerThreadId: "missing" },
+      { parentThreadId: "root" },
+      { lifecycleOwnerThreadId: "worker" },
+    ]) {
+      const rows = branch(extra);
+      expect(ids(planSweep(rows, config, now))).toEqual([]);
+      expect(typeof childAction(rows)).toBe("string");
+    }
+  });
+
+  it("rejects shared or duplicate members including archived cascade links", () => {
+    for (const malformed of [
+      [t("bridge", { parentThreadId: "worker", lifecycleOwnerThreadId: "root", archived: true })],
+      [t("leaf", { parentThreadId: "worker" }), t("leaf", { parentThreadId: "worker" })],
+      [t("parent", { parentThreadId: "root" })],
+    ]) {
+      const rows = [...branch(), ...malformed];
+      expect(planSweep(rows, config, now).actions).toEqual([]);
+      expect(typeof childAction(rows)).toBe("string");
+    }
+  });
+
+  it("leaves a root action and its pending detach cascade alone", () => {
+    const rows = branch();
+    rows[0].permanent = false;
+    const plan = planSweep(rows, { ...config, detachActiveDescendants: true }, now);
+    expect(plan.actions).toEqual([{ rootId: "root", archiveIds: ["root"], detachIds: ["parent"] }]);
   });
 });

@@ -1,7 +1,11 @@
 ## Keep working threads available
 
 Auto Archive checks whole thread trees, including handoff lifecycle ownership,
-before selecting quiet roots. The default inactivity window is 14 days.
+before selecting quiet roots. The default root inactivity window is 14 days.
+A daily check also finds quiet child branches at depth 3 or deeper after one
+day, including those beneath a running or permanent parent. An active or
+protected thread inside the branch prevents its archive. Mark the child
+itself permanent to keep it. Both thresholds respect unarchive grace.
 Pinned threads, titles starting with 📌, permanent thread metadata, configured keep IDs and dirty Git
 workspaces protect their ancestors. Active branches preserve the tree unless
 parent-only detachment is explicitly enabled.
@@ -9,7 +13,7 @@ parent-only detachment is explicitly enabled.
 ## Preview first
 
 The plugin starts with `dryRun=true`. Use `bb auto-archive run --dry-run` to
-see a sweep, or `bb auto-archive prune <thread-id> --dry-run` to preserve a live
+see a sweep (`--list-ids` includes the full candidate ID lists), or `bb auto-archive prune <thread-id> --dry-run` to preserve a live
 thread and preview removing quiet ancestors. The hourly sweep leaves the
 pre-install backlog untouched; explicit pruning can include it.
 

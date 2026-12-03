@@ -3,6 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   countThreadExclusions,
   affectedSnapshots,
+  owners,
   planRoot,
   planPrune,
   planSweep,
@@ -13,21 +14,61 @@ import {
 
 type Row = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 export interface Report extends Plan {
+  config: { childMinDepth: number; childInactivityDays: number };
   dryRun: boolean;
   scanned: number;
   archivedRoots: number;
+  archivedChildren: number;
+  exclusions: {
+    scanned: number;
+    reasons: ReturnType<typeof countThreadExclusions>;
+    overlapping: true;
+  };
   detached: number;
-  candidates: { id: string; title: string }[];
+  candidates: { id: string; title: string; scope: "root" | "child" }[];
 }
 async function mapBatches<T>(items: T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 8)
     await Promise.all(items.slice(i, i + 8).map(fn));
+}
+// A child archive can affect its whole cascade. Its eligibility also depends
+// on depth and protection along owner paths. Follow freshly listed edges.
+function childProbeGroups(snapshots: Snapshot[], rootId: string) {
+  const parents = new Map<string, string[]>();
+  const children = new Map<string, string[]>();
+  for (const t of snapshots) {
+    const ids = owners(t);
+    parents.set(t.id, ids);
+    for (const id of ids) {
+      const siblings = children.get(id) ?? [];
+      siblings.push(t.id);
+      children.set(id, siblings);
+    }
+  }
+  function reachable(start: Set<string>, edges: Map<string, string[]>) {
+    const ids = new Set(start);
+    for (const id of ids)
+      for (const next of edges.get(id) ?? []) ids.add(next);
+    return ids;
+  }
+  const narrow = reachable(reachable(new Set([rootId]), children), parents);
+  // Other trees can influence root selection through a shared descendant.
+  const component = new Set(narrow);
+  for (const id of component) {
+    for (const parent of parents.get(id) ?? []) component.add(parent);
+    for (const child of children.get(id) ?? []) component.add(child);
+  }
+  return {
+    narrow: snapshots.filter(t => narrow.has(t.id)),
+    remaining: snapshots.filter(t => component.has(t.id) && !narrow.has(t.id)),
+  };
 }
 export async function collect(
   bb: BbPluginApi,
   config: Config,
   now: number,
   signal?: AbortSignal,
+  childRootId?: string,
 ): Promise<Snapshot[]> {
   const rows = new Map<string, Row>();
   // Archived intermediaries still carry cascade edges to live descendants.
@@ -41,79 +82,100 @@ export async function collect(
         offset,
         signal,
       });
-      for (const t of page) rows.set(t.id, t);
+      for (const t of page) {
+        if (rows.has(t.id)) throw new Error("Duplicate thread in inventory; retry preview");
+        rows.set(t.id, t);
+      }
       if (page.length < 100) break;
       if (offset >= 100_000)
         throw new Error(
           "Thread inventory exceeds safety limit; no actions performed",
         );
     }
-  const protection = await loadThreadProtectionMeta(bb, [...rows.keys()], signal);
-  const snapshots: Snapshot[] = [];
+  const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
+    id: t.id,
+    title: t.title,
+    titleFallback: t.titleFallback,
+    parentThreadId: t.parentThreadId,
+    lifecycleOwnerThreadId: t.lifecycleOwnerThreadId,
+    sourceThreadId: t.sourceThreadId,
+    visibility: t.visibility,
+    latestAttentionAt: t.latestAttentionAt,
+    status: t.status,
+    pinnedAt: t.pinnedAt,
+    workspace: "unknown",
+    archived: t.archivedAt !== null,
+    busy: t.queuedWork !== "none" || t.hasPendingInteraction ||
+      Object.values(t.activity).some((count) => count > 0),
+  }));
   const statuses = new Map<string, Promise<Snapshot["workspace"]>>();
-  await mapBatches([...rows.values()], async (t) => {
-    signal?.throwIfAborted();
-    let at = t.latestAttentionAt;
-    let workspace: Snapshot["workspace"] = "clean";
-    if (t.archivedAt === null) {
-      // Child completions may not advance latestAttentionAt. Read actual turn
-      // events as well; reads and metadata edits are excluded from activity.
-      try {
-        const events = await bb.sdk.threads.events.list({
-          threadId: t.id,
-          order: "desc",
-          limit: "1",
-          types: ["turn/started", "turn/completed", "turn/input/accepted"],
-          signal,
-        });
-        if (events.length) at = Math.max(at, events[0].createdAt);
-      } catch {
-        at = NaN;
-      } // Unknown activity protects the tree.
-      if (t.environmentId) {
-        let status = statuses.get(t.environmentId);
-        if (!status) {
-          status = bb.sdk.environments
-            .status({ environmentId: t.environmentId, signal })
-            .then((result) => {
-              if (result.outcome === "available")
-                return result.workspace.workingTree.hasUncommittedChanges
-                  ? ("dirty" as const)
-                  : ("clean" as const);
-              return result.outcome === "not_applicable" &&
-                t.environmentIsWorktree === false
-                ? ("clean" as const)
-                : ("unknown" as const);
-            })
-            .catch(() => "unknown" as const);
-          statuses.set(t.environmentId, status);
-        }
-        workspace = await status;
-      } else if (t.environmentIsWorktree) workspace = "unknown";
-    }
-    const meta = protection.get(t.id);
-    snapshots.push({
-      id: t.id,
-      title: t.title,
-      titleFallback: t.titleFallback,
-      parentThreadId: t.parentThreadId,
-      lifecycleOwnerThreadId: t.lifecycleOwnerThreadId,
-      sourceThreadId: t.sourceThreadId,
-      visibility: t.visibility,
-      latestAttentionAt: at,
-      status: t.status,
-      pinnedAt: t.pinnedAt,
-      permanent: meta?.permanent === true,
-      unarchiveCount: meta?.unarchiveCount ?? 0,
-      lastUnarchivedAt: meta?.lastUnarchivedAt ?? null,
-      workspace,
-      archived: t.archivedAt !== null,
-      busy:
-        t.queuedWork !== "none" ||
-        t.hasPendingInteraction ||
-        Object.values(t.activity).some((count) => count > 0),
+  async function probe(probes: Snapshot[]) {
+    const protection = await loadThreadProtectionMeta(bb, probes.map(t => t.id), signal);
+    await mapBatches(probes, async (snapshot) => {
+      signal?.throwIfAborted();
+      const t = rows.get(snapshot.id)!;
+      let at = t.latestAttentionAt;
+      let workspace: Snapshot["workspace"] = "clean";
+      if (t.archivedAt === null) {
+        // Child completions may not advance latestAttentionAt. Read actual turn
+        // events as well; reads and metadata edits are excluded from activity.
+        try {
+          const events = await bb.sdk.threads.events.list({
+            threadId: t.id,
+            order: "desc",
+            limit: "1",
+            types: ["turn/started", "turn/completed", "turn/input/accepted"],
+            signal,
+          });
+          if (events.length) at = Math.max(at, events[0].createdAt);
+        } catch {
+          at = NaN;
+        } // Unknown activity protects the tree.
+        if (t.environmentId) {
+          let status = statuses.get(t.environmentId);
+          if (!status) {
+            status = bb.sdk.environments
+              .status({ environmentId: t.environmentId, signal })
+              .then((result) => {
+                if (result.outcome === "available")
+                  return result.workspace.workingTree.hasUncommittedChanges
+                    ? ("dirty" as const)
+                    : ("clean" as const);
+                return result.outcome === "not_applicable" &&
+                  t.environmentIsWorktree === false
+                  ? ("clean" as const)
+                  : ("unknown" as const);
+              })
+              .catch(() => "unknown" as const);
+            statuses.set(t.environmentId, status);
+          }
+          workspace = await status;
+        } else if (t.environmentIsWorktree) workspace = "unknown";
+      }
+      const meta = protection.get(t.id);
+      snapshot.latestAttentionAt = at;
+      snapshot.workspace = workspace;
+      snapshot.permanent = meta?.permanent === true;
+      snapshot.unarchiveCount = meta?.unarchiveCount ?? 0;
+      snapshot.lastUnarchivedAt = meta?.lastUnarchivedAt ?? null;
     });
-  });
+  }
+  if (childRootId) {
+    const { narrow, remaining } = childProbeGroups(snapshots, childRootId);
+    if (!config.detachActiveDescendants && remaining.length) {
+      await probe(narrow);
+      // Without detaches, adding siblings can only disqualify an enclosing
+      // branch: this eligible child already satisfies its install boundary.
+      // All of the child's descendants and their owners are in the narrow set.
+      if (typeof planRoot(narrow, config, now, childRootId, undefined, [], "child") !== "string")
+        return narrow.sort((a, b) => a.id.localeCompare(b.id));
+      await probe(remaining);
+    } else {
+      await probe([...narrow, ...remaining]);
+    }
+    return [...narrow, ...remaining].sort((a, b) => a.id.localeCompare(b.id));
+  }
+  await probe(snapshots);
   // Completion order must not affect plans or revalidation fingerprints.
   return snapshots.sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -125,6 +187,7 @@ export async function runOperation(
     targetId?: string;
     signal?: AbortSignal;
     now?: number;
+    includeChildren?: boolean;
   } = {},
 ): Promise<Report> {
   const now = options.now ?? Date.now();
@@ -132,21 +195,27 @@ export async function runOperation(
   const build = (rows: Snapshot[]) =>
     options.targetId
       ? planPrune(rows, config, now, options.targetId)
-      : planSweep(rows, config, now);
+      : planSweep(rows, config, now, options.includeChildren);
   const snapshots = await collect(bb, config, now, options.signal);
   const plan = build(snapshots);
+  const scanned = snapshots.filter(t => !t.archived).length;
+  const byId = new Map(snapshots.map(t => [t.id, t]));
   const report: Report = {
     ...plan,
+    config: {
+      childMinDepth: config.childMinDepth ?? 3,
+      childInactivityDays: config.childInactivityDays ?? 1,
+    },
     dryRun,
-    scanned: snapshots.filter((t) => !t.archived).length,
+    scanned,
+    exclusions: { scanned, reasons: countThreadExclusions(snapshots, config), overlapping: true },
+    archivedChildren: 0,
     archivedRoots: 0,
     detached: 0,
     candidates: plan.actions.map((a) => ({
       id: a.rootId,
-      title: (() => {
-        const t = snapshots.find((t) => t.id === a.rootId)!;
-        return t.title ?? t.titleFallback ?? "untitled";
-      })(),
+      scope: a.scope ?? "root",
+      title: byId.get(a.rootId)?.title ?? byId.get(a.rootId)?.titleFallback ?? "untitled",
     })),
   };
   if (dryRun || (!plan.actions.length && !plan.detachIds.length)) return report;
@@ -167,14 +236,16 @@ export async function runOperation(
     options.signal?.throwIfAborted();
     // Compare to a fresh plan before each action. Any pin, activity, dirty
     // checkout or newly attached descendant aborts the remaining operation.
-    const valid = planRoot(
-      await collect(bb, config, now, options.signal),
+    const revalidate = async () => planRoot(
+      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined),
       config,
       now,
       action.rootId,
       options.targetId,
       plan.pruneAncestorIds,
+      action.scope,
     );
+    const valid = await revalidate();
     if (
       typeof valid === "string" ||
       JSON.stringify(valid) !== JSON.stringify(action)
@@ -185,24 +256,20 @@ export async function runOperation(
       await bb.sdk.threads.update({ threadId: id, parentThreadId: null });
       report.detached++;
     }
-    const safe = planRoot(
-      await collect(bb, config, now, options.signal),
-      config,
-      now,
-      action.rootId,
-      options.targetId,
-      plan.pruneAncestorIds,
-    );
-    if (
-      typeof safe === "string" ||
-      safe.detachIds.length ||
-      JSON.stringify(safe.archiveIds) !== JSON.stringify(action.archiveIds)
-    ) {
-      throw new Error("Tree changed after detach; nothing further archived");
+    if (action.detachIds.length) {
+      const safe = await revalidate();
+      if (
+        typeof safe === "string" ||
+        safe.detachIds.length ||
+        JSON.stringify(safe.archiveIds) !== JSON.stringify(action.archiveIds)
+      ) {
+        throw new Error("Tree changed after detach; nothing further archived");
+      }
     }
     options.signal?.throwIfAborted();
     await bb.sdk.threads.archive({ threadId: action.rootId });
-    report.archivedRoots++;
+    if (action.scope === "child") report.archivedChildren++;
+    else report.archivedRoots++;
   }
   return report;
 }
@@ -210,6 +277,12 @@ export function parseDays(raw: string, fieldName = "inactivityDays"): number {
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 1 || value > 36500)
     throw new Error(`${fieldName} must be between 1 and 36500`);
+  return value;
+}
+export function parseChildMinDepth(raw: string): number {
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 2)
+    throw new Error("childMinDepth must be an integer of at least 2");
   return value;
 }
 export function parseMultiplier(raw: string): number {
@@ -267,8 +340,10 @@ export function parseKeep(raw: string): string[] {
 export function summarize(report: Report) {
   const limit = 100;
   const { pruneAncestorIds: _executionContext, ...publicReport } = report;
+  const child = report.actions.filter(a => a.scope === "child").length;
   return {
     ...publicReport,
+    plannedBranches: { root: report.actions.length - child, child },
     candidateCount: report.actions.length,
     blockedCount: report.blocked.length,
     detachCount:
