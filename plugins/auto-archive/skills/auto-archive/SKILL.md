@@ -4,8 +4,13 @@ description: Preview quiet BB thread trees or prune old handoff ancestors while 
 ---
 
 Start with `bb auto-archive status` and `bb auto-archive run --dry-run`.
-Default settings are 14 days, `dryRun=true`, `detachActiveDescendants=false`,
+Root inactivity defaults to 14 days, with `dryRun=true`, `detachActiveDescendants=false`,
 and `keepThreadIds='[]'` (JSON string array).
+
+Child branches are checked daily from `childMinDepth=3` (root depth 1) after
+`childInactivityDays=1`. A permanent or active parent can have eligible quiet
+children. Mark a child itself permanent to keep it. Check root and child counts
+and use `bb auto-archive run --dry-run --list-ids` for their complete ID lists.
 
 Use `bb auto-archive prune <live-thread-id> --dry-run` to keep that live thread
 and preview detaching it and pruning quiet ancestors and side branches.

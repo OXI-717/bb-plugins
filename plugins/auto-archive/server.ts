@@ -5,11 +5,11 @@ import {
   runOperation,
   parseDays,
   parseKeep,
+  parseChildMinDepth,
   parseMultiplier,
   parseMaxPerRun,
   parseOriginPluginIds,
   summarize,
-  exclusionStatus,
 } from "./runtime.js";
 import { validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS } from "./retention-policy.js";
@@ -26,6 +26,16 @@ export default async function plugin(bb: BbPluginApi) {
       type: "string",
       label: "Inactivity threshold (days)",
       default: "14",
+    },
+    childMinDepth: {
+      type: "string",
+      label: "Minimum child branch depth (root is level 1)",
+      default: "3",
+    },
+    childInactivityDays: {
+      type: "string",
+      label: "Child branch inactivity threshold (days)",
+      default: "1",
     },
     keepThreadIds: {
       type: "string",
@@ -97,6 +107,8 @@ export default async function plugin(bb: BbPluginApi) {
     const s = await settings.get();
     return {
       inactivityDays: parseDays(s.inactivityDays, "inactivityDays"),
+      childMinDepth: parseChildMinDepth(s.childMinDepth ?? "3"),
+      childInactivityDays: parseDays(s.childInactivityDays ?? "1", "childInactivityDays"),
       keepThreadIds: parseKeep(s.keepThreadIds),
       sinceInstallAt,
       detachActiveDescendants: s.detachActiveDescendants,
@@ -142,16 +154,22 @@ export default async function plugin(bb: BbPluginApi) {
   const execute = async (options: {
     dryRun?: boolean;
     targetId?: string;
+    includeChildren?: boolean;
+    listIds?: boolean;
     signal?: AbortSignal;
   }) => {
     if (running)
       throw new Error("An auto-archive operation is already running");
     running = true;
     try {
-      const report = summarize(
-        await runOperation(bb, await resolve(), options),
-      );
+      const operation = await runOperation(bb, await resolve(), options);
+      const report = summarize(operation);
       await bb.storage.kv.set("last-sweep", { at: Date.now(), ...report });
+      if (options.listIds) {
+        const plannedBranchIds: { root: string[]; child: string[] } = { root: [], child: [] };
+        for (const action of operation.actions) plannedBranchIds[action.scope ?? "root"].push(action.rootId);
+        return { ...report, plannedBranchIds };
+      }
       return report;
     } finally {
       running = false;
@@ -180,9 +198,12 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       while (!signal.aborted) {
         try {
-          const r = await execute({ signal });
+          const day = new Date().toISOString().slice(0, 10);
+          const includeChildren = await bb.storage.kv.get("last-child-sweep-day") !== day;
+          const r = await execute({ signal, includeChildren });
+          if (includeChildren) await bb.storage.kv.set("last-child-sweep-day", day);
           bb.log.info(
-            `sweep: ${r.actions.length} candidates, ${r.archivedRoots} archived, dryRun=${r.dryRun}`,
+            `sweep: ${r.candidateCount} candidates, ${r.archivedRoots} roots and ${r.archivedChildren} child branches archived, dryRun=${r.dryRun}`,
           );
         } catch (e) {
           if (!signal.aborted) bb.log.error(String(e));
@@ -218,10 +239,19 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Preview or archive quiet thread trees and manage archived retention",
       commands: {
         run: cliCommand({
-          summary: "Sweep post-install inactive trees",
-          options,
+          summary: "Sweep post-install inactive roots and child branches",
+          options: {
+            ...options,
+            "list-ids": {
+              type: "boolean",
+              description: "Return every planned branch ID (requires --dry-run)",
+            },
+          },
           async run(input, ctx) {
+            if (input.options["list-ids"] && !input.options["dry-run"])
+              throw new Error("--list-ids requires --dry-run");
             const result = await execute({
+              listIds: input.options["list-ids"],
               dryRun: input.options["dry-run"],
               signal: ctx.signal,
             });
@@ -283,13 +313,14 @@ export default async function plugin(bb: BbPluginApi) {
           options: { json: options.json },
           async run(_input, ctx) {
             const config = await resolve();
-            const exclusions = await exclusionStatus(bb, config, ctx.signal);
+            const preview = summarize(await runOperation(bb, config, { dryRun: true, signal: ctx.signal }));
             return {
               exitCode: 0,
               stdout: JSON.stringify(
                 {
                   config,
-                  exclusions,
+                  exclusions: preview.exclusions,
+                  plannedBranches: preview.plannedBranches,
                   last: await bb.storage.kv.get("last-sweep"),
                   lastRetention: await bb.storage.kv.get("last-retention"),
                 },

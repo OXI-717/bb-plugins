@@ -19,7 +19,7 @@ setting with a false flag. Preview changes no thread or relationship.
 
 ## Policy
 
-The default threshold is **14 days**, inclusive. A root is a thread with no
+Roots are checked hourly after **14 days** of inactivity by default, inclusive. A root is a thread with no
 parent, lifecycle owner or hidden-source owner. Activity is the maximum of
 `latestAttentionAt` and actual turn start, input acceptance and completion
 events across its entire descendant graph. Child turn activity is checked
@@ -46,10 +46,27 @@ live tree was already inactive before installation, including protected roots.
 
 Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently (counts may overlap).
 
+### Quiet child branches
+
+Once per UTC day the sweep also checks branches at depth 3 or deeper (the root
+has depth 1). The default child threshold is one day. An active or permanent
+parent can keep working while its quiet child branch is archived. To preserve
+a child orchestrator, mark the child itself **Постоянный тред**. Each live
+thread in a child archive must be idle or in error, have a clean workspace
+and pass the protection, activity and unarchive-grace checks. A child archive
+leaves active work attached. An ambiguous ownership path is skipped. Every live
+thread in a child branch must have activity at or after installation.
+
+Use `bb auto-archive run --dry-run --list-ids` to see every planned branch ID
+grouped by root and child. Regular previews report both counts even when the
+detailed lists are truncated. A manual preview can be run at any time.
+
 ## Settings
 
 ```sh
 bb plugin config auto-archive set inactivityDays 14
+bb plugin config auto-archive set childMinDepth 3
+bb plugin config auto-archive set childInactivityDays 1
 bb plugin config auto-archive set keepThreadIds '["thr_example"]'
 bb plugin config auto-archive set detachActiveDescendants false
 bb plugin config auto-archive set dryRun true
@@ -64,7 +81,8 @@ bb auto-archive status
 ```
 
 `keepThreadIds` is a JSON array in a string setting. Invalid settings fail
-closed. `inactivityDays`, `clearArchivedFilesAfterDays`, and
+closed. `childMinDepth` must be an integer of at least 2.
+`childInactivityDays`, `inactivityDays`, `clearArchivedFilesAfterDays`, and
 `exportDeleteAfterDays` accept finite numbers from 1 through 36500.
 `unarchiveGraceMultiplier` accepts 1 through 10 (default `2`).
 

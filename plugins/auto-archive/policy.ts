@@ -41,12 +41,15 @@ export interface Snapshot {
 }
 export interface Config {
   inactivityDays: number;
+  childInactivityDays?: number;
+  childMinDepth?: number;
   sinceInstallAt: number;
   keepThreadIds: string[];
   detachActiveDescendants: boolean;
   unarchiveGraceMultiplier?: number;
 }
 export interface Action {
+  scope?: "child";
   rootId: string;
   detachIds: string[];
   archiveIds: string[];
@@ -139,10 +142,15 @@ export function countThreadExclusions(
     }
   return counts;
 }
-const protectedThread = (t: Snapshot, c: Config) =>
-  Object.values(threadExclusions(t, c)).some(Boolean) ||
-  t.visibility === "hidden" ||
-  t.workspace !== "clean";
+function protectedThread(t: Snapshot, c: Config, allowPermanentAncestor = false) {
+  const { permanent, ...other } = threadExclusions(t, c);
+  return (
+    (permanent && !allowPermanentAncestor) ||
+    Object.values(other).some(Boolean) ||
+    t.visibility === "hidden" ||
+    t.workspace !== "clean"
+  );
+}
 const effectiveActivityAt = (t: Snapshot) => {
   if (!Number.isFinite(t.latestAttentionAt)) return t.latestAttentionAt;
   if (
@@ -233,10 +241,93 @@ function actionFor(
   };
 }
 
+// A child cascade may cross an active or permanent ancestor, but it must have
+// a unique ownership path to a root. Keep all cascade edges (even archived or
+// ambiguous ones) so that an unsafe descendant also disqualifies its parent.
+function childActions(
+  threads: readonly Snapshot[],
+  config: Config,
+  now: number,
+  excludedRoots: ReadonlySet<string>,
+): Action[] {
+  const minDepth = config.childMinDepth ?? 3;
+  const days = config.childInactivityDays ?? 1;
+  if (
+    !Number.isSafeInteger(minDepth) || minDepth < 2 ||
+    !Number.isFinite(days) || days < 1
+  ) return [];
+  const childConfig = { ...config, inactivityDays: days };
+  const counts = new Map<string, number>();
+  const children = new Map<string, Snapshot[]>();
+  const queue: { thread: Snapshot; depth: number }[] = [];
+  for (const t of threads) {
+    counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+    const parents = owners(t);
+    if (!parents.length) queue.push({ thread: t, depth: 1 });
+    for (const id of parents) {
+      const siblings = children.get(id);
+      if (siblings) siblings.push(t);
+      else children.set(id, [t]);
+    }
+  }
+
+  // Traverse only unambiguous edges. Cycles and dangling chains cannot be
+  // reached from a root without encountering a node with multiple owners.
+  const order: { thread: Snapshot; depth: number }[] = [];
+  for (let i = 0; i < queue.length; i++) {
+    const { thread, depth } = queue[i];
+    if (counts.get(thread.id) !== 1 || excludedRoots.has(thread.id)) continue;
+    order.push(queue[i]);
+    if (
+      !thread.archived &&
+      (protectedThread(thread, config, true) ||
+        !Number.isFinite(effectiveActivityAt(thread)))
+    ) continue;
+    for (const child of children.get(thread.id) ?? []) {
+      if (owners(child).length === 1) queue.push({ thread: child, depth: depth + 1 });
+    }
+  }
+
+  // Validate whole cascades bottom-up so a protected descendant blocks every
+  // candidate that would archive it, including through archived intermediaries.
+  const safe = new Set<string>();
+  for (let i = order.length - 1; i >= 0; i--) {
+    const { thread } = order[i];
+    if (
+      !thread.archived &&
+      (protectedThread(thread, config) ||
+        active(thread, now, childConfig) ||
+        effectiveActivityAt(thread) < config.sinceInstallAt)
+    ) continue;
+    if ((children.get(thread.id) ?? []).every((child) => safe.has(child.id))) {
+      safe.add(thread.id);
+    }
+  }
+
+  const actions: Action[] = [];
+  const cascades = new Map<string, Action>();
+  for (const { thread, depth } of order) {
+    const [parent] = owners(thread);
+    let action = cascades.get(parent);
+    if (
+      !action && !thread.archived && depth >= minDepth && safe.has(thread.id)
+    ) {
+      action = { scope: "child", rootId: thread.id, detachIds: [], archiveIds: [] };
+      actions.push(action);
+    }
+    if (action) {
+      cascades.set(thread.id, action);
+      if (!thread.archived) action.archiveIds.push(thread.id);
+    }
+  }
+  return actions;
+}
+
 export function planSweep(
   threads: readonly Snapshot[],
   config: Config,
   now: number,
+  includeChildren = true,
 ): Plan {
   const p = empty();
   const retained = retainedAcrossGraph(threads, config, now);
@@ -253,6 +344,10 @@ export function planSweep(
     const action = actionFor(root, threads, config, now, new Set(), retained);
     if (typeof action === "string") p.blocked.push(action);
     else p.actions.push(action);
+  }
+  if (includeChildren) {
+    const excludedRoots = new Set(p.actions.map((a) => a.rootId));
+    p.actions = p.actions.concat(childActions(threads, config, now, excludedRoots));
   }
   return p;
 }
@@ -352,7 +447,14 @@ export function planRoot(
   rootId: string,
   targetId?: string,
   pruneAncestorIds: string[] = [],
+  scope?: Action["scope"],
 ): Action | string {
+  if (scope === "child") {
+    return planSweep(threads, config, now).actions.find(
+      action => action.scope === "child" && action.rootId === rootId,
+    ) ??
+      `${rootId}: child cascade is no longer eligible`;
+  }
   const root = threads.find((t) => t.id === rootId && !t.archived);
   if (!root) return "root is no longer live";
   return actionFor(
