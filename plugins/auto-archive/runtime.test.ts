@@ -6,6 +6,7 @@ import {
   collect,
   parseKeep,
   parseDays,
+  parseChildMinDepth,
   summarize,
 } from "./runtime.js";
 import { DAY } from "./policy.js";
@@ -31,7 +32,7 @@ function host(
     visibility: "visible",
     latestAttentionAt: 70 * DAY,
     status: "idle",
-    pinnedAt: null,
+    pinnedAt: null as number | null,
     archivedAt: null as number | null,
     environmentId: "env_example",
     environmentIsWorktree: true,
@@ -203,6 +204,9 @@ it("pages through all threads including archived bridge nodes", async () => {
 it("rejects malformed settings before destructive actions", () => {
   for (const value of ["0", "NaN", "Infinity", "-5"])
     expect(() => parseDays(value)).toThrow();
+  for (const value of ["", "1", "0", "2.5", "Infinity", "invalid"])
+    expect(() => parseChildMinDepth(value)).toThrow("childMinDepth");
+  expect(parseChildMinDepth("2")).toBe(2);
   expect(parseDays("14")).toBe(14);
   expect(parseKeep('["thr_example"]')).toEqual(["thr_example"]);
   for (const value of ["{}", "[1]", '["anything"]'])
@@ -277,6 +281,7 @@ it("prune archives a quiet sibling while retaining a recent ancestor", async () 
 
 it("omits unbounded internal prune ancestry from diagnostics", () => {
   const report = {
+    config: { childMinDepth: 3, childInactivityDays: 1 },
     actions: [],
     detachIds: [],
     blocked: [],
@@ -284,6 +289,8 @@ it("omits unbounded internal prune ancestry from diagnostics", () => {
     dryRun: true,
     scanned: 0,
     archivedRoots: 0,
+    archivedChildren: 0,
+    exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0 } },
     detached: 0,
     candidates: [],
     pruneAncestorIds: Array.from({ length: 105 }, (_, i) => "thread-" + i),
@@ -356,3 +363,136 @@ it("permanent metadata protects ancestors and failed metadata reads never archiv
   await expect(runOperation(h.bb, config, {now})).rejects.toThrow("metadata unavailable");
   expect(h.archive).not.toHaveBeenCalled();
 });
+
+it("previews and archives a deep quiet branch under a recent root", async () => {
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { parentThreadId: "child0", latestAttentionAt: now - 2 * DAY },
+    { id: "independent" },
+  ]);
+  const preview = summarize(await runOperation(h.bb, config, { now, dryRun: true }));
+  expect(preview.config).toEqual({ childMinDepth: 3, childInactivityDays: 1 });
+  expect(preview.plannedBranches).toEqual({ root: 1, child: 1 });
+  expect(preview.candidates).toContainEqual({ id: "child1", title: "child1", scope: "child" });
+  expect(h.archive).not.toHaveBeenCalled();
+  h.rows.pop();
+  h.rows.push({ ...h.rows[0], id: "unrelated" });
+  h.events.mockClear();
+  const applied = await runOperation(h.bb, config, { now });
+  expect(applied.archivedRoots).toBe(0);
+  expect(applied.archivedChildren).toBe(1);
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "child1" }]]);
+  expect(h.events.mock.calls.filter(([args]) => args?.threadId === "unrelated")).toHaveLength(2);
+});
+
+it("revalidates child depth against current ownership before archiving", async () => {
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { parentThreadId: "child0" },
+  ]);
+  const original = h.list.getMockImplementation()!;
+  let scans = 0;
+  h.list.mockImplementation(async (args) => {
+    if (!args.archived && ++scans === 3) h.rows[1].parentThreadId = null;
+    return original(args);
+  });
+  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(h.update).not.toHaveBeenCalled();
+});
+
+
+it("rechecks permanent metadata across archived bridges just before a child archive", async () => {
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { parentThreadId: "child0" },
+    { parentThreadId: "child1", archivedAt: now },
+    { parentThreadId: "child2" },
+  ]);
+  const metadata = vi.mocked(h.bb.sdk.threads.experimental_listPluginMetadata);
+  metadata.mockResolvedValueOnce({ threads: [] }).mockResolvedValueOnce({ threads: [] })
+    .mockResolvedValue({ threads: [{ threadId: "child3", metadata: { permanent: true } }] });
+  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it.each(["page", "view"])("aborts on pinned then unpinned duplicate inventory rows across a %s boundary", async boundary => {
+  const h = host();
+  const original = h.list.getMockImplementation()!;
+  let scan = 0;
+  h.list.mockImplementation(async args => {
+    if (!args.archived && args.offset === 0) scan++;
+    if (scan !== 3) return original(args);
+    const unpinned = h.rows[0];
+    const pinned = { ...unpinned, pinnedAt: 1 };
+    if (!args.archived && args.offset === 0) {
+      if (boundary === "view") return [pinned];
+      return [pinned, ...Array.from({ length: 99 }, (_, i) => ({ ...unpinned, id: "other-" + i }))];
+    }
+    if (boundary === "page" && args.offset === 100) return [unpinned];
+    if (boundary === "view" && args.archived) return [{ ...unpinned, archivedAt: now }];
+    return [];
+  });
+  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Duplicate thread");
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(h.update).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("rechecks root priority when permanent protection clears (detach=%s)", async detach => {
+  const h = host({}, [
+    { parentThreadId: "root", latestAttentionAt: detach ? now : 70 * DAY },
+    { parentThreadId: "child0" },
+  ]);
+  const read = vi.mocked(h.bb.sdk.threads.experimental_listPluginMetadata);
+  const protectedRoot = { threads: [{ threadId: "root", metadata: { permanent: true } }] };
+  read.mockResolvedValueOnce(protectedRoot).mockResolvedValueOnce(protectedRoot)
+    .mockResolvedValue({ threads: [] });
+  await expect(runOperation(h.bb, { ...config, detachActiveDescendants: detach }, { now }))
+    .rejects.toThrow("Archive plan changed");
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(h.update).not.toHaveBeenCalled();
+});
+
+it("checks a sibling that determines whether its quiet root or a deeper child wins", async () => {
+  const h = host({}, [
+    { parentThreadId: "root" },
+    { parentThreadId: "child0" },
+    { parentThreadId: "root", pinnedAt: 1 },
+  ]);
+  const original = h.list.getMockImplementation()!;
+  let scan = 0;
+  h.list.mockImplementation(async args => {
+    if (!args.archived && ++scan === 3) Object.assign(h.rows[3], { pinnedAt: null });
+    return original(args);
+  });
+  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("probes a protected sibling only when it can decide root priority (recent root=%s)", async recentRoot => {
+  const h = host({ latestAttentionAt: recentRoot ? now : 70 * DAY }, [
+    { parentThreadId: "root" },
+    { parentThreadId: "child0" },
+    { parentThreadId: "root", pinnedAt: 1 },
+  ]);
+  await runOperation(h.bb, config, { now });
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "child1" }]]);
+  const siblingReads = h.events.mock.calls.filter(([args]) => args?.threadId === "child2");
+  expect(siblingReads).toHaveLength(recentRoot ? 2 : 3);
+});
+
+it.each(["parentThreadId", "lifecycleOwnerThreadId"] as const)(
+  "cancels a root archive when the candidate acquires a %s before the write",
+  async owner => {
+    const h = host({}, [{}, { parentThreadId: "child0", pinnedAt: 1 }]);
+    const original = h.list.getMockImplementation()!;
+    let scans = 0;
+    h.list.mockImplementation(async args => {
+      if (!args.archived && ++scans === 3) h.rows[0][owner] = "child0";
+      return original(args);
+    });
+    await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
+    expect(h.archive).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+  },
+);
