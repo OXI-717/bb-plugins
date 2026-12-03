@@ -19,7 +19,7 @@ test('SSH preflight rejects every implicit tunnel and agent forwarding; hard ove
 test('generic configuration validates distinct servers/projects and exposes no SSH settings',()=>{
  const a={serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha'};
  const b={...a,serverId:'beta',projectId:'proj_beta',sshTarget:'remote-beta'};
- const rows=parseServers(JSON.stringify([a,b]),{});assert.equal(rows.length,2);assert.equal(rows[0].allowWrites,false);assert.deepEqual(Object.keys(publicServer(rows[0])).sort(),['allowWrites','label','projectId','serverId']);
+ const rows=parseServers(JSON.stringify([a,b]),{});assert.equal(rows.length,2);assert.deepEqual(rows[0].permissions,['list','read']);assert.deepEqual(Object.keys(publicServer(rows[0])).sort(),['label','permissions','projectId','serverId']);
  assert.throws(()=>parseServers(JSON.stringify([a,a]),{}));assert.throws(()=>parseServers(JSON.stringify([{...a,projectId:'proj_personal'}]),{}));assert.throws(()=>parseServers(JSON.stringify([{...a,sshTarget:'-oBad'}]),{}));
  assert.equal(parseServers('',{...a,remotePort:38886}).length,1);
 });

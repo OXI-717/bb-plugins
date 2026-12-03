@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
-import type {RemoteConfig} from './configuration.ts';
+import {allowsAgentRead, type RemoteConfig} from './configuration.ts';
 import {createAgentReads,ReadError} from './agent-read.ts';
 
 const id=z.string().regex(/^thr_[a-z0-9]+$/);
@@ -24,7 +24,7 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
  }
  async function config(b:{serverId:string,projectId:string}){
   const all=await deps.configurations(),c=all.servers.find(c=>c.serverId===b.serverId);
-  if(!all.enabled||!c||!c.enabled||!c.allowAgentReads||c.projectId!==b.projectId)throw new ReadError('federation_read_denied','Remote read permission or project scope changed.');
+  if(!all.enabled||!c||!allowsAgentRead(c,'read')||c.projectId!==b.projectId)throw new ReadError('federation_read_denied','Remote read permission or project scope changed.');
   return c;
  }
  async function validateBinding(b:Binding){const c=await config(b);if(fingerprint(c)!==b.configFingerprint)throw new ReadError('federation_read_changed','Binding configuration changed.');await deps.exclusive(c,[c.projectId,b.remoteThreadId]);return c;}

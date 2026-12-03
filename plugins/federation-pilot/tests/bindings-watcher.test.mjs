@@ -5,7 +5,7 @@ import {createBindings} from '../bindings.ts';
 import {createWatcher} from '../watcher.ts';
 import {createAgentReads} from '../agent-read.ts';
 
-const server={serverId:'remote',projectId:'proj_remote',bridgeHostId:'host_bridge',sshTarget:'synthetic-bridge',remotePort:38886,label:'Synthetic',allowAgentReads:true,allowWrites:true,enabled:true};
+const server={serverId:'remote',projectId:'proj_remote',bridgeHostId:'host_bridge',sshTarget:'synthetic-bridge',remotePort:38886,label:'Synthetic',allowAgentReads:true,permissions:['list','read'],enabled:true};
 const remote={serverId:'remote',projectId:'proj_remote',threadId:'thr_remote'};
 const owner={threadId:'thr_owner',projectId:'proj_owner'};
 const other={threadId:'thr_other',projectId:'proj_owner'};
