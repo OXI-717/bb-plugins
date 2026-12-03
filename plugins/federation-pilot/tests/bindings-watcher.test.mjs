@@ -1,3 +1,4 @@
+import {openDatabase} from '../database.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -14,7 +15,7 @@ function fixture(){
  const sent=[],requests=[];let seq=10,allowed=true,ownerProject='proj_owner',ownerDeleted=false,nested=false,sendFails=false,remoteProject='proj_remote';
  const bb={storage:{database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},sdk:{threads:{get:async({threadId})=>({id:threadId,projectId:ownerProject,deletedAt:ownerDeleted?'2026-01-01T00:00:00Z':null,archivedAt:null}),send:async x=>{sent.push(x);if(sendFails)throw Error('ambiguous transport timeout');return {delivery:'sent',messageSequence:42};}}}};
  const deps={configurations:async()=>({enabled:true,servers:[{...server,allowAgentReads:allowed}]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq}]}),status:async()=>({thread:{id:'thr_remote',projectId:remoteProject}})}};
- const bindings=createBindings(bb,deps);
+ const bindings=createBindings(bb,openDatabase(bb),deps);
  const completion={threadId:'thr_remote',seq:11,type:'turn/completed',data:{threadId:'thr_remote',status:'completed',providerThreadId:'provider_root'}};
  const start={threadId:'thr_remote',seq:9,type:'turn/started',data:{threadId:'thr_remote',providerThreadId:'provider_root'}};
  const request=async(_c,path,signal)=>{requests.push(path);signal.throwIfAborted();let body;
@@ -43,7 +44,7 @@ test('watcher stays idle, sends only root completion, and durable claim survives
  await f.bindings.attach(f.remote,f.owner);
  const watcher=createWatcher(f.bb,f.bindings,f.request,{intervalMs:5});await delay(35);watcher.dispose();
  assert.equal(f.sent.length,1);assert.equal(f.sent[0].originPluginId,'federation-pilot');assert.equal(f.sent[0].threadId,'thr_owner');assert.equal(f.sent[0].mode,'queue-if-active');assert.ok(f.requests.every(p=>!p.includes('POST')));
- const loaded=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq:10}]})}});
+ const loaded=createBindings(f.bb,f.db,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq:10}]})}});
  const next=createWatcher(f.bb,loaded,f.request,{intervalMs:5});await delay(20);next.dispose();assert.equal(f.sent.length,1);
  assert.equal(f.db.prepare('SELECT state FROM federation_notifications').get().state,'notified');
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM federation_write_barriers WHERE ownerThreadId=?').get(f.owner.threadId).n,1);f.db.close();
@@ -99,7 +100,7 @@ test('five bound remote groups all receive a request with maxConcurrent four',as
  assert.equal(seen.size,5);f.db.close();
 });
 test('unknown tail baseline persists a disabled binding and performs no watch request',async()=>{
- const f=fixture();const disabled=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'unknown',events:[]}),status:async()=>({thread:{id:'thr_remote',projectId:'proj_remote'}})}});
+ const f=fixture();const disabled=createBindings(f.bb,f.db,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'unknown',events:[]}),status:async()=>({thread:{id:'thr_remote',projectId:'proj_remote'}})}});
  const result=await disabled.attach(f.remote,f.owner);assert.equal(result.capability,'unknown');assert.equal(result.binding.watchCursor,0);
  const watcher=createWatcher(f.bb,disabled,f.request,{intervalMs:5});await delay(25);watcher.dispose();assert.equal(f.requests.length,0);assert.equal(f.sent.length,0);f.db.close();
 });
@@ -156,7 +157,7 @@ test('attach with alias passes only remote identity to real strict tail reader',
   if(q.has('beforeSeq'))return [{threadId:'thr_remote',seq:1,type:'turn/started'}];
   return [{threadId:'thr_remote',seq:2,type:'turn/completed'},{threadId:'thr_remote',seq:1,type:'turn/started'}];
  }});
- const bindings=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads});
+ const bindings=createBindings(f.bb,f.db,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads});
  try{const result=await bindings.attach({...f.remote,alias:'Synthetic alias'},f.owner);assert.equal(result.binding.alias,'Synthetic alias');assert.equal(result.binding.capability,'supported');assert.equal(result.binding.watchCursor,2);assert.equal(paths.filter(p=>p.includes('/events?')).length,3);}
  finally{f.db.close();}
 });

@@ -56,16 +56,7 @@ const outcomes = {
 } as const;
 type Outcome = keyof typeof outcomes;
 
-export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
-  const db = bb.storage.database();
-  bb.storage.migrate(db, [
-    'CREATE TABLE IF NOT EXISTS federation_action_audit (attempt TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, originServerId TEXT NOT NULL, ownerProjectId TEXT, ownerThreadId TEXT, serverId TEXT, projectId TEXT, threadId TEXT, idempotencyKey TEXT, outcome TEXT NOT NULL, finishedAt INTEGER)',
-    'CREATE TABLE IF NOT EXISTS federation_action_claims (ownerThreadId TEXT NOT NULL, idempotencyKey TEXT NOT NULL, fingerprint TEXT NOT NULL, attempt TEXT NOT NULL, at INTEGER NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, threadId TEXT NOT NULL, PRIMARY KEY(ownerThreadId,idempotencyKey))',
-    'CREATE INDEX IF NOT EXISTS federation_action_origin_rate ON federation_action_claims(ownerThreadId, at)',
-    'CREATE INDEX IF NOT EXISTS federation_action_destination_rate ON federation_action_claims(serverId, projectId, threadId, at)',
-    'CREATE TABLE IF NOT EXISTS federation_action_fingerprint_key (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS federation_action_origin (id INTEGER PRIMARY KEY CHECK(id=1), serverId TEXT NOT NULL)',
-  ]);
+export function registerAgentActions(bb: BbPluginApi, db: ReturnType<BbPluginApi["storage"]["database"]>, deps: Dependencies) {
   db.prepare('INSERT OR IGNORE INTO federation_action_fingerprint_key VALUES (1,?)').run(randomBytes(32).toString('hex'));
   db.prepare('INSERT OR IGNORE INTO federation_action_origin VALUES (1,?)').run(randomUUID());
   const {serverId: originServerId} = db.prepare('SELECT serverId FROM federation_action_origin WHERE id=1').get() as {serverId:string};
