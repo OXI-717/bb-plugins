@@ -29,10 +29,10 @@ export default function plugin(bb:BbPluginApi){
   requireApproval:{type:'boolean',label:'Require approval for every remote action',default:false},
   allowAgentReads:{type:'boolean',label:'Legacy agent list/read permission',default:false},
  });
- let sendPolicy = new AbortController();
+ let writePolicy = new AbortController();
  settings.onChange(()=>{
-  sendPolicy.abort();
-  sendPolicy = new AbortController();
+  writePolicy.abort();
+  writePolicy = new AbortController();
  });
  const host=bb.hosts.experimental_client({contract:hostContract,experimental_signals:hostSignals});
  type Snapshot={key:string,at:number,inventory:Inventory,project:any};
@@ -237,7 +237,7 @@ export default function plugin(bb:BbPluginApi){
   select:selected,
   validateOwner:bindings.validateOwner,
   attach:async (target,ctx)=>(await bindings.attach(target,ctx,true)).binding,
-  sendPolicySignal:()=>sendPolicy.signal,
+  writePolicySignal:()=>writePolicy.signal,
   async verifyTarget(c,target,signal,relayThreadId){
    const all=await configurations();
    const ids=[target.projectId,target.threadId,...(relayThreadId?[relayThreadId]:[])];
@@ -264,12 +264,9 @@ export default function plugin(bb:BbPluginApi){
    return host.call('sendMessage',{...input,sshTarget:c.sshTarget,port:c.remotePort},{hostId:c.bridgeHostId,signal,timeoutMs:30000})
      .then(result=>result.delivery);
   },
-  async stop(c,threadId,signal){
-   await assertCurrent(c);
-   signal.throwIfAborted();
-   // Do not recover/retry a stop.
-   const result=await host.call('stop',{sshTarget:c.sshTarget,port:c.remotePort,threadId},{hostId:c.bridgeHostId,signal,timeoutMs:30000});
-   return result.acknowledged;
+  stop(c,threadId,signal){
+   return host.call('stop',{sshTarget:c.sshTarget,port:c.remotePort,threadId},{hostId:c.bridgeHostId,signal,timeoutMs:30000})
+     .then(result=>result.acknowledged);
   },
  });
  bb.http.route('GET','/config',async ctx=>{try{const c=await configurations();return ctx.json({enabled:c.enabled,servers:c.servers.map(publicServer)});}catch{return ctx.json({enabled:false,servers:[],error:'Invalid server settings'},400);}});
@@ -368,5 +365,5 @@ export default function plugin(bb:BbPluginApi){
    async onClose(){ended=true;early.length=0;await closeClient(id);},
   };
  });
- bb.onDispose(async()=>{stopped=true;sendPolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
+ bb.onDispose(async()=>{stopped=true;writePolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
 }

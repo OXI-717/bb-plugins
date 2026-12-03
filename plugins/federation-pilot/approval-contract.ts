@@ -8,5 +8,4 @@ export const stopApprovalTarget = z.object({
   projectId: projectIdSchema,
   threadId: threadIdSchema,
 }).strict();
-export const sendApprovalTarget = stopApprovalTarget.extend({afterNotification:z.literal(true).optional()});
 export const stopApprovalAnswer = z.object({decision:z.enum(['approve','deny'])}).strict();

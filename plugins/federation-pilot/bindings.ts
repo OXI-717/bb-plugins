@@ -15,11 +15,10 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
  const db=bb.storage.database();
  bb.storage.migrate(db,[`CREATE TABLE IF NOT EXISTS federation_bindings (localOwnerThreadId TEXT NOT NULL, ownerProjectId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, alias TEXT, lastNotifiedSeq INTEGER NOT NULL, watchCursor INTEGER NOT NULL, namespace TEXT NOT NULL, configFingerprint TEXT NOT NULL, capability TEXT NOT NULL, bindingEpoch TEXT NOT NULL, PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId))`,
   `CREATE TABLE IF NOT EXISTS federation_notifications (localOwnerThreadId TEXT NOT NULL, serverId TEXT NOT NULL, projectId TEXT NOT NULL, remoteThreadId TEXT NOT NULL, eventSeq INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('notifying','notified','uncertain')), PRIMARY KEY(localOwnerThreadId,serverId,projectId,remoteThreadId,eventSeq))`,
-  'CREATE TABLE IF NOT EXISTS federation_send_barriers (ownerThreadId TEXT PRIMARY KEY, nonce TEXT, markedAt INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS federation_send_notices (ownerThreadId TEXT NOT NULL, nonce TEXT NOT NULL, delivery TEXT, messageSeq INTEGER, PRIMARY KEY(ownerThreadId,nonce))',
+  'CREATE TABLE IF NOT EXISTS federation_write_barriers (ownerThreadId TEXT PRIMARY KEY, markedAt INTEGER NOT NULL)',
  ]);
- // Legacy claims may have delivered without a nonce. Preserve the refusal on upgrade.
- db.prepare('INSERT OR IGNORE INTO federation_send_barriers SELECT DISTINCT localOwnerThreadId,NULL,? FROM federation_notifications').run(Date.now());
+ // Every old claim might have woken its owner, even without a receipt.
+ db.prepare('INSERT OR IGNORE INTO federation_write_barriers SELECT DISTINCT localOwnerThreadId,? FROM federation_notifications').run(Date.now());
  const rows=()=>db.prepare('SELECT * FROM federation_bindings').all() as Binding[];
  const own=(owner:string)=>db.prepare('SELECT * FROM federation_bindings WHERE localOwnerThreadId=?').all(owner) as Binding[];
  async function validateOwner(ctx:{threadId:string,projectId:string}){
@@ -83,21 +82,13 @@ export function createBindings(bb:BbPluginApi,deps:{configurations():Promise<{en
   const result=db.prepare('INSERT OR IGNORE INTO federation_notifications VALUES (?,?,?,?,?,?)').run(b.localOwnerThreadId,b.serverId,b.projectId,b.remoteThreadId,seq,'notifying');
   if(result.changes!==1)return false;
   db.prepare('UPDATE federation_bindings SET lastNotifiedSeq=?,watchCursor=? WHERE localOwnerThreadId=? AND serverId=? AND projectId=? AND remoteThreadId=?').run(seq,seq,b.localOwnerThreadId,b.serverId,b.projectId,b.remoteThreadId);
-  const nonce=randomUUID();
-  db.prepare('INSERT INTO federation_send_notices VALUES (?,?,NULL,NULL)').run(b.localOwnerThreadId,nonce);
-  db.prepare('INSERT INTO federation_send_barriers VALUES (?,?,?) ON CONFLICT(ownerThreadId) DO UPDATE SET nonce=CASE WHEN federation_send_barriers.nonce IS NULL THEN NULL ELSE excluded.nonce END, markedAt=excluded.markedAt')
-    .run(b.localOwnerThreadId,nonce,Date.now());
-  return nonce;
+  db.prepare('INSERT OR IGNORE INTO federation_write_barriers VALUES (?,?)').run(b.localOwnerThreadId,Date.now());
+  return true;
  });
- const outcome=db.transaction((b:Binding,seq:number,state:'notified'|'uncertain',receipt?:{nonce:string,delivery:'sent'|'queued',messageSeq:number|null})=>{
-  const result=db.prepare('UPDATE federation_notifications SET state=? WHERE localOwnerThreadId=? AND serverId=? AND projectId=? AND remoteThreadId=? AND eventSeq=? AND state=?')
+ function outcome(b:Binding,seq:number,state:'notified'|'uncertain'){
+  db.prepare('UPDATE federation_notifications SET state=? WHERE localOwnerThreadId=? AND serverId=? AND projectId=? AND remoteThreadId=? AND eventSeq=? AND state=?')
     .run(state,b.localOwnerThreadId,b.serverId,b.projectId,b.remoteThreadId,seq,'notifying');
-  if(result.changes===1&&state==='notified'&&receipt&&(receipt.delivery==='queued'||
-      (receipt.messageSeq!==null&&Number.isSafeInteger(receipt.messageSeq)&&receipt.messageSeq>0)))
-   db.prepare('UPDATE federation_send_notices SET delivery=?,messageSeq=? WHERE ownerThreadId=? AND nonce=? AND delivery IS NULL')
-     .run(receipt.delivery,receipt.messageSeq,b.localOwnerThreadId,receipt.nonce);
- });
-
+ }
  // A process crash leaves `notifying` durable. Treat it as uncertain, never retry automatically.
  db.prepare("UPDATE federation_notifications SET state='uncertain' WHERE state='notifying'").run();
  return {attach,detach,detachUi,list,rows,own,same,cursor,degrade,claim,outcome,validateOwner,validateBinding,validateRemote,matchesConfig,config};

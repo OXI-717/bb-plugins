@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {allowsAgentRead, projectIdSchema, threadIdSchema, type RemoteConfig} from './configuration.ts';
 
 import type {Binding} from './bindings.ts';
-import {inspectSendOrigin,type Notice} from './send-origin.ts';
+import {inspectWriteOrigin} from './write-origin.ts';
 import {sendMode,sendText,type SendMessageInput} from './send-contract.ts';
 import {SEND_APPROVAL_RENDERER, STOP_APPROVAL_RENDERER, stopApprovalAnswer, stopApprovalTarget as destinationSchema} from './approval-contract.ts';
 const keySchema = z.uuidv4().transform(key => key.toLowerCase());
@@ -27,7 +27,7 @@ type Dependencies = {
   select(serverId: string): Promise<RemoteConfig>;
   verifyTarget(config: RemoteConfig, target: Destination, signal: AbortSignal, relayThreadId?: string): Promise<string>;
   attach(target: Destination, context: PluginAgentToolContext): Promise<Binding | undefined>;
-  sendPolicySignal(): AbortSignal;
+  writePolicySignal(): AbortSignal;
   send(config: RemoteConfig, input: SendMessageInput, signal: AbortSignal): Promise<'sent' | 'queued' | 'uncertain'>;
   stop(config: RemoteConfig, threadId: string, signal: AbortSignal): Promise<boolean>;
 };
@@ -43,11 +43,11 @@ const outcomes = {
   unverified: 'The destination or current grant could not be verified.',
   attach_unavailable: 'Automatic attach requires a separate agent read grant and a verified watcher baseline. Use autoAttach=false to opt out.',
   approval_unavailable: 'BB could not open or validate the native approval form.',
-  approval_denied: 'The owner denied the request.',
+  approval_denied: 'The approval was denied.',
   approval_cancelled: 'BB cancelled the approval request.',
   relay_unavailable: 'Configure and verify an existing relay thread in the selected remote project, distinct from the target.',
   origin_unverified: 'The current local root and its message author could not be verified.',
-  origin_notified: 'This owner received or may receive an attach notification. Start a fresh local thread directly to send again.',
+  origin_notified: 'This thread received or may receive an attach notification. Start a fresh local thread directly to use federation actions again.',
   sent: 'BB accepted the agent message for delivery.',
   queued: 'BB queued the agent message.',
   inactive: 'The selected thread has no active turn.',
@@ -84,28 +84,27 @@ export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
     return null;
   });
 
-  const getBarrier = (threadId:string) => db.prepare('SELECT nonce FROM federation_send_barriers WHERE ownerThreadId=?').get(threadId) as {nonce:string|null} | undefined;
-  const getNotices = (threadId:string) => db.prepare('SELECT nonce,delivery,messageSeq FROM federation_send_notices WHERE ownerThreadId=? LIMIT 5').all(threadId) as Array<Notice & {delivery:string|null}>;
+  const barrier = db.prepare('SELECT 1 FROM federation_write_barriers WHERE ownerThreadId=?');
   const markDispatch = db.prepare("UPDATE federation_action_audit SET outcome='dispatching' WHERE attempt=?");
   const checkBinding = db.prepare(`SELECT 1 FROM federation_bindings
     WHERE localOwnerThreadId=? AND ownerProjectId=? AND serverId=? AND projectId=? AND remoteThreadId=?
       AND bindingEpoch=? AND configFingerprint=? AND capability='supported'`);
-  const admitSend = db.transaction((owner: Owner, binding: Binding | undefined, attempt: string, approvedBarrier?:string) => {
-    if (getBarrier(owner.threadId)?.nonce !== approvedBarrier) return 'origin_notified';
+  const admitWrite = db.transaction((owner: Owner, binding: Binding | undefined, attempt: string) => {
+    if (barrier.get(owner.threadId)) return 'origin_notified';
     if (binding && !checkBinding.get(owner.threadId, owner.projectId, binding.serverId, binding.projectId,
         binding.remoteThreadId, binding.bindingEpoch, binding.configFingerprint)) return 'attach_unavailable';
     markDispatch.run(attempt);
     return null;
   });
 
-  async function approve(action: Action, input: Destination, owner: Owner, signal: AbortSignal, afterNotification=false): Promise<Outcome | null> {
+  async function approve(action: Action, input: Destination, owner: Owner, signal: AbortSignal): Promise<Outcome | null> {
     try {
       const {serverId, projectId, threadId} = input;
       const result = await bb.ui.requestInput({
         threadId:owner.threadId,
         rendererId:action==='stop' ? STOP_APPROVAL_RENDERER : SEND_APPROVAL_RENDERER,
         title:action==='stop' ? 'Stop a remote BB turn' : 'Send to a remote BB thread',
-        payload:{serverId, projectId, threadId,...(afterNotification?{afterNotification:true}:{})},
+        payload:{serverId, projectId, threadId},
         timeoutMs:120_000,
       }, {signal});
       if (result.outcome === 'cancelled' || signal.aborted) return 'approval_cancelled';
@@ -113,70 +112,6 @@ export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
       if (!answer.success) return 'approval_unavailable';
       return answer.data.decision === 'approve' ? null : 'approval_denied';
     } catch { return signal.aborted ? 'approval_cancelled' : 'approval_unavailable'; }
-  }
-
-  async function send(config: RemoteConfig, input: z.infer<typeof sendSchema>, owner: Owner, ctx: PluginAgentToolContext, attempt: string): Promise<Outcome> {
-    const relayThreadId = config.relayThreadId;
-    const barrier = getBarrier(owner.threadId);
-    let notices: Notice[] = [];
-    if (barrier) {
-      const entries = getNotices(owner.threadId);
-      if (!barrier.nonce || entries.length===0 || entries.length>4 || entries.some(entry=>entry.delivery!=='sent'&&entry.delivery!=='queued'))
-        return 'origin_notified';
-      notices = entries;
-    }
-    if (input.autoAttach && !allowsAgentRead(config,'read')) return 'attach_unavailable';
-    if (!relayThreadId || relayThreadId === input.threadId) return 'relay_unavailable';
-
-    const policySignal = deps.sendPolicySignal();
-    const signal = AbortSignal.any([ctx.signal,policySignal]);
-    const current = async () => {
-      const selected = await deps.select(input.serverId);
-      signal.throwIfAborted();
-      if (JSON.stringify(config) !== JSON.stringify(selected)) throw Error('Scope changed');
-    };
-    const readOrigin = async () => {
-      try { return await inspectSendOrigin(bb.sdk.threads.events, owner.threadId, AbortSignal.any([signal,AbortSignal.timeout(10_000)]),notices); }
-      catch { return null; }
-    };
-    const origin = await readOrigin();
-    if (!origin) return barrier?'origin_notified':'origin_unverified';
-    const verify = async () => {
-      await deps.validateOwner(ctx);
-      await current();
-      await deps.verifyTarget(config, input, AbortSignal.any([signal,AbortSignal.timeout(20_000)]), relayThreadId);
-      await current();
-    };
-    try { await verify(); } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
-    if (config.requireApproval || barrier) {
-      const problem = await approve('send',input,owner,signal,!!barrier);
-      if (problem) return problem;
-    }
-
-    let binding: Binding | undefined;
-    if (input.autoAttach) {
-      const {serverId,projectId,threadId}=input;
-      try { binding = await deps.attach({serverId,projectId,threadId},{...ctx,signal}); }
-      catch { return 'attach_unavailable'; }
-      if (!binding) return 'attach_unavailable';
-    }
-    try {
-      await verify();
-      if (await readOrigin() !== origin) return 'origin_unverified';
-      // Re-read the owner policy after network and provenance reads.
-      await current();
-    } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
-
-    // Admission and notification claims use transactions on the same database. No await before host
-    // submission. A later notice cannot have caused this admitted action.
-    const rejected = admitSend(owner,binding,attempt,barrier?.nonce??undefined);
-    if (rejected) return rejected;
-    try {
-      return await deps.send(config,{
-        threadId:input.threadId, relayThreadId, text:input.text, mode:input.mode,
-        originServerId, originThreadId:owner.threadId, hop:1,
-      },signal);
-    } catch { return 'uncertain'; }
   }
 
   async function preflight(action: Action, raw: unknown, ctx: PluginAgentToolContext, attempt: string): Promise<Outcome> {
@@ -191,31 +126,73 @@ export function registerAgentActions(bb: BbPluginApi, deps: Dependencies) {
     try { config = await deps.select(input.serverId); } catch { return 'denied'; }
     if (!config.enabled || config.projectId !== input.projectId || !config.permissions.includes(action)) return 'denied';
     if (ctx.signal.aborted) return 'cancelled';
+    if (barrier.get(owner.threadId)) return 'origin_notified';
     const prior = claim(owner, action, input, attempt);
     if (prior) return prior;
-    if (validatedSend?.success) return send(config,validatedSend.data,owner,ctx,attempt);
+
+    const message = validatedSend?.success ? validatedSend.data : undefined;
+    const relayThreadId = message ? config.relayThreadId : undefined;
+    if (message?.autoAttach && !allowsAgentRead(config,'read')) return 'attach_unavailable';
+    if (message && (!relayThreadId || relayThreadId === input.threadId)) return 'relay_unavailable';
+    const signal = AbortSignal.any([ctx.signal, deps.writePolicySignal()]);
+    async function current() {
+      const selected = await deps.select(input.serverId);
+      signal.throwIfAborted();
+      if (JSON.stringify(config) !== JSON.stringify(selected)) throw Error('Scope changed');
+    }
+    async function readOrigin(allowCompleted: boolean) {
+      try {
+        return await inspectWriteOrigin(bb.sdk.threads.events, owner.threadId,
+          AbortSignal.any([signal, AbortSignal.timeout(10_000)]), allowCompleted);
+      } catch { return null; }
+    }
     async function verify() {
       await deps.validateOwner(ctx);
-      const current = await deps.select(input.serverId);
-      if (JSON.stringify(config) !== JSON.stringify(current)) throw Error('Scope changed');
-      return deps.verifyTarget(config, input, AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)]));
+      await current();
+      const status = await deps.verifyTarget(config, input, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), relayThreadId);
+      await current();
+      return status;
     }
+
+    const origin = await readOrigin(false);
+    if (!origin) return 'origin_unverified';
     let status: string;
     try { status = await verify(); } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
-    if (ctx.signal.aborted) return 'cancelled';
-    if (status !== 'active') return 'inactive';
+    if (!message && status !== 'active') return 'inactive';
+    if (barrier.get(owner.threadId)) return 'origin_notified';
     if (config.requireApproval) {
-      const problem = await approve('stop',input,owner,ctx.signal);
+      const problem = await approve(action,input,owner,signal);
       if (problem) return problem;
-      try { status = await verify(); } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
-      if (status !== 'active') return 'inactive';
     }
-    if (ctx.signal.aborted) return 'cancelled';
-    // Terminal one-hop control: this endpoint supplies no prompt, sender
-    // impersonation, or onward route. Claim before handing off to transport.
-    markDispatch.run(attempt);
-    try { return await deps.stop(config, input.threadId, ctx.signal) ? 'requested' : 'uncertain'; }
-    catch { return 'uncertain'; }
+
+    let binding: Binding | undefined;
+    if (message?.autoAttach) {
+      const {serverId,projectId,threadId}=input;
+      try { binding = await deps.attach({serverId,projectId,threadId},{...ctx,signal}); }
+      catch { return 'attach_unavailable'; }
+      if (!binding) return 'attach_unavailable';
+    }
+    try {
+      if (config.requireApproval || binding) status = await verify();
+      if (!message && status !== 'active') return 'inactive';
+      if (await readOrigin(config.requireApproval) !== origin) return 'origin_unverified';
+      // Read the current grant again after the last remote and origin checks.
+      await current();
+    } catch { return ctx.signal.aborted ? 'cancelled' : 'unverified'; }
+
+    // Notification claims and write admission serialize on the same DB.
+    // No await separates admission from host submission for either action.
+    const rejected = admitWrite(owner,binding,attempt);
+    if (rejected) return rejected;
+    try {
+      if (message && relayThreadId) {
+        return await deps.send(config,{
+          threadId:input.threadId, relayThreadId, text:message.text, mode:message.mode,
+          originServerId, originThreadId:owner.threadId, hop:1,
+        },signal);
+      }
+      return await deps.stop(config,input.threadId,signal) ? 'requested' : 'uncertain';
+    } catch { return 'uncertain'; }
   }
 
   for (const [action, parameters, description] of [

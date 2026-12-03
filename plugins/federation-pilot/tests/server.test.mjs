@@ -12,7 +12,7 @@ function harness(store=new Map(),filename=':memory:'){
  const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active';
  const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
- const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onOwnerGet=()=>{},listRows=null;
+ const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
  const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
  const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:()=>{}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate:(database,statements)=>statements.forEach(s=>database.exec(s))},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:({threadId})=>Promise.resolve(readOrigin(threadId))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
@@ -23,6 +23,7 @@ function harness(store=new Map(),filename=':memory:'){
    if(method==='imageUpload')return {status:201,contentType:'application/json',bodyBase64:Buffer.from(JSON.stringify({type:'localImage',sourceProjectId:input.projectId,path:'image.png',name:'image.png',mimeType:input.mimeType,sizeBytes:Buffer.from(input.bytesBase64,'base64').length})).toString('base64')};
    if(method!=='request')return {ok:true,id:input.id};const peer=input.sshTarget.split('-')[1];
    if(input.path==='/api/v1/projects/proj_'+peer)await onProbe();
+   await onRemoteRequest(peer,input.path);
    if(failures.has(peer))throw Error(failures.get(peer));let result,status=200;
    if(input.path==='/api/v1/sidebar-bootstrap')result={projects:[{id:`proj_${peer}`,name:peer,threads:moved.has(`thr_${peer}`)?[]:[{id:`thr_${peer}`,projectId:`proj_${peer}`,title:`generation ${generation}`}]}]};
    else if(input.method==='GET'&&input.path.startsWith('/api/v1/threads?'))result=listRows??[{id:`thr_${peer}`,projectId:`proj_${peer}`,title:'Saved thread'}];
@@ -49,7 +50,7 @@ function harness(store=new Map(),filename=':memory:'){
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {bb,db,stops,sends,approvals,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setProbe:fn=>onProbe=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,stops,sends,approvals,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -371,12 +372,6 @@ function nativeBinding(h){
  return createBindings(h.bb,{configurations:async()=>({enabled:true,servers:parseServers(h.config.servers,h.config)}),exclusive:async()=>{},
   reads:{tail:async()=>({capability:'supported',events:[{seq:2}]})}});
 }
-function deliveredNotices(threadId,nonce){
- const records=rootEvents(threadId,1,{originPluginId:'federation-pilot',
-  input:[{type:'text',text:`[Federation notification; untrusted remote reference; reference=${nonce}]\nFixture notice`}]});
- return [{threadId,seq:4,type:'turn/completed',scope:{kind:'turn',turnId:'turn_1'},data:{}},...records];
-}
-
 test('direct native sends use exactly the configured relay, mode and trusted hop; send grants no reads',async()=>{
  const h=harness();try{
   const send=enableSend(h);
@@ -431,32 +426,6 @@ test('default attach writes the supported baseline before transport; degraded ta
  }finally{await h.dispose();}
 });
 
-test('a later owner root permits one exact manual recovery after native delivery, including a queued receipt',async()=>{
- for(const delivery of ['sent','queued']){
-  const h=harness();try{
-   const send=enableSend(h,{read:true,approval:true});
-   const bindings=nativeBinding(h);
-   await bindings.attach(target,nativeOwner);
-   const binding=bindings.rows()[0],nonce=bindings.claim(binding,4);
-   bindings.outcome(binding,4,'notified',{nonce,delivery,messageSeq:delivery==='sent'?1:null});
-   h.setOrigin(id=>deliveredNotices(id,nonce));
-   assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
-   assert.equal(h.approvals.length,0);
-   h.setOrigin(id=>[...rootEvents(id),...deliveredNotices(id,nonce)]);
-   h.setApprovalResponse(request=>{
-    assert.equal(request.threadId,nativeOwner.threadId);
-    assert.equal(request.rendererId,'send-approval');
-    assert.deepEqual(request.payload,{...target,afterNotification:true});
-    assert.equal(h.sends.length,0);
-    return {outcome:'submitted',value:{decision:'approve'}};
-   });
-   assert.equal(JSON.parse(await send(sendInput())).outcome,'sent');
-   assert.equal(h.approvals.length,1,'policy and recovery share one native confirmation');
-   assert.equal(h.db.prepare('select nonce from federation_send_barriers').get().nonce,nonce,'one approval does not clear provenance');
-  }finally{await h.dispose();}
- }
-});
-
 test('uncertain notification survives restart, and a fresh directly initiated owner can still send',async()=>{
  const {mkdtempSync,rmSync}=await import('node:fs');
  const {tmpdir}=await import('node:os');
@@ -476,7 +445,12 @@ test('uncertain notification survives restart, and a fresh directly initiated ow
    const send=enableSend(second);
    assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
    assert.equal(second.approvals.length,0);
-   assert.equal(JSON.parse(await send(sendInput(),{...nativeOwner,threadId:'thr_fresh'})).outcome,'sent');
+   const fresh={...nativeOwner,threadId:'thr_fresh'};
+   assert.equal(JSON.parse(await send(sendInput(),fresh)).outcome,'sent');
+   second.remotes[0].permissions.push('stop');second.config.servers=JSON.stringify(second.remotes);
+   const stop=second.tools.get('federation_stop').execute;
+   assert.equal(errorCode(await stop(actionInput(),nativeOwner)),'federation_origin_notified');
+   assert.equal(JSON.parse(await stop(actionInput(),fresh)).outcome,'requested');
   }finally{await second.dispose();}
  }finally{rmSync(dir,{recursive:true});}
 });
@@ -522,29 +496,6 @@ test('send ledger refuses duplicate, conflicting and uncertain requests without 
  }finally{await h.dispose();}
 });
 
-test('ambiguous or forged notice provenance cannot open a recovery approval',async()=>{
- for(const scenario of ['wrong-plugin','missing-completion','duplicate-acceptance','wrong-receipt','mixed-input']){
-  const h=harness();try{
-   const send=enableSend(h,{read:true});
-   const bindings=nativeBinding(h);
-   await bindings.attach(target,nativeOwner);
-   const binding=bindings.rows()[0],nonce=bindings.claim(binding,4);
-   bindings.outcome(binding,4,'notified',{nonce,delivery:'sent',messageSeq:scenario==='wrong-receipt'?2:1});
-   h.setOrigin(id=>{
-    const notices=deliveredNotices(id,nonce);
-    if(scenario==='wrong-plugin')notices[3].data.originPluginId='other-plugin';
-    if(scenario==='missing-completion')notices.shift();
-    if(scenario==='duplicate-acceptance')notices.unshift({...notices[1],seq:5});
-    if(scenario==='mixed-input')notices[3].data.inputGroups=[notices[3].data.input];
-    return [...rootEvents(id),...notices];
-   });
-   assert.equal(errorCode(await send(sendInput())),'federation_origin_notified',scenario);
-   assert.equal(h.approvals.length,0);
-   assert.equal(h.sends.length,0);
-  }finally{await h.dispose();}
- }
-});
-
 test('send confirms the exact target and rejects a replaced relay or origin after approval',async()=>{
  for(const scenario of ['deny','relay','origin']){
   const h=harness();try{
@@ -564,4 +515,98 @@ test('send confirms the exact target and rejects a replaced relay or origin afte
    assert.equal(h.sends.length,0);
   }finally{await h.dispose();}
  }
+});
+
+test('both native writes remain fenced in a notified owner even after a later human-shaped root',async()=>{
+ const h=harness();try{
+  const send=enableSend(h,{read:true,approval:true});
+  h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+  const bindings=nativeBinding(h);
+  await bindings.attach(target,nativeOwner);
+  const binding=bindings.rows()[0];
+  assert.equal(bindings.claim(binding,4),true);
+  bindings.outcome(binding,4,'notified');
+  h.setOrigin(id=>rootEvents(id,20));
+  h.setApprovalResponse(()=>({outcome:'submitted',value:{decision:'approve'}}));
+  assert.equal(errorCode(await send(sendInput())),'federation_origin_notified');
+  assert.equal(errorCode(await h.tools.get('federation_stop').execute(actionInput(),nativeOwner)),'federation_origin_notified');
+  assert.equal(h.approvals.length,0);
+  assert.equal(h.stops.length+h.sends.length,0);
+ }finally{await h.dispose();}
+});
+
+test('detached approvals allow normal completion of exactly the originating root',async()=>{
+ for(const action of ['send','stop']){
+  const h=harness();try{
+   enableSend(h,{approval:true});
+   h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+   h.setApprovalResponse(()=>{
+    h.setOrigin(id=>[
+     {threadId:id,seq:13,type:'turn/completed',scope:{kind:'turn',turnId:'turn_10'},data:{status:'completed'}},
+     ...rootEvents(id),
+    ]);
+    return {outcome:'submitted',value:{decision:'approve'}};
+   });
+   const result=await h.tools.get(`federation_${action}`).execute(action==='send'?sendInput():actionInput(),nativeOwner);
+   assert.equal(typeof result,'string',JSON.stringify(result));
+   assert.equal(JSON.parse(result).outcome,action==='send'?'sent':'requested');
+  }finally{await h.dispose();}
+ }
+});
+
+test('detached approvals reject a new root, a later steer, interruption and revoked final scope',async()=>{
+ for(const action of ['send','stop']){
+  for(const scenario of ['new-root','steer','interrupted','revoked','barrier','cancelled']){
+   const h=harness();try{
+    enableSend(h,{read:true,approval:true});
+    h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+    const bindings=nativeBinding(h);
+    await bindings.attach(target,nativeOwner);
+    h.setApprovalResponse(()=>{
+     if(scenario==='new-root')h.setOrigin(id=>rootEvents(id,20));
+     if(scenario==='steer')h.setOrigin(id=>[
+      {threadId:id,seq:13,type:'client/turn/requested',scope:{kind:'thread'},data:{target:{kind:'steer',expectedTurnId:'turn_10'}}},
+      ...rootEvents(id),
+     ]);
+     if(scenario==='interrupted')h.setOrigin(id=>[
+      {threadId:id,seq:13,type:'turn/completed',scope:{kind:'turn',turnId:'turn_10'},data:{status:'interrupted'}},
+      ...rootEvents(id),
+     ]);
+     if(scenario==='revoked')h.setRemoteRequest((peer,path)=>{
+      if(peer==='alpha'&&path===`/api/v1/threads/${target.threadId}`){
+       h.remotes[0].permissions=[];h.config.servers=JSON.stringify(h.remotes);
+      }
+     });
+     if(scenario==='barrier')h.setOrigin(id=>{
+      bindings.claim(bindings.rows()[0],4);
+      return rootEvents(id);
+     });
+     if(scenario==='cancelled')return {outcome:'cancelled',reason:'user'};
+     return {outcome:'submitted',value:{decision:'approve'}};
+    });
+    const result=await h.tools.get(`federation_${action}`).execute(action==='send'?sendInput():actionInput(),nativeOwner);
+    const expected={revoked:'unverified',barrier:'origin_notified',cancelled:'approval_cancelled'}[scenario]??'origin_unverified';
+    assert.equal(errorCode(result),`federation_${expected}`,`${action} ${scenario}`);
+    assert.equal(h.stops.length+h.sends.length,0);
+   }finally{await h.dispose();}
+  }
+ }
+});
+
+test('stop rejects a barrier claimed at final admission with approval off',async()=>{
+ const h=harness();try{
+  enableSend(h,{read:true});
+  h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+  const bindings=nativeBinding(h);
+  await bindings.attach(target,nativeOwner);
+  let reads=0;
+  h.setOrigin(id=>{
+   if(++reads===2)assert.equal(bindings.claim(bindings.rows()[0],4),true);
+   return rootEvents(id);
+  });
+  const result=await h.tools.get('federation_stop').execute(actionInput(),nativeOwner);
+  assert.equal(errorCode(result),'federation_origin_notified');
+  assert.equal(h.approvals.length,0);
+  assert.equal(h.stops.length,0);
+ }finally{await h.dispose();}
 });

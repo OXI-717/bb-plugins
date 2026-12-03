@@ -1,5 +1,5 @@
 import {createElement as h, useRef, useState} from 'react';
-import {sendApprovalTarget, stopApprovalTarget} from './approval-contract.ts';
+import {stopApprovalTarget} from './approval-contract.ts';
 
 const row = {display:'flex', flexWrap:'wrap', gap:8, marginTop:12};
 const button = {
@@ -8,7 +8,7 @@ const button = {
 };
 
 function ApprovalCard({interaction, submit, cancel, action}) {
-  const target = (action==='stop'?stopApprovalTarget:sendApprovalTarget).safeParse(interaction.payload);
+  const target = stopApprovalTarget.safeParse(interaction.payload);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -30,7 +30,6 @@ function ApprovalCard({interaction, submit, cancel, action}) {
     target.success
       ? h('div', {style:{overflowWrap:'anywhere'}},
           h('p', null, action==='stop'?'Stop the current active turn on this remote BB thread?':'Send a message to this remote BB thread?'),
-          action==='send' && target.data.afterNotification && h('p',null,'This thread received a remote completion notice. Your approval allows this send only.'),
           h('p', null, `${target.data.serverId} / ${target.data.projectId} / ${target.data.threadId}`))
       : h('p', null, 'The remote target could not be verified.'),
     failed && h('p', {role:'alert'}, 'BB could not submit your decision.'),

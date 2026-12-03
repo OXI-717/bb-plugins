@@ -35,7 +35,7 @@ test('native owner context is mandatory and a second owner cannot detach a bindi
 });
 test('one atomic event claim wins even when two callers present the same event',async()=>{
  const f=fixture();await f.bindings.attach(f.remote,f.owner);const b=f.bindings.rows()[0];
- assert.match(f.bindings.claim(b,11),/^[a-f0-9-]{36}$/);assert.equal(f.bindings.claim(b,11),false);
+ assert.equal(f.bindings.claim(b,11),true);assert.equal(f.bindings.claim(b,11),false);
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM federation_notifications').get().n,1);f.db.close();
 });
 test('watcher stays idle, sends only root completion, and durable claim survives restart',async()=>{
@@ -46,8 +46,7 @@ test('watcher stays idle, sends only root completion, and durable claim survives
  const loaded=createBindings(f.bb,{configurations:async()=>({enabled:true,servers:[server]}),exclusive:async()=>{},reads:{tail:async()=>({capability:'supported',events:[{seq:10}]})}});
  const next=createWatcher(f.bb,loaded,f.request,{intervalMs:5});await delay(20);next.dispose();assert.equal(f.sent.length,1);
  assert.equal(f.db.prepare('SELECT state FROM federation_notifications').get().state,'notified');
- const notice=f.db.prepare('SELECT nonce,delivery,messageSeq FROM federation_send_notices').get();
- assert.equal(notice.delivery,'sent');assert.equal(notice.messageSeq,42);assert.ok(f.sent[0].input[0].text.includes(notice.nonce));f.db.close();
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM federation_write_barriers WHERE ownerThreadId=?').get(f.owner.threadId).n,1);f.db.close();
 });
 test('revocation and nested completion never notify',async()=>{
  const f=fixture();await f.bindings.attach(f.remote,f.owner);f.revoke();const w=createWatcher(f.bb,f.bindings,f.request,{intervalMs:5});await delay(20);w.dispose();assert.equal(f.sent.length,0);f.db.close();
@@ -165,12 +164,12 @@ test('attach with alias passes only remote identity to real strict tail reader',
 test('notification claim stores an origin barrier before local delivery, including on restart and uncertain delivery',async()=>{
  const f=fixture();try{
   await f.bindings.attach(f.remote,f.owner);
-  const nonce=f.bindings.claim(f.bindings.rows()[0],11);
-  assert.match(nonce,/^[a-f0-9-]{36}$/);
-  assert.equal(f.db.prepare('select nonce from federation_send_barriers where ownerThreadId=?').get(f.owner.threadId).nonce,nonce);
-  const barrier=()=>f.db.prepare('select nonce from federation_send_barriers where ownerThreadId=?').get(f.owner.threadId).nonce;
+  assert.equal(f.bindings.claim(f.bindings.rows()[0],11),true);
+  const barrier=()=>f.db.prepare('select markedAt from federation_write_barriers where ownerThreadId=?').get(f.owner.threadId)?.markedAt;
+  const markedAt=barrier();
+  assert.ok(Number.isSafeInteger(markedAt));
   f.bindings.outcome(f.bindings.rows()[0],11,'uncertain');
   await f.bindings.detach(f.remote,f.owner);
-  assert.equal(barrier(),nonce);
+  assert.equal(barrier(),markedAt);
  }finally{f.db.close();}
 });
