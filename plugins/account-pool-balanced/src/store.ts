@@ -1134,4 +1134,8 @@ export const QUOTA_MIGRATIONS = [
   `ALTER TABLE account_quota ADD COLUMN codex_usage_evidence_json TEXT`,
   `ALTER TABLE account_quota ADD COLUMN zai_usage_evidence_json TEXT`,
   `ALTER TABLE account_quota ADD COLUMN provider_budget_evidence_json TEXT`,
+  `CREATE TABLE pool_native_quota_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state_json TEXT NOT NULL
+  )`,
 ];

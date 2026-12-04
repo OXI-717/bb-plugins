@@ -251,14 +251,26 @@ export function createAccountPoolPlugin(
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
+    const db = bb.storage.database();
+    bb.storage.migrate(db, QUOTA_MIGRATIONS);
+    const readNativeQuota=db.prepare<[],{state_json:string}>(
+      'SELECT state_json FROM pool_native_quota_state WHERE id = 1',
+    );
+    const writeNativeQuota=db.prepare<[string]>(`
+      INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json
+    `);
     const browserHost=bb.hosts.experimental_client({contract:browserHostContract});
     const nativeQuota=new NativeQuota(
       ()=>nativeSessions.quotaTargets(),
       (target,signal)=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000,signal}),
       now,notifyNative,{
         storage:{
-          load:()=>bb.storage.kv.get('native-quota-v1'),
-          save:state=>bb.storage.kv.set('native-quota-v1',state),
+          load:async()=>{
+            const row=readNativeQuota.get();
+            return row ? JSON.parse(row.state_json) : undefined;
+          },
+          save:async state=>{writeNativeQuota.run(JSON.stringify(state));},
         },
         canCollect:()=>maintenance.nativeAdmission==='open',
         onThresholds:(events,signal)=>{
@@ -332,8 +344,6 @@ export function createAccountPoolPlugin(
       context.threadId === null
         ? hubTokens.forProject(context.hostId, context.projectId)
         : hubTokens.forThread(context.hostId, context.projectId, context.threadId);
-    const db = bb.storage.database();
-    bb.storage.migrate(db, QUOTA_MIGRATIONS);
     const quotas = new QuotaStore(db, now);
     const journal=new RequestJournal(path.join(bb.server.experimental_dataDir,'plugins',bb.pluginId,'request-metadata','recent.json'),now);
     await journal.initialize();
