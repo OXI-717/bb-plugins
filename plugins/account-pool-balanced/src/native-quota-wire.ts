@@ -1,5 +1,7 @@
 import {z} from 'zod';
 
+export const nativeQuotaMaxAgeMs = 5 * 60_000;
+
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeQuotaTargetSchema = z.object({hostId:id, executorId:id, accountId:id}).strict();
 export const nativeQuotaRowSchema = z.object({
@@ -9,7 +11,7 @@ export const nativeQuotaRowSchema = z.object({
   resetAt: z.number().int().positive().max(8_640_000_000_000_000),
 }).strict();
 export const nativeQuotaViewSchema = z.object({
-  observedAt: z.number().int().positive(),
+  observedAt: z.number().int().positive().max(8_640_000_000_000_000),
   rows: z.array(nativeQuotaRowSchema).min(1).max(128),
 }).strict();
 export const nativeQuotaReportSchema = nativeQuotaTargetSchema.extend(nativeQuotaViewSchema.shape).extend({
@@ -20,3 +22,11 @@ export const nativeQuotaReportSchema = nativeQuotaTargetSchema.extend(nativeQuot
 
 export type NativeQuotaTarget = z.infer<typeof nativeQuotaTargetSchema>;
 export type NativeQuotaView = z.infer<typeof nativeQuotaViewSchema>;
+
+export const nativeQuotaErrorSchema = z.enum(['collection-failed', 'invalid-report']);
+export const nativeQuotaStatusSchema = z.object({
+  observedAt: nativeQuotaViewSchema.shape.observedAt.nullable(),
+  stale: z.boolean(),
+  error: z.union([nativeQuotaErrorSchema, z.literal('storage-unavailable')]).nullable(),
+}).strict();
+export type NativeQuotaError = z.infer<typeof nativeQuotaErrorSchema>;

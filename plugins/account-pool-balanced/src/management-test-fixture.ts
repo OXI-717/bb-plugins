@@ -29,8 +29,11 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
         bb.rpc.register(contract, wrapped, registrationOptions);
       } },
       cli: { register(registration) {
-        bb.cli.register({ ...registration, run: (argv, context) => withGrant(async token =>
-          registration.run(['management', 'execute', '--request', JSON.stringify({ token, argv })], context)),
+        bb.cli.register({ ...registration, run: (argv, context) =>
+          argv[0] === 'status' && argv.includes('--read-only')
+            ? registration.run(argv, context)
+            : withGrant(async token =>
+              registration.run(['management', 'execute', '--request', JSON.stringify({ token, argv })], context)),
         });
       } },
     };

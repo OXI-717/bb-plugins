@@ -4,6 +4,7 @@ import {NativeAccountRow, NativeAccountSettings, nativePriority} from './native-
 import {AccountListRow, AccountRowStatus, QuotaEmpty, SettingsBadge} from './account-list-row';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './pool-update-panel';
 import type { NativeAccounts } from "./src/native-accounts.js";
+import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
 import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
@@ -111,7 +112,7 @@ type DialogState =
 const THREAD_ACCOUNT_STATE={ready:'готов',exhausted:'лимит исчерпан',held:'придержан провайдером',disabled:'выключен',error:'ошибка'} as const;
 type ConfigField = Exclude<
   keyof AccountPoolConfig,
-  "pinnedFailover" | "claudeRequestStartIntervalMs" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
+  "pinnedFailover" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
 >;
 
 const PROVIDERS: Array<{
@@ -590,23 +591,47 @@ function QuotaValue({
   );
 }
 
-function ManagedNativeQuota({quota, compact = false}: {
-  quota: NonNullable<NativeAccounts['accounts'][number]['quota']>;
+function ManagedNativeQuota({quota, status, compact = false}: {
+  quota: NativeAccounts['accounts'][number]['quota'];
+  status: NativeAccounts['accounts'][number]['quotaStatus'];
   compact?: boolean;
 }) {
-  const rows = compact ? ['fiveHour','weekly'].flatMap(window => {
-    const row = quota.rows.filter(item => item.window === window)
-      .sort((a,b) => a.remainingPercent - b.remainingPercent || a.resetAt - b.resetAt)[0];
+  const expiry = quota ? quota.observedAt + nativeQuotaMaxAgeMs : null;
+  const rows = quota?.rows ?? [];
+  const lastReset = Math.max(expiry ?? 0, ...rows.map(row=>row.resetAt));
+  const now = useResetClock(lastReset || null);
+  const visible = compact ? ['fiveHour','weekly'].flatMap(window => {
+    const row = rows.filter(item => item.window === window)
+      .sort((a,b) => Number(a.resetAt <= now) - Number(b.resetAt <= now)
+        || a.remainingPercent - b.remainingPercent || a.resetAt - b.resetAt)[0];
     return row ? [row] : [];
-  }) : quota.rows;
-  return <div className="mt-1 flex flex-wrap gap-1">{rows.map(row => {
-    const key = JSON.stringify([row.group, row.window]);
-    const window = row.window === 'fiveHour' ? '5 часов' : '7 дней';
-    return <QuotaValue key={key} refreshing={false} slot={{
-      key, label: compact ? window : `${window} · ${row.group}`,
-      utilization: 1 - row.remainingPercent / 100, resetAt: row.resetAt, limit: 1, status: null,
-    }} />;
-  })}</div>;
+  }) : rows;
+  const observedAt = quota?.observedAt ?? null;
+  const stale = observedAt !== null && (status?.stale || (expiry !== null && now >= expiry)
+    || visible.some(row=>row.resetAt<=now));
+  const error = status?.error === 'collection-failed' ? 'Не удалось получить свежие квоты'
+    : status?.error === 'invalid-report' ? 'Исполнитель вернул некорректный снимок квот'
+      : status?.error === 'storage-unavailable' ? 'Хранилище квот недоступно' : null;
+  return <div className="mt-1">
+    <div className="flex flex-wrap gap-1">{visible.map(row => {
+      const key = JSON.stringify([row.group, row.window]);
+      const window = row.window === 'fiveHour' ? '5 часов' : '7 дней';
+      const historic = (expiry !== null && now >= expiry) || row.resetAt<=now;
+      return <QuotaValue key={key} refreshing={false} slot={{
+        key, label: `${compact ? window : `${window} · ${row.group}`}${historic ? ' · устарело' : ''}`,
+        utilization: 1 - row.remainingPercent / 100, resetAt: row.resetAt, limit: 1, status: null,
+      }} />;
+    })}</div>
+    <div className="text-2xs text-muted-foreground">
+      {observedAt === null ? error ?? 'Ждём первый снимок квот' : <>
+        {stale ? 'Устаревший снимок' : 'Обновлено'}{' '}
+        <time dateTime={new Date(observedAt).toISOString()}>{new Intl.DateTimeFormat('ru-RU',{
+          dateStyle:'short',timeStyle:'short',timeZone:POOL_TIME_ZONE,
+        }).format(observedAt)} МСК</time>
+        {error && <> · {error}</>}
+      </>}
+    </div>
+  </div>;
 }
 
 const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
@@ -1781,13 +1806,13 @@ function UnlockedAccountPoolSettings() {
                     <NativeAccountRow
                       canEditPriority={!!nativeAccounts?.selectionRevision}
                       account={account}
-                      quota={account.quota && <ManagedNativeQuota quota={account.quota} compact />}
+                      quota={(account.quota || account.quotaStatus) && <ManagedNativeQuota quota={account.quota} status={account.quotaStatus} compact />}
                       expanded={nativeSettings === account.accountId}
                       open={() => setNativeSettings(current => current === account.accountId ? null : account.accountId)}
                     />
                     {nativeSettings === account.accountId && nativeAccounts?.selectionRevision && (
                       <section id={`pool-native-${account.accountId}`} aria-label={account.label ?? "Google Antigravity"} className="pool-settings pool-account-card mb-3">
-                        {account.quota && <ManagedNativeQuota quota={account.quota} />}
+                        {(account.quota || account.quotaStatus) && <ManagedNativeQuota quota={account.quota} status={account.quotaStatus} />}
                         <NativeAccountSettings account={account} revision={nativeAccounts.selectionRevision}
                           loadProjects={() => rpc.call("projects.list", null)}
                           save={async input => { await rpc.call("native.updateAccount", input); await refreshNative(); }}

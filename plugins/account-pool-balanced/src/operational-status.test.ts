@@ -6,6 +6,7 @@ import type {NativeSessions} from './native-sessions.js';
 
 it('projects cached quota numbers and opaque IDs while excluding arbitrary provider text',async()=>{
   const now=1_800_000_000_000;
+  let sampledAt=now;
   const accountId='11111111-1111-4111-8111-111111111111';
   const account:Account={id:accountId,provider:'opencode-go',kind:'api-key',label:'private@example.invalid',
     email:'private@example.invalid',accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:true,autopilotAllowed:false,
@@ -25,11 +26,11 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
       {group:'display@example.invalid',window:'fiveHour',remainingPercent:90,resetAt:now+500},
       {group:'display@example.invalid',window:'weekly',remainingPercent:70,resetAt:now+1000},
     ]}));
-  const nativeQuota=new NativeQuota(async()=>[target],collect,()=>now);
+  const nativeQuota=new NativeQuota(async()=>[target],collect,()=>sampledAt);
   const read=(provider:Account['provider']=account.provider, observation=quota)=>readOperationalStatus({
     accounts:{list:async()=>[{...account,provider}]},quotas:{get:()=>observation},
     nativeSessions:{accounts:async()=>native,quotaTargets:async()=>[{...target,label:'private@example.invalid'}]},nativeQuota,
-    now:()=>now,httpInFlight:()=>2,nativeAdmission:()=>'open',
+    now:()=>sampledAt,httpInFlight:()=>2,nativeAdmission:()=>'open',
   });
   expect((await read()).native.accounts[0].windows).toEqual([]);
   expect(collect).not.toHaveBeenCalled();
@@ -40,9 +41,9 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
     {windowMinutes:43_200,remainingPercent:75,resetAt:now+1000,observedAt:now},
   ]}]);
   expect(status.native.accounts[0]).toEqual({accountId:'google-one',taskCapacity:1,catalogCapacity:1,
-    active:0,queued:0,uncertain:0,leases:[],windows:[
-      {windowMinutes:300,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:90,resetAt:now+500,observedAt:now},
-      {windowMinutes:10_080,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:70,resetAt:now+1000,observedAt:now},
+    active:0,queued:0,uncertain:0,leases:[],quotaStatus:{observedAt:now,stale:false,error:null},windows:[
+      {windowMinutes:300,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:90,resetAt:now+500,observedAt:now,stale:false},
+      {windowMinutes:10_080,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:70,resetAt:now+1000,observedAt:now,stale:false},
     ]});
   expect(JSON.stringify(status)).not.toMatch(/example\.invalid|arbitrary text|private provider body|configuration-fingerprint/);
   const fiveHour={...quota.limitWindows[0],windowMinutes:60,slot:'primary' as const};
@@ -56,5 +57,10 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
     windows:[globalWeek,{...globalWeek,id:'family:opus',remainingPercent:10}],
   }});
   expect(claude.accounts[0].windows.find(window=>window.windowMinutes===10_080)?.remainingPercent).toBe(80);
+  sampledAt+=300_000;
+  expect((await read()).native.accounts[0]).toMatchObject({
+    quotaStatus:{observedAt:now,stale:true,error:null},
+    windows:[{remainingPercent:90,stale:true},{remainingPercent:70,stale:true}],
+  });
   expect(collect).toHaveBeenCalledOnce();
 });

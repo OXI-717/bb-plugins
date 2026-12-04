@@ -113,12 +113,13 @@ export function registerUsageSource(bb: BbPluginApi, hub: AccountPoolHub, privat
         if(resourceId.startsWith('managed-agy:') && nativeQuota){
           const candidates = (await nativeQuota.inventory()).filter(candidate => nativeId(candidate.accountId)===resourceId);
           if(!candidates.length)throw Error('Usage resource no longer exists.');
-          await nativeQuota.refreshAccount(candidates,refresh);
+          await nativeQuota.refreshAccount(candidates,refresh).catch(()=>{});
           const current=(await nativeQuota.inventory()).filter(candidate => nativeId(candidate.accountId)===resourceId);
           if(!current.length)throw Error('Usage resource no longer exists.');
           const value=nativeQuota.readAccount(current);
+          const {status}=nativeQuota.statusAccount(current);
           const fields={accountEmail:null,planLabel:null,plan:null};
-          return {accountKey:null,observedAt:value?.observedAt??null,usage:value?{...fields,status:'ok' as const,
+          return {accountKey:null,observedAt:status.observedAt,usage:value?{...fields,status:'ok' as const,
             windows:value.rows.map(row=>({
               kind:row.window==='fiveHour'?'five-hour' as const:'weekly' as const,
               id:JSON.stringify([row.group,row.window]),
@@ -127,7 +128,13 @@ export function registerUsageSource(bb: BbPluginApi, hub: AccountPoolHub, privat
               resetsAt:new Date(row.resetAt).toISOString(),
               model:row.group,cost:null,
             })),
-          }:{...fields,status:'error' as const,message:'No current quota from the managed Antigravity host.'}};
+          }:{...fields,status:'error' as const,message:status.error==='invalid-report'
+            ? 'The managed Antigravity host returned an invalid quota report.'
+            : status.error==='collection-failed'
+              ? 'The managed Antigravity quota refresh failed.'
+              : status.error==='storage-unavailable'
+                ? 'Managed Antigravity quota storage is unavailable.'
+                : 'No current quota from the managed Antigravity host.'}};
         }
         const account = (await hub.status()).accounts.find(account => account.id === resourceId);
         if (!account?.enabled) throw new Error("Usage resource no longer exists.");

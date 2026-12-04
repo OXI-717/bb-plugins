@@ -1,6 +1,6 @@
-import {createHash} from 'node:crypto';
 import type {AccountQuota, PoolProvider} from './contracts.js';
-import type {NativeQuota} from './native-quota.js';
+import {quotaGroupId, type NativeQuota} from './native-quota.js';
+import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
 import type {NativeSessions} from './native-sessions.js';
 import type {AccountStore, QuotaStore} from './store.js';
 
@@ -35,7 +35,7 @@ export async function readOperationalStatus(input: {
   accounts: Pick<AccountStore,'list'>;
   quotas: Pick<QuotaStore,'get'>;
   nativeSessions: Pick<NativeSessions,'accounts'|'quotaTargets'>;
-  nativeQuota: Pick<NativeQuota,'readAccount'>;
+  nativeQuota: Pick<NativeQuota,'statusAccount'|'recentAlerts'>;
   now: () => number;
   httpInFlight: () => number;
   nativeAdmission: () => 'open'|'paused'|'draining'|'sealed';
@@ -51,8 +51,9 @@ export async function readOperationalStatus(input: {
     native:{
       managed:native.managed,
       admission:input.nativeAdmission(),
+      quotaAlerts:input.nativeQuota.recentAlerts(targets),
       accounts:native.accounts.map(account=>{
-        const quota=input.nativeQuota.readAccount(targets.filter(target=>target.accountId===account.accountId));
+        const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
           taskCapacity:account.maxConcurrentSessions??1,
@@ -65,9 +66,11 @@ export async function readOperationalStatus(input: {
             threadId:lease.threadId??null,phase:lease.phase,kind:lease.kind,ageMs:lease.ageMs,
             waitReason:lease.waitReason??null,
           })),
+          quotaStatus:status,
           windows:quota?.rows.map(row=>({
             windowMinutes:row.window==='fiveHour'?300:10_080,
-            groupId:createHash('sha256').update(row.group).digest('hex').slice(0,16),
+            groupId:quotaGroupId(row.group),
+            stale:row.resetAt<=sampledAt || quota.observedAt+nativeQuotaMaxAgeMs<=sampledAt,
             remainingPercent:row.remainingPercent,resetAt:row.resetAt,observedAt:quota.observedAt,
           }))??[],
         };

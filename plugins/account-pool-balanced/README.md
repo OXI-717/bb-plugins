@@ -14,6 +14,27 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+## Managed Antigravity quota
+
+Pooler refreshes native quota through each enrolled account's existing catalog
+admission and the official CLI quota command, even when nobody opens settings.
+The default interval is 210 seconds. Use `bb pool config set nativeQuotaRefreshSeconds 240`
+with the existing configuration grant to select an interval from 180 to 240 seconds.
+During maintenance, Pooler skips new collection requests.
+
+The native settings card and `bb pool status --read-only --json` retain the
+last accepted value and its observation and reset times. Check `quotaStatus`
+and each window's `stale` flag before using it. After five minutes or the
+window's reset, the last reading is historical. A failed refresh records a
+fixed failure category. Provider Usage shows only current windows.
+
+`native.quotaAlerts` contains up to 100 recent events for current windows at
+70%, 85%, and 90% used, deduplicated by account, model group, window, reset time,
+and threshold across plugin reloads. The optional BB Push Notifications plugin
+gets one best-effort notification per observation with newly crossed levels.
+Already recorded events remain deduplicated if shutdown or account disablement
+interrupts push delivery. This telemetry does not take part in admission or enable disabled executors.
+
 # Recovering a native lease
 
 Use **Check process and release** in Pooler settings, or run

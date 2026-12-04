@@ -599,3 +599,111 @@ it('serves bounded queue diagnostics and generated correlations on the ordinary 
     expect(parsed.accounts[0]!.leases!.map(lease=>lease.kind)).toEqual(['task','task']);
   }finally{await host.harness.lifecycle.dispose();}
 });
+
+it('collects quota on its background service, publishes read-only windows and coalesces alerts into one BB push',async()=>{
+  const now=1_800_000_000_000;
+  const target={accountId:'quota-account',executorId:'quota-executor',hostId:'fixture-host'};
+  const rows=[
+    {group:'fixture models',window:'fiveHour',remainingPercent:9,resetAt:now+60_000},
+    {group:'fixture models',window:'weekly',remainingPercent:64,resetAt:now+86_400_000},
+  ];
+  const notify=vi.fn(async()=>({ok:true,channels:['mobile']}));
+  const host=createFakePluginHost({
+    pluginId:'account-pool',
+    sdk:{hosts:{list:async()=>[{id:target.hostId,name:'Fixture'}]},plugins:{callRpc:notify}},
+    experimental_callHostRpc:async({method,input,hostId})=>{
+      expect(method).toBe('nativeQuota');
+      expect(input).toEqual(target);
+      expect(hostId).toBe(target.hostId);
+      return {...target,schema:'oxi/native-account-quota/1',observedAt:now,rows};
+    },
+  });
+  const {behavior,inspection,lifecycle}=host.harness;
+  let service:ReturnType<typeof behavior.runService>|undefined;
+  try {
+    await createAccountPoolPlugin({now:()=>now,fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    const executor={id:target.executorId,accountId:target.accountId,hostId:target.hostId,callerIds:[target.hostId],
+      catalogCallerIds:['catalog-client'],projectIds:['fixture-project'],enabled:true};
+    const disabled={...executor,id:'disabled-executor',accountId:'disabled-account',enabled:false};
+    for (const entry of [executor,disabled])
+      expect((await behavior.runCli(['native','configure',JSON.stringify(entry)])).exitCode).toBe(0);
+    expect((await behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
+    expect((await behavior.runCli(['config','set','nativeQuotaRefreshSeconds','179'])).exitCode).toBe(1);
+    expect((await behavior.runCli(['config','set','nativeQuotaRefreshSeconds','240'])).exitCode).toBe(0);
+    expect(inspection.experimental_hostRpcCalls).toHaveLength(0);
+    service=behavior.runService('native-quota');
+    await vi.waitFor(()=>expect(notify).toHaveBeenCalledOnce());
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      pluginId:'push-notifications',method:'notifications.send',
+      input:{title:'Antigravity quota threshold',body:expect.stringMatching(/90% used/)},
+    }));
+    expect(inspection.experimental_hostRpcCalls).toHaveLength(1);
+    const status=await behavior.runCli(['status','--read-only','--json']);
+    expect(status.exitCode).toBe(0);
+    const native=JSON.parse(status.stdout).native;
+    expect(native.accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({accountId:target.accountId,windows:[
+        expect.objectContaining({remainingPercent:9,stale:false}),
+        expect.objectContaining({remainingPercent:64,stale:false}),
+      ]}),
+      expect.objectContaining({accountId:disabled.accountId,windows:[]}),
+    ]));
+    expect(native.quotaAlerts.map((event:{threshold:number})=>event.threshold)).toEqual([70,85,90]);
+    expect(JSON.stringify(native.quotaAlerts)).not.toContain('fixture models');
+  } finally {
+    service?.controller.abort();
+    await service?.done;
+    await lifecycle.dispose();
+  }
+});
+
+it('retains quota reports for a valid inventory larger than a plugin KV value',async()=>{
+  const now=1_800_000_000_000;
+  const hostId='fixture-host';
+  const rows=Array.from({length:128},(_,index)=>({
+    group:'Group '+index+' '+ 'x'.repeat(240),
+    window:index%2===0?'fiveHour':'weekly',
+    remainingPercent:100,resetAt:now+60_000,
+  }));
+  const executors=Array.from({length:8},(_,index)=>({
+    id:'executor-'+index,accountId:'quota-'+index,hostId,callerIds:[hostId],
+    catalogCallerIds:['catalog-client'],projectIds:['fixture-project'],enabled:true,
+  }));
+  const host=createFakePluginHost({
+    pluginId:'account-pool',
+    sdk:{hosts:{list:async()=>[{id:hostId,name:'Fixture'}]}},
+    experimental_callHostRpc:async({input})=>({
+      ...input as object,schema:'oxi/native-account-quota/1',observedAt:now,rows,
+    }),
+  });
+  const {behavior,lifecycle}=host.harness;
+  let service:ReturnType<typeof behavior.runService>|undefined;
+  let reloaded:ReturnType<typeof createFakePluginHost>|undefined;
+  const plugin=createAccountPoolPlugin({now:()=>now,fetch:vi.fn(async()=>new Response('{}'))});
+  const windowCount=async(driver:typeof behavior)=>{
+    const result=await driver.runCli(['status','--read-only','--json']);
+    expect(result.exitCode).toBe(0);
+    const telemetry=JSON.parse(result.stdout).native.accounts as {windows:unknown[]}[];
+    return telemetry.reduce((total,account)=>total+account.windows.length,0);
+  };
+  try {
+    await plugin(host.bb);
+    for(const entry of executors)
+      expect((await behavior.runCli(['native','configure',JSON.stringify(entry)])).exitCode).toBe(0);
+    expect((await behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
+    service=behavior.runService('native-quota');
+    await vi.waitFor(async()=>{
+      expect(await windowCount(behavior)).toBe(8*128);
+    },{timeout:2500});
+    service.controller.abort();
+    await service.done;
+    reloaded=await lifecycle.reload(plugin);
+    expect(await windowCount(reloaded.harness.behavior)).toBe(8*128);
+    expect(reloaded.harness.inspection.experimental_hostRpcCalls).toHaveLength(0);
+  } finally {
+    service?.controller.abort();
+    await service?.done;
+    await reloaded?.harness.lifecycle.dispose();
+    await lifecycle.dispose();
+  }
+});
