@@ -34,7 +34,7 @@ it('publishes one managed resource per enrolled account, with real zero and inde
     {kind:'five-hour',usedPercent:100,resetsAt:new Date(time+1000).toISOString()},
     {kind:'weekly',usedPercent:20,resetsAt:new Date(time+86_400_000).toISOString()},
   ]}});
-  expect(collect).toHaveBeenCalledExactlyOnceWith(primary, undefined);
+  expect(collect).toHaveBeenCalledExactlyOnceWith(primary, expect.any(AbortSignal));
   now+=1000;
   expect(await read()).toMatchObject({usage:{windows:[{kind:'weekly'}]}});
   now+=5*60_000;
@@ -75,7 +75,7 @@ it('deduplicates requests and discards an in-flight result after the account is 
   const quota=new NativeQuota(async()=>targets,collect,()=>time);
   const first=quota.refreshAccount([primary]);
   const concurrent=quota.refreshAccount([primary],true);
-  await vi.waitFor(() => expect(collect).toHaveBeenCalledExactlyOnceWith(primary, undefined));
+  await vi.waitFor(() => expect(collect).toHaveBeenCalledExactlyOnceWith(primary, expect.any(AbortSignal)));
   targets=[reserve];
   finish(report);
   await Promise.all([first,concurrent]);
@@ -107,7 +107,7 @@ it('queues another account on the same host and fulfills its first widget reques
   registerUsageSource(host.bb,{status:async()=>({accounts:[]})} as unknown as AccountPoolHub,false,quota);
   const first=quota.refreshAccount([primary]);
   const second=host.harness.behavior.callRpc(usageFetchMethod,{resourceId:'managed-agy:google-reserve',refresh:true});
-  await vi.waitFor(() => expect(collect).toHaveBeenCalledExactlyOnceWith(primary, undefined));
+  await vi.waitFor(() => expect(collect).toHaveBeenCalledExactlyOnceWith(primary, expect.any(AbortSignal)));
   finish(report);
   await expect(second).resolves.toMatchObject({observedAt:time,usage:{status:'ok'}});
   await first;
@@ -124,7 +124,7 @@ it('collects each eligible account without a UI read and skips pulls during main
   expect(collect).not.toHaveBeenCalled();
   open=true;
   await quota.refreshAll();
-  expect(collect).toHaveBeenCalledExactlyOnceWith(primary, undefined);
+  expect(collect).toHaveBeenCalledExactlyOnceWith(primary, expect.any(AbortSignal));
   expect(quota.statusAccount([primary])).toMatchObject({quota:{observedAt:time},status:{stale:false,error:null}});
 });
 
@@ -202,4 +202,56 @@ it('does not send an event until the new threshold and sample can be recorded to
   expect(publish).toHaveBeenCalledOnce();
   expect(quota.statusAccount([primary]).status).toMatchObject({stale:false,error:null});
   expect(quota.recentAlerts([primary]).map(event=>event.threshold)).toEqual([70,85,90]);
+});
+
+it.each(['shutdown','executor disabled'] as const)('suppresses late alerts when %s occurs during storage',async reason=>{
+  let active=true;
+  let finishSave!:()=>void;
+  const store=vi.fn(async()=>new Promise<void>(resolve=>{finishSave=resolve;}));
+  const notify=vi.fn();
+  const quota=new NativeQuota(async()=>active?[primary]:[],async()=>report,()=>time,undefined,{
+    storage:{load:async()=>undefined,save:store},onThresholds:notify,
+  });
+  const control=new AbortController();
+  const service=quota.run(()=>210_000,control.signal,vi.fn());
+  let shared:Promise<void>|undefined;
+  try {
+    await vi.waitFor(()=>expect(store).toHaveBeenCalledOnce());
+    shared=quota.refreshAccount([primary],true);
+    if(reason==='shutdown')control.abort();
+    else active=false;
+    finishSave();
+    await shared;
+    expect(notify).not.toHaveBeenCalled();
+    expect(quota.recentAlerts(await quota.inventory()).map(event=>event.threshold))
+      .toEqual(active?[70,85,90]:[]);
+  } finally {
+    finishSave?.();
+    control.abort();
+    await service;
+    await shared;
+  }
+});
+
+it('shuts down while a background tick shares a request started by the UI',async()=>{
+  let finish!:()=>void;
+  const notify=vi.fn();
+  const collect=vi.fn(async()=>new Promise<typeof report>(resolve=>{finish=()=>resolve(report);}));
+  const quota=new NativeQuota(async()=>[primary],collect,()=>time,undefined,{onThresholds:notify});
+  const ui=quota.refreshAccount([primary],true);
+  const control=new AbortController();
+  let stopped=false;
+  const refresh=vi.spyOn(quota,'refreshAccount');
+  await vi.waitFor(()=>expect(collect).toHaveBeenCalledOnce());
+  const service=quota.run(()=>210_000,control.signal,vi.fn()).then(()=>{stopped=true;});
+  try {
+    await vi.waitFor(()=>expect(refresh).toHaveBeenCalledOnce());
+    control.abort();
+    await vi.waitFor(()=>expect(stopped).toBe(true),{timeout:300});
+    expect(collect.mock.lastCall?.at(1)).toMatchObject({aborted:true});
+  } finally {
+    finish();
+    await Promise.all([service,ui]);
+  }
+  expect(notify).not.toHaveBeenCalled();
 });

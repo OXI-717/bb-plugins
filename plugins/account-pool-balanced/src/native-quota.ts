@@ -36,7 +36,7 @@ type State = z.infer<typeof stateSchema>;
 type Options = {
   storage?: {load:()=>Promise<unknown>;save:(state:State)=>Promise<void>};
   canCollect?: () => boolean;
-  onThresholds?: (events:NativeQuotaAlert[]) => void;
+  onThresholds?: (events:NativeQuotaAlert[], signal:AbortSignal) => void;
 };
 
 const key = ({hostId, executorId, accountId}:NativeQuotaTarget) => JSON.stringify([hostId, executorId, accountId]);
@@ -47,6 +47,7 @@ export class NativeQuota {
   private readonly retryAfter = new Map<string, number>();
   private readonly inFlight = new Map<string, Promise<boolean>>();
   private readonly hostTail = new Map<string, Promise<void>>();
+  private readonly lifetime = new AbortController();
   private writeTail = Promise.resolve();
   private loadFailed = false;
   private saveFailed = false;
@@ -116,38 +117,67 @@ export class NativeQuota {
       .sort((a,b)=>a.observedAt-b.observedAt).slice(-100);
   }
 
+  close() {
+    this.lifetime.abort();
+  }
+
   async run(intervalMs: () => number, signal: AbortSignal, onError: () => void) {
-    while (!signal.aborted) {
-      const started = performance.now();
-      try {
-        if (this.loadFailed) await this.initialize();
-        if (this.loadFailed) onError();
-        else await this.refreshAll(signal);
-      } catch {
-        if (!signal.aborted) onError();
+    const stop = () => this.close();
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort',stop,{once:true});
+    const lifetime = this.lifetime.signal;
+    try {
+      while (!lifetime.aborted) {
+        const started = performance.now();
+        try {
+          await this.untilClosed(()=>this.tick());
+        } catch {
+          if (!lifetime.aborted) onError();
+        }
+        try {
+          await delay(Math.max(1000, intervalMs() - (performance.now() - started)), undefined, {signal:lifetime});
+        } catch (error) {
+          if (!lifetime.aborted) throw error;
+        }
       }
-      try {
-        await delay(Math.max(1000, intervalMs() - (performance.now() - started)), undefined, {signal});
-      } catch (error) {
-        if (!signal.aborted) throw error;
-      }
+    } finally {
+      signal.removeEventListener('abort',stop);
     }
   }
 
-  async refreshAll(signal?: AbortSignal) {
-    if (!this.canCollect(signal)) return;
+  private async tick() {
+    if (this.loadFailed) await this.initialize();
+    if (this.loadFailed) throw Error('Native quota storage unavailable.');
+    await this.refreshAll();
+  }
+
+  private async untilClosed(work: () => Promise<void>) {
+    const signal = this.lifetime.signal;
+    if (signal.aborted) return;
+    let stop = () => {};
+    const cancelled = new Promise<void>(resolve=>{stop=resolve;});
+    signal.addEventListener('abort',stop,{once:true});
+    try {
+      await Promise.race([work(),cancelled]);
+    } finally {
+      signal.removeEventListener('abort',stop);
+    }
+  }
+
+  async refreshAll() {
+    if (!this.canCollect()) return;
     const grouped = new Map<string, NativeQuotaCandidate[]>();
     for (const target of await this.inventory()) {
       const candidates = grouped.get(target.accountId) ?? [];
       candidates.push(target);
       grouped.set(target.accountId,candidates);
     }
-    const results = await Promise.allSettled([...grouped.values()].map(candidates=>this.refreshAccount(candidates,true,signal)));
+    const results = await Promise.allSettled([...grouped.values()].map(candidates=>this.refreshAccount(candidates,true)));
     if (results.some(result=>result.status==='rejected')) throw Error('Native quota refresh could not be saved.');
   }
 
-  async refreshAccount(candidates: NativeQuotaTarget[], force = false, signal?:AbortSignal) {
-    if (!this.canCollect(signal)) return;
+  async refreshAccount(candidates: NativeQuotaTarget[], force = false) {
+    if (!this.canCollect()) return;
     if (!force && !this.statusAccount(candidates).status.stale) return;
     const source = this.statusAccount(candidates).quota?.observedAt;
     const preferred = this.state.reports.find(report => report.observedAt === source &&
@@ -156,16 +186,17 @@ export class NativeQuota {
       ? [preferred,...candidates.filter(candidate=>key(candidate)!==key(preferred))]
       : candidates;
     for (const candidate of ordered) {
-      if (!this.canCollect(signal)) return;
-      if (await this.refresh(candidate,signal)) return;
+      if (!this.canCollect()) return;
+      if (await this.refresh(candidate)) return;
     }
   }
 
-  private canCollect(signal?: AbortSignal) {
-    return !this.loadFailed && !signal?.aborted && (this.options.canCollect?.() ?? true);
+  private canCollect() {
+    return !this.loadFailed && !this.lifetime.signal.aborted && (this.options.canCollect?.() ?? true);
   }
 
-  private refresh(target: NativeQuotaTarget, signal?:AbortSignal): Promise<boolean> {
+  private refresh(target: NativeQuotaTarget): Promise<boolean> {
+    const signal = this.lifetime.signal;
     const id = key(target);
     const existing = this.inFlight.get(id);
     if (existing) return existing;
@@ -175,7 +206,7 @@ export class NativeQuota {
         const {status} = this.statusAccount([target]);
         return !status.stale && !status.error;
       }
-      if (!(await this.inventory()).some(candidate => key(candidate) === id) || !this.canCollect(signal)) return false;
+      if (!(await this.inventory()).some(candidate => key(candidate) === id) || !this.canCollect()) return false;
       this.retryAfter.set(id, this.now() + retryDelay);
       const {hostId,executorId,accountId} = target;
       const binding = {hostId,executorId,accountId};
@@ -183,10 +214,10 @@ export class NativeQuota {
       try {
         value = await this.collect(binding, signal);
       } catch {
-        if (!signal?.aborted) await this.record(binding,'collection-failed');
+        if (!signal.aborted) await this.record(binding,'collection-failed');
         return false;
       }
-      if (signal?.aborted) return false;
+      if (signal.aborted) return false;
       const result = nativeQuotaReportSchema.safeParse(value);
       const at = this.now();
       if (!result.success || key(result.data) !== id || result.data.observedAt > at
@@ -208,9 +239,11 @@ export class NativeQuota {
 
   private record(target: NativeQuotaTarget, result: State['reports'][number] | NativeQuotaError) {
     const write = this.writeTail.then(async () => {
+      const signal = this.lifetime.signal;
+      if (signal.aborted) return false;
       const current = new Set((await this.inventory()).map(key));
       const id = key(target);
-      if (!current.has(id)) return false;
+      if (signal.aborted || !current.has(id)) return false;
       const now = this.now();
       const next: State = {
         version:1,
@@ -249,14 +282,20 @@ export class NativeQuota {
       } catch {
         if (!this.saveFailed) {
           this.saveFailed = true;
-          this.onChange();
+          if (!signal.aborted) this.onChange();
         }
         throw Error('Native quota storage unavailable.');
       }
       this.saveFailed = false;
+      // The store is authoritative for what was observed and deduplicated.
+      // An in-flight write may finish after shutdown or executor removal. Keep
+      // its committed history, but publish only while the same target is enrolled.
       this.state = next;
+      if (signal.aborted) return false;
+      const enrolled = (await this.inventory()).some(candidate=>key(candidate)===id);
+      if (signal.aborted || !enrolled) return false;
       this.onChange();
-      if (added.length) this.options.onThresholds?.(added);
+      if (added.length) this.options.onThresholds?.(added,signal);
       return true;
     });
     this.writeTail = write.then(()=>{},()=>{});

@@ -261,7 +261,7 @@ export function createAccountPoolPlugin(
           save:state=>bb.storage.kv.set('native-quota-v1',state),
         },
         canCollect:()=>maintenance.nativeAdmission==='open',
-        onThresholds:events=>{
+        onThresholds:(events,signal)=>{
           // Keep the full set in read-only status. Coalesce levels crossed in
           // a single observation into one push and send only fixed fields.
           const strongest=new Map(events.map(event=>[
@@ -275,14 +275,17 @@ export function createAccountPoolPlugin(
             method:'notifications.send',
             input:{title:'Antigravity quota threshold',body:lines.join('\n')},
             outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),
-            signal:AbortSignal.timeout(10_000),
+            signal:AbortSignal.any([signal,AbortSignal.timeout(10_000)]),
           }).then(result=>{
             if(!result.channels.length)bb.log.debug('Account Pooler: no configured channel for a native quota alert.');
-          }).catch(()=>bb.log.debug('Account Pooler: native quota push unavailable. See read-only quota alerts.'));
+          }).catch(()=>{
+            if(!signal.aborted)bb.log.debug('Account Pooler: native quota push unavailable. See read-only quota alerts.');
+          });
         },
       },
     );
     await nativeQuota.initialize();
+    bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
         ()=>config.get().nativeQuotaRefreshSeconds*1000,
