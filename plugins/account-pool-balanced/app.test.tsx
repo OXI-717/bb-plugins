@@ -151,6 +151,7 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     grokUpstreamBaseUrl: "https://api.x.ai/v1",
     maxConcurrentRequestsPerAccount: 2,
     claudeRequestStartIntervalMs: 0,
+    nativeQuotaRefreshSeconds: 210,
     switchThreshold: 0.98,
     fiveHourSwitchThreshold: null,
     weeklySwitchThreshold: null,
@@ -456,6 +457,15 @@ describe("Account Pool settings", () => {
     expect(within(row).getByText("5 часов")).toBeTruthy();
     expect(within(row).getByText("Осталось 79%")).toBeTruthy();
     expect(within(row).getByText("7 дней")).toBeTruthy();
+    expect(within(row).getByText("Осталось 37%")).toBeTruthy();
+    expect(within(row).getByText("Обновлено")).toBeTruthy();
+    current = {
+      ...updated,
+      quotaStatus: {observedAt: now, stale: true, error: "collection-failed"},
+    } as typeof initial;
+    await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
+    expect(await within(row).findByText(/Устаревший снимок/)).toBeTruthy();
+    expect(within(row).getByText(/Не удалось получить свежие квоты/)).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
   });
 

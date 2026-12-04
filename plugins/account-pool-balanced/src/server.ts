@@ -251,17 +251,54 @@ export function createAccountPoolPlugin(
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
-    const nativeQuota=new NativeQuota(()=>nativeSessions.quotaTargets(),
-      target=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000}),now,notifyNative);
+    const browserHost=bb.hosts.experimental_client({contract:browserHostContract});
+    const nativeQuota=new NativeQuota(
+      ()=>nativeSessions.quotaTargets(),
+      (target,signal)=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000,signal}),
+      now,notifyNative,{
+        storage:{
+          load:()=>bb.storage.kv.get('native-quota-v1'),
+          save:state=>bb.storage.kv.set('native-quota-v1',state),
+        },
+        canCollect:()=>maintenance.nativeAdmission==='open',
+        onThresholds:events=>{
+          // Keep the full set in read-only status. Coalesce levels crossed in
+          // a single observation into one push and send only fixed fields.
+          const strongest=new Map(events.map(event=>[
+            JSON.stringify([event.groupId,event.window,event.resetAt]),event,
+          ]));
+          const lines=[...strongest.values()].slice(0,8).map(event=>
+            `${event.accountId} · ${event.window==='fiveHour'?'5 h':'7 d'} · ${event.threshold}% used · reset ${new Date(event.resetAt).toISOString()}`);
+          if (strongest.size>lines.length) lines.push('More quota windows in Pooler status.');
+          void bb.sdk.plugins.callRpc({
+            pluginId:'push-notifications',
+            method:'notifications.send',
+            input:{title:'Antigravity quota threshold',body:lines.join('\n')},
+            outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),
+            signal:AbortSignal.timeout(10_000),
+          }).then(result=>{
+            if(!result.channels.length)bb.log.debug('Account Pooler: no configured channel for a native quota alert.');
+          }).catch(()=>bb.log.debug('Account Pooler: native quota push unavailable. See read-only quota alerts.'));
+        },
+      },
+    );
+    await nativeQuota.initialize();
+    bb.background.service('native-quota',{
+      start:signal=>nativeQuota.run(
+        ()=>config.get().nativeQuotaRefreshSeconds*1000,
+        signal,
+        ()=>bb.log.warn('Account Pooler: could not refresh native quota state.'),
+      ),
+    });
     const nativeAccountsWithQuota=async()=>{
       const accounts=await nativeSessions.accounts();
       const targets=await nativeQuota.inventory();
       return {...accounts,accounts:accounts.accounts.map(account=>{
         const candidates=targets.filter(candidate=>candidate.accountId===account.accountId);
         if(!candidates.length)return account;
-        void nativeQuota.refreshAccount(candidates);
-        const quota=nativeQuota.readAccount(candidates);
-        return quota?{...account,quota}:account;
+        void nativeQuota.refreshAccount(candidates).catch(()=>{});
+        const {quota,status}=nativeQuota.statusAccount(candidates);
+        return {...account,quota:quota??undefined,quotaStatus:status};
       })};
     };
     let nativeReconcileInFlight:Promise<void>|null=null;
@@ -476,7 +513,6 @@ export function createAccountPoolPlugin(
         "Add and enable a Claude, Codex, or Grok account with `bb pool account add`.",
       );
     }
-    const browserHost=bb.hosts.experimental_client({contract:browserHostContract});
     const browser=createBrowserRouter({
       getHostId:()=>config.get().browserHostId,
       proxyForAccount:id=>egress.browserProxy(id),

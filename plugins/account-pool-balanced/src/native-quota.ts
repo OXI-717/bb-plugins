@@ -1,89 +1,265 @@
-import {nativeQuotaReportSchema, type NativeQuotaTarget, type NativeQuotaView} from './native-quota-wire.js';
+import {createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
+import {setTimeout as delay} from 'node:timers/promises';
+import {z} from 'zod';
+import {
+  nativeQuotaErrorSchema, nativeQuotaMaxAgeMs, nativeQuotaReportSchema, nativeQuotaTargetSchema,
+  type NativeQuotaError, type NativeQuotaTarget, type NativeQuotaView,
+} from './native-quota-wire.js';
 
 export type NativeQuotaCandidate = NativeQuotaTarget & {label?:string};
-
-const maxAge = 5 * 60_000;
 const retryDelay = 60_000;
+const thresholds = [70,85,90] as const;
+const thresholdSchema = z.union([z.literal(70), z.literal(85), z.literal(90)]);
+const alertSchema = z.object({
+  id: z.string().regex(/^[a-f0-9]{64}$/),
+  accountId: nativeQuotaTargetSchema.shape.accountId,
+  groupId: z.string().regex(/^[a-f0-9]{16}$/),
+  window: z.enum(['fiveHour','weekly']),
+  threshold: thresholdSchema,
+  observedAt: z.number().int().positive(),
+  resetAt: z.number().int().positive().max(8_640_000_000_000_000),
+}).strict();
+export type NativeQuotaAlert = z.infer<typeof alertSchema>;
+
+const stateSchema = z.object({
+  version: z.literal(1),
+  reports: z.array(nativeQuotaReportSchema).max(32),
+  failures: z.array(nativeQuotaTargetSchema.extend({
+    at:z.number().int().positive(),
+    error:nativeQuotaErrorSchema,
+  }).strict()).max(32),
+  alerts: z.array(alertSchema),
+}).strict();
+
+type State = z.infer<typeof stateSchema>;
+type Options = {
+  storage?: {load:()=>Promise<unknown>;save:(state:State)=>Promise<void>};
+  canCollect?: () => boolean;
+  onThresholds?: (events:NativeQuotaAlert[]) => void;
+};
+
 const key = ({hostId, executorId, accountId}:NativeQuotaTarget) => JSON.stringify([hostId, executorId, accountId]);
+export const quotaGroupId = (group:string) => createHash('sha256').update(group).digest('hex').slice(0,16);
 
 export class NativeQuota {
-  private readonly cache = new Map<string, NativeQuotaView>();
+  private state: State = {version:1,reports:[],failures:[],alerts:[]};
   private readonly retryAfter = new Map<string, number>();
-  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly inFlight = new Map<string, Promise<boolean>>();
   private readonly hostTail = new Map<string, Promise<void>>();
+  private writeTail = Promise.resolve();
+  private loadFailed = false;
+  private saveFailed = false;
 
   constructor(
     private readonly targets: () => Promise<NativeQuotaCandidate[]>,
-    private readonly collect: (target: NativeQuotaTarget) => Promise<unknown>,
+    private readonly collect: (target: NativeQuotaTarget, signal?:AbortSignal) => Promise<unknown>,
     private readonly now: () => number = Date.now,
     private readonly onChange: () => void = () => {},
+    private readonly options: Options = {},
   ) {}
+
+  async initialize() {
+    try {
+      const raw = await this.options.storage?.load();
+      const stored = stateSchema.safeParse(raw);
+      this.loadFailed = raw != null && !stored.success;
+      if (stored.success) this.state = stored.data;
+    } catch {
+      this.loadFailed = true;
+    }
+  }
 
   async inventory() {
     const targets = await this.targets();
     const current = new Set(targets.map(key));
-    for (const cache of [this.cache,this.retryAfter])
-      for (const id of cache.keys()) if (!current.has(id)) cache.delete(id);
+    for (const id of this.retryAfter.keys()) if (!current.has(id)) this.retryAfter.delete(id);
     return targets;
   }
 
-  private read(target: NativeQuotaTarget): NativeQuotaView | null {
-    const value = this.cache.get(key(target));
+  statusAccount(candidates: NativeQuotaTarget[]) {
+    const current = new Set(candidates.map(key));
     const now = this.now();
-    if(!value || value.observedAt + maxAge <= now) return null;
-    const rows = value.rows.filter(row => row.resetAt > now);
-    return rows.length ? {observedAt:value.observedAt, rows} : null;
+    const report = this.state.reports.filter(entry => current.has(key(entry)) && entry.observedAt <= now)
+      .reduce<(typeof this.state.reports)[number] | undefined>(
+        (latest, entry) => !latest || entry.observedAt > latest.observedAt ? entry : latest, undefined,
+      );
+    const failure = this.state.failures.filter(entry => current.has(key(entry)) && entry.at <= now)
+      .reduce<(typeof this.state.failures)[number] | undefined>(
+        (latest, entry) => !latest || entry.at >= latest.at ? entry : latest, undefined,
+      );
+    const quota = report ? {observedAt:report.observedAt, rows:report.rows} : null;
+    return {
+      quota,
+      status: {
+        observedAt:quota?.observedAt ?? null,
+        stale:!quota || quota.observedAt + nativeQuotaMaxAgeMs <= now || quota.rows.some(row=>row.resetAt <= now),
+        error:current.size && (this.loadFailed || this.saveFailed) ? 'storage-unavailable' as const :
+          failure && (!report || failure.at > report.observedAt
+            || (failure.at === report.observedAt && key(failure) === key(report))) ? failure.error : null,
+      },
+    };
   }
 
   readAccount(candidates: NativeQuotaTarget[]) {
-    let latest: NativeQuotaView | null = null;
-    for (const candidate of candidates) {
-      const quota = this.read(candidate);
-      if (quota && (!latest || quota.observedAt > latest.observedAt)) latest = quota;
-    }
-    return latest;
-  }
-
-  async refreshAccount(candidates: NativeQuotaTarget[], force = false) {
+    const {quota} = this.statusAccount(candidates);
     const now = this.now();
-    if (!force && candidates.some(candidate => {
-      const quota = this.cache.get(key(candidate));
-      return quota && quota.observedAt + maxAge > now && quota.rows.every(row => row.resetAt > now);
-    })) return;
-    for (const candidate of candidates) {
-      await this.refresh(candidate);
-      if (this.read(candidate)) return;
+    if (!quota || quota.observedAt + nativeQuotaMaxAgeMs <= now) return null;
+    const rows = quota.rows.filter(row => row.resetAt > now);
+    return rows.length ? {...quota,rows} : null;
+  }
+
+  recentAlerts(candidates: NativeQuotaTarget[]) {
+    const accounts = new Set(candidates.map(target => target.accountId));
+    const now = this.now();
+    return this.state.alerts.filter(event=>accounts.has(event.accountId) && event.observedAt <= now && event.resetAt > now)
+      .sort((a,b)=>a.observedAt-b.observedAt).slice(-100);
+  }
+
+  async run(intervalMs: () => number, signal: AbortSignal, onError: () => void) {
+    while (!signal.aborted) {
+      const started = performance.now();
+      try {
+        if (this.loadFailed) await this.initialize();
+        if (this.loadFailed) onError();
+        else await this.refreshAll(signal);
+      } catch {
+        if (!signal.aborted) onError();
+      }
+      try {
+        await delay(Math.max(1000, intervalMs() - (performance.now() - started)), undefined, {signal});
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      }
     }
   }
 
-  private async refresh(target: NativeQuotaTarget) {
+  async refreshAll(signal?: AbortSignal) {
+    if (!this.canCollect(signal)) return;
+    const grouped = new Map<string, NativeQuotaCandidate[]>();
+    for (const target of await this.inventory()) {
+      const candidates = grouped.get(target.accountId) ?? [];
+      candidates.push(target);
+      grouped.set(target.accountId,candidates);
+    }
+    const results = await Promise.allSettled([...grouped.values()].map(candidates=>this.refreshAccount(candidates,true,signal)));
+    if (results.some(result=>result.status==='rejected')) throw Error('Native quota refresh could not be saved.');
+  }
+
+  async refreshAccount(candidates: NativeQuotaTarget[], force = false, signal?:AbortSignal) {
+    if (!this.canCollect(signal)) return;
+    if (!force && !this.statusAccount(candidates).status.stale) return;
+    const source = this.statusAccount(candidates).quota?.observedAt;
+    const preferred = this.state.reports.find(report => report.observedAt === source &&
+      candidates.some(candidate=>key(report)===key(candidate)));
+    const ordered = preferred
+      ? [preferred,...candidates.filter(candidate=>key(candidate)!==key(preferred))]
+      : candidates;
+    for (const candidate of ordered) {
+      if (!this.canCollect(signal)) return;
+      if (await this.refresh(candidate,signal)) return;
+    }
+  }
+
+  private canCollect(signal?: AbortSignal) {
+    return !this.loadFailed && !signal?.aborted && (this.options.canCollect?.() ?? true);
+  }
+
+  private refresh(target: NativeQuotaTarget, signal?:AbortSignal): Promise<boolean> {
     const id = key(target);
-    const current = this.inFlight.get(id);
-    if(current) return current;
+    const existing = this.inFlight.get(id);
+    if (existing) return existing;
     const previous = this.hostTail.get(target.hostId) ?? Promise.resolve();
     const work = previous.then(async () => {
-      try {
-        const now = this.now();
-        if ((this.retryAfter.get(id) ?? 0) > now) return;
-        if (!(await this.inventory()).some(candidate => key(candidate) === id)) return;
-        this.retryAfter.set(id, now + retryDelay);
-        const {hostId,executorId,accountId} = target;
-        const report = nativeQuotaReportSchema.parse(await this.collect({hostId,executorId,accountId}));
-        const at = this.now();
-        if (key(report) !== id || report.observedAt > at || at - report.observedAt >= maxAge) return;
-        if (!(await this.inventory()).some(candidate => key(candidate) === id)) return;
-        if ((this.cache.get(id)?.observedAt ?? -Infinity) >= report.observedAt) return;
-        this.cache.set(id, {observedAt:report.observedAt, rows:report.rows});
-        this.onChange();
-      } catch {
-        this.retryAfter.set(id, this.now() + retryDelay);
-      } finally {
-        this.inFlight.delete(id);
-        if (this.hostTail.get(target.hostId) === work) this.hostTail.delete(target.hostId);
+      if ((this.retryAfter.get(id) ?? 0) > this.now()) {
+        const {status} = this.statusAccount([target]);
+        return !status.stale && !status.error;
       }
+      if (!(await this.inventory()).some(candidate => key(candidate) === id) || !this.canCollect(signal)) return false;
+      this.retryAfter.set(id, this.now() + retryDelay);
+      const {hostId,executorId,accountId} = target;
+      const binding = {hostId,executorId,accountId};
+      let value: unknown;
+      try {
+        value = await this.collect(binding, signal);
+      } catch {
+        if (!signal?.aborted) await this.record(binding,'collection-failed');
+        return false;
+      }
+      if (signal?.aborted) return false;
+      const result = nativeQuotaReportSchema.safeParse(value);
+      const at = this.now();
+      if (!result.success || key(result.data) !== id || result.data.observedAt > at
+          || at - result.data.observedAt >= nativeQuotaMaxAgeMs || result.data.rows.every(row=>row.resetAt<=at)) {
+        await this.record(binding,'invalid-report');
+        return false;
+      }
+      return this.record(binding,result.data);
+    }).finally(() => {
+      this.inFlight.delete(id);
     });
-    this.inFlight.set(id, work);
-    this.hostTail.set(target.hostId, work);
+    const tail = work.then(()=>{},()=>{}).finally(()=>{
+      if (this.hostTail.get(target.hostId) === tail) this.hostTail.delete(target.hostId);
+    });
+    this.inFlight.set(id,work);
+    this.hostTail.set(target.hostId,tail);
     return work;
+  }
+
+  private record(target: NativeQuotaTarget, result: State['reports'][number] | NativeQuotaError) {
+    const write = this.writeTail.then(async () => {
+      const current = new Set((await this.inventory()).map(key));
+      const id = key(target);
+      if (!current.has(id)) return false;
+      const now = this.now();
+      const next: State = {
+        version:1,
+        reports:this.state.reports.filter(report=>current.has(key(report))),
+        failures:this.state.failures.filter(failure=>current.has(key(failure)) && key(failure)!==id),
+        alerts:this.state.alerts.filter(alert=>alert.resetAt>now),
+      };
+      const added: NativeQuotaAlert[] = [];
+      if (typeof result === 'string') {
+        if (this.state.failures.some(failure=>key(failure)===id && failure.error===result)) return false;
+        next.failures.push({...target,at:now,error:result});
+      } else {
+        const previous = next.reports.find(report=>key(report)===id);
+        if (previous && previous.observedAt > result.observedAt) return true;
+        if (previous?.observedAt === result.observedAt) return !this.state.failures.some(failure=>key(failure)===id);
+        next.reports = next.reports.filter(report=>key(report)!==id);
+        next.reports.push(result);
+        const isCurrent = next.reports.every(report=>report.accountId!==target.accountId || report===result
+          || report.observedAt<result.observedAt || report.observedAt>now);
+        const known = new Set(next.alerts.map(alert=>alert.id));
+        for (const row of isCurrent ? result.rows : []) {
+          if (row.resetAt <= now) continue;
+          for (const threshold of thresholds) {
+            if (100 - row.remainingPercent < threshold) continue;
+            const alertId = createHash('sha256')
+              .update(JSON.stringify([target.accountId,row.group,row.window,row.resetAt,threshold])).digest('hex');
+            if (known.has(alertId)) continue;
+            added.push({id:alertId,accountId:target.accountId,groupId:quotaGroupId(row.group),window:row.window,
+              threshold,observedAt:result.observedAt,resetAt:row.resetAt});
+          }
+        }
+        next.alerts.push(...added);
+      }
+      try {
+        await this.options.storage?.save(next);
+      } catch {
+        if (!this.saveFailed) {
+          this.saveFailed = true;
+          this.onChange();
+        }
+        throw Error('Native quota storage unavailable.');
+      }
+      this.saveFailed = false;
+      this.state = next;
+      this.onChange();
+      if (added.length) this.options.onThresholds?.(added);
+      return true;
+    });
+    this.writeTail = write.then(()=>{},()=>{});
+    return write;
   }
 }

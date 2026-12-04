@@ -15,6 +15,7 @@ export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   grokUpstreamBaseUrl: "https://api.x.ai/v1",
   maxConcurrentRequestsPerAccount: 2,
   claudeRequestStartIntervalMs: 0,
+  nativeQuotaRefreshSeconds: 210,
   busyOverflow: true,
   pinnedFailover: false,
   switchThreshold: 0.98,
@@ -71,6 +72,8 @@ const restDaysSchema = z
     "Weekdays must be unique.",
   );
 
+const nativeQuotaRefreshSecondsSchema = z.number().int().min(180).max(240);
+
 export const accountPoolConfigSchema = z
   .object({
     anthropicUpstreamBaseUrl: httpUrlSchema.default(
@@ -101,6 +104,7 @@ export const accountPoolConfigSchema = z
     grokUpstreamBaseUrl: httpUrlSchema.default(
       DEFAULT_ACCOUNT_POOL_CONFIG.grokUpstreamBaseUrl,
     ),
+    nativeQuotaRefreshSeconds: nativeQuotaRefreshSecondsSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.nativeQuotaRefreshSeconds),
     claudeRequestStartIntervalMs: z.number().int().min(0).max(60_000).default(DEFAULT_ACCOUNT_POOL_CONFIG.claudeRequestStartIntervalMs),
     maxConcurrentRequestsPerAccount: z.number().int().min(1).max(32).default(DEFAULT_ACCOUNT_POOL_CONFIG.maxConcurrentRequestsPerAccount),
     pinnedFailover: z.boolean().default(false),
@@ -140,6 +144,7 @@ export const accountPoolConfigSetInputSchema = z
     devinUpstreamBaseUrl: httpUrlSchema.optional(),
     grokUpstreamBaseUrl: httpUrlSchema.optional(),
     maxConcurrentRequestsPerAccount: z.number().int().min(1).max(32).optional(),
+    nativeQuotaRefreshSeconds: nativeQuotaRefreshSecondsSchema.optional(),
     claudeRequestStartIntervalMs: z.number().int().min(0).max(60_000).optional(),
     busyOverflow: z.boolean().optional(),
     pinnedFailover: z.boolean().optional(),
