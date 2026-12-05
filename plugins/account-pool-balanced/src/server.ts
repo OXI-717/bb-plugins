@@ -12,6 +12,7 @@ import {PoolMaintenance} from './maintenance.js';
 import {PoolUpdate} from './pool-update.js';
 import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
+import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable } from "./account-egress.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
@@ -250,6 +251,7 @@ export function createAccountPoolPlugin(
       ('unit' in binding
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
+    registerNativeThreadRecovery(bb,nativeSessions,verifyNativeStopped);
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
