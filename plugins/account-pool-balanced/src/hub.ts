@@ -726,6 +726,8 @@ export class AccountPoolHub {
         "opencode-go":
           activeFor("opencode-go"),
         neuraldeep: activeFor("neuraldeep"),
+        nvidia: activeFor("nvidia"),
+        ifm: activeFor("ifm"),
         agy: activeFor("agy"),
         cursor: activeFor("cursor"),
         devin: activeFor("devin"),
@@ -2239,6 +2241,34 @@ export function createHub(options: {
         parseUsages: (accountId,payload,previous,now) => ({...previous,accountId,providerBudgetEvidence:providerEvidenceFromUsage('neuraldeep',payload,now)}),
         guardRequestBody: (suffix, body) => suffix === "chat/completions" && !isChatCompletionsBody(body)
           ? "NeuralDeep requires a Chat Completions messages array." : null,
+      }),
+    ],
+    [
+      "nvidia",
+      createOpenAiCompatibleAdapter({
+        provider: "nvidia",
+        upstreamName: "NVIDIA NIM",
+        mountPrefix: "nvidia/",
+        upstreamBaseUrl: (settings) => settings.nvidiaUpstreamBaseUrl,
+        usagesUrl: "https://integrate.api.nvidia.com/v1/models",
+        collectUsage: false,
+        parseUsages: () => null,
+        guardRequestBody: (suffix, body) => suffix === "chat/completions" && !isChatCompletionsBody(body)
+          ? "NVIDIA NIM requires a Chat Completions messages array." : null,
+      }),
+    ],
+    [
+      "ifm",
+      createOpenAiCompatibleAdapter({
+        provider: "ifm",
+        upstreamName: "IFM",
+        mountPrefix: "ifm/",
+        upstreamBaseUrl: (settings) => settings.ifmUpstreamBaseUrl,
+        usagesUrl: "https://api.ifm.ai/v1/models",
+        collectUsage: false,
+        parseUsages: () => null,
+        guardRequestBody: (suffix, body) => suffix === "chat/completions" && !isChatCompletionsBody(body)
+          ? "IFM requires a Chat Completions messages array." : null,
       }),
     ],
     [

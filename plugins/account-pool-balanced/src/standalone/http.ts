@@ -12,6 +12,10 @@ import { VpnRequiredError } from "../vpn-policy.js";
 const routes = new Map<string, PoolProvider>([
   ["/neuraldeep/v1/chat/completions", "neuraldeep"],
   ["/neuraldeep/v1/models", "neuraldeep"],
+  ["/nvidia/v1/chat/completions", "nvidia"],
+  ["/nvidia/v1/models", "nvidia"],
+  ["/ifm/v1/chat/completions", "ifm"],
+  ["/ifm/v1/models", "ifm"],
   ["/v1/messages", "claude"], ["/v1/messages/count_tokens", "claude"],
   ["/v1/responses", "codex"], ["/v1/responses/compact", "codex"],
   ["/v1/models", "codex"], ["/v1/images/generations", "codex"], ["/v1/images/edits", "codex"], ["/v1/alpha/search", "codex"],

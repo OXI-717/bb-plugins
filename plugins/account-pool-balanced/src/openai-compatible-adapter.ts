@@ -112,6 +112,7 @@ export interface OpenAiCompatibleAdapterOptions {
   upstreamApiKeyHeader?: string;
   freeUpstreamBaseUrl?: (settings: AccountPoolConfig) => string;
   freeUpstreamBody?: (body: Uint8Array) => boolean;
+  collectUsage?: boolean;
   parseUsages: (
     accountId: string,
     payload: unknown,
@@ -191,8 +192,9 @@ export function createOpenAiCompatibleAdapter(
     async refreshSecret(context) {
       return { secret: context.secret, refreshed: false };
     },
-    refreshesApiKeyUsage: true,
+    refreshesApiKeyUsage: options.collectUsage !== false,
     async refreshUsage(context) {
+      if (options.collectUsage === false) return "no-data";
       if(options.provider==='opencode-go'||options.provider==='neuraldeep')context.quotas.put({...context.quotas.get(context.account.id),providerBudgetEvidence:undefined});
       const secret = await context.freshSecret();
       if (secret.kind !== "api-key") return;
