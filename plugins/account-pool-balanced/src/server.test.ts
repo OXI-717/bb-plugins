@@ -9131,7 +9131,7 @@ describe("cached provider readiness", () => {
     const result=await f.host.harness.behavior.runCli(["readiness","--project","project-one","--json"]);
     expect(result.exitCode).toBe(0);
     const entries=JSON.parse(result.stdout);
-    expect(entries).toHaveLength(10);
+    expect(entries).toHaveLength(12);
     expect(entries.find((x:{provider:string})=>x.provider==="agy")).toMatchObject({ready:false,reason:"no-enabled-account",projectId:"project-one"});
     expect(result.stdout).not.toContain("sk-account");
   });
