@@ -1,7 +1,7 @@
 import { date as displayDate } from "../autopilot/view";
 import {WorkActions} from "../work-actions";
 import {useRpc} from "./rpc";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import {
   useBbContext,
   useBbNavigate,
@@ -36,6 +36,7 @@ export function Editor({
   onSave: (p: Project) => Promise<void>;
   onCancel: () => void;
 }) {
+  const accountList = useId();
   const [value, set] = useState(initial),
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false);
@@ -52,10 +53,12 @@ export function Editor({
         />
       </label>
       <p className="text-sm text-muted-foreground">
-        Каждый репозиторий запрашивается под указанным аккаунтом. Здесь
-        выбираются аккаунты, уже авторизованные в GitHub CLI на хосте BB.
+        Для каждого репозитория выбери или введи логин GitHub с доступом к нему.
       </p>
       {showAutopilot&&<label className="block text-sm">Проект автопилота<input aria-label="Проект автопилота" className={`${field} block mt-1 w-full`} placeholder="Например, example-project" value={value.autopilotProject??""} onChange={e=>set({...value,autopilotProject:e.target.value.trim()||null})}/></label>}
+      <datalist id={accountList}>
+        {[...new Set([...accounts,...initial.repositories.map(repo=>repo.account)])].filter(Boolean).map(account=><option key={account} value={account}/>)}
+      </datalist>
       {value.repositories.map((r, i) => (
         <div key={i} className="flex flex-wrap gap-2">
           <input
@@ -72,7 +75,8 @@ export function Editor({
               })
             }
           />
-          <select
+          <input
+            list={accountList}
             aria-label={`Аккаунт ${i + 1}`}
             className={field}
             value={r.account}
@@ -84,17 +88,7 @@ export function Editor({
                 ),
               })
             }
-          >
-            <option value="">Выбери аккаунт</option>
-            {[
-              ...new Set([
-                ...accounts,
-                ...value.repositories.map((r) => r.account).filter(Boolean),
-              ]),
-            ].map((a) => (
-              <option key={a}>{a}</option>
-            ))}
-          </select>
+          />
           <Button
             variant="outline"
             onClick={() =>

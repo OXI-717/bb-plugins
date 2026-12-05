@@ -1859,17 +1859,7 @@ export default async function plugin(bb: BbPluginApi) {
     await assertProjectExists(ref.projectId);
     if (ref.source.startsWith('autopilot')) {
       const pluginId = await extension.selected();
-      if (pluginId) {
-        await integrations.require('autopilot');
-        const groups = (await workspace.read()).filter(group => group.bbProjectId === ref.projectId);
-        if (ref.source === 'autopilot-overview') {
-          if (!groups.length) throw Error('Проект не связан с каталогом');
-        } else {
-          const [, project] = z.array(z.string()).min(2).parse(JSON.parse(ref.locator));
-          if (!groups.some(group => group.autopilotProject === project)) throw Error('Автопилот не связан с выбранным проектом');
-        }
-        return extension.describe(pluginId, ref);
-      }
+      if (pluginId) return extension.describe(pluginId, ref);
     }
     if(ref.source==='autopilot-overview'){
       await integrations.require('autopilot');
@@ -1946,7 +1936,19 @@ export default async function plugin(bb: BbPluginApi) {
     return {title:`${item.key}: ${item.title}`,context:formatWorkItemContext(item)};
   },async project=>[...new Map((await workspace.read()).filter(p=>p.autopilotProject===project&&p.bbProjectId).map(p=>[p.bbProjectId!,{id:p.bbProjectId!,name:p.name}])).values()],
     async()=>[...new Map((await workspace.read()).filter(p=>p.bbProjectId).map(p=>[p.bbProjectId!,{id:p.bbProjectId!,name:p.name}])).values()],
-    async ref=>{if(ref.source==='tasknotes')await integrations.require('tasknotes');else if(ref.source.startsWith('autopilot')||ref.source==='chat-watch')await integrations.require('autopilot');});
+    async ref=>{
+      if (ref.source === 'tasknotes') await integrations.require('tasknotes');
+      if (ref.source === 'chat-watch' || ref.source.startsWith('autopilot')) await integrations.require('autopilot');
+      if (!ref.source.startsWith('autopilot')) return;
+      await assertProjectExists(ref.projectId);
+      const groups = (await workspace.read()).filter(group=>group.bbProjectId === ref.projectId);
+      if (ref.source === 'autopilot-overview') {
+        if (!groups.length) throw Error('Проект не связан с каталогом');
+      } else {
+        const [,project] = z.array(z.string()).min(2).parse(JSON.parse(ref.locator));
+        if (!groups.some(group=>group.autopilotProject === project)) throw Error('Автопилот не связан с выбранным проектом');
+      }
+    });
   bb.rpc.register(taskboardRpcContract, handlers);
 
   bb.ui.registerMentionProvider({
