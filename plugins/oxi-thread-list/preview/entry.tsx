@@ -1,5 +1,5 @@
 import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
+import { makePluginProject, makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
 import { defaultPreferences } from "../shared/preferences.js";
 import { setPreferencesMirrorStorageForTest } from "../app/preferences/preferences-sync.js";
 import { createElement } from "react";
@@ -8,7 +8,7 @@ const laptop = { id: "host_laptop", name: "Mac" };
 const server = { id: "host_server", name: "Сервер" };
 const threads = [
   makeSidebarThread({ id: "thr_parent", projectId: "proj_app", title: "Подготовить выпуск", host: laptop }),
-  makeSidebarThread({ id: "thr_child", projectId: "proj_app", title: "Проверить на сервере", status: "error", parentThreadId: "thr_parent", host: server }),
+  makeSidebarThread({ id: "thr_child", providerId: "acp-agy", environment: makeSidebarEnvironment(), projectId: "proj_app", title: "Проверить на сервере", status: "error", parentThreadId: "thr_parent", host: server }),
   makeSidebarThread({ id: "thr_build", projectId: "proj_app", title: "Собрать приложение", host: server }),
   makeSidebarThread({ id: "thr_mobile", projectId: "proj_site", title: "Проверить мобильную версию", host: laptop }),
   makeSidebarThread({ id: "thr_site", projectId: "proj_site", title: "Обновить сайт", host: server }),
@@ -34,33 +34,46 @@ const { toThreadActionTarget } = await import("../app/rows/threadActionTarget.js
 const List = app.threadLists[0]!.component;
 const header = app.threadActions.find(action => action.placement === "header")!;
 const foldedHeader = compact || new URLSearchParams(location.search).get("split") === "narrow";
+const admission = app.threadActions.find(action => action.id === "check-executor-admission")!;
+const Report = app.appOverlays.find(overlay => overlay.id === "executor-admission")!.component;
 function Preview() {
   const sdk = useSdk();
   const common = { sdk, navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel() };
   const selected = toThreadActionTarget(threads[1]);
   const headerData = header.useData!({ threadIds: [selected.id] });
   const action = header.item({ ...common, data: headerData, thread: selected });
+  const admissionData = admission.useData!({ threadIds: [selected.id] });
+  const check = admission.item({ ...common, data: admissionData, thread: selected });
   return <>
+    <Report />
     <header className="mb-3 flex items-center justify-between border-b p-2">
       <strong>{threads[1].title}</strong>
-      {foldedHeader ? <Menu
-        thread={selected}
-        trigger={(props) => <button {...props} aria-label="Действия треда">⋯</button>}
-        inline={action ? [{ key: header.id, group: header.group, action }] : []}
-      /> : action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
+      {!foldedHeader && action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
+      <Menu thread={selected}
+        trigger={props => <button {...props} aria-label="Действия треда">⋯</button>}
+        inline={[
+          ...(foldedHeader && action ? [{ key: header.id, group: header.group, action }] : []),
+          ...(check ? [{ key: admission.id, group: admission.group, action: check }] : []),
+        ]}
+      />
     </header>
     <List activeThreadId={selected.id} activeProjectId={selected.projectId} isCompactViewport={compact} searchQuery="" onNavigate={() => {}} />
   </>;
 }
 renderSlot({ component: Preview }, {}, {
   sdk: {
-    plugins: { callRpc: async ({ outputSchema }) => outputSchema.parse({ config: { enabled: true,
-      hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },
-    } }) },
+    plugins: { callRpc: async ({ method, outputSchema }) => {
+      if (method === "native.threadRecovery") return outputSchema.parse({ state: "uncertain", leaseId: "11111111-2222-4333-8444-555555555555" });
+      if (method === "native.checkThreadStopped") return outputSchema.parse({ state: "released" });
+      return outputSchema.parse({ config: { enabled: true,
+        hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },
+      } });
+    } },
     threads: {
       events: { list: async ({ threadId }) => threadId === "thr_build"
         ? sdkResult([{ type: "system/thread/interrupted", data: { reason: "manual-stop" } }])() : [] },
       get: async ({ threadId }) => sdkResult({ ...threads.find(row => row.id === threadId),
+        environmentId: "env_test", environment: { id: "env_test", projectId: "proj_app", hostId: server.id },
         deletedAt: null, archivedAt: null, visibility: "visible", queuedMessageCount: 0,
         runtime: { displayStatus: threadId === "thr_child" ? "error" : "idle" } })(),
       retry: sdkResult({ delivery: "sent" }), send: sdkResult({ delivery: "sent" }),
@@ -78,3 +91,4 @@ renderSlot({ component: Preview }, {}, {
 });
 document.querySelector("body > div")?.setAttribute("data-sidebar", "content");
 document.querySelector("body > div")?.setAttribute("data-preview-root", "");
+document.querySelector("[data-preview-root]")?.setAttribute("data-bb-plugin", "oxi-thread-list");

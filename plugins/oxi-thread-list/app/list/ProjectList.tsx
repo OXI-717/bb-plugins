@@ -379,7 +379,7 @@ export function ProjectListShell({ children }: ProjectListShellProps) {
   return (
     <ThreadRowNavigationProvider>
       <SidebarContentElementProvider>
-        <SidebarStickyStack data-sidebar-sticky-density="compact-actions">
+        <SidebarStickyStack className="isolate" data-sidebar-sticky-density="compact-actions">
           <SidebarGroupContent>{children}</SidebarGroupContent>
         </SidebarStickyStack>
       </SidebarContentElementProvider>
