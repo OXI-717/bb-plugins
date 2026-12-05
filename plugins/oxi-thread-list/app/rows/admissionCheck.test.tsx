@@ -54,7 +54,7 @@ it.each([
 });
 
 it.each([
-  ["released", /освободил допуск/], ["kept", /Допуск сохранён/],
+  ["released", /освободил допуск/], ["kept", /Проверка не подтвердила освобождение выбранного допуска/],
   ["absent", /Состояние процесса неизвестно/], ["bad", /Не удалось/],
 ] as const)("reports %s after checking the exact uncertain lease", async (state, message) => {
   const leaseId = "11111111-2222-4333-8444-555555555555";

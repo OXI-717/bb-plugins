@@ -49,7 +49,7 @@ async function readAdmission(sdk: PluginBrowserBbSdk, row: PluginSidebarThread) 
   });
   switch (result.state) {
     case "absent": return "При повторной проверке допуск не найден. Состояние процесса неизвестно.";
-    case "kept": return "Допуск сохранён. Pooler не подтвердил его освобождение.";
+    case "kept": return "Проверка не подтвердила освобождение выбранного допуска.";
     case "released": return "Pooler проверил и освободил допуск этого треда.";
   }
 }
