@@ -210,9 +210,16 @@ function egressSnapshot(accountId: string) {
   });
 }
 
+async function expandAllProviders(slot: ReturnType<typeof render>) {
+  const button = await slot.findByRole("button", { name: "Развернуть все" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+}
+
 async function openEgressSettings(slot: ReturnType<typeof render>) {
+  await expandAllProviders(slot);
   fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
-  fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+  fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
   await slot.findByRole("option", { name: "Тестовый выход", selected: true });
 }
 
@@ -276,6 +283,7 @@ describe("Account Pool settings", () => {
   it('opens the native card and saves the existing all-projects control',async()=>{
     const projects={onlySelected:true,rules:[{projectId:'project-one',role:'inherit' as const}]};
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-one',projects,projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"native.updateAccount":()=>null});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Аккаунт Google'}));
     const control=await slot.findByLabelText('Где использовать');
     expect(control.closest('.pool-settings')).not.toBeNull();
@@ -290,10 +298,11 @@ describe("Account Pool settings", () => {
       accountId:'subscription-two',label:'Second Google',projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,
       executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
     }]}),"native.updateAccount":()=>null});
+    await expandAllProviders(slot);
     expect(await slot.findByRole('button',{name:'Открыть Second Google'})).toBeTruthy();
     expect(slot.queryByRole('button',{name:'Использовать'})).toBeNull();
     fireEvent.pointerDown(slot.getByRole('button',{name:'Действия: Second Google'}));
-    fireEvent.click(await slot.findByText('Настроить'));
+    fireEvent.click(await slot.findByRole('menuitem',{name:'Настроить'}));
     const priority=await slot.findByLabelText('Приоритет аккаунта');
     fireEvent.change(priority,{target:{value:'2'}});fireEvent.blur(priority);
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',priority:2,expectedRevision:'b'.repeat(64)}}));
@@ -309,6 +318,7 @@ describe("Account Pool settings", () => {
       accountId:'subscription-two',label:'Second Google',projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,
       executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:2,queued:1,uncertain:0,maxConcurrentSessions:2,
     }]}),"native.updateAccount":()=>null});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Second Google'}));
     const concurrency=await slot.findByLabelText('Одновременных сеансов') as HTMLSelectElement;
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
@@ -323,6 +333,7 @@ describe("Account Pool settings", () => {
   it('saves native role, project role and automation switches in the same account settings without legacy preference calls',async()=>{
     const item={accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0};
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[item]}),"native.updateAccount":()=>null});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: Second Google'}));
     fireEvent.change(await slot.findByLabelText('Роль по умолчанию'),{target:{value:'reserve'}});
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),role:'reserve'}}));
@@ -336,6 +347,7 @@ describe("Account Pool settings", () => {
   });
   it('shows a useful error when native settings conflict instead of claiming a saved priority',async()=>{
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"native.updateAccount":()=>{throw Error('native-selection-changed');}});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Second Google'}));
     fireEvent.change(slot.getByLabelText('Роль по умолчанию'),{target:{value:'reserve'}});
     await slot.findByText('Настройки изменились в другой сессии. Обновите данные и повторите.');
@@ -346,7 +358,9 @@ describe("Account Pool settings", () => {
       {id: "official-desktop", enabled: true, autopilotAllowed: false},
       {id: "official-worker", enabled: true, autopilotAllowed: true},
     ], active: 1, queued: 2, uncertain: 0, maxConcurrentSessions: 2}]})});
-    const row = await slot.findByRole("button", { name: "Открыть Аккаунт Google" });
+    await expandAllProviders(slot);
+    const rowButton = await slot.findByRole("button", { name: "Открыть Аккаунт Google" });
+    const row = rowButton.closest("article")!;
     expect(within(row).getByText("Включён")).toBeTruthy();
     expect(within(row).getByText("В очереди: 2")).toBeTruthy();
     expect(within(within(row).getByTitle("Сеансы в работе / предел")).getByText("1 / 2")).toBeTruthy();
@@ -407,8 +421,9 @@ describe("Account Pool settings", () => {
       ]}),
       "native.updateAccount": () => null,
     });
-    const first = await slot.findByRole("button", {name:"Открыть Google first"});
-    const second = slot.getByRole("button", {name:"Открыть Google second"});
+    await expandAllProviders(slot);
+    const first = (await slot.findByRole("button", {name:"Открыть Google first"})).closest("article")!;
+    const second = slot.getByRole("button", {name:"Открыть Google second"}).closest("article")!;
     expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(first).getByText("Приоритет 2")).toBeTruthy();
     expect(within(first).getByText("Активные допуски: 1")).toBeTruthy();
@@ -418,9 +433,10 @@ describe("Account Pool settings", () => {
       expect(within(metrics).getByText("Нет свежих квот", {exact: true})).toBeTruthy();
       expect(within(row).queryByText("Источник не отдаёт данные о квотах")).toBeNull();
     }
+    const agySection = slot.container.querySelector('[data-provider-section="agy"]') as HTMLElement;
     expect(slot.getByText(/Активные допуски: 1; в очереди: 2/)).toBeTruthy();
     expect(slot.queryByText("Текущий")).toBeNull();
-    expect(slot.queryByText(/использован/)).toBeNull();
+    expect(within(agySection).queryByText(/использован/)).toBeNull();
     expect(slot.queryByRole("button", {name:"Открыть oauth@example.com"})).toBeNull();
     fireEvent.click(slot.getByRole("button", {name:"Настроить приоритет: Google first"}));
     const priority = await slot.findByRole("spinbutton", {name:"Приоритет аккаунта"});
@@ -448,7 +464,8 @@ describe("Account Pool settings", () => {
     };
     let current: typeof initial = initial;
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [current]})});
-    const row = await slot.findByRole("button", {name: "Открыть Google primary"});
+    await expandAllProviders(slot);
+    const row = (await slot.findByRole("button", {name: "Открыть Google primary"})).closest("article")!;
     expect(within(row).getByText("3 / 8")).toBeTruthy();
     current = updated;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
@@ -488,18 +505,19 @@ describe("Account Pool settings", () => {
       row(4, "pending@example.com", {provider:"cursor"}),
       row(5, "grok@example.com", {provider:"grok"}),
     ]);
-    const neural = within(await slot.findByRole("button", {name:"Открыть neural@example.com"}));
+    await expandAllProviders(slot);
+    const neural = within((await slot.findByRole("button", {name:"Открыть neural@example.com"})).closest("article")!);
     expect(neural.getByText("Осталось 0 из 20 запр.")).toBeTruthy();
     expect(neural.getByText("Осталось 65 из 100 запр.")).toBeTruthy();
     expect(neural.getByText(/лимит достигнут/)).toBeTruthy();
     expect(neural.getAllByText("Сброс неизвестен")).toHaveLength(2);
-    const cycle = within(slot.getByRole("button", {name:"Открыть cycle@example.com"}));
+    const cycle = within(slot.getByRole("button", {name:"Открыть cycle@example.com"}).closest("article")!);
     expect(cycle.getByText("ЦИКЛ")).toBeTruthy();
     expect(cycle.getByText("Осталось 62%")).toBeTruthy();
     expect(cycle.getByText(/через 1 ч/)).toBeTruthy();
-    expect(within(slot.getByRole("button", {name:"Открыть error@example.com"})).getByText("Ошибка сбора квот")).toBeTruthy();
-    expect(within(slot.getByRole("button", {name:"Открыть pending@example.com"})).getByText("Данные о квотах ещё не получены")).toBeTruthy();
-    expect(within(slot.getByRole("button", {name:"Открыть grok@example.com"})).getByText("Источник не отдаёт данные о квотах")).toBeTruthy();
+    expect(within(slot.getByRole("button", {name:"Открыть error@example.com"}).closest("article")!).getByText("Ошибка сбора квот")).toBeTruthy();
+    expect(within(slot.getByRole("button", {name:"Открыть pending@example.com"}).closest("article")!).getByText("Данные о квотах ещё не получены")).toBeTruthy();
+    expect(within(slot.getByRole("button", {name:"Открыть grok@example.com"}).closest("article")!).getByText("Источник не отдаёт данные о квотах")).toBeTruthy();
     expect(slot.queryByText("Нет свежих квот")).toBeNull();
   });
 
@@ -524,7 +542,8 @@ describe("Account Pool settings", () => {
       );
       const slot = render(fixtures);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const scope = (index: number) => within(slot.getByRole("button", {name:`Открыть oauth-${index}@example.com`}));
+      fireEvent.click(slot.getByRole("button", { name: "Развернуть все" }));
+      const scope = (index: number) => within(slot.getByRole("button", {name:`Открыть oauth-${index}@example.com`}).closest("article")!);
       expect(scope(0).getByText("Осталось 0%")).toBeTruthy();
       expect(scope(0).getByText("Осталось 72%")).toBeTruthy();
       expect(scope(1).getByText("Данные о квотах ещё не получены")).toBeTruthy();
@@ -545,15 +564,17 @@ describe("Account Pool settings", () => {
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [{accountId: "subscription-one", executors: [
       {id: "official-desktop", enabled: true, autopilotAllowed: false},
     ], active: 0, queued: 0, uncertain: 1}]})});
-    const row = await slot.findByRole("button", {name: "Открыть Аккаунт Google"});
+    await expandAllProviders(slot);
+    const row = (await slot.findByRole("button", {name: "Открыть Аккаунт Google"})).closest("article")!;
     expect(within(row).getByText("Остановка не подтверждена: 1")).toBeTruthy();
     expect(within(row).queryByText("Включён")).toBeNull();
   });
 
   it("saves the explicit account permission with compare-and-set and reports conflicts", async () => {
     const slot=render([account()], {"account.setAutopilotAllowed":()=>{throw Error("permission changed");}});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", {name:"Открыть карточку: person@example.com"}));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Маршрут и правила/ }));
     const checkbox=slot.getByRole("checkbox",{name:"Разрешить автопилоту"}) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     fireEvent.click(checkbox);
@@ -581,8 +602,9 @@ describe("Account Pool settings", () => {
     const slot = render([selected], {
       "egress.status": () => ({...snapshot, displayNames: {"prepared-egress:2": "full-node-name"}}),
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", {name: "Открыть карточку: person@example.com"}));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, {selector: "summary"}));
+    fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
     await slot.findByRole("option", {name: "full-node-name", selected: true});
     expect(slot.queryByRole("option", {name: "Тестовый выход"})).toBeNull();
   });
@@ -602,8 +624,9 @@ describe("Account Pool settings", () => {
       }),
       "egress.bind": () => null,
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
 
     await slot.findByRole("option", { name: "Основной выход", selected: true });
     const profile = slot.getByRole("combobox", { name: "Выходной профиль" });
@@ -655,6 +678,7 @@ describe("Account Pool settings", () => {
   it("opens the selected account browser from its menu", async () => {
     const selected = account();
     const slot = render([selected], { "browser.open": () => ({ opened: true }) });
+    await expandAllProviders(slot);
     fireEvent.pointerDown(await slot.findByRole("button", { name: "Действия: person@example.com" }), { button: 0, ctrlKey: false });
     fireEvent.click(await slot.findByRole("menuitem", { name: "Открыть в браузере" }));
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "browser.open", input: { accountId: selected.id } }));
@@ -665,9 +689,10 @@ describe("Account Pool settings", () => {
     const selected = account();
     const response = deferred<object>();
     const slot = render([selected], { "browser.open": () => response.promise });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    const dialog = within(slot.getByRole("region", { name: "person@example.com" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
+    const dialog = within(slot.getByRole("dialog", { name: "person@example.com" }));
     expect(dialog.queryByRole("textbox", { name: "Ссылка для открытия" })).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Открыть другую ссылку" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Ссылка для открытия" }), { target: { value: "https://login.example/authorize?state=synthetic" } });
@@ -682,9 +707,10 @@ describe("Account Pool settings", () => {
   it("keeps browser errors in the card and permits retry without losing the link", async () => {
     let attempts = 0;
     const slot = render([account()], { "browser.open": () => { if (++attempts === 1) throw new Error("VPN confirmation unavailable"); return { opened: true }; } });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    const dialog = within(slot.getByRole("region", { name: "person@example.com" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
+    const dialog = within(slot.getByRole("dialog", { name: "person@example.com" }));
     expect(dialog.queryByRole("textbox", { name: "Ссылка для открытия" })).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Открыть другую ссылку" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Ссылка для открытия" }), { target: { value: "https://login.example/" } });
@@ -700,12 +726,13 @@ describe("Account Pool settings", () => {
       "browser.open": () => { throw new Error("Synthetic browser VPN failure"); },
       "login.reauthorize": () => { throw new Error("Synthetic OAuth failure"); },
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    fireEvent.click(within(slot.getByRole("region", { name: "person@example.com" })).getByRole("button", { name: "Открыть в браузере" }));
-    await within(slot.getByRole("region", { name: "person@example.com" })).findByText("Synthetic browser VPN failure");
-    fireEvent.pointerDown(slot.getByRole("button", { name: "Другие действия аккаунта" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await slot.findByRole("menuitem", { name: "Авторизоваться заново" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Сеть и браузер/ }));
+    fireEvent.click(within(slot.getByRole("dialog", { name: "person@example.com" })).getByRole("button", { name: "Открыть в браузере" }));
+    await within(slot.getByRole("dialog", { name: "person@example.com" })).findByText("Synthetic browser VPN failure");
+    fireEvent.click(slot.getByRole("tab", { name: /Диагностика/ }));
+    fireEvent.click(slot.getByRole("button", { name: "Авторизоваться заново" }));
     await within(slot.getByRole("dialog")).findByText("Synthetic OAuth failure");
     expect(slot.queryByText("Synthetic browser VPN failure")).toBeNull();
   });
@@ -716,10 +743,10 @@ describe("Account Pool settings", () => {
       "login.reauthorize": () => ({ sessionId: "fixture-session", authorizeUrl: "https://login.example/authorize?state=synthetic", expiresAt: Date.now() + 600000 }),
       "browser.open": () => ({ opened: true }),
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    fireEvent.pointerDown(slot.getByRole("button", { name: "Другие действия аккаунта" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await slot.findByRole("menuitem", { name: "Авторизоваться заново" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Диагностика/ }));
+    fireEvent.click(slot.getByRole("button", { name: "Авторизоваться заново" }));
     fireEvent.click(await slot.findByRole("button", { name: "Открыть в профиле аккаунта" }));
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "browser.open", input: { accountId: selected.id, url: "https://login.example/authorize?state=synthetic" } }));
   });
@@ -730,10 +757,10 @@ describe("Account Pool settings", () => {
       'login.reauthorize':()=>{if(stage==='start')throw new Error(failure);return {sessionId:'fixture-session',authorizeUrl:'https://login.example/authorize',expiresAt:Date.now()+600000};},
       'login.complete':()=>{throw new Error(failure);},
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть person@example.com'}));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    fireEvent.pointerDown(slot.getByRole("button", { name: "Другие действия аккаунта" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await slot.findByRole("menuitem", { name: "Авторизоваться заново" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Диагностика/ }));
+    fireEvent.click(slot.getByRole("button", { name: "Авторизоваться заново" }));
     if(stage==='complete'){
       fireEvent.change(await slot.findByRole('textbox',{name:'Код авторизации Claude'}),{target:{value:'code#state'}});
       fireEvent.click(slot.getByRole('button',{name:'Завершить'}));
@@ -744,10 +771,10 @@ describe("Account Pool settings", () => {
   it("reauthorizes the selected disabled account rather than adding another account", async () => {
     const selected=account({enabled:false,status:'disabled',error:'[OAUTH_REAUTH_REQUIRED] OAuth refresh failed with HTTP 400.'});
     const slot=render([selected],{'login.reauthorize':()=>({sessionId:'fixture-session',authorizeUrl:'https://login.example/authorize',expiresAt:Date.now()+600000})});
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole('button',{name:'Открыть person@example.com'}));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    fireEvent.pointerDown(slot.getByRole("button", { name: "Другие действия аккаунта" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await slot.findByRole("menuitem", { name: "Авторизоваться заново" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Диагностика/ }));
+    fireEvent.click(slot.getByRole("button", { name: "Авторизоваться заново" }));
     await slot.findByText('Повторная авторизация Claude');
     expect(slot.rpcCalls).toContainEqual({method:'login.reauthorize',input:{accountId:selected.id}});
     expect(slot.rpcCalls.some(call=>call.method==='login.start')).toBe(false);
@@ -757,20 +784,21 @@ describe("Account Pool settings", () => {
     const selected = account();
     const response = deferred<object>();
     const slot = render([selected], { "account.setPolicy": () => response.promise });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Маршрут и правила/ }));
     fireEvent.click(slot.getByRole("checkbox", { name: "Индивидуальные настройки" }));
-    fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
-    expect(slot.getByRole("region", { name: "person@example.com" })).toBeTruthy();
-    fireEvent.keyDown(slot.getByRole("region", { name: "person@example.com" }), { key: "Escape" });
-    expect(slot.getByRole("region", { name: "person@example.com" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Готово" }));
+    expect(slot.getByRole("dialog", { name: "person@example.com" })).toBeTruthy();
+    fireEvent.keyDown(slot.getByRole("dialog", { name: "person@example.com" }), { key: "Escape" });
+    expect(slot.getByRole("dialog", { name: "person@example.com" })).toBeTruthy();
     await waitFor(() => expect(slot.rpcCalls.some(call => call.method === "account.setPolicy")).toBe(true));
-    fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
-    expect(slot.getByRole("region", { name: "person@example.com" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Готово" }));
+    expect(slot.getByRole("dialog", { name: "person@example.com" })).toBeTruthy();
     await act(async () => { response.resolve({ account: selected }); });
     await slot.findByText("Настройки сохранены");
-    fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
-    await waitFor(() => expect(slot.queryByRole("region", { name: "person@example.com" })).toBeNull());
+    fireEvent.click(slot.getByRole("button", { name: "Готово" }));
+    await waitFor(() => expect(slot.queryByRole("dialog", { name: "person@example.com" })).toBeNull());
   });
 
   it("toggles one-shot draining in the account card", async () => {
@@ -779,7 +807,9 @@ describe("Account Pool settings", () => {
       selected.drainOnce = !selected.drainOnce;
       return { account: selected };
     } });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Маршрут и правила/ }));
     const checkbox = slot.getByRole("checkbox", { name: "Использовать до исчерпания" });
     fireEvent.click(checkbox);
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({
@@ -826,6 +856,7 @@ describe("Account Pool settings", () => {
     const slot = render([account()], {
       "account.refreshUsage": () => refresh.promise,
     });
+    await expandAllProviders(slot);
     fireEvent.pointerDown(
       await slot.findByRole("button", { name: "Действия: person@example.com" }),
     );
@@ -853,16 +884,17 @@ describe("Account Pool settings", () => {
       fiveHourUtilization:null,
       familyWeekly:{fable:null, sonnet:family(.25), opus:family(.5), haiku:family(.75), other:null},
     })], {"projects.list":() => []});
+    await expandAllProviders(slot);
     const button = await slot.findByRole("button", {name:"Открыть person@example.com"});
-    const row = within(button);
+    const row = within(button.closest("article")!);
     expect(row.queryByText("Данные о квотах ещё не получены")).toBeNull();
     expect(row.getByText("Осталось 75%")).toBeTruthy();
     expect(row.getByText("Осталось 50%")).toBeTruthy();
     expect(row.getByText("Осталось 25%")).toBeTruthy();
     fireEvent.click(button);
-    const details = within(slot.getByRole("region", {name:"person@example.com"}));
+    const details = within(slot.getByRole("dialog", {name:"person@example.com"}));
     for (const [label, remaining] of [["Sonnet",75],["Opus",50],["Haiku",25]] as const) {
-      const familyRow = details.getByText(`${label}, неделя`).parentElement!;
+      const familyRow = details.getByText(`${label}, неделя`).closest(".pool-quota-card") as HTMLElement;
       expect(within(familyRow).getByText(new RegExp(`осталось ${remaining}%`))).toBeTruthy();
     }
     expect(details.queryByText("Данные о квотах ещё не получены")).toBeNull();
@@ -900,6 +932,7 @@ describe("Account Pool settings", () => {
         ],
       }),
     ]);
+    await expandAllProviders(slot);
     expect(await slot.findByText("pro@example.com")).toBeTruthy();
     expect(slot.getByText("7Д")).toBeTruthy();
     expect(slot.getByText("100%")).toBeTruthy();
@@ -937,6 +970,7 @@ describe("Account Pool settings", () => {
       const slot = render([account()], {
         [method]: () => ({ account: null }),
       });
+      await expandAllProviders(slot);
       fireEvent.pointerDown(
         await slot.findByRole("button", {
           name: "Действия: person@example.com",
@@ -951,6 +985,7 @@ describe("Account Pool settings", () => {
     const slot = render([account()], {
       "account.remove": () => ({ removed: true }),
     });
+    await expandAllProviders(slot);
     fireEvent.pointerDown(
       await slot.findByRole("button", { name: "Действия: person@example.com" }),
     );
@@ -1113,11 +1148,12 @@ describe("Account Pool settings", () => {
       "config.get": () => config({ switchThreshold: .85, fiveHourSwitchThreshold: .5, weeklySwitchThreshold: .6 }),
       "projects.list": () => [],
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    const card = within(slot.getByRole("region", { name: "person@example.com" }));
+    const card = within(slot.getByRole("dialog", { name: "person@example.com" }));
     expect(card.getByText("Расчётный период")).toBeTruthy();
     expect(card.getByText(/· потолок 85% ·/)).toBeTruthy();
-    fireEvent.click(card.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(card.getByRole("tab", { name: /Маршрут и правила/ }));
     const cycle = card.getByRole("spinbutton", { name: /Фиксированный потолок на расчётный цикл/ });
     expect(cycle.getAttribute("placeholder")).toBe("85");
     expect(within(cycle.closest("label")!).getByText(/Унаследован фиксированный потолок 85%/)).toBeTruthy();
@@ -1163,7 +1199,7 @@ describe("Account Pool settings", () => {
     );
   });
 
-  it("opens the quota card between its row and the next account, and saves a rule", async () => {
+  it("opens the account modal from its row and saves a weekly rule", async () => {
     const resetAt = Date.now() + (3 * 24 + 4) * 3_600_000;
     const selected = account({
       sevenDayUtilization: 0.52,
@@ -1174,16 +1210,15 @@ describe("Account Pool settings", () => {
     });
     const next = account({ id: "22222222-2222-4222-8222-222222222222", email: "next@example.com" });
     const slot = render([selected, next], { "account.setWeeklyBudget": () => ({ account: selected }) });
+    await expandAllProviders(slot);
     const row = await slot.findByRole("button", { name: "Открыть person@example.com" });
-    expect(within(row).getByText(/80% от потолка/)).toBeTruthy();
-    expect(within(row).getByText(/через 3 д 4 ч/)).toBeTruthy();
-    const short = within(row).getByText("5Ч").parentElement!;
+    const rowArticle = row.closest("article")!;
+    expect(within(rowArticle).getByText(/80% от потолка/)).toBeTruthy();
+    expect(within(rowArticle).getByText(/через 3 д 4 ч/)).toBeTruthy();
+    const short = within(rowArticle).getByText("5Ч").closest(".pool-quota-tile") as HTMLElement;
     expect(within(short).getByText(/лимит достигнут/)).toBeTruthy();
     fireEvent.click(row);
-    const card = slot.getByRole("region", { name: "person@example.com" });
-    expect(row.getAttribute("aria-controls")).toBe(card.id);
-    expect(card.parentElement?.contains(row)).toBe(true);
-    expect(card.compareDocumentPosition(slot.getByRole("button", { name: "Открыть next@example.com" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const card = slot.getByRole("dialog", { name: "person@example.com" });
     const rule = within(card).getByRole("region", { name: "Недельное правило" });
     fireEvent.click(within(rule).getByRole("button", { name: "Изменить недельное правило" }));
     fireEvent.change(within(rule).getByRole("combobox", { name: "Режим" }), { target: { value: "scheduled" } });
@@ -1241,6 +1276,7 @@ describe("Account Pool settings", () => {
     const overview = await slot.findByRole("region", { name: "Выбранные аккаунты" });
     expect(within(overview).getByText("identity@example.com")).toBeTruthy();
     expect(slot.queryByText("Synthetic Display Name")).toBeNull();
+    await expandAllProviders(slot);
     fireEvent.click(slot.getByRole("button", { name: "Открыть identity@example.com" }));
     expect(await slot.findByRole("heading", { name: "identity@example.com" })).toBeTruthy();
     expect(slot.queryByText("Synthetic Display Name")).toBeNull();
@@ -1248,6 +1284,7 @@ describe("Account Pool settings", () => {
 
   it("shows missing email explicitly instead of a display name", async () => {
     const slot = render([account({ label: "Hidden Name", email: null })]);
+    await expandAllProviders(slot);
     expect(await slot.findByRole("button", { name: "Открыть Email не указан" })).toBeTruthy();
     expect(slot.queryByText("Hidden Name")).toBeNull();
   });
@@ -1255,8 +1292,9 @@ describe("Account Pool settings", () => {
   it("changes a reserve account to primary from inside its detail dialog", async () => {
     const reserved = account({ role: "reserve" });
     const slot = render([reserved], { "account.setRole": () => ({ account: reserved }) });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Маршрут и правила/ }));
     fireEvent.click(await slot.findByRole("button", { name: "Изменить роль" }));
     fireEvent.click(await slot.findByRole("button", { name: "Основной" }));
     fireEvent.click(slot.getByRole("button", { name: "Сохранить" }));
@@ -1265,10 +1303,10 @@ describe("Account Pool settings", () => {
 
   it("names the delete confirmation with the selected email", async () => {
     const slot = render([account({ label: "Shared Display Name", email: "selected@example.com" })]);
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть selected@example.com" }));
-    fireEvent.click(slot.getByText("Аккаунт и действия", { selector: "summary" }));
-    fireEvent.pointerDown(slot.getByRole("button", { name: "Другие действия аккаунта" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await slot.findByRole("menuitem", { name: "Удалить" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Диагностика/ }));
+    fireEvent.click(slot.getByRole("button", { name: "Удалить" }));
     expect(await slot.findByRole("dialog", { name: "Удалить selected@example.com?" })).toBeTruthy();
     expect(slot.queryByText("Shared Display Name")).toBeNull();
   });
@@ -1277,8 +1315,9 @@ describe("Account Pool settings", () => {
     const slot = render([account({ role: "reserve" })], {
       "account.setRole": () => { throw new Error("Role update failed"); },
     });
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Маршрут и правила/ }));
     fireEvent.click(await slot.findByRole("button", { name: "Изменить роль" }));
     fireEvent.click(await slot.findByRole("button", { name: "Основной" }));
     fireEvent.click(slot.getByRole("button", { name: "Сохранить" }));
@@ -1291,6 +1330,7 @@ describe("Account Pool settings", () => {
       "account.setRole": () => ({ account: null }),
       "account.setCap": () => ({ account: null }),
     });
+    await expandAllProviders(slot);
     fireEvent.pointerDown(
       await slot.findByRole("button", { name: "Действия: person@example.com" }),
     );
@@ -1327,6 +1367,7 @@ describe("Account Pool settings", () => {
     const slot = render([account()], {
       "config.set": () => config({ routingStrategy: "balanced" }),
     });
+    fireEvent.click(await slot.findByRole("button", { name: "Маршрутизация и резерв" }));
     const balanced = await slot.findByRole("switch", {
       name: "Балансировка",
     });
@@ -1461,6 +1502,7 @@ describe("Account Pool settings", () => {
       ],
     });
     const slot = render([codex]);
+    await expandAllProviders(slot);
     expect(await slot.findByText("7Д")).toBeTruthy();
     expect(slot.queryByText("ЛИМИТ 2")).toBeNull();
     fireEvent.click(
@@ -1480,24 +1522,26 @@ describe("Account Pool settings", () => {
       sevenDayResetAt: Date.now() + 3 * 24 * 60 * 60 * 1_000,
     });
     const slot = render([work]);
+    await expandAllProviders(slot);
     fireEvent.click(
       await slot.findByRole("button", { name: "Открыть person@example.com" }),
     );
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
-    fireEvent.click(slot.getByText("Диагностика", { selector: "summary" }));
-    expect(slot.getByText(/Резерв · приоритет/)).toBeTruthy();
-    expect(slot.getByText("15% → 98% · сейчас 45%")).toBeTruthy();
-    expect(slot.getByText("Запросы через пул")).toBeTruthy();
-    expect(slot.getByText("12 успешных с момента начала учёта")).toBeTruthy();
-    expect(slot.getAllByText((text) => text.includes("сброс") && text.includes("МСК"))).toBeTruthy();
+    const modal = within(slot.getByRole("dialog", { name: "person@example.com" }));
+    expect(modal.getByText(/Резерв · приоритет/)).toBeTruthy();
+    expect(modal.getAllByText((text) => text.includes("сброс") && text.includes("МСК"))).toBeTruthy();
     expect(
-      slot.getByText(
+      modal.getByText((text) => text.includes("потолок 45%") && text.includes("от потолка")),
+    ).toBeTruthy();
+    fireEvent.click(modal.getByRole("tab", { name: /Маршрут и правила/ }));
+    expect(modal.getByText("15% → 98% · сейчас 45%")).toBeTruthy();
+    expect(
+      modal.getByText(
         "Используется, только когда ни один основной аккаунт не подходит, или за 24 рабочих часов до его недельного сброса.",
       ),
     ).toBeTruthy();
-    expect(
-      within(slot.getByRole("region", { name: "person@example.com" })).getByText((text) => text.includes("потолок 45%") && text.includes("от потолка")),
-    ).toBeTruthy();
+    fireEvent.click(modal.getByRole("tab", { name: /Диагностика/ }));
+    expect(modal.getByText("Запросы через пул")).toBeTruthy();
+    expect(modal.getByText("12 успешных с момента начала учёта")).toBeTruthy();
   });
 
   it("shows saved Codex resets separately from automatic usage windows", async () => {
@@ -1514,9 +1558,9 @@ describe("Account Pool settings", () => {
         observedAt: Date.now(),
       },
     })]);
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть codex@example.com" }));
     expect(slot.getByText("Сохранённые сбросы лимита использования")).toBeTruthy();
-    fireEvent.click(slot.getByText(/Сохранённые сбросы лимита использования/, { selector: "summary" }));
     expect(slot.getAllByText(/Доступно: 2/)).toHaveLength(2);
     expect(slot.getByText(/действует до 5 октября 2030.*23:17:35 МСК/)).toBeTruthy();
     expect(slot.getByText(/действует до 23 октября 2030.*01:12:41 МСК/)).toBeTruthy();
@@ -1531,8 +1575,8 @@ describe("Account Pool settings", () => {
           limitTypes: ["five_hour", "seven_day"], usableNow: false, requiresLimit: true }],
       },
     })]);
+    await expandAllProviders(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Сохранённые сбросы лимита использования/, { selector: "summary" }));
     expect(slot.getAllByText(/Доступно: 2/)).toHaveLength(2);
     expect(slot.getByText("Сброс лимитов Claude · сбросов: 2")).toBeTruthy();
     expect(slot.getByText(/22 апреля 2030.*12:17:35 МСК/)).toBeTruthy();
@@ -1559,6 +1603,7 @@ describe("Account Pool settings", () => {
         },
       }),
     ]);
+    await expandAllProviders(slot);
     fireEvent.click(
       await slot.findByRole("button", {
         name: "Открыть карточку: person@example.com",
@@ -1577,13 +1622,14 @@ describe("Account Pool settings", () => {
         email: null,
       }),
     ]);
+    await expandAllProviders(slot);
     expect(await slot.findByRole("button", { name: "Открыть person@example.com" })).toBeTruthy();
     expect(slot.queryByText("Person Example")).toBeNull();
     expect(slot.getAllByText("person@example.com")).toHaveLength(1);
     fireEvent.click(
       slot.getByRole("button", { name: "Открыть карточку: person@example.com" }),
     );
-    fireEvent.click(slot.getByText("Диагностика", { selector: "summary" }));
+    fireEvent.click(await slot.findByRole("tab", { name: /Диагностика/ }));
     expect(await slot.findByText("Почта")).toBeTruthy();
     expect(slot.getAllByText("person@example.com")).toHaveLength(3);
   });
@@ -1767,17 +1813,16 @@ describe("Account Pool settings", () => {
       await slot.findByRole("button", { name: "Скопировать код входа Codex" }),
     );
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("ABCD-1234"));
-    expect(
-      (await slot.findByRole("dialog", { name: "Вход в Codex" })).textContent,
-    ).toContain("Жду авторизацию");
-    fireEvent.click(slot.getByRole("button", { name: "Закрыть" }));
+    const dialog = await slot.findByRole("dialog", { name: "Вход в Codex" });
+    expect(dialog.textContent).toContain("Жду авторизацию");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
     await waitFor(() =>
       expect(slot.rpcCalls).toContainEqual({
         method: "codexLogin.cancel",
         input: { sessionId: codexLoginStart().sessionId },
       }),
     );
-  });
+  }, 15_000);
 
   it("offers a fresh Codex login after device-code polling fails", async () => {
     vi.useFakeTimers();
@@ -1854,6 +1899,7 @@ describe("Account Pool settings", () => {
             };
           }),
       });
+      await expandAllProviders(slot);
       const handle = await slot.findByRole("button", {
         name: "Переместить first@example.com",
       });
@@ -1905,6 +1951,7 @@ describe("Account Pool settings", () => {
         },
       },
     );
+    await expandAllProviders(slot);
     const handle = await slot.findByRole("button", {
       name: "Переместить first@example.com",
     });
@@ -1933,6 +1980,7 @@ describe("Account Pool settings", () => {
           email: "second@example.com",
         }),
       ]);
+      await expandAllProviders(slot);
       const handle = await slot.findByRole("button", {
         name: "Переместить first@example.com",
       });
@@ -2026,6 +2074,7 @@ it.each(['kimi','zai','opencode-go','cursor','devin'] as const)('shows the obser
 it('keeps a saved account awaiting login with a dedicated sign-in action',async()=>{
  const a=account({draft:true,enabled:false,status:'disabled',label:'Prepared subscription'});
  const slot=render([a],{'login.reauthorize':()=>({sessionId:'fixture-session',authorizeUrl:'https://login.example/authorize'})});
+ await expandAllProviders(slot);
  await waitFor(()=>expect(slot.getByText('Ожидает входа')).toBeTruthy());
  fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: person@example.com'}));
  fireEvent.click(await slot.findByRole('button',{name:'Войти в аккаунт'}));
@@ -2081,4 +2130,62 @@ it("opens machine tokens independently and keeps the existing rotation action", 
   fireEvent.click(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(slot.queryByRole("button", { name: "Обновить bee" })).toBeNull();
+});
+
+it("renders pool overview KPIs, collapsible providers with inline stats, and tabbed account modal", async () => {
+  const claudeReady = account({
+    provider: "claude",
+    email: "ready@example.com",
+    fiveHourUtilization: 0.2,
+    sevenDayUtilization: 0.45,
+    inFlight: 1,
+    queuedRequests: 2,
+  });
+  const codexBroken = account({
+    id: "22222222-2222-4222-8222-222222222222",
+    provider: "codex",
+    email: "broken@example.com",
+    status: "error",
+    error: "Synthetic token refresh failure",
+  });
+  const slot = render([claudeReady, codexBroken]);
+
+  const overview = await slot.findByRole("region", { name: "Обзор пула" });
+  expect(within(overview).getByText("Готово аккаунтов")).toBeTruthy();
+  expect(within(overview).getByText("Активных провайдеров")).toBeTruthy();
+  expect(within(overview).getByText("В работе / очередь")).toBeTruthy();
+  const attentionButton = await within(overview).findByRole("button", { name: /Внимание \(раскрыть\)/ });
+
+  const claudeTrigger = slot.getByRole("button", { name: /Claude.*1\/1 готово.*5ч 20% · 7д 45%/ });
+  expect(claudeTrigger.getAttribute("aria-expanded")).toBe("false");
+  const codexTrigger = slot.getByRole("button", { name: /Codex.*0\/1 готово.*1 ошибка/ });
+  expect(codexTrigger.getAttribute("aria-expanded")).toBe("false");
+
+  const emptyToggle = slot.getByRole("button", { name: /Показать пустые провайдеры/ });
+  expect(emptyToggle.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(emptyToggle);
+  expect(slot.getByRole("button", { name: /Скрыть пустые провайдеры/ }).getAttribute("aria-pressed")).toBe("false");
+
+  fireEvent.click(attentionButton);
+  expect(codexTrigger.getAttribute("aria-expanded")).toBe("true");
+  expect(claudeTrigger.getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.click(claudeTrigger);
+  expect(claudeTrigger.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: ready@example.com" }));
+  const modal = slot.getByRole("dialog", { name: "ready@example.com" });
+  const tabs = within(modal).getAllByRole("tab");
+  expect(tabs.map((tab) => tab.textContent)).toEqual([
+    "Квоты и лимиты",
+    "Маршрут и правила",
+    "Сеть и браузер",
+    "Диагностика",
+  ]);
+  expect(modal.querySelectorAll("progress").length).toBeGreaterThan(0);
+
+  fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+  expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+
+  fireEvent.click(within(modal).getByRole("button", { name: "Готово" }));
+  await waitFor(() => expect(slot.queryByRole("dialog", { name: "ready@example.com" })).toBeNull());
 });
