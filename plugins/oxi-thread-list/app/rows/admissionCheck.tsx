@@ -1,3 +1,4 @@
+import "./admissionReport.css";
 import {
   experimental_THREAD_ACTION_GROUPS,
   experimental_useSidebarThreads,
@@ -80,9 +81,9 @@ export function AdmissionReport() {
   const current = useAtomValue(report, { store });
   if (!current) return null;
   return <Dialog open onOpenChange={open => { if (!open) store.set(report, null); }}>
-    <DialogContent hideCloseButton className="sm:max-w-sm">
+    <DialogContent hideCloseButton className="session-tree-admission sm:max-w-sm" compactContentClassName="session-tree-admission">
       <DialogTitle>Допуск исполнителя</DialogTitle>
-      <DialogDescription className="break-words">{current.title}</DialogDescription>
+      <DialogDescription className="session-tree-admission-description break-words">{current.title}</DialogDescription>
       <p role="status" className="text-sm">{current.message}</p>
       <DialogFooter><DialogClose asChild><Button variant="outline">Закрыть</Button></DialogClose></DialogFooter>
     </DialogContent>

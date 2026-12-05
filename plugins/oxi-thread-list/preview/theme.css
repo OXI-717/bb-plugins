@@ -1,0 +1,25 @@
+/* BB's light and dark neutral palette for the standalone preview.
+   Pass --theme to preview:build to use a full BB theme stylesheet. */
+:root.light {
+  color-scheme: light;
+  --canvas: oklch(1 0 0);
+  --ink: oklch(0.3211 0 0);
+  --muted-foreground: oklch(0.44 0 0);
+  --border: color-mix(in oklch, var(--ink) 14%, var(--canvas));
+  --sidebar: color-mix(in oklch, var(--ink) 2.2%, var(--canvas));
+}
+:root.dark {
+  color-scheme: dark;
+  --canvas: oklch(0.195 0 0);
+  --ink: oklch(0.81 0 0);
+  --muted-foreground: oklch(0.78 0 0);
+  --border: color-mix(in oklch, var(--ink) 19.4%, var(--canvas));
+  --sidebar: color-mix(in oklch, var(--ink) 4.3%, var(--canvas));
+}
+:root {
+  --foreground: var(--ink);
+  --background: var(--canvas);
+  --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));
+  --popover: var(--canvas);
+  --popover-foreground: var(--ink);
+}

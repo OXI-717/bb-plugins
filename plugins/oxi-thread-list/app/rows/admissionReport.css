@@ -1,0 +1,17 @@
+/* Radix dialogs and compact drawers portal outside the sidebar. */
+[role="dialog"].session-tree-admission {
+  background-color: var(--surface-raised-solid, light-dark(#fff, #242424));
+  color: var(--foreground, light-dark(#252525, #ededed));
+  border-color: var(--border, light-dark(#c6c6c6, #555));
+  border-style: solid;
+  border-width: 1px;
+}
+
+.session-tree-admission-description {
+  color: var(--muted-foreground, light-dark(#585858, #bdbdbd));
+}
+
+/* Both renderers place the backdrop immediately before the dialog panel. */
+[data-bb-portaled-overlay]:has(+ .session-tree-admission) {
+  background-color: color-mix(in srgb, var(--color-black, #000) 46%, transparent);
+}

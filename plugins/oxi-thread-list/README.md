@@ -86,3 +86,13 @@ For an upstream refresh, review the list renderer and shared UI dependency closu
 together, preserve the license, rerun all tests against the pinned published SDK,
 and inspect desktop and phone screenshots. Do not replace files from an installed
 BB bundle or copy workspace dependencies into the published manifest.
+
+### Checking the admission dialog themes
+
+After building the plugin, run `npm run preview:build` in the plugin directory.
+The preview selects its light or dark palette from `?theme=light` or
+`?theme=dark`. To test with the installed BB stylesheet, pass
+`-- --theme <bb-stylesheet.css>` to the preview build.
+`uv run --with playwright python preview/check-admission.py <output-directory>`
+checks the dialog in Chromium, saves both screenshots, and tests for pixels
+showing through the panel. Use `--chromium <executable>` for an existing browser.
