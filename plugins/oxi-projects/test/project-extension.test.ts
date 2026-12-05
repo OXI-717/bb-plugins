@@ -25,12 +25,13 @@ test('selects a single extension for CLI commands and scoped work preparation', 
    const draft = await server.rpc.prepareWork({reference}) as {prompt:string;id:string};
    assert.match(draft.prompt,/Sample context/);
    await assert.rejects(server.rpc.prepareWork({reference:{...reference,projectId:'proj_b'}}));
+   await assert.rejects(server.rpc.prepareWork({reference:{...reference,source:'autopilot-acceptance',locator:'["sample","example"]'}}),/fingerprint/);
    await server.rpc.github_saveProject({id:'sample',name:'Sample',bbProjectId:'proj_b',repositories:[],autopilotProject:'example'});
    await assert.rejects(server.rpc.prepareWork({reference}),/не связан/);
    await assert.rejects(server.rpc.launchWork({reference,draftId:draft.id,request:{
      projectId:'proj_a',providerId:'sample',model:'test',permissionMode:'auto',reasoningLevel:'low',executionInputSources:{},environment:{type:'reuse',environmentId:'env'},
      input:[{type:'text',text:'Task',mentions:[]}]
    }}),/не связан/);
-   assert.deepEqual(calls,['projectExtensionCommand','projectExtensionDescribe']);
+   assert.deepEqual(calls,['projectExtensionCommand','projectExtensionDescribe','projectExtensionDescribe']);
  } finally {await server.dispose();}
 });

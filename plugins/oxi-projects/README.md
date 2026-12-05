@@ -157,8 +157,8 @@ query `projectExtensionSelection(null)` for the current selection. With an
 empty selection, Projects uses its built-in work descriptions. With a selection
 and the autopilot integration enabled, Projects validates the project mapping
 and calls `projectExtensionDescribe(reference)` for autopilot work. The response
-contains `title`, `context` and an optional `fingerprint` used for acceptance
-revalidation. Model plans are edited in the provider dashboard in this mode.
+contains `title` and `context`. Acceptance work also requires a nonempty
+`fingerprint` for revalidation at launch. Model plans are edited in the provider dashboard in this mode.
 
 The activity CLI calls `projectExtensionCommand({command, argv})` on the selected
 plugin. The argument list starts after the command name. The extension returns

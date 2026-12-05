@@ -24,8 +24,11 @@ export function setupProjectExtension(bb: BbPluginApi) {
   bb.rpc.register(selection, {projectExtensionSelection: async () => ({pluginId: await selected()})});
   return {
     selected,
-    describe(pluginId: string, reference: WorkReference) {
-      return bb.sdk.plugins.callRpc({pluginId, method: 'projectExtensionDescribe', input: reference, outputSchema: description});
+    async describe(pluginId: string, reference: WorkReference) {
+      const result = await bb.sdk.plugins.callRpc({pluginId, method: 'projectExtensionDescribe', input: reference, outputSchema: description});
+      if (reference.source === 'autopilot-acceptance' && !result.fingerprint?.trim())
+        throw Error('Project extension must supply a fingerprint for acceptance work.');
+      return result;
     },
     command(pluginId: string, command: string, argv: string[]) {
       return bb.sdk.plugins.callRpc({pluginId, method: 'projectExtensionCommand', input: {command, argv}, outputSchema: commandResult});
