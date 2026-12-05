@@ -1,6 +1,6 @@
 import {useRpc} from "./rpc";
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { definePluginApp,  useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./contract";
 import type { Snapshot } from "./model";
 import {
@@ -343,12 +343,3 @@ export function Dashboard() {
     </div>
   );
 }
-export default definePluginApp((app) => {
-  app.slots.navPanel({
-    id: "autopilot",
-    title: "Автопилот",
-    icon: "ChartColumn",
-    path: "autopilot",
-    component: Dashboard,
-  });
-});

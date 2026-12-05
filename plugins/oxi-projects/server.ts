@@ -9,7 +9,7 @@ import {z} from 'zod';
 import {rpcContract as autopilotWorkContract} from './autopilot/contract.js';
 import {problemContext as autopilotProblemContext} from './autopilot/problems.js';
 import {registerWorkBindings} from "./work-bindings.js";
-import {readItem} from "./github/api.js";
+import {setupProjectExtension} from "./project-extension.js";
 import {setupWorkspace} from "./workspace-server.js";
 import {
   PLUGIN_CLI_OUTPUT_MAX_BYTES,
@@ -476,7 +476,8 @@ export default async function plugin(bb: BbPluginApi) {
   setupMachineMarks(bb);
   bb.agents.configure(context => ({tools:[],skills:[],instructions:taskLinkInstructions(context.project.id)}));
   const integrations=setupIntegrations(bb);
-  const workspace=await setupWorkspace(bb,integrations);
+  const extension = setupProjectExtension(bb);
+  const workspace=await setupWorkspace(bb,integrations,extension.selected);
   const chatWatch=setupChatWatch(bb,()=>integrations.require('autopilot'));
   const catalog=setupCatalog(bb,workspace.read,()=>integrations.require('autopilot'));
   const store = createWorkItemStore(bb);
@@ -1856,6 +1857,20 @@ export default async function plugin(bb: BbPluginApi) {
   };
   registerWorkBindings(bb,async ref=>{
     await assertProjectExists(ref.projectId);
+    if (ref.source.startsWith('autopilot')) {
+      const pluginId = await extension.selected();
+      if (pluginId) {
+        await integrations.require('autopilot');
+        const groups = (await workspace.read()).filter(group => group.bbProjectId === ref.projectId);
+        if (ref.source === 'autopilot-overview') {
+          if (!groups.length) throw Error('Проект не связан с каталогом');
+        } else {
+          const [, project] = z.array(z.string()).min(2).parse(JSON.parse(ref.locator));
+          if (!groups.some(group => group.autopilotProject === project)) throw Error('Автопилот не связан с выбранным проектом');
+        }
+        return extension.describe(pluginId, ref);
+      }
+    }
     if(ref.source==='autopilot-overview'){
       await integrations.require('autopilot');
       const status=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'status',input:null,outputSchema:autopilotWorkContract.status.output});
@@ -1924,7 +1939,7 @@ export default async function plugin(bb: BbPluginApi) {
     if(ref.source==='github') {
       if(ref.kind==='epic')throw Error('Для GitHub epic укажи связанную issue');
       const match=ref.locator.match(/^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/);if(!match)throw Error('Некорректная ссылка PR');
-      const item=await readItem(await workspace.forBb(ref.projectId),{repo:match[1],number:Number(match[2]),kind:ref.kind});
+      const item=await workspace.readGithubItem(ref.projectId,{repo:match[1],number:Number(match[2]),kind:ref.kind});
       return {title:`${ref.kind==='pr'?'PR':'Issue'} #${item.number}: ${item.title}`,context:readableWorkContext(item)};
     }
     const item=await getLiveItem(ref.projectId,ref.source,ref.locator);
@@ -2033,6 +2048,7 @@ export default async function plugin(bb: BbPluginApi) {
           'bb project-work presets delete <name> ' +
           '[--project <proj_id>] [--json]'
       },
+      {name: 'activity', summary: 'Run the configured project activity extension', usage: 'bb project-work activity <arguments>'},
       {
         name: 'catalog',
         summary: 'Check autopilot, panel, and BB project lists for drift',
@@ -2046,6 +2062,11 @@ export default async function plugin(bb: BbPluginApi) {
           firstArgument && !firstArgument.startsWith('--')
         );
         const command = hasExplicitCommand ? firstArgument! : 'status';
+        if (command === 'activity') {
+          const pluginId = await extension.selected();
+          if (!pluginId) throw Error('Project extension is not configured');
+          return await extension.command(pluginId, command, argv.slice(1));
+        }
         if (command === 'catalog') {
           const rest = argv.slice(1);
           if (rest.some(arg => arg !== '--json')) {

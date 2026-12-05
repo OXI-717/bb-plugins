@@ -1,3 +1,4 @@
+import {accountDirectoryRunner} from './github/account-directory.js';
 import {parseProjectCatalog,LegacyAccountSelectionError} from './github/catalog-compat';
 import {setupIntegrations,type Integrations} from './integrations-server.js';
 import {setupMemory} from './memory-server.js';
@@ -8,10 +9,10 @@ import {project,type Project,contract as githubContract} from './github/contract
 import {accounts,accountClient,listProject,readItem,makeRunner} from './github/api.js';
 import {rpcContract as autopilotContract} from './autopilot/contract.js';
 import {workspaceContract} from './workspace-contract.js';
-export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb)) {
+export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb), selectedExtension:()=>Promise<string>=async()=>'') {
  setupMemory(bb,()=>integrations.require('memory'));
- const settings=bb.settings.define({projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
- const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=makeRunner(controller.signal);
+ const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
+ const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(makeRunner(controller.signal), async () => (await settings.get()).githubAccountTokenDirectory);
  const parse=parseProjectCatalog;
  const read=async()=>parse((await settings.get()).projects);
  const migrated=await bb.storage.kv.get<boolean>('catalog-migrated-v1');
@@ -47,12 +48,23 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
  let saveQueue=Promise.resolve();
  const handlers:Record<string,any>={
   workspaceHosts:async()=> (await bb.sdk.hosts.list()).map(h=>({id:h.id,name:h.name})),
-  github_catalog:async()=>{let names:string[]=[];let accountError:string|null=catalogMigrationIssue;try{names=await accounts(runner);}catch(e){accountError=[catalogMigrationIssue,String(e)].filter(Boolean).join(' · ');}return {projects:await read(),accounts:names,accountError};},
+  github_catalog:async()=>{
+    const projects=await read();
+    let names:string[]=[];
+    let accountError=catalogMigrationIssue;
+    if ((await settings.get()).githubAccountTokenDirectory) {
+      names=[...new Set(projects.flatMap(p=>p.repositories.map(r=>r.account)))];
+    } else {
+      try {names=await accounts(runner);}
+      catch {accountError=[catalogMigrationIssue,'Не удалось получить список аккаунтов GitHub. Проверь вход в GitHub CLI.'].filter(Boolean).join(' · ');}
+    }
+    return {projects,accounts:names,accountError};
+  },
   github_saveProject:async(input:Project)=>{const task=saveQueue.then(async()=>{const all=await read();await settings.experimental_set({projects:JSON.stringify([...all.filter(p=>p.id!==input.id),input])});onChange([...new Set([all.find(p=>p.id===input.id)?.bbProjectId,input.bbProjectId].filter((id):id is string=>!!id))]);bb.realtime.publish('data-changed',{});});saveQueue=task.catch(()=>{});await task;return input;},
   github_list:async(input:any)=>listProject(await get(input.projectId),input,runner),
   github_read:async(input:any)=>readItem(await get(input.projectId),input,runner),
  };
- for(const [method,entry] of Object.entries(autopilotContract))handlers['autopilot_'+method]=async(input:any)=>{await integrations.require('autopilot');return bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method,input,outputSchema:entry.output as z.ZodType<any>});};
+ for(const [method,entry] of Object.entries(autopilotContract))handlers['autopilot_'+method]=async(input:any)=>{await integrations.require('autopilot');if(method==='saveModelPlan' && await selectedExtension()) throw Error('Измени модельный план в панели автопилота.');return bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method,input,outputSchema:entry.output as z.ZodType<any>});};
  handlers.autopilot_dispatch=async(input:any)=>{
    await integrations.require('autopilot');
    const mapped=[...new Set((await read()).filter(p=>p.autopilotProject===input.project).map(p=>p.bbProjectId).filter((id):id is string=>!!id))];
@@ -86,5 +98,5 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
   }}}} as BbPluginApi;
  }
  function cli(projectId:string){return async(args:string[],timeout?:number)=>{const endpoint=args.find(a=>a.startsWith('repos/'));const repo=endpoint?.match(/^repos\/([^/]+\/[^/?]+)/)?.[1];if(!repo)throw Error('GitHub-запрос не содержит репозиторий проекта');return (await ghForRepo(projectId,repo))(args,timeout);};}
- return {read,forBb,notesRead,githubStatus,scopedGithub,cli,onCatalogChange:(fn:(ids:string[])=>void)=>{onChange=fn;}};
+ return {read,forBb,readGithubItem:async(id:string,input:Parameters<typeof readItem>[1])=>readItem(await forBb(id),input,runner),notesRead,githubStatus,scopedGithub,cli,onCatalogChange:(fn:(ids:string[])=>void)=>{onChange=fn;}};
 }

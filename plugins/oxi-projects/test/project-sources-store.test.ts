@@ -47,7 +47,7 @@ test('migration copies linear and jira, not github', () => {
   const db = new Database(':memory:');
   const bb = { storage: { database: () => db, migrate(d: Database.Database, m: readonly string[]) {
     for (const [index, sql] of m.entries()) {
-      if (index === m.length - 1) {
+      if (index === 7) {
         d.exec(`INSERT INTO project_source_config VALUES
           ('proj_l','linear','DEMO','','','project = X','t'),
           ('proj_g','github','','','','project = X','t'),
@@ -100,4 +100,30 @@ test('bootstrapGithubSources runs once', () => {
   store.deleteProjectSource('proj_b', 'github');
   assert.deepEqual(store.bootstrapGithubSources(['proj_a', 'proj_b', 'proj_c']), []);
   assert.deepEqual(store.connectedProjectIds('github'), ['proj_a']);
+});
+
+test('upgrades the released migration prefix and rejects an occupied index without changing it', async () => {
+  const {createFakePluginHost} = await import('@get-bb/plugin-sdk/testing');
+  const {createHash} = await import('node:crypto');
+  for (const occupied of [false, true]) {
+    const {bb,harness} = createFakePluginHost({pluginId:'oxi-projects'});
+    try {
+      const db = bb.storage.database();
+      const bootstrap = {...bb, storage:{...bb.storage, migrate(database:typeof db, statements:string[]) {
+        const prefix = statements.slice(0,8);
+        assert.equal(createHash('sha256').update(prefix.join('\0')).digest('hex'),
+          'd541f789434fb3aa82244d0cce38da45e44e6c4d7a2e6a67d897e13b451a6802');
+        bb.storage.migrate(database, occupied ? [...prefix, 'CREATE TABLE sample_marker(n INTEGER)'] : prefix);
+      }}};
+      createWorkItemStore(bootstrap);
+      if (occupied) {
+        assert.throws(()=>createWorkItemStore(bb), /migration/i);
+        db.prepare('INSERT INTO sample_marker VALUES (1)').run();
+      } else {
+        const store = createWorkItemStore(bb);
+        store.saveProjectSource({projectId:'proj_test',source:'github'});
+        assert.deepEqual(createWorkItemStore(bb).connectedProjectIds('github'),['proj_test']);
+      }
+    } finally {await harness.dispose();}
+  }
 });

@@ -148,10 +148,24 @@ is not used to bypass an authorization failure.
 
 In plugin settings, open **Значки машин**, enable marks and assign each enrolled machine a role (local computer, primary server or other) and an optional icon from the fixed palette. Roles are bound to BB host IDs; names may change. Unconfigured machines use the other-server mark; threads without a known machine are never classified as local. Settings retain absent host assignments and reject concurrent stale saves. Marks start disabled.
 
-The sidebar decoration is additive: thread names, provider icons, status glyphs and navigation are retained. The header shows the current thread machine; hover, focus or tap a mark for its machine name. A content script targets native `data-sidebar-thread-id` rows and `.bb-thread-title`; unsupported layouts are left untouched. This DOM integration is version-sensitive and must be checked in the running BB after updates. The plugin removes its marks, tooltip, observer and event listeners on unload. No title updates are issued.
+The thread header shows its assigned machine. Select the glyph to inspect its label. Other plugins can read these assignments with the `machineMarksRead` RPC and render their own thread lists.
 
-An explicitly stopped thread uses the same machine glyph, tinted red with a stop square inside its existing bounds. No extra row, button or visible text is added. The mark appears only when the latest interruption/turn-start boundary is a `manual-stop` (also used by Guard); ordinary idle state and transport failures do not establish a stop. Starting again clears it immediately. A known child stop also highlights its ancestors in the same project; the tooltip distinguishes their own stop from a descendant stop. This roll-up uses loaded parent links and cached boundaries without additional reads. Collapsing a branch retains unchanged known stops; restart, removal or changed metadata invalidates them. A never-inspected collapsed child remains unknown until its row is shown. Only rendered sidebar rows with enabled machine marks are inspected, with at most four metadata reads in flight; unchanged results are cached and failed reads retry after 20 seconds, at most three attempts per unchanged row. Requests fetch one filtered boundary, never message history. Federation uses its existing routed SDK transport. A failed or unavailable read retains the normal machine glyph unless a descendant stop is already known. The header's machine glyph remains unchanged.
+## Optional project extension
 
-Malformed saved `threadMachineMarks` JSON hides marks and appears as a settings error. Machine-list/read/save failure is distinct from an empty successful list. Repair requires explicitly preparing a reset and saving it; no automatic reset occurs.
+Set `projectExtensionPlugin` to an installed plugin ID to select it. Extensions
+query `projectExtensionSelection(null)` for the current selection. With an
+empty selection, Projects uses its built-in work descriptions. With a selection
+and the autopilot integration enabled, Projects validates the project mapping
+and calls `projectExtensionDescribe(reference)` for autopilot work. The response
+contains `title`, `context` and an optional `fingerprint` used for acceptance
+revalidation. Model plans are edited in the provider dashboard in this mode.
 
-Machine marks are vector artwork: a laptop for local computers, a rack for the primary server and a configurable shape for other machines. Muted blue, purple and green tint the glyph itself, without a background. A 6px gap separates it from the title. A remote Mac can use the laptop shape with the other-machine color. The same glyphs and colors appear in the header.
+The activity CLI calls `projectExtensionCommand({command, argv})` on the selected
+plugin. The argument list starts after the command name. The extension returns
+an integer exit code and optional stdout and stderr strings. Projects owns
+thread preparation, launch and attachment for work references.
+
+Administrators can configure an absolute GitHub account credential directory
+as an alternative to CLI account storage. It must be an owner-only directory
+containing owner-only regular files named for the selected logins. The server
+checks each selected identity with GitHub before accessing the repository.

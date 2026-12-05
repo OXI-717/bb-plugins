@@ -17,7 +17,7 @@ export const runSchema = z.object({
   reason: t,
   candidates: n,
   launched: n,
-  scanComplete: z.boolean(),
+  scanComplete: z.boolean().nullable(),
   reposExpected: n,
   filters: z.array(t).max(50),
   tasks: z.array(taskSchema).max(100),
@@ -77,7 +77,7 @@ export function normalizeRun(value: unknown): Run {
     reason: str(r.skipped_reason) || str(r.budget_reason),
     candidates: num(trace.candidates_seen),
     launched: num(trace.launched),
-    scanComplete: trace.scan_complete === true,
+    scanComplete: typeof trace.scan_complete === "boolean" ? trace.scan_complete : null,
     reposExpected: num(trace.repos_expected),
     filters: Object.entries(obj(trace.filtered))
       .slice(0, 50)

@@ -70,3 +70,25 @@ it('discards already downloaded GraphQL pages when later metadata requires the R
  const fallback=vi.fn(async()=>[{number:10}]);
  expect(await readIssuePages(gh,'example/project','all',Date.now()+120000,fallback)).toEqual([{number:10}]);
 });
+it('deduplicates boundary issues and rejects another repository on continuation', async () => {
+ const gh = vi.fn().mockResolvedValueOnce(page([1,2],'cursor')).mockResolvedValueOnce(page([2,3]));
+ expect((await readIssuePages(gh,'example/project','all')).map(item=>item.number)).toEqual([1,2,3]);
+ gh.mockResolvedValueOnce(page([1],'cursor')).mockResolvedValueOnce(page([2]).replace('example/project/issues','example/other/issues'));
+ await expect(readIssuePages(gh,'example/project','all')).rejects.toThrow('repository');
+});
+
+it('keeps continuation cursors and overlapping issue numbers local to each repository', async () => {
+ const requests:string[] = [];
+ async function list(name:string) {
+   return readIssuePages(async args => {
+     expect(args).toContain('name='+name);
+     const after = args.find(arg=>arg.startsWith('after='));
+     requests.push(name+'/'+(after??'first'));
+     const data = after ? page([2,3]) : page([1,2],name);
+     return data.replaceAll('example/project/issues','example/'+name+'/issues');
+   },'example/'+name,'all');
+ }
+ const batches = await Promise.all(['one','two'].map(list));
+ expect(requests.sort()).toEqual(['one/after=one','one/first','two/after=two','two/first']);
+ expect(batches.map(batch=>batch.map(row=>row.number))).toEqual([[1,2,3],[1,2,3]]);
+});

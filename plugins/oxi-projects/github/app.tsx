@@ -3,8 +3,6 @@ import {WorkActions} from "../work-actions";
 import {useRpc} from "./rpc";
 import { Fragment, useEffect, useState } from "react";
 import {
-  definePluginApp,
-
   useBbContext,
   useBbNavigate,
   type PluginNavPanelProps,
@@ -760,17 +758,3 @@ export function ProjectSettingsShortcut({
     </div>
   );
 }
-export default definePluginApp((app) => {
-  app.slots.homepageSection({
-    id: "github-project-settings",
-    title: "GitHub проекта",
-    component: ProjectSettingsShortcut,
-  });
-  app.slots.navPanel({
-    id: "projects",
-    path: "projects",
-    title: "GitHub · проекты",
-    icon: "Github",
-    component: Dashboard,
-  });
-});

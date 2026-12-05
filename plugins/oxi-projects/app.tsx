@@ -2130,7 +2130,7 @@ function TrackerSearchInput({
   return (
     <div
       className={cn(
-        'tb-search-shell relative min-w-40 flex-1 rounded-md',
+        'tb-search-shell relative min-w-0 basis-40 flex-1 rounded-md',
         className
       )}
     >
@@ -2758,11 +2758,11 @@ function TrackerFilterBar({
     >
       <div
         className={cn(
-          'mx-auto flex w-full flex-wrap items-center gap-1.5 px-2 py-1.5',
+          'mx-auto grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 px-2 py-1.5',
           (view === 'list' || !showViewToggle) && 'max-w-[56rem]'
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-px">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 py-px">
         {presets !== null ? (
           <FilterPresetMenu
             presets={presets}

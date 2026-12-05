@@ -79,7 +79,7 @@ export const sourcesSchema = z
   );
 export type Source = z.infer<typeof sourceSchema>;
 export const snapshotSchema = z.object({
-  source: sourceSchema,
+  source: sourceSchema.passthrough(),
   attemptedAt: text,
   updatedAt: text.nullable(),
   error: text.nullable(),
