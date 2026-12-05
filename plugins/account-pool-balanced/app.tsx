@@ -174,6 +174,16 @@ const PROVIDERS: Array<{
     title: "Grok",
     description: "Подписки Grok Code хранятся на сервере пула; ACP-сессии получают только ограниченный токен пула.",
   },
+  {
+    id: "nvidia",
+    title: "NVIDIA NIM",
+    description: "Ключ хранится на сервере пула; машины получают только токен пула.",
+  },
+  {
+    id: "ifm",
+    title: "IFM",
+    description: "Ключ хранится на сервере пула; машины получают только токен пула.",
+  },
 ];
 const FAMILY_LABELS: Record<ModelFamily, string> = {
   fable: "Fable, неделя",
@@ -207,6 +217,8 @@ function configDrafts(config: AccountPoolConfig): Record<ConfigField, string> {
     opencodeGoUpstreamBaseUrl: config.opencodeGoUpstreamBaseUrl,
     opencodeFreeUpstreamBaseUrl: config.opencodeFreeUpstreamBaseUrl,
     neuraldeepUpstreamBaseUrl: config.neuraldeepUpstreamBaseUrl,
+    nvidiaUpstreamBaseUrl: config.nvidiaUpstreamBaseUrl,
+    ifmUpstreamBaseUrl: config.ifmUpstreamBaseUrl,
     cursorUpstreamBaseUrl: config.cursorUpstreamBaseUrl,
     devinUpstreamBaseUrl: config.devinUpstreamBaseUrl,
     grokUpstreamBaseUrl: config.grokUpstreamBaseUrl,
@@ -460,7 +472,7 @@ function hasQuotaValue(slot: Pick<QuotaSlot, "utilization" | "resetAt" | "status
 
 function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   if (account.quotaCollection === "error" || account.status === "error") return "error";
-  if (account.quotaCollection === "no-data" || account.provider === "devin" || account.provider === "grok") return "no-data";
+  if (account.quotaCollection === "no-data" || account.provider === "devin" || account.provider === "grok" || account.provider === "nvidia" || account.provider === "ifm") return "no-data";
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
@@ -1169,6 +1181,8 @@ function UnlockedAccountPoolSettings() {
     opencodeGoUpstreamBaseUrl: null,
     opencodeFreeUpstreamBaseUrl: null,
     neuraldeepUpstreamBaseUrl: null,
+    nvidiaUpstreamBaseUrl: null,
+    ifmUpstreamBaseUrl: null,
     cursorUpstreamBaseUrl: null,
     devinUpstreamBaseUrl: null,
     grokUpstreamBaseUrl: null,
