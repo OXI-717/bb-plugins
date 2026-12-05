@@ -158,14 +158,21 @@ export class AccountStore {
   }
 
   async setModelRules(id: string, modelRules: Account["modelRules"], expected?: Account["modelRules"] | null): Promise<Account | null> {
+    const normalized = modelRules && modelRules.length > 0 ? modelRules : undefined;
+    const expectedNormalized = expected && expected.length > 0 ? expected : null;
     return this.update(id, account => {
-      if (modelRules !== undefined && modelRules.length > 0 && !modelRulesApply(account.provider)) {
+      if (normalized !== undefined && !modelRulesApply(account.provider)) {
         throw new Error(`Model rules are not supported for provider ${account.provider}.`);
       }
-      if (expected !== undefined && JSON.stringify(account.modelRules ?? null) !== JSON.stringify(expected)) {
+      const currentNormalized = account.modelRules && account.modelRules.length > 0 ? account.modelRules : null;
+      if (expected !== undefined && JSON.stringify(currentNormalized) !== JSON.stringify(expectedNormalized)) {
         throw new Error("Model rules changed; refresh before saving.");
       }
-      return { ...account, modelRules };
+      if (normalized === undefined) {
+        const { modelRules: _removed, ...rest } = account;
+        return rest;
+      }
+      return { ...account, modelRules: normalized };
     });
   }
 

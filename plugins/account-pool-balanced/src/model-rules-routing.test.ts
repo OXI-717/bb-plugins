@@ -255,3 +255,16 @@ it("refuses rules on an account whose provider does not show the pool its model"
   await expect(call("account.setModelRules", { accountId: devin.id, modelRules: [{ pattern: "model", mode: "deny" }] })).rejects.toThrow("not supported");
   await call("account.setModelRules", { accountId: devin.id, modelRules: [] });
 });
+
+it("clears the last model rule and accepts a subsequent save with null or empty expected baseline", async () => {
+  const { call, a } = await setup();
+  const first = [{ pattern: "claude-sonnet-4*", mode: "pin" as const }];
+  const saved = await call("account.setModelRules", { accountId: a.id, modelRules: first, expectedModelRules: null }) as { account: Account };
+  expect(saved.account.modelRules).toEqual(first);
+  const cleared = await call("account.setModelRules", { accountId: a.id, modelRules: [], expectedModelRules: first }) as { account: Account };
+  expect(cleared.account.modelRules).toBeUndefined();
+  const second = [{ pattern: "claude-haiku-4*", mode: "deny" as const }];
+  const readded = await call("account.setModelRules", { accountId: a.id, modelRules: second, expectedModelRules: null }) as { account: Account };
+  expect(readded.account.modelRules).toEqual(second);
+  await expect(call("account.setModelRules", { accountId: a.id, modelRules: [], expectedModelRules: first })).rejects.toThrow("Model rules changed");
+});
