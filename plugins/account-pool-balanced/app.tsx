@@ -8,6 +8,15 @@ import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
 import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
+import { AccountDetailModal } from "./account-detail-modal";
+import {
+  GlobalAccordionSection,
+  PoolOverviewStrip,
+  PoolProvidersToolbar,
+  ProviderAccordionSection,
+  summarizePoolOverview,
+  summarizeProviderKpis,
+} from "./provider-accordion";
 import type { AccountProjects } from "./src/contracts.js";
 import { AccountProjectsForm } from "./account-projects-form";
 import { WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
@@ -47,11 +56,6 @@ import {
   useRealtime,
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "./ui/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./ui/components/ui/collapsible";
 import {
   Dialog,
   DialogClose,
@@ -416,32 +420,6 @@ function tier(account: AccountSummary): string {
     (account.kind === "api-key" ? "API-ключ" : "OAuth")
   );
 }
-function SettingsSection({
-  title,
-  description,
-  action,
-  children,
-}: {
-  title: string;
-  description: string;
-  action: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="space-y-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-          <p className="mt-0.5 text-xs leading-snug text-subtle-foreground/75">
-            {description}
-          </p>
-        </div>
-        <div className="shrink-0 self-start">{action}</div>
-      </div>
-      <div className="border-t border-border">{children}</div>
-    </section>
-  );
-}
 
 type QuotaSlot = {
   key: string;
@@ -569,24 +547,59 @@ function QuotaValue({
     ? `${slot.requests.remaining} из ${slot.requests.limit} запр.`
     : remainingQuota(slot.utilization);
   const ratio = !expired && slot.weekly && slot.utilization !== null && slot.limit > 0 ? percent(slot.utilization / slot.limit) : null;
+  const pctValue = !expired && slot.utilization !== null ? Math.min(100, Math.max(0, Math.round(slot.utilization * 100))) : null;
+  const nearLimit = !expired && slot.utilization !== null && (slot.utilization >= 0.98 || blocked || exhausted);
+  const progressTone = nearLimit
+    ? "pool-progress-err"
+    : !expired && slot.utilization !== null && (slot.utilization >= 0.75 || tone === "text-warning-text")
+      ? "pool-progress-warn"
+      : "";
+  const valueTone = nearLimit ? "text-destructive-text" : tone;
   return (
     <div
       className={cn(
-        "min-w-0 basis-full rounded-md bg-muted/30 px-2 py-1 text-left tabular-nums transition-opacity sm:basis-auto",
+        "pool-quota-tile tabular-nums transition-opacity",
         refreshing && "opacity-50",
       )}
     >
-      <div className="text-2xs uppercase tracking-wide text-subtle-foreground/75">
-        {slot.label}
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-2xs font-medium uppercase tracking-wide text-subtle-foreground/85">
+          {slot.label}
+        </span>
+        <span className="shrink-0 whitespace-nowrap text-xs font-semibold">
+          <span className={valueTone}>{percent(expired ? null : slot.utilization)}</span>
+        </span>
       </div>
-      <div className="text-xs font-semibold">
-        <span className={tone}>{percent(expired ? null : slot.utilization)}</span>
-        {slot.weekly && <> · потолок {percent(slot.limit)}{ratio === null ? "" : ` · ${ratio} от потолка`}</>}
-        {exhausted && <span className="ml-1">· лимит достигнут</span>}
-        {blocked && !exhausted && <span className="ml-1">· потолок достигнут</span>}
+      {pctValue !== null ? (
+        <div className="pool-progress-wrap">
+          <progress
+            className={cn("pool-progress pool-progress-sm", progressTone)}
+            max={100}
+            value={pctValue}
+            aria-label={`${slot.label}: ${pctValue}%`}
+          />
+          {slot.limit < 1 ? <span className="pool-progress-limit-mark" style={{ left: `${slot.limit * 100}%` }} aria-hidden="true" /> : null}
+        </div>
+      ) : null}
+      {remaining !== null || exhausted || blocked ? (
+        <div className="flex flex-wrap items-center gap-x-1.5 text-2xs">
+          {remaining !== null ? (
+            <span className={cn("font-medium", nearLimit ? "text-destructive-text" : "text-foreground/85")}>
+              Осталось {remaining}
+            </span>
+          ) : null}
+          {exhausted ? <span className="font-medium text-destructive-text">· лимит достигнут</span> : null}
+          {!exhausted && blocked ? <span className="font-medium text-destructive-text">· потолок достигнут</span> : null}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+        <span className="whitespace-nowrap"><ResetTime timestamp={slot.resetAt} now={now} /></span>
+        {slot.weekly ? (
+          <span className="whitespace-nowrap">
+            потолок {percent(slot.limit)}{ratio === null ? "" : ` · ${ratio} от потолка`}
+          </span>
+        ) : null}
       </div>
-      {remaining !== null && <div className="text-xs text-foreground">Осталось {remaining}</div>}
-      <div className="text-2xs text-muted-foreground"><ResetTime timestamp={slot.resetAt} now={now} /></div>
     </div>
   );
 }
@@ -919,33 +932,37 @@ function QuotaDetail({
   const now = useResetClock(resetAt);
   const utilization = resetAt !== null && resetAt <= now ? null : quota?.utilization ?? null;
   const limit = skipAt ?? threshold;
+  const pctValue = utilization === null ? null : Math.min(100, Math.max(0, Math.round(utilization * 100)));
+  const progressTone =
+    utilization !== null && utilization >= limit
+      ? "pool-progress-err"
+      : utilization !== null && utilization >= limit - 0.1
+        ? "pool-progress-warn"
+        : "";
   return (
-    <div className="grid grid-cols-[7rem_1fr] items-center gap-3 text-sm">
-      <div className="text-muted-foreground">{label}</div>
-      <div className="min-w-0">
-        <div className="relative mb-1 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-          <div
-            className={cn(
-              "h-full rounded-full",
-              utilization !== null && utilization >= limit
-                ? "bg-destructive"
-                : utilization !== null && utilization >= limit - 0.1
-                  ? "bg-warning"
-                  : "bg-primary",
-            )}
-            style={{
-              width: `${Math.min(100, Math.max(0, (utilization ?? 0) * 100))}%`,
-            }}
-          />
-          {limit < 1 && <span className="absolute inset-y-0 w-px bg-foreground/75" style={{ left: `${limit * 100}%` }} />}
-        </div>
-        <div className="text-xs text-muted-foreground">
+    <div className="pool-quota-card">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+        <span className="font-medium text-foreground">{label}</span>
+        <span className="text-xs font-semibold tabular-nums text-foreground">
           {percent(utilization)}
-          {utilization !== null ? ` · осталось ${remainingQuota(utilization)}` : ""}
-          {" · "}<ResetTime timestamp={resetAt} now={now} />
-          {" · потолок "}{percent(limit)}
+        </span>
+      </div>
+      <div className="pool-progress-wrap">
+        <progress
+          className={cn("pool-progress", progressTone)}
+          max={100}
+          value={pctValue ?? 0}
+          aria-label={`${label}`}
+        />
+        {limit < 1 && <span className="pool-progress-limit-mark" style={{ left: `${limit * 100}%` }} aria-hidden="true" />}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
+        <span><ResetTime timestamp={resetAt} now={now} /></span>
+        <span>
+          {utilization !== null ? `осталось ${remainingQuota(utilization)} · ` : ""}
+          потолок {percent(limit)}
           {utilization !== null && limit > 0 ? ` · ${percent(utilization / limit)} от потолка` : ""}
-        </div>
+        </span>
       </div>
     </div>
   );
@@ -1178,6 +1195,9 @@ function UnlockedAccountPoolSettings() {
     weeklySwitchThreshold: null,
   });
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [expandedProviders, setExpandedProviders] = useState<ReadonlySet<PoolProvider>>(() => new Set());
+  const [expandedGlobals, setExpandedGlobals] = useState<ReadonlySet<string>>(() => new Set());
+  const [hideEmptyPref, setHideEmptyPref] = useState<boolean | null>(null);
   const [expandedAccount, setExpandedAccount] = useState<string | null>(null);
   const [policyUnsaved, setPolicyUnsaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1496,10 +1516,43 @@ function UnlockedAccountPoolSettings() {
       setGrokStep(await rpc.call("grokLogin.start", null));
     });
   }
+  const toggleProvider = useCallback((id: PoolProvider) => {
+    setExpandedProviders((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const openProvider = useCallback((id: PoolProvider) => {
+    setExpandedProviders((current) => {
+      if (current.has(id)) return current;
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+  }, []);
+  const toggleGlobal = useCallback((id: string) => {
+    setExpandedGlobals((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const openGlobal = useCallback((id: string) => {
+    setExpandedGlobals((current) => {
+      if (current.has(id)) return current;
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+  }, []);
   async function chooseAdd(
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
   ): Promise<void> {
+    openProvider(provider);
     if(choice==='draft'){setDraftEmail("");setDraftLabel("");setDialog({kind:"draft-account"});return;}
     if (choice === "login") {
       if (provider === "agy") await startAgy();
@@ -1662,9 +1715,92 @@ function UnlockedAccountPoolSettings() {
         (left.drainOpensAt ?? Number.POSITIVE_INFINITY) -
         (right.drainOpensAt ?? Number.POSITIVE_INFINITY),
     );
+  const providerEntries = PROVIDERS.map((provider) => {
+    const managedAgy = provider.id === "agy" && nativeAccounts?.managed !== false;
+    const nativeRows = managedAgy
+      ? [...(nativeAccounts?.accounts ?? [])].sort(
+          (left, right) =>
+            Number(left.role === "reserve") - Number(right.role === "reserve") ||
+            nativePriority(left) - nativePriority(right),
+        )
+      : [];
+    const serverAccounts = managedAgy
+      ? []
+      : accounts.filter((account) => account.provider === provider.id);
+    const order =
+      optimisticOrder?.provider === provider.id ? optimisticOrder.ids : null;
+    const providerAccounts =
+      order !== null &&
+      order.length === serverAccounts.length &&
+      serverAccounts.every((account) => order.includes(account.id))
+        ? order.flatMap((id) =>
+            serverAccounts.filter((account) => account.id === id),
+          )
+        : serverAccounts;
+    const kpi = summarizeProviderKpis({
+      provider: provider.id,
+      accounts: providerAccounts,
+      nativeRows,
+      managedAgy,
+      nativeError: provider.id === "agy" ? nativeError : null,
+      routingEnabled: status?.routing[provider.id] ?? true,
+      threshold,
+    });
+    return { provider, managedAgy, nativeRows, providerAccounts, kpi };
+  });
+  const poolOverview = summarizePoolOverview(
+    providerEntries.map((entry) => ({ title: entry.provider.title, kpi: entry.kpi })),
+  );
+  const emptyEntriesCount = providerEntries.filter((entry) => entry.kpi.total === 0).length;
+  const hideEmpty =
+    hideEmptyPref !== null
+      ? hideEmptyPref
+      : status !== null && poolOverview.configuredProviders > 0 && emptyEntriesCount > 0;
+  const displayedEntries = hideEmpty
+    ? providerEntries.filter((entry) => entry.kpi.total > 0 || expandedProviders.has(entry.provider.id))
+    : providerEntries;
+  const allDisplayedExpanded =
+    displayedEntries.length > 0 &&
+    displayedEntries.every((entry) => expandedProviders.has(entry.provider.id));
+  const allDisplayedCollapsed = displayedEntries.every(
+    (entry) => !expandedProviders.has(entry.provider.id),
+  );
+  const activeAccountModal =
+    expandedAccount === null
+      ? null
+      : (accounts.find((account) => account.id === expandedAccount) ?? null);
+  const attentionProviderIds = providerEntries
+    .filter(
+      (entry) =>
+        entry.kpi.total > 0 &&
+        (entry.kpi.tone === "err" || (entry.kpi.routingEnabled && entry.kpi.errored > 0)),
+    )
+    .map((entry) => entry.provider.id);
+  const focusAttentionProviders = () => {
+    if (attentionProviderIds.length === 0) return;
+    setExpandedProviders((current) => {
+      const next = new Set(current);
+      for (const id of attentionProviderIds) next.add(id);
+      return next;
+    });
+  };
+  const hostsCount = status?.hosts.length ?? 0;
+  const pluralHosts = (count: number): string => {
+    const mod100 = count % 100;
+    const mod10 = count % 10;
+    if (mod100 >= 11 && mod100 <= 14) return `${count} машин`;
+    if (mod10 === 1) return `${count} машина`;
+    if (mod10 >= 2 && mod10 <= 4) return `${count} машины`;
+    return `${count} машин`;
+  };
   return (
-    <div className="w-full space-y-6">
+    <div className="pool-overview-root w-full space-y-6">
       <PoolUpdatePanel />
+      <PoolOverviewStrip
+        overview={poolOverview}
+        loading={status === null}
+        onFocusAttention={attentionProviderIds.length > 0 ? focusAttentionProviders : undefined}
+      />
       <div className="space-y-2">
       <label className="flex min-h-9 items-center gap-2 text-sm">
         <input type="checkbox" className="h-4 w-4 shrink-0" checked={config?.vpnGuardEnabled??false} disabled={config===null||pending!==null} onChange={e=>void saveRouting({vpnGuardEnabled:e.target.checked})}/>
@@ -1742,34 +1878,34 @@ function UnlockedAccountPoolSettings() {
           </p>
         </div>
       ) : null}
-      {PROVIDERS.map((provider) => {
-        const managedAgy = provider.id === "agy" && nativeAccounts?.managed !== false;
-        const nativeRows = managedAgy ? [...(nativeAccounts?.accounts ?? [])].sort((left, right) =>
-          Number(left.role === "reserve") - Number(right.role === "reserve") || nativePriority(left) - nativePriority(right)
-        ) : [];
-        const serverAccounts = managedAgy ? [] : accounts.filter(
-          (account) => account.provider === provider.id,
-        );
-        const order =
-          optimisticOrder?.provider === provider.id
-            ? optimisticOrder.ids
-            : null;
-        const providerAccounts =
-          order !== null &&
-          order.length === serverAccounts.length &&
-          serverAccounts.every((account) => order.includes(account.id))
-            ? order.flatMap((id) =>
-                serverAccounts.filter((account) => account.id === id),
-              )
-            : serverAccounts;
+      <PoolProvidersToolbar
+        emptyCount={emptyEntriesCount}
+        hideEmpty={hideEmpty}
+        onToggleHideEmpty={() => setHideEmptyPref(!hideEmpty)}
+        onExpandAll={() =>
+          setExpandedProviders(new Set(displayedEntries.map((entry) => entry.provider.id)))
+        }
+        onCollapseAll={() => setExpandedProviders(new Set())}
+        allExpanded={allDisplayedExpanded}
+        allCollapsed={allDisplayedCollapsed}
+      />
+      <div className="pool-providers-list" role="region" aria-label="Провайдеры">
+      {displayedEntries.map(({ provider, managedAgy, nativeRows, providerAccounts, kpi }, index) => {
+        const providerOpen = expandedProviders.has(provider.id);
         return (
-          <SettingsSection
+          <ProviderAccordionSection
             key={provider.id}
+            id={provider.id}
             title={provider.title}
             description={managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
               : `Активные допуски: ${nativeRows.reduce((sum, account) => sum + account.active, 0)}; в очереди: ${nativeRows.reduce((sum, account) => sum + account.queued, 0)}. Предел сеансов общий для каждой подписки.`
               : `${provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. Предел на аккаунт: ${config?.maxConcurrentRequestsPerAccount ?? 2}.`}
+            kpi={kpi}
+            open={providerOpen}
+            deferBelowFold={index >= 4}
+            onToggle={() => toggleProvider(provider.id)}
+            onOpenFromSearch={() => openProvider(provider.id)}
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <Switch
@@ -1800,7 +1936,7 @@ function UnlockedAccountPoolSettings() {
           >
             {provider.id === "agy" && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить исполнителей: {nativeError}</p> : null}
             {nativeRows.length > 0 ? (
-              <div className="divide-y divide-border">
+              <div className="pool-accounts-stack">
                 {nativeRows.map((account) => (
                   <div key={account.accountId}>
                     <NativeAccountRow
@@ -1840,7 +1976,7 @@ function UnlockedAccountPoolSettings() {
                   items={providerAccounts.map((account) => account.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  <div className="divide-y divide-border">
+                  <div className="pool-accounts-stack">
                     {providerAccounts.map((account) => (
                       <AccountRow
                         key={account.id}
@@ -1857,72 +1993,38 @@ function UnlockedAccountPoolSettings() {
                         }
                         onOpen={() => toggleAccountDetails(account.id)}
                         expanded={expandedAccount === account.id}
-                        details={expandedAccount === account.id ? (
-                          <AccountCard
-                            key={account.id}
-                            onPolicyUnsavedChange={setPolicyUnsaved}
-                            loadProjects={() => rpc.call("projects.list", null)}
-                            saveAutopilot={async (allowed, expectedAllowed) => {
-                              try {
-                                const result = await rpc.call("account.setAutopilotAllowed", {accountId:account.id,allowed,expectedAllowed});
-                                if (!result.account) throw Error("Account removed");
-                              } finally { await refresh(); }
-                            }}
-                            saveProjects={async (projects, expectedProjects) => {
-                              let result;
-                              try { result = await rpc.call("account.setProjects", { accountId: account.id, projects, expectedProjects }); }
-                              catch (error) { await refresh(); throw error; }
-                              if (!result.account) throw new Error("Account removed");
-                              await refresh();
-                            }}
-                            saveEmail={async (email,expectedEmail)=>{
-                              const result=await rpc.call('account.setEmail',{accountId:account.id,email,expectedEmail});
-                              if(!result.account)throw Error('Account removed');await refresh();
-                            }}
-                            savePolicy={async policy => {
-                              const result = await rpc.call("account.setPolicy", { accountId: account.id, policy });
-                              if (!result.account) throw new Error("Account removed");
-                              await refresh();
-                            }}
-                            saveWeekly={async (change, expected) => {
-                              try {
-                                const result = await rpc.call("account.setWeeklyBudget", { accountId: account.id, expected, change });
-                                if (!result.account) throw new Error("Аккаунт удалён.");
-                              } finally {
-                                await refresh();
-                              }
-                            }}
-                            account={account}
-                            openBrowser={(url) => void openBrowser(account.id, url)}
-                            browserPending={pending === `browser-${account.id}`}
-                            browserNotice={browserNotice?.accountId === account.id ? browserNotice.text : null}
-                            refreshError={error ?? (browserError?.accountId === account.id ? browserError.text : null)}
-                            threshold={threshold}
-                            current={account.id === currentId(account.provider)}
-                            drainHours={
-                              config?.reserveDrainHours ??
-                              DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours
-                            }
-                            close={() => toggleAccountDetails(account.id)}
-                            pending={pending !== null}
-                            reauthorize={() => void (account.provider === "codex" ? startCodex(account.id) : startClaude(account.id))}
-                            act={(action) => void accountAction(account, action)}
-                          />
-                        ) : null}
+                        details={null}
                       />
                     ))}
                   </div>
                 </SortableContext>
               </DndContext>
             )}
-          </SettingsSection>
+          </ProviderAccordionSection>
         );
       })}
-      <div className="rounded-lg border border-border px-4">
-        <div className="py-2.5 text-sm font-medium text-foreground">
-          Маршрутизация
-        </div>
-        <div className="divide-y divide-border border-t border-border">
+      </div>
+      <GlobalAccordionSection
+        id="routing"
+        title="Маршрутизация и резерв"
+        open={expandedGlobals.has("routing")}
+        onToggle={() => toggleGlobal("routing")}
+        onOpenFromSearch={() => openGlobal("routing")}
+        summaryPills={
+          <>
+            <span className="pool-pill">
+              {config?.routingStrategy === "sequential" ? "По приоритету" : "Балансировка"}
+            </span>
+            <span className="pool-pill">
+              {config?.reserveDrainHours ?? DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours}ч расход
+            </span>
+            {reserveAccounts.length > 0 ? (
+              <span className="pool-pill">{reserveAccounts.length} в резерве</span>
+            ) : null}
+          </>
+        }
+      >
+        <div className="divide-y divide-border">
           <ConfigFieldRow
             label="Балансировка"
             description="Учитывает загрузку и остаток квоты доступных аккаунтов. При выключенной балансировке Pooler выбирает по приоритету."
@@ -2074,141 +2176,151 @@ function UnlockedAccountPoolSettings() {
             </div>
           </ConfigFieldRow>
         </div>
-      </div>
-      <Collapsible className="rounded-lg border border-border px-4">
-        <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium text-foreground">
-          <Icon
-            name="ChevronRight"
-            className="size-4 transition-transform [[data-state=open]>&]:rotate-90"
-          />
-          Дополнительно
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <div className="divide-y divide-border border-t border-border">
-            <ConfigFieldRow
-              label="Базовый URL upstream Anthropic"
-              description="QA-переопределение для трафика Anthropic."
-              error={configErrors.anthropicUpstreamBaseUrl}
-            >
-              <Input
-                aria-label="Базовый URL upstream Anthropic"
-                aria-invalid={
-                  configErrors.anthropicUpstreamBaseUrl === null
-                    ? undefined
-                    : true
-                }
+      </GlobalAccordionSection>
+      <GlobalAccordionSection
+        id="advanced"
+        title="Дополнительно"
+        open={expandedGlobals.has("advanced")}
+        onToggle={() => toggleGlobal("advanced")}
+        onOpenFromSearch={() => openGlobal("advanced")}
+        summaryPills={
+          <>
+            <span className="pool-pill">
+              5ч {thresholdPercent(threshold.fiveHourSwitchThreshold ?? threshold.switchThreshold)}% · 7д{" "}
+              {thresholdPercent(threshold.weeklySwitchThreshold ?? threshold.switchThreshold)}%
+            </span>
+            <span className="pool-pill">
+              {config?.maxConcurrentRequestsPerAccount ?? 2}/акк.
+            </span>
+          </>
+        }
+      >
+        <div className="divide-y divide-border">
+          <ConfigFieldRow
+            label="Базовый URL upstream Anthropic"
+            description="QA-переопределение для трафика Anthropic."
+            error={configErrors.anthropicUpstreamBaseUrl}
+          >
+            <Input
+              aria-label="Базовый URL upstream Anthropic"
+              aria-invalid={
+                configErrors.anthropicUpstreamBaseUrl === null
+                  ? undefined
+                  : true
+              }
+              disabled={config === null || pending !== null}
+              value={drafts.anthropicUpstreamBaseUrl}
+              onChange={(event) =>
+                updateConfigDraft(
+                  "anthropicUpstreamBaseUrl",
+                  event.target.value,
+                )
+              }
+              onBlur={() => void saveConfigField("anthropicUpstreamBaseUrl")}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          </ConfigFieldRow>
+          <ConfigFieldRow
+            label="Базовый URL upstream Codex"
+            description="QA-переопределение для трафика ChatGPT Codex."
+            error={configErrors.codexUpstreamBaseUrl}
+          >
+            <Input
+              aria-label="Базовый URL upstream Codex"
+              aria-invalid={
+                configErrors.codexUpstreamBaseUrl === null ? undefined : true
+              }
+              disabled={config === null || pending !== null}
+              value={drafts.codexUpstreamBaseUrl}
+              onChange={(event) =>
+                updateConfigDraft("codexUpstreamBaseUrl", event.target.value)
+              }
+              onBlur={() => void saveConfigField("codexUpstreamBaseUrl")}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          </ConfigFieldRow>
+          <ConfigFieldRow label="Одновременных запросов на аккаунт"
+            description="Предел запросов Pooler на аккаунт для всех машин и клиентов. Число сеансов Antigravity задаётся в настройках его аккаунта."
+            error={configErrors.maxConcurrentRequestsPerAccount}>
+            <Input type="number" min="1" max="32" step="1" aria-label="Одновременных запросов на аккаунт"
+              disabled={config === null || pending !== null} value={drafts.maxConcurrentRequestsPerAccount}
+              onChange={event => updateConfigDraft("maxConcurrentRequestsPerAccount",event.target.value)}
+              onBlur={() => void saveConfigField("maxConcurrentRequestsPerAccount")}
+              onKeyDown={event => {if(event.key === "Enter") event.currentTarget.blur();}} />
+          </ConfigFieldRow>
+          {([
+            ["fiveHourSwitchThreshold", "Фиксированный потолок 5 ч, %"],
+            ["weeklySwitchThreshold", "Фиксированный потолок 7 д, %"],
+            ["switchThreshold", "Порог для остальных окон"],
+          ] as const).map(([field, label]) => (
+            <ConfigFieldRow key={field} label={label}
+              description={field === "switchThreshold"
+                ? "Доля использованной квоты. Действует для расчётного цикла Cursor и для окон 5 ч и 7 д без отдельного потолка."
+                : `${config?.[field] == null ? `Унаследован потолок ${thresholdPercent(threshold.switchThreshold)}%.` : "Задан отдельный потолок."} Пустое поле возвращает общий порог.`}
+              error={configErrors[field]}>
+              <Input type="number" min="0" max={field === "switchThreshold" ? 1 : 100} step="any" aria-label={label}
+                className={field === "switchThreshold" ? undefined : "min-w-0 max-w-full box-border"}
+                aria-invalid={configErrors[field] === null ? undefined : true}
                 disabled={config === null || pending !== null}
-                value={drafts.anthropicUpstreamBaseUrl}
-                onChange={(event) =>
-                  updateConfigDraft(
-                    "anthropicUpstreamBaseUrl",
-                    event.target.value,
-                  )
-                }
-                onBlur={() => void saveConfigField("anthropicUpstreamBaseUrl")}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") event.currentTarget.blur();
+                placeholder={field === "switchThreshold" ? undefined : thresholdPercent(threshold.switchThreshold)}
+                value={drafts[field]}
+                onChange={event => updateConfigDraft(field, event.target.value)}
+                onBlur={event => {
+                  if (event.currentTarget.validity.badInput) {
+                    setConfigErrors(current => ({ ...current, [field]: "Введите число." }));
+                    return;
+                  }
+                  void saveConfigField(field);
                 }}
-              />
-            </ConfigFieldRow>
-            <ConfigFieldRow
-              label="Базовый URL upstream Codex"
-              description="QA-переопределение для трафика ChatGPT Codex."
-              error={configErrors.codexUpstreamBaseUrl}
-            >
-              <Input
-                aria-label="Базовый URL upstream Codex"
-                aria-invalid={
-                  configErrors.codexUpstreamBaseUrl === null ? undefined : true
-                }
-                disabled={config === null || pending !== null}
-                value={drafts.codexUpstreamBaseUrl}
-                onChange={(event) =>
-                  updateConfigDraft("codexUpstreamBaseUrl", event.target.value)
-                }
-                onBlur={() => void saveConfigField("codexUpstreamBaseUrl")}
-                onKeyDown={(event) => {
+                onKeyDown={event => {
                   if (event.key === "Enter") event.currentTarget.blur();
-                }}
-              />
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    revertConfigField(field);
+                  }
+                }} />
             </ConfigFieldRow>
-            <ConfigFieldRow label="Одновременных запросов на аккаунт"
-              description="Предел запросов Pooler на аккаунт для всех машин и клиентов. Число сеансов Antigravity задаётся в настройках его аккаунта."
-              error={configErrors.maxConcurrentRequestsPerAccount}>
-              <Input type="number" min="1" max="32" step="1" aria-label="Одновременных запросов на аккаунт"
-                disabled={config === null || pending !== null} value={drafts.maxConcurrentRequestsPerAccount}
-                onChange={event => updateConfigDraft("maxConcurrentRequestsPerAccount",event.target.value)}
-                onBlur={() => void saveConfigField("maxConcurrentRequestsPerAccount")}
-                onKeyDown={event => {if(event.key === "Enter") event.currentTarget.blur();}} />
-            </ConfigFieldRow>
-            {([
-              ["fiveHourSwitchThreshold", "Фиксированный потолок 5 ч, %"],
-              ["weeklySwitchThreshold", "Фиксированный потолок 7 д, %"],
-              ["switchThreshold", "Порог для остальных окон"],
-            ] as const).map(([field, label]) => (
-              <ConfigFieldRow key={field} label={label}
-                description={field === "switchThreshold"
-                  ? "Доля использованной квоты. Действует для расчётного цикла Cursor и для окон 5 ч и 7 д без отдельного потолка."
-                  : `${config?.[field] == null ? `Унаследован потолок ${thresholdPercent(threshold.switchThreshold)}%.` : "Задан отдельный потолок."} Пустое поле возвращает общий порог.`}
-                error={configErrors[field]}>
-                <Input type="number" min="0" max={field === "switchThreshold" ? 1 : 100} step="any" aria-label={label}
-                  className={field === "switchThreshold" ? undefined : "min-w-0 max-w-full box-border"}
-                  aria-invalid={configErrors[field] === null ? undefined : true}
-                  disabled={config === null || pending !== null}
-                  placeholder={field === "switchThreshold" ? undefined : thresholdPercent(threshold.switchThreshold)}
-                  value={drafts[field]}
-                  onChange={event => updateConfigDraft(field, event.target.value)}
-                  onBlur={event => {
-                    if (event.currentTarget.validity.badInput) {
-                      setConfigErrors(current => ({ ...current, [field]: "Введите число." }));
-                      return;
-                    }
-                    void saveConfigField(field);
-                  }}
-                  onKeyDown={event => {
-                    if (event.key === "Enter") event.currentTarget.blur();
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      revertConfigField(field);
-                    }
-                  }} />
-              </ConfigFieldRow>
+          ))}
+        </div>
+      </GlobalAccordionSection>
+      <GlobalAccordionSection
+        id="machine-tokens"
+        title="Токены машин"
+        open={expandedGlobals.has("machine-tokens")}
+        onToggle={() => toggleGlobal("machine-tokens")}
+        onOpenFromSearch={() => openGlobal("machine-tokens")}
+        summaryPills={
+          status === null ? null : (
+            <span className="pool-pill">{pluralHosts(hostsCount)}</span>
+          )
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1">
+          <p className="text-xs text-muted-foreground">
+            {status === null ? "Загрузка списка машин…" : hubHosts}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {status?.hosts.map((host) => (
+              <Button
+                key={host.hostId}
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  void run(`rotate-${host.hostId}`, async () => {
+                    await rpc.call("token.rotate", { machine: host.hostId });
+                  })
+                }
+              >
+                Обновить {host.hostName ?? host.hostId}
+              </Button>
             ))}
           </div>
-        </CollapsibleContent>
-      </Collapsible>
-      <Collapsible className="rounded-lg border border-border px-4">
-        <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium text-foreground">
-          <Icon
-            name="ChevronRight"
-            className="size-4 transition-transform [[data-state=open]>&]:rotate-90"
-          />
-          Токены машин
-        </CollapsibleTrigger>
-        <CollapsibleContent className="border-t border-border">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5">
-            <p className="text-xs text-muted-foreground">
-              {status === null ? "Загрузка…" : hubHosts}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {status?.hosts.map((host) => (
-                <Button
-                  key={host.hostId}
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    void run(`rotate-${host.hostId}`, async () => {
-                      await rpc.call("token.rotate", { machine: host.hostId });
-                    })
-                  }
-                >
-                  Обновить {host.hostName ?? host.hostId}
-                </Button>
-              ))}
-            </div>
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
+        </div>
+      </GlobalAccordionSection>
       <PoolSelectedAccounts accounts={PROVIDERS.map(provider => ({
         provider: provider.title, account: currentLabel(provider.id),
       }))} />
@@ -2218,6 +2330,93 @@ function UnlockedAccountPoolSettings() {
         {statusIsCached ? " · обновляю…" : null}
         {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
       </PoolTechnicalDetails>
+      {activeAccountModal !== null ? (
+        <AccountCard
+          key={activeAccountModal.id}
+          open={dialog === null}
+          onPolicyUnsavedChange={setPolicyUnsaved}
+          loadProjects={() => rpc.call("projects.list", null)}
+          saveAutopilot={async (allowed, expectedAllowed) => {
+            try {
+              const result = await rpc.call("account.setAutopilotAllowed", {
+                accountId: activeAccountModal.id,
+                allowed,
+                expectedAllowed,
+              });
+              if (!result.account) throw Error("Account removed");
+            } finally {
+              await refresh();
+            }
+          }}
+          saveProjects={async (projects, expectedProjects) => {
+            let result;
+            try {
+              result = await rpc.call("account.setProjects", {
+                accountId: activeAccountModal.id,
+                projects,
+                expectedProjects,
+              });
+            } catch (err) {
+              await refresh();
+              throw err;
+            }
+            if (!result.account) throw new Error("Account removed");
+            await refresh();
+          }}
+          saveEmail={async (email, expectedEmail) => {
+            const result = await rpc.call("account.setEmail", {
+              accountId: activeAccountModal.id,
+              email,
+              expectedEmail,
+            });
+            if (!result.account) throw Error("Account removed");
+            await refresh();
+          }}
+          savePolicy={async (policy) => {
+            const result = await rpc.call("account.setPolicy", {
+              accountId: activeAccountModal.id,
+              policy,
+            });
+            if (!result.account) throw new Error("Account removed");
+            await refresh();
+          }}
+          saveWeekly={async (change, expected) => {
+            try {
+              const result = await rpc.call("account.setWeeklyBudget", {
+                accountId: activeAccountModal.id,
+                expected,
+                change,
+              });
+              if (!result.account) throw new Error("Аккаунт удалён.");
+            } finally {
+              await refresh();
+            }
+          }}
+          account={activeAccountModal}
+          openBrowser={(url) => void openBrowser(activeAccountModal.id, url)}
+          browserPending={pending === `browser-${activeAccountModal.id}`}
+          browserNotice={
+            browserNotice?.accountId === activeAccountModal.id ? browserNotice.text : null
+          }
+          refreshError={
+            error ??
+            (browserError?.accountId === activeAccountModal.id ? browserError.text : null)
+          }
+          threshold={threshold}
+          current={activeAccountModal.id === currentId(activeAccountModal.provider)}
+          drainHours={
+            config?.reserveDrainHours ?? DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours
+          }
+          close={() => toggleAccountDetails(activeAccountModal.id)}
+          pending={pending !== null}
+          reauthorize={() =>
+            void (activeAccountModal.provider === "codex"
+              ? startCodex(activeAccountModal.id)
+              : startClaude(activeAccountModal.id))
+          }
+          act={(action) => void accountAction(activeAccountModal, action)}
+        />
+      ) : null}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
@@ -2589,6 +2788,7 @@ function capSummary(account: AccountSummary): string | null {
 }
 
 function AccountCard({
+  open = true,
   account,
   openBrowser,
   browserPending,
@@ -2609,6 +2809,7 @@ function AccountCard({
   pending,
   reauthorize,
 }: {
+  open?: boolean;
   account: AccountSummary;
   openBrowser: (url?: string) => void;
   browserPending: boolean;
@@ -2662,218 +2863,466 @@ function AccountCard({
   const slots = scoped ? scopedQuotaSlots(account) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
   const projectAccess = account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
+  const unsaved = projectsUnsaved || quotaUnsaved || emailUnsaved;
+  const routingBadgeCount =
+    (account.policy?.enabled ? 1 : 0) +
+    (account.projects?.rules.length ?? 0) +
+    (account.drainOnce ? 1 : 0);
+  const providerTitle =
+    PROVIDERS.find((item) => item.id === account.provider)?.title ?? account.provider;
   return (
-    <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="pool-settings-heading [overflow-wrap:anywhere]">{accountFullName(account)}</h3>
-        <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>Свернуть</Button>
-      </div>
-      {account.error && <p role="alert" className="text-sm text-destructive-text">{account.error}</p>}
-      {refreshError !== null ? <p role="alert" className="text-sm text-destructive-text">{refreshError}</p> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <SettingsBadge>{tier(account)}</SettingsBadge>
-        <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
-        {current && <SettingsBadge>Текущий</SettingsBadge>}
-      </div>
-      <div className="space-y-3">
-        {collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
-          <div className="flex flex-wrap gap-2">
-            {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
-          </div>
-        ) : <>
-          {account.limitWindows.map(window => (
-            <QuotaDetail
-              key={window.slot}
-              label={windowLongLabel(window, account.provider)}
-              quota={window}
-              threshold={thresholdFor(limits, window.windowMinutes)}
-              skipAt={window.windowMinutes === 10080 ? weeklySkipAt
-                : (window.windowMinutes ?? 0) >= 1_440 && account.capLimit !== null ? Math.min(limits.other, account.capLimit) : undefined}
-            />
-          ))}
-          {!(account.provider === "kimi" && account.limitWindows.length > 0) &&
-            !account.limitWindows.some(window => window.windowMinutes === 300 || (window.windowMinutes === null && account.provider === "codex" && window.slot === "primary")) &&
-            (account.fiveHourUtilization !== null || account.fiveHourResetAt !== null || account.fiveHourStatus !== null) &&
-            <QuotaDetail label="5 часов" quota={shared(account.fiveHourUtilization, account.fiveHourResetAt, account.fiveHourStatus)} threshold={limits.fiveHour} />}
-          {!account.limitWindows.some(window => window.windowMinutes === 10080 || (window.windowMinutes === null && account.provider === "codex" && window.slot === "secondary")) &&
-            (account.sevenDayUtilization !== null || account.sevenDayResetAt !== null || account.sevenDayStatus !== null) &&
-            <QuotaDetail label={account.provider === "cursor" ? "Расчётный период" : "7 дней"} quota={shared(account.sevenDayUtilization, account.sevenDayResetAt, account.sevenDayStatus)} threshold={weeklySkipAt} />}
-          {modelFamilySchema.options.map(family => {
-            const quota = account.familyWeekly[family];
-            return quota && <QuotaDetail key={family} label={FAMILY_LABELS[family]} quota={quota} threshold={limits.familyWeekly ?? limits.weekly} />;
-          })}
-        </>}
-      </div>
-      <WeeklyBudgetForm account={account} save={saveWeekly} deadline={timestamp => moment(timestamp) + " МСК"} />
-      <details>
-        <summary>Доступ и маршрут <span>{role} · {projectAccess}</span></summary>
-        <div className="space-y-3 pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span>{role} · приоритет {account.priority}</span>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>Изменить роль</Button>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>Изменить приоритет</Button>
-          </div>
-          <section className="pool-settings-section">
-            <label className="pool-settings-toggle">
-              <input type="checkbox" checked={account.autopilotAllowed} disabled={pending || autopilotPending}
-                onChange={async event => {
-                  const allowed = event.target.checked;
-                  setAutopilotPending(true); setAutopilotError(null);
-                  try { await saveAutopilot(allowed, account.autopilotAllowed); }
-                  catch { setAutopilotError("Не удалось сохранить разрешение. Обновите данные и повторите."); }
-                  finally { setAutopilotPending(false); }
-                }} />
-              Разрешить автопилоту
-            </label>
-            <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
-            {autopilotError && <p role="alert">{autopilotError}</p>}
-          </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} />
-          <AccountProjectsForm account={account} loadProjects={loadProjects} save={saveProjects} onUnsavedChange={setProjectsUnsaved} />
-          <AccountPolicyForm account={account} thresholds={poolThresholds(threshold, account.provider)} drainHours={inheritedDrainHours} save={savePolicy} onUnsavedChange={setQuotaUnsaved} />
-          <section className="pool-settings-section">
-          <label className="pool-settings-toggle">
-            <input type="checkbox" checked={account.drainOnce === true} disabled={pending}
-              onChange={() => act("drain")} />
-            Использовать до исчерпания
-          </label>
-          <p className="pool-settings-help">
-            Приоритет во всех проектах без ограничения по проектам, роли, расписанию, недельному потолку и досрочному переключению.
-            Выключится при первом исчерпанном лимите провайдера. Сброс лимита выполняется вручную.
-          </p>
-          </section>
-          {account.role === "reserve" && !account.drainOnce ? (
-            <p className="text-sm text-muted-foreground">
-              {`Используется, только когда ни один основной аккаунт не подходит, или за ${drainHours} рабочих часов до его недельного сброса.`}
-            </p>
+    <AccountDetailModal
+      open={open}
+      title={accountFullName(account)}
+      subtitle={`${providerTitle} · ${role} · приоритет ${account.priority} · ${projectAccess}`}
+      unsaved={unsaved}
+      onClose={close}
+      badges={
+        <>
+          <SettingsBadge>{tier(account)}</SettingsBadge>
+          <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
+          {current ? <SettingsBadge>Текущий</SettingsBadge> : null}
+          {account.drainOnce ? <SettingsBadge>До исчерпания</SettingsBadge> : null}
+        </>
+      }
+      quickActions={
+        <>
+          {account.draft ? (
+            <Button size="sm" disabled={pending || unsaved} onClick={reauthorize}>
+              Войти в аккаунт
+            </Button>
           ) : null}
-          {cap === null || account.weeklyBudget ? null : (
-            <div className="grid grid-cols-[7rem_1fr] items-center gap-3 text-sm">
-              <div className="text-muted-foreground">Недельный потолок</div>
-              <div className="min-w-0">{cap}</div>
-            </div>
-          )}
-        </div>
-      </details>
-      <details open={account.draft ? true : undefined}>
-        <summary>Аккаунт и действия</summary>
-        <div className="space-y-3 pb-3">
-          <div className="pool-settings-footer">
-          {account.draft?<Button size="sm" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
-          <Button size="sm" variant="outline" disabled={pending || !!account.draft} onClick={() => act("refresh")}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || !!account.draft}
+            onClick={() => act("refresh")}
+          >
             Обновить квоты
           </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm" variant="outline" aria-label="Другие действия аккаунта">
-                Ещё <Icon name="MoreHorizontal" className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={pending || !!account.draft} onSelect={() => act("toggle")}>
-                {account.enabled ? "Выключить" : "Включить"}
-              </DropdownMenuItem>
-              {(account.provider === "claude" || account.provider === "codex") && account.kind === "oauth" && (
-                <DropdownMenuItem disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onSelect={reauthorize}>
-                  {account.draft?"Войти в аккаунт":"Авторизоваться заново"}
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={pending} className="text-destructive-text" onSelect={() => act("remove")}>
-                Удалить
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          </div>
-          <section className="pool-browser-section">
-            <div className="pool-browser-actions">
-              <Button size="sm" variant="outline" disabled={pending} onClick={() => openBrowser()}>
-                <Icon name="ExternalLink" className="size-4" />
-                {browserPending && !showBrowserUrl ? "Открываю…" : "Открыть в браузере"}
-              </Button>
-              <button type="button" className="pool-settings-link" aria-expanded={showBrowserUrl} aria-controls="pool-browser-link" onClick={() => setShowBrowserUrl(value => !value)} disabled={browserPending}>
-                {showBrowserUrl ? "Скрыть ссылку" : "Открыть другую ссылку"}
-              </button>
-            </div>
-            <p className="pool-settings-help">Отдельный профиль · на машине Pooler</p>
-            {showBrowserUrl && <div id="pool-browser-link" className="pool-browser-link">
-              <label className="pool-settings-field" htmlFor="pool-browser-url">
-                Ссылка для открытия
-                <Input id="pool-browser-url" className="pool-settings-control" type="url" autoComplete="off" placeholder="https://…" value={browserUrl} onChange={event => setBrowserUrl(event.target.value)} disabled={browserPending} />
-              </label>
-              <Button size="sm" variant="outline" disabled={pending || !browserUrl.trim()} onClick={() => openBrowser(browserUrl)}>
-                {browserPending ? "Открываю…" : "Открыть ссылку"}
-              </Button>
-            </div>}
-            {browserNotice === null ? null : <p role="status" className="pool-settings-help">{browserNotice}</p>}
-          </section>
-          {account.kind === "api-key" && <AccountEmailForm email={account.email} save={saveEmail} onUnsavedChange={setEmailUnsaved} />}
-        </div>
-      </details>
-      {account.provider === "codex" || account.provider === "claude" ? (
-        <details>
-          <summary>Сохранённые сбросы лимита использования{account.resetCredits && <span>Доступно: {account.resetCredits.availableCount}</span>}</summary>
-          <div className="space-y-2 pb-3 text-sm">
-          {account.resetCredits === null ? (
-            <div className="text-muted-foreground">Данные о ручных сбросах пока недоступны.</div>
-          ) : (
-            <>
-              <div>Доступно: {account.resetCredits.availableCount} · проверено {relative(account.resetCredits.observedAt)}</div>
-              {account.resetCredits.credits === null ? (
-                <div className="text-muted-foreground">Сроки действия не удалось получить.</div>
-              ) : account.resetCredits.credits.map((credit, index) => (
-                <div key={index} className="text-muted-foreground">
-                  <div>{credit.title ?? "Полный сброс"}{credit.remaining === undefined ? "" : ` · сбросов: ${credit.remaining}`}</div>
-                  <div>{savedResetDeadline(credit.expiresAt)}</div>
-                  {credit.limitTypes?.length ? <div>Обновляет: {credit.limitTypes.map(resetLimitLabel).join(", ")}</div> : null}
-                  {credit.usableNow === false ? <div>{credit.requiresLimit ? "Можно использовать при достижении лимита" : "Сейчас нельзя применить"}</div> : null}
+        </>
+      }
+      alerts={
+        account.error || refreshError !== null ? (
+          <>
+            {account.error ? (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-xs text-destructive-text">
+                {account.error}
+              </p>
+            ) : null}
+            {refreshError !== null ? (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-xs text-destructive-text">
+                {refreshError}
+              </p>
+            ) : null}
+          </>
+        ) : null
+      }
+      tabs={[
+        {
+          id: "quotas",
+          label: "Квоты и лимиты",
+          content: (
+            <div className="space-y-4">
+              {collection !== null ? (
+                <div className="pool-quota-card">
+                  <QuotaEmpty state={collection} />
                 </div>
-              ))}
-            </>
-          )}
-          </div>
-        </details>
-      ) : null}
-      <details>
-        <summary>Диагностика</summary>
-        <dl className="grid grid-cols-[minmax(0,7rem)_1fr] gap-x-3 gap-y-2 pb-3 text-sm">
-        {account.email === null ? null : (
-          <>
-            <dt className="text-muted-foreground">Почта</dt>
-            <dd className="break-all">{account.email}</dd>
-          </>
-        )}
-        <dt className="text-muted-foreground">Тип</dt>
-        <dd>
-          {account.kind === "oauth"
-            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : "ChatGPT"}`
-            : "API-ключ"}
-        </dd>
-        <dt className="text-muted-foreground">Приоритет</dt>
-        <dd>{account.priority}</dd>
-        <dt className="text-muted-foreground">Запросы через пул</dt>
-        <dd>{account.successfulRequests.toLocaleString("ru-RU")} успешных с момента начала учёта</dd>
-        <dt className="text-muted-foreground">Использован</dt>
-        <dd>
-          {account.lastUsedAt === null
-            ? "Никогда"
-            : `${relative(account.lastUsedAt)}${account.lastUsedHostName === null ? "" : ` · ${account.lastUsedHostName}`}`}
-        </dd>
-        <dt className="text-muted-foreground">Квоты обновлены</dt>
-        <dd>
-          {account.observedAt === null
-            ? "Никогда"
-            : relative(account.observedAt)}
-        </dd>
-        {providerId === null || providerId === undefined ? null : (
-          <>
-            <dt className="text-muted-foreground">ID аккаунта</dt>
-            <dd className="font-mono text-xs">{`${providerId.slice(0, 4)}…${providerId.slice(-4)}`}</dd>
-          </>
-        )}
-        </dl>
-      </details>
-    </section>
+              ) : scoped ? (
+                <div className="pool-quota-grid">
+                  {slots.map((slot) => (
+                    <QuotaValue key={slot.key} slot={slot} refreshing={false} />
+                  ))}
+                </div>
+              ) : (
+                <div className="pool-quota-grid">
+                  {account.limitWindows.map((window) => (
+                    <QuotaDetail
+                      key={window.slot}
+                      label={windowLongLabel(window, account.provider)}
+                      quota={window}
+                      threshold={thresholdFor(limits, window.windowMinutes)}
+                      skipAt={
+                        window.windowMinutes === 10080
+                          ? weeklySkipAt
+                          : (window.windowMinutes ?? 0) >= 1_440 && account.capLimit !== null
+                            ? Math.min(limits.other, account.capLimit)
+                            : undefined
+                      }
+                    />
+                  ))}
+                  {!(account.provider === "kimi" && account.limitWindows.length > 0) &&
+                    !account.limitWindows.some(
+                      (window) =>
+                        window.windowMinutes === 300 ||
+                        (window.windowMinutes === null &&
+                          account.provider === "codex" &&
+                          window.slot === "primary"),
+                    ) &&
+                    (account.fiveHourUtilization !== null ||
+                      account.fiveHourResetAt !== null ||
+                      account.fiveHourStatus !== null) && (
+                      <QuotaDetail
+                        label="5 часов"
+                        quota={shared(
+                          account.fiveHourUtilization,
+                          account.fiveHourResetAt,
+                          account.fiveHourStatus,
+                        )}
+                        threshold={limits.fiveHour}
+                      />
+                    )}
+                  {!account.limitWindows.some(
+                    (window) =>
+                      window.windowMinutes === 10080 ||
+                      (window.windowMinutes === null &&
+                        account.provider === "codex" &&
+                        window.slot === "secondary"),
+                  ) &&
+                    (account.sevenDayUtilization !== null ||
+                      account.sevenDayResetAt !== null ||
+                      account.sevenDayStatus !== null) && (
+                      <QuotaDetail
+                        label={account.provider === "cursor" ? "Расчётный период" : "7 дней"}
+                        quota={shared(
+                          account.sevenDayUtilization,
+                          account.sevenDayResetAt,
+                          account.sevenDayStatus,
+                        )}
+                        threshold={weeklySkipAt}
+                      />
+                    )}
+                  {modelFamilySchema.options.map((family) => {
+                    const quota = account.familyWeekly[family];
+                    return (
+                      quota && (
+                        <QuotaDetail
+                          key={family}
+                          label={FAMILY_LABELS[family]}
+                          quota={quota}
+                          threshold={limits.familyWeekly ?? limits.weekly}
+                        />
+                      )
+                    );
+                  })}
+                </div>
+              )}
+              <WeeklyBudgetForm
+                account={account}
+                save={saveWeekly}
+                deadline={(timestamp) => moment(timestamp) + " МСК"}
+              />
+              {account.provider === "codex" || account.provider === "claude" ? (
+                <section className="pool-quota-card space-y-2 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-medium text-foreground">
+                      Сохранённые сбросы лимита использования
+                    </h4>
+                    {account.resetCredits ? (
+                      <SettingsBadge>Доступно: {account.resetCredits.availableCount}</SettingsBadge>
+                    ) : null}
+                  </div>
+                  {account.resetCredits === null ? (
+                    <div className="text-muted-foreground">
+                      Данные о ручных сбросах пока недоступны.
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        Доступно: {account.resetCredits.availableCount} · проверено{" "}
+                        {relative(account.resetCredits.observedAt)}
+                      </div>
+                      {account.resetCredits.credits === null ? (
+                        <div className="text-muted-foreground">
+                          Сроки действия не удалось получить.
+                        </div>
+                      ) : (
+                        account.resetCredits.credits.map((credit, index) => (
+                          <div key={index} className="text-muted-foreground">
+                            <div>
+                              {credit.title ?? "Полный сброс"}
+                              {credit.remaining === undefined ? "" : ` · сбросов: ${credit.remaining}`}
+                            </div>
+                            <div>{savedResetDeadline(credit.expiresAt)}</div>
+                            {credit.limitTypes?.length ? (
+                              <div>Обновляет: {credit.limitTypes.map(resetLimitLabel).join(", ")}</div>
+                            ) : null}
+                            {credit.usableNow === false ? (
+                              <div>
+                                {credit.requiresLimit
+                                  ? "Можно использовать при достижении лимита"
+                                  : "Сейчас нельзя применить"}
+                              </div>
+                            ) : null}
+                          </div>
+                        ))
+                      )}
+                    </>
+                  )}
+                </section>
+              ) : null}
+            </div>
+          ),
+        },
+        {
+          id: "routing",
+          label: "Маршрут и правила",
+          badge: routingBadgeCount > 0 ? routingBadgeCount : null,
+          content: (
+            <div className="space-y-4">
+              <div className="pool-quota-card flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm">
+                  <span className="font-medium text-foreground">{role}</span>
+                  <span className="text-muted-foreground"> · приоритет {account.priority}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending || unsaved}
+                    onClick={() => act("role")}
+                  >
+                    Изменить роль
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending || unsaved}
+                    onClick={() => act("priority")}
+                  >
+                    Изменить приоритет
+                  </Button>
+                </div>
+              </div>
+              <section className="pool-settings-section">
+                <label className="pool-settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={account.autopilotAllowed}
+                    disabled={pending || autopilotPending}
+                    onChange={async (event) => {
+                      const allowed = event.target.checked;
+                      setAutopilotPending(true);
+                      setAutopilotError(null);
+                      try {
+                        await saveAutopilot(allowed, account.autopilotAllowed);
+                      } catch {
+                        setAutopilotError(
+                          "Не удалось сохранить разрешение. Обновите данные и повторите.",
+                        );
+                      } finally {
+                        setAutopilotPending(false);
+                      }
+                    }}
+                  />
+                  Разрешить автопилоту
+                </label>
+                <p className="pool-settings-help">
+                  Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.
+                </p>
+                {autopilotError ? <p role="alert">{autopilotError}</p> : null}
+              </section>
+              <section className="pool-settings-section">
+                <label className="pool-settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={account.drainOnce === true}
+                    disabled={pending}
+                    onChange={() => act("drain")}
+                  />
+                  Использовать до исчерпания
+                </label>
+                <p className="pool-settings-help">
+                  Приоритет во всех проектах без ограничения по проектам, роли, расписанию, недельному потолку и досрочному переключению.
+                  Выключится при первом исчерпанном лимите провайдера. Сброс лимита выполняется вручную.
+                </p>
+              </section>
+              {account.role === "reserve" && !account.drainOnce ? (
+                <p className="text-sm text-muted-foreground">
+                  {`Используется, только когда ни один основной аккаунт не подходит, или за ${drainHours} рабочих часов до его недельного сброса.`}
+                </p>
+              ) : null}
+              {cap === null || account.weeklyBudget ? null : (
+                <div className="pool-quota-card grid grid-cols-[8rem_1fr] items-center gap-3 text-sm">
+                  <div className="text-muted-foreground">Недельный потолок</div>
+                  <div className="min-w-0 font-medium">{cap}</div>
+                </div>
+              )}
+              <AccountProjectsForm
+                account={account}
+                loadProjects={loadProjects}
+                save={saveProjects}
+                onUnsavedChange={setProjectsUnsaved}
+              />
+              <AccountPolicyForm
+                account={account}
+                thresholds={poolThresholds(threshold, account.provider)}
+                drainHours={inheritedDrainHours}
+                save={savePolicy}
+                onUnsavedChange={setQuotaUnsaved}
+              />
+            </div>
+          ),
+        },
+        {
+          id: "network",
+          label: "Сеть и браузер",
+          content: (
+            <div className="space-y-4">
+              <AccountEgressForm
+                key={account.id}
+                accountId={account.id}
+                provider={account.provider}
+              />
+              <section className="pool-browser-section pool-quota-card space-y-2">
+                <div className="pool-browser-actions">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() => openBrowser()}
+                  >
+                    <Icon name="ExternalLink" className="size-4" />
+                    {browserPending && !showBrowserUrl ? "Открываю…" : "Открыть в браузере"}
+                  </Button>
+                  <button
+                    type="button"
+                    className="pool-settings-link"
+                    aria-expanded={showBrowserUrl}
+                    aria-controls="pool-browser-link"
+                    onClick={() => setShowBrowserUrl((value) => !value)}
+                    disabled={browserPending}
+                  >
+                    {showBrowserUrl ? "Скрыть ссылку" : "Открыть другую ссылку"}
+                  </button>
+                </div>
+                <p className="pool-settings-help">Отдельный профиль · на машине Pooler</p>
+                {showBrowserUrl ? (
+                  <div id="pool-browser-link" className="pool-browser-link">
+                    <label className="pool-settings-field" htmlFor="pool-browser-url">
+                      Ссылка для открытия
+                      <Input
+                        id="pool-browser-url"
+                        className="pool-settings-control pool-modern-input"
+                        type="url"
+                        autoComplete="off"
+                        placeholder="https://…"
+                        value={browserUrl}
+                        onChange={(event) => setBrowserUrl(event.target.value)}
+                        disabled={browserPending}
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={pending || !browserUrl.trim()}
+                      onClick={() => openBrowser(browserUrl)}
+                    >
+                      {browserPending ? "Открываю…" : "Открыть ссылку"}
+                    </Button>
+                  </div>
+                ) : null}
+                {browserNotice === null ? null : (
+                  <p role="status" className="pool-settings-help">
+                    {browserNotice}
+                  </p>
+                )}
+              </section>
+              {account.kind === "api-key" ? (
+                <AccountEmailForm
+                  email={account.email}
+                  save={saveEmail}
+                  onUnsavedChange={setEmailUnsaved}
+                />
+              ) : null}
+            </div>
+          ),
+        },
+        {
+          id: "diagnostics",
+          label: "Диагностика",
+          content: (
+            <div className="space-y-4">
+              <dl className="pool-quota-card grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-2 text-sm">
+                {account.email === null ? null : (
+                  <>
+                    <dt className="text-muted-foreground">Почта</dt>
+                    <dd className="break-all">{account.email}</dd>
+                  </>
+                )}
+                <dt className="text-muted-foreground">Тип</dt>
+                <dd>
+                  {account.kind === "oauth"
+                    ? `OAuth · ${account.provider === "claude" ? "claude.ai" : "ChatGPT"}`
+                    : "API-ключ"}
+                </dd>
+                <dt className="text-muted-foreground">Приоритет</dt>
+                <dd>{account.priority}</dd>
+                <dt className="text-muted-foreground">Запросы через пул</dt>
+                <dd>{account.successfulRequests.toLocaleString("ru-RU")} успешных с момента начала учёта</dd>
+                <dt className="text-muted-foreground">Использован</dt>
+                <dd>
+                  {account.lastUsedAt === null
+                    ? "Никогда"
+                    : `${relative(account.lastUsedAt)}${account.lastUsedHostName === null ? "" : ` · ${account.lastUsedHostName}`}`}
+                </dd>
+                <dt className="text-muted-foreground">Квоты обновлены</dt>
+                <dd>
+                  {account.observedAt === null ? "Никогда" : relative(account.observedAt)}
+                </dd>
+                {providerId === null || providerId === undefined ? null : (
+                  <>
+                    <dt className="text-muted-foreground">ID аккаунта</dt>
+                    <dd className="font-mono text-xs">{`${providerId.slice(0, 4)}…${providerId.slice(-4)}`}</dd>
+                  </>
+                )}
+              </dl>
+              <section className="pool-quota-card space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Действия с аккаунтом
+                </h4>
+                <div className="flex flex-wrap items-center gap-2">
+                  {account.draft ? (
+                    <Button size="sm" disabled={pending || unsaved} onClick={reauthorize}>
+                      Войти в аккаунт
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending || !!account.draft}
+                    onClick={() => act("toggle")}
+                  >
+                    {account.enabled ? "Выключить" : "Включить"}
+                  </Button>
+                  {(account.provider === "claude" || account.provider === "codex") &&
+                  account.kind === "oauth" &&
+                  !account.draft ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={pending || unsaved}
+                      onClick={reauthorize}
+                    >
+                      Авторизоваться заново
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive-text"
+                    disabled={pending}
+                    onClick={() => act("remove")}
+                  >
+                    Удалить
+                  </Button>
+                </div>
+              </section>
+            </div>
+          ),
+        },
+      ]}
+    />
   );
 }
 

@@ -4,7 +4,7 @@ import { cn } from "./ui/lib/utils";
 
 export function SettingsBadge({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-2xs leading-none text-subtle-foreground">
+    <span className="shrink-0 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-2xs font-medium leading-none text-subtle-foreground">
       {children}
     </span>
   );
@@ -36,42 +36,44 @@ export function AccountListRow({
   controls?: string;
 }) {
   return (
-    <div className="flex items-start gap-2 text-sm">
-      {leading ?? <span aria-hidden="true" className="w-8 shrink-0" />}
-      <div className={cn(
-        "group -mx-2 flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
-        !enabled && "opacity-55",
-      )}>
+    <article aria-label={name} className={cn("pool-account-item", !enabled && "opacity-60")}>
+      <div className="pool-account-item-top">
+        {leading ?? <span aria-hidden="true" className="w-5 shrink-0" />}
         <button
           type="button"
-          className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="pool-account-item-head"
           aria-label={`Открыть ${name}`}
           aria-expanded={expanded}
           aria-controls={controls}
           onClick={onOpen}
         >
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="w-full min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere] sm:w-auto">
-                {name}
-              </span>
-              {badges}
-            </div>
-            {description}
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-subtle-foreground/75">
-              {status}
-            </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="min-w-0 text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+              {name}
+            </span>
+            {badges}
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:gap-1">
-            {metrics}
+          {description ? <div className="text-xs text-muted-foreground">{description}</div> : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-subtle-foreground/80">
+            {status}
           </div>
         </button>
-        {actions}
-        <button type="button" className="shrink-0 rounded-md px-1.5 py-1 text-xs hover:bg-muted" aria-label={`${expanded ? "Свернуть карточку" : "Открыть карточку"}: ${name}`} aria-expanded={expanded} aria-controls={controls} onClick={onOpen}>
-          {expanded === undefined ? <ResourceRowDetailChevron /> : expanded ? "Свернуть" : "Детали"}
-        </button>
+        <div className="pool-account-item-actions">
+          <button
+            type="button"
+            className="pool-account-configure-btn"
+            aria-label={`${expanded ? "Свернуть карточку" : "Открыть карточку"}: ${name}`}
+            aria-expanded={expanded}
+            aria-controls={controls}
+            onClick={onOpen}
+          >
+            {expanded === undefined ? <ResourceRowDetailChevron /> : expanded ? "Свернуть" : "Настроить"}
+          </button>
+          {actions}
+        </div>
       </div>
-    </div>
+      <div className="pool-account-item-metrics">{metrics}</div>
+    </article>
   );
 }
 
