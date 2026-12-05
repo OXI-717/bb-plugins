@@ -24,3 +24,25 @@ it('limits automatic resume to schedules without service restarts',async()=>{
  await automationCommand({...input,action:'resume'});
  expect(execution.args).not.toContain('--schedules-only');
 });
+
+it.each([
+ { code: 7, signal: undefined, stdout: JSON.stringify(status), details: 'response=valid, exit=7' },
+ { code: undefined, signal: 'SIGTERM', stdout: 'PRIVATE_STDOUT', details: 'response=invalid_json, signal=SIGTERM' },
+ { code: 'ENOENT', signal: undefined, stdout: '', details: 'response=empty, exec=ENOENT' },
+ { code: 'PRIVATE_CODE', signal: 'PRIVATE_SIGNAL', stdout: 'PRIVATE_STDOUT', details: 'response=invalid_json' },
+])('describes controller failures without passing through command or output',async({code,signal,stdout,details})=>{
+ execution.error={code,signal,killed:signal==='SIGTERM',message:'PRIVATE_ERROR',cmd:'PRIVATE_COMMAND'};
+ execution.stdout=stdout;
+ const prefix=signal==='SIGTERM'?'Automation controller timed out.':'Automation controller unavailable.';
+ await expect(automationCommand({...input,action:'status'}))
+  .rejects.toMatchObject({message:prefix+' (action=status, '+details+')'});
+});
+
+it('distinguishes malformed JSON and schema failures after an otherwise successful exit',async()=>{
+ execution.error=null;
+ for(const [stdout,category] of [['','empty'],['PRIVATE_STDOUT','invalid_json'],['{"private":"VALUE"}','invalid_schema']]){
+  execution.stdout=stdout;
+  await expect(automationCommand({...input,action:'status'}))
+   .rejects.toMatchObject({message:'Invalid automation controller response. (action=status, response='+category+')'});
+ }
+});
