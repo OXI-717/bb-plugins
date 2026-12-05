@@ -27,6 +27,8 @@ export const nativeExecutorSchema = z.object({
 }).strict();
 type Executor = z.infer<typeof nativeExecutorSchema>;
 export interface NativeCaller { hostId: string; projectId: string | null; threadId?: string; purpose?: 'autopilot' }
+export interface NativeThreadScope {hostId:string; projectId:string; threadId:string}
+export type NativeStopVerifier = (hostId:string, binding:NativeTaskProcess)=>Promise<boolean>;
 interface NativeReply {
   diagnostic?:NativeProbeInput&{sessionId:string;reservationId:string};
   released?:boolean;leaseId?:string;state?:'queued'|'active';ttlMs?:number;heartbeatMs?:number;accountId?:string;hostId?:string;
@@ -374,16 +376,47 @@ export class NativeSessions {
     if(!lease||lease.state!=='uncertain')throw new NativeSessionError(409,'native-not-uncertain');
     this.event(lease,'attested-stopped');this.state.leases=this.state.leases.filter(l=>l!==lease);return {released:true};
   });}
-  async reconcileNativeProcesses(verify:(hostId:string,binding:NativeTaskProcess)=>Promise<boolean>,leaseId?:string){
+  private inspectThread(scope:NativeThreadScope) {
+    const now = this.now();
+    const candidates = this.state.leases.filter(({kind,caller,state,deadline}) =>
+      kind === 'task' && caller.hostId === scope.hostId &&
+      (caller.projectId === null || caller.projectId === scope.projectId) &&
+      (caller.threadId === undefined || caller.threadId === scope.threadId) &&
+      (state !== 'queued' || deadline > now));
+    if (!candidates.length) return {state:'absent' as const};
+    const [lease] = candidates;
+    if (candidates.length !== 1 || !lease.caller.threadId || !lease.caller.projectId ||
+        lease.executor.hostId !== scope.hostId || lease.state === 'queued')
+      return {state:'ambiguous' as const};
+    const state = lease.state === 'uncertain' || lease.deadline <= now ? 'uncertain' : 'active';
+    return {state, leaseId:lease.id} as const;
+  }
+  threadRecovery(scope:NativeThreadScope) {
+    return this.enqueue(async () => this.inspectThread(scope));
+  }
+  async checkThreadStopped(scope:NativeThreadScope, leaseId:string, verify:NativeStopVerifier) {
+    const current = await this.threadRecovery(scope);
+    if (current.state === 'absent') return {state:'absent' as const};
+    if (current.state !== 'uncertain' || current.leaseId !== leaseId) return {state:'kept' as const};
+    return this.checkStopped(leaseId, verify, scope);
+  }
+
+  async reconcileNativeProcesses(verify:NativeStopVerifier,leaseId?:string,scope?:NativeThreadScope){
+    const scopeMatches = () => {
+      if (!scope) return true;
+      const current = this.inspectThread(scope);
+      return current.state === 'uncertain' && current.leaseId === leaseId;
+    };
     const needsCheck=await this.enqueue(async()=>{
       const now=this.now();
-      return this.state.leases.some(lease=>
+      return scopeMatches() && this.state.leases.some(lease=>
         (leaseId===undefined||lease.id===leaseId)&&
         (lease.state==='uncertain'||(lease.state==='active'&&lease.deadline<=now))&&reconcileBinding(lease,now));
     });
     if(!needsCheck||this.reconcileClosed)return 0;
     // Persist the expiry transition before taking evidence from the assigned host.
     const candidates=await this.serial(()=>{
+      if (!scopeMatches()) return [];
       const now=this.now();
       return this.state.leases.flatMap(lease=>{
         const binding=lease.state==='uncertain'&&(leaseId===undefined||lease.id===leaseId)?reconcileBinding(lease,now):undefined;
@@ -399,7 +432,7 @@ export class NativeSessions {
     }));
     if(!stopped.size||this.reconcileClosed)return 0;
     return this.serial(()=>{
-      if(this.reconcileClosed)return 0;
+      if(this.reconcileClosed || !scopeMatches())return 0;
       let released=0;
       const now=this.now();
       this.state.leases=this.state.leases.filter(lease=>{
@@ -415,9 +448,12 @@ export class NativeSessions {
     });
   }
 
-  async checkStopped(leaseId:string,verify:(hostId:string,binding:NativeTaskProcess)=>Promise<boolean>){
-    if(await this.reconcileNativeProcesses(verify,leaseId))return {state:'released' as const};
-    return this.enqueue(async()=>({state:this.state.leases.some(lease=>lease.id===leaseId)?'kept' as const:'absent' as const}));
+  async checkStopped(leaseId:string,verify:NativeStopVerifier,scope?:NativeThreadScope){
+    if(await this.reconcileNativeProcesses(verify,leaseId,scope))return {state:'released' as const};
+    return this.enqueue(async()=>{
+      const present = scope ? this.inspectThread(scope).state !== 'absent' : this.state.leases.some(lease=>lease.id===leaseId);
+      return {state:present ? 'kept' as const : 'absent' as const};
+    });
   }
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
