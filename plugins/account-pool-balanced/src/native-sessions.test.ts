@@ -904,6 +904,95 @@ describe('task process reconciliation',()=>{
     ]);
   });
 
+  it('inspects only the requested task tuple and verifies only its uncertain lease',async()=>{
+    const {sessions,clock,kv}=await fixture();
+    const scope={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
+    const {leaseId}=await (await post(sessions,acquire())).json();
+    const verify=vi.fn(async()=>true);
+    const writes=vi.spyOn(kv,'set');
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'active',leaseId});
+    expect(await sessions.checkThreadStopped(scope,leaseId,verify)).toEqual({state:'kept'});
+    clock(1001+NATIVE_LEASE_MS);
+    for(const different of [{threadId:'other-thread'},{hostId:'other-host'},{projectId:'other-project'}]){
+      expect(await sessions.threadRecovery({...scope,...different})).toEqual({state:'absent'});
+      expect(await sessions.checkThreadStopped({...scope,...different},leaseId,verify)).toEqual({state:'absent'});
+    }
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'uncertain',leaseId});
+    expect(await sessions.checkThreadStopped(scope,randomUUID(),verify)).toEqual({state:'kept'});
+    expect(writes).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(await sessions.checkThreadStopped(scope,leaseId,verify)).toEqual({state:'released'});
+    expect(verify).toHaveBeenCalledExactlyOnceWith(scope.hostId,binding);
+    expect(await sessions.checkThreadStopped(scope,leaseId,verify)).toEqual({state:'absent'});
+  });
+
+  it('blocks a matching caller whose executor is on another host',async()=>{
+    const {sessions,clock}=await fixture();
+    const scope={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
+    await sessions.configure({...executor,hostId:'remote-executor'});
+    const {leaseId}=await sessions.request(scope,acquire());
+    clock(1001+NATIVE_LEASE_MS);
+    const verify=vi.fn(async()=>true);
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'ambiguous'});
+    expect(await sessions.checkThreadStopped(scope,leaseId!,verify)).toEqual({state:'kept'});
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('ignores catalog leases and retains a task without process evidence',async()=>{
+    const {sessions,clock}=await fixture();
+    const scope={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
+    await sessions.configure({...executor,catalogCallerIds:[scope.hostId]});
+    const catalog=await sessions.request(scope,{...acquire(),kind:'catalog',catalogProcess:binding});
+    const verify=vi.fn(async()=>true);
+    clock(1001+NATIVE_LEASE_MS);
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'absent'});
+    expect(await sessions.checkThreadStopped(scope,catalog.leaseId!,verify)).toEqual({state:'absent'});
+    const task=await sessions.request(scope,acquire());
+    clock(1002+2*NATIVE_LEASE_MS);
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'uncertain',leaseId:task.leaseId});
+    expect(await sessions.checkThreadStopped(scope,task.leaseId!,verify)).toEqual({state:'kept'});
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('blocks recovery for an unbound task or multiple candidates',async()=>{
+    const {sessions}=await fixture();
+    const scope={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
+    const legacy={hostId:scope.hostId,projectId:scope.projectId};
+    const unbound=await sessions.request(legacy,acquire());
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'ambiguous'});
+    const task=await sessions.request(scope,acquire());
+    const verify=vi.fn(async()=>true);
+    expect(await sessions.checkThreadStopped(scope,unbound.leaseId!,verify)).toEqual({state:'kept'});
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'ambiguous'});
+    await sessions.request(legacy,release(unbound.leaseId!));
+    await sessions.request(scope,poll(task.leaseId!));
+    await sessions.request(scope,acquire());
+    expect(await sessions.threadRecovery(scope)).toEqual({state:'ambiguous'});
+    expect(await sessions.checkThreadStopped(scope,task.leaseId!,verify)).toEqual({state:'kept'});
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it.each(['replacement','queued sibling'])('keeps a thread blocked after concurrent %s',async(change)=>{
+    const {sessions,clock}=await fixture();
+    const scope={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
+    const {leaseId}=await (await post(sessions,acquire())).json();
+    clock(1001+NATIVE_LEASE_MS);
+    let finish!:(value:boolean)=>void;
+    let entered!:()=>void;
+    const checking=new Promise<void>(resolve=>{entered=resolve;});
+    const result=sessions.checkThreadStopped(scope,leaseId,async()=>{
+      entered();
+      return new Promise<boolean>(resolve=>{finish=resolve;});
+    });
+    expect(await Promise.race([checking.then(()=>true),result.then(()=>false)])).toBe(true);
+    if(change==='replacement')await sessions.request(scope,release(leaseId));
+    const next=await sessions.request(scope,acquire());
+    finish(true);
+    expect(await result).toEqual({state:'kept'});
+    expect(await sessions.threadRecovery(scope)).toEqual(change==='replacement'
+      ? {state:'active',leaseId:next.leaseId} : {state:'ambiguous'});
+  });
+
   it('does not apply delayed proof to a replacement lease or block concurrent native writes',async()=>{
     const {sessions,clock}=await fixture();
     const input=acquire();
