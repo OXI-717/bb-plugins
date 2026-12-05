@@ -1,6 +1,6 @@
 import type { ModelRules } from "./contracts.js";
 
-export { MODEL_ID, MODEL_PATTERN, modelRulesSchema, type ModelRules } from "./contracts.js";
+export { MODEL_ID, MODEL_PATTERN, MODEL_RULE_PROVIDERS, modelRulesApply, modelRulesSchema, type ModelRules } from "./contracts.js";
 
 /** Specificity of a match: exact beats any prefix, a longer prefix beats a shorter one; -1 = no match. */
 function specificity(pattern: string, model: string): number {

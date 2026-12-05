@@ -11,7 +11,7 @@ import { AccountSettingsStyle } from './account-settings-style';
 import type { AccountProjects } from "./src/contracts.js";
 import { AccountProjectsForm } from "./account-projects-form";
 import { AccountModelRulesForm } from "./account-model-rules-form";
-import type { ModelRules } from "./src/model-rules.js";
+import { modelRulesApply, type ModelRules } from "./src/model-rules.js";
 import { WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
@@ -2722,8 +2722,8 @@ function AccountCard({
         <div className="space-y-3 pb-3">
           <div className="flex flex-wrap items-center gap-2">
             <span>{role} · приоритет {account.priority}</span>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>Изменить роль</Button>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>Изменить приоритет</Button>
+            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>Изменить роль</Button>
+            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>Изменить приоритет</Button>
           </div>
           <section className="pool-settings-section">
             <label className="pool-settings-toggle">
@@ -2741,7 +2741,7 @@ function AccountCard({
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
           <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} />
-          <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />
+          {modelRulesApply(account.provider) && <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />}
           <AccountProjectsForm account={account} loadProjects={loadProjects} save={saveProjects} onUnsavedChange={setProjectsUnsaved} />
           <AccountPolicyForm account={account} thresholds={poolThresholds(threshold, account.provider)} drainHours={inheritedDrainHours} save={savePolicy} onUnsavedChange={setQuotaUnsaved} />
           <section className="pool-settings-section">
@@ -2772,7 +2772,7 @@ function AccountCard({
         <summary>Аккаунт и действия</summary>
         <div className="space-y-3 pb-3">
           <div className="pool-settings-footer">
-          {account.draft?<Button size="sm" disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
+          {account.draft?<Button size="sm" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
           <Button size="sm" variant="outline" disabled={pending || !!account.draft} onClick={() => act("refresh")}>
             Обновить квоты
           </Button>

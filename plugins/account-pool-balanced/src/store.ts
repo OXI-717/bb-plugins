@@ -11,6 +11,7 @@ import {
   accountSecretSchema,
   EMPTY_FAMILY_WEEKLY,
   hubTokenSummarySchema,
+  modelRulesApply,
   providerSchema,
   quotaSchema,
   resetCreditsSchema,
@@ -158,6 +159,9 @@ export class AccountStore {
 
   async setModelRules(id: string, modelRules: Account["modelRules"], expected?: Account["modelRules"] | null): Promise<Account | null> {
     return this.update(id, account => {
+      if (modelRules !== undefined && modelRules.length > 0 && !modelRulesApply(account.provider)) {
+        throw new Error(`Model rules are not supported for provider ${account.provider}.`);
+      }
       if (expected !== undefined && JSON.stringify(account.modelRules ?? null) !== JSON.stringify(expected)) {
         throw new Error("Model rules changed; refresh before saving.");
       }

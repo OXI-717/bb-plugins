@@ -17,7 +17,7 @@ import { AccountAuthorizationRequiredError } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole } from "./project-policy.js";
-import { MODEL_ID, modelRuleConflict, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
+import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
@@ -848,7 +848,7 @@ export class AccountPoolHub {
     // to its account(s) alone unless the rule lets the others take over once those cannot serve. The rules are
     // read among the accounts this caller may use for the project only, so a rule on any other account neither
     // moves nor blocks the request and nothing about that account reaches the response.
-    const model = parsed.model ?? null;
+    const model = modelRulesApply(adapter.provider) ? (parsed.model ?? null) : null;
     const ruleAccounts = (current: readonly Account[]) => current.filter(
       account => account.provider === adapter.provider && inClientScope(account.id, accountScope) && projectTier(account, projectId) !== null,
     );
@@ -856,12 +856,10 @@ export class AccountPoolHub {
     const widenedByRule = new Set<string>();
     let rulePinned: Account[] = [];
     let ruleExcluded: ReadonlyMap<string, ModelRuleReason> | null = null;
-    let ruleFallback = false;
     let ruleFallbackActive = false;
     if (model !== null) {
       const outcome = resolveModelRules(model, ruleAccounts(accounts));
       ruleExcluded = outcome.excluded;
-      ruleFallback = outcome.fallback;
       for (const [accountId, reason] of outcome.excluded) {
         candidateIds.delete(accountId);
         if (reason === "model-rule-pinned-elsewhere" && outcome.fallback) deferredByRule.push(accountId);
@@ -874,10 +872,11 @@ export class AccountPoolHub {
       const ruleConflict=(accountId:string|null):ModelRuleReason|null=>accountId===null||ruleExcluded===null?null:ruleExcluded.get(accountId)??null;
       const manualConflict=ruleConflict(manualAccountId);
       if (manualConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, manualConflict));
-      const persistedRouteAccountId=routeSessionKey===null?null:this.options.pinnedRouteAccount?.(routeSessionKey)??null;
+      const effectiveManualId=manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null;
+      const persistedRouteAccountId=routeSessionKey===null||effectiveManualId!==null?null:this.options.pinnedRouteAccount?.(routeSessionKey)??null;
       const persistedConflict=this.options.getSettings().pinnedFailover?null:ruleConflict(persistedRouteAccountId);
       if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
-      const pinnedRouteAccountId=routeSessionKey===null?null:(manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null)??persistedRouteAccountId??null;
+      const pinnedRouteAccountId=effectiveManualId??persistedRouteAccountId;
       if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose));
       while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();

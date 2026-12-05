@@ -1,4 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { createAgyAdapter } from "./agy-adapter.js";
+import { createClaudeAdapter } from "./claude-adapter.js";
+import { createCodexAdapter } from "./codex-adapter.js";
+import { createCursorAdapter } from "./cursor-adapter.js";
+import { createDevinAdapter } from "./devin-adapter.js";
+import { createGrokAdapter } from "./grok-adapter.js";
+import { createKimiAdapter } from "./kimi-adapter.js";
+import { createOpenAiCompatibleAdapter } from "./openai-compatible-adapter.js";
+import type { ProviderAdapter } from "./provider-adapter.js";
+import { MODEL_RULE_PROVIDERS, modelRulesApply, providerSchema, type PoolProvider } from "./contracts.js";
 import { modelRuleConflict, modelRulesSchema, resolveModelRules } from "./model-rules.js";
 
 const accounts = (rules: Record<string, Array<{ pattern: string; mode: "pin" | "allow" | "deny"; fallback?: boolean }>>) =>
@@ -50,5 +60,45 @@ describe("model rules", () => {
     expect(modelRuleConflict(loose, "c", true)).toBe("model-rule-denied");
     expect(modelRuleConflict(resolveModelRules("m-1", accounts({ a: [{ pattern: "m-1", mode: "pin" }], b: [] })), "b", true)).toBe("model-rule-pinned-elsewhere");
     expect(modelRuleConflict(null, "b", false)).toBeNull();
+  });
+
+  it("accepts ids that name a provider and a tag", () => {
+    for (const pattern of ["openai/gpt-5", "openai/gpt*", "qwen3-coder:30b", "models/x:free*"]) {
+      expect(modelRulesSchema.safeParse([{ pattern, mode: "deny" }]).success, pattern).toBe(true);
+    }
+    for (const bad of ["/leading", ":tag", "openai //model", "a:b*c*"]) expect(modelRulesSchema.safeParse([{ pattern: bad, mode: "deny" }]).success, bad).toBe(false);
+  });
+
+  it("takes a fallback on a pin rule only", () => {
+    expect(modelRulesSchema.safeParse([{ pattern: "a", mode: "pin", fallback: true }]).success).toBe(true);
+    for (const mode of ["deny", "allow"] as const) expect(modelRulesSchema.safeParse([{ pattern: "a", mode, fallback: true }]).success).toBe(false);
+  });
+
+  it("rejects deny combined with pin or allow for the same pattern, while allowing pin with allow", () => {
+    expect(modelRulesSchema.safeParse([{ pattern: "m-1", mode: "deny" }, { pattern: "m-1", mode: "pin" }]).success).toBe(false);
+    expect(modelRulesSchema.safeParse([{ pattern: "m-1", mode: "deny" }, { pattern: "m-1", mode: "allow" }]).success).toBe(false);
+    expect(modelRulesSchema.safeParse([{ pattern: "m-1", mode: "pin" }, { pattern: "m-1", mode: "allow" }]).success).toBe(true);
+  });
+
+  it("offers rules exactly for the providers whose adapter reads the model of a request", () => {
+    const compatible = (provider: PoolProvider, mountPrefix: string) => createOpenAiCompatibleAdapter({
+      provider, upstreamName: provider, mountPrefix, upstreamBaseUrl: () => "https://upstream.invalid", usagesUrl: "https://upstream.invalid/usages", parseUsages: () => null,
+    });
+    const adapters: Record<PoolProvider, ProviderAdapter> = {
+      agy: createAgyAdapter(),
+      claude: createClaudeAdapter({ refreshUrl: "https://upstream.invalid/token", usageUrl: "https://upstream.invalid/usage", profileUrl: "https://upstream.invalid/profile" }),
+      codex: createCodexAdapter({ refreshUrl: "https://upstream.invalid/token", usageUrl: "https://upstream.invalid/usage" }),
+      kimi: createKimiAdapter({ usagesUrl: "https://upstream.invalid/usages" }),
+      zai: compatible("zai", "zai/"),
+      "opencode-go": compatible("opencode-go", "opencode-go/"),
+      neuraldeep: compatible("neuraldeep", "neuraldeep/"),
+      cursor: createCursorAdapter({ exchangeUrl: "https://upstream.invalid/exchange", usageUrl: "https://upstream.invalid/usage" }),
+      devin: createDevinAdapter(),
+      grok: createGrokAdapter(),
+    };
+    const body = new TextEncoder().encode(JSON.stringify({ model: "probe-model" }));
+    const seesModel = (adapter: ProviderAdapter) => { try { return typeof adapter.parseRequest(body, new Headers()).model === "string"; } catch { return false; } };
+    for (const provider of providerSchema.options) expect(modelRulesApply(provider), provider).toBe(seesModel(adapters[provider]));
+    expect([...MODEL_RULE_PROVIDERS].sort()).toEqual(providerSchema.options.filter(modelRulesApply).sort());
   });
 });

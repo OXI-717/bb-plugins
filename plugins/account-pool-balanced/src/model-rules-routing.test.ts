@@ -239,3 +239,19 @@ it("still names the pinned account when the fallback is allowed but nobody can t
   await response.text();
   expect(calls).toEqual(["synthetic-key-b"]);
 });
+
+it("applies rules to a model id that names a provider and a tag", async () => {
+  const { call, b, calls, send } = await setup();
+  await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "openai/gpt-5*", mode: "pin" }] });
+  const response = await send("openai/gpt-5:high");
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(calls).toEqual(["synthetic-key-b"]);
+});
+
+it("refuses rules on an account whose provider does not show the pool its model", async () => {
+  const { call } = await setup();
+  const devin = await call("account.add", { provider: "devin", source: { kind: "api-key", apiKey: "synthetic-devin" }, label: "synthetic-devin", priority: 0 }) as Account;
+  await expect(call("account.setModelRules", { accountId: devin.id, modelRules: [{ pattern: "model", mode: "deny" }] })).rejects.toThrow("not supported");
+  await call("account.setModelRules", { accountId: devin.id, modelRules: [] });
+});
