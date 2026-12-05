@@ -35,7 +35,7 @@ export const projectSchema = z.object({
   repoCount: count.default(null),
   maxPrs: count.default(null),
   policy: text.default(""),
-});
+}).passthrough();
 export const pipelineSchema = z.object({
   id: text,
   repo: text,
