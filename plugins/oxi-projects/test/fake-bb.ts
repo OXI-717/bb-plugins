@@ -45,6 +45,7 @@ export interface FakeCatalogEntry {
   bbProjectId: string;
   repos: string[];
   account?: string;
+  autopilotProject?: string;
 }
 
 export interface FakeServer {
@@ -99,6 +100,8 @@ const DEFAULT_PROJECTS = [
 
 export async function startServer(options: {
   catalog: FakeCatalogEntry[];
+  settings?: Record<string, string | boolean>;
+  extensionRpc?: (args:{pluginId:string; method:string; input?: unknown})=>Promise<any>;
   projects?: { id: string; name: string }[];
   githubList?: (
     project: { repositories: { repo: string }[] },
@@ -114,7 +117,7 @@ export async function startServer(options: {
     id: entry.id,
     name: entry.id,
     bbProjectId: entry.bbProjectId,
-    autopilotProject: null,
+    autopilotProject: entry.autopilotProject ?? null,
     repositories: entry.repos.map(repo => ({
       repo,
       account: entry.account ?? 'work'
@@ -123,12 +126,13 @@ export async function startServer(options: {
   const projects = options.projects ?? DEFAULT_PROJECTS;
   const { bb, harness } = createFakePluginHost({
     pluginId: 'oxi-projects',
-    settings: { projects: JSON.stringify(catalog) },
+    settings: { ...options.settings, projects: JSON.stringify(catalog) },
     sdk: {
       projects: {
         list: async () => projects
       },
       plugins: {
+        ...(options.extensionRpc ? {callRpc: options.extensionRpc} : {}),
         getSettings: async () => {
           throw new Error('offline');
         }

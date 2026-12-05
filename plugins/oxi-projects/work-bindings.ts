@@ -34,17 +34,19 @@ export class WorkBindings {
  }
  async prepare(ref:WorkReference,templateThreadId?:string){await this.authorize(ref);const key=this.hash(ref);const pending=this.pending.get(key);if(pending)return pending;const task=this.create(ref,templateThreadId).finally(()=>this.pending.delete(key));this.pending.set(key,task);return task;}
  launch(ref:WorkReference,draftId:string,request:z.infer<typeof launchRequestSchema>){
-  const active=this.launches.get(draftId);if(active)return active;
-  const task=this.start(ref,draftId,request).finally(()=>this.launches.delete(draftId));this.launches.set(draftId,task);return task;
+  if (request.projectId !== ref.projectId) return Promise.reject(Error('Выбран другой проект'));
+  const launchKey = JSON.stringify([draftId, this.hash(ref)]);
+  const active=this.launches.get(launchKey);if(active)return active;
+  const task=this.start(ref,draftId,request).finally(()=>this.launches.delete(launchKey));this.launches.set(launchKey,task);return task;
  }
  private async start(ref:WorkReference,draftId:string,raw:z.infer<typeof launchRequestSchema>):Promise<Binding>{
   const request=launchRequestSchema.parse(raw) as unknown as NewThreadRequest;
   if(request.projectId!==ref.projectId)throw Error('Выбран другой проект. Верни проект задачи перед запуском.');
   const id=this.hash(ref),key=`work-launches/${draftId}`;
   const previous=await this.bb.storage.kv.get(key);
-  if(previous){const result=bindingSchema.safeParse(previous);if(result.success){await this.bb.storage.kv.set(`work-links/${id}/${result.data.threadId}`,result.data);return result.data;}throw Error('Предыдущий запуск ещё не подтверждён. Проверь список тредов; повторное создание заблокировано, чтобы не запустить дубль.');}
+  if(previous){const result=bindingSchema.safeParse(previous);if(result.success){if(this.hash(result.data.reference)!==id)throw Error('Черновик относится к другой задаче');await this.bb.storage.kv.set(`work-links/${id}/${result.data.threadId}`,result.data);return result.data;}throw Error('Предыдущий запуск ещё не подтверждён. Проверь список тредов; повторное создание заблокировано, чтобы не запустить дубль.');}
   const draft=draftSchema.parse(await this.bb.storage.kv.get(`work-drafts/${id}`));
-  if(draft.id!==draftId)throw Error('Черновик устарел. Подготовь задачу заново.');
+  if(draft.id!==draftId || this.hash(draft.reference)!==id)throw Error('Черновик устарел. Подготовь задачу заново.');
   await this.authorize(ref);
   if(ref.source==='autopilot-acceptance'){
    const current=await this.describe(ref);

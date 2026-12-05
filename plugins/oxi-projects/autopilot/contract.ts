@@ -77,6 +77,7 @@ export const rpcContract = defineRpcContract({
           sourceId: z.string(),
           project: z.string(),
           at: z.string(),
+          lastCycle: z.string().nullable().optional(),
           rows: z.array(z.string()),
           datedRows: z.array(z.object({at:z.string(),row:z.string()})).optional(),
         }),

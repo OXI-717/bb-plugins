@@ -35,7 +35,7 @@ export const projectSchema = z.object({
   repoCount: count.default(null),
   maxPrs: count.default(null),
   policy: text.default(""),
-});
+}).passthrough();
 export const pipelineSchema = z.object({
   id: text,
   repo: text,
@@ -79,7 +79,7 @@ export const sourcesSchema = z
   );
 export type Source = z.infer<typeof sourceSchema>;
 export const snapshotSchema = z.object({
-  source: sourceSchema,
+  source: sourceSchema.passthrough(),
   attemptedAt: text,
   updatedAt: text.nullable(),
   error: text.nullable(),

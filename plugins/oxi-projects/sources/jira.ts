@@ -284,7 +284,8 @@ export function jiraApiBase(baseUrl: string, cloudId: string): string {
 async function jiraRequest(
   options: { baseUrl: string; email: string; apiToken: string },
   path: string,
-  init?: RequestInit
+  init?: RequestInit,
+  allowEmpty = false
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -303,9 +304,15 @@ async function jiraRequest(
   } catch {
     throw new Error('Could not reach Jira');
   }
-  const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(`Jira returned HTTP ${response.status}`);
-  return payload;
+  if (allowEmpty && response.status === 204) return null;
+  try {
+    const payload: unknown = await response.json();
+    if (payload === null) throw Error();
+    return payload;
+  } catch {
+    throw Error('Jira returned invalid JSON.');
+  }
 }
 
 export function createJiraAdapter(options: {
@@ -716,7 +723,8 @@ export function createJiraAdapter(options: {
           {
             method: 'POST',
             body: JSON.stringify({ transition: { id: target.transitionId } })
-          }
+          },
+          true
         );
       }
       const issue = await loadIssue(locator, {

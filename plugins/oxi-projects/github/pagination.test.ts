@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {readRepositoryPages,listProject} from './api';
 import {GithubCliError} from './cli-failure';
-const row=(n:number,pr=false)=>({number:n,title:`Task ${n}`,state:'open',user:null,labels:[],assignees:[],updated_at:'2026-10-15T10:00:00Z',html_url:`https://github.com/example/project/issues/${n}`,body:'Body',...(pr?{pull_request:{}}:{})});
+const row=(n:number,pr=false)=>({number:n,title:`Task ${n}`,state:'open',user:null,labels:[],assignees:[],updated_at:'2026-10-15T10:00:00Z',html_url:`https://github.com/example/project/${pr?'pull':'issues'}/${n}`,body:'Body',...(pr?{pull_request:{}}:{})});
 afterEach(()=>vi.restoreAllMocks());
 it('recovers the failed page without downloading earlier pages again',async()=>{
  const gh=vi.fn().mockResolvedValueOnce(JSON.stringify(Array.from({length:100},(_,i)=>row(i+1)))).mockRejectedValueOnce(new GithubCliError('timeout',null)).mockResolvedValueOnce(JSON.stringify([row(101)]));

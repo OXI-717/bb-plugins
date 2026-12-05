@@ -38,6 +38,7 @@ export async function readRepositoryPages(
  repo:string,state:'open'|'closed'|'all',kind:'issue'|'pr',deadline=Date.now()+120_000,
 ){
  const pages:Array<z.infer<typeof repositoryItemSchema>>=[];
+ const numbers = new Set<number>();
  let bytes=0;
  for(let page=1;;page++){
   let raw='';
@@ -58,7 +59,16 @@ export async function readRepositoryPages(
   bytes+=Buffer.byteLength(raw,'utf8');
   if(bytes>64*1024*1024)throw new GithubCliError('response_too_large',null,'список задач');
   const items=z.array(repositoryItemSchema).max(100).parse(JSON.parse(raw));
-  pages.push(...items);
+  const count = numbers.size;
+  for (const item of items) {
+    const path = item.pull_request === undefined ? 'issues' : 'pull';
+    if (item.html_url.toLowerCase() !== `https://github.com/${repo}/${path}/${item.number}`.toLowerCase())
+      throw Error('GitHub returned an item outside the requested repository.');
+    if (numbers.has(item.number)) continue;
+    numbers.add(item.number);
+    pages.push(item);
+  }
+  if (items.length === 100 && numbers.size === count) throw Error('GitHub returned a repeated page.');
   if(items.length<100)return pages.filter(entry=>kind==='pr'?entry.pull_request!==undefined:entry.pull_request===undefined);
  }
 }

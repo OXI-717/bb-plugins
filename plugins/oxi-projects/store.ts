@@ -440,7 +440,8 @@ export function createWorkItemStore(bb: BbPluginApi) {
       FROM project_source_config
       WHERE source IN ('linear', 'jira');
       CREATE TABLE plugin_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    `
+    `,
+    'CREATE INDEX idx_project_sources_source ON project_sources(source, bb_project_id);'
   ]);
 
   const upsertItem = db.prepare<

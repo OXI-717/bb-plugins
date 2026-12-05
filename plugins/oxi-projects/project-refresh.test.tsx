@@ -16,5 +16,5 @@ it('reads freshness without syncing and refreshes only the selected project, pre
  expect(screen.getByText('Обновляется…').closest('button')?.disabled).toBe(true);
  rejectRefresh(Error('Source offline'));
  await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Source offline'));
- expect(screen.getByText(/Данные:/)).toBeTruthy();
+ expect(screen.getByText(/Кэш:/)).toBeTruthy();
 });

@@ -16,3 +16,10 @@ it('surfaces missing legacy account selection without marking import complete or
  expect(await bb.storage.kv.get('catalog-migrated-v1')).not.toBe(true);
  expect(JSON.parse(raw)[0].repositories).toEqual(['org/site']);
 });
+it('lists configured repository accounts when using account files',async()=>{
+ const {bb,harness}=createFakePluginHost({pluginId:'oxi-projects',settings:{projects:JSON.stringify([project]),githubAccountTokenDirectory:'/sample'}});
+ try {
+  await setupWorkspace(bb);
+  expect(await harness.callRpc('github_catalog',null)).toMatchObject({accounts:['work','personal'],accountError:null});
+ } finally {await harness.dispose();}
+});

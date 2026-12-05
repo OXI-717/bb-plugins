@@ -32,3 +32,15 @@ it.each(['tasknotes','autopilot','autopilot-acceptance','autopilot-overview','au
  expect([...data.keys()].some(k=>k.startsWith('work-launches/'))).toBe(false);
  enabled=true;await restarted.launch(optional,draft.id,request);expect(bb.sdk.threads.spawn).toHaveBeenCalledTimes(1);
 });
+it('rejects concurrent and completed launch replay for another reference', async () => {
+ const {bb} = setup();
+ const service = new WorkBindings(bb, async () => ({title:'Task', context:'facts'}));
+ const draft = await service.prepare(ref);
+ const first = service.launch(ref,draft.id,request);
+ const other = {...ref, locator:'org/repo#2'};
+ await expect(service.launch(other,draft.id,request)).rejects.toThrow();
+ await first;
+ await expect(service.launch(other,draft.id,request)).rejects.toThrow();
+ expect(await service.links(other)).toEqual([]);
+ expect(bb.sdk.threads.spawn).toHaveBeenCalledTimes(1);
+});
