@@ -11,6 +11,7 @@ import {
   accountSecretSchema,
   EMPTY_FAMILY_WEEKLY,
   hubTokenSummarySchema,
+  modelRulesApply,
   providerSchema,
   quotaSchema,
   resetCreditsSchema,
@@ -154,6 +155,25 @@ export class AccountStore {
 
   async setEnabled(id: string, enabled: boolean): Promise<Account | null> {
     return this.update(id, account => {if(enabled&&account.draft)throw Error('Сначала выполните вход в аккаунт.');return {...account,enabled};});
+  }
+
+  async setModelRules(id: string, modelRules: Account["modelRules"], expected?: Account["modelRules"] | null): Promise<Account | null> {
+    const normalized = modelRules && modelRules.length > 0 ? modelRules : undefined;
+    const expectedNormalized = expected && expected.length > 0 ? expected : null;
+    return this.update(id, account => {
+      if (normalized !== undefined && !modelRulesApply(account.provider)) {
+        throw new Error(`Model rules are not supported for provider ${account.provider}.`);
+      }
+      const currentNormalized = account.modelRules && account.modelRules.length > 0 ? account.modelRules : null;
+      if (expected !== undefined && JSON.stringify(currentNormalized) !== JSON.stringify(expectedNormalized)) {
+        throw new Error("Model rules changed; refresh before saving.");
+      }
+      if (normalized === undefined) {
+        const { modelRules: _removed, ...rest } = account;
+        return rest;
+      }
+      return { ...account, modelRules: normalized };
+    });
   }
 
   async setProjects(id: string, projects: Account["projects"], expected?: Account["projects"] | null): Promise<Account | null> {
