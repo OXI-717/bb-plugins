@@ -7,8 +7,11 @@ matching Pooler task lease has been released.
 
 ## Available in plugins
 
-Session Tree can inspect the selected thread's native task admission and ask
-Pooler to check an uncertain lease. Pooler scopes the lookup to the host,
+In Session Tree the **Проверить допуск исполнителя** action applies to
+Antigravity ACP threads, the provider for which Pooler issues native task
+leases. The UI reads the thread's current project and environment host,
+calls `native.threadRecovery`, and calls `native.checkThreadStopped` only
+for an uncertain lease. Pooler scopes the lookup to the host,
 project and thread. A successful process check can release that lease. A
 missing lease establishes only that Pooler found no matching admission.
 An active or ambiguous admission, missing process evidence or an unreachable
