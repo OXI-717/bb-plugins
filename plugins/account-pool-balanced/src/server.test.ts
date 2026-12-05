@@ -3220,6 +3220,12 @@ describe("Account Pool plugin", () => {
         reason:
           "Preserve the native Opus context window through the Account Pooler hub",
       },
+      {
+        name: "BB_CLAUDE_MODELS_URL",
+        value: { serverPath: "/api/v1/plugins/account-pool/http/claude/v1/models" },
+        reason:
+          "Claude Code lists only its cached models behind a custom base URL; bb lists the pooled accounts' models from the hub",
+      },
     ]);
     await expect(
       fixture.host.harness.behavior.resolveProviderEnvHealth("claude-code", {
@@ -9658,4 +9664,42 @@ it('skips Guard RPC checks on background usage ticks while accounts are not due'
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('proxies GET /claude/v1/models?limit=1000 for provider-claude-code BB_CLAUDE_MODELS_URL discovery', async () => {
+  const seen: Array<{ url: string; method: string; authorization: string | null }> = [];
+  const f = await createFixture({
+    upstreamUrl: 'https://api.anthropic.example',
+    provider: 'claude',
+    source: 'import',
+    options: {
+      importCredentials: async () => importedCredentials(),
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+        const headers = new Headers(init?.headers);
+        seen.push({ url: `${url.pathname}${url.search}`, method: init?.method ?? 'GET', authorization: headers.get('authorization') });
+        return Response.json({
+          data: [{ id: 'claude-synthetic-1', display_name: 'Synthetic Claude 1' }],
+          has_more: false,
+          last_id: 'claude-synthetic-1',
+        });
+      },
+    },
+  });
+  seen.length = 0;
+  const response = await f.host.harness.behavior.fetchHttp('GET', '/claude/v1/models?limit=1000', {
+    headers: {
+      authorization: `Bearer ${f.key}`,
+      'anthropic-version': '2023-06-01',
+    },
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    data: [{ id: 'claude-synthetic-1', display_name: 'Synthetic Claude 1' }],
+    has_more: false,
+    last_id: 'claude-synthetic-1',
+  });
+  expect(seen).toEqual([
+    { url: '/v1/models?limit=1000', method: 'GET', authorization: 'Bearer oauth-access' },
+  ]);
 });
