@@ -17,7 +17,7 @@ import { AccountAuthorizationRequiredError } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole } from "./project-policy.js";
-import { MODEL_ID, modelRuleConflict, resolveModelRules } from "./model-rules.js";
+import { MODEL_ID, modelRuleConflict, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
@@ -853,11 +853,14 @@ export class AccountPoolHub {
       account => account.provider === adapter.provider && inClientScope(account.id, accountScope) && projectTier(account, projectId) !== null,
     );
     const deferredByRule: string[] = [];
+    const widenedByRule = new Set<string>();
     let rulePinned: Account[] = [];
+    let ruleExcluded: ReadonlyMap<string, ModelRuleReason> | null = null;
     let ruleFallback = false;
     let ruleFallbackActive = false;
     if (model !== null) {
       const outcome = resolveModelRules(model, ruleAccounts(accounts));
+      ruleExcluded = outcome.excluded;
       ruleFallback = outcome.fallback;
       for (const [accountId, reason] of outcome.excluded) {
         candidateIds.delete(accountId);
@@ -868,9 +871,15 @@ export class AccountPoolHub {
     try {
       // A manual choice of an account this caller can no longer use (removed, other scope) is ignored.
       const manualAccountId=routeSessionKey===null?null:(await this.options.manualRouteAccount?.(routeSessionKey))??null;
-      const pinnedRouteAccountId=routeSessionKey===null?null:(manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null)??this.options.pinnedRouteAccount?.(routeSessionKey)??null;
+      const ruleConflict=(accountId:string|null):ModelRuleReason|null=>accountId===null||ruleExcluded===null?null:ruleExcluded.get(accountId)??null;
+      const manualConflict=ruleConflict(manualAccountId);
+      if (manualConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, manualConflict));
+      const persistedRouteAccountId=routeSessionKey===null?null:this.options.pinnedRouteAccount?.(routeSessionKey)??null;
+      const persistedConflict=this.options.getSettings().pinnedFailover?null:ruleConflict(persistedRouteAccountId);
+      if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
+      const pinnedRouteAccountId=routeSessionKey===null?null:(manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null)??persistedRouteAccountId??null;
       if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose));
-      while (attempted.size < candidateIds.size) {
+      while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();
         this.options.maintenance?.assertAllowed();
         const selected = await this.select(
@@ -892,11 +901,11 @@ export class AccountPoolHub {
         );
         if (selected === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
-          ruleFallbackActive = true;
-          for (const accountId of deferredByRule.splice(0)) candidateIds.add(accountId);
+          for (const accountId of deferredByRule.splice(0)) { candidateIds.add(accountId); widenedByRule.add(accountId); }
           continue;
         }
         if (selected === null) break;
+        if (widenedByRule.has(selected.account.id)) ruleFallbackActive = true;
         const acquired=await this.acquireRoute(selected.account,routeSessionKey);
         const assertScope=()=>{
           if(!clientRouteAllowed(acquired,accountScope,selected.account.id,this.options.now()))throw new EgressUnavailable();
@@ -1177,11 +1186,12 @@ export class AccountPoolHub {
         if (route.assigned && authRetried) break;
       }
       signal.throwIfAborted();
-      if (failure === null && rulePinned.length > 0) {
+      if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
         return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family));
       }
+      const refused = !this.options.getSettings().pinnedFailover && pinnedRouteAccountId ? accounts.filter(a=>a.id===pinnedRouteAccountId) : accounts;
       return result(failure === null
-        ? this.noEligibleResponse(!this.options.getSettings().pinnedFailover && pinnedRouteAccountId ? accounts.filter(a=>a.id===pinnedRouteAccountId) : accounts, family, adapter, projectId, request, threadId, purpose)
+        ? this.noEligibleResponse(ruleExcluded === null ? refused : refused.filter(a => candidateIds.has(a.id)), family, adapter, projectId, request, threadId, purpose)
         : this.errorResponse(adapter, request,
             failure.status,
             failure.message,
@@ -2033,6 +2043,21 @@ export class AccountPoolHub {
 
   private errorResponse(adapter: ProviderAdapter, request: Request, status: number, message: string, headers?: HeadersInit): Response {
     return adapter.errorResponse(status, message, headers, request);
+  }
+
+  /** The account a manual choice or an enforced session pin names is one the rules keep off this model. That is
+   * a conflict to report, never an account to switch to silently; it names no account but the caller's choice. */
+  private modelRuleConflictResponse(adapter: ProviderAdapter, request: Request, model: string | null, reason: ModelRuleReason): Response {
+    const [ru, en] = typeof model === "string" && MODEL_ID.test(model) ? [`модель ${model}`, `model ${model}`] : ["эту модель", "this model"];
+    const why: Record<ModelRuleReason, readonly [string, string]> = {
+      "model-rule-denied": ["правило моделей запрещает её на этом аккаунте", "a model rule denies it on this account"],
+      "model-rule-not-allowed": ["правило моделей ограничивает этот аккаунт списком моделей, где её нет", "a model rule limits this account to a list of models without it"],
+      "model-rule-pinned-elsewhere": ["правило моделей закрепляет её за другим аккаунтом", "a model rule pins it to another account"],
+    };
+    const [whyRu, whyEn] = why[reason];
+    return this.errorResponse(adapter, request, 409,
+      `Выбранный для сессии аккаунт не может обслуживать ${ru}: ${whyRu}. Выберите другой аккаунт или «Автоматически». / The account chosen for this session cannot serve ${en}: ${whyEn}. Choose another account or Automatic.`,
+      { "x-bb-pool-error": "POOL_MODEL_RULE_CONFLICT" });
   }
 
   /** The model is pinned by a rule and no pinned account can serve now: say so, with the reason and when it
