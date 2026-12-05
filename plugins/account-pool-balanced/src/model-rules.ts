@@ -1,6 +1,6 @@
 import type { ModelRules } from "./contracts.js";
 
-export { MODEL_PATTERN, modelRulesSchema, type ModelRules } from "./contracts.js";
+export { MODEL_ID, MODEL_PATTERN, modelRulesSchema, type ModelRules } from "./contracts.js";
 
 /** Specificity of a match: exact beats any prefix, a longer prefix beats a shorter one; -1 = no match. */
 function specificity(pattern: string, model: string): number {
@@ -9,14 +9,25 @@ function specificity(pattern: string, model: string): number {
   return model.startsWith(prefix) ? prefix.length : -1;
 }
 
+export type ModelRuleReason = "model-rule-denied" | "model-rule-not-allowed" | "model-rule-pinned-elsewhere";
+
 export type ModelRuleOutcome = {
   /** Accounts the rules keep off this model, with the reason. */
-  excluded: Map<string, "model-rule-denied" | "model-rule-not-allowed" | "model-rule-pinned-elsewhere">;
+  excluded: Map<string, ModelRuleReason>;
   /** Accounts the model is pinned to (after exclusions). */
   pinned: string[];
   /** True when a pinned account lets other accounts take over. */
   fallback: boolean;
 };
+
+/** Why the rules keep `accountId` off the model in `outcome`, or null when it may serve: an account set aside by a
+ * pin may serve once that pin's fallback has taken over. */
+export function modelRuleConflict(outcome: ModelRuleOutcome | null, accountId: string, fallbackActive: boolean): ModelRuleReason | null {
+  if (outcome === null) return null;
+  const reason = outcome.excluded.get(accountId);
+  if (reason === undefined) return null;
+  return reason === "model-rule-pinned-elsewhere" && fallbackActive && outcome.fallback ? null : reason;
+}
 
 export function resolveModelRules(model: string, accounts: ReadonlyArray<{ id: string; modelRules?: ModelRules }>): ModelRuleOutcome {
   const excluded: ModelRuleOutcome["excluded"] = new Map();

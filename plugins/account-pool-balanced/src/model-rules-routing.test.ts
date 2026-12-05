@@ -10,8 +10,10 @@ import type { Account } from "./contracts.js";
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
+const OK = () => Response.json({ id: "synthetic-response", type: "message", content: [], usage: { input_tokens: 1, output_tokens: 1 } });
+
 /** Two synthetic Claude accounts; A has the better priority. The upstream records which key it was called with. */
-async function setup() {
+async function setup(answer: (request: Request, key: string) => Response | Promise<Response> = OK) {
   const dir = await mkdtemp(path.join(tmpdir(), "pool-model-rules-"));
   const host = createFakePluginHost({
     pluginId: "account-pool-balanced", dataDir: dir,
@@ -22,7 +24,7 @@ async function setup() {
     const request = new Request(input, init);
     const key = request.headers.get("x-api-key") ?? request.headers.get("authorization")?.replace(/^Bearer /u, "") ?? "";
     calls.push(key);
-    return Response.json({ id: "synthetic-response", type: "message", content: [], usage: { input_tokens: 1, output_tokens: 1 } });
+    return answer(request, key);
   };
   await createAccountPoolPlugin({ fetch: upstream, fetchIpv4: upstream, vpnPayload: async now => vpnProof(now, "connected") })(host.bb);
   const service = host.harness.behavior.runService("hub");
@@ -85,4 +87,66 @@ it("lets the other accounts take over when the rule allows a fallback", async ()
   await call("account.disable", { id: b.id });
   expect((await send("model-pinned")).status).toBe(200);
   expect(calls).toEqual(["synthetic-key-a"]);
+});
+
+it("keeps a rule on an account outside the caller's project off the request and out of the response", async () => {
+  const { call, a, b, calls, send } = await setup();
+  await call("account.setProjects", { accountId: b.id, projects: { onlySelected: true, rules: [{ projectId: "project-two", role: "primary" }] } });
+  await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-foreign", mode: "pin" }] });
+  const served = await send("model-foreign");
+  expect(served.status).toBe(200);
+  await served.text();
+  expect(calls).toEqual(["synthetic-key-a"]);
+  // With nothing left for this project the refusal is the pool's own; the other project's account stays unnamed.
+  await call("account.disable", { id: a.id });
+  const refused = await send("model-foreign");
+  const text = await refused.text();
+  expect([403, 503]).toContain(refused.status);
+  expect(refused.headers.get("x-bb-pool-error")).not.toBe("POOL_MODEL_PINNED_UNAVAILABLE");
+  expect(text).not.toContain("synthetic-key-b");
+  expect(calls).toEqual(["synthetic-key-a"]);
+});
+
+it("re-checks the rules before sending a request that waited for its account", async () => {
+  let release!: () => void;
+  let held = true;
+  const { call, a, calls, send } = await setup((_request, key) => {
+    if (key !== "synthetic-key-a" || !held) return OK();
+    held = false;
+    return new Promise<Response>(resolve => { release = () => resolve(OK()); });
+  });
+  await call("config.set", { maxConcurrentRequestsPerAccount: 1 });
+  await call("account.setModelRules", { accountId: a.id, modelRules: [{ pattern: "model-wait", mode: "pin" }] });
+  const load = async () => {
+    const status = await call("status.get", null) as { accounts: Array<{ id: string; inFlight: number; queuedRequests: number }> };
+    return status.accounts.find(account => account.id === a.id);
+  };
+  const first = send("model-wait");
+  await expect.poll(async () => (await load())?.inFlight, { timeout: 5000 }).toBe(1);
+  const second = send("model-wait");
+  // The second request has chosen the pinned account and now waits for it.
+  await expect.poll(async () => (await load())?.queuedRequests, { timeout: 5000 }).toBe(1);
+  // The operator denies the model on the pinned account while the second request is still waiting for it.
+  await call("account.setModelRules", { accountId: a.id, modelRules: [{ pattern: "model-wait", mode: "deny" }] });
+  release();
+  const firstResponse = await first;
+  expect(firstResponse.status).toBe(200);
+  await firstResponse.text();
+  const secondResponse = await second;
+  expect(secondResponse.status).toBe(200);
+  await secondResponse.text();
+  expect(calls).toEqual(["synthetic-key-a", "synthetic-key-b"]);
+});
+
+it("names the model in a refusal only when it is shaped like a model id", async () => {
+  const { call, b, send } = await setup();
+  await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "evil-model*", mode: "pin" }] });
+  await call("account.disable", { id: b.id });
+  const response = await send("evil-model <b>injected</b>");
+  expect(response.status).toBe(429);
+  const text = await response.text();
+  expect(text).not.toContain("<b>injected</b>");
+  expect(text).toContain("This model");
+  const plain = await send("evil-model");
+  expect(await plain.text()).toContain("Model evil-model");
 });

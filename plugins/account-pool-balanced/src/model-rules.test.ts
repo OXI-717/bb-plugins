@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelRulesSchema, resolveModelRules } from "./model-rules.js";
+import { modelRuleConflict, modelRulesSchema, resolveModelRules } from "./model-rules.js";
 
 const accounts = (rules: Record<string, Array<{ pattern: string; mode: "pin" | "allow" | "deny"; fallback?: boolean }>>) =>
   Object.entries(rules).map(([id, modelRules]) => ({ id, modelRules }));
@@ -40,5 +40,15 @@ describe("model rules", () => {
     expect(modelRulesSchema.safeParse([{ pattern: "gemini-4-hydrogen*", mode: "pin" }]).success).toBe(true);
     for (const bad of ["*", "a*b", "a b", "../x", ""]) expect(modelRulesSchema.safeParse([{ pattern: bad, mode: "pin" }]).success).toBe(false);
     expect(modelRulesSchema.safeParse([{ pattern: "a", mode: "pin" }, { pattern: "a", mode: "pin" }]).success).toBe(false);
+  });
+
+  it("keeps an account off for good once denied, and lets one set aside by a pin serve only after that pin's fallback", () => {
+    const loose = resolveModelRules("m-1", accounts({ a: [{ pattern: "m-1", mode: "pin", fallback: true }], b: [], c: [{ pattern: "m-*", mode: "deny" }] }));
+    expect(modelRuleConflict(loose, "a", false)).toBeNull();
+    expect(modelRuleConflict(loose, "b", false)).toBe("model-rule-pinned-elsewhere");
+    expect(modelRuleConflict(loose, "b", true)).toBeNull();
+    expect(modelRuleConflict(loose, "c", true)).toBe("model-rule-denied");
+    expect(modelRuleConflict(resolveModelRules("m-1", accounts({ a: [{ pattern: "m-1", mode: "pin" }], b: [] })), "b", true)).toBe("model-rule-pinned-elsewhere");
+    expect(modelRuleConflict(null, "b", false)).toBeNull();
   });
 });

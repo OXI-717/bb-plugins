@@ -331,7 +331,9 @@ export type AccountProjects = z.infer<typeof accountProjectsSchema>;
 /** Per-account rules for which models an account may serve: `pin` sends a model to this account first,
  * `allow` limits the account to the listed models, `deny` keeps a model off the account. A pattern is an
  * exact model id or an id ending in `*` (a prefix). */
-export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,126}\*?$/u;
+const MODEL_ID_SOURCE = "[A-Za-z0-9][A-Za-z0-9._-]{0,126}";
+export const MODEL_ID = new RegExp(`^${MODEL_ID_SOURCE}$`, "u");
+export const MODEL_PATTERN = new RegExp(`^${MODEL_ID_SOURCE}\\*?$`, "u");
 export const modelRulesSchema = z.array(z.object({
   pattern: z.string().regex(MODEL_PATTERN),
   mode: z.enum(["pin", "allow", "deny"]),
