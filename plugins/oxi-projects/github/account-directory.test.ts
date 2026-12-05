@@ -1,4 +1,4 @@
-import {mkdtemp, writeFile, rm, symlink, chmod} from 'node:fs/promises';
+import {mkdtemp, writeFile, rm, symlink, chmod, realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect, it, vi} from 'vitest';
@@ -6,7 +6,7 @@ import {accountDirectoryRunner} from './account-directory';
 import {accountClient,type Runner} from './api';
 
 it('verifies each selected account and rejects substitutions or unsafe files', async () => {
- const root = await mkdtemp(join(tmpdir(),'example-accounts-'));
+ const root = await mkdtemp(join(await realpath(tmpdir()),'example-accounts-'));
  const base = vi.fn<Runner>(async (args,env) => args[1]==='user' ? String(env.GH_TOKEN).split('-')[1] : '[]');
  const runner = accountDirectoryRunner(base,async()=>root);
  try {
