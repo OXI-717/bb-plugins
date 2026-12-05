@@ -661,6 +661,12 @@ export function createAccountPoolPlugin(
           reason:
             "Preserve the native Opus context window through the Account Pooler hub",
         },
+        {
+          name: "BB_CLAUDE_MODELS_URL",
+          value: { serverPath: `${hubBasePath(bb.pluginId)}/claude/v1/models` },
+          reason:
+            "Claude Code lists only its cached models behind a custom base URL; bb lists the pooled accounts' models from the hub",
+        },
       ];
     });
     bb.providers.experimental_contributeEnvHealth("claude-code", context =>
@@ -1008,6 +1014,12 @@ export function createAccountPoolPlugin(
     bb.http.route(
       "POST",
       "/v1/messages/count_tokens",
+      (context) => hub.handle(context.req.raw, "claude"),
+      { auth: "none" },
+    );
+    bb.http.route(
+      "GET",
+      "/claude/v1/models",
       (context) => hub.handle(context.req.raw, "claude"),
       { auth: "none" },
     );
