@@ -177,6 +177,9 @@ export function createAccountPoolPlugin(
     const maintenance = new PoolMaintenance(value=>bb.storage.kv.set('model-maintenance-v1',value),now,()=>maintenanceActivity());
     await maintenance.initialize(await bb.storage.kv.get('model-maintenance-v1'));
     const update = new PoolUpdate(bb,now);
+    // Guard V3 has a 2500 ms budget of its own. Leave 2000 ms for Pooler
+    // enrollment and RPC overhead while staying below the 5000 ms heartbeat.
+    const nativeGuardTimeoutMs=4500;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
     const nativeGuardCheckFor=(hostId:string)=>{
       let check=nativeGuardChecks.get(hostId);
@@ -204,7 +207,7 @@ export function createAccountPoolPlugin(
           }
           trace.stage('validate-host');
           return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-        },2500,event=>{
+        },nativeGuardTimeoutMs,event=>{
           if(event.outcome==='allowed'||event.outcome==='direct')return;
           bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
         },'native');
