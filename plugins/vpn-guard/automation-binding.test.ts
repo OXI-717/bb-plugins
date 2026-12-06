@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse,makeMessageDispatchHookContext} from '@get-bb/plugin-sdk/testing';
 import plugin from './server.js';
 import {verifiedHostResult} from './vpn-test-fixture.js';
 
@@ -29,8 +29,9 @@ async function setup(){
  return {fake,rpc,settle,calls,report,offline:()=>{offline=true;},move:()=>{primary='vm';},vpn:(value:boolean)=>{connected=value;}};
 }
 
-it('keeps explicitly pinned Mac controller through primary-server migration and VPN recovery',async()=>{
+it('keeps the pinned controller through migration to a VPN-required primary and VPN recovery',async()=>{
  const s=await setup();try{
+  await s.rpc('setDirectHosts',{hostIds:[]});
   await s.rpc('setAutomationHost',{hostId:'mac'});
   await s.rpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});await s.settle();
   s.move();s.calls.length=0;s.vpn(false);
@@ -43,6 +44,33 @@ it('keeps explicitly pinned Mac controller through primary-server migration and 
   await s.rpc('automationAction',{action:'pause'});await s.settle();
   expect(s.calls.every(c=>c.hostId==='mac')).toBe(true);
   expect(await s.rpc('status',null)).toMatchObject({serverHostId:'vm',automationHostId:'mac'});
+ }finally{await s.fake.harness.lifecycle.dispose();}
+});
+
+it('does not pause a direct primary scheduler on an independently pinned controller VPN loss',async()=>{
+ const s=await setup();try{
+  s.move();
+  await s.rpc('setAutomationHost',{hostId:'mac'});
+  await s.rpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});await s.settle();
+  s.calls.length=0;s.vpn(false);
+  await s.rpc('setMode',{mode:'enforce'});await s.settle();
+  expect(s.calls).toContainEqual({hostId:'mac',action:'status'});
+  expect(s.calls).not.toContainEqual({hostId:'mac',action:'hold'});
+  expect(s.calls.every(call=>call.hostId==='mac')).toBe(true);
+  const dispatch=s.fake.harness.registrations.hooks['message.dispatch']!;
+  const onHost=(id:string)=>dispatch(makeMessageDispatchHookContext({requestedExecution:{providerId:'codex'},host:{id,name:id}}));
+  await expect(onHost('vm')).resolves.toEqual({action:'proceed'});
+  await expect(onHost('mac')).resolves.toMatchObject({action:'wait'});
+  await s.rpc('setHostManualBlock',{hostId:'vm',blocked:true});await s.settle();
+  expect(s.calls).toContainEqual({hostId:'mac',action:'hold'});
+  await expect(s.rpc('automationAction',{action:'resume'})).rejects.toThrow(/blocks/);
+  s.vpn(true);
+  await s.rpc('setHostManualBlock',{hostId:'vm',blocked:false});await s.settle();
+  expect(s.calls).toContainEqual({hostId:'mac',action:'release'});
+  expect(s.calls).toContainEqual({hostId:'mac',action:'resume'});
+  s.calls.length=0;
+  await s.rpc('setHostManualBlock',{hostId:'mac',blocked:true});await s.settle();
+  expect(s.calls).toContainEqual({hostId:'mac',action:'hold'});
  }finally{await s.fake.harness.lifecycle.dispose();}
 });
 
