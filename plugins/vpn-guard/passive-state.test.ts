@@ -1,9 +1,12 @@
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {readPassiveState,selectVpnEvidence,type Reader} from './passive-state.js';
 import {readRemoteEvidence} from './remote-evidence.js';
+import {readVpnEvidence} from './trusted-read.js';
+import {evaluateVpnEvidence} from './vpn-evidence.js';
+import {vpnProof} from './vpn-test-fixture.js';
 import type {VpnEvidence} from './passive-state.js';
 const ip='100.80.1.2';
 function fixture(overrides:{iface?:string;external?:string;bound?:string;core?:boolean;exit?:boolean;online?:boolean;backend?:string;raw?:string}={}){
@@ -48,6 +51,53 @@ it('does not run macOS commands on other platforms or expose errors',async()=>{
  const {read,calls}=fixture();expect(await readPassiveState(read,'linux')).toMatchObject({state:'unknown'});expect(calls).toEqual([]);
  expect(JSON.stringify(await readPassiveState(async()=>{throw Error('sensitive');},'darwin'))).not.toContain('sensitive');
 });
+const now=1_800_000_000_000;
+const proof=vpnProof(now);
+
+it('returns a fresh verified file proof without reading the passive route',async()=>{
+ const stored=evaluateVpnEvidence(proof,now);
+ expect(stored).toMatchObject({state:'connected',assurance:'verified_ipv4'});
+ const read=vi.fn(async()=>await readPassiveState(fixture().read,'darwin',()=>now));
+ const evidence=await selectVpnEvidence('fixture-state',stored,read);
+ expect(read).not.toHaveBeenCalled();
+ expect(evidence).toBe(stored);
+});
+
+it.each([
+ ['disconnected',evaluateVpnEvidence({...proof,state:'disconnected',reason:'no_route'},now)],
+ ['failed probe',evaluateVpnEvidence({...proof,state:'disconnected',reason:'probe_failed',
+   last_probe_attempt:{ts:proof.updated_unix,ok:false}},now)],
+ ['invalid',evaluateVpnEvidence(null,now)],
+ ['stale file',evaluateVpnEvidence(proof,now+91_000)],
+ ['stale probe',evaluateVpnEvidence({...proof,traffic_probe_unix:proof.updated_unix-391},now)],
+ ['unverified',{state:'connected',assurance:'unverified',reason:'ok',updatedAt:now,probeAt:null} as VpnEvidence],
+] as const)('retains the passive fallback and prefers a separate exit route for %s',async(_name,stored)=>{
+ const root=await mkdtemp(path.join(tmpdir(),'vpn-passive-'));
+ try{
+  const file=path.join(root,'state');
+  await writeFile(file,'{}');
+  const read=vi.fn(async()=>await readPassiveState(fixture({iface:'en0'}).read,'darwin',()=>now));
+  expect(await selectVpnEvidence(file,stored,read)).toBe(stored);
+  const fallback=await readPassiveState(fixture().read,'darwin',()=>now);
+  expect(fallback).toMatchObject({source:'tailscale',state:'connected'});
+  read.mockResolvedValueOnce(fallback);
+  expect(await selectVpnEvidence(file,stored,read)).toBe(fallback);
+  expect(read).toHaveBeenCalledTimes(2);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it('uses passive evidence if the trusted file is absent',async()=>{
+ const root=await mkdtemp(path.join(tmpdir(),'vpn-passive-'));
+ try{
+  const file=path.join(root,'missing');
+  const stored=await readVpnEvidence(file,()=>now);
+  expect(stored).toMatchObject({state:'unknown',assurance:'invalid'});
+  const read=vi.fn(async()=>await readPassiveState(fixture().read,'darwin',()=>now));
+  expect(await selectVpnEvidence(file,stored,read)).toMatchObject({source:'tailscale',state:'connected'});
+  expect(read).toHaveBeenCalledOnce();
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
 it('preserves existing INCY proof, and falls back only for a missing file',async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'vpn-passive-'));
  try{
