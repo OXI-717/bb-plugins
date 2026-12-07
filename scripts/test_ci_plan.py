@@ -101,7 +101,8 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(release['upgrade'])
 
     def test_packaged_updater_runs_upgrade_rehearsal_without_cursor(self):
-        for name in ('upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py'):
+        for name in ('upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py',
+                     'pool_session_pause.py', 'pool_candidate_preflight.py'):
             with self.subTest(name=name):
                 result = plan([POOL + 'scripts/' + name])
                 self.assertTrue(result['upgrade'])

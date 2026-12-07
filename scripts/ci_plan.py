@@ -32,7 +32,8 @@ UPGRADE_INPUTS = {'scripts/upgrade-pool.sh', 'scripts/upgrade-protection.sh',
                   'scripts/pool_session_pause.py', 'scripts/pool_candidate_preflight.py',
                   'scripts/test_pool_candidate_preflight.py'} | {
     POOL + 'scripts/' + name for name in (
-        'upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py'
+        'upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py',
+        'pool_candidate_preflight.py',
     )
 }
 TAG_VERSION = re.compile(r'([a-z0-9-]+)/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')

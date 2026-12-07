@@ -117,6 +117,26 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout.splitlines(), [str(UPDATER_DIR / 'upgrade_pool.py')])
 
+    def test_candidate_preflight_runs_from_checkout_and_packaged_entrypoints(self):
+        entrypoints = (Path(__file__).with_name('upgrade-pool.sh').resolve(), UPDATER_DIR / 'upgrade-pool.sh')
+        for script in entrypoints:
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as temp:
+                manifest = Path(temp) / 'candidate.json'
+                receipt = Path(temp) / 'receipt.json'
+                # The wrong digest safely exercises preflight without running build or network commands.
+                manifest.write_text(json.dumps({
+                    'artifacts': {'plugins/account-pool-balanced/src/maintenance.ts': '0' * 64},
+                    'tests': ['src/maintenance.test.ts'],
+                }))
+                result = subprocess.run(['/bin/bash', str(script), '--candidate-preflight', str(manifest),
+                                         '--receipt-output', str(receipt)], cwd=temp, capture_output=True,
+                                        text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                report = json.loads(receipt.read_text())
+                self.assertEqual(json.loads(result.stdout), report)
+                self.assertEqual(report['stages'][0]['status'], 'blocked')
+                self.assertFalse(report['candidateChecksPassed'])
+
     def test_sandbox_runs_whole_workflow(self):
         from upgrade_pool_sandbox import sandbox
         with contextlib.redirect_stdout(io.StringIO()) as output:
