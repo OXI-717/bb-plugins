@@ -3,12 +3,15 @@ import contextlib
 import io
 import time
 from unittest.mock import patch
-import upgrade_pool as upgrade
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import sys
 
+UPDATER_DIR = Path(__file__).resolve().parents[1] / 'plugins/account-pool-balanced/scripts'
+sys.path.insert(0, str(UPDATER_DIR))
+import upgrade_pool as upgrade
 from pool_session_pause import SessionPause
 
 

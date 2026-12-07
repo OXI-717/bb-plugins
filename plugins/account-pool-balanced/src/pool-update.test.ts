@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
-import {mkdtemp,mkdir,writeFile,rm,readFile,stat} from 'node:fs/promises';
+import {cp,mkdtemp,mkdir,writeFile,rm,readFile,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach,it,expect,vi} from 'vitest';
@@ -9,17 +9,23 @@ import {PoolUpdate} from './pool-update.js';
 
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const fn of cleanup.splice(0))await fn();});
-async function fixture() {
+async function fixture({packaged = false} = {}) {
   const root=await mkdtemp(path.join(tmpdir(),'pool-update-'));
   cleanup.push(()=>rm(root,{recursive:true,force:true}));
   const checkout=path.join(root,'checkout'), dataDir=path.join(root,'state');
   const pluginRoot=path.join(checkout,'plugins','pool');
-  await mkdir(pluginRoot,{recursive:true});await mkdir(path.join(checkout,'scripts'));
-  for(const name of ['upgrade-pool.sh','upgrade_pool.py','pool_session_pause.py','upgrade_pool_sandbox.py'])
-    await writeFile(path.join(checkout,'scripts',name),'# synthetic updater; never executed\n');
-  await writeFile(path.join(checkout,'scripts','upgrade-pool.sh'),'# synthetic updater\nexec python3 "$(dirname "$0")/upgrade_pool.py" "$@"\n');
-  await writeFile(path.join(checkout,'scripts','upgrade_pool.py'),'# synthetic updater\nfrom pool_session_pause import result\nprint(result)\n');
-  await writeFile(path.join(checkout,'scripts','pool_session_pause.py'),'# synthetic updater\nresult = "MODULES_OK"\n');
+  const scripts=path.join(pluginRoot,'scripts');
+  await mkdir(pluginRoot,{recursive:true});
+  if (packaged) {
+    await cp(new URL('../scripts',import.meta.url),scripts,{recursive:true});
+  } else {
+    await mkdir(scripts);
+    for(const name of ['upgrade-pool.sh','upgrade_pool.py','pool_session_pause.py','upgrade_pool_sandbox.py'])
+      await writeFile(path.join(scripts,name),'# synthetic updater; never executed\n');
+    await writeFile(path.join(scripts,'upgrade-pool.sh'),'# synthetic updater\nexec python3 "$(dirname "$0")/upgrade_pool.py" "$@"\n');
+    await writeFile(path.join(scripts,'upgrade_pool.py'),'# synthetic updater\nfrom pool_session_pause import result\nprint(result)\n');
+    await writeFile(path.join(scripts,'pool_session_pause.py'),'# synthetic updater\nresult = "MODULES_OK"\n');
+  }
   let terminal={id:'terminal-one',status:'running',exitCode:null as number|null};
   const create=vi.fn(async(_input:unknown)=>terminal);
   const output=vi.fn(async()=>({chunks:[] as Array<{dataBase64:string;seq:number}>,nextSeq:0,truncated:false}));
@@ -29,13 +35,13 @@ async function fixture() {
     terminals:{create,get:async()=>terminal,list:async()=>({sessions:[]}),output},
   }});
   cleanup.push(()=>host.harness.lifecycle.dispose());
-  return {host,create,output,pluginRoot,checkout,dataDir,controller:new PoolUpdate(host.bb),exit:(exitCode:number)=>{terminal={...terminal,status:'exited',exitCode};}};
+  return {host,create,output,pluginRoot,scripts,checkout,dataDir,controller:new PoolUpdate(host.bb),exit:(exitCode:number)=>{terminal={...terminal,status:'exited',exitCode};}};
 }
 it('starts exactly one BB-owned machine terminal and follows it across plugin reload',async()=>{
   const f=await fixture();
   const [first,second]=await Promise.all([f.controller.start(),f.controller.start()]);
   expect(first).toEqual(second);expect(f.create).toHaveBeenCalledTimes(1);
-  expect(f.create.mock.calls[0]?.[0]).toMatchObject({scope:{kind:'host_path',hostId:'host-one',cwd:path.join(f.dataDir,'plugins','account-pool','updates',first!.operationId)},start:{mode:'command',command:expect.stringContaining('--drain-sessions --drain-timeout 2400 --operator-key-file')}});
+  expect(f.create.mock.calls[0]?.[0]).toMatchObject({scope:{kind:'host_path',hostId:'host-one',cwd:path.join(f.dataDir,'plugins','account-pool','updates','operationId' in first ? first.operationId : '')},start:{mode:'command',command:expect.stringContaining('--drain-sessions --drain-timeout 2400 --operator-key-file')}});
   expect((f.create.mock.calls[0]?.[0] as {start:{command:string}}).start.command).not.toContain('--pause-sessions');
   const reloaded=new PoolUpdate(f.host.bb);
   expect(await reloaded.start()).toEqual(first);expect(f.create).toHaveBeenCalledTimes(1);
@@ -44,7 +50,7 @@ it('starts exactly one BB-owned machine terminal and follows it across plugin re
 it('retains an ambiguous creation receipt and never dispatches another updater',async()=>{
   const f=await fixture();
   f.create.mockRejectedValueOnce(Error('lost reply'));
-  await expect(f.controller.start()).rejects.toThrow('outcome is unknown');
+  expect(await f.controller.start()).toMatchObject({state:'unknown',terminalId:null});
   expect(await new PoolUpdate(f.host.bb).start()).toMatchObject({state:'unknown',terminalId:null});
   expect(f.create).toHaveBeenCalledTimes(1);
 });
@@ -72,7 +78,7 @@ it('reports and retains an already-current result even when the updater line spa
 
 it('retains executable inputs and a usable cwd after BB removes the old source checkout',async()=>{
   const f=await fixture();const operation=await f.controller.start();
-  const cwd=path.join(f.dataDir,'plugins','account-pool','updates',operation!.operationId);
+  const cwd=path.join(f.dataDir,'plugins','account-pool','updates','operationId' in operation ? operation.operationId : '');
   const input=f.create.mock.calls[0]![0] as {scope:{cwd:string};start:{command:string}};
   await rm(f.checkout,{recursive:true,force:true});
   const result=await promisify(execFile)('/bin/bash',[path.join(input.scope.cwd,'upgrade-pool.sh'),'--drain-sessions'],{cwd:input.scope.cwd,timeout:5000});
@@ -91,7 +97,7 @@ it('runs the UI-emitted natural drain command with a fixed private operator file
   await mkdir(path.dirname(keyFile),{recursive:true});
   const fixtureValue='synthetic-private-value';
   await writeFile(keyFile,fixtureValue,{mode:0o600});
-  await writeFile(path.join(f.checkout,'scripts','upgrade_pool.py'),`import argparse\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument('--drain-sessions',action='store_true')\np.add_argument('--drain-timeout',type=int)\np.add_argument('--operator-key-file',required=True)\na=p.parse_args()\nassert a.drain_sessions and a.drain_timeout==2400\nassert Path(a.operator_key_file).read_text()=='synthetic-private-value'\nprint('MANAGED_UPDATE_OK')\n`);
+  await writeFile(path.join(f.scripts,'upgrade_pool.py'),`import argparse\nfrom pathlib import Path\np=argparse.ArgumentParser()\np.add_argument('--drain-sessions',action='store_true')\np.add_argument('--drain-timeout',type=int)\np.add_argument('--operator-key-file',required=True)\na=p.parse_args()\nassert a.drain_sessions and a.drain_timeout==2400\nassert Path(a.operator_key_file).read_text()=='synthetic-private-value'\nprint('MANAGED_UPDATE_OK')\n`);
   let stdout='';
   f.create.mockImplementationOnce(async(raw)=>{
     const input=raw as {scope:{cwd:string};start:{command:string}};
@@ -104,4 +110,23 @@ it('runs the UI-emitted natural drain command with a fixed private operator file
   expect(stdout.trim()).toBe('MANAGED_UPDATE_OK');
   f.exit(0);
   expect(await f.controller.status()).toMatchObject({state:'succeeded'});
+});
+
+it('runs the packaged updater sandbox from a sparse checkout even after its source disappears',async()=>{
+  const f=await fixture({packaged:true});
+  await expect(stat(path.join(f.checkout,'scripts'))).rejects.toMatchObject({code:'ENOENT'});
+  const operation=await f.controller.start();
+  expect(operation).toMatchObject({state:'running'});
+  const input=f.create.mock.calls[0]![0] as {scope:{cwd:string};start:{command:string}};
+  await rm(f.checkout,{recursive:true,force:true});
+  const result=await promisify(execFile)('/bin/bash',[path.join(input.scope.cwd,'upgrade-pool.sh'),'--sandbox'],{cwd:input.scope.cwd,timeout:10000});
+  expect(result.stdout).toContain('SANDBOX PASS');
+});
+
+it('reports an incomplete package without creating a launch receipt or a terminal',async()=>{
+  const f=await fixture();
+  await rm(path.join(f.scripts,'pool_session_pause.py'));
+  expect(await f.controller.start()).toEqual({error:'updater-unavailable'});
+  expect(await f.controller.status()).toBeNull();
+  expect(f.create).not.toHaveBeenCalled();
 });

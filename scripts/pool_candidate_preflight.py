@@ -36,7 +36,7 @@ def preflight(manifest_path, output, *, runner=subprocess.run):
         for name, command in [('typecheck', ['npm','run','typecheck']),
                               ('focused-tests', ['npx','--no-install','vitest','run',*tests]),
                               ('build', ['bb','plugin','build','.']),
-                              ('migration-sandbox', ['python3',str(root/'scripts/upgrade_pool.py'),'--sandbox'])]:
+                              ('migration-sandbox', ['/bin/bash',str(root/'scripts/upgrade-pool.sh'),'--sandbox'])]:
             try:
                 result = runner(command, cwd=package, capture_output=True, text=True, timeout=300)
                 stage(name, 'pass' if result.returncode == 0 else 'blocked', 'command completed' if result.returncode == 0 else 'command failed; inspect private log')

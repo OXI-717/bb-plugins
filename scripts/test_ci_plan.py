@@ -100,6 +100,14 @@ class PlanTests(unittest.TestCase):
                        version_paths={POOL + 'package.json'})
         self.assertTrue(release['upgrade'])
 
+    def test_packaged_updater_runs_upgrade_rehearsal_without_cursor(self):
+        for name in ('upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py'):
+            with self.subTest(name=name):
+                result = plan([POOL + 'scripts/' + name])
+                self.assertTrue(result['upgrade'])
+                self.assertTrue(result['upgrade_mac'])
+                self.assertFalse(result['cursor'])
+
     def test_pool_settings_regression_tests_run_on_macos(self):
         p = plan(['plugins/account-pool-balanced/app.test.tsx'])
         self.assertEqual(active_rows(p), [
