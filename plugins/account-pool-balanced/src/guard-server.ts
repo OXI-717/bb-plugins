@@ -8,15 +8,54 @@ export interface GuardServerAccess {
   serverHost:(signal:AbortSignal)=>Promise<string|null>;
   decision:(hostId:string,provider:z.infer<typeof providerSchema>,signal:AbortSignal)=>Promise<unknown>;
 }
-export function serverGuardRead(access:GuardServerAccess):GuardRead {
-  return async(provider,signal,trace)=>{
-    trace.stage('server-host');
+type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
+type BeforeGuardStage=(stage:GuardServerStage,signal:AbortSignal,attempt:1|2)=>Promise<void>|undefined;
+export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuardStage):GuardRead {
+  // A routing hint only. The authoritative read still happens after each
+  // decision, even on a direct host, and no permission is cached here.
+  let hint:string|null=null;
+  let nextLookup=0,lastObserved=0;
+  async function lookup(signal:AbortSignal) {
+    const sequence=++nextLookup;
     const hostId=await access.serverHost(signal);
+    signal.throwIfAborted();
+    if(sequence>lastObserved){
+      hint=hostId;
+      lastObserved=sequence;
+    }else if(hint!==hostId){
+      throw Error('Pool server machine changed');
+    }
+    return hostId;
+  }
+  return async(provider,signal,trace)=>{
+    let hostId=hint;
+    if(!hostId){
+      trace.stage('server-host');
+      if(beforeStage)await beforeStage('server-host',signal,trace.attempt);
+      signal.throwIfAborted();
+      hostId=await lookup(signal);
+    }
     if(!hostId)throw Error('Pool server machine unknown');
     trace.host(hostId);trace.stage('guard-rpc');
-    const decision=await access.decision(hostId,provider,signal);
+    if(beforeStage)await beforeStage('guard-rpc',signal,trace.attempt);
+    signal.throwIfAborted();
+    const observed=lastObserved;
+    const forgetHint=()=>{if(lastObserved===observed&&hint===hostId)hint=null;};
+    let decision:unknown;
+    signal.addEventListener('abort',forgetHint,{once:true});
+    try{
+      decision=await access.decision(hostId,provider,signal);
+    }catch(error){
+      // A stale target might no longer answer. Resolve it afresh next time.
+      forgetHint();
+      throw error;
+    }finally{
+      signal.removeEventListener('abort',forgetHint);
+    }
     trace.stage('server-host-recheck');
-    const current=await access.serverHost(signal);
+    if(beforeStage)await beforeStage('server-host-recheck',signal,trace.attempt);
+    signal.throwIfAborted();
+    const current=await lookup(signal);
     trace.stage('validate-host');
     if(current!==hostId)throw Error('Pool server machine changed');
     return bindGuardNetworkDecision(decision,hostId);
@@ -32,22 +71,11 @@ export type GuardProbeInput=z.infer<typeof guardProbeSchema>;
 /** Read-only rehearsal. Delays belong to this invocation, never the live policy. */
 export async function runGuardProbe(access:GuardServerAccess,input:GuardProbeInput,timeoutMs=4000){
   const config=guardProbeSchema.parse(input),events:GuardDiagnostic[]=[];
-  const check=createGuardNetworkCheck(async(provider,signal,trace)=>{
-    const inject=config.delayMs>0&&(trace.attempt===1||config.delayAttempts==='all');
-    let calls=0;
-    const wrapped:GuardServerAccess={
-      async serverHost(s){
-        const stage=calls++%2===0?'server-host':'server-host-recheck';
-        if(inject&&config.delayStage===stage)await wait(config.delayMs,undefined,{signal:s});
-        return access.serverHost(s);
-      },
-      async decision(host,p,s){
-        if(inject&&config.delayStage==='guard-rpc')await wait(config.delayMs,undefined,{signal:s});
-        return access.decision(host,p,s);
-      },
-    };
-    return serverGuardRead(wrapped)(provider,signal,trace);
-  },timeoutMs,event=>events.push(event));
+  const read=serverGuardRead(access,(stage,signal,attempt)=>{
+    if(stage===config.delayStage&&config.delayMs>0&&(attempt===1||config.delayAttempts==='all'))
+      return wait(config.delayMs,undefined,{signal});
+  });
+  const check=createGuardNetworkCheck(read,timeoutMs,event=>events.push(event));
   try{return {schema:'bb-account-pool/guard-probe/1' as const,allowed:true,route:await check(config.provider)??'guard-allowed',events};}
   catch(error){if(!(error instanceof GuardRequiredError))throw error;
     return {schema:'bb-account-pool/guard-probe/1' as const,allowed:false,code:error.code,reason:error.failureReason??'blocked',events};}

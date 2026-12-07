@@ -8226,14 +8226,19 @@ describe('VPN Guard linked network policy',()=>{
   it('shares one deadline across server lookup and a slow successful Guard RPC',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));
     const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
-    let sharedSignal:AbortSignal|undefined;
+    const calls=new Map<AbortSignal,string[]>();
+    const record=(signal:AbortSignal|undefined,stage:string)=>{
+      expect(signal).toBeInstanceOf(AbortSignal);
+      const stages=calls.get(signal!)??[];
+      stages.push(stage);
+      calls.set(signal!,stages);
+    };
     fixture.host.harness.sdk.stub('system.config',async(args:{signal?:AbortSignal})=>{
-      sharedSignal=args.signal;
+      record(args.signal,'host');
       return {primaryHostId:'pool-host'};
     });
     fixture.host.harness.sdk.stub('plugins.callRpc',async(args:{signal?:AbortSignal})=>{
-      expect(args.signal).toBe(sharedSignal);
-      expect(args.signal).toBeInstanceOf(AbortSignal);
+      record(args.signal,'guard');
       await new Promise(resolve=>setTimeout(resolve,1200));
       expect(args.signal?.aborted).toBe(false);
       return {schema:'bb-vpn-guard/network-decision/2',hostId:'pool-host',allowed:true,reason:'connected'};
@@ -8243,6 +8248,10 @@ describe('VPN Guard linked network policy',()=>{
     expect(allowed.status).toBe(200);
     await allowed.text();
     expect(outbound).toHaveBeenCalledTimes(1);
+    const guarded=[...calls.values()].filter(stages=>stages.includes('guard'));
+    expect(guarded).toContainEqual(['host','guard','host']);
+    expect(guarded).toContainEqual(['guard','host']);
+    expect(guarded.every(stages=>stages.slice(-2).join(',')==='guard,host')).toBe(true);
   });
   it('blocks model, quota, login and status refresh before any upstream when Guard denies',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));
