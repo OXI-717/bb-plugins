@@ -12,8 +12,14 @@ export const updateStateSchema = z.object({
   alreadyCurrent: z.literal(true).optional(),
 }).strict();
 export const updateStatusSchema = updateStateSchema.nullable();
+export const updateStartSchema = z.union([
+  updateStateSchema,
+  z.object({error: z.enum(['server-unavailable', 'maintenance-unavailable', 'updater-unavailable'])}).strict(),
+]);
+type UpdateStart = z.infer<typeof updateStartSchema>;
 type UpdateState = z.infer<typeof updateStateSchema>;
 const KEY = 'update-operation-v1';
+const updaterFiles = ['upgrade-pool.sh', 'upgrade_pool.py', 'pool_session_pause.py', 'upgrade_pool_sandbox.py'];
 const active = (value: UpdateState | null) => value && !['succeeded', 'failed'].includes(value.state);
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
@@ -58,31 +64,37 @@ export class PoolUpdate {
     } catch { return {...value!, state: 'unknown'}; }
   }
   status() { return this.serial(() => this.refresh()); }
-  start() { return this.serial(async () => {
+  start(): Promise<UpdateStart> { return this.serial(async () => {
     const existing = await this.refresh();
-    if (active(existing)) return existing;
+    if (existing && active(existing)) return existing;
     const bb = this.bb;
-    const plugin = (await bb.sdk.plugins.list()).plugins.find(value => value.id === bb.pluginId);
+    const {plugins} = await bb.sdk.plugins.list();
+    const plugin = plugins.find(value => value.id === bb.pluginId);
     const hostId = (await bb.sdk.system.config()).primaryHostId;
-    if (!plugin?.enabled || !hostId) throw Error('Pool update is unavailable on this server');
-    // Git installations retain the repository scripts alongside the plugin.
-    // No command, path, version or host is accepted from the browser.
-    const script = path.resolve(plugin.rootDir, '../../scripts/upgrade-pool.sh');
-    if (!(await fs.stat(script)).isFile()) throw Error('Installed pool updater is missing');
+    if (!plugin?.enabled || !hostId) return {error: 'server-unavailable'};
     const loopback = new URL(bb.server.loopbackBaseUrl);
-    if (loopback.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(loopback.hostname)) throw Error('Pool update requires the local server');
+    if (loopback.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(loopback.hostname))
+      return {error: 'server-unavailable'};
     // Check the independent session queue barrier before starting the updater.
-    if (!(await bb.sdk.plugins.list()).plugins.some(value=>value.id==='pool-maintenance'&&value.enabled))
-      throw Error('Enable the session maintenance plugin before updating the pool');
+    if (!plugins.some(value => value.id === 'pool-maintenance' && value.enabled))
+      return {error: 'maintenance-unavailable'};
     const value: UpdateState = {operationId: randomUUID(), startedAt: this.now(), hostId, terminalId: null, state: 'starting'};
-    // BB removes the previous Git checkout during update. Freeze this accepted
-    // updater outside that cache, including its imports and working directory.
-    const operationRoot=path.join(bb.server.experimental_dataDir,'plugins',bb.pluginId,'updates',value.operationId);
-    await fs.mkdir(operationRoot,{recursive:true,mode:0o700});
-    for(const name of ['upgrade-pool.sh','upgrade_pool.py','pool_session_pause.py','upgrade_pool_sandbox.py']){
-      const target=path.join(operationRoot,name);
-      await fs.copyFile(path.join(path.dirname(script),name),target,constants.COPYFILE_EXCL);
-      await fs.chmod(target,0o600);
+    // The installed checkout can be sparse, and BB removes it during update.
+    // Copy only the packaged updater and its imports to a private working directory.
+    const source = path.join(plugin.rootDir, 'scripts');
+    const operationRoot = path.join(bb.server.experimental_dataDir, 'plugins', bb.pluginId, 'updates', value.operationId);
+    try {
+      for (const name of updaterFiles) {
+        if (!(await fs.lstat(path.join(source, name))).isFile()) return {error: 'updater-unavailable'};
+      }
+      await fs.mkdir(operationRoot, {recursive: true, mode: 0o700});
+      for (const name of updaterFiles) {
+        const target = path.join(operationRoot, name);
+        await fs.copyFile(path.join(source, name), target, constants.COPYFILE_EXCL);
+        await fs.chmod(target, 0o600);
+      }
+    } catch {
+      return {error: 'updater-unavailable'};
     }
     const operatorKeyFile=path.join(bb.server.experimental_dataDir,'plugins',bb.pluginId,'secrets','accounts','management','operator.env');
     const frozenScript=path.join(operationRoot,'upgrade-pool.sh');
@@ -97,8 +109,9 @@ export class PoolUpdate {
       return next;
     } catch {
       // Creation can have succeeded despite a lost response. Never launch twice.
-      await bb.storage.kv.set(KEY,{...value,state:'unknown'});
-      throw Error('Update launch outcome is unknown; inspect the BB machine terminal before retrying');
+      const unknown: UpdateState = {...value, state: 'unknown'};
+      await bb.storage.kv.set(KEY, unknown);
+      return unknown;
     }
   }); }
 }
