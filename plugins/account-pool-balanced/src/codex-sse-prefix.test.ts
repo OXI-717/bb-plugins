@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canReplayCodexResponses, inspectCodexSse } from './codex-sse-prefix.js';
 
 const encoder = new TextEncoder();
@@ -45,10 +45,50 @@ describe('Codex Responses prefix', () => {
     let source!: ReadableStreamDefaultController<Uint8Array>;
     const out = await inspectCodexSse(new Response(new ReadableStream<Uint8Array>({
       start(c) { source = c; c.enqueue(encoder.encode(created)); },
-    }), { headers }), 5);
+    }), { headers }), { maxWaitMs: 5 });
     expect(out.overload).toBeNull();
     source.enqueue(encoder.encode(overload)); source.close();
     expect(await out.response.text()).toBe(created + overload);
+  });
+
+  it.each([false, true])('observes text/plain overload eleven seconds later, with initial output: %s', async hadOutput => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const first = created + (hadOutput ? delta : '');
+      const onOverload = vi.fn();
+      const awaiting = inspectCodexSse(new Response(new ReadableStream<Uint8Array>({
+        start(c) { source = c; c.enqueue(encoder.encode(first)); },
+      }), { headers: { 'content-type': 'text/plain; charset=utf-8' } }), { onOverload });
+      await vi.advanceTimersByTimeAsync(300);
+      const out = await awaiting;
+      expect(out.overload).toBeNull();
+      const reader = out.response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+      expect(onOverload).not.toHaveBeenCalled();
+      const next = reader.read();
+      await vi.advanceTimersByTimeAsync(10_700);
+      source.enqueue(encoder.encode(overload.slice(0, -1)));
+      expect(new TextDecoder().decode((await next).value)).toBe(overload.slice(0, -1));
+      expect(onOverload).not.toHaveBeenCalled();
+      source.enqueue(encoder.encode(overload.slice(-1) + failed)); source.close();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(overload.slice(-1) + failed);
+      expect((await reader.read()).done).toBe(true);
+      expect(onOverload).toHaveBeenCalledExactlyOnceWith('server_is_overloaded');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not classify plain text without framing and resynchronizes after a large frame', async () => {
+    const onOverload = vi.fn();
+    const text = '{"type":"error","code":"server_is_overloaded"}';
+    const plain = await inspectCodexSse(new Response(text), { onOverload });
+    expect(await plain.response.text()).toBe(text);
+    expect(onOverload).not.toHaveBeenCalled();
+    const huge = 'data: ' + 'x'.repeat(20_000) + '\n\n';
+    const out = await inspectCodexSse(stream(huge, failed), { onOverload });
+    expect(out.overload).toBeNull();
+    expect(await out.response.text()).toBe(huge + failed);
+    expect(onOverload).toHaveBeenCalledExactlyOnceWith('service_unavailable_error');
   });
 
   it('propagates a real read failure rather than recasting it as an overload', async () => {

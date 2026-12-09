@@ -108,7 +108,6 @@ export class TrafficHistory {
     if (r.event === 'attempt') { inc('attempts'); if (r.attempt === 1) inc('firstDispatches'); }
     if (r.event === 'upstream') {
       inc('upstreamResponses');
-      if (r.provider === 'codex' && r.codexSseOverload !== undefined) inc('codexSseOverloads');
       if (r.status === 503) { inc('upstream503'); row.lastUpstream503At = Math.max(row.lastUpstream503At,r.at); }
       if (r.status === 429) { inc('upstream429'); row.lastUpstream429At = Math.max(row.lastUpstream429At,r.at); }
       if (r.status === 401 || r.status === 403) { inc('upstreamAuthErrors'); row.lastAuthErrorAt = Math.max(row.lastAuthErrorAt,r.at); }
@@ -130,6 +129,7 @@ export class TrafficHistory {
       inc('queueWaitMs', Math.floor(r.durationMs ?? 0));
     }
     if (r.event === 'stream-end') {
+      if (r.provider === 'codex' && r.codexSseOverload !== undefined) inc('codexSseOverloads');
       inc('streamEnds'); inc('streamMs', Math.floor(r.durationMs ?? 0));
       if (r.outcome === 'error') inc('streamErrors');
       if (r.outcome === 'canceled') inc('streamCanceled');

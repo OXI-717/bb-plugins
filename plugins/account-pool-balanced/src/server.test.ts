@@ -9677,6 +9677,7 @@ describe('Codex Responses early overload recovery', () => {
   async function setup() {
     const attempts: string[] = [];
     let imported = 0, rejected = failure;
+    let sourceForFirst: (() => ReadableStream<Uint8Array>) | undefined;
     const fixture = await createFixture({
       provider: 'codex', source: 'import', priority: 1, upstreamUrl: 'https://upstream.example',
       options: {
@@ -9687,6 +9688,9 @@ describe('Codex Responses early overload recovery', () => {
           if (String(input) === CODEX_USAGE_STUB_URL) return Response.json({});
           const key = new Headers(init?.headers).get('authorization')!;
           attempts.push(key);
+          if (key === 'Bearer value-1' && sourceForFirst) {
+            return new Response(sourceForFirst(), { headers: { 'content-type': 'text/plain' } });
+          }
           return new Response(key === 'Bearer value-1' ? created + rejected : created + delta + complete,
             { headers: { 'content-type': 'text/event-stream' } });
         },
@@ -9703,7 +9707,8 @@ describe('Codex Responses early overload recovery', () => {
       expect(result.exitCode).toBe(0);
       return (JSON.parse(result.stdout).rows ?? []) as Array<import('./request-journal.js').Observation>;
     };
-    return { fixture, send, observations, attempts, setFailure: (value: string) => { rejected = value; } };
+    return { fixture, send, observations, attempts, setFailure: (value: string) => { rejected = value; },
+      setSource: (make: () => ReadableStream<Uint8Array>) => { sourceForFirst = make; } };
   }
 
   it('switches once before output and retains the actual 200 plus the bounded overload code', async () => {
@@ -9714,9 +9719,12 @@ describe('Codex Responses early overload recovery', () => {
     expect(t.attempts).toEqual(['Bearer value-1', 'Bearer value-2']);
     const rows = await t.observations();
     expect(rows.filter(row => row.event === 'upstream')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ status: 200, codexSseOverload: 'server_is_overloaded', attempt: 1 }),
+      expect.objectContaining({ status: 200, attempt: 1 }),
       expect.objectContaining({ status: 200, attempt: 2 }),
     ]));
+    expect(rows.filter(row => row.codexSseOverload !== undefined)).toEqual([
+      expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
+    ]);
     expect(JSON.stringify(rows)).not.toContain('synthetic details');
   });
 
@@ -9734,6 +9742,29 @@ describe('Codex Responses early overload recovery', () => {
     t.setFailure(delta + failure);
     expect(await (await t.send()).text()).toBe(created + delta + failure);
     expect(t.attempts).toEqual(['Bearer value-1']);
+  });
+
+  it.each([false, true])('records a late text/plain overload without replay after forwarding, output: %s', async hadOutput => {
+    const t = await setup();
+    const encoder = new TextEncoder();
+    const first = created + (hadOutput ? delta : '');
+    const error = 'event: error\ndata: {"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded"}}\n\n';
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    t.setSource(() => new ReadableStream<Uint8Array>({
+      start(c) { source = c; c.enqueue(encoder.encode(first)); },
+    }));
+    const response = await t.send();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/plain');
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+    source.enqueue(encoder.encode(error)); source.close();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(error);
+    expect((await reader.read()).done).toBe(true);
+    expect(t.attempts).toEqual(['Bearer value-1']);
+    expect((await t.observations()).filter(row => row.event === 'stream-end')).toEqual([
+      expect.objectContaining({ status:200,outcome:'error',errorClass:'stream-error',codexSseOverload:'server_is_overloaded' }),
+    ]);
   });
 
   it('keeps an established session on its selected account', async () => {

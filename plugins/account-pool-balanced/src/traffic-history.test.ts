@@ -151,10 +151,11 @@ it('merges legacy client/project buckets without losing sums or pressure maxima'
 
 it('retains a Codex SSE overload separately from HTTP 503 after reloading history', async () => {
  const f=await fixture();
- f.history.record(f.event({provider:'codex',event:'upstream',accountId:account,status:200,codexSseOverload:'server_is_overloaded'}));
+ f.history.record(f.event({provider:'codex',event:'upstream',accountId:account,status:200}));
+ f.history.record(f.event({provider:'codex',event:'stream-end',accountId:account,status:200,outcome:'error',codexSseOverload:'server_is_overloaded'}));
  f.history.record(f.event({provider:'codex',event:'upstream',accountId:account,status:503}));
  await f.history.flush();
  const restored=new TrafficHistory(f.file,()=>f.now);await restored.initialize();
  const row=restored.snapshot().rows.find(row=>row.provider==='codex'&&row.accountId===account);
- expect(row).toMatchObject({upstreamResponses:2,codexSseOverloads:1,upstream503:1,upstream5xx:1});
+ expect(row).toMatchObject({upstreamResponses:2,codexSseOverloads:1,streamErrors:1,streamCanceled:0,upstream503:1,upstream5xx:1});
 });

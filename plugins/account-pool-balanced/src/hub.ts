@@ -1,4 +1,4 @@
-import { canReplayCodexResponses, inspectCodexSse } from "./codex-sse-prefix.js";
+import { canReplayCodexResponses, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
@@ -177,6 +177,7 @@ interface RoutingAttempt {
 }
 interface UpstreamResult {
   poolRequestId?: string;
+  noteCodexSseOverload: (code: CodexSseOverload) => void;
   response: Response;
   controller: AbortController;
   release: (outcome?: "complete"|"error"|"canceled") => void;
@@ -992,7 +993,7 @@ export class AccountPoolHub {
             signal.throwIfAborted();
           }
           const inspected = adapter.provider === "codex" && new URL(request.url).pathname.endsWith("/v1/responses")
-            ? await inspectCodexSse(upstream.response) : null;
+            ? await inspectCodexSse(upstream.response, { onOverload: upstream.noteCodexSseOverload }) : null;
           if (inspected !== null) upstream.response = inspected.response;
           const overload = inspected?.overload ?? null;
           // The hub stop signal prevents new attempts, not delivery of an in-flight response.
@@ -1015,8 +1016,7 @@ export class AccountPoolHub {
             retryAfterMs:response.status===429?retryAfterMilliseconds(response.headers.get('retry-after'),this.options.now()):null,
             retryAfterSupplied:response.status===429?response.headers.has('retry-after'):null,
             quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
-            ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {}),
-            ...(overload === null ? {} : {codexSseOverload: overload})});
+            ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
           if (overload !== null) {
             // HTTP status stays truthful. Never count the SSE error as successful use or rebind the route.
             const now = this.options.now();
@@ -1852,6 +1852,7 @@ export class AccountPoolHub {
     let upstreamStarted = false;
     const openedAt=this.options.now();
     let upstreamStatus:number|null=null;
+    let codexSseOverload: CodexSseOverload | null = null;
     const release = (outcome: "complete"|"error"|"canceled" = "complete") => {
       if (released) return;
       released = true;
@@ -1866,7 +1867,10 @@ export class AccountPoolHub {
       slotRelease();
       // A request held back by the recovery cap can start now.
       if (upstreamStarted && this.recoveryEndsAt(account.id) !== null) this.admissionLimitsChanged();
-      this.observe(trace,{event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),outcome:controller.signal.aborted?'canceled':upstreamStatus===null?'error':outcome,errorClass:controller.signal.aborted?'canceled':(upstreamStatus===null||outcome==='error')?'stream-error':null});
+      const finalOutcome = codexSseOverload !== null ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
+      this.observe(trace,{event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
+        outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
+        ...(codexSseOverload === null ? {} : {codexSseOverload})});
     };
     // A queued downstream chunk can stop pull() indefinitely after disconnect.
     // Abort is terminal even when nobody reads or cancels the response body.
@@ -1947,7 +1951,7 @@ export class AccountPoolHub {
         try{forwarded=adapter.transformResponse(request,response,controller.signal);}
         catch{controller.abort();void response.body?.cancel().catch(()=>undefined);throw new UpstreamConnectionError('Invalid provider response');}
       }
-      return { response:forwarded, controller, release, ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}) };
+      return { response:forwarded, controller, release, noteCodexSseOverload: code => { codexSseOverload ??= code; }, ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}) };
     } catch (error) {
       release();
       throw error;

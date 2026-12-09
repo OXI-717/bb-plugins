@@ -243,17 +243,21 @@ synchronous I/O can also count as active time. Independent host scheduling
 telemetry and process CPU deltas are needed to distinguish those cases.
 
 
-## Early Codex Responses overload
+## Codex Responses overload
 
-A bounded peek at HTTP 200 Responses streams recognizes the fixed codes
-`server_is_overloaded` and `service_unavailable_error` before any output or
-unknown event. The upstream observation retains HTTP 200 and adds only the
-allowlisted `codexSseOverload` code. Hourly history counts these separately as
-`codexSseOverloads`. A timeout, size cap or unknown event hands off the original
-bytes without classifying the response.
+For HTTP 200 Responses, Pooler recognizes SSE frames with either
+`text/event-stream` or `text/plain` media types. It scans chunks as they are
+forwarded, with a bounded per-frame buffer and no wait for a terminal event.
+The stream-end observation retains HTTP 200, sets outcome to error, and
+records the first allowlisted `codexSseOverload` code
+(`server_is_overloaded` or `service_unavailable_error`). Hourly history counts
+it once in `codexSseOverloads` and `streamErrors`, not in HTTP 503 or 5xx.
 
-The hub may make one extra attempt on an already eligible alternate account
-before forwarding any bytes. Stored or previous responses, server-side tools,
-existing affinity and assigned egress keep their original response. Existing
-account, project, credential and network policy still governs dispatch. The
-peek never authorizes egress and does not replay a response after output.
+Only the bounded prefix peek can enable a retry: before handing off any
+bytes and before output or an unknown event, the hub may make one extra
+attempt on an already eligible alternate account. Stored or previous
+responses, server-side tools, existing affinity, and assigned egress keep
+their original response. After streaming starts, overload events are passed
+through unchanged, without another attempt. The caller still receives
+the original provider event. Account, project, credential and network policy
+continue to govern dispatch.
