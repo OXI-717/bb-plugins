@@ -13,7 +13,7 @@ const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const counters = z.object({
   requests: count, firstDispatches: count, attempts: count, upstreamResponses: count, upstream429: count,
   upstreamAuthErrors: count, upstream5xx: count, localHeld429: count,
-  upstream503: count.default(0), accountSwitches: count.default(0), accountSwitchSuccesses: count.default(0),
+  upstream503: count.default(0), codexSseOverloads: count.default(0), accountSwitches: count.default(0), accountSwitchSuccesses: count.default(0),
   authRefreshes: count.default(0), authRefreshSucceeded: count.default(0), authRefreshTransient: count.default(0),
   authRefreshRejected: count.default(0), authRefreshFailed: count.default(0), lastUpstream503At: count.default(0), lastAuthRefreshFailureAt: count.default(0),
   queueWaits: count, queueFailures: count, queueWaitMs: count,
@@ -108,6 +108,7 @@ export class TrafficHistory {
     if (r.event === 'attempt') { inc('attempts'); if (r.attempt === 1) inc('firstDispatches'); }
     if (r.event === 'upstream') {
       inc('upstreamResponses');
+      if (r.provider === 'codex' && r.codexSseOverload !== undefined) inc('codexSseOverloads');
       if (r.status === 503) { inc('upstream503'); row.lastUpstream503At = Math.max(row.lastUpstream503At,r.at); }
       if (r.status === 429) { inc('upstream429'); row.lastUpstream429At = Math.max(row.lastUpstream429At,r.at); }
       if (r.status === 401 || r.status === 403) { inc('upstreamAuthErrors'); row.lastAuthErrorAt = Math.max(row.lastAuthErrorAt,r.at); }

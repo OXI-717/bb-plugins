@@ -148,3 +148,13 @@ it('merges legacy client/project buckets without losing sums or pressure maxima'
  expect(restored.snapshot().rows[0]).toMatchObject({clientHash:null,projectId:null,upstream429:2,peakAccountInFlight:5,lastUpstream429At:f.now});
  await restored.flush();const again=new TrafficHistory(f.file,f.clock);await again.initialize();expect(again.snapshot().rows).toEqual(restored.snapshot().rows);
 });
+
+it('retains a Codex SSE overload separately from HTTP 503 after reloading history', async () => {
+ const f=await fixture();
+ f.history.record(f.event({provider:'codex',event:'upstream',accountId:account,status:200,codexSseOverload:'server_is_overloaded'}));
+ f.history.record(f.event({provider:'codex',event:'upstream',accountId:account,status:503}));
+ await f.history.flush();
+ const restored=new TrafficHistory(f.file,()=>f.now);await restored.initialize();
+ const row=restored.snapshot().rows.find(row=>row.provider==='codex'&&row.accountId===account);
+ expect(row).toMatchObject({upstreamResponses:2,codexSseOverloads:1,upstream503:1,upstream5xx:1});
+});

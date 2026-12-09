@@ -241,3 +241,19 @@ suggests the process did not receive CPU time (VM freeze or steal).
 These are clues, not proof: external descheduling during an active callback and
 synchronous I/O can also count as active time. Independent host scheduling
 telemetry and process CPU deltas are needed to distinguish those cases.
+
+
+## Early Codex Responses overload
+
+A bounded peek at HTTP 200 Responses streams recognizes the fixed codes
+`server_is_overloaded` and `service_unavailable_error` before any output or
+unknown event. The upstream observation retains HTTP 200 and adds only the
+allowlisted `codexSseOverload` code. Hourly history counts these separately as
+`codexSseOverloads`. A timeout, size cap or unknown event hands off the original
+bytes without classifying the response.
+
+The hub may make one extra attempt on an already eligible alternate account
+before forwarding any bytes. Stored or previous responses, server-side tools,
+existing affinity and assigned egress keep their original response. Existing
+account, project, credential and network policy still governs dispatch. The
+peek never authorizes egress and does not replay a response after output.

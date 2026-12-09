@@ -1,3 +1,4 @@
+import { canReplayCodexResponses, inspectCodexSse } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
@@ -823,6 +824,7 @@ export class AccountPoolHub {
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
     let attempt = 0;
+    let overloadReplayUsed = false;
     let lastAccount: string|null = null;
     const distinctAccounts = new Set<string>();
     const result = (response:Response) => {
@@ -989,6 +991,14 @@ export class AccountPoolHub {
             await this.discardUpstream(upstream, false);
             signal.throwIfAborted();
           }
+          const inspected = adapter.provider === "codex" && new URL(request.url).pathname.endsWith("/v1/responses")
+            ? await inspectCodexSse(upstream.response) : null;
+          if (inspected !== null) upstream.response = inspected.response;
+          const overload = inspected?.overload ?? null;
+          if (signal.aborted) {
+            await this.discardUpstream(upstream, false);
+            signal.throwIfAborted();
+          }
           const { response } = upstream;
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1004,7 +1014,23 @@ export class AccountPoolHub {
             retryAfterMs:response.status===429?retryAfterMilliseconds(response.headers.get('retry-after'),this.options.now()):null,
             retryAfterSupplied:response.status===429?response.headers.has('retry-after'):null,
             quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
-            ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
+            ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {}),
+            ...(overload === null ? {} : {codexSseOverload: overload})});
+          if (overload !== null) {
+            // HTTP status stays truthful. Never count the SSE error as successful use or rebind the route.
+            const now = this.options.now();
+            const alternative = !overloadReplayUsed && !route.assigned && !selected.keepAffinity &&
+              (pinnedRouteAccountId === null || this.options.getSettings().pinnedFailover) &&
+              canReplayCodexResponses(body, new URL(request.url).pathname) &&
+              this.eligibleEntries(adapter.provider,projectId,
+                (await this.options.accounts.list()).filter(account=>candidateIds.has(account.id) && !attempted.has(account.id)),
+                family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
+            if (!alternative) return result(this.clientResponse(upstream, true));
+            overloadReplayUsed = true;
+            await this.discardUpstream(upstream, false);
+            failure = {status:503,message:"The upstream service rejected the streamed response before output.",headers:{}};
+            break;
+          }
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);

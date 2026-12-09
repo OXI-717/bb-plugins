@@ -9668,3 +9668,91 @@ it('skips Guard RPC checks on background usage ticks while accounts are not due'
     vi.useRealTimers();
   }
 });
+
+describe('Codex Responses early overload recovery', () => {
+  const created = 'event: response.created\ndata: {"type":"response.created","response":{"output":[]}}\n\n';
+  const failure = 'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"synthetic details"}}}\n\n';
+  const delta = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n';
+  const complete = 'event: response.completed\ndata: {"type":"response.completed"}\n\n';
+  async function setup() {
+    const attempts: string[] = [];
+    let imported = 0, rejected = failure;
+    const fixture = await createFixture({
+      provider: 'codex', source: 'import', priority: 1, upstreamUrl: 'https://upstream.example',
+      options: {
+        codexUsageUrl: CODEX_USAGE_STUB_URL,
+        importCodexCredentials: async () => ({ accessToken: 'value-' + (++imported), refreshToken: 'refresh',
+          idToken: null, accountId: 'test-account-' + imported, email: null, expiresAt: null }),
+        fetch: async (input, init) => {
+          if (String(input) === CODEX_USAGE_STUB_URL) return Response.json({});
+          const key = new Headers(init?.headers).get('authorization')!;
+          attempts.push(key);
+          return new Response(key === 'Bearer value-1' ? created + rejected : created + delta + complete,
+            { headers: { 'content-type': 'text/event-stream' } });
+        },
+      },
+    });
+    await fixture.host.harness.behavior.callRpc('account.add', {
+      provider: 'codex', source: { kind: 'import' }, label: null, priority: 100,
+    });
+    const send = (body: object = {}) => fixture.host.harness.behavior.fetchHttp('POST', '/v1/responses', {
+      headers: authHeaders(fixture.key), body: JSON.stringify({ model:'gpt-5.3-codex', store: false, ...body }),
+    });
+    const observations = async () => {
+      const result = await fixture.host.harness.behavior.runCli(['observations', '--json']);
+      expect(result.exitCode).toBe(0);
+      return (JSON.parse(result.stdout).rows ?? []) as Array<import('./request-journal.js').Observation>;
+    };
+    return { fixture, send, observations, attempts, setFailure: (value: string) => { rejected = value; } };
+  }
+
+  it('switches once before output and retains the actual 200 plus the bounded overload code', async () => {
+    const t = await setup();
+    const response = await t.send();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(created + delta + complete);
+    expect(t.attempts).toEqual(['Bearer value-1', 'Bearer value-2']);
+    const rows = await t.observations();
+    expect(rows.filter(row => row.event === 'upstream')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 200, codexSseOverload: 'server_is_overloaded', attempt: 1 }),
+      expect.objectContaining({ status: 200, attempt: 2 }),
+    ]));
+    expect(JSON.stringify(rows)).not.toContain('synthetic details');
+  });
+
+  it.each([{ previous_response_id: 'resp_test' }, { tools: [{ type: 'web_search' }] }, { store: true }])(
+    'returns the original failure for an unsafe replay %#', async body => {
+      const t = await setup();
+      expect(await (await t.send(body)).text()).toBe(created + failure);
+      expect(t.attempts).toEqual(['Bearer value-1']);
+      expect((await t.observations()).some(row => row.codexSseOverload === 'server_is_overloaded')).toBe(true);
+    },
+  );
+
+  it('passes through a failure after output without replay', async () => {
+    const t = await setup();
+    t.setFailure(delta + failure);
+    expect(await (await t.send()).text()).toBe(created + delta + failure);
+    expect(t.attempts).toEqual(['Bearer value-1']);
+  });
+
+  it('keeps an established session on its selected account', async () => {
+    const t = await setup();
+    t.setFailure(delta + complete);
+    const request = { prompt_cache_key: 'test-conversation' };
+    await (await t.send(request)).text();
+    t.setFailure(failure);
+    expect(await (await t.send(request)).text()).toBe(created + failure);
+    expect(t.attempts).toEqual(['Bearer value-1', 'Bearer value-1']);
+  });
+
+  it('does not retry when no other enabled account is eligible', async () => {
+    const t = await setup();
+    await t.fixture.host.harness.behavior.callRpc('account.disable', {
+      id: statusReportSchema.parse(JSON.parse((await t.fixture.host.harness.behavior.runCli(['status','--json'])).stdout))
+        .accounts.find(a => a.id !== t.fixture.account.id)!.id,
+    });
+    expect(await (await t.send()).text()).toBe(created + failure);
+    expect(t.attempts).toEqual(['Bearer value-1']);
+  });
+});
