@@ -995,9 +995,10 @@ export class AccountPoolHub {
             ? await inspectCodexSse(upstream.response) : null;
           if (inspected !== null) upstream.response = inspected.response;
           const overload = inspected?.overload ?? null;
-          if (signal.aborted) {
+          // The hub stop signal prevents new attempts, not delivery of an in-flight response.
+          if (inspected !== null && requestLifetime.aborted) {
             await this.discardUpstream(upstream, false);
-            signal.throwIfAborted();
+            requestLifetime.throwIfAborted();
           }
           const { response } = upstream;
           const previousQuota = this.options.quotas.get(selected.account.id);
@@ -1025,7 +1026,7 @@ export class AccountPoolHub {
               this.eligibleEntries(adapter.provider,projectId,
                 (await this.options.accounts.list()).filter(account=>candidateIds.has(account.id) && !attempted.has(account.id)),
                 family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
-            if (!alternative) return result(this.clientResponse(upstream, true));
+            if (!alternative || signal.aborted) return result(this.clientResponse(upstream, true));
             overloadReplayUsed = true;
             await this.discardUpstream(upstream, false);
             failure = {status:503,message:"The upstream service rejected the streamed response before output.",headers:{}};
