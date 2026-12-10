@@ -1,3 +1,4 @@
+import { AccountEgress } from "./account-egress.js";
 import {GUARD_UNREADABLE_GRACE_MS} from './network-flights.js';
 import {PoolMaintenance} from './maintenance.js';
 import {vpnProof} from './vpn-test-fixture.js';
@@ -9189,6 +9190,37 @@ describe('server-owned account egress dispatch',()=>{
     expect(status.bindings[fixture.account.id]).toEqual({id:'exit-one',version:1});
     expect((await rpc('account.list',null) as any[])[0].autopilotAllowed).toBe(false);
   });
+  it("rechecks model rules immediately before assigned egress dispatch", async () => {
+    const direct = vi.fn(async () => Response.json({ route: "synthetic-direct" }));
+    const fixture = await createFixture({ upstreamUrl: "https://model.example", options: { fetch: direct } });
+    fixture.host.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host-one" }));
+    await addApiAccount(fixture, "synthetic-other", 200);
+    const rpc = fixture.host.harness.behavior.callRpc;
+    await rpc("egress.configure", routeProfile);
+    await rpc("egress.bind", { accountId: fixture.account.id, ref: { id: "exit-one", version: 1 } });
+    const routed = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ route: "synthetic-assigned" }));
+    const acquire = AccountEgress.prototype.acquire;
+    vi.spyOn(AccountEgress.prototype, "acquire").mockImplementation(async function (this: AccountEgress, ...args) {
+      const route = await acquire.apply(this, args);
+      if (!route.assigned) return route;
+      return { ...route, fetch: (ipv4, beforeSend, scoped) => route.fetch(ipv4, async send => {
+        await rpc("account.setModelRules", {
+          accountId: fixture.account.id,
+          modelRules: [{ pattern: "claude-fixture", mode: "deny" }],
+        });
+        return beforeSend ? beforeSend(send) : send();
+      }, scoped) };
+    });
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+      headers: authHeaders(fixture.key), body: JSON.stringify({ model: "claude-fixture", messages: [] }),
+    });
+    expect(response.status).toBe(409);
+    expect(response.headers.get("x-bb-pool-error")).toBe("POOL_MODEL_RULE_CONFLICT");
+    await response.text();
+    expect(routed).not.toHaveBeenCalled();
+    expect(direct).not.toHaveBeenCalled();
+  });
+
   it.each([
     { name: "refresh succeeds", refreshStatus: 200, retryStatus: 200, status: 200 },
     { name: "refresh is rejected", refreshStatus: 401, retryStatus: null, status: 401 },
@@ -9793,6 +9825,16 @@ describe('Codex Responses early overload recovery', () => {
       expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
     ]);
     expect(JSON.stringify(rows)).not.toContain('synthetic details');
+  });
+
+  it.each([true, false])("honors a model pin fallback of %s during replay-safe overload recovery", async fallback => {
+    const t = await setup();
+    await t.fixture.host.harness.behavior.callRpc("account.setModelRules", {
+      accountId: t.fixture.account.id,
+      modelRules: [{ pattern: "gpt-5.3-codex", mode: "pin", fallback }],
+    });
+    expect(await (await t.send()).text()).toBe(fallback ? created + delta + complete : created + failure);
+    expect(t.attempts).toEqual(fallback ? ["Bearer value-1", "Bearer value-2"] : ["Bearer value-1"]);
   });
 
   it.each([{ previous_response_id: 'resp_test' }, { tools: [{ type: 'web_search' }] }, { store: true }])(

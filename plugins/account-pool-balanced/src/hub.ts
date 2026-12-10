@@ -903,6 +903,7 @@ export class AccountPoolHub {
           pinnedRouteAccountId,
           accountScope ? affinityHost : undefined,
           routeSessionKey,
+          deferredByRule,
         );
         if (selected === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
@@ -1066,7 +1067,8 @@ export class AccountPoolHub {
               (pinnedRouteAccountId === null || this.options.getSettings().pinnedFailover) &&
               canReplayCodexResponses(body, new URL(request.url).pathname) &&
               this.eligibleEntries(adapter.provider,projectId,
-                (await this.options.accounts.list()).filter(account=>candidateIds.has(account.id) && !attempted.has(account.id)),
+                (await this.options.accounts.list()).filter(account =>
+                  (candidateIds.has(account.id) || deferredByRule.includes(account.id)) && !attempted.has(account.id)),
                 family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
             if (!alternative || signal.aborted) return result(this.clientResponse(upstream, true));
             overloadReplayUsed = true;
@@ -1477,8 +1479,10 @@ export class AccountPoolHub {
     pinnedRouteAccountId: string | null = null,
     scopeNamespace?: string,
     routeSessionKey: string | null = null,
+    deferredByRule: readonly string[] = [],
   ): Promise<SelectedAccount | null> {
-    const accounts = (await this.routingAccounts()).filter(account=>scopeNamespace === undefined || candidateIds.has(account.id)).sort(
+    const accounts = (await this.routingAccounts()).filter(account =>
+      scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
       (left, right) => left.priority - right.priority,
     );
     signal.throwIfAborted();
@@ -1603,6 +1607,11 @@ export class AccountPoolHub {
             : next) ??
           null));
     if (selected === null) return null;
+    // A fresh conversation can use an allowed fallback before waiting on a provider hold.
+    if (deferredByRule.length > 0 && held(selected) && pinnedRouteAccountId === null &&
+        boundAccountId === null && inherited === undefined && eligible.some(entry =>
+          deferredByRule.includes(entry.account.id) && !attempted.has(entry.account.id) && !held(entry) &&
+          (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true))) return null;
     if (routing.active === null)
       routing.pinnedAccountId = pinnedRouteAccountId ?? boundAccountId ?? inherited?.account.id ?? null;
     if (affinityKey !== null && binding === undefined) {
@@ -1944,8 +1953,8 @@ export class AccountPoolHub {
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=()=>this.assertNetworkAllowed(account.provider,result=>this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase}));
-      // For scoped routes this continuation runs after root/host preparation,
-      // so cooldown and Claude pacing describe the actual transport start.
+      // Scoped requests and assigned routes with model rules admit after host
+      // preparation, immediately before starting the transport.
       const admit= async (send:()=>Promise<Response>) => {
           while (true) {
             const waited = await this.admission.waitCooldown(AbortSignal.any([controller.signal, this.stopped.signal]), cooldown, deadline);
@@ -1978,7 +1987,8 @@ export class AccountPoolHub {
             if (started.value !== null) return started.value.response;
           }
         };
-      const routeAdmission = admission.accountScope ? admit : async (send: () => Promise<Response>) => {
+      const admitOnRoute = admission.accountScope !== undefined || (route.assigned && admission.assertModelRule !== undefined);
+      const routeAdmission = admitOnRoute ? admit : async (send: () => Promise<Response>) => {
         this.assertClientCredential(admission.credential ?? null);
         return send();
       };
@@ -1991,7 +2001,7 @@ export class AccountPoolHub {
             ? {}
             : { body: upstreamBody }),
           signal: controller.signal,
-        },true, admission.accountScope?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission, admission.accountScope && route.assigned ? {
+        },true, admitOnRoute?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission, admission.accountScope && route.assigned ? {
           reserveRetry: () => {
             if (admission.egressRetry.used) return false;
             admission.egressRetry.used = true;

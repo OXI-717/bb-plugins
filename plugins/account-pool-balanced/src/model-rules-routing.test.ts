@@ -51,13 +51,14 @@ async function setup(answer: (request: Request, key: string) => Response | Promi
     expect(issued.exitCode).toBe(0);
     return (await readFile(output, "utf8")).trim();
   };
-  const send = async (model: string, threadId = `thread-${++conversation}`, clientToken?: string) => {
+  const send = async (model: string, threadId = `thread-${++conversation}`, clientToken?: string, signal?: AbortSignal) => {
     const env = clientToken === undefined
       ? await host.harness.behavior.resolveProviderEnv("claude-code", { threadId, projectId: "project-one", hostId: "host-one" })
       : [];
     const token = clientToken ?? env.find(entry => entry.name === "ANTHROPIC_AUTH_TOKEN")!.value as string;
     return host.harness.behavior.fetchHttp("POST", "/v1/messages", {
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+    signal,
     body: JSON.stringify({ model, max_tokens: 8, messages: [{ role: "user", content: "synthetic" }] }),
     });
   };
@@ -240,6 +241,23 @@ it.each([
   const { call, b, calls, send } = await setup((_request, key) => key === "synthetic-key-b" ? answer() : OK());
   await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-pinned", mode: "pin", fallback: true }] });
   const response = await send("model-pinned");
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(calls).toEqual(["synthetic-key-b", "synthetic-key-a"]);
+});
+
+it("sees an already-held pin as unavailable to a fresh request with a ready fallback", async () => {
+  const { call, b, calls, send } = await setup((_request, key) => key === "synthetic-key-b"
+    ? Response.json({ error: "synthetic busy" }, { status: 429, headers: { "retry-after": "120" } })
+    : OK());
+  await call("account.setModelRules", { accountId: b.id, modelRules: [
+    { pattern: "model-hold", mode: "pin" },
+    { pattern: "model-pinned", mode: "pin", fallback: true },
+  ] });
+  const hold = await send("model-hold");
+  expect(hold.status).toBe(429);
+  await hold.text();
+  const response = await send("model-pinned", undefined, undefined, AbortSignal.timeout(1500));
   expect(response.status).toBe(200);
   await response.text();
   expect(calls).toEqual(["synthetic-key-b", "synthetic-key-a"]);
