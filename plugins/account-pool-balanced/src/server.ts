@@ -466,7 +466,7 @@ export function createAccountPoolPlugin(
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
-      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
+      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-nvidia':'nvidia','acp-opencode-ifm':'ifm','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
@@ -556,7 +556,7 @@ export function createAccountPoolPlugin(
     };
     const selectionContext=async(threadId:string)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment'});
-      const provider:PoolProvider|null=({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi'} as Record<string,PoolProvider>)[thread.providerId]??null;
+      const provider:PoolProvider|null=({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-nvidia':'nvidia','acp-opencode-ifm':'ifm','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi'} as Record<string,PoolProvider>)[thread.providerId]??null;
       if(!provider || await routing.isBypassed(threadId) || !await operations.isRoutingEnabled(provider))throw Error('Тред не использует пул аккаунтов');
       const hostId='environment' in thread?thread.environment?.hostId:undefined;
       if(!hostId)throw Error('Окружение треда недоступно');
@@ -586,7 +586,7 @@ export function createAccountPoolPlugin(
     registerManagementRpc(bb, management,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
-        const provider:PoolProvider|null = ({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi','acp-grok':'grok'} as Record<string,PoolProvider>)[thread.providerId]??null;
+        const provider:PoolProvider|null = ({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-nvidia':'nvidia','acp-opencode-ifm':'ifm','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi','acp-grok':'grok'} as Record<string,PoolProvider>)[thread.providerId]??null;
         const empty = { account: null, lastUsedAt: null };
         if (provider === null) return { state: "unsupported", ...empty };
         if (await routing.isBypassed(threadId) || !(await operations.isRoutingEnabled(provider)))
@@ -792,6 +792,20 @@ export function createAccountPoolPlugin(
         baseUrlEnv: "OXI_NEURALDEEP_BASE_URL",
       },
       {
+        provider: "nvidia",
+        mountPrefix: "nvidia/",
+        providerId: "acp-opencode-nvidia",
+        keyEnv: "NVIDIA_API_KEY",
+        baseUrlEnv: "OXI_NVIDIA_BASE_URL",
+      },
+      {
+        provider: "ifm",
+        mountPrefix: "ifm/",
+        providerId: "acp-opencode-ifm",
+        keyEnv: "IFM_API_KEY",
+        baseUrlEnv: "OXI_IFM_BASE_URL",
+      },
+      {
         provider: "opencode-go",
         mountPrefix: OPENCODE_GO_MOUNT_PREFIX,
         providerId: "acp-opencode-go",
@@ -897,9 +911,10 @@ export function createAccountPoolPlugin(
     for (const entry of openAiCompatibleRoutes) {
       // OpenCode Go multiplexes Anthropic Messages next to Chat Completions
       // and Responses on the same base URL — route all three wires through.
-      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions", "models"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
+      const chatOnly = entry.provider === "neuraldeep" || entry.provider === "nvidia" || entry.provider === "ifm";
+      for (const route of (chatOnly ? ["chat/completions", "models"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
         bb.http.route(
-          entry.provider === "neuraldeep" && route === "models" ? "GET" : "POST",
+          chatOnly && route === "models" ? "GET" : "POST",
           `/${entry.mountPrefix}v1/${route}`,
           (context) => hub.handle(context.req.raw, entry.provider),
           { auth: "none" },

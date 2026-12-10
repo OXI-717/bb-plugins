@@ -44,6 +44,8 @@ describe("pooled providers on the usage surface", () => {
       zai: "acp-opencode-zai",
       "opencode-go": "acp-opencode-go",
       neuraldeep: "acp-opencode-neuraldeep",
+      nvidia: "acp-opencode-nvidia",
+      ifm: "acp-opencode-ifm",
       cursor: "acp-oxi-cursor",
       devin: "acp-devin",
       grok: "acp-grok",

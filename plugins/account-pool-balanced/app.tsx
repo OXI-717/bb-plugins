@@ -88,9 +88,11 @@ import type { OAuthLoginStart } from "./src/oauth-login.js";
 import type { CodexDeviceLoginStart } from "./src/codex-device-login.js";
 import {
   DEFAULT_ACCOUNT_POOL_CONFIG,
+  VPN_ONLY_PROVIDERS,
   modelFamilySchema,
   statusSchema,
   attestNativeLeaseCommand,
+  type VpnOnlyProvider,
 } from "./src/contracts.js";
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
@@ -176,6 +178,16 @@ const PROVIDERS: Array<{
     title: "Grok",
     description: "Подписки Grok Code хранятся на сервере пула; ACP-сессии получают только ограниченный токен пула.",
   },
+  {
+    id: "nvidia",
+    title: "NVIDIA NIM",
+    description: "Ключ хранится на сервере пула; машины получают только токен пула.",
+  },
+  {
+    id: "ifm",
+    title: "IFM",
+    description: "Ключ хранится на сервере пула; машины получают только токен пула.",
+  },
 ];
 const FAMILY_LABELS: Record<ModelFamily, string> = {
   fable: "Fable, неделя",
@@ -209,6 +221,8 @@ function configDrafts(config: AccountPoolConfig): Record<ConfigField, string> {
     opencodeGoUpstreamBaseUrl: config.opencodeGoUpstreamBaseUrl,
     opencodeFreeUpstreamBaseUrl: config.opencodeFreeUpstreamBaseUrl,
     neuraldeepUpstreamBaseUrl: config.neuraldeepUpstreamBaseUrl,
+    nvidiaUpstreamBaseUrl: config.nvidiaUpstreamBaseUrl,
+    ifmUpstreamBaseUrl: config.ifmUpstreamBaseUrl,
     cursorUpstreamBaseUrl: config.cursorUpstreamBaseUrl,
     devinUpstreamBaseUrl: config.devinUpstreamBaseUrl,
     grokUpstreamBaseUrl: config.grokUpstreamBaseUrl,
@@ -462,7 +476,7 @@ function hasQuotaValue(slot: Pick<QuotaSlot, "utilization" | "resetAt" | "status
 
 function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   if (account.quotaCollection === "error" || account.status === "error") return "error";
-  if (account.quotaCollection === "no-data" || account.provider === "devin" || account.provider === "grok") return "no-data";
+  if (account.quotaCollection === "no-data" || account.provider === "devin" || account.provider === "grok" || account.provider === "nvidia" || account.provider === "ifm") return "no-data";
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
@@ -1171,6 +1185,8 @@ function UnlockedAccountPoolSettings() {
     opencodeGoUpstreamBaseUrl: null,
     opencodeFreeUpstreamBaseUrl: null,
     neuraldeepUpstreamBaseUrl: null,
+    nvidiaUpstreamBaseUrl: null,
+    ifmUpstreamBaseUrl: null,
     cursorUpstreamBaseUrl: null,
     devinUpstreamBaseUrl: null,
     grokUpstreamBaseUrl: null,
@@ -1787,10 +1803,10 @@ function UnlockedAccountPoolSettings() {
                     })
                   }
                 />
-                {["codex", "claude", "cursor", "devin", "neuraldeep", "agy"].includes(provider.id) && <label className="flex items-center gap-1 text-xs">
+                {(VPN_ONLY_PROVIDERS as readonly string[]).includes(provider.id) && <label className="flex items-center gap-1 text-xs">
                   <input type="checkbox" aria-label={`Только через VPN ${provider.title}`} checked={config?.vpnOnlyProviders?.some(value => value === provider.id) ?? true} disabled={config === null || pending !== null}
                     onChange={e => void saveRouting({ vpnOnlyProviders: e.target.checked
-                      ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as "codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy"]
+                      ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as VpnOnlyProvider]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
                 </label>}
                 {provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu

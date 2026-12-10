@@ -59,7 +59,7 @@ export const admissionTemporaryDenial=z.enum([
   'invalid_evidence','file_stale_or_schema','probe_unverified','probe_stale',
   'healing','epoch_changed','sleep_gap','starting',
 ]);
-const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
+const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','nvidia','ifm','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
   automationIdentity:{input:z.null(),output:z.object({instanceId:z.string()})},

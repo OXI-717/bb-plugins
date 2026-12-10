@@ -106,7 +106,7 @@ function status(
     kimi: null,
     zai: null,
     "opencode-go": null,
-    neuraldeep: null, agy: null,
+    neuraldeep: null, nvidia: null, ifm: null, agy: null,
     cursor: null,
     devin: null,
     grok: null,
@@ -128,7 +128,7 @@ function status(
       kimi: true,
       zai: true,
       "opencode-go": true,
-    neuraldeep: true, agy: true,
+    neuraldeep: true, nvidia: true, ifm: true, agy: true,
       cursor: true,
       devin: true,
       grok: true,
@@ -146,6 +146,8 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
     opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
     neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
+    nvidiaUpstreamBaseUrl: "https://integrate.api.nvidia.com/v1",
+    ifmUpstreamBaseUrl: "https://api.ifm.ai/v1",
     cursorUpstreamBaseUrl: "https://api2.cursor.sh",
     devinUpstreamBaseUrl: "https://server.codeium.com",
     grokUpstreamBaseUrl: "https://api.x.ai/v1",
@@ -858,7 +860,7 @@ describe("Account Pool settings", () => {
     const live = deferred<PoolStatus>();
     const slot = render([], { "status.get": () => live.promise });
     const providerLoaders = slot.getAllByText("Загрузка…").filter(element => !element.closest("details"));
-    expect(providerLoaders).toHaveLength(10);
+    expect(providerLoaders).toHaveLength(12);
     live.resolve(status());
     expect(await slot.findByText("person@example.com")).toBeTruthy();
   });
@@ -1254,7 +1256,7 @@ describe("Account Pool settings", () => {
           kimi: null,
           zai: null,
           "opencode-go": null,
-    neuraldeep: null, agy: null,
+          neuraldeep: null, nvidia: null, ifm: null, agy: null,
           cursor: null,
           devin: null,
           grok: null,
@@ -1267,7 +1269,7 @@ describe("Account Pool settings", () => {
     expect(advancedTrigger.compareDocumentPosition(overviewTrigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(overviewTrigger);
     expect(details?.open).toBe(true);
-    expect(within(slot.getByRole("region", { name: "Выбранные аккаунты" })).getAllByText("Не выбран")).toHaveLength(9);
+    expect(within(slot.getByRole("region", { name: "Выбранные аккаунты" })).getAllByText("Не выбран")).toHaveLength(11);
     expect(slot.getAllByText("Текущий")).toHaveLength(1);
     expect(slot.getAllByText("Резерв")).toHaveLength(1);
     expect(slot.getByText("потолок сейчас 39% (15%→98%)")).toBeTruthy();
@@ -1277,7 +1279,7 @@ describe("Account Pool settings", () => {
     const named = account({ label: "Synthetic Display Name", email: "identity@example.com" });
     const slot = render([named], {
       "status.get": () => status([named], { claude: named.id, codex: null, kimi: null, zai: null, "opencode-go": null,
-    neuraldeep: null, agy: null, cursor: null, devin: null, grok: null }),
+    neuraldeep: null, nvidia: null, ifm: null, agy: null, cursor: null, devin: null, grok: null }),
     });
     fireEvent.click(await slot.findByText("Выбранные аккаунты", { selector: "summary" }));
     const overview = await slot.findByRole("region", { name: "Выбранные аккаунты" });
@@ -2134,4 +2136,35 @@ it("shows the model rules editor only for providers whose HTTP adapter sees the 
   fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
   fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: devin@example\.test/ }));
   expect(slot.queryByRole("region", { name: "Правила моделей" })).toBeNull();
+});
+
+it("lets operators toggle VPN-only enforcement for NVIDIA NIM and IFM in settings", async () => {
+  let current = config();
+  const slot = render([], {
+    "config.get": () => current,
+    "config.set": (input: Partial<AccountPoolConfig>) => {
+      current = { ...current, ...input };
+      return current;
+    },
+  });
+  const nvidiaVpn = await slot.findByRole("checkbox", { name: "Только через VPN NVIDIA NIM" });
+  const ifmVpn = slot.getByRole("checkbox", { name: "Только через VPN IFM" });
+  expect((nvidiaVpn as HTMLInputElement).checked).toBe(false);
+  expect((ifmVpn as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(nvidiaVpn);
+  await waitFor(() =>
+    expect(slot.rpcCalls).toContainEqual({
+      method: "config.set",
+      input: { vpnOnlyProviders: ["codex", "claude", "cursor", "devin", "nvidia"] },
+    }),
+  );
+  await waitFor(() => expect((nvidiaVpn as HTMLInputElement).checked).toBe(true));
+  fireEvent.click(ifmVpn);
+  await waitFor(() =>
+    expect(slot.rpcCalls).toContainEqual({
+      method: "config.set",
+      input: { vpnOnlyProviders: ["codex", "claude", "cursor", "devin", "nvidia", "ifm"] },
+    }),
+  );
+  await waitFor(() => expect((ifmVpn as HTMLInputElement).checked).toBe(true));
 });

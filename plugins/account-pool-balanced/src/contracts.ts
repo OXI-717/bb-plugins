@@ -2,6 +2,18 @@ import { z } from "zod";
 
 export const NATIVE_MAX_CONCURRENT_SESSIONS = 16;
 
+export const VPN_ONLY_PROVIDERS = [
+  "codex",
+  "claude",
+  "cursor",
+  "devin",
+  "neuraldeep",
+  "nvidia",
+  "ifm",
+  "agy",
+] as const;
+export type VpnOnlyProvider = (typeof VPN_ONLY_PROVIDERS)[number];
+
 export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   anthropicUpstreamBaseUrl: "https://api.anthropic.com",
   codexUpstreamBaseUrl: "https://chatgpt.com/backend-api/codex",
@@ -10,6 +22,8 @@ export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
   opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
   neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
+  nvidiaUpstreamBaseUrl: "https://integrate.api.nvidia.com/v1",
+  ifmUpstreamBaseUrl: "https://api.ifm.ai/v1",
   cursorUpstreamBaseUrl: "https://api2.cursor.sh",
   devinUpstreamBaseUrl: "https://server.codeium.com",
   grokUpstreamBaseUrl: "https://api.x.ai/v1",
@@ -24,7 +38,7 @@ export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   routingStrategy: "sequential" as const,
   reserveDrainHours: 24,
   restDays: [0, 6],
-  vpnOnlyProviders: ["codex", "claude", "cursor", "devin"] as Array<"codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy">,
+  vpnOnlyProviders: ["codex", "claude", "cursor", "devin"] as Array<VpnOnlyProvider>,
   vpnStatusFile: null as string | null,
   browserHostId: null as string | null,
   vpnGuardEnabled: false,
@@ -38,6 +52,29 @@ const httpUrlSchema = z
     const protocol = new URL(value).protocol;
     return protocol === "http:" || protocol === "https:";
   }, "Must be an HTTP or HTTPS URL.");
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+export function isAllowedHttpsOrLoopbackUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:") {
+      return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const httpsOrLoopbackUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    isAllowedHttpsOrLoopbackUrl,
+    "Must be an HTTPS URL (HTTP is only permitted for localhost/loopback).",
+  );
 
 const switchThresholdSchema = z
   .number()
@@ -95,6 +132,8 @@ export const accountPoolConfigSchema = z
       DEFAULT_ACCOUNT_POOL_CONFIG.opencodeFreeUpstreamBaseUrl,
     ),
     neuraldeepUpstreamBaseUrl: httpUrlSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.neuraldeepUpstreamBaseUrl),
+    nvidiaUpstreamBaseUrl: httpsOrLoopbackUrlSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.nvidiaUpstreamBaseUrl),
+    ifmUpstreamBaseUrl: httpsOrLoopbackUrlSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.ifmUpstreamBaseUrl),
     cursorUpstreamBaseUrl: httpUrlSchema.default(
       DEFAULT_ACCOUNT_POOL_CONFIG.cursorUpstreamBaseUrl,
     ),
@@ -121,7 +160,7 @@ export const accountPoolConfigSchema = z
       DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours,
     ),
     restDays: restDaysSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.restDays),
-    vpnOnlyProviders: z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6).refine(v => new Set(v).size === v.length).default(DEFAULT_ACCOUNT_POOL_CONFIG.vpnOnlyProviders),
+    vpnOnlyProviders: z.array(z.enum(VPN_ONLY_PROVIDERS)).max(VPN_ONLY_PROVIDERS.length).refine(v => new Set(v).size === v.length).default(DEFAULT_ACCOUNT_POOL_CONFIG.vpnOnlyProviders),
     vpnStatusFile: z.string().min(1).nullable().default(null),
     browserHostId: z.string().min(1).max(160).nullable().default(null),
     vpnGuardEnabled: z.boolean().default(false),
@@ -140,6 +179,8 @@ export const accountPoolConfigSetInputSchema = z
     opencodeGoUpstreamBaseUrl: httpUrlSchema.optional(),
     opencodeFreeUpstreamBaseUrl: httpUrlSchema.optional(),
     neuraldeepUpstreamBaseUrl: httpUrlSchema.optional(),
+    nvidiaUpstreamBaseUrl: httpsOrLoopbackUrlSchema.optional(),
+    ifmUpstreamBaseUrl: httpsOrLoopbackUrlSchema.optional(),
     cursorUpstreamBaseUrl: httpUrlSchema.optional(),
     devinUpstreamBaseUrl: httpUrlSchema.optional(),
     grokUpstreamBaseUrl: httpUrlSchema.optional(),
@@ -154,7 +195,7 @@ export const accountPoolConfigSetInputSchema = z
     routingStrategy: routingStrategySchema.optional(),
     reserveDrainHours: reserveDrainHoursSchema.optional(),
     restDays: restDaysSchema.optional(),
-    vpnOnlyProviders: z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6).refine(v => new Set(v).size === v.length).optional(),
+    vpnOnlyProviders: z.array(z.enum(VPN_ONLY_PROVIDERS)).max(VPN_ONLY_PROVIDERS.length).refine(v => new Set(v).size === v.length).optional(),
     vpnStatusFile: z.string().min(1).nullable().optional(),
     browserHostId: z.string().min(1).max(160).nullable().optional(),
     vpnGuardEnabled: z.boolean().optional(),
@@ -177,6 +218,8 @@ export const providerSchema = z.enum([
   "zai",
   "opencode-go",
   "neuraldeep",
+  "nvidia",
+  "ifm",
   "agy",
   "cursor",
   "devin",
@@ -335,6 +378,8 @@ export const MODEL_RULE_PROVIDERS = [
   "zai",
   "opencode-go",
   "neuraldeep",
+  "nvidia",
+  "ifm",
   "grok",
 ] as const satisfies readonly PoolProvider[];
 const MODEL_RULE_PROVIDER_SET: ReadonlySet<string> = new Set(MODEL_RULE_PROVIDERS);
@@ -574,6 +619,8 @@ export const statusSchema = z
         zai: z.string().uuid().nullable(),
         "opencode-go": z.string().uuid().nullable(),
         neuraldeep: z.string().uuid().nullable(),
+        nvidia: z.string().uuid().nullable(),
+        ifm: z.string().uuid().nullable(),
         agy: z.string().uuid().nullable(),
         cursor: z.string().uuid().nullable(),
         devin: z.string().uuid().nullable(),
@@ -588,6 +635,8 @@ export const statusSchema = z
         zai: z.boolean(),
         "opencode-go": z.boolean(),
         neuraldeep: z.boolean(),
+        nvidia: z.boolean(),
+        ifm: z.boolean(),
         agy: z.boolean(),
         cursor: z.boolean(),
         devin: z.boolean(),

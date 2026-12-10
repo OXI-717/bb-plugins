@@ -663,7 +663,7 @@ it('does not delay an enforcement stop behind optional recovery history reads',a
 });
 
 
-it.each(['networkDecision','networkDecisionV2'].flatMap(method=>['neuraldeep','agy','grok'].map(provider=>({method,provider}))))('admits $provider via $method through the existing scoped policy without exempting it',async({method,provider:providerUnderTest})=>{
+it.each(['networkDecision','networkDecisionV2'].flatMap(method=>['neuraldeep','nvidia','ifm','agy','grok'].map(provider=>({method,provider}))))('admits $provider via $method through the existing scoped policy without exempting it',async({method,provider:providerUnderTest})=>{
  const {fake,states}=await setup();
  let members=['codex','claude','cursor','devin'];
  fake.harness.sdk.stub('plugins.callRpc',async()=>({vpnGuardEnabled:true,vpnPolicyVersion:2,vpnOnlyProviders:members}) as never);
@@ -671,8 +671,8 @@ it.each(['networkDecision','networkDecisionV2'].flatMap(method=>['neuraldeep','a
  await select(fake,['host-a']);await mode(fake,'enforce');
  const decision=(provider:string,hostId='host-a')=>fake.harness.behavior.callRpc(method,{hostId,provider});
  expect(await decision(providerUnderTest)).toMatchObject({allowed:false,reason:'vpn_unavailable'});
- members=[...members,'neuraldeep','agy','grok'];
- for(const provider of ['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']){
+ members=[...members,'neuraldeep','nvidia','ifm','agy','grok'];
+ for(const provider of ['codex','claude','cursor','devin','opencode-go','neuraldeep','nvidia','ifm','agy','grok']){
    expect(await decision(provider)).toMatchObject({allowed:true,reason:'connected'});
  }
  await expect(decision('synthetic-unknown-provider')).rejects.toThrow('validation');
@@ -685,6 +685,31 @@ it.each(['networkDecision','networkDecisionV2'].flatMap(method=>['neuraldeep','a
  expect(await decision(providerUnderTest)).toMatchObject({allowed:false,reason:'vpn_unavailable'});
  states.set('host-a','unknown');
  expect(await decision(providerUnderTest)).toMatchObject({allowed:false,reason:'vpn_unavailable'});
+ await fake.harness.lifecycle.dispose();
+});
+
+it.each(['nvidia','ifm'] as const)('admits %s via networkDecisionV3 when VPN policy is enabled and VPN is connected, and denies when policy/VPN blocks it',async(providerUnderTest)=>{
+ const {fake,states}=await setup();
+ let members=['codex','claude','cursor','devin'];
+ fake.harness.sdk.stub('plugins.callRpc',async()=>({vpnGuardEnabled:true,vpnPolicyVersion:2,vpnOnlyProviders:members}) as never);
+ states.set('host-a','connected');
+ await select(fake,['host-a']);await mode(fake,'enforce');
+ const checkId='11111111-1111-4111-8111-111111111111';
+ expect(await fake.harness.behavior.callRpc('networkDecisionV3',{hostId:'host-a',provider:providerUnderTest,checkId})).toMatchObject({
+   schema:'bb-vpn-guard/network-decision/3',hostId:'host-a',checkId,allowed:false,temporary:false,reason:'pool_policy_denied',
+ });
+ members=[...members,providerUnderTest];
+ expect(await fake.harness.behavior.callRpc('networkDecisionV3',{hostId:'host-a',provider:providerUnderTest,checkId})).toMatchObject({
+   schema:'bb-vpn-guard/network-decision/3',hostId:'host-a',checkId,allowed:true,temporary:false,reason:'connected',
+ });
+ states.set('host-a','disconnected');
+ expect(await fake.harness.behavior.callRpc('networkDecisionV3',{hostId:'host-a',provider:providerUnderTest,checkId})).toMatchObject({
+   schema:'bb-vpn-guard/network-decision/3',hostId:'host-a',checkId,allowed:false,temporary:true,reason:'probe_unverified',
+ });
+ await fake.harness.behavior.callRpc('setManualBlock',{blocked:true});
+ expect(await fake.harness.behavior.callRpc('networkDecisionV3',{hostId:'host-a',provider:providerUnderTest,checkId})).toMatchObject({
+   schema:'bb-vpn-guard/network-decision/3',hostId:'host-a',checkId,allowed:false,temporary:false,reason:'manual_block',
+ });
  await fake.harness.lifecycle.dispose();
 });
 

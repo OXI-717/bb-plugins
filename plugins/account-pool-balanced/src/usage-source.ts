@@ -54,6 +54,8 @@ export const USAGE_PROVIDER_IDS: Record<PoolProvider, string> = {
   zai: "acp-opencode-zai",
   "opencode-go": "acp-opencode-go",
   neuraldeep: "acp-opencode-neuraldeep",
+  nvidia: "acp-opencode-nvidia",
+  ifm: "acp-opencode-ifm",
   agy: "acp-agy",
   cursor: "acp-oxi-cursor",
   devin: "acp-devin",
@@ -67,6 +69,8 @@ const USAGE_FALLBACK_LABELS: Record<PoolProvider, string> = {
   zai: "Z.ai Coding Plan",
   "opencode-go": "OpenCode Go",
   neuraldeep: "NeuralDeep",
+  nvidia: "NVIDIA NIM",
+  ifm: "IFM",
   agy: "Antigravity",
   cursor: "Cursor",
   devin: "Devin",
@@ -76,7 +80,7 @@ const USAGE_FALLBACK_LABELS: Record<PoolProvider, string> = {
 // Devin and Grok have no quota collector. Do not advertise an unmeasurable
 // resource as a failed collection; the account remains available for routing.
 function reportsUsage(account: Pick<AccountSummary, "provider">): boolean {
-  return account.provider !== "devin" && account.provider !== "neuraldeep" && account.provider !== "agy" && account.provider !== "grok";
+  return account.provider !== "devin" && account.provider !== "neuraldeep" && account.provider !== "nvidia" && account.provider !== "ifm" && account.provider !== "agy" && account.provider !== "grok";
 }
 
 const nativeId = (accountId: string) => 'managed-agy:' + accountId;
