@@ -1,4 +1,5 @@
 const CATEGORIES = new Map<string, string>([
+  ["PROXY_CONNECT_TRANSIENT", "connect"], ["PROXY_CONNECT_REJECTED", "connect"],
   ["VPN_GUARD_UNAVAILABLE", "policy"], ["VPN_GUARD_BLOCKED", "policy"], ["VPN_REQUIRED", "policy"],
   ["ENOTFOUND", "dns"], ["EAI_AGAIN", "dns"],
   ["UND_ERR_CONNECT_TIMEOUT", "connect"], ["ECONNREFUSED", "connect"],

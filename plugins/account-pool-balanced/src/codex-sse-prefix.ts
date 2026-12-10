@@ -75,12 +75,15 @@ type Options = { maxWaitMs?: number; onOverload?: (code: CodexSseOverload) => vo
  * the forwarding stream owns the reader, including any pending read. */
 export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{ response: Response; overload: CodexSseOverload | null }> {
   const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (response.status !== 200 || response.body === null || (mediaType !== 'text/event-stream' && mediaType !== 'text/plain')) {
+  if (response.status !== 200 || response.body === null) {
     return { response, overload: null };
   }
   const reader = response.body.getReader();
   const prefix: Uint8Array[] = [];
-  let bytes = 0, ended = false, mayReplay = true, seenOverload = false;
+  // Some Responses streams have generic or absent MIME metadata. Inspect their
+  // frames during delivery, but only known streaming media may authorize a replay.
+  let mayReplay = mediaType === 'text/event-stream' || mediaType === 'text/plain';
+  let bytes = 0, ended = false, seenOverload = false;
   let overload: CodexSseOverload | null = null;
   let pending: ReturnType<typeof reader.read> | undefined;
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS;
@@ -96,11 +99,11 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   });
   const scan = (chunk: Uint8Array) => { if (!seenOverload) feed(chunk); };
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  const wait = new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); });
+  const wait = mayReplay ? new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); }) : null;
   try {
     while (mayReplay && prefix.length < MAX_CHUNKS && bytes < MAX_BYTES && performance.now() < deadline) {
       pending = reader.read();
-      const chunk = await Promise.race([pending, wait]);
+      const chunk = await Promise.race([pending, wait!]);
       if (chunk === null) break;
       pending = undefined;
       if (chunk.done) { ended = true; break; }
