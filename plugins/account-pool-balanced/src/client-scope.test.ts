@@ -1,15 +1,25 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import { clientAccountScopeSchema, clientRouteAllowed, type ClientAccountScope } from './client-scope.js';
 import { createHub } from './hub.js';
+import { RequestJournal } from './request-journal.js';
 import { createAccountPoolPlugin } from './management-test-fixture.js';
 import { accountPoolConfigSchema, type PoolProvider } from './contracts.js';
 import { AccountStore, HubTokenStore, PoolAffinityStore, QuotaStore, QUOTA_MIGRATIONS } from './store.js';
 import { combinedTokens } from './external-clients.js';
-import { EgressUnavailable, type AccountRoute } from './account-egress.js';
+import { AccountEgress, EgressUnavailable, type AccountRoute } from './account-egress.js';
+import { ProxySecrets } from './proxy-secrets.js';
+import { GuardRequiredError } from './network-errors.js';
 import { CURSOR_EXCHANGE_PATH, CURSOR_MOUNT_PREFIX } from './cursor-adapter.js';
 
 const cleanups: Array<()=>Promise<unknown>>=[];
@@ -67,6 +77,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const affinity=new PoolAffinityStore(db),quotas=new QuotaStore(db),tokens=new HubTokenStore(path.join(dir,'tokens'));
   const authority:ClientAccountScope={...scope(ids??[allowed.id]),...(proxyScope?{schema:'bb-account-pool/client-proxy-scope/1' as const}:{})};const token=await tokens.forIssuedClient('external_fixture','project',undefined,authority);
   const legacy=await tokens.forIssuedClient('external_fixture_legacy','project');
+  const egressErrors = vi.fn();
   let status=200;
   const seen:string[]=[];
   const refreshes:object[]=[];
@@ -85,14 +96,17 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   let guardAction=async()=>{};
   const settings=accountPoolConfigSchema.parse({vpnOnlyProviders:[],vpnPolicyVersion:2,vpnGuardEnabled:true});
   let now=1900000000000;
-  const hub=createHub({route:'/pool',accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,
-    accountRoute:async()=>route,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
+  const journal=new RequestJournal(path.join(dir,'recent.json'),()=>now);
+  await journal.initialize();
+  cleanups.push(()=>journal.close());
+  const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,
+    accountRoute:async()=>route,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
@@ -444,6 +458,178 @@ it('CLI issues private project-bound proxy authority and revokes its credential'
   expect((await host.harness.behavior.runCli(['client','revoke','proxy'])).exitCode).toBe(0);
   expect((await exchange()).status).toBe(401);expect(transport).not.toHaveBeenCalled();
 });
+it.each(['text/plain; charset=UTF-8', 'application/octet-stream'])('records a late overloaded Codex stream for an external proxy scope with %s', async (contentType) => {
+  const f = await fixture('codex', undefined, true);
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const created = 'event: response.created\ndata: {"type":"response.created","response":{"output":[]}}\n\n';
+  const error = 'event: error\ndata: {"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded"}}\n\n';
+  const failed = 'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_is_overloaded"}}}\n\n';
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    start(controller) { source = controller; source.enqueue(encode(created)); },
+  }), { headers: { 'content-type': contentType } }));
+  const response = await f.hub.handle(new Request('https://pool.example/v1/responses', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true }),
+  }), 'codex');
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  const decode = (x: Uint8Array | undefined) => new TextDecoder().decode(x);
+  expect(decode((await reader.read()).value)).toBe(created);
+  source.enqueue(encode(error.slice(0, 27)));
+  source.enqueue(encode(error.slice(27) + failed));
+  source.close();
+  let remainder = '';
+  for (let next = await reader.read(); !next.done; next = await reader.read()) remainder += decode(next.value);
+  expect(remainder).toBe(error + failed);
+  expect(f.transport).toHaveBeenCalledOnce();
+  expect(f.fallback).not.toHaveBeenCalled();
+  expect(f.hub.observations()).toMatchObject({
+    rows: expect.arrayContaining([expect.objectContaining({
+      event: 'stream-end', accountId: f.allowed.id, status: 200, outcome: 'error',
+      codexSseOverload: 'server_is_overloaded',
+    })]),
+  });
+  expect(f.journal.historySnapshot().rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ accountId: f.allowed.id, codexSseOverloads: 1, streamErrors: 1 }),
+  ]));
+});
+
+it.each(['retry-once', 'guard-deny', 'revoked', 'rebound', 'nontransient'] as const)(
+  'scoped CONNECT enforces %s before sending any origin POST',
+  async scenario => {
+    const f = await fixture('codex', undefined, true);
+    const dir = await directory();
+    const host = createFakePluginHost({ pluginId: 'fixture-egress', dataDir: dir });
+    cleanups.push(() => host.harness.lifecycle.dispose());
+    const proxy = http.createServer();
+    const connections: number[] = [];
+    let tcp = 0;
+    proxy.on('connection', () => { tcp++; });
+    proxy.on('connect', (request, socket) => {
+      expect(request.url).toBe('chatgpt.com:443');
+      connections.push(tcp);
+      const status = scenario === 'nontransient' ? 407 : 502;
+      socket.end(`HTTP/1.1 ${status} Rejected\r\nContent-Length: 0\r\n\r\n`);
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    cleanups.push(() => new Promise<void>(resolve => proxy.close(() => resolve())));
+    const address = proxy.address();
+    if (!address || typeof address === 'string') throw Error('Fixture proxy unavailable');
+    const egress = new AccountEgress(host.bb.storage.kv, async () => 'fixture-host',
+      async id => id === f.allowed.id, new ProxySecrets(path.join(dir, 'proxy')));
+    cleanups.push(() => egress.close());
+    const ref = await egress.registerProxy({ id: profile.id, label: 'Fixture', url: `http://127.0.0.1:${address.port}/` });
+    await egress.bind(f.allowed.id, ref);
+    f.route(await egress.acquire(f.allowed.id));
+    f.onGuard(async () => {
+      if (connections.length !== 1) return;
+      if (scenario === 'guard-deny') throw new GuardRequiredError('codex');
+      if (scenario === 'revoked') await f.tokens.remove('external_fixture');
+      if (scenario === 'rebound') await egress.bind(f.allowed.id, null);
+    });
+    const response = await f.hub.handle(new Request('https://pool.example/v1/responses', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true }),
+    }), 'codex');
+    expect(response.status).toBe(scenario === 'revoked' ? 403 : 503);
+    expect(connections).toEqual(scenario === 'retry-once' ? [1, 2] : [1]);
+    expect(f.egressErrors.mock.calls.map(([, , context]) => [context.stage, context.egressAttempt]))
+      .toEqual(scenario === 'retry-once' ? [['egress_connect', 1], ['egress_connect', 2]] : [['egress_connect', 1]]);
+    expect(f.fallback).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
+  'scoped Codex uses a fresh tunnel and never duplicates the upstream POST (%s)',
+  async scenario => {
+    const f = await fixture('codex', undefined, true);
+    const dir = await directory();
+    const host = createFakePluginHost({ pluginId: 'fixture-egress', dataDir: dir });
+    cleanups.push(() => host.harness.lifecycle.dispose());
+    const key = path.join(dir, 'key.pem');
+    const cert = path.join(dir, 'cert.pem');
+    const config = path.join(dir, 'openssl.cnf');
+    await fs.writeFile(config, '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\n');
+    await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-keyout', key, '-out', cert, '-config', config], { timeout: 10_000 });
+    const [pem, privateKey] = await Promise.all([fs.readFile(cert, 'utf8'), fs.readFile(key)]);
+    const oldTrust = tls.getCACertificates('default');
+    tls.setDefaultCACertificates([...oldTrust, pem]);
+    cleanups.push(async () => { tls.setDefaultCACertificates(oldTrust); });
+    const created = 'event: response.created\ndata: {"type":"response.created","response":{"output":[]}}\n\n';
+    const failed = 'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"server_is_overloaded"}}}\n\n';
+    const posts: string[] = [];
+    let finish!: () => void;
+    const origin = https.createServer({ cert: pem, key: privateKey }, (request, response) => {
+      request.resume();
+      request.once('end', () => {
+        posts.push(request.method + ' ' + request.url);
+        if (scenario !== 'late-overload') return request.socket.destroy();
+        response.writeHead(200, { 'content-type': 'application/octet-stream' });
+        response.write(created);
+        finish = () => response.end(failed);
+      });
+    });
+    origin.listen(0, '127.0.0.1');
+    await once(origin, 'listening');
+    cleanups.push(() => new Promise<void>(resolve => origin.close(() => resolve())));
+    const originAddress = origin.address();
+    if (!originAddress || typeof originAddress === 'string') throw Error('Fixture origin unavailable');
+    f.settings.codexUpstreamBaseUrl = `https://127.0.0.1:${originAddress.port}`;
+    const proxy = http.createServer();
+    let connects = 0;
+    proxy.on('connect', (request, socket, head) => {
+      expect(request.url).toBe(`127.0.0.1:${originAddress.port}`);
+      if (++connects === 1 && scenario !== 'reset-on-first-post') return socket.end('HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n');
+      const target = net.connect(originAddress.port, '127.0.0.1');
+      socket.on('error', () => target.destroy());
+      target.on('error', () => socket.destroy());
+      socket.once('close', () => target.destroy());
+      target.once('close', () => socket.destroy());
+      target.once('connect', () => {
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length) target.write(head);
+        socket.pipe(target).pipe(socket);
+      });
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    cleanups.push(() => new Promise<void>(resolve => proxy.close(() => resolve())));
+    const proxyAddress = proxy.address();
+    if (!proxyAddress || typeof proxyAddress === 'string') throw Error('Fixture proxy unavailable');
+    const egress = new AccountEgress(host.bb.storage.kv, async () => 'fixture-host',
+      async id => id === f.allowed.id, new ProxySecrets(path.join(dir, 'proxy')));
+    cleanups.push(() => egress.close());
+    const ref = await egress.registerProxy({ id: profile.id, label: 'Fixture', url: `http://127.0.0.1:${proxyAddress.port}/` });
+    await egress.bind(f.allowed.id, ref);
+    f.route(await egress.acquire(f.allowed.id));
+    const response = await f.hub.handle(new Request('https://pool.example/v1/responses', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true }),
+    }), 'codex');
+    if (scenario === 'late-overload') {
+      expect(response.status).toBe(200);
+      finish();
+      expect(await response.text()).toBe(created + failed);
+      expect(f.journal.historySnapshot().rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ accountId: f.allowed.id, codexSseOverloads: 1, streamErrors: 1 }),
+      ]));
+    } else {
+      expect(response.status).toBe(503);
+      const attempt = scenario === 'reset-on-first-post' ? 1 : 2;
+      expect(f.egressErrors.mock.calls[attempt - 1]?.[2]).toMatchObject({ stage: 'egress_headers', egressAttempt: attempt });
+    }
+    expect(connects).toBe(scenario === 'reset-on-first-post' ? 1 : 2);
+    expect(posts).toEqual(['POST /responses']);
+    expect(f.fallback).not.toHaveBeenCalled();
+  }, 15_000,
+);
+
 it('proxy scope refuses proxy transport failure without replay',async()=>{
   const f=await fixture('codex',undefined,true);
   f.transport.mockRejectedValueOnce(new EgressUnavailable());

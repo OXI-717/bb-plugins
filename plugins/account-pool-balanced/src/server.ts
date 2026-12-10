@@ -421,8 +421,9 @@ export function createAccountPoolPlugin(
       maxAffinityBindings: options.maxAffinityBindings,
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
+        const code = context.egressAttempt || diagnostic.category === 'policy' ? diagnostic.code : transportErrorCode(error);
         bb.log.warn(
-          `Account Pooler ${provider} transport failed: ${diagnostic.category==='policy'?diagnostic.code:transportErrorCode(error)}. ` +
+          `Account Pooler ${provider} transport failed: ${code}. ` +
           JSON.stringify({ ...diagnostic, ...context }),
         );
       },

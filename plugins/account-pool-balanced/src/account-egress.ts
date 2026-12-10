@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { ProxySecrets, parseProxyUrl } from './proxy-secrets.js';
 import { HttpScopeAcceptances, httpScopeAcceptInputSchema, profileFingerprint, type HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { z } from 'zod';
-import { ProxyAgent, buildConnector } from 'undici';
+import { Pool, ProxyAgent, type Dispatcher } from 'undici';
+import { describeTransportError } from './transport-diagnostics.js';
 import type { PoolKvStorage } from './core-storage.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
@@ -60,11 +61,68 @@ export class EgressUnavailable extends Error {
   readonly code = 'POOL_EGRESS_UNAVAILABLE';
   constructor(){super('Assigned account egress unavailable; no fallback or replay.');}
 }
+export interface ScopedEgressAttempt {
+  reserveRetry(): boolean;
+  recheck(): Promise<void>;
+  onFailure(error: unknown, phase: 'egress_connect' | 'egress_headers', attempt: 1 | 2, elapsedMs: number): void;
+}
+
+const RETRY_CONNECT_MS = 5_000;
+const TRANSIENT_CONNECT_CODES = new Set([
+  'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT', 'ETIMEDOUT', 'PROXY_CONNECT_TRANSIENT',
+]);
+
+class ProxyConnectFailure extends Error {
+  constructor(cause: unknown) { super('Proxy CONNECT failed.', { cause }); }
+}
+
+function connectFailure(error: unknown): ProxyConnectFailure | null {
+  for (let depth = 0; depth < 6 && error instanceof Error; depth++, error = error.cause) {
+    if (error instanceof ProxyConnectFailure) return error;
+  }
+  return null;
+}
+
+/** Preserve the dispatcher's handler receiver, including handlers with private state. */
+function withDispatchHooks(handler: Dispatcher.DispatchHandler, hooks: Dispatcher.DispatchHandler): Dispatcher.DispatchHandler {
+  return new Proxy(handler, {
+    get(target, key: keyof Dispatcher.DispatchHandler) {
+      const hook = hooks[key];
+      if (hook) return hook;
+      const member = target[key];
+      return typeof member === 'function' ? member.bind(target) : member;
+    },
+  });
+}
+
+function createProxyAgent(options: {uri: string; token?: string}, fresh = false) {
+  const tls = { family: 4, ...(fresh ? { timeout: RETRY_CONNECT_MS } : {}) };
+  return new ProxyAgent({
+    ...options, allowH2: false, connect: { family: 4 }, proxyTls: tls, requestTls: tls,
+    clientFactory: (origin, opts) => new Pool(origin, opts).compose(dispatch => (request, handler) => {
+      if (request.method !== 'CONNECT') return dispatch(request, handler);
+      return dispatch(fresh ? { ...request, headersTimeout: RETRY_CONNECT_MS } : request, withDispatchHooks(handler, {
+        onRequestUpgrade(controller, status, headers, socket) {
+          if (status === 200) return handler.onRequestUpgrade?.(controller, status, headers, socket);
+          // A proxy rejection precedes origin TLS and all bytes of the origin request.
+          socket.destroy();
+          const code = [502, 503, 504].includes(status) ? 'PROXY_CONNECT_TRANSIENT' : 'PROXY_CONNECT_REJECTED';
+          handler.onResponseError?.(controller, new ProxyConnectFailure(Object.assign(new Error('Proxy rejected CONNECT.'), { code })));
+        },
+        onResponseError(controller, error) {
+          handler.onResponseError?.(controller, new ProxyConnectFailure(error));
+        },
+      }));
+    }),
+  });
+}
+
 export interface AccountRoute {
   assigned:boolean;
   profile:Readonly<EgressProfile>|null;
   /** Implementations must invoke beforeSend with the actual transport start after all awaits. */
-  fetch(ipv4:boolean,beforeSend?:(send:()=>Promise<Response>)=>Promise<Response>):typeof fetch|undefined;
+  fetch(ipv4:boolean,beforeSend?:(send:()=>Promise<Response>)=>Promise<Response>,scopedAttempt?:ScopedEgressAttempt):typeof fetch|undefined;
   scopeAccepted?(accountId:string,now:number):boolean;
   assertScope?():void;
   prepareScope?():Promise<void>;
@@ -74,7 +132,8 @@ export interface AccountRoute {
 export class AccountEgress {
   private state:z.infer<typeof egressStateSchema> = {schema:1,profiles:[],bindings:{},pins:{},unassigned:{},assignmentBlocked:false};
   private displayNames: z.infer<typeof displayNamesSchema> = {};
-  private readonly agents = new Map<string,ProxyAgent>();
+  private readonly agents = new Map<string,{ dispatcher: ProxyAgent; options: { uri: string; token?: string } }>();
+  private readonly freshAgents = new Set<ProxyAgent>();
   private readonly sessions = new Map<string,{accountId:string;route:AccountRoute}>();
   private readonly lastSeen=new Map<string,number>();
   private lastCleanup=Number.NEGATIVE_INFINITY;
@@ -251,23 +310,69 @@ export class AccountEgress {
             if(u.href!==profile.endpoint)throw new EgressUnavailable();
           }catch{throw new EgressUnavailable();}
         }
-        try{agent=new ProxyAgent({uri,token,allowH2:false,connect:{family:4},proxyTls:{family:4} as Parameters<typeof buildConnector>[0],requestTls:{family:4} as Parameters<typeof buildConnector>[0]});}
-        catch{throw new EgressUnavailable();}
-        this.agents.set(key,agent);
+        const options = { uri, token };
+        try { agent = { dispatcher: createProxyAgent(options), options }; }
+        catch { throw new EgressUnavailable(); }
+        this.agents.set(key, agent);
       }
-      const dispatcher=agent;
-      const send=(beforeSend?:(send:()=>Promise<Response>)=>Promise<Response>):typeof fetch=>async(input,init)=>{
-        const url=new URL(input instanceof Request?input.url:String(input));
-        const currentHost=await this.hostId();
-        if(!profile.hostIds.includes(currentHost) || beforeSend&&currentHost!==routeHost || url.protocol!=='https:' || url.hostname.includes(':'))throw new EgressUnavailable();
-        const start=async()=>{
-          try{return await fetch(input,{...init,redirect:'error',dispatcher} as RequestInit);}
-          catch{throw new EgressUnavailable();}
+      const { dispatcher, options } = agent;
+      const send = (beforeSend?: (send: () => Promise<Response>) => Promise<Response>, scoped?: ScopedEgressAttempt): typeof fetch => async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const assertHost = async () => {
+          const currentHost = await this.hostId();
+          if (!profile.hostIds.includes(currentHost) || beforeSend && currentHost !== routeHost ||
+              url.protocol !== 'https:' || url.hostname.includes(':')) throw new EgressUnavailable();
         };
-        // Admission owns the synchronous fence and starts transport in the same turn.
-        return beforeSend ? beforeSend(start) : start();
+        await assertHost();
+        const assertSameProfile = () => {
+          const pin = sessionKey ? this.state.pins[sessionKey] : undefined;
+          const current = pin?.accountId === accountId ? pin.ref : this.state.bindings[accountId];
+          if (current?.id !== profile.id || current.version !== profile.version) throw new EgressUnavailable();
+        };
+        const start = (proxy: ProxyAgent, attempt: 1 | 2) => async () => {
+          init?.signal?.throwIfAborted();
+          if (attempt === 2) assertSameProfile();
+          let originStarted = false;
+          const tracked = scoped ? proxy.compose(dispatch => (request, handler) => dispatch(request, withDispatchHooks(handler, {
+            onRequestStart(controller, context) {
+              originStarted = true;
+              handler.onRequestStart?.(controller, context);
+            },
+          }))) : proxy;
+          const began = performance.now();
+          try { return await fetch(input, { ...init, redirect: 'error', dispatcher: tracked } as RequestInit); }
+          catch (error) {
+            const connect = connectFailure(error);
+            try { scoped?.onFailure(error, connect ? 'egress_connect' : 'egress_headers', attempt, performance.now() - began); }
+            catch { /* Diagnostics cannot change admission. */ }
+            // Only a failure returned by the CONNECT dispatcher can establish that
+            // this POST was never sent. A socket/timeout code alone cannot.
+            if (scoped && attempt === 1 && !originStarted && !init?.signal?.aborted &&
+                init?.method === 'POST' && init.body instanceof ArrayBuffer && connect &&
+                TRANSIENT_CONNECT_CODES.has(describeTransportError(connect).code)) throw connect;
+            throw new EgressUnavailable();
+          }
+        };
+        const admit = (run: () => Promise<Response>) => beforeSend ? beforeSend(run) : run();
+        try { return await admit(start(dispatcher, 1)); }
+        catch (error) {
+          if (!scoped || !(error instanceof ProxyConnectFailure)) throw error;
+          if (!scoped.reserveRetry()) throw new EgressUnavailable();
+          await scoped.recheck();
+          await assertHost();
+          init?.signal?.throwIfAborted();
+          assertSameProfile();
+          let fresh: ProxyAgent;
+          try { fresh = createProxyAgent(options, true); }
+          catch { throw new EgressUnavailable(); }
+          this.freshAgents.add(fresh);
+          try { return await admit(start(fresh, 2)); }
+          finally {
+            void fresh.close().catch(() => undefined).finally(() => this.freshAgents.delete(fresh));
+          }
+        }
       };
-      route={assigned:true,profile,fetch:(_ipv4,beforeSend)=>send(beforeSend),
+      route={assigned:true,profile,fetch:(_ipv4,beforeSend,scoped)=>send(beforeSend,scoped),
         prepareScope:()=>this.scopeAcceptances.prepare({accountId,hostId:routeHost,
           profile:{id:profile.id,version:profile.version},profileFingerprint:profileFingerprint(profile)}),
         scopeAccepted:(id,now)=>id===accountId&&profile.transport==='http-connect'&&this.scopeAcceptances.allowed({
@@ -312,5 +417,7 @@ export class AccountEgress {
       return u.href;
     }catch{throw new EgressUnavailable();}
   }
-  async close(){await Promise.all([...this.agents.values()].map(a=>a.destroy()));}
+  async close() {
+    await Promise.all([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.destroy()));
+  }
 }
