@@ -1,6 +1,6 @@
 import { createFakePluginHost, makeHostResponse, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createAccountPoolPlugin } from "./management-test-fixture.js";
@@ -43,15 +43,25 @@ async function setup(answer: (request: Request, key: string) => Response | Promi
   const b = await add("synthetic-key-b", 1);
   // Each conversation sticks to the account it started on, so every request here is its own conversation.
   let conversation = 0;
-  const send = async (model: string, threadId = `thread-${++conversation}`) => {
-    const env = await host.harness.behavior.resolveProviderEnv("claude-code", { threadId, projectId: "project-one", hostId: "host-one" });
-    const token = env.find(entry => entry.name === "ANTHROPIC_AUTH_TOKEN")!.value as string;
+  const autopilotToken = async () => {
+    const output = path.join(dir, "autopilot.token");
+    const issued = await host.harness.behavior.runCli([
+      "client", "add", "worker", "--output", output, "--project", "project-one", "--purpose", "autopilot",
+    ]);
+    expect(issued.exitCode).toBe(0);
+    return (await readFile(output, "utf8")).trim();
+  };
+  const send = async (model: string, threadId = `thread-${++conversation}`, clientToken?: string) => {
+    const env = clientToken === undefined
+      ? await host.harness.behavior.resolveProviderEnv("claude-code", { threadId, projectId: "project-one", hostId: "host-one" })
+      : [];
+    const token = clientToken ?? env.find(entry => entry.name === "ANTHROPIC_AUTH_TOKEN")!.value as string;
     return host.harness.behavior.fetchHttp("POST", "/v1/messages", {
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
     body: JSON.stringify({ model, max_tokens: 8, messages: [{ role: "user", content: "synthetic" }] }),
     });
   };
-  return { call, a, b, calls, send };
+  return { call, a, b, calls, send, autopilotToken };
 }
 
 it("keeps today's choice for a model without a rule", async () => {
@@ -68,6 +78,33 @@ it("sends a pinned model to its account although another has the better priority
   await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-pinned*", mode: "pin" }] });
   expect((await send("model-pinned-large")).status).toBe(200);
   expect(calls).toEqual(["synthetic-key-a", "synthetic-key-b"]);
+});
+
+it("only applies a strict pin to autopilot after the pinned account opts in", async () => {
+  const { call, a, b, calls, send, autopilotToken } = await setup();
+  const token = await autopilotToken();
+  await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-pinned", mode: "pin" }] });
+
+  const refused = await send("model-pinned", undefined, token);
+  expect(refused.status).toBe(403);
+  expect(refused.headers.get("x-bb-pool-error")).toBe("POOL_ACCOUNT_POLICY");
+  expect(await refused.text()).not.toContain(b.label);
+  expect(calls).toEqual([]);
+
+  await call("account.setAutopilotAllowed", { accountId: a.id, allowed: true, expectedAllowed: false });
+  const automatic = await send("model-pinned", undefined, token);
+  expect(automatic.status).toBe(200);
+  await automatic.text();
+  const manual = await send("model-pinned");
+  expect(manual.status).toBe(200);
+  await manual.text();
+  expect(calls).toEqual(["synthetic-key-a", "synthetic-key-b"]);
+
+  await call("account.setAutopilotAllowed", { accountId: b.id, allowed: true, expectedAllowed: false });
+  const pinned = await send("model-pinned", undefined, token);
+  expect(pinned.status).toBe(200);
+  await pinned.text();
+  expect(calls).toEqual(["synthetic-key-a", "synthetic-key-b", "synthetic-key-b"]);
 });
 
 it("keeps a denied model off the account", async () => {

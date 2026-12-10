@@ -241,3 +241,23 @@ suggests the process did not receive CPU time (VM freeze or steal).
 These are clues, not proof: external descheduling during an active callback and
 synchronous I/O can also count as active time. Independent host scheduling
 telemetry and process CPU deltas are needed to distinguish those cases.
+
+
+## Codex Responses overload
+
+For HTTP 200 Responses, Pooler recognizes SSE frames with either
+`text/event-stream` or `text/plain` media types. It scans chunks as they are
+forwarded, with a bounded per-frame buffer and no wait for a terminal event.
+The stream-end observation retains HTTP 200, sets outcome to error, and
+records the first allowlisted `codexSseOverload` code
+(`server_is_overloaded` or `service_unavailable_error`). Hourly history counts
+it once in `codexSseOverloads` and `streamErrors`, not in HTTP 503 or 5xx.
+
+Only the bounded prefix peek can enable a retry: before handing off any
+bytes and before output or an unknown event, the hub may make one extra
+attempt on an already eligible alternate account. Stored or previous
+responses, server-side tools, existing affinity, and assigned egress keep
+their original response. After streaming starts, overload events are passed
+through unchanged, without another attempt. The caller still receives
+the original provider event. Account, project, credential and network policy
+continue to govern dispatch.

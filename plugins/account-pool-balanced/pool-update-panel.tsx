@@ -13,6 +13,11 @@ const labels = {
   failed:'Обновление не завершено. Подробности — в терминале «Pool update» на машине сервера.',
   unknown:'Проверяется состояние запуска. Не запускайте обновление повторно; проверьте терминал «Pool update».',
 };
+const startErrors = {
+  'server-unavailable': 'Запуск обновления недоступен на этом сервере.',
+  'maintenance-unavailable': 'Обновление не запущено. Включите плагин обслуживания сессий.',
+  'updater-unavailable': 'Обновление не запущено. Скрипты обновления недоступны на сервере.',
+};
 export function PoolUpdatePanel() {
   const rpc=useRpc<typeof accountPoolRpcContract>();
   const [operation,setOperation]=useState<z.infer<typeof updateStatusSchema>>(null);
@@ -23,6 +28,7 @@ export function PoolUpdatePanel() {
   const generation=useRef(0);
   const request=useRef<number|null>(null);
   const startPending=useRef(false);
+  const unconfirmed=useRef<{previousId:string|null}|null>(null);
   const refresh=useCallback(async()=>{
     const current=generation.current;
     if(startPending.current||request.current===current)return;
@@ -32,6 +38,11 @@ export function PoolUpdatePanel() {
       if(current!==generation.current)return;
       setOperation(next);
       setStatusError(null);
+      if(unconfirmed.current){
+        const foundNewOperation=next!==null&&next.operationId!==unconfirmed.current.previousId;
+        unconfirmed.current=null;
+        setError(foundNewOperation?null:'Сервер не подтвердил запуск обновления. Можно повторить попытку.');
+      }
     } catch {
       if(current===generation.current)setStatusError('Не удалось проверить состояние обновления. Запуск пока недоступен.');
     } finally {
@@ -46,7 +57,12 @@ export function PoolUpdatePanel() {
     startPending.current=true;
     generation.current++;
     setStarting(true);setError(null);
-    void rpc.call('update.start',null).then(setOperation).catch(()=>{
+    const previousId=operation?.operationId??null;
+    void rpc.call('update.start',null).then(result=>{
+      if('error' in result)setError(startErrors[result.error]);
+      else setOperation(result);
+    }).catch(()=>{
+      unconfirmed.current={previousId};
       setError('Не удалось подтвердить запуск. Проверяю состояние операции…');setLoading(true);
     }).finally(()=>{startPending.current=false;setStarting(false);void refresh();});
   }}/>;

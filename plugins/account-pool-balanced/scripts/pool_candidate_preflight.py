@@ -16,7 +16,8 @@ def utc():
 
 
 def preflight(manifest_path, output, *, runner=subprocess.run):
-    root = Path(__file__).resolve().parent.parent
+    package = Path(__file__).resolve().parents[1]
+    root = package.parent.parent
     manifest = json.loads(Path(manifest_path).read_text())
     stages = []
     def stage(name, status, detail):
@@ -28,7 +29,6 @@ def preflight(manifest_path, output, *, runner=subprocess.run):
         if not p.is_relative_to(root) or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != expected:
             valid = False
     stage('candidate-artifacts', 'pass' if valid else 'blocked', 'SHA256 manifest comparison')
-    package = root / 'plugins/account-pool-balanced'
     tests = manifest.get('tests', [])
     if not tests or any(not isinstance(t, str) or not re.fullmatch(r'src/[A-Za-z0-9_./-]+\.test\.(ts|tsx)', t) or '..' in Path(t).parts or not (package / t).is_file() for t in tests):
         stage('focused-tests', 'blocked', 'Explicit existing focused test files required')
@@ -36,7 +36,7 @@ def preflight(manifest_path, output, *, runner=subprocess.run):
         for name, command in [('typecheck', ['npm','run','typecheck']),
                               ('focused-tests', ['npx','--no-install','vitest','run',*tests]),
                               ('build', ['bb','plugin','build','.']),
-                              ('migration-sandbox', ['python3',str(root/'scripts/upgrade_pool.py'),'--sandbox'])]:
+                              ('migration-sandbox', ['/bin/bash',str(package / 'scripts/upgrade-pool.sh'),'--sandbox'])]:
             try:
                 result = runner(command, cwd=package, capture_output=True, text=True, timeout=300)
                 stage(name, 'pass' if result.returncode == 0 else 'blocked', 'command completed' if result.returncode == 0 else 'command failed; inspect private log')

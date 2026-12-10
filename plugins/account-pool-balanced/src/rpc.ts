@@ -1,7 +1,7 @@
 import { modelRulesSchema } from "./model-rules.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
-import {updateStatusSchema, type PoolUpdate} from './pool-update.js';
+import {updateStartSchema, updateStatusSchema, type PoolUpdate} from './pool-update.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
 import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
@@ -70,7 +70,7 @@ export type BrowserOpenInput = z.infer<typeof browserOpenInputSchema>;
 export const accountPoolRpcContract = defineRpcContract({
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
   "update.status": {input:z.null(), output:updateStatusSchema},
-  "update.start": {input:z.null(), output:updateStatusSchema},
+  "update.start": {input:z.null(), output:updateStartSchema},
   "native.setProjects": {input:z.object({accountId:z.string().min(1).max(80),projects:nativeProjectsSchema,expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "native.probe": {input:nativeProbeInputSchema,output:nativeProbeResultSchema},
   "native.updateAccount": {input:nativeAccountUpdateSchema,output:z.null()},

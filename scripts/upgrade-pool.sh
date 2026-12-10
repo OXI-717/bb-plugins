@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compatible with the system Bash 3.2 shipped by macOS.
+# Compatibility entrypoint for manual updates and CI from a full checkout.
 set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec python3 "$script_dir/upgrade_pool.py" "$@"
+exec bash "$script_dir/../plugins/account-pool-balanced/scripts/upgrade-pool.sh" "$@"
