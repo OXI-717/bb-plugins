@@ -2135,3 +2135,33 @@ it("shows the model rules editor only for providers whose HTTP adapter sees the 
   fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: devin@example\.test/ }));
   expect(slot.queryByRole("region", { name: "Правила моделей" })).toBeNull();
 });
+
+it("renders the pool KPI overview strip and focuses the provider that needs attention", async () => {
+  const readyClaude = account({
+    id: "11111111-1111-4111-8111-111111111111",
+    provider: "claude",
+    email: "claude@example.test",
+    inFlight: 1,
+    queuedRequests: 2,
+  });
+  const erroredCodex = account({
+    id: "22222222-2222-4222-8222-222222222222",
+    provider: "codex",
+    email: "codex@example.test",
+    status: "error",
+    eligible: false,
+    error: "Synthetic token failure",
+  });
+  const slot = render([readyClaude, erroredCodex]);
+  const overview = await slot.findByRole("region", { name: "Обзор пула" });
+  expect(overview.textContent).toContain("Готово аккаунтов");
+  expect(overview.textContent).toContain("/ 2 вкл.");
+  expect(overview.textContent).toContain("из 2 настр.");
+  expect(overview.textContent).toContain("/ 2 в оч.");
+  const target = document.getElementById("pool-provider-codex");
+  expect(target).not.toBeNull();
+  const scrollIntoView = vi.fn();
+  target!.scrollIntoView = scrollIntoView;
+  fireEvent.click(within(overview).getByRole("button", { name: /Внимание \(перейти\)/ }));
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+});
