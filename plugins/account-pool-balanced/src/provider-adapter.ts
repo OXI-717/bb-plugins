@@ -122,7 +122,7 @@ export interface ProviderAdapter {
   ): URL;
   upstreamMethod?(request:Request):string;
   transformResponse?(request:Request,response:Response,signal:AbortSignal):Response;
-  guardRequest?(request: Request, body: Uint8Array): Response | null;
+  guardRequest?(request: Request, body: Uint8Array, settings?: AccountPoolConfig): Response | null;
   requestHeaders(
     inbound: Headers,
     account: Account,

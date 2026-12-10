@@ -288,7 +288,7 @@ function testJwt(payload: object): string {
 async function createFixture(args: {
   upstreamUrl: string;
   options?: AccountPoolPluginOptions;
-  provider?: "claude" | "codex" | "kimi" | "zai" | "opencode-go" | "neuraldeep" | "cursor" | "devin" | "grok";
+  provider?: "claude" | "codex" | "kimi" | "zai" | "opencode-go" | "neuraldeep" | "nvidia" | "ifm" | "cursor" | "devin" | "grok";
   source?: "api-key" | "import";
   apiKey?: string;
   priority?: number;
@@ -314,6 +314,8 @@ async function createFixture(args: {
     opencodeGoUpstreamBaseUrl: args.upstreamUrl,
     opencodeFreeUpstreamBaseUrl: "https://free-upstream.example",
     neuraldeepUpstreamBaseUrl: args.upstreamUrl,
+    nvidiaUpstreamBaseUrl: args.upstreamUrl,
+    ifmUpstreamBaseUrl: args.upstreamUrl,
     cursorUpstreamBaseUrl: args.upstreamUrl,
     devinUpstreamBaseUrl: args.upstreamUrl,
     grokUpstreamBaseUrl: args.upstreamUrl,
@@ -374,6 +376,10 @@ async function createFixture(args: {
             ).token
           : args.provider === "neuraldeep"
             ? (await resolveAcpEnv(host, "acp-opencode-neuraldeep", "NEURALDEEP_API_KEY", "OXI_NEURALDEEP_BASE_URL")).token
+          : args.provider === "nvidia"
+            ? (await resolveAcpEnv(host, "acp-opencode-nvidia", "NVIDIA_API_KEY", "OXI_NVIDIA_BASE_URL")).token
+          : args.provider === "ifm"
+            ? (await resolveAcpEnv(host, "acp-opencode-ifm", "IFM_API_KEY", "OXI_IFM_BASE_URL")).token
           : args.provider === "opencode-go"
             ? (
                 await resolveAcpEnv(
@@ -507,6 +513,8 @@ describe("Account Pool config schema", () => {
       opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
       opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
       neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
+      nvidiaUpstreamBaseUrl: "https://integrate.api.nvidia.com/v1",
+      ifmUpstreamBaseUrl: "https://api.ifm.ai/v1",
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
@@ -625,6 +633,8 @@ describe("Account Pool plugin", () => {
       opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
       opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
       neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
+      nvidiaUpstreamBaseUrl: "https://integrate.api.nvidia.com/v1",
+      ifmUpstreamBaseUrl: "https://api.ifm.ai/v1",
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
@@ -2747,7 +2757,7 @@ describe("Account Pool plugin", () => {
     expect(help.stdout).toContain("--code-stdin");
     expect(help.stdout).toContain("--api-key-stdin");
     expect(help.stdout).toContain(
-      "bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+      "bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|nvidia|ifm|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
     );
     expect(help.stdout).toContain("Unsafe: exposes the key");
     expect(help.stdout).toContain("bb pool account add --provider grok --login");
@@ -7027,6 +7037,8 @@ describe("Account Pool plugin", () => {
       zai: true,
       "opencode-go": true,
       neuraldeep: true,
+      nvidia: true,
+      ifm: true,
       agy: true,
       cursor: true,
       devin: true,
@@ -7690,6 +7702,8 @@ describe("sequential pool recovery", () => {
       zai: null,
       "opencode-go": null,
       neuraldeep: null,
+      nvidia: null,
+      ifm: null,
       agy: null,
       cursor: null,
       devin: null,
@@ -8225,9 +8239,9 @@ describe('VPN Guard linked network policy',()=>{
     fixture.host.harness.sdk.stub('plugins.callRpc',call);
     await fixture.host.harness.behavior.callRpc('config.set',{vpnGuardEnabled:true});
     const status=statusSchema.parse(await fixture.host.harness.behavior.callRpc('status.get',null));
-    expect(maxActive).toBe(8);
-    expect(call).toHaveBeenCalledTimes(8);
-    expect(status.vpn?.blockedProviders).toEqual(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
+    expect(maxActive).toBe(10);
+    expect(call).toHaveBeenCalledTimes(10);
+    expect(status.vpn?.blockedProviders).toEqual(['codex','claude','cursor','devin','opencode-go','neuraldeep','nvidia','ifm','agy','grok']);
     expect(outbound).not.toHaveBeenCalled();
   });
   it('shares one deadline across server lookup and a slow successful Guard RPC',async()=>{
@@ -9133,7 +9147,7 @@ describe("cached provider readiness", () => {
     const result=await f.host.harness.behavior.runCli(["readiness","--project","project-one","--json"]);
     expect(result.exitCode).toBe(0);
     const entries=JSON.parse(result.stdout);
-    expect(entries).toHaveLength(10);
+    expect(entries).toHaveLength(12);
     expect(entries.find((x:{provider:string})=>x.provider==="agy")).toMatchObject({ready:false,reason:"no-enabled-account",projectId:"project-one"});
     expect(result.stdout).not.toContain("sk-account");
   });

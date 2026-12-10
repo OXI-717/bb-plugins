@@ -1,9 +1,10 @@
 import { poolErrorResponse } from "./pool-errors.js";
 import { apiKeyFailure } from "./api-key-errors.js";
-import type {
-  AccountPoolConfig,
-  AccountQuota,
-  PoolProvider,
+import {
+  isAllowedHttpsOrLoopbackUrl,
+  type AccountPoolConfig,
+  type AccountQuota,
+  type PoolProvider,
 } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import {
@@ -18,6 +19,7 @@ export const ZAI_MOUNT_PREFIX = "zai/";
 export const OPENCODE_GO_MOUNT_PREFIX = "opencode-go/";
 
 export const WIRE_PROTOCOL_REFUSAL_CODE = "unsupported_wire_protocol";
+export const INSECURE_UPSTREAM_URL_CODE = "insecure_upstream_url";
 
 const USAGE_REQUEST_TIMEOUT_MS = 10_000;
 const ALLOWED_REQUEST_HEADERS = new Set([
@@ -96,6 +98,19 @@ export function wireProtocolRefusalResponse(message: string): Response {
   );
 }
 
+export function insecureUpstreamUrlResponse(upstreamName: string): Response {
+  return Response.json(
+    {
+      error: {
+        message: `${upstreamName} upstream URL must use HTTPS for non-loopback hosts.`,
+        type: "invalid_request_error",
+        code: INSECURE_UPSTREAM_URL_CODE,
+      },
+    },
+    { status: 400 },
+  );
+}
+
 export interface OpenAiCompatibleAdapterOptions {
   provider: PoolProvider;
   upstreamName: string;
@@ -112,6 +127,8 @@ export interface OpenAiCompatibleAdapterOptions {
   upstreamApiKeyHeader?: string;
   freeUpstreamBaseUrl?: (settings: AccountPoolConfig) => string;
   freeUpstreamBody?: (body: Uint8Array) => boolean;
+  collectUsage?: boolean;
+  requireHttpsRemote?: boolean;
   parseUsages: (
     accountId: string,
     payload: unknown,
@@ -142,13 +159,20 @@ export function createOpenAiCompatibleAdapter(
         forAccount: () => body,
       };
     },
-    upstreamUrl: (request, settings, body) =>
-      mountedUpstreamUrl(
-        request,
+    upstreamUrl: (request, settings, body) => {
+      const baseUrl =
         options.freeUpstreamBaseUrl &&
-          options.freeUpstreamBody?.(body ?? new Uint8Array())
+        options.freeUpstreamBody?.(body ?? new Uint8Array())
           ? options.freeUpstreamBaseUrl(settings)
-          : options.upstreamBaseUrl(settings),
+          : options.upstreamBaseUrl(settings);
+      if (options.requireHttpsRemote && !isAllowedHttpsOrLoopbackUrl(baseUrl)) {
+        throw new Error(
+          `${options.upstreamName} upstream URL must use HTTPS for non-loopback hosts.`,
+        );
+      }
+      return mountedUpstreamUrl(
+        request,
+        baseUrl,
         `${options.mountPrefix}v1/`,
         options.normalizeUpstreamPathSuffix
           ? (upstreamPath) =>
@@ -157,19 +181,34 @@ export function createOpenAiCompatibleAdapter(
                 body ?? new Uint8Array(),
               )
           : undefined,
-      ),
-    guardRequest: options.guardRequestBody
-      ? (request, body) => {
-          const suffix = mountedPathSuffix(
-            request,
-            `${options.mountPrefix}v1/`,
-          );
-          const message = options.guardRequestBody?.(suffix, body);
-          return message === null || message === undefined
-            ? null
-            : wireProtocolRefusalResponse(message);
-        }
-      : undefined,
+      );
+    },
+    guardRequest:
+      options.guardRequestBody || options.requireHttpsRemote
+        ? (request, body, settings) => {
+            if (options.requireHttpsRemote && settings) {
+              const baseUrl =
+                options.freeUpstreamBaseUrl &&
+                options.freeUpstreamBody?.(body)
+                  ? options.freeUpstreamBaseUrl(settings)
+                  : options.upstreamBaseUrl(settings);
+              if (!isAllowedHttpsOrLoopbackUrl(baseUrl)) {
+                return insecureUpstreamUrlResponse(options.upstreamName);
+              }
+            }
+            if (options.guardRequestBody) {
+              const suffix = mountedPathSuffix(
+                request,
+                `${options.mountPrefix}v1/`,
+              );
+              const message = options.guardRequestBody(suffix, body);
+              if (message !== null && message !== undefined) {
+                return wireProtocolRefusalResponse(message);
+              }
+            }
+            return null;
+          }
+        : undefined,
     requestHeaders(inbound, _account, secret) {
       const headers = filterRequestHeaders(inbound, ALLOWED_REQUEST_HEADERS, [
         ...ALLOWED_REQUEST_HEADER_PREFIXES,
@@ -191,8 +230,9 @@ export function createOpenAiCompatibleAdapter(
     async refreshSecret(context) {
       return { secret: context.secret, refreshed: false };
     },
-    refreshesApiKeyUsage: true,
+    refreshesApiKeyUsage: options.collectUsage !== false,
     async refreshUsage(context) {
+      if (options.collectUsage === false) return "no-data";
       if(options.provider==='opencode-go'||options.provider==='neuraldeep')context.quotas.put({...context.quotas.get(context.account.id),providerBudgetEvidence:undefined});
       const secret = await context.freshSecret();
       if (secret.kind !== "api-key") return;
