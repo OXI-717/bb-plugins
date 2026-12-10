@@ -35,7 +35,8 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
     if (lastIncoming.current === incoming) return;
     lastIncoming.current = incoming;
     const persisted: ModelRules | null = JSON.parse(incoming);
-    if (dirty.current && incoming !== JSON.stringify(normalizeRules(submitted.current))) {
+    const matchesPendingSave = submitted.current !== null && incoming === JSON.stringify(normalizeRules(submitted.current));
+    if (dirty.current && !matchesPendingSave) {
       conflicted.current = true;
       setConflict(true);
       setSaved(false);

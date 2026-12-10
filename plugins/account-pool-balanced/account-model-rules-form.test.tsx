@@ -63,6 +63,21 @@ describe("AccountModelRulesForm", () => {
     expect(view.queryByText(/другом сеансе/)).toBeNull();
   });
 
+  it("treats a concurrent clear after a failed save as a conflict", async () => {
+    const save = async () => { throw new Error("Synthetic transient failure"); };
+    const initial: ModelRules = [{ pattern: "claude-opus-4*", mode: "pin" }];
+    const view = render(<AccountModelRulesForm account={{ provider: "claude", modelRules: initial }} save={save} />);
+    fireEvent.change(view.getByLabelText("Шаблон модели"), { target: { value: "claude-sonnet-4*" } });
+    fireEvent.click(view.getByRole("button", { name: "Добавить правило" }));
+    await view.findByRole("button", { name: "Повторить" });
+
+    view.rerender(<AccountModelRulesForm account={{ provider: "claude" }} save={save} />);
+    expect(await view.findByRole("button", { name: "Загрузить актуальные" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Повторить" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Загрузить актуальные" }));
+    expect(view.getByText(/^Правил нет/)).toBeTruthy();
+  });
+
   it("maps a server compare-and-set conflict to the reload state instead of a retry loop", async () => {
     const view = render(
       <AccountModelRulesForm
