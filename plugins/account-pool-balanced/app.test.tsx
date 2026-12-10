@@ -2124,3 +2124,14 @@ it("opens machine tokens independently and keeps the existing rotation action", 
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(slot.queryByRole("button", { name: "Обновить bee" })).toBeNull();
 });
+
+it("shows the model rules editor only for providers whose HTTP adapter sees the model", async () => {
+  const claude = account({ id: "11111111-1111-4111-8111-111111111111", provider: "claude", label: "Synthetic Claude", email: "claude@example.test" });
+  const devin = account({ id: "22222222-2222-4222-8222-222222222222", provider: "devin", label: "Synthetic Devin", email: "devin@example.test" });
+  const slot = render([claude, devin]);
+  fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: claude@example\.test/ }));
+  expect(slot.getByRole("region", { name: "Правила моделей" })).toBeTruthy();
+  fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
+  fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: devin@example\.test/ }));
+  expect(slot.queryByRole("region", { name: "Правила моделей" })).toBeNull();
+});

@@ -18,6 +18,7 @@ import { AccountAuthorizationRequiredError, mountedPathSuffix } from "./provider
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole } from "./project-policy.js";
+import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
@@ -207,6 +208,8 @@ interface FailureSummary {
 class UpstreamConnectionError extends Error {}
 
 class ClientPolicyDenied extends Error {}
+
+class ModelRulesChanged extends Error {}
 
 export class AccountPoolHub {
   private accepting = false;
@@ -801,6 +804,7 @@ export class AccountPoolHub {
     maintenanceSignal?: AbortSignal,
     accountScope?:ClientAccountScope,
     credential?:string|null,
+    ruleRetry = false,
   ): Promise<Response> {
     const requestLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
     const signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
@@ -845,12 +849,42 @@ export class AccountPoolHub {
         ? null
         : JSON.stringify([adapter.provider, affinityHost, parsed.parentAffinityId]);
     const routeSessionKey=threadId===null?affinityKey:JSON.stringify([accountScope?affinityHost:hostId,projectId,threadId,adapter.provider]);
+    // Per-account model rules: a denied or not-allowed account never serves the model, and a pinned model goes
+    // to its account(s) alone unless the rule lets the others take over once those cannot serve. The rules are
+    // read among the accounts this caller may use for the project and client purpose, so an out-of-scope rule
+    // neither moves nor blocks the request and nothing about that account reaches the response.
+    const model = modelRulesApply(adapter.provider) ? (parsed.model ?? null) : null;
+    const ruleAccounts = (current: readonly Account[]) => current.filter(
+      account => account.provider === adapter.provider && inClientScope(account.id, accountScope) &&
+        projectTier(account, projectId) !== null && (purpose !== "autopilot" || account.autopilotAllowed),
+    );
+    const deferredByRule: string[] = [];
+    const widenedByRule = new Set<string>();
+    let rulePinned: Account[] = [];
+    let ruleExcluded: ReadonlyMap<string, ModelRuleReason> | null = null;
+    let ruleFallbackActive = false;
+    if (model !== null) {
+      const outcome = resolveModelRules(model, ruleAccounts(accounts));
+      ruleExcluded = outcome.excluded;
+      for (const [accountId, reason] of outcome.excluded) {
+        candidateIds.delete(accountId);
+        if (reason === "model-rule-pinned-elsewhere" && outcome.fallback) deferredByRule.push(accountId);
+      }
+      rulePinned = accounts.filter(account => outcome.pinned.includes(account.id));
+    }
     try {
       // A manual choice of an account this caller can no longer use (removed, other scope) is ignored.
       const manualAccountId=routeSessionKey===null?null:(await this.options.manualRouteAccount?.(routeSessionKey))??null;
-      const pinnedRouteAccountId=routeSessionKey===null?null:(manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null)??this.options.pinnedRouteAccount?.(routeSessionKey)??null;
+      const ruleConflict=(accountId:string|null):ModelRuleReason|null=>accountId===null||ruleExcluded===null?null:ruleExcluded.get(accountId)??null;
+      const manualConflict=ruleConflict(manualAccountId);
+      if (manualConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, manualConflict));
+      const effectiveManualId=manualAccountId!==null&&candidateIds.has(manualAccountId)?manualAccountId:null;
+      const persistedRouteAccountId=routeSessionKey===null||effectiveManualId!==null?null:this.options.pinnedRouteAccount?.(routeSessionKey)??null;
+      const persistedConflict=this.options.getSettings().pinnedFailover?null:ruleConflict(persistedRouteAccountId);
+      if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
+      const pinnedRouteAccountId=effectiveManualId??persistedRouteAccountId;
       if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose));
-      while (attempted.size < candidateIds.size) {
+      while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();
         this.options.maintenance?.assertAllowed();
         const selected = await this.select(
@@ -869,8 +903,15 @@ export class AccountPoolHub {
           pinnedRouteAccountId,
           accountScope ? affinityHost : undefined,
           routeSessionKey,
+          deferredByRule,
         );
+        if (selected === null && deferredByRule.length > 0) {
+          // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
+          for (const accountId of deferredByRule.splice(0)) { candidateIds.add(accountId); widenedByRule.add(accountId); }
+          continue;
+        }
         if (selected === null) break;
+        if (widenedByRule.has(selected.account.id)) ruleFallbackActive = true;
         const acquired=await this.acquireRoute(selected.account,routeSessionKey);
         const assertScope=()=>{
           if(!clientRouteAllowed(acquired,accountScope,selected.account.id,this.options.now()))throw new EgressUnavailable();
@@ -942,6 +983,9 @@ export class AccountPoolHub {
           }
           continue;
         }
+        const assertModelRule = model === null ? undefined : (current: readonly Account[]) => {
+          if (modelRuleConflict(resolveModelRules(model, ruleAccounts(current)), selected.account.id, ruleFallbackActive) !== null) throw new ModelRulesChanged();
+        };
         let authRetried = false;
         let paced = false;
         while (true) {
@@ -963,7 +1007,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
+              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,assertModelRule,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
@@ -1023,7 +1067,8 @@ export class AccountPoolHub {
               (pinnedRouteAccountId === null || this.options.getSettings().pinnedFailover) &&
               canReplayCodexResponses(body, new URL(request.url).pathname) &&
               this.eligibleEntries(adapter.provider,projectId,
-                (await this.options.accounts.list()).filter(account=>candidateIds.has(account.id) && !attempted.has(account.id)),
+                (await this.options.accounts.list()).filter(account =>
+                  (candidateIds.has(account.id) || deferredByRule.includes(account.id)) && !attempted.has(account.id)),
                 family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
             if (!alternative || signal.aborted) return result(this.clientResponse(upstream, true));
             overloadReplayUsed = true;
@@ -1169,8 +1214,12 @@ export class AccountPoolHub {
         if (route.assigned && authRetried) break;
       }
       signal.throwIfAborted();
+      if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
+        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family));
+      }
+      const refused = !this.options.getSettings().pinnedFailover && pinnedRouteAccountId ? accounts.filter(a=>a.id===pinnedRouteAccountId) : accounts;
       return result(failure === null
-        ? this.noEligibleResponse(!this.options.getSettings().pinnedFailover && pinnedRouteAccountId ? accounts.filter(a=>a.id===pinnedRouteAccountId) : accounts, family, adapter, projectId, request, threadId, purpose)
+        ? this.noEligibleResponse(ruleExcluded === null ? refused : refused.filter(a => candidateIds.has(a.id)), family, adapter, projectId, request, threadId, purpose)
         : this.errorResponse(adapter, request,
             failure.status,
             failure.message,
@@ -1179,6 +1228,12 @@ export class AccountPoolHub {
     } catch (error) {
       if (maintenanceSignal?.aborted) return result(this.errorResponse(adapter,request,503,"Account Pooler is paused for maintenance.",{"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"}));
       if (error instanceof PoolMaintenanceError) return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code,"retry-after":"30"}));
+      if (error instanceof ModelRulesChanged) {
+        if (!ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true);
+        return result(this.errorResponse(adapter, request, 503,
+          "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
+          {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
+      }
       if (error instanceof EgressUnavailable)return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code}));
       if (error instanceof ClientPolicyDenied)return result(this.errorResponse(adapter,request,403,"No enabled account is allowed for this client purpose.",{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}));
       if (error instanceof AdmissionUnavailable) {
@@ -1424,8 +1479,10 @@ export class AccountPoolHub {
     pinnedRouteAccountId: string | null = null,
     scopeNamespace?: string,
     routeSessionKey: string | null = null,
+    deferredByRule: readonly string[] = [],
   ): Promise<SelectedAccount | null> {
-    const accounts = (await this.routingAccounts()).filter(account=>scopeNamespace === undefined || candidateIds.has(account.id)).sort(
+    const accounts = (await this.routingAccounts()).filter(account =>
+      scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
       (left, right) => left.priority - right.priority,
     );
     signal.throwIfAborted();
@@ -1550,6 +1607,11 @@ export class AccountPoolHub {
             : next) ??
           null));
     if (selected === null) return null;
+    // A fresh conversation can use an allowed fallback before waiting on a provider hold.
+    if (deferredByRule.length > 0 && held(selected) && pinnedRouteAccountId === null &&
+        boundAccountId === null && inherited === undefined && eligible.some(entry =>
+          deferredByRule.includes(entry.account.id) && !attempted.has(entry.account.id) && !held(entry) &&
+          (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true))) return null;
     if (routing.active === null)
       routing.pinnedAccountId = pinnedRouteAccountId ?? boundAccountId ?? inherited?.account.id ?? null;
     if (affinityKey !== null && binding === undefined) {
@@ -1803,7 +1865,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
   ): Promise<UpstreamResult> {
     const admissionSignal = signal;
@@ -1891,8 +1953,8 @@ export class AccountPoolHub {
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=()=>this.assertNetworkAllowed(account.provider,result=>this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase}));
-      // For scoped routes this continuation runs after root/host preparation,
-      // so cooldown and Claude pacing describe the actual transport start.
+      // Scoped requests and assigned routes with model rules admit after host
+      // preparation, immediately before starting the transport.
       const admit= async (send:()=>Promise<Response>) => {
           while (true) {
             const waited = await this.admission.waitCooldown(AbortSignal.any([controller.signal, this.stopped.signal]), cooldown, deadline);
@@ -1906,6 +1968,7 @@ export class AccountPoolHub {
               const current = this.eligibleEntries(adapter.provider, admission.projectId,
                 accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier).eligible;
               if (!current.some(entry => entry.account.id === account.id)) throw new ClientPolicyDenied();
+              admission.assertModelRule?.(accounts);
               // Metadata serialization can outlast admission: never start new work after its deadline.
               if (this.options.now() >= deadline) throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
               // Snapshot acquisition is asynchronous: another response may have set a hold.
@@ -1924,7 +1987,8 @@ export class AccountPoolHub {
             if (started.value !== null) return started.value.response;
           }
         };
-      const routeAdmission = admission.accountScope ? admit : async (send: () => Promise<Response>) => {
+      const admitOnRoute = admission.accountScope !== undefined || (route.assigned && admission.assertModelRule !== undefined);
+      const routeAdmission = admitOnRoute ? admit : async (send: () => Promise<Response>) => {
         this.assertClientCredential(admission.credential ?? null);
         return send();
       };
@@ -1937,7 +2001,7 @@ export class AccountPoolHub {
             ? {}
             : { body: upstreamBody }),
           signal: controller.signal,
-        },true, admission.accountScope?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission, admission.accountScope && route.assigned ? {
+        },true, admitOnRoute?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission, admission.accountScope && route.assigned ? {
           reserveRetry: () => {
             if (admission.egressRetry.used) return false;
             admission.egressRetry.used = true;
@@ -1962,7 +2026,7 @@ export class AccountPoolHub {
           });
         },account.provider==='cursor'&&/^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc??'')?{requestId:trace.requestId,threadId:trace.threadId}:undefined)
         .catch((cause: unknown) => {
-          if (cause instanceof PoolMaintenanceError || cause instanceof EgressUnavailable || cause instanceof VpnRequiredError || cause instanceof ClientPolicyDenied || cause instanceof AdmissionUnavailable) throw cause;
+          if (cause instanceof ModelRulesChanged || cause instanceof PoolMaintenanceError || cause instanceof EgressUnavailable || cause instanceof VpnRequiredError || cause instanceof ClientPolicyDenied || cause instanceof AdmissionUnavailable) throw cause;
           throw new UpstreamConnectionError("Upstream connection failed.", {
             cause,
           });
@@ -2049,6 +2113,44 @@ export class AccountPoolHub {
 
   private errorResponse(adapter: ProviderAdapter, request: Request, status: number, message: string, headers?: HeadersInit): Response {
     return adapter.errorResponse(status, message, headers, request);
+  }
+
+  /** The account a manual choice or an enforced session pin names is one the rules keep off this model. That is
+   * a conflict to report, never an account to switch to silently; it names no account but the caller's choice. */
+  private modelRuleConflictResponse(adapter: ProviderAdapter, request: Request, model: string | null, reason: ModelRuleReason): Response {
+    const [ru, en] = typeof model === "string" && MODEL_ID.test(model) ? [`модель ${model}`, `model ${model}`] : ["эту модель", "this model"];
+    const why: Record<ModelRuleReason, readonly [string, string]> = {
+      "model-rule-denied": ["правило моделей запрещает её на этом аккаунте", "a model rule denies it on this account"],
+      "model-rule-not-allowed": ["правило моделей ограничивает этот аккаунт списком моделей, где её нет", "a model rule limits this account to a list of models without it"],
+      "model-rule-pinned-elsewhere": ["правило моделей закрепляет её за другим аккаунтом", "a model rule pins it to another account"],
+    };
+    const [whyRu, whyEn] = why[reason];
+    return this.errorResponse(adapter, request, 409,
+      `Выбранный для сессии аккаунт не может обслуживать ${ru}: ${whyRu}. Выберите другой аккаунт или «Автоматически». / The account chosen for this session cannot serve ${en}: ${whyEn}. Choose another account or Automatic.`,
+      { "x-bb-pool-error": "POOL_MODEL_RULE_CONFLICT" });
+  }
+
+  /** The model is pinned by a rule and no pinned account can serve now: say so, with the reason and when it
+   * clears, so the caller knows it was the pinned account's quota and can start something else. It describes
+   * the caller's own pinned accounts only, and names the model only when it has the shape of a model id. */
+  private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily): Response {
+    const now = this.options.now();
+    const settings = this.options.getSettings();
+    const details = pinned.map(account => {
+      const quota = this.options.quotas.get(account.id);
+      const reset = quota.error !== null ? null : blockingResetAt(quota, family, policyThresholds(account, settings, quota, now), now);
+      const held = quota.heldUntil !== null && quota.heldUntil > now ? quota.heldUntil : null;
+      const reason = !account.enabled ? "отключён / disabled" : quota.error !== null ? "ошибка аккаунта / account error" : held !== null ? "временно удерживается / temporarily held" : "нет квоты / no quota";
+      const until = reset ?? held;
+      return { label: account.label, reason, until: until !== null && until > now ? until : null };
+    });
+    const soonest = Math.min(...details.map(item => item.until ?? Number.POSITIVE_INFINITY));
+    const text = details.map(item => `${item.label} (${item.reason}${item.until === null ? "" : " до / until " + new Date(item.until).toISOString()})`).join(", ");
+    const [ru, en] = typeof model === "string" && MODEL_ID.test(model) ? [`Модель ${model}`, `Model ${model}`] : ["Эта модель", "This model"];
+    return this.errorResponse(adapter, request, 429,
+      `${ru} закреплена правилом моделей за ${text}; другие аккаунты её не обслуживают. Дождитесь этого аккаунта или выберите другую модель / ${en} is pinned by a model rule to ${text}; no other account may serve it. Wait for that account or choose another model.`,
+      { "x-bb-pool-error": "POOL_MODEL_PINNED_UNAVAILABLE",
+        ...(Number.isFinite(soonest) ? { "retry-after": String(Math.max(1, Math.ceil((soonest - now) / 1000))) } : {}) });
   }
 
   private noEligibleResponse(

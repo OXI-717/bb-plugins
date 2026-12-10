@@ -59,8 +59,16 @@ export const accountSettingsCss = `
 .pool-settings-times .pool-settings-control { width:var(--pool-number); }
 .pool-settings-times .pool-settings-field { min-width:0; }
 .pool-settings-schedule-fields .pool-settings-control { width:100%; }
-.pool-settings-project { grid-template-columns:minmax(0,1fr) 36px; }
+.pool-settings-project { grid-template-columns:minmax(0,1fr) 36px; min-width:0; }
+.pool-settings-project-name { min-width:0; }
+.pool-settings-toggle { min-width:0; }
 .pool-settings-project > .pool-settings-control { width:100%; }
+.pool-settings-rules { display:grid; gap:0; min-width:0; max-height:240px; overflow-y:auto; }
+.pool-settings-rule { padding:6px 0; gap:4px 8px; }
+.pool-settings-rule-main { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; min-width:0; }
+.pool-settings-rule-main .pool-settings-project-name { grid-column:auto; }
+.pool-settings-rule-mode { display:inline-flex; align-items:center; padding:1px 6px; border:1px solid var(--border,#ddd); border-radius:4px; font-size:12px; line-height:18px; color:var(--muted-foreground,#666); white-space:nowrap; }
+.pool-settings-rule-fallback { grid-column:1/-1; font-size:12px; line-height:16px; min-height:24px; color:var(--muted-foreground,#666); }
 .pool-settings-inline:not(.pool-settings-number) > .pool-settings-control { width:100%; }
 .pool-settings-interval { display:grid; width:100%; min-width:0; grid-template-columns:minmax(0,1fr) 96px 12px 96px 36px; align-items:center; gap:8px; }
 .pool-settings-time-separator { text-align:center; }

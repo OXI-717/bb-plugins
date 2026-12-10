@@ -328,6 +328,41 @@ export const accountProjectsSchema = z.object({
   "Include each project only once");
 export type AccountProjects = z.infer<typeof accountProjectsSchema>;
 
+/** Providers whose HTTP request adapter exposes the requested model to the hub selector. */
+export const MODEL_RULE_PROVIDERS = [
+  "claude",
+  "codex",
+  "zai",
+  "opencode-go",
+  "neuraldeep",
+  "grok",
+] as const satisfies readonly PoolProvider[];
+const MODEL_RULE_PROVIDER_SET: ReadonlySet<string> = new Set(MODEL_RULE_PROVIDERS);
+export function modelRulesApply(provider: string): boolean {
+  return MODEL_RULE_PROVIDER_SET.has(provider);
+}
+
+/** Per-account rules for which models an account may serve: `pin` sends a model to this account first,
+ * `allow` limits the account to the listed models, `deny` keeps a model off the account. A pattern is an
+ * exact model id or an id ending in `*` (a prefix). */
+const MODEL_ID_SOURCE = "[A-Za-z0-9][A-Za-z0-9._:/-]{0,126}";
+export const MODEL_ID = new RegExp(`^${MODEL_ID_SOURCE}$`, "u");
+export const MODEL_PATTERN = new RegExp(`^${MODEL_ID_SOURCE}\\*?$`, "u");
+export const modelRulesSchema = z.array(z.object({
+  pattern: z.string().regex(MODEL_PATTERN),
+  mode: z.enum(["pin", "allow", "deny"]),
+  /** `pin` only: when the pinned account cannot serve now, let other accounts take the request. */
+  fallback: z.boolean().optional(),
+}).strict().refine(rule => rule.mode === "pin" || rule.fallback === undefined,
+  "Only pin rules accept fallback")).max(32)
+  .refine(rules => new Set(rules.map(rule => rule.pattern + "\u0000" + rule.mode)).size === rules.length,
+    "Repeat each pattern and mode only once")
+  .refine(rules => {
+    const denied = new Set(rules.filter(rule => rule.mode === "deny").map(rule => rule.pattern));
+    return !rules.some(rule => rule.mode !== "deny" && denied.has(rule.pattern));
+  }, "A pattern cannot be both denied and pinned or allowed on the same account");
+export type ModelRules = z.infer<typeof modelRulesSchema>;
+
 export const accountMetadataSchema = z
   .object({
     id: z.string().uuid(),
@@ -350,6 +385,7 @@ export const accountMetadataSchema = z
     cap: accountCapSchema.default(null),
     policy: accountPolicySchema.optional(),
     projects: accountProjectsSchema.optional(),
+    modelRules: modelRulesSchema.optional(),
     drainOnce: z.boolean().optional(),
     drainGeneration: z.string().uuid().nullable().optional(),
   })
