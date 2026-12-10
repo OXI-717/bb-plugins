@@ -1931,6 +1931,8 @@ export class AccountPoolHub {
       const response = await this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
+          // Claude credentials are scoped to the configured upstream origin.
+          ...(account.provider === "claude" ? { redirect: "error" as const } : {}),
           ...(method === "GET" || method === "HEAD"
             ? {}
             : { body: upstreamBody }),
