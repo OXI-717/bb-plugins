@@ -30,7 +30,12 @@ CURSOR_UNRELATED_PYTHON = {
 UPGRADE_INPUTS = {'scripts/upgrade-pool.sh', 'scripts/upgrade-protection.sh',
                   'scripts/upgrade_pool.py', 'scripts/upgrade_pool_sandbox.py',
                   'scripts/pool_session_pause.py', 'scripts/pool_candidate_preflight.py',
-                  'scripts/test_pool_candidate_preflight.py'}
+                  'scripts/test_pool_candidate_preflight.py'} | {
+    POOL + 'scripts/' + name for name in (
+        'upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py',
+        'pool_candidate_preflight.py',
+    )
+}
 TAG_VERSION = re.compile(r'([a-z0-9-]+)/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 KNOWN_PLUGINS = set(PLUGINS) | {'oxi-op', 'auto-archive', 'oxi-thread-list', 'oxi-provider-icons'}
 
@@ -43,11 +48,11 @@ def cursor_required(paths, version_paths=()):
             continue
         if path == CURSOR_TEST:
             return True
+        if path in UPGRADE_INPUTS or re.fullmatch(r'scripts/test_upgrade_[^/]+\.py', path):
+            continue
         if (path.startswith(POOL + 'scripts/') and path.endswith('.py')
                 and path not in CURSOR_UNRELATED_PYTHON):
             return True
-        if path in UPGRADE_INPUTS or re.fullmatch(r'scripts/test_upgrade_[^/]+\.py', path):
-            continue
         if path.endswith('.md') and not path.startswith('.github/'):
             continue
         parts = path.split('/')

@@ -2,9 +2,12 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+UPDATER_DIR = Path(__file__).resolve().parents[1] / 'plugins/account-pool-balanced/scripts'
+sys.path.insert(0, str(UPDATER_DIR))
 from pool_candidate_preflight import preflight
 
 class CandidateTests(unittest.TestCase):
@@ -22,6 +25,7 @@ class CandidateTests(unittest.TestCase):
             self.assertTrue(result['candidateChecksPassed'])
             self.assertEqual(result['status'],'unknown')
             self.assertEqual(len(calls),4)
+            self.assertEqual(calls[-1], ['/bin/bash', str(UPDATER_DIR / 'upgrade-pool.sh'), '--sandbox'])
             self.assertTrue(all(s['checkedAt'].endswith('+00:00') for s in result['stages']))
             self.assertEqual(next(s for s in result['stages'] if s['name']=='live-provider')['status'],'unknown')
 

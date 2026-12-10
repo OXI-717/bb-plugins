@@ -1,5 +1,10 @@
 # Updating Account Pool Balanced
 
+The checkout entrypoint delegates to the updater under `plugins/account-pool-balanced/scripts/`.
+The settings button uses the same packaged files and copies them to a private
+operation directory before launching, so removing the old plugin checkout
+does not interrupt the update.
+
 Run on the BB server host, from a checkout of this repository:
 
 ```sh

@@ -43,6 +43,48 @@ it('denies migration during the RPC and never logs arbitrary error data',async()
  expect(JSON.stringify(events)).not.toContain('PRIVATE_CREDENTIAL_SENTINEL');
  expect(b.decision).toHaveBeenCalledTimes(1);
 });
+it('fits a fresh direct check into the deadline with only one authoritative lookup after warmup',async()=>{
+ vi.useFakeTimers();
+ try{
+  const a=access(),check=createGuardNetworkCheck(serverGuardRead(a),4000);
+  expect(await check('cursor')).toBe('direct');
+  vi.mocked(a.serverHost).mockClear().mockImplementation(()=>new Promise(resolve=>setTimeout(()=>resolve(host),1500)));
+  vi.mocked(a.decision).mockClear().mockImplementation(()=>new Promise(resolve=>setTimeout(()=>resolve(direct),1600)));
+  const result=check('cursor');
+  const assertion=expect(result).resolves.toBe('direct');
+  await vi.advanceTimersByTimeAsync(8000);
+  await assertion;
+  expect(a.serverHost).toHaveBeenCalledTimes(1);
+  expect(a.decision).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(a.decision).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(a.serverHost).mock.invocationCallOrder[0]);
+ }finally{vi.useRealTimers();}
+});
+it('refuses an outdated hint, then checks the newly bound host without reusing permission',async()=>{
+ const a=access(),check=createGuardNetworkCheck(serverGuardRead(a));
+ expect(await check('cursor')).toBe('direct');
+ const next='host_different';
+ vi.mocked(a.serverHost).mockResolvedValue(next);
+ await expect(check('cursor')).rejects.toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+ expect(a.decision).toHaveBeenLastCalledWith(host,'cursor',expect.any(AbortSignal));
+ vi.mocked(a.decision).mockResolvedValue({...direct,hostId:next});
+ expect(await check('cursor')).toBe('direct');
+ expect(a.decision).toHaveBeenLastCalledWith(next,'cursor',expect.any(AbortSignal));
+ vi.mocked(a.decision).mockRejectedValueOnce(Error('Guard unavailable'));
+ const replacement='host_replacement';
+ vi.mocked(a.serverHost).mockResolvedValue(replacement);
+ await expect(check('cursor')).rejects.toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+ vi.mocked(a.decision).mockResolvedValue({...direct,hostId:replacement});
+ expect(await check('cursor')).toBe('direct');
+ expect(a.decision).toHaveBeenLastCalledWith(replacement,'cursor',expect.any(AbortSignal));
+});
+it('requires a fresh authoritative host and a matching Guard reply even with a hint',async()=>{
+ const a=access(),check=createGuardNetworkCheck(serverGuardRead(a));
+ expect(await check('cursor')).toBe('direct');
+ vi.mocked(a.serverHost).mockResolvedValueOnce(null);
+ await expect(check('cursor')).rejects.toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+ vi.mocked(a.decision).mockResolvedValue({...direct,hostId:'host_different'});
+ await expect(check('cursor')).rejects.toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+});
 it('diagnostic failures cannot grant or deny permission',async()=>{
  await expect(createGuardNetworkCheck(serverGuardRead(access()),10,()=>{throw Error('log failed');})('cursor')).resolves.toBe('direct');
  const a=access();vi.mocked(a.decision).mockResolvedValue({...direct,allowed:false,reason:'manual_block'});

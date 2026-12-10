@@ -56,6 +56,8 @@ export async function readPassiveState(read:Reader=readCommand,os=platform(),now
 // Existing INCY proof remains authoritative, including a failed probe or stale writer.
 // Tailscale is a different active route; it does not consume INCY's proof file.
 export async function selectVpnEvidence(file:string,stored:VpnEvidence,read=readPassiveState):Promise<VpnEvidence> {
+  // The host has already validated this file proof. Only the fallback needs OS commands.
+  if(stored.state==='connected'&&stored.assurance==='verified_ipv4')return stored;
   const passive=await read();
   if(passive.source==='tailscale'&&passive.state==='connected')return passive;
   try {await lstat(file);return stored;}catch(error){

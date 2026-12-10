@@ -365,13 +365,23 @@ export default async function plugin(bb: BbPluginApi) {
     if(restored.errors.length||restored.blocked||restored.recoveryPending)throw Error('Automation recovery is incomplete; inspect controller status');
     event({kind:'automation_restored',hostId:binding.hostId});
   }
+  function directSchedulerHost(snapshot:Awaited<ReturnType<typeof status>>) {
+    return snapshot.hosts.find(h=>h.id===snapshot.serverHostId&&h.selected&&h.networkMode==='direct');
+  }
   async function coordinate(snapshot:Awaited<ReturnType<typeof status>>) {
     assertAutomationCurrent();
     if(bindingCorrupt)throw Error('Automation ownership journal is malformed; manual review required');
     const controllerHostId=snapshot.automationHostId??snapshot.serverHostId;
-    const server=snapshot.hosts.find(h=>h.id===controllerHostId);
-    // One failed read never places a hold; resume below still requires a live connected read.
-    const wants=config.coordinateAutomations&&!!server?.selected&&(manuallyBlocked(server.id)||(config.mode==='enforce'&&actsOnRunningWork(observations.verdict(server.id,Date.now()))));
+    const controllerHost=snapshot.hosts.find(h=>h.id===controllerHostId);
+    // A server-wide scheduler hold belongs to an explicitly direct scheduler,
+    // even when a different machine runs the controller. Per-host dispatch and
+    // native protection still use the execution host's own network verdict.
+    const policyHost=directSchedulerHost(snapshot)??controllerHost;
+    // One failed read never places a hold; resume still needs a connected controller.
+    const manual=!!policyHost?.selected&&manuallyBlocked(policyHost.id)
+      ||!!controllerHost?.selected&&manuallyBlocked(controllerHost.id);
+    const wants=config.coordinateAutomations&&(manual||!!policyHost?.selected&&config.mode==='enforce'
+      &&actsOnRunningWork(observations.verdict(policyHost.id,Date.now())));
     try {
       if(wants) {
         if(!controllerHostId||!config.automationControllerPath)throw Error('Automation controller host and executable must be configured');
@@ -395,8 +405,8 @@ export default async function plugin(bb: BbPluginApi) {
       } else if(config.coordinateAutomations&&controllerHostId&&config.automationControllerPath) {
         await controller('status',{hostId:controllerHostId,executable:config.automationControllerPath});
       }
-      if(!wants&&!automationBinding&&config.coordinateAutomations&&server?.selected&&!manuallyBlocked(server.id)&&(server.networkMode==='direct'?server.available:server.vpn==='connected')&&config.automationControllerPath&&automationStatus?.recoveryPending) {
-        await resumeAutomations({hostId:server.id,executable:config.automationControllerPath},true);
+      if(!wants&&!automationBinding&&config.coordinateAutomations&&controllerHost?.selected&&!manuallyBlocked(controllerHost.id)&&(controllerHost.networkMode==='direct'?controllerHost.available:controllerHost.vpn==='connected')&&config.automationControllerPath&&automationStatus?.recoveryPending) {
+        await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},true);
       }
       assertAutomationCurrent();automationDesired=wants;lastCoordinatedVersion=automationPolicyVersion;
     } catch(error){automationDesired=null;throw error;}
@@ -781,7 +791,8 @@ export default async function plugin(bb: BbPluginApi) {
       const snapshot=await status();assertAutomationCurrent();
       const controllerHostId=snapshot.automationHostId??snapshot.serverHostId;
       if(!config.coordinateAutomations||!controllerHostId||!config.automationControllerPath)throw Error('Automation controller is not configured');
-      if(action==='resume'&&(!controllerHostId||manuallyBlocked(controllerHostId)||automationBinding||snapshot.hosts.some(h=>h.id===controllerHostId&&h.selected&&(h.networkMode==='direct'?!h.available:h.vpn!=='connected'))))throw Error('Release protection blocks and verify VPN before resuming');
+      const scheduler=directSchedulerHost(snapshot);
+      if(action==='resume'&&(manuallyBlocked(controllerHostId)||(scheduler!==undefined&&manuallyBlocked(scheduler.id))||automationBinding||snapshot.hosts.some(h=>h.id===controllerHostId&&h.selected&&(h.networkMode==='direct'?!h.available:h.vpn!=='connected'))))throw Error('Release protection blocks and verify VPN before resuming');
       const binding={hostId:controllerHostId,executable:config.automationControllerPath};
       if(action==='resume')await resumeAutomations(binding,false);
       else {

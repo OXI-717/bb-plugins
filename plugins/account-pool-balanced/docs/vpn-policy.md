@@ -70,6 +70,11 @@ The total permission-read budget is eight seconds. An explicit denial, invalid
 decision or RPC failure is never retried. A second timeout still denies traffic;
 no previous permission is cached and no provider operation is replayed.
 
+The first check resolves the primary host before asking Guard. Subsequent checks
+may use the last observed host ID to address the RPC, but every decision must
+still match a fresh primary-host read after Guard replies. A missing or changed
+host denies traffic; the host hint cannot authorize a request.
+
 
 ## Guard refusal diagnostics and rehearsal
 

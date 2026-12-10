@@ -39,8 +39,9 @@ transport. The existing `ssh-connect` branch requires `proxy-enforced` assurance
 An ordinary `http-connect` profile is denied. The HTTP branch additionally
 requires a server-owned account/host/profile-fingerprint-bound acceptance and
 a separate code-owned live VPN enforcement source. Assignment is checked before
-credential refresh or dispatch. Assigned-route errors return without fallback
-or replay. The existing registry supports Claude and Codex accounts; this
+credential refresh or dispatch. Assigned-route errors return without fallback or replay. A transient failure
+on the proxy CONNECT exchange may open one fresh tunnel on the same assigned
+profile after renewed admission, before the origin POST can have been sent. The existing registry supports Claude and Codex accounts; this
 change does not expand its provider inventory.
 
 ## Account scope with an existing HTTP proxy
@@ -61,7 +62,8 @@ profile ID/version, `closed` failure and available transport. It retains the sam
 server-side account intersection, final admission/revocation checks, scoped
 namespace and restart/rotation rules. An empty, deleted or ineligible account set
 refuses dispatch even when other project accounts are eligible. An unavailable
-proxy refuses without direct transport or other-account fallback. Models and
+proxy refuses without direct transport or other-account fallback. The same
+pre-POST CONNECT retry rule applies. Models and
 budget inventory remain scoped. Clients cannot choose this authority themselves.
 
 This is proxy enforcement, not independent VPN acceptance. It does not call the

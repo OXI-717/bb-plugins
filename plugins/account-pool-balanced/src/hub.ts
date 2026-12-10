@@ -1,3 +1,4 @@
+import { canReplayCodexResponses, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
@@ -13,7 +14,7 @@ import { RequestJournal, newTrace, observationSchema, type Trace, type Observati
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { NetworkFlights } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
-import { AccountAuthorizationRequiredError } from "./provider-adapter.js";
+import { AccountAuthorizationRequiredError, mountedPathSuffix } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole } from "./project-policy.js";
@@ -148,7 +149,7 @@ interface HubOptions {
   now: () => number;
   drainTimeoutMs: number;
   onAccountsChanged: () => void;
-  onUpstreamError: (provider: PoolProvider, error: unknown, context: { elapsedMs: number; transport: "ipv4" | "default"; stage: "fetch_headers" | "response_body"; requestId?: string; bytesRead?: number; guardReason?: "timeout" | "invalid_decision" | "rpc_failed"; operation: "model" | "auxiliary" }) => void;
+  onUpstreamError: (provider: PoolProvider, error: unknown, context: { elapsedMs: number; transport: "ipv4" | "default"; stage: "fetch_headers" | "response_body" | "egress_connect" | "egress_headers"; egressAttempt?: 1 | 2; requestId?: string; bytesRead?: number; guardReason?: "timeout" | "invalid_decision" | "rpc_failed"; operation: "model" | "auxiliary" }) => void;
 }
 
 interface SelectedAccount {
@@ -176,6 +177,8 @@ interface RoutingAttempt {
 }
 interface UpstreamResult {
   poolRequestId?: string;
+  inspectedCodexResponses: boolean;
+  codexEarlyOverload: CodexSseOverload | null;
   response: Response;
   controller: AbortController;
   release: (outcome?: "complete"|"error"|"canceled") => void;
@@ -823,6 +826,8 @@ export class AccountPoolHub {
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
     let attempt = 0;
+    let overloadReplayUsed = false;
+    const egressRetry = { used: false };
     let lastAccount: string|null = null;
     const distinctAccounts = new Set<string>();
     const result = (response:Response) => {
@@ -893,8 +898,8 @@ export class AccountPoolHub {
           this.assertClientCredential(credential ?? null, accountScope);
           return send();
         };
-        const route:AccountRoute=accountScope?{...acquired,prepareScope:requiresClientVpn(accountScope)?acquired.prepareScope:undefined,assertScope,fetch:(ipv4,beforeSend)=>{
-          const send=acquired.fetch(ipv4,beforeSend??admitScoped);
+        const route:AccountRoute=accountScope?{...acquired,prepareScope:requiresClientVpn(accountScope)?acquired.prepareScope:undefined,assertScope,fetch:(ipv4,beforeSend,scoped)=>{
+          const send=acquired.fetch(ipv4,beforeSend??admitScoped,scoped);
           return send===undefined?undefined:async(...args)=>{
             if(requiresClientVpn(accountScope))await acquired.prepareScope?.();
             return send(...args);
@@ -958,7 +963,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {purpose,projectId,family,freeTier,accountScope,credential,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
+              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
@@ -989,6 +994,12 @@ export class AccountPoolHub {
             await this.discardUpstream(upstream, false);
             signal.throwIfAborted();
           }
+          const overload = upstream.codexEarlyOverload;
+          // The hub stop signal prevents new attempts, not delivery of an in-flight response.
+          if (upstream.inspectedCodexResponses && requestLifetime.aborted) {
+            await this.discardUpstream(upstream, false);
+            requestLifetime.throwIfAborted();
+          }
           const { response } = upstream;
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1005,6 +1016,21 @@ export class AccountPoolHub {
             retryAfterSupplied:response.status===429?response.headers.has('retry-after'):null,
             quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
             ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
+          if (overload !== null) {
+            // HTTP status stays truthful. Never count the SSE error as successful use or rebind the route.
+            const now = this.options.now();
+            const alternative = !overloadReplayUsed && !route.assigned && !selected.keepAffinity &&
+              (pinnedRouteAccountId === null || this.options.getSettings().pinnedFailover) &&
+              canReplayCodexResponses(body, new URL(request.url).pathname) &&
+              this.eligibleEntries(adapter.provider,projectId,
+                (await this.options.accounts.list()).filter(account=>candidateIds.has(account.id) && !attempted.has(account.id)),
+                family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
+            if (!alternative || signal.aborted) return result(this.clientResponse(upstream, true));
+            overloadReplayUsed = true;
+            await this.discardUpstream(upstream, false);
+            failure = {status:503,message:"The upstream service rejected the streamed response before output.",headers:{}};
+            break;
+          }
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
@@ -1777,7 +1803,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
   ): Promise<UpstreamResult> {
     const admissionSignal = signal;
@@ -1825,6 +1851,7 @@ export class AccountPoolHub {
     let upstreamStarted = false;
     const openedAt=this.options.now();
     let upstreamStatus:number|null=null;
+    let codexSseOverload: CodexSseOverload | null = null;
     const release = (outcome: "complete"|"error"|"canceled" = "complete") => {
       if (released) return;
       released = true;
@@ -1839,7 +1866,10 @@ export class AccountPoolHub {
       slotRelease();
       // A request held back by the recovery cap can start now.
       if (upstreamStarted && this.recoveryEndsAt(account.id) !== null) this.admissionLimitsChanged();
-      this.observe(trace,{event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),outcome:controller.signal.aborted?'canceled':upstreamStatus===null?'error':outcome,errorClass:controller.signal.aborted?'canceled':(upstreamStatus===null||outcome==='error')?'stream-error':null});
+      const finalOutcome = codexSseOverload !== null ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
+      this.observe(trace,{event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
+        outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
+        ...(codexSseOverload === null ? {} : {codexSseOverload})});
     };
     // A queued downstream chunk can stop pull() indefinitely after disconnect.
     // Abort is terminal even when nobody reads or cancels the response body.
@@ -1868,6 +1898,7 @@ export class AccountPoolHub {
             const waited = await this.admission.waitCooldown(AbortSignal.any([controller.signal, this.stopped.signal]), cooldown, deadline);
             if (waited) {const previous=phase;phase='cooldown';try{await check();}finally{phase=previous;}}
             const started = await this.options.accounts.withSnapshot(accounts => {
+              controller.signal.throwIfAborted();
               this.assertClientCredential(admission.credential ?? null, admission.accountScope);
               if (admission.accountScope) {
                 if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable();
@@ -1881,9 +1912,12 @@ export class AccountPoolHub {
               if ((cooldown() ?? 0) > this.options.now()) return null;
               this.stopped.signal.throwIfAborted();
               this.options.maintenance?.assertAllowed();
-              admission.onDispatch?.();
-              if (!upstreamStarted) { upstreamStarted = true; if (!auxiliary) this.dispatchedByAccount.set(account.id, (this.dispatchedByAccount.get(account.id) ?? 0) + 1); }
-              this.observe(trace,{event:'attempt',attempt,accountId:account.id});
+              if (!upstreamStarted) {
+                admission.onDispatch?.();
+                upstreamStarted = true;
+                if (!auxiliary) this.dispatchedByAccount.set(account.id, (this.dispatchedByAccount.get(account.id) ?? 0) + 1);
+                this.observe(trace,{event:'attempt',attempt,accountId:account.id});
+              }
               if (account.provider === 'claude' && !counting) this.claudeStarts.dispatched(account.id, admission.freeTier ? null : this.options.quotas.get(account.id).heldUntil);
               phase='after-headers';return {response: send()};
             });
@@ -1897,11 +1931,30 @@ export class AccountPoolHub {
       const response = await this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
+          // Claude credentials are scoped to the configured upstream origin.
+          ...(account.provider === "claude" ? { redirect: "error" as const } : {}),
           ...(method === "GET" || method === "HEAD"
             ? {}
             : { body: upstreamBody }),
           signal: controller.signal,
-        },true, admission.accountScope?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission),(error,bytesRead)=>{
+        },true, admission.accountScope?undefined:admit,check,route.fetch(this.requiresIpv4(account.provider), routeAdmission, admission.accountScope && route.assigned ? {
+          reserveRetry: () => {
+            if (admission.egressRetry.used) return false;
+            admission.egressRetry.used = true;
+            return true;
+          },
+          recheck: async () => {
+            phase = 'before-dispatch';
+            await check();
+            await route.prepareScope?.();
+          },
+          onFailure: (error, stage, egressAttempt, elapsedMs) => {
+            this.options.onUpstreamError(account.provider, error, {
+              stage, egressAttempt, elapsedMs: Math.round(elapsedMs), requestId: trace.requestId,
+              transport: 'ipv4', operation: 'model',
+            });
+          },
+        } : undefined),(error,bytesRead)=>{
           this.options.onUpstreamError(account.provider,error,{
             elapsedMs:Math.max(0,this.options.now()-openedAt),transport:this.requiresIpv4(account.provider)?"ipv4":"default",
             stage:"response_body",operation:"model",requestId:trace.requestId,bytesRead,
@@ -1920,7 +1973,14 @@ export class AccountPoolHub {
         try{forwarded=adapter.transformResponse(request,response,controller.signal);}
         catch{controller.abort();void response.body?.cancel().catch(()=>undefined);throw new UpstreamConnectionError('Invalid provider response');}
       }
-      return { response:forwarded, controller, release, ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}) };
+      const inspected = account.provider === 'codex' && mountedPathSuffix(request, 'v1/') === 'responses'
+        ? await inspectCodexSse(forwarded, { onOverload: code => { codexSseOverload ??= code; } })
+        : null;
+      return {
+        response: inspected?.response ?? forwarded, controller, release,
+        inspectedCodexResponses: inspected !== null, codexEarlyOverload: inspected?.overload ?? null,
+        ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}),
+      };
     } catch (error) {
       release();
       throw error;

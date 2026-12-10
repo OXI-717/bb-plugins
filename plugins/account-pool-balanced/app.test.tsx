@@ -246,6 +246,48 @@ describe("Account Pool settings", () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(slot.getByText(/Новые сообщения подождут в очереди/)).toBeTruthy();
   });
+  it('shows a definitive missing-updater error without waiting for an operation',async()=>{
+    const start=vi.fn(async()=>({error:'updater-unavailable'}));
+    const slot=render([],{'update.start':start,'update.status':()=>null});
+    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
+    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
+    expect((await panel.findByRole('alert')).textContent).toBe('Обновление не запущено. Скрипты обновления недоступны на сервере.');
+    expect(panel.getByRole('button',{name:'Обновить Pooler'}).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('stops checking a lost start reply when status still shows only the previous operation',async()=>{
+    const previous={operationId:'11111111-1111-4111-8111-111111111111',hostId:'host-one',terminalId:'terminal-one',startedAt:1,state:'succeeded'};
+    const start=vi.fn(async()=>{throw new Error('Connection lost');});
+    const slot=render([],{'update.start':start,'update.status':()=>previous});
+    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
+    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
+    await panel.findByText('Сервер не подтвердил запуск обновления. Можно повторить попытку.');
+    expect(panel.getByRole('button',{name:'Обновить Pooler'}).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('follows a newly observed running operation after a lost start reply',async()=>{
+    const operation={operationId:'22222222-2222-4222-8222-222222222222',hostId:'host-one',terminalId:'terminal-two',startedAt:2,state:'running'};
+    const start=vi.fn(async()=>{throw new Error('Connection lost');});
+    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?operation:null});
+    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
+    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
+    await panel.findByText('Подготовка и обновление выполняются. Работа возобновится автоматически.');
+    expect(panel.queryByRole('alert')).toBeNull();
+    expect(panel.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unknown launch locked and clears the lost-reply alert',async()=>{
+    const operation={operationId:'22222222-2222-4222-8222-222222222222',hostId:'host-one',terminalId:null,startedAt:2,state:'unknown'};
+    const start=vi.fn(async()=>{throw new Error('Connection lost');});
+    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?operation:null});
+    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
+    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
+    await panel.findByText(/Не запускайте обновление повторно; проверьте терминал «Pool update»/);
+    expect(panel.queryByRole('alert')).toBeNull();
+    expect(panel.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
+  });
+
   it("explains when the installed Pooler release is already current", async () => {
     const operation = {
       operationId: "11111111-1111-4111-8111-111111111111",

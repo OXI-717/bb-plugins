@@ -41,6 +41,7 @@ export const observationSchema=z.object({
  oauthCode:z.enum(['invalid_grant','invalid_request','invalid_client','unauthorized_client','unsupported_grant_type','invalid_scope']).nullable().optional(),
  clientVersion:z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/).nullable().optional(),
  codexQuota:codexQuotaObservationSchema.optional(),
+ codexSseOverload:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
 }).strip();
 export type Observation=z.infer<typeof observationSchema>;
 export type Trace=Pick<Observation,'requestId'|'provider'|'clientHash'|'projectId'|'threadId'|'model'|'modelFamily'|'clientVersion'>;

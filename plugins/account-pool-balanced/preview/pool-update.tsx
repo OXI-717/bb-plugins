@@ -12,6 +12,8 @@ const content=<main data-bb-plugin="account-pool-balanced" className="space-y-6"
   <PoolUpdateView operation={{...base,state:'succeeded',alreadyCurrent:true}} busy={false} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'unknown'}} busy={true} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={null} busy={true} statusUnavailable error="Не удалось проверить состояние обновления. Запуск пока недоступен." onStart={()=>{}}/>
+  <PoolUpdateView operation={null} busy={false} error="Обновление не запущено. Скрипты обновления недоступны на сервере." onStart={()=>{}}/>
+  <PoolUpdateView operation={null} busy={false} error="Сервер не подтвердил запуск обновления. Можно повторить попытку." onStart={()=>{}}/>
   <PoolSelectedAccounts accounts={[
     {provider:'Codex',account:'long-account-address@example.com'},
     {provider:'Antigravity',account:'Выбирается для сеанса'},

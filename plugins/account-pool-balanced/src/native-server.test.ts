@@ -222,7 +222,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
             legacyCalls+=1;
             const input=request.input as {hostId:string};
             if(rpcMode==='legacy-late'){
-              monotonicNow+=2600;
+              monotonicNow+=4600;
               return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:true,reason:'connected'};
             }
             return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:false,reason:'vpn_unavailable'};
@@ -347,6 +347,94 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBloc
   const acquire = () => ({action:'acquire',executorId:executor.id,sessionId:randomUUID()});
   return {host, plugin, cli, post, maintenance, acquire, foreign};
 }
+
+it('lets Guard use its V3 budget after enrollment without renewing an unverified active lease',async()=>{
+  let now=1_800_000_000_000;
+  let monotonicNow=0;
+  let enrollmentMs=0;
+  let guardMs=0;
+  let decision={allowed:true,temporary:false,reason:'connected'};
+  const f=await upgradeFixture(()=>now,async()=>{monotonicNow+=enrollmentMs;});
+  const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
+  const guard=vi.fn(async(request:{method:string;input:unknown})=>{
+    expect(request.method).toBe('networkDecisionV3');
+    const {hostId,checkId}=request.input as {hostId:string;checkId:string};
+    monotonicNow+=guardMs;
+    return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,...decision};
+  });
+  f.host.harness.sdk.stub('plugins.callRpc',guard);
+  try {
+    expect((await f.cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
+    const acquired=await f.post(f.acquire());
+    expect(acquired.status).toBe(200);
+    const {leaseId,ttlMs}=await acquired.json();
+    const poll=()=>f.post({action:'poll',leaseId});
+    const expectLease=async(state:string,deadline:number)=>{
+      const status=await f.cli('native','status','--json');
+      expect(JSON.parse(status.stdout).leases).toMatchObject([{id:leaseId,state,deadline}]);
+    };
+
+    enrollmentMs=1200;
+    guardMs=2499;
+    now+=5000;
+    const renewed=await poll();
+    expect(renewed.status).toBe(200);
+    const deadline=now+ttlMs;
+    await expectLease('active',deadline);
+
+    now+=5000;
+    guardMs=0;
+    decision={allowed:false,temporary:false,reason:'manual_block'};
+    const blocked=await poll();
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toEqual({error:'native-guard-blocked'});
+    await expectLease('active',deadline);
+
+    guardMs=2500;
+    decision={allowed:false,temporary:true,reason:'timeout'};
+    const timedOut=await poll();
+    expect(timedOut.status).toBe(503);
+    expect(await timedOut.json()).toEqual({error:'native-guard-unavailable'});
+    expect(timedOut.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    await expectLease('active',deadline);
+
+    guardMs=3300;
+    decision={allowed:true,temporary:false,reason:'connected'};
+    const stale=await poll();
+    expect(stale.status).toBe(503);
+    expect(stale.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    await expectLease('active',deadline);
+
+    now=deadline;
+    guardMs=0;
+    const expired=await poll();
+    expect(expired.status).toBe(409);
+    expect(await expired.json()).toEqual({error:'native-stop-unconfirmed'});
+    await expectLease('uncertain',deadline);
+  } finally {clock.mockRestore();await f.host.harness.lifecycle.dispose();}
+});
+
+it('requires Pooler enrollment even when the native Guard policy allows outside scope',async()=>{
+  const f=await upgradeFixture();
+  const guard=vi.fn(async(request:{input:unknown})=>{
+    const {hostId,checkId}=request.input as {hostId:string;checkId:string};
+    return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:true,temporary:false,reason:'outside_scope'};
+  });
+  f.host.harness.sdk.stub('plugins.callRpc',guard);
+  try {
+    expect((await f.cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
+    const admitted=await f.post(f.acquire());
+    expect(admitted.status).toBe(200);
+    const {leaseId}=await admitted.json();
+    guard.mockClear();
+    f.host.harness.sdk.stub('hosts.list',async()=>[]);
+    const refused=await f.post({action:'poll',leaseId});
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({error:'native-guard-unavailable'});
+    expect(refused.headers.get('x-bb-native-guard-failure')).toBe('rpc_failed');
+    expect(guard).not.toHaveBeenCalled();
+  } finally {await f.host.harness.lifecycle.dispose();}
+});
 
 it.each(['acquire','poll'])('uses Guard enabled during enrollment before native %s',async action=>{
   let waitForEnrollment:Promise<void>|undefined;

@@ -13,7 +13,7 @@ const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const counters = z.object({
   requests: count, firstDispatches: count, attempts: count, upstreamResponses: count, upstream429: count,
   upstreamAuthErrors: count, upstream5xx: count, localHeld429: count,
-  upstream503: count.default(0), accountSwitches: count.default(0), accountSwitchSuccesses: count.default(0),
+  upstream503: count.default(0), codexSseOverloads: count.default(0), accountSwitches: count.default(0), accountSwitchSuccesses: count.default(0),
   authRefreshes: count.default(0), authRefreshSucceeded: count.default(0), authRefreshTransient: count.default(0),
   authRefreshRejected: count.default(0), authRefreshFailed: count.default(0), lastUpstream503At: count.default(0), lastAuthRefreshFailureAt: count.default(0),
   queueWaits: count, queueFailures: count, queueWaitMs: count,
@@ -129,6 +129,7 @@ export class TrafficHistory {
       inc('queueWaitMs', Math.floor(r.durationMs ?? 0));
     }
     if (r.event === 'stream-end') {
+      if (r.provider === 'codex' && r.codexSseOverload !== undefined) inc('codexSseOverloads');
       inc('streamEnds'); inc('streamMs', Math.floor(r.durationMs ?? 0));
       if (r.outcome === 'error') inc('streamErrors');
       if (r.outcome === 'canceled') inc('streamCanceled');
