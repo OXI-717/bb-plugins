@@ -19,5 +19,17 @@ export function setupCatalog(bb:BbPluginApi,readPanel:()=>Promise<PanelEntry[]>,
   return client.call('jiraEnv',{path,prefix},{hostId:catalogHost,timeoutMs:20000,signal:AbortSignal.any([abort.signal,AbortSignal.timeout(15000)])});
  }
  bb.rpc.register(catalogContract,{catalogCheck:async({projectId})=>{const report=await check();return projectId?{...report,findings:report.findings.filter(f=>f.projectIds.includes(projectId))}:report;}});
- return {check,jiraEnv};
+ async function rules(projectId:string){
+  const {catalogHost}=await settings.get();
+  const project=await bb.sdk.projects.get({projectId});
+  const path=rulesSource(project,projectId,catalogHost);
+  return client.call('rulesInspect',{path},{hostId:catalogHost,timeoutMs:30000,signal:abort.signal});
+ }
+ return {check,jiraEnv,rules};
+}
+
+export function rulesSource(project:{id:string;sources:readonly {hostId:string;path:string}[]},projectId:string,catalogHost:string){
+  const sources=project.sources.filter(s=>s.hostId===catalogHost);
+  if(!catalogHost || project.id!==projectId || sources.length!==1)throw Error('Нужен один источник проекта на выбранном хосте');
+  return sources[0]!.path;
 }
