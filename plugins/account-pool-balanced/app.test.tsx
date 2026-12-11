@@ -150,6 +150,8 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     devinUpstreamBaseUrl: "https://server.codeium.com",
     grokUpstreamBaseUrl: "https://api.x.ai/v1",
     maxConcurrentRequestsPerAccount: 2,
+    codexScopedReplayProjectId: null,
+    codexScopedReplayWindowMs: 0,
     claudeRequestStartIntervalMs: 0,
     nativeQuotaRefreshSeconds: 210,
     switchThreshold: 0.98,

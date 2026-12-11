@@ -230,3 +230,23 @@ must be replaced at the provider; signing in again does not renew them.
 
 Antigravity uses the native GenAI gateway protocol, not Chat Completions or Responses.
 See [central Antigravity login and client contract](antigravity.md).
+
+### Optional scoped Codex Responses overload retry
+
+The default is off. An operator can select one authorized project with
+`bb pool config set codexScopedReplayProjectId <project-id>` and set
+`bb pool config set codexScopedReplayWindowMs 12000` to enable it (0 disables it).
+It applies only to replayable streaming Codex Responses on an assigned external client
+scope. It never uses another account or another egress.
+
+For eligible requests, the gateway holds the initial headers and at most
+16 KiB or 32 chunks of SSE prelude until it sees output, an unrecognized event,
+or the configured deadline. Only a recognized terminal overload in
+`response.failed` before output can trigger one retry. The original slot is
+released before a 2–3 second jittered backoff and fresh admission. The gateway
+does not repeat requests with an existing session/route pin, conversation,
+previous response, stored response, background work or server-side tools. It
+does not retry transport errors or missing/late events. The overall pre-delivery
+budget is 20 seconds, including the backoff. Once committed, normal streaming
+continues without this timer. Confirm client first-byte deadlines and compare
+client-visible completion rates before enabling it for a project.

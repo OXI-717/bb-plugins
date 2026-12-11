@@ -5,7 +5,20 @@ const MAX_WAIT_MS = 300;
 export type CodexSseOverload = 'server_is_overloaded' | 'service_unavailable_error';
 
 type FrameKind = 'metadata' | 'output' | 'stop' | CodexSseOverload;
-type Frame = { kind: FrameKind; output?: boolean };
+type Frame = { kind: FrameKind; output?: boolean; terminal?: boolean; moderation?: boolean };
+const hasKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+
+function isEmptyModerationFrame(value: unknown): boolean {
+  if (!hasKeys(value, ['type', 'response_id', 'sequence_number', 'metadata']) ||
+      typeof value.response_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value.response_id) ||
+      typeof value.sequence_number !== 'number' || !Number.isSafeInteger(value.sequence_number) || value.sequence_number < 0 ||
+      !hasKeys(value.metadata, ['openai_chatgpt_moderation_metadata'])) return false;
+  const moderation = value.metadata.openai_chatgpt_moderation_metadata;
+  const keys = ['generation', 'prompt', 'tool_call', 'tool_response'];
+  return hasKeys(moderation, keys) && keys.every(key => hasKeys(moderation[key], []));
+}
 
 function frameKind(frame: string): Frame {
   let event: string | undefined;
@@ -23,13 +36,14 @@ function frameKind(frame: string): Frame {
     if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
       return { kind: Array.isArray(value.response?.output) && !value.response.output.length && value.response.error == null ? 'metadata' : 'stop' };
     }
+    if (type === 'response.metadata' && isEmptyModerationFrame(value)) return { kind: 'metadata', moderation: true };
     if (typeof type === 'string' && (type.startsWith('response.output_') ||
       type.startsWith('response.content_part.') || type.startsWith('response.function_call_arguments.'))) return { kind: 'output' };
     const output = type === 'response.failed' && value.response?.output != null &&
       (!Array.isArray(value.response.output) || value.response.output.length > 0);
     const error = type === 'response.failed' ? value.response?.error : type === 'error' ? value.error ?? value : null;
     for (const code of [error?.code, error?.type]) {
-      if (code === 'server_is_overloaded' || code === 'service_unavailable_error') return { kind: code, output };
+      if (code === 'server_is_overloaded' || code === 'service_unavailable_error') return { kind: code, output, terminal: type === 'response.failed' };
     }
   } catch { /* An unknown frame may represent output, so never retry past it. */ }
   return { kind: 'stop' };
@@ -69,7 +83,7 @@ function frameScanner(onFrame: (frame: Frame) => void) {
   };
 }
 
-type Options = { maxWaitMs?: number; onOverload?: (code: CodexSseOverload) => void };
+type Options = { maxWaitMs?: number; requireFailedEvent?: boolean; onOverload?: (code: CodexSseOverload) => void };
 
 /** Observe throughout delivery. Only the bounded peek can authorize a replay;
  * the forwarding stream owns the reader, including any pending read. */
@@ -88,16 +102,24 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   let pending: ReturnType<typeof reader.read> | undefined;
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS;
   const deadline = performance.now() + maxWaitMs;
-  const feed = frameScanner(({ kind, output }) => {
-    if (kind === 'metadata') return;
-    if ((kind === 'server_is_overloaded' || kind === 'service_unavailable_error') && !seenOverload) {
-      seenOverload = true;
-      if (mayReplay && !output && performance.now() < deadline) overload = kind;
-      try { options.onOverload?.(kind); } catch { /* Diagnostics cannot change delivery. */ }
+  const feed = frameScanner(({ kind, output, terminal, moderation }) => {
+    if (kind === 'metadata' && (!moderation || options.requireFailedEvent)) return;
+    if (kind === 'server_is_overloaded' || kind === 'service_unavailable_error') {
+      if (!seenOverload) {
+        seenOverload = true;
+        try { options.onOverload?.(kind); } catch { /* Diagnostics cannot change delivery. */ }
+      }
+      if (mayReplay && !output && performance.now() < deadline) {
+        if (options.requireFailedEvent && !terminal) return;
+        overload = kind;
+      }
+    } else if (options.requireFailedEvent) {
+      // If the same read contains non-metadata after a terminal error, it is ambiguous.
+      overload = null;
     }
     mayReplay = false;
   });
-  const scan = (chunk: Uint8Array) => { if (!seenOverload) feed(chunk); };
+  const scan = (chunk: Uint8Array) => { if (!seenOverload || (options.requireFailedEvent && (mayReplay || overload !== null))) feed(chunk); };
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const wait = mayReplay ? new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); }) : null;
   try {
@@ -141,12 +163,12 @@ export async function inspectCodexSse(response: Response, options: Options = {})
 }
 
 /** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
-export function canReplayCodexResponses(body: Uint8Array, endpoint: string): boolean {
+export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false): boolean {
   if (!endpoint.endsWith('/v1/responses')) return false;
   try {
     const value = JSON.parse(new TextDecoder().decode(body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-      value.previous_response_id == null && value.conversation == null && value.store === false &&
+      (!requireStreaming || value.stream === true) && value.previous_response_id == null && value.conversation == null && value.store === false &&
       value.background !== true && (value.tools == null ||
         (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => tool?.type === 'function')));
   } catch { return false; }
