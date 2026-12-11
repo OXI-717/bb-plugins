@@ -510,6 +510,8 @@ describe("Account Pool config schema", () => {
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
+      codexScopedReplayWindowMs: 0,
+      codexScopedReplayProjectId: null,
       claudeRequestStartIntervalMs: 0,
       nativeQuotaRefreshSeconds: 210,
       busyOverflow: true,
@@ -531,6 +533,7 @@ describe("Account Pool config schema", () => {
         anthropicUpstreamBaseUrl: "ftp://example.com",
       }).success,
     ).toBe(false);
+    expect(accountPoolConfigSetInputSchema.safeParse({ codexScopedReplayWindowMs: 12_001 }).success).toBe(false);
     expect(
       accountPoolConfigSetInputSchema.safeParse({ switchThreshold: 0 }).success,
     ).toBe(false);
@@ -628,6 +631,8 @@ describe("Account Pool plugin", () => {
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
+      codexScopedReplayWindowMs: 0,
+      codexScopedReplayProjectId: null,
       claudeRequestStartIntervalMs: 0,
       nativeQuotaRefreshSeconds: 210,
       busyOverflow: true,
@@ -658,6 +663,15 @@ describe("Account Pool plugin", () => {
       "https://grok.example/v1",
     ]);
     expect(grokSet.exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli([
+      "config", "set", "codexScopedReplayProjectId", "proj_fixture",
+    ])).exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli([
+      "config", "set", "codexScopedReplayWindowMs", "12000",
+    ])).exitCode).toBe(0);
+    expect(await host.harness.behavior.callRpc("config.get", null)).toMatchObject({
+      codexScopedReplayProjectId: "proj_fixture", codexScopedReplayWindowMs: 12_000,
+    });
     expect(grokSet.stdout).toContain("grokUpstreamBaseUrl: https://grok.example/v1");
   });
 

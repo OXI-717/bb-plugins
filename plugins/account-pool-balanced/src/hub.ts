@@ -806,8 +806,18 @@ export class AccountPoolHub {
     credential?:string|null,
     ruleRetry = false,
   ): Promise<Response> {
-    const requestLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
-    const signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
+    const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
+    let requestLifetime = parentLifetime;
+    let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
+    const deliveryDeadline = performance.now() + 20_000;
+    const deliveryTimeout = new AbortController();
+    let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let replayTarget: string | null = null;
+    const assertReplayEnabled = () => {
+      const config = this.options.getSettings();
+      if (config.codexScopedReplayWindowMs === 0 || config.codexScopedReplayProjectId !== projectId)
+        throw new ClientPolicyDenied();
+    };
     const attempted = new Set<string>();
     const routing: RoutingAttempt = {
       binding: null,
@@ -884,12 +894,16 @@ export class AccountPoolHub {
       if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
       const pinnedRouteAccountId=effectiveManualId??persistedRouteAccountId;
       if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose));
-      while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
+      routeLoop: while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();
         this.options.maintenance?.assertAllowed();
+        if (replayTarget !== null) {
+          this.assertClientCredential(credential ?? null, accountScope);
+          assertReplayEnabled();
+        }
         const selected = await this.select(
           adapter.provider,
-          candidateIds,
+          replayTarget === null ? candidateIds : new Set([replayTarget]),
           attempted,
           family,
           affinityKey,
@@ -905,7 +919,7 @@ export class AccountPoolHub {
           routeSessionKey,
           deferredByRule,
         );
-        if (selected === null && deferredByRule.length > 0) {
+        if (selected === null && replayTarget === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
           for (const accountId of deferredByRule.splice(0)) { candidateIds.add(accountId); widenedByRule.add(accountId); }
           continue;
@@ -983,8 +997,12 @@ export class AccountPoolHub {
           }
           continue;
         }
-        const assertModelRule = model === null ? undefined : (current: readonly Account[]) => {
-          if (modelRuleConflict(resolveModelRules(model, ruleAccounts(current)), selected.account.id, ruleFallbackActive) !== null) throw new ModelRulesChanged();
+        const assertModelRule = model === null && replayTarget === null ? undefined : (current: readonly Account[]) => {
+          if (replayTarget !== null) assertReplayEnabled();
+          if (model === null) return;
+          const rules = resolveModelRules(model, ruleAccounts(current));
+          if ((replayTarget !== null && rules.pinned.length > 0) ||
+              modelRuleConflict(rules, selected.account.id, ruleFallbackActive) !== null) throw new ModelRulesChanged();
         };
         let authRetried = false;
         let paced = false;
@@ -999,8 +1017,23 @@ export class AccountPoolHub {
           attempt++;
           let switched = false;
           const attemptStartedAt=this.options.now();
+          const attemptStartedMonotonic = performance.now();
+          const replayConfig = this.options.getSettings();
+          const scopedWindow = projectId !== null && projectId === replayConfig.codexScopedReplayProjectId && attempt === 1 && adapter.provider === 'codex' && accountScope !== undefined &&
+            route.assigned && routeSessionKey === null && pinnedRouteAccountId === null && !selected.keepAffinity &&
+            !request.headers.has('x-codex-turn-state') &&
+            rulePinned.length === 0 && canReplayCodexResponses(body, new URL(request.url).pathname, true)
+            ? replayConfig.codexScopedReplayWindowMs : 0;
+          if (scopedWindow > 0) {
+            const remaining = deliveryDeadline - performance.now();
+            if (remaining <= 0) deliveryTimeout.abort();
+            else deliveryTimer = setTimeout(() => deliveryTimeout.abort(), remaining);
+            requestLifetime = AbortSignal.any([parentLifetime, deliveryTimeout.signal]);
+            signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
+            signal.throwIfAborted();
+          }
           try {
-            upstream = await this.fetchUpstream(
+            const opening = this.fetchUpstream(
               request,
               parsed.forAccount(selected.account, secret),
               selected.account,
@@ -1014,7 +1047,10 @@ export class AccountPoolHub {
                 distinctAccounts.add(selected.account.id);
               }},
               signal, requestLifetime,
+              scopedWindow > 0 ? { deadline: Math.min(deliveryDeadline, attemptStartedMonotonic + scopedWindow) } :
+                replayTarget !== null ? { deadline: performance.now() } : undefined,
             );
+            upstream = deliveryTimer === undefined ? await opening : await abortable(opening, signal);
           } catch (error) {
             if (pacing !== null) {
               this.releasePacing(selected.account.id, pacing);
@@ -1060,6 +1096,21 @@ export class AccountPoolHub {
             retryAfterSupplied:response.status===429?response.headers.has('retry-after'):null,
             quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
             ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
+          if (overload !== null && scopedWindow > 0) {
+            const backoffMs = 2_000 + Math.floor(Math.random() * 1_001);
+            // Require enough time for backoff and another admission before committing to replay.
+            if (signal.aborted || performance.now() + backoffMs + 1_000 >= deliveryDeadline)
+              return result(this.clientResponse(upstream, true));
+            await this.discardUpstream(upstream, false);
+            replayTarget = selected.account.id;
+            attempted.delete(replayTarget);
+            failure = { status: 503, message: 'The upstream service rejected the streamed response before output.', headers: {} };
+            await waitForDelay(backoffMs, signal);
+            signal.throwIfAborted();
+            // The normal route loop reacquires the route, current credential and admission.
+            continue routeLoop;
+          }
+          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true));
           if (overload !== null) {
             // HTTP status stays truthful. Never count the SSE error as successful use or rebind the route.
             const now = this.options.now();
@@ -1211,7 +1262,7 @@ export class AccountPoolHub {
           return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
         }
         // OAuth recovery may retry only the selected account on its assigned route.
-        if (route.assigned && authRetried) break;
+        if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
       }
       signal.throwIfAborted();
       if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
@@ -1228,8 +1279,10 @@ export class AccountPoolHub {
     } catch (error) {
       if (maintenanceSignal?.aborted) return result(this.errorResponse(adapter,request,503,"Account Pooler is paused for maintenance.",{"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"}));
       if (error instanceof PoolMaintenanceError) return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code,"retry-after":"30"}));
+      if (deliveryTimeout.signal.aborted && !parentLifetime.aborted)
+        return result(this.errorResponse(adapter, request, 504, 'Scoped Codex response deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
-        if (!ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true);
+        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true);
         return result(this.errorResponse(adapter, request, 503,
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
@@ -1252,6 +1305,8 @@ export class AccountPoolHub {
           : "Account Pooler stopped accepting requests.",
         {"x-bb-pool-error":request.signal.aborted?"POOL_REQUEST_CANCELED":"POOL_SHUTTING_DOWN"},
       ));
+    } finally {
+      clearTimeout(deliveryTimer);
     }
   }
 
@@ -1867,6 +1922,7 @@ export class AccountPoolHub {
     trace: Trace, attempt: number, route:AccountRoute,
     admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
+    scopedPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
     const admissionSignal = signal;
     const deadline = admission.deadline;
@@ -2038,7 +2094,13 @@ export class AccountPoolHub {
         catch{controller.abort();void response.body?.cancel().catch(()=>undefined);throw new UpstreamConnectionError('Invalid provider response');}
       }
       const inspected = account.provider === 'codex' && mountedPathSuffix(request, 'v1/') === 'responses'
-        ? await inspectCodexSse(forwarded, { onOverload: code => { codexSseOverload ??= code; } })
+        ? await inspectCodexSse(forwarded, {
+            ...(scopedPrelude ? {
+              requireFailedEvent: true,
+              maxWaitMs: Math.max(0, scopedPrelude.deadline - performance.now()),
+            } : {}),
+            onOverload: code => { codexSseOverload ??= code; },
+          })
         : null;
       return {
         response: inspected?.response ?? forwarded, controller, release,

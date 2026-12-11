@@ -108,3 +108,54 @@ describe('Codex Responses prefix', () => {
     expect(safe({ store: false }, '/v1/responses/compact')).toBe(false);
   });
 });
+
+describe('scoped replay prelude', () => {
+  const emptyModeration = { generation: {}, prompt: {}, tool_call: {}, tool_response: {} };
+  const meta = (moderation = emptyModeration) => event('response.metadata', {
+    response_id: 'resp_fixture', sequence_number: 2,
+    metadata: { openai_chatgpt_moderation_metadata: moderation },
+  });
+  const strict = { maxWaitMs: 12_000, requireFailedEvent: true };
+  it('accepts the exact empty metadata and waits for response.failed, not a precursor error', async () => {
+    const prelude = created + meta() + overload;
+    const out = await inspectCodexSse(stream(prelude, failed), strict);
+    expect(out.overload).toBe('service_unavailable_error');
+    expect(await out.response.text()).toBe(prelude + failed);
+    const incomplete = await inspectCodexSse(stream(prelude), strict);
+    expect(incomplete.overload).toBeNull();
+    expect(await incomplete.response.text()).toBe(prelude);
+  });
+  it.each([
+    meta({ ...emptyModeration, tool_call: { result: true } }),
+    event('response.metadata', { metadata: {}, response_id: 'resp_fixture', sequence_number: 2 }),
+    event('response.reasoning_summary_text.delta', { delta: 'fixture' }),
+    event('response.function_call_arguments.delta', { delta: '{}' }),
+    delta,
+    event('unknown.fixture', {}),
+  ])('does not replay past a non-allowlisted prefix', async prefix => {
+    const out = await inspectCodexSse(stream(created + prefix + overload + failed), strict);
+    expect(out.overload).toBeNull();
+    expect(await out.response.text()).toBe(created + prefix + overload + failed);
+  });
+  it.each([[Array.from({ length: 32 }, () => ': fixture\n\n')], [[':' + 'x'.repeat(16 * 1024) + '\n\n']]])(
+    'hands off a prefix that exhausted the size or read limit', async (chunks) => {
+      const out = await inspectCodexSse(stream(...chunks, failed), strict);
+      expect(out.overload).toBeNull();
+      expect(await out.response.text()).toBe(chunks.join('') + failed);
+    },
+  );
+  it('never retries a failure arriving after twelve seconds of silence', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const pending = inspectCodexSse(new Response(new ReadableStream<Uint8Array>({
+        start(c) { source = c; c.enqueue(encoder.encode(created + meta())); },
+      }), { headers }), strict);
+      await vi.advanceTimersByTimeAsync(12_000);
+      const out = await pending;
+      source.enqueue(encoder.encode(overload + failed)); source.close();
+      expect(out.overload).toBeNull();
+      expect(await out.response.text()).toBe(created + meta() + overload + failed);
+    } finally { vi.useRealTimers(); }
+  });
+});
