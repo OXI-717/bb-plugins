@@ -253,6 +253,15 @@ records the first allowlisted `codexSseOverload` code
 (`server_is_overloaded` or `service_unavailable_error`). Hourly history counts
 it once in `codexSseOverloads` and `streamErrors`, not in HTTP 503 or 5xx.
 
+The optional hourly `codexOverloads` array breaks down this same count by
+allowlisted request model and code. History v1 retains up to eight models per
+account-hour and 4,096 detail entries overall. Existing entries continue
+counting at capacity. Expiry and bucket eviction free their slots. If a
+snapshot would exceed 64 MiB, optional details are discarded first. Legacy
+totals and unknown models remain unattributed. The journal never replays
+the event ring into history. See [diagnostics](diagnostics.md) for period
+totals and omitted counts.
+
 Only the bounded prefix peek can enable a retry: before handing off any
 bytes and before output or an unknown event, the hub may make one extra
 attempt on an already eligible alternate account. Stored or previous

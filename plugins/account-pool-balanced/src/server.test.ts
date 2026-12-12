@@ -8451,6 +8451,10 @@ describe('bounded request metadata observations',()=>{
     const event={...trace,at:now,event:'request',attempt:0,accountId:null,status:null,durationMs:null,inFlight:0,accountInFlight:0,retryAfterMs:null,retryAfterSupplied:null,quotaEvidence:null,holdSource:null,heldUntil:null,outcome:null,failover:null,errorClass:null};
     const accountId=(i:number)=>`00000000-0000-4000-8000-${i.toString().padStart(12,'0')}`;
     for(let i=0;i<HISTORY_MAX_ROWS-1;i++)journal.record({...event,accountId:accountId(i)});
+    for(let i=0;i<600;i++)for(let m=0;m<8;m++)journal.record({
+      ...event,event:'stream-end',accountId:accountId(i),status:200,model:'gpt-'+String(m).repeat(60),
+      codexSseOverload:'server_is_overloaded',
+    });
     journal.record({...event,accountId:accountId(HISTORY_MAX_ROWS-1),event:'upstream',status:429});
     // Evict even this last raw failure, while retaining its long-term bucket outside the first detail page.
     for(let i=0;i<2049;i++)journal.record({...event,accountId:accountId(0),event:'hold'});
@@ -8463,6 +8467,11 @@ describe('bounded request metadata observations',()=>{
       expect(bytes).toBeLessThanOrEqual(1048576);
       return JSON.parse(reply.stdout);
     };
+    const utc=(ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const hour=Math.floor(now/3600000)*3600000;
+    const diagnostics=await read(['diagnostics','--from',utc(hour),'--to',utc(hour+3600000),'--compare-previous','--json']);
+    expect(diagnostics.codexOverloads).toHaveLength(512);
+    expect(diagnostics.codexOverloadCoverage).toMatchObject({total:4800,omitted:4288});
     const observations=await read(['observations','--json']);
     expect(observations.providers[0].upstream429).toBe(0);
     expect(observations.history).not.toHaveProperty('rows');
@@ -9914,6 +9923,12 @@ describe('Codex Responses early overload recovery', () => {
       expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
     ]);
     expect(JSON.stringify(rows)).not.toContain('synthetic details');
+    const hour = Math.floor(rows[0]!.at/3600000)*3600000;
+    const utc = (ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const report = await t.fixture.host.harness.behavior.runCli(['diagnostics','--from',utc(hour),'--to',utc(hour+7200000),'--json']);
+    expect(JSON.parse(report.stdout).codexOverloads).toEqual([expect.objectContaining({
+      accountId:t.fixture.account.id,model:'gpt-5.3-codex',server_is_overloaded:1,service_unavailable_error:0,
+    })]);
   });
 
   it.each([true, false])("honors a model pin fallback of %s during replay-safe overload recovery", async fallback => {

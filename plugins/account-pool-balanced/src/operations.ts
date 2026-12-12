@@ -359,6 +359,7 @@ export class PoolOperations {
     const first=this.hub.trafficDiagnostics(from,to);
     const observations=this.hub.observations(2048);
     const status=await this.hub.status();
+    const {fresh,limitations}=summarizeDiagnostics({from,to},[],'rows' in observations?observations.rows:[]);
     return {
       schema:'bb-account-pool/diagnostics/1',period:{from,to},
       collectedAt:Date.now(),
@@ -377,7 +378,9 @@ export class PoolOperations {
       }:{unavailable:true},
       accounts:status.accounts.map(a=>({id:a.id,provider:a.provider,enabled:a.enabled,status:a.status,
         eligible:a.eligible,inFlight:a.inFlight,queuedRequests:a.queuedRequests,concurrencyLimit:a.concurrencyLimit})),
-      ...summarizeDiagnostics({from,to},[],'rows' in observations?observations.rows:[]),
+      fresh,limitations,
+      codexOverloads:'history' in first?first.codexOverloads:[],
+      codexOverloadCoverage:'history' in first?first.codexOverloadCoverage:{unavailable:true},
       history:'history' in first?first.history:[],
     };
   }
