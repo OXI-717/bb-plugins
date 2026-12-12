@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import path from 'node:path';
+import { homedir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 
 const kimi = ['kimi', 'OXI_KIMI_BASE_URL', 'KIMI_API_KEY', ['messages', 'messages/count_tokens']];
@@ -96,6 +97,15 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const env = { ...process.env, [keyVar]: localKey, [urlVar]: 'http://127.0.0.1:' + server.address().port + '/v1' };
+  if (mount === 'opencode-go') {
+    // OpenCode can prefer a saved connection over the launch key. Keep its
+    // session database across launches without importing interactive logins.
+    const data = env.XDG_DATA_HOME || path.join(homedir(), '.local', 'share');
+    if (!path.isAbsolute(data)) refuse();
+    env.XDG_DATA_HOME = path.join(data, 'bb-pool-opencode-go');
+  }
+  // Refuse duplicated credentials (for example in inherited inline config).
+  if ([cli, ...args, ...Object.values(env)].some(value => value?.includes(token))) refuse();
   const child = spawn(cli, args, { env, stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => child.kill(signal));

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -41,17 +41,27 @@ it.each(routes)('isolates %s credentials across the machine proxy', async (route
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const base = '/api/v1/plugins/account-pool-balanced/http/' + mount + '/v1';
   try {
+    const data = path.join(dir,'data');
+    await mkdir(path.join(data,'opencode'),{recursive:true});
+    await writeFile(path.join(data,'opencode','auth.json'),JSON.stringify({'opencode-go':{type:'api',key:'stale'}}));
     await writeFile(cli, `#!${process.execPath}
 const assert = require('node:assert/strict');
 (async () => {
   assert.deepEqual(process.argv.slice(2), ${JSON.stringify(args)});
   const url = process.env.${urlVar};
   const key = process.env.${keyVar};
+  const data = process.env.XDG_DATA_HOME;
+  const stored = require('node:path').join(data,'opencode','auth.json');
+  if ('${route}' === 'opencode-go') {
+    assert(!require('node:fs').existsSync(stored));
+    assert(require('node:path').isAbsolute(data));
+  } else assert(require('node:fs').existsSync(stored));
   assert(!JSON.stringify([process.env,process.argv]).includes('P'.repeat(43)));
   const headers = ${suffix === 'messages' ? '{"x-api-key":key}' : '{authorization:"Bearer "+key}'};
   const send = (path, h) => fetch(url + path, {method:'POST',headers:h,body:'{}',redirect:'manual'});
   assert.equal((await send('/${suffix}', {})).status,401);
   assert.equal((await send('/${suffix}', {authorization:'Bearer forged'})).status,401);
+  assert.equal((await send('/${suffix}', {authorization:'Bearer '+key,'x-api-key':'stale'})).status,401);
   assert.equal((await send('/${suffix}', {...headers,'x-bb-account-pool-token':'forged'})).status,401);
   assert.equal((await send('/${suffix}?key='+key,headers)).status,400);
   assert.equal((await send('/not-permitted',headers)).status,404);
@@ -62,7 +72,7 @@ const assert = require('node:assert/strict');
 })().catch(() => process.exit(9));
 `, { mode: 0o700 });
     const child = spawn(process.execPath, [launcher, cli, ...args], {
-      env: { PATH: process.env.PATH, BB_SERVER_URL: origin, [keyVar]: token, [urlVar]: origin + base },
+      env: { PATH: process.env.PATH, XDG_DATA_HOME:data, BB_SERVER_URL: origin, [keyVar]: token, [urlVar]: origin + base },
       timeout: 8000,
     });
     let logs = '';
@@ -93,4 +103,16 @@ it('refuses missing credentials and a mismatched bridge before launching the CLI
     expect((await once(child,'close'))[0]).toBe(1);
     expect(logs).toBe('Pool transport configuration refused.\n');
   }
+});
+
+it('refuses to pass a duplicated pool credential in inherited inline config', async()=>{
+  const origin='http://127.0.0.1:1234';
+  const child=spawn(process.execPath,[launcher,path.resolve('missing/opencode-route'),'--pool-only','opencode-go','acp'],{
+    env:{BB_SERVER_URL:origin,OPENCODE_API_KEY:token,OPENCODE_CONFIG_CONTENT:JSON.stringify({key:token}),
+      OXI_OPENCODE_GO_BASE_URL:origin+'/api/v1/plugins/account-pool-balanced/http/opencode-go/v1'},
+  });
+  let logs='';
+  child.stderr.on('data',data=>{logs+=String(data);});
+  expect((await once(child,'close'))[0]).toBe(1);
+  expect(logs).toBe('Pool transport configuration refused.\n');
 });

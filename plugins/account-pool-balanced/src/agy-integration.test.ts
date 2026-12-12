@@ -81,3 +81,22 @@ it('canceled native streams release the account flight and cancel upstream once'
   expect(status.inFlight).toBe(0);expect(canceled).toBe(1);
  });
 });
+
+it('applies project scope to gateway catalog admission',async()=>{
+ const f=await fixture(),api=f.harness.behavior;
+ const send=async(projectId:string|null)=>{
+  const context={hostId:'host-one',projectId,threadId:null} as unknown as Parameters<typeof api.resolveProviderEnv>[1];
+  const env=await api.resolveProviderEnv('acp-agy',context);
+  const token=env.find(entry=>entry.name==='OXI_AGY_POOL_AUTH_TOKEN')?.value;
+  if(typeof token!=='string')throw Error('Missing gateway credential');
+  const response=await api.fetchHttp('GET','/agy/v1beta/models',{headers:{'x-bb-account-pool-token':token}});
+  await response.text();
+  return response.status;
+ };
+ f.requests.length=0;
+ expect(await send(null)).toBe(200);
+ await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'primary'}]}});
+ expect(await send(null)).toBe(403);
+ expect(await send('project-one')).toBe(200);
+ expect(f.requests.filter(r=>r.url.endsWith(':fetchAvailableModels'))).toHaveLength(2);
+});
