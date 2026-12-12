@@ -1208,3 +1208,81 @@ it('includes a 15 second terminal at the configured 12000 setting',async()=>{
     expect(await (await pending).text()).toBe(replayComplete);
   } finally {vi.useRealTimers();}
 });
+
+it('credits a completed non-streaming Responses JSON once without waiting for SSE', async () => {
+  const f = await scopedReplayFixture();
+  const id = f.allowed.id;
+  const json = JSON.stringify({id:'resp_fixture',object:'response',status:'completed',error:null,
+    output:[{type:'message',content:[{type:'output_text',text:'fixture'}]}]});
+  const bytes = new TextEncoder().encode(json);
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    start(c) { source = c; c.enqueue(bytes.slice(0, 3)); },
+  }), {headers:{'content-type':'application/json'}}));
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    const pending = f.send({stream:false});
+    const delivered = vi.fn();
+    void pending.then(delivered);
+    await settleUntil(()=>f.transport.mock.calls.length===1);
+    await vi.advanceTimersByTimeAsync(1);
+    const immediate = delivered.mock.calls.length;
+    expect(f.quotas.successfulRequests(id)).toBe(0);
+    source.enqueue(bytes.slice(3)); source.close();
+    const response = await pending;
+    expect(await response.text()).toBe(json);
+    expect(f.quotas.successfulRequests(id)).toBe(1);
+    expect(immediate).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([undefined,'application/octet-stream','application/json','text/event-stream'])(
+  'uses Responses body semantics for non-stream requests with MIME %s', async mime=>{
+    const f=await scopedReplayFixture();
+    const count=()=>f.quotas.successfulRequests(f.allowed.id);
+    const send=(body:string)=>{
+      f.transport.mockResolvedValueOnce(new Response(new TextEncoder().encode(body),
+        {headers:mime ? {'content-type':mime} : {}}));
+      return f.send({stream:false});
+    };
+    const delta=replayFrame('response.output_text.delta',{delta:'{"status":"completed"}'});
+    for (const body of [delta,delta+replayFailed,'{"status":"failed"}','{"status":"completed","error":{}}',
+      '{"status":"completed"} trailing','{"response":{"status":"completed"}}']) {
+      expect(await (await send(body)).text()).toBe(body);
+      expect(count()).toBe(0);
+    }
+    await (await send('{"status":"completed"}')).body!.cancel();
+    expect(count()).toBe(0);
+    await (await send(' \r\n{\n\n "status": "completed"\n}')).text();
+    expect(count()).toBe(1);
+    await (await send(replayComplete)).text();
+    expect(count()).toBe(2);
+  });
+
+it('accepts a complete JSON document even on a streaming request, and never an aborted or truncated one',async()=>{
+  const f=await scopedReplayFixture();
+  const wire=new TextEncoder().encode('{"status":"completed"}');
+  const count=()=>f.quotas.successfulRequests(f.allowed.id);
+  for (const end of ['abort','truncated','complete']) {
+    let source!:ReadableStreamDefaultController<Uint8Array>;
+    f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(c) { source=c; c.enqueue(wire.slice(0,1)); },
+    }),{headers:{'content-type':'application/octet-stream'}}));
+    const abort=new AbortController();
+    const response=await f.send({}, {}, abort.signal);
+    const reader=response.body!.getReader();
+    expect((await reader.read()).value).toEqual(wire.slice(0,1));
+    source.enqueue(wire.slice(1,end==='truncated' ? -1 : undefined));
+    await reader.read();
+    expect(count()).toBe(0);
+    if (end==='abort') {
+      abort.abort();
+      await reader.cancel();
+    } else {
+      source.close();
+      expect((await reader.read()).done).toBe(true);
+    }
+    expect(count()).toBe(end==='complete'?1:0);
+  }
+  expect(f.transport).toHaveBeenCalledTimes(3);
+});

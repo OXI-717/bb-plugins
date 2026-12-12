@@ -2238,9 +2238,9 @@ export class AccountPoolHub {
       }
       const inspected = responses
         ? await inspectCodexSse(forwarded, {
-            ...(replayPrelude ? {
-              maxWaitMs: Math.max(0, replayPrelude.deadline - performance.now()),
-            } : {}),
+            // Only replay candidates need to delay delivery for a decision.
+            maxWaitMs: replayPrelude ? Math.max(0, replayPrelude.deadline - performance.now()) : 0,
+            onJsonCompleted: ()=>{ completed=true; },
             requestBytes:body.byteLength, signal:controller.signal,
             onEvent: event=>{
               const ms=Math.max(0,this.options.now()-openedAt);

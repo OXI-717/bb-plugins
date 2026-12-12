@@ -26,6 +26,7 @@ const isOutput = (type: unknown) => typeof type === 'string' &&
 type StopReason = 'byte_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal' | 'canceled';
 type Options = {
   maxWaitMs?: number; requestBytes?: number; signal?: AbortSignal;
+  onJsonCompleted?: () => void;
   onOverload?: (code: CodexSseOverload) => void;
   onFailure?: (early:boolean, type?:CodexSseOverload) => void;
   onEvent?: (event: 'output' | 'error' | 'response.failed' | 'response.completed') => void;
@@ -135,7 +136,31 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   // One geometrically grown buffer doubles as frame storage. Never retain a
   // view of the transport's backing store or a promise reaction per read.
   let buffer = new Uint8Array(0), size=0, frame=0, line=0, skipping=false;
+  let format: 'json' | 'sse' | 'oversized' | undefined;
+  function append(bytes: Uint8Array) {
+    const required=size+bytes.length;
+    if (required>buffer.length) {
+      const next=new Uint8Array(Math.min(limit,Math.max(16384,buffer.length*2,required)));
+      next.set(buffer);
+      buffer=next;
+    }
+    buffer.set(bytes,size);
+    size=required;
+  }
   function scan(chunk: Uint8Array, peek: boolean) {
+    // A JSON object cannot begin a Responses event. Hand it off immediately,
+    // but wait for clean EOF before crediting a complete, unambiguous document.
+    if (!format) {
+      const first=chunk.find(byte=>byte!==32 && byte!==9 && byte!==10 && byte!==13);
+      if (first!==undefined) format=first===123 ? 'json' : 'sse';
+    }
+    if (format==='oversized') return;
+    if (format==='json') {
+      commit('unknown_frame');
+      if (chunk.length<=limit-size) append(chunk);
+      else { format='oversized'; buffer=new Uint8Array(0); }
+      return;
+    }
     for (let from=0;from<chunk.length;) {
       const newline=chunk.indexOf(10,from);
       const end=newline<0 ? chunk.length : newline+1;
@@ -146,15 +171,7 @@ export async function inspectCodexSse(response: Response, options: Options = {})
         skipping=true;
         size=frame=line=0;
       }
-      if (!skipping) {
-        if (required>buffer.length) {
-          const next=new Uint8Array(Math.min(limit,Math.max(16384,buffer.length*2,required)));
-          next.set(buffer);
-          buffer=next;
-        }
-        buffer.set(chunk.subarray(from,end),size);
-        size=required;
-      }
+      if (!skipping) append(chunk.subarray(from,end));
       if (newline>=0) {
         const length=skipping ? newline-from : size-line-1;
         const blank=length===0 || length===1 && (skipping ? chunk[from] : buffer[line])===13;
@@ -204,7 +221,8 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   let retained: Uint8Array | undefined = size ? buffer.subarray(0,size) : undefined;
   // Continue observing after commitment. Release the large prefix as soon
   // as the consumer takes it, retaining only an unfinished frame.
-  if (size-frame>64*1024) { skipping=true; frame=line=size; ambiguous=true; }
+  if (format==='json') frame=0;
+  else if (size-frame>64*1024) { skipping=true; frame=line=size; ambiguous=true; }
   buffer=buffer.slice(frame,size);
   line-=frame; size-=frame; frame=0;
   const body=new ReadableStream<Uint8Array>({
@@ -214,7 +232,17 @@ export async function inspectCodexSse(response: Response, options: Options = {})
         const next=overflow ? {done:false,value:overflow} as const :
           ended ? {done:true} as const : await (pending ?? reader.read());
         overflow=undefined; pending=undefined;
-        if (next.done) { reader.releaseLock(); controller.close(); }
+        if (next.done) {
+          if (format==='json' && !options.signal?.aborted) {
+            try {
+              const value=frameJson(buffer.subarray(0,size)) as Record<string,unknown>;
+              if (value.status==='completed' && value.error==null && value.type===undefined &&
+                  (value.object===undefined || value.object==='response')) options.onJsonCompleted?.();
+            } catch { /* Invalid JSON passes through without success credit. */ }
+          }
+          reader.releaseLock();
+          controller.close();
+        }
         else { scan(next.value,false); controller.enqueue(next.value); }
       } catch (error) { reader.releaseLock(); controller.error(error); }
     },
