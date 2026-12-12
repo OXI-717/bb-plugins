@@ -43,6 +43,19 @@ function zeroUsage(value:unknown):boolean {
   return value==null || value===0 || record(value) && Object.values(value).every(zeroUsage);
 }
 
+function inputOnlyUsage(value:unknown):boolean {
+  if (zeroUsage(value)) return true;
+  if (!record(value)) return false;
+  const {input_tokens:input, output_tokens:output, total_tokens:total, input_tokens_details:details, ...rest}=value;
+  const count=(n:unknown):n is number=>typeof n==='number' && Number.isSafeInteger(n) && n>=0;
+  if (!count(input) || output!==0 || !zeroUsage(rest)) return false;
+  if (total!==undefined && (!count(total) || total>input)) return false;
+  if (details==null) return true;
+  if (!record(details)) return false;
+  const {cached_tokens:cached,...other}=details;
+  return (cached===undefined || count(cached) && cached<=input) && zeroUsage(other);
+}
+
 // Replay can stop for an unfamiliar envelope. Health still follows actual
 // generated data, including inline output on a terminal or unknown frame.
 function hasOutput(value:unknown, response=false):boolean {
@@ -51,7 +64,8 @@ function hasOutput(value:unknown, response=false):boolean {
     if (child==null || key==='headers') return false;
     if (response) {
       if (key==='tools' || key==='input' || key==='instructions') return false;
-      if (key==='usage' || key==='tool_usage') return !zeroUsage(child);
+      if (key==='usage') return !inputOnlyUsage(child);
+      if (key==='tool_usage') return !zeroUsage(child);
       if (key==='text' && record(child)) return hasOutput(child);
       if (key==='reasoning' && record(child)) return hasOutput(child) ||
         child.summary!=null && !reasoningMode(child.summary);
@@ -76,9 +90,8 @@ function emptyResponse(r:unknown):boolean {
       r.text.format.type!=='text' && r.text.format.type!=='json_object'))) return false;
   if (r.reasoning!=null && (!record(r.reasoning) || !annotations(r.reasoning) ||
       r.reasoning.summary!=null && !reasoningMode(r.reasoning.summary))) return false;
-  for (const field of ['moderation','tool_usage','usage']) {
-    if (field==='moderation' ? r[field]!=null && !hasKeys(r[field],[]) : !zeroUsage(r[field])) return false;
-  }
+  if (r.moderation!=null && !hasKeys(r.moderation,[])) return false;
+  if (!zeroUsage(r.tool_usage) || !inputOnlyUsage(r.usage)) return false;
   return annotations(r,['output','error','status','text','reasoning','moderation','tool_usage','usage',
     'completed_at','previous_response_id','max_output_tokens','max_tool_calls','tool_choice','parallel_tool_calls','tools']);
 }

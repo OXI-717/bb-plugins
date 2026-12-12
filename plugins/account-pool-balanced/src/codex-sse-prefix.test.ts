@@ -290,3 +290,25 @@ it('rejects conflicting identities, sequence numbers and malformed service maps'
     expect(await result.response.text()).toBe(wire);
   }
 });
+
+it('separates input accounting from generated tokens and tool execution',async()=>{
+  const input={input_tokens:11000,output_tokens:0,total_tokens:11000,input_tokens_details:{cached_tokens:1000}};
+  const error={code:'server_is_overloaded',headers:{}};
+  for(const [usage,tool_usage,early] of [
+    [input,{},true],
+    [{...input,output_tokens_details:{reasoning_tokens:0}},null,true],
+    [{...input,total_tokens:11001},{},false],
+    [{...input,output_tokens:1},{},false],
+    [{...input,output_tokens_details:{reasoning_tokens:1}},{},false],
+    [{...input,input_tokens_details:{cached_tokens:1000,reasoning_tokens:1}},{},false],
+    [input,{calls:1},false],
+    [{input_tokens:11000,total_tokens:11000},{},false],
+  ] as const){
+    const wire=event('response.failed',{response:{output:[],error,usage,tool_usage}});
+    const onFailure=vi.fn();
+    const result=await inspectCodexSse(stream(wire),{onFailure});
+    expect(result.overload).toBe(early?error.code:null);
+    expect(await result.response.text()).toBe(wire);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(early,undefined);
+  }
+});
