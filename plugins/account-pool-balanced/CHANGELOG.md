@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.130
+
+- Count each completed Codex response once, whether it arrives as SSE or JSON (#380). A stream ending without a completion event no longer counts as success.
+- Detect overloads across fragmented SSE frames regardless of the reported content type. Opt-in retries use a bounded buffer and deadline. Scoped clients keep their original account and egress profile version.
+- Use a circuit breaker to avoid overloaded routes. Only authenticated internal threads with portable, unbound text input can switch to an explicit project reserve.
+- Shorten the update pause by running preflight checks before `--pause-sessions` takes effect. Add `--pause-sessions --stop-warm-native` for verified idle shutdown and log phase timings, including the full pause.
+
 ## 0.4.129
 
 - Buffer up to 512 KiB or 64 chunks before output for opt-in Codex overload retries (#378). Default limits are unchanged.
