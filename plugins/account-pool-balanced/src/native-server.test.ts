@@ -58,15 +58,36 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('0');
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
-    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'acquire',executorId:'native-one',sessionId:randomUUID()})});
+    const acquire = {action:'acquire',executorId:'native-one',sessionId:randomUUID()};
+    const machineAuth = {authorization:'Bearer synthetic-bb-machine-credential'};
+    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':token},body:JSON.stringify(acquire),
+    });
     expect(response.status).toBe(200);const lease=await response.json();expect(lease.state).toBe('active');
+    for (const headers of [
+      machineAuth,
+      {...machineAuth,'x-bb-account-pool-token':'synthetic-invalid-pool-token'},
+      {authorization:`Bearer ${token}`,'x-bb-account-pool-token':''},
+      {authorization:`Bearer ${token}`,'x-bb-account-pool-token':`${token}, ${token}`},
+    ]) {
+      const refused=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers,body:JSON.stringify(acquire)});
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({error:'native-unauthorized'});
+    }
+    const poll=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':token},body:JSON.stringify({action:'poll',leaseId:lease.leaseId}),
+    });
+    expect(poll.status).toBe(200);
     expect((await host.harness.behavior.runCli(['bypass','thread-one'])).exitCode).toBe(0);
     for(const input of [{action:'poll',leaseId:lease.leaseId},{action:'acquire',executorId:'native-one',sessionId:randomUUID()}]){
       const bypassed=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify(input)});
       expect(bypassed.status).toBe(403);expect(await bypassed.json()).toEqual({error:'native-thread-bypassed'});
     }
     const foreign=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'foreign',threadId:'thread-foreign'});
-    const denied=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${foreign.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value}`},body:JSON.stringify({action:'poll',leaseId:lease.leaseId})});
+    const foreignToken=foreign.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
+    const denied=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':foreignToken},body:JSON.stringify({action:'poll',leaseId:lease.leaseId}),
+    });
     expect(denied.status).toBe(403);
     expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
     const old=await host.harness.behavior.fetchHttp('GET','/agy/v1beta/models',{headers:{authorization:`Bearer ${token}`}});expect(old.status).toBe(410);

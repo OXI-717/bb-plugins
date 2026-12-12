@@ -37,6 +37,7 @@ import { ExternalClients, combinedTokens } from "./external-clients.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
+  POOL_TOKEN_HEADER,
   type AccountPoolConfigController,
   type PoolProvider,
 } from "./contracts.js";
@@ -652,6 +653,11 @@ export function createAccountPoolPlugin(
           name: "ANTHROPIC_AUTH_TOKEN",
           value: token,
           reason: "Account Pooler hub token for this machine",
+        },
+        {
+          name: "ANTHROPIC_CUSTOM_HEADERS",
+          value: `${POOL_TOKEN_HEADER}: ${token}`,
+          reason: "Preserve pool authentication through the machine proxy",
         },
         {
           name: "ENABLE_TOOL_SEARCH",

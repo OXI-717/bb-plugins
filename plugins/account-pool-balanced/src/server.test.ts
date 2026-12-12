@@ -3158,7 +3158,9 @@ describe("Account Pool plugin", () => {
   });
 
   it("resolves pooled env without a thread for bb model listing", async () => {
+    const forwarded = vi.fn();
     const upstream = await startUpstream(async (request, response) => {
+      forwarded(request.headers["x-bb-account-pool-token"]);
       await readRequestBody(request);
       response.writeHead(200, { "content-type": "application/json" });
       response.end("{}");
@@ -3184,13 +3186,16 @@ describe("Account Pool plugin", () => {
     if (typeof token !== "string") {
       throw new Error("Catalog env omitted the hub token.");
     }
+    const custom = entries.find(entry => entry.name === "ANTHROPIC_CUSTOM_HEADERS");
+    expect(custom?.value).toBe(`x-bb-account-pool-token: ${token}`);
     const response = await fixture.host.harness.behavior.fetchHttp(
       "POST",
       "/v1/messages",
-      { headers: authHeaders(token), body: "{}" },
+      { headers: { ...authHeaders("machine"), "x-bb-account-pool-token": token }, body: "{}" },
     );
     expect(response.status).toBe(200);
     await response.text();
+    expect(forwarded).toHaveBeenCalledWith(undefined);
     expect(await fixture.host.bb.storage.kv.list("routed:")).not.toContain(
       "routed:null",
     );
@@ -3222,6 +3227,11 @@ describe("Account Pool plugin", () => {
         name: "ANTHROPIC_AUTH_TOKEN",
         value: fixture.key,
         reason: "Account Pooler hub token for this machine",
+      },
+      {
+        name: "ANTHROPIC_CUSTOM_HEADERS",
+        value: `x-bb-account-pool-token: ${fixture.key}`,
+        reason: "Preserve pool authentication through the machine proxy",
       },
       {
         name: "ENABLE_TOOL_SEARCH",

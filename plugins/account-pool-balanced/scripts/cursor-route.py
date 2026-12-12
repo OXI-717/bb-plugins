@@ -516,6 +516,12 @@ def run_gateway(executable, argv, env):
                     body = self.rfile.read(length)
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in {
                     "host", "connection", "content-length", "transfer-encoding", "x-bb-cursor-rpc-path"}}
+                # Only mirror a credential supplied by this caller. The local
+                # gateway must never lend its environment token to a peer.
+                pool_header = "x-bb-account-pool-token"
+                authorization = self.headers.get("Authorization", "")
+                if pool_header not in self.headers and authorization.lower().startswith("bearer "):
+                    headers[pool_header] = authorization[7:]
                 if rpc_path == "auth/exchange_user_api_key":
                     path = target.path + "/" + rpc_path
                 else:

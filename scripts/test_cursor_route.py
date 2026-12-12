@@ -96,7 +96,7 @@ sys.stdin.readline()
             def log_message(self, *args):
                 pass
             def do_POST(self):
-                calls.append((self.path, self.headers.get("x-bb-cursor-rpc-path"), self.headers.get("Authorization"), self.rfile.read(int(self.headers["Content-Length"]))))
+                calls.append((self.path, self.headers.get("x-bb-cursor-rpc-path"), self.headers.get("Authorization"), self.headers.get_all("x-bb-account-pool-token"), self.rfile.read(int(self.headers["Content-Length"]))))
                 self.send_response(200)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
@@ -131,8 +131,8 @@ print("PROBE_OK")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), "PROBE_OK")
                 self.assertEqual(calls, [
-                    ("/cursor/rpc", "aiserver.v7.FutureService/NewTool", "Bearer synthetic-hub-token", b"\x00\xffprobe"),
-                    ("/cursor/auth/exchange_user_api_key", None, "Bearer synthetic-hub-token", b"\x00\xffprobe"),
+                    ("/cursor/rpc", "aiserver.v7.FutureService/NewTool", "Bearer synthetic-hub-token", ["synthetic-hub-token"], b"\x00\xffprobe"),
+                    ("/cursor/auth/exchange_user_api_key", None, "Bearer synthetic-hub-token", ["synthetic-hub-token"], b"\x00\xffprobe"),
                 ])
         finally:
             hub.shutdown()
