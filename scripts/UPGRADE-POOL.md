@@ -36,7 +36,7 @@ ranges fail before mutation. An unchanged installed version and SHA return
 - `--interrupt-now`: offer the interruption question immediately if busy.
   The flag itself does not authorize interruption.
 
-Updates require three consecutive idle checks. Status is printed each minute.
+Default idle-only updates require three consecutive idle checks. Status is printed each minute.
 After five minutes, interruption of all remaining pool requests is offered; only
 `yes` or `да` entered on the terminal within a minute confirms it. No answer or
 no terminal means continue waiting up to fifteen minutes, then cancel. Last-used
@@ -83,6 +83,40 @@ independent plugin holds the session queue while the pool itself is reloaded.
 Use `bash scripts/upgrade-pool.sh --pause-sessions --version X.Y.Z` from a separate
 BB machine terminal. Stopping the initiating session must not kill the executor.
 
+The pause path verifies the immutable release and successful tag-push CI
+once. It saves a preliminary online backup and inventory before pausing work.
+Each run has a unique private directory with exclusive `started` and
+`inventory-before.json` receipts. Under the seal, it checks the original
+inventory and configuration and creates the final verified recovery backup.
+It rechecks the mutable tag selection before updating. See `update.log` for
+monotonic phase timings including activation, recovery and the entire hold
+window. Drain budgets do not bound the duration of individual CLI calls,
+backups or BB activation. Recovery remains manual.
+
+### Idle-only warm runtime shutdown
+
+Use `--pause-sessions --stop-warm-native` from an independent terminal for
+an idle window. This combination refuses running work. Under both holds,
+it checks active task leases, provider, session, environment, host, thread
+identity, idle status, queued messages and background work twice. It uses
+only normal thread stop and never sends an idle thread a continuation.
+The next user turn can start cold with the original history. A changed or
+uncertain binding, missing evidence or a 30 second stop deadline aborts
+the operation. There is no atomic compare-and-stop in BB.
+
+The protected warm-status command keeps process bindings in memory for
+the operation. A released lease also needs host confirmation for the saved
+process group or systemd unit and cgroup. When upgrading from 0.4.129,
+use this checkout's updater with the official launcher that verifies backend
+shutdown before releasing its lease. The older CLI exposes no independent
+post-release process check. It supports a single unambiguous active task
+by matching native status and lease views, the thread environment and a
+single new matching release event. Missing evidence, manual attestation
+or a conflicting event prevents activation. Use natural drain if that
+launcher contract cannot be established.
+
+### Active session pause without warm shutdown
+
 After release/server preflight and model-pause API validation, hold new BB
 dispatches across **all projects and hosts** and acquire the model upgrade hold.
 Snapshot active/starting sessions through the unpaginated public threads.listRunning
@@ -92,7 +126,8 @@ sidebar clocks show the reason. No concurrency limits change.
 
 The existing upgrade lock, verified backup, immutable release/source verification,
 settings and post-update checks remain mandatory. Forced pool interruption stays
-disabled; drain is bounded to 90 seconds. Before wait, backup and update, the owned
+disabled. Pause mode seals on the first zero observation within a 15 second
+drain budget. Before wait, backup and update, the owned
 hold must have 15 minutes remaining. Missing/foreign/expiring hold refuses update.
 The model hold parks new authenticated HTTP requests before they start their
 account queue deadline. Requests already admitted can drain. Once model work

@@ -19,7 +19,7 @@ describe('Codex Responses prefix', () => {
     async (error, code) => {
       const expected = ': heartbeat\r\n\r\n' + created + error;
       const out = await inspectCodexSse(stream(expected.slice(0, 27), expected.slice(27, -2), expected.slice(-2)));
-      expect(out.overload).toBe(code);
+      expect(out.overload).toBe(error===failed?code:null);
       expect(await out.response.text()).toBe(expected);
     },
   );
@@ -115,7 +115,7 @@ describe('scoped replay prelude', () => {
     response_id: 'resp_fixture', sequence_number: 2,
     metadata: { openai_chatgpt_moderation_metadata: moderation },
   });
-  const strict = { maxWaitMs: 12_000, requireFailedEvent: true };
+  const strict = { maxWaitMs: 12_000 };
   it('accepts the exact empty metadata and waits for response.failed, not a precursor error', async () => {
     const prelude = created + meta() + overload;
     const out = await inspectCodexSse(stream(prelude, failed), strict);
@@ -137,21 +137,17 @@ describe('scoped replay prelude', () => {
     expect(out.overload).toBeNull();
     expect(await out.response.text()).toBe(created + prefix + overload + failed);
   });
-  it.each([[Array.from({ length: 64 }, () => ': fixture\n\n')], [[':' + 'x'.repeat(512 * 1024) + '\n\n']]])(
-    'hands off a prefix that exhausted the size or read limit', async (chunks) => {
-      const out = await inspectCodexSse(stream(...chunks, failed), strict);
-      expect(out.overload).toBeNull();
-      expect(await out.response.text()).toBe(chunks.join('') + failed);
-    },
-  );
-  it('allows exactly 64 reads and 512 KiB only in the opt-in peek', async () => {
-    const comments = Array.from({length:62},()=>': ok\n\n');
-    const padding = ':' + 'x'.repeat(512 * 1024 - comments.join('').length - failed.length - 3) + '\n\n';
-    for (const options of [{},strict]) {
-      const out = await inspectCodexSse(stream(...comments,padding,failed),options);
-      expect(out.overload).toBe(options === strict ? 'service_unavailable_error' : null);
-      expect(await out.response.text()).toBe(comments.join('') + padding + failed);
+  it.each([': trailing\n\n','data: [DONE]\r\n\r\n'])('accepts a split safe tail %s',async tail=>{
+    for(let i=0;i<tail.length;i++) {
+      const out=await inspectCodexSse(stream(failed+tail.slice(0,i),tail.slice(i)),strict);
+      expect(out.overload).toBe('service_unavailable_error');
     }
+  });
+  it.each(['<html>\n\n','{}\n\n','data: {bad}\n\n',': unsafe\revent: response.output_text.delta\n\n',
+    'data: {"type":"response.created","response":{"output":[1],"output":[]}}\n\n'])('commits ambiguous input %#',async prefix=>{
+    const out=await inspectCodexSse(stream(prefix,failed),strict);
+    expect(out.overload).toBeNull();
+    expect(await out.response.text()).toBe(prefix+failed);
   });
   it.each([
     event('response.failed',{response:{error:{code:'server_is_overloaded'}}}),
@@ -190,7 +186,7 @@ it.each(['response.output_text.delta','response.reasoning.delta','response.funct
       const line = 'event: ' + type + '\r\n';
       const pending = inspectCodexSse(new Response(new ReadableStream<Uint8Array>({
         start(c) { source = c; c.enqueue(encoder.encode(line)); },
-      }),{headers}),{requireFailedEvent:true,maxWaitMs:12000});
+      }),{headers}),{maxWaitMs:12000});
       const delivered = vi.fn();
       void pending.then(delivered);
       await vi.advanceTimersByTimeAsync(1);
@@ -200,3 +196,13 @@ it.each(['response.output_text.delta','response.reasoning.delta','response.funct
     } finally { vi.useRealTimers(); }
   },
 );
+
+it('bounds large requests and hands off a crossing chunk intact',async()=>{
+  const {prefixLimit}=await import('./codex-sse-prefix.js');
+  const mib=1024*1024;
+  expect([0,2*mib,20*mib].map(n=>prefixLimit(n))).toEqual([4*mib,8*mib,16*mib]);
+  const padding=':'+'x'.repeat(4*mib-4)+'\n\n';
+  const out=await inspectCodexSse(stream(padding,failed),{maxWaitMs:12000});
+  expect(out.reason).toBe('byte_limit');
+  expect(await out.response.text()===padding+failed).toBe(true);
+});

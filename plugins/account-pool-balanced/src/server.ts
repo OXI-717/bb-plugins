@@ -549,6 +549,24 @@ export function createAccountPoolPlugin(
     maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers();
     bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
+      warmStatus:async(owner:string)=>{
+        const assertOwner=()=>{
+          const lease=maintenance.status().lease;
+          if (lease?.owner!==owner || lease.upgrade!=='draining') throw Error('Upgrade hold changed');
+        };
+        assertOwner();
+        const status=await nativeSessions.warmStatus(owner,verifyNativeStopped);
+        const leases=await Promise.all(status.leases.map(async row=>{
+          const thread=await bb.sdk.threads.get({threadId:row.threadId,include:'environment'});
+          if (thread.id!==row.threadId || thread.projectId!==row.projectId || thread.providerId!=='acp-agy' ||
+              !('environment' in thread) || thread.environment?.hostId!==row.hostId ||
+              !thread.environmentId || thread.environment.id!==thread.environmentId)
+            throw Error('Native thread binding changed');
+          return {...row,environmentId:thread.environmentId};
+        }));
+        assertOwner();
+        return {...status,leases};
+      },
       status:()=>maintenance.status(),
       acquire:(owner:string)=>maintenance.acquire(owner),
       acquireGraceful:(owner:string)=>maintenance.acquireGraceful(owner),

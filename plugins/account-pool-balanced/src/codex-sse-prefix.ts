@@ -1,13 +1,9 @@
-const MAX_BYTES = 16 * 1024;
-const MAX_CHUNKS = 32;
-const REPLAY_BYTES = 512 * 1024;
-const REPLAY_CHUNKS = 64;
-const MAX_WAIT_MS = 300;
+import { isUtf8 } from 'node:buffer';
+import { frameJson } from './codex-frame-json.js';
 
+const MiB = 1024 * 1024;
+export const prefixLimit = (requestBytes = 0) => Math.min(16 * MiB, Math.max(4 * MiB, 4 * requestBytes));
 export type CodexSseOverload = 'server_is_overloaded' | 'service_unavailable_error';
-
-type FrameKind = 'metadata' | 'output' | 'stop' | CodexSseOverload;
-type Frame = { kind: FrameKind; output?: boolean; terminal?: boolean; moderation?: boolean };
 const hasKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -27,209 +23,252 @@ const preludeEvents = new Set(['response.created', 'response.in_progress', 'resp
 const isOutput = (type: unknown) => typeof type === 'string' &&
   /^response\.(output_|content_part\.|function_call_arguments\.|reasoning|[a-z_]*tool_call)/.test(type);
 
-function frameKind(frame: string, strict: boolean): Frame {
-  let event: string | undefined;
-  const data: string[] = [];
-  const lines = frame.split(/\r?\n/).filter(line => line && line !== '\r');
-  for (const line of lines) {
-    if (line.startsWith('event:')) {
-      if (event !== undefined) return { kind:'stop' };
-      event = line.slice(6).trim();
-    } else if (!line.startsWith('data:') && !line.startsWith(':')) return { kind:'stop' };
-    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+type StopReason = 'byte_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal' | 'canceled';
+type Options = {
+  maxWaitMs?: number; requestBytes?: number; signal?: AbortSignal;
+  onJsonCompleted?: () => void;
+  onOverload?: (code: CodexSseOverload) => void;
+  onFailure?: (early:boolean, type?:CodexSseOverload) => void;
+  onEvent?: (event: 'output' | 'error' | 'response.failed' | 'response.completed') => void;
+};
+type Kind = 'metadata' | 'output' | 'stop' | 'done' | 'comment' | 'response.completed' | 'response.failed' | 'error';
+type Frame = { kind: Kind; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean };
+const stop: Frame = {kind:'stop'};
+const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+
+function classify(event: string | undefined, data: Uint8Array): Frame {
+  if (data.length === 6 && decoder.decode(data) === '[DONE]' && !event) return {kind:'done'};
+  const value = frameJson(data) as Record<string,unknown>;
+  const type = value?.type;
+  if (typeof type !== 'string' || (event !== undefined && event !== type)) return stop;
+  if (isOutput(type)) return {kind:'output'};
+  const envelope = (...keys: string[]) => Object.keys(value).every(key =>
+    key === 'type' || key === 'sequence_number' || keys.includes(key)) &&
+    (!Object.hasOwn(value,'sequence_number') || (Number.isSafeInteger(value.sequence_number) && Number(value.sequence_number)>=0));
+  const response = value.response as Record<string, unknown> | undefined;
+  if (type === 'response.completed') {
+    return envelope('response') && (!response || (response.error == null &&
+      (response.status === undefined || response.status === 'completed'))) ? {kind:type} : stop;
   }
-  if (!data.length) return { kind: !event && lines.every(line => line.startsWith(':')) ? 'metadata' : 'stop' };
-  try {
-    const value = JSON.parse(data.join('\n'));
-    const type = value?.type ?? event;
-    if (event && type !== event) return { kind: 'stop' };
-    const envelope = (keys: string[]) => Object.keys(value).every(key =>
-      key === 'type' || key === 'sequence_number' || keys.includes(key));
-    if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
-      return { kind: envelope(['response']) && Array.isArray(value.response?.output) && !value.response.output.length && value.response.error == null ? 'metadata' : 'stop' };
-    }
-    if (type === 'response.metadata' && isEmptyModerationFrame(value)) return { kind: 'metadata', moderation: true };
-    if (isOutput(type)) return { kind: 'output' };
-    const output = type === 'response.failed'
-      ? !envelope(['response']) || (strict && (value.response?.output == null ||
-          (value.response.status !== undefined && value.response.status !== 'failed'))) ||
-        (value.response?.output != null && (!Array.isArray(value.response.output) || value.response.output.length > 0))
-      : type === 'error' && !envelope(['error','code','message','param','response_id']);
-    const error = type === 'response.failed' ? value.response?.error : type === 'error' ? value.error ?? value : null;
-    for (const code of [error?.code, error?.type]) {
-      if (code === 'server_is_overloaded' || code === 'service_unavailable_error') return { kind: code, output, terminal: type === 'response.failed' };
-    }
-  } catch { /* An unknown frame may represent output, so never retry past it. */ }
-  return { kind: 'stop' };
+  if (type === 'response.metadata') return isEmptyModerationFrame(value) ? {kind:'metadata'} : stop;
+  const empty = envelope('response') && Array.isArray(response?.output) && !response.output.length &&
+    !['output_text','tool_calls','reasoning_content','delta','content','items'].some(k=>Object.hasOwn(response,k));
+  if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
+    return empty && response?.error == null && (response?.status === undefined ||
+      response.status === 'in_progress' || response.status === 'queued') ? {kind:'metadata'} : stop;
+  }
+  if (type !== 'error' && type !== 'response.failed') return stop;
+  const terminal = type === 'response.failed';
+  const error = (terminal ? response?.error : value.error ?? value) as Record<string,unknown> | undefined;
+  const code = error?.code ?? error?.type;
+  const unsafe = terminal ? !empty || response?.status !== undefined && response.status !== 'failed'
+    : !envelope('error','code','message','param','response_id') || (value.error != null && value.code != null);
+  const known = code === 'server_is_overloaded' || code === 'service_unavailable_error';
+  return {kind:type, code:known ? code : undefined,
+    errorType:error?.type==='service_unavailable_error' || error?.type==='server_is_overloaded' ? error.type : undefined,
+    unsafe:unsafe || !known ||
+    Object.keys(error ?? {}).some(key=>!['type','code','message','param','sequence_number','response_id'].includes(key))};
 }
 
-/** Copy at most one bounded frame while inspecting already-read bytes. Large frames
- * are skipped up to the next empty line. Nothing here buffers client delivery. */
-function frameScanner(strict: boolean, onFrame: (frame: Frame) => void) {
-  let capacity = strict ? REPLAY_BYTES : MAX_BYTES;
-  let storage = new Uint8Array(MAX_BYTES);
-  const decoder = new TextDecoder();
-  let length = 0, lineStart = 0, lineLength = 0, carriage = false, skip = false;
-  function append(chunk: Uint8Array) {
-    if (skip) return;
-    if (chunk.length > capacity - length) { skip = true; length = 0; onFrame({ kind: 'stop' }); return; }
-    if (length + chunk.length > storage.length) {
-      const larger = new Uint8Array(Math.min(capacity, Math.max(storage.length * 2, length + chunk.length)));
-      larger.set(storage.subarray(0, length));
-      storage = larger;
-    }
-    storage.set(chunk, length);
-    length += chunk.length;
+// The common single data line aliases the wire buffer. Multiline data gets
+// one bounded copy, without allocating an array of lines.
+function parseFrame(bytes: Uint8Array): Frame {
+  if (!isUtf8(bytes)) return stop;
+  let event: string | undefined, data: Uint8Array | undefined, joined: Uint8Array | undefined;
+  for (let i=0; i<bytes.length;) {
+    const lf = bytes.indexOf(10,i);
+    if (lf < 0) return stop;
+    const end = bytes[lf-1] === 13 ? lf-1 : lf;
+    const line = bytes.subarray(i,end);
+    i=lf+1;
+    if (line.includes(13) || line.includes(0)) return stop;
+    if (line[0] === 58) continue;
+    if (line.length <= 128 && line[0] === 101 && decoder.decode(line.subarray(0,6)) === 'event:') {
+      if (event !== undefined) return stop;
+      event=decoder.decode(line.subarray(6)).replace(/^ /,'');
+    } else if (decoder.decode(line.subarray(0,5)) === 'data:') {
+      const field = line.subarray(line[5] === 32 ? 6 : 5);
+      if (!data) data = field;
+      else {
+        if (!joined) { joined = new Uint8Array(bytes.length); joined.set(data); }
+        joined[data.length]=10;
+        joined.set(field,data.length+1);
+        data=joined.subarray(0,data.length+1+field.length);
+      }
+    } else return stop;
   }
-  return (chunk: Uint8Array, peeking: boolean) => {
-    if (!peeking && capacity !== MAX_BYTES) {
-      capacity = MAX_BYTES;
-      if (length > capacity) { length = 0; skip = true; }
-      if (storage.length > capacity) storage = storage.slice(0, capacity);
-    }
-    for (let from = 0; from < chunk.length;) {
-      const newline = chunk.indexOf(10, from);
-      const end = newline < 0 ? chunk.length : newline;
-      if (end > from) {
-        if (lineLength === 0) carriage = chunk[from] === 13;
-        lineLength = Math.min(2, lineLength + end - from);
-      }
-      if (newline >= 0 && (lineLength === 0 || (lineLength === 1 && carriage))) {
-        if (!skip && length) onFrame(frameKind(decoder.decode(storage.subarray(0, length)), strict));
-        length = 0;
-        skip = false;
-      } else {
-        append(chunk.subarray(from, newline < 0 ? end : end + 1));
-        // Hand off immediately, even when the data line has not arrived yet.
-        if (strict && peeking && !skip && newline >= 0 && storage[lineStart] === 101 /* e */) {
-          const line = decoder.decode(storage.subarray(lineStart, length));
-          const event = line.slice(6).trim();
-          if (!line.startsWith('event:') || !preludeEvents.has(event))
-            onFrame({kind: isOutput(event) ? 'output' : 'stop'});
-        }
-      }
-      if (newline < 0) break;
-      lineStart = length;
-      lineLength = 0;
-      from = end + 1;
-    }
-    return length > 0 || skip;
-  };
+  return data ? classify(event,data) : event === undefined ? {kind:'comment'} : stop;
 }
 
-type StopReason = 'mime' | 'byte_limit' | 'chunk_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal';
-type Options = { maxWaitMs?: number; requireFailedEvent?: boolean; onOverload?: (code: CodexSseOverload) => void };
-
-/** Observe throughout delivery. Only the bounded peek can authorize a replay;
- * the forwarding stream owns the reader, including any pending read. */
-export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{ response: Response; overload: CodexSseOverload | null; reason?: StopReason }> {
-  const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (response.status !== 200 || response.body === null) {
-    return { response, overload: null };
-  }
+export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{
+  response: Response; overload: CodexSseOverload | null; reason?: StopReason;
+}> {
+  if (response.status !== 200 || !response.body) return {response, overload:null};
   const reader = response.body.getReader();
-  const prefix: Uint8Array[] = [];
-  // Some Responses streams have generic or absent MIME metadata. Inspect their
-  // frames during delivery, but only known streaming media may authorize a replay.
-  let mayReplay = mediaType === 'text/event-stream' || mediaType === 'text/plain';
-  const strict = options.requireFailedEvent === true;
-  const maxBytes = strict ? REPLAY_BYTES : MAX_BYTES;
-  const maxChunks = strict ? REPLAY_CHUNKS : MAX_CHUNKS;
-  let reason: StopReason | undefined = mayReplay ? undefined : 'mime';
-  let bytes = 0, ended = false, seenOverload = false;
-  let overload: CodexSseOverload | null = null;
+  const limit = prefixLimit(options.requestBytes);
+  const deadline = performance.now() + (options.maxWaitMs ?? 300);
+  let state: 'PRE_OUTPUT' | 'RETRY_ALLOWED' | 'COMMITTED' | 'CANCELED' = 'PRE_OUTPUT';
+  let reason: StopReason | undefined, overload: CodexSseOverload | null = null;
+  let observed = false, output = false, ambiguous=false;
+  function commit(why: StopReason) {
+    state = why === 'canceled' ? 'CANCELED' : 'COMMITTED';
+    reason ??= why;
+    overload = null;
+  }
+  function handle({kind,code,unsafe,errorType}: Frame) {
+    if (kind === 'comment' || kind === 'done' && state === 'RETRY_ALLOWED') return;
+    if (kind==='stop' || kind==='response.completed' || unsafe) ambiguous=true;
+    if (code) options.onFailure?.(!ambiguous && !output && kind==='response.failed',errorType);
+    if (kind === 'output' && !output) { output=true; options.onEvent?.('output'); }
+    if (kind === 'error' || kind === 'response.failed' || kind === 'response.completed') options.onEvent?.(kind);
+    if (code && !observed) {
+      observed=true;
+      try { options.onOverload?.(code); } catch { /* telemetry only */ }
+    }
+    if (state === 'COMMITTED' || state === 'CANCELED') return;
+    if (kind === 'output') return commit('output');
+    if (state === 'RETRY_ALLOWED' || unsafe) return commit('unknown_frame');
+    if (kind === 'metadata' || kind === 'error') return;
+    if (kind === 'response.failed' && code) { state='RETRY_ALLOWED'; overload=code; }
+    else commit('unknown_frame');
+  }
+
+  // One geometrically grown buffer doubles as frame storage. Never retain a
+  // view of the transport's backing store or a promise reaction per read.
+  let buffer = new Uint8Array(0), size=0, frame=0, line=0, skipping=false;
+  let format: 'json' | 'sse' | 'oversized' | undefined;
+  function append(bytes: Uint8Array) {
+    const required=size+bytes.length;
+    if (required>buffer.length) {
+      const next=new Uint8Array(Math.min(limit,Math.max(16384,buffer.length*2,required)));
+      next.set(buffer);
+      buffer=next;
+    }
+    buffer.set(bytes,size);
+    size=required;
+  }
+  function scan(chunk: Uint8Array, peek: boolean) {
+    // A JSON object cannot begin a Responses event. Hand it off immediately,
+    // but wait for clean EOF before crediting a complete, unambiguous document.
+    if (!format) {
+      const first=chunk.find(byte=>byte!==32 && byte!==9 && byte!==10 && byte!==13);
+      if (first!==undefined) format=first===123 ? 'json' : 'sse';
+    }
+    if (format==='oversized') return;
+    if (format==='json') {
+      commit('unknown_frame');
+      if (chunk.length<=limit-size) append(chunk);
+      else { format='oversized'; buffer=new Uint8Array(0); }
+      return;
+    }
+    for (let from=0;from<chunk.length;) {
+      const newline=chunk.indexOf(10,from);
+      const end=newline<0 ? chunk.length : newline+1;
+      const required=size+end-from;
+      if (required>limit) {
+        ambiguous=true;
+        if (peek) throw Error('Prefix overflow');
+        skipping=true;
+        size=frame=line=0;
+      }
+      if (!skipping) append(chunk.subarray(from,end));
+      if (newline>=0) {
+        const length=skipping ? newline-from : size-line-1;
+        const blank=length===0 || length===1 && (skipping ? chunk[from] : buffer[line])===13;
+        if (blank) {
+          if (!skipping && line>frame) {
+            try { handle(parseFrame(buffer.subarray(frame,line))); } catch { commit('unknown_frame'); }
+          }
+          skipping=false;
+          if (!peek) size=0;
+          frame=size;
+        } else if (peek && buffer[line]===101) {
+          const name=length<=128 && isUtf8(buffer.subarray(line,size-1)) ? decoder.decode(buffer.subarray(line,size-1)).replace(/\r$/,'').replace(/^event: ?/,'') : '';
+          if (!preludeEvents.has(name) && name!=='response.completed') handle({kind:isOutput(name)?'output':'stop'});
+        }
+        line=size;
+      }
+      from=end;
+    }
+  }
   let pending: ReturnType<typeof reader.read> | undefined;
-  const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS;
-  const deadline = performance.now() + maxWaitMs;
-  const feed = frameScanner(strict, ({ kind, output, terminal, moderation }) => {
-    if (strict && overload !== null) {
-      overload = null;
-      reason ??= 'unknown_frame';
-    }
-    if (kind === 'metadata' && (!moderation || strict)) return;
-    if (output || kind === 'output') reason ??= 'output';
-    if (kind === 'stop' || moderation) reason ??= 'unknown_frame';
-    if (kind === 'server_is_overloaded' || kind === 'service_unavailable_error') {
-      if (!seenOverload) {
-        seenOverload = true;
-        try { options.onOverload?.(kind); } catch { /* Diagnostics cannot change delivery. */ }
-      }
-      if (mayReplay && !output && performance.now() < deadline) {
-        if (options.requireFailedEvent && !terminal) return;
-        overload = kind;
-      }
-    }
-    mayReplay = false;
-  });
-  const scan = (chunk: Uint8Array) => {
-    if (seenOverload && !(strict && mayReplay)) return;
-    if (feed(chunk, mayReplay) && strict && overload !== null) {
-      // A partial frame following the failure could already be output.
-      overload = null;
-      reason = 'unknown_frame';
-    }
-  };
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const wait = mayReplay ? new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); }) : null;
+  let ended=false, overflow: Uint8Array | undefined;
+  let wake: (()=>void) | undefined;
+  const expire=()=>wake?.();
+  const timer=setTimeout(expire,Math.max(0,deadline-performance.now()));
+  options.signal?.addEventListener('abort',expire,{once:true});
   try {
-    while (mayReplay && prefix.length < maxChunks && bytes < maxBytes && performance.now() < deadline) {
-      pending = reader.read();
-      const chunk = await Promise.race([pending, wait!]);
-      if (chunk === null) { reason = 'deadline'; break; }
-      pending = undefined;
-      if (chunk.done) { ended = true; break; }
-      prefix.push(chunk.value);
-      bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) { reason = 'byte_limit'; mayReplay = false; }
-      scan(chunk.value);
+    const inspecting=()=>state==='PRE_OUTPUT'||state==='RETRY_ALLOWED';
+    while (inspecting() && performance.now()<deadline && !options.signal?.aborted && size<limit) {
+      pending=reader.read();
+      const chunk=await new Promise<ReadableStreamReadResult<Uint8Array>|null>((resolve,reject)=>{
+        wake=()=>resolve(null);
+        pending!.then(resolve,reject);
+      });
+      if (!chunk) break;
+      pending=undefined;
+      if (chunk.done) { ended=true; break; }
+      if (chunk.value.length>limit-size) { overflow=chunk.value; commit('byte_limit'); break; }
+      scan(chunk.value,true);
     }
-  } catch { /* Delivery propagates the same reader error after any retained bytes. */ }
-  finally { clearTimeout(timeout); }
-  if (overload === null) reason ??= bytes >= maxBytes ? 'byte_limit' : prefix.length >= maxChunks ? 'chunk_limit' :
-    performance.now() >= deadline ? 'deadline' : 'missing_terminal';
-  mayReplay = false;
-  let index = 0;
-  const body = new ReadableStream<Uint8Array>({
+  } catch { commit('unknown_frame'); }
+  finally { clearTimeout(timer); options.signal?.removeEventListener('abort',expire); wake=undefined; }
+  if (options.signal?.aborted) commit('canceled');
+  else if (performance.now()>=deadline) commit('deadline');
+  else if (overload && (!ended || frame<size)) commit('unknown_frame');
+  else if (!overload) commit(size>=limit?'byte_limit':'missing_terminal');
+
+  let retained: Uint8Array | undefined = size ? buffer.subarray(0,size) : undefined;
+  // Continue observing after commitment. Release the large prefix as soon
+  // as the consumer takes it, retaining only an unfinished frame.
+  if (format==='json') frame=0;
+  else if (size-frame>64*1024) { skipping=true; frame=line=size; ambiguous=true; }
+  buffer=buffer.slice(frame,size);
+  line-=frame; size-=frame; frame=0;
+  const body=new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        if (index < prefix.length) {
-          controller.enqueue(prefix[index]!);
-          prefix[index++] = new Uint8Array(0);
-          return;
+        if (retained) {controller.enqueue(retained); retained=undefined; return;}
+        const next=overflow ? {done:false,value:overflow} as const :
+          ended ? {done:true} as const : await (pending ?? reader.read());
+        overflow=undefined; pending=undefined;
+        if (next.done) {
+          if (format==='json' && !options.signal?.aborted) {
+            try {
+              const value=frameJson(buffer.subarray(0,size)) as Record<string,unknown>;
+              if (value.status==='completed' && value.error==null && value.type===undefined &&
+                  (value.object===undefined || value.object==='response')) options.onJsonCompleted?.();
+            } catch { /* Invalid JSON passes through without success credit. */ }
+          }
+          reader.releaseLock();
+          controller.close();
         }
-        const next = ended ? { done: true } as const : await (pending ?? reader.read());
-        pending = undefined;
-        if (next.done) { reader.releaseLock(); controller.close(); }
-        else { scan(next.value); controller.enqueue(next.value); }
-      } catch (error) {
-        reader.releaseLock();
-        controller.error(error);
-      }
+        else { scan(next.value,false); controller.enqueue(next.value); }
+      } catch (error) { reader.releaseLock(); controller.error(error); }
     },
-    async cancel(reason) {
-      try { await reader.cancel(reason); } finally { reader.releaseLock(); }
+    async cancel(why) {
+      try { await reader.cancel(why); } finally { reader.releaseLock(); }
     },
-  }, { highWaterMark: 0 });
-  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }), overload, reason };
+  },{highWaterMark:0});
+  return {response:new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),overload,reason};
 }
-
 /** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
-export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false): boolean {
+export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false, sameRoute = false): boolean {
   if (!endpoint.endsWith('/v1/responses')) return false;
   try {
-    const value = JSON.parse(new TextDecoder().decode(body));
+    const value = JSON.parse(decoder.decode(body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) &&
       (!requireStreaming || value.stream === true) && value.previous_response_id == null && value.conversation == null && value.store === false &&
       (value.background == null || value.background === false) &&
-      value.client_metadata?.['x-codex-turn-state'] == null && value.turn_state == null && (value.tools == null ||
-        (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => tool?.type === 'function')));
+      (sameRoute || value.client_metadata?.['x-codex-turn-state'] == null && value.turn_state == null) && (value.tools == null ||
+        (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => typeof tool?.type === 'string' && (sameRoute || tool.type === 'function'))));
   } catch { return false; }
 }
 
 /** Only self-contained input can move between accounts. */
 export function portableCodexInput(body: Uint8Array): boolean {
   try {
-    const { input } = JSON.parse(new TextDecoder().decode(body));
+    const { input } = JSON.parse(decoder.decode(body));
     if (typeof input === 'string') return true;
     if (!Array.isArray(input)) return false;
     return input.every(item => item && (item.type === undefined || item.type === 'message') &&

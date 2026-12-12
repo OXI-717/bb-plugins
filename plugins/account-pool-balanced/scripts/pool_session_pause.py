@@ -13,8 +13,7 @@ MAX_RESUME_ATTEMPTS = 2
 RESUME_OBSERVATIONS = 4
 
 
-def running_threads():
-    """Public SDK threads.listRunning endpoint: unpaginated, includes hidden work."""
+def local_threads(suffix):
     base = os.environ.get('BB_SERVER_URL', 'http://127.0.0.1:38886')
     parsed = urllib.parse.urlsplit(base)
     if (parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1', '::1')
@@ -22,8 +21,17 @@ def running_threads():
             or parsed.path not in ('', '/')):
         raise ValueError('Session maintenance requires a local BB server connection')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(base.rstrip('/') + '/api/v1/threads/running', timeout=30) as response:
-        rows = json.load(response)
+    with opener.open(base.rstrip('/') + '/api/v1/threads/' + suffix, timeout=30) as response:
+        return json.load(response)
+
+
+def thread_environment(thread_id):
+    return local_threads(urllib.parse.quote(thread_id, safe='') + '?include=environment')
+
+
+def running_threads():
+    """Public SDK threads.listRunning endpoint: unpaginated, includes hidden work."""
+    rows = local_threads('running')
     if (not isinstance(rows, list) or any(not isinstance(row, dict)
             or not isinstance(row.get('id'), str) or not row['id'] for row in rows)
             or len({row['id'] for row in rows}) != len(rows)):
@@ -32,12 +40,12 @@ def running_threads():
 
 
 class SessionPause:
-    def __init__(self, path, bb, say, *, clock=time.monotonic, sleep=time.sleep, running=None):
+    def __init__(self, path, bb, say, *, clock=time.monotonic, sleep=None, running=None):
         self.path = Path(path)
         self.bb = bb
         self.say = say
         self.clock = clock
-        self.sleep = sleep
+        self.sleep = sleep or time.sleep
         self.running = running or running_threads
         self.state = {'schemaVersion': 1, 'operationId': str(uuid.uuid4()),
                       'phase': 'snapshot', 'sessions': []}
@@ -142,6 +150,124 @@ class SessionPause:
                 next_report = now + 60
             self.sleep(min(3, deadline - now))
         raise RuntimeError('Natural session drain expired; no sessions interrupted, nothing updated')
+
+    def warm_status(self, legacy):
+        if not legacy:
+            return self.bb('pool', 'native', 'warm-status', self.state['operationId'])
+        # The previous CLI exposes execution and caller identities separately.
+        # Its event log lacks lease IDs, so only a single isolated task can
+        # provide unambiguous release evidence under continuous admission holds.
+        status = self.bb('pool', 'native', 'status')
+        summary = self.bb('pool', 'native', 'leases')
+        leases = status['leases']
+        rows = [(a['accountId'], row) for a in summary['accounts'] for row in a.get('leases', [])]
+        if len(leases) != len(rows) or len(rows) > 1:
+            raise RuntimeError('Legacy native binding unavailable or ambiguous')
+        events = status['events']
+        if not isinstance(events, list):
+            raise RuntimeError('Native event history unavailable')
+        if not rows:
+            verified = []
+            if self.legacy_snapshot:
+                before, identity, lease_id = self.legacy_snapshot
+                # The ring may drop its oldest row on append. Demand one
+                # new release and exact overlap with the original history.
+                if (before and events and events != before and events[:-1] == before[-255:] and
+                        events[-1].get('event') == 'released' and
+                        all(events[-1].get(k) == v for k, v in identity.items())):
+                    verified.append(lease_id)
+            return {'leases': [], 'verified': verified}
+        account, row = rows[0]
+        lease = leases[0]
+        identity = {k: lease[k] for k in ('accountId', 'projectId', 'executorId', 'hostId')}
+        if (lease['state'] != 'active' or row['phase'] != 'active' or
+                lease['kind'] != 'task' or row['kind'] != 'task' or account != identity['accountId'] or
+                row['leaseId'] != lease['id'] or row['hostId'] != identity['hostId'] or
+                row['executorId'] != identity['executorId'] or not events or len(events) > 256):
+            raise RuntimeError('Legacy native identity mismatch')
+        matching = [e for e in events if all(e.get(k) == v for k,v in identity.items())]
+        if not matching or matching[-1].get('event') != 'active':
+            raise RuntimeError('No matching activation in native history')
+        snapshot = (events, identity, lease['id'])
+        if self.legacy_snapshot and self.legacy_snapshot != snapshot:
+            raise RuntimeError('Legacy execution changed')
+        self.legacy_snapshot = snapshot
+        thread = thread_environment(row['threadId'])
+        if (thread['id'] != row['threadId'] or thread['environment']['hostId'] != row['hostId'] or
+                thread['environment']['id'] != thread['environmentId']):
+            raise RuntimeError('Native host changed')
+        return {'leases': [dict(identity, id=lease['id'], threadId=row['threadId'],
+                                sessionId=row['sessionId'], state='active',
+                                environmentId=thread['environmentId'])], 'verified': []}
+
+    def warm_thread(self, row):
+        if (row.get('state') != 'active' or not all(isinstance(row.get(k), str) and row[k]
+                for k in ('id', 'hostId', 'executorId', 'threadId', 'projectId', 'environmentId', 'sessionId'))):
+            raise RuntimeError('Incomplete native binding')
+        tasks = self.bb('thread', 'background-tasks', 'list', row['threadId'])
+        if tasks.get('backgroundTasks') != []:
+            raise RuntimeError('Native background activity present or unavailable')
+        thread = self.bb('thread', 'show', row['threadId'])['thread']
+        if (thread['id'] != row['threadId'] or thread['providerId'] != 'acp-agy' or
+                thread['projectId'] != row['projectId'] or thread['environmentId'] != row['environmentId'] or
+                thread['archivedAt'] is not None or thread['deletedAt'] is not None or
+                thread['status'] != 'idle' or thread['runtime']['displayStatus'] != 'idle' or
+                type(thread['updatedAt']) not in (int, float) or not math.isfinite(thread['updatedAt']) or
+                any(type(thread[k]) is not int or thread[k] != 0
+                    for k in ('queuedMessageCount', 'activeBackgroundAgentCount')) or
+                ('activeBackgroundCommandCount' in thread and thread['activeBackgroundCommandCount'] != 0)):
+            raise RuntimeError('Native thread busy or changed')
+        return self.identity(thread)
+
+    def verify_warm_holds(self):
+        owner = self.state['operationId']
+        model = self.bb('pool', 'maintenance', 'status')
+        verify_model_hold(model, owner)
+        if model['lease'].get('upgrade') != 'draining':
+            raise RuntimeError('Native admission changed')
+        verify_hold(self.bb('pool-maintenance', 'status'), owner)
+
+    def stop_warm(self, *, legacy=False):
+        self.legacy_snapshot = None
+        self.verify_warm_holds()
+        if self.running():
+            raise RuntimeError('Active work prevents idle-only maintenance')
+        initial = self.warm_status(legacy)['leases']
+        if not isinstance(initial, list) or len(initial)>128:
+            raise RuntimeError('Missing warm session inventory')
+        snapshots = [self.warm_thread(row) for row in initial]
+        if len({r['threadId'] for r in initial}) != len(initial):
+            raise RuntimeError('Ambiguous native session')
+        self.state['warmStops'] = []
+        self.save()
+        deadline = self.clock() + 30
+        for index, row in enumerate(initial):
+            status = self.warm_status(legacy)
+            if status['leases'] != initial[index:] or self.running():
+                raise RuntimeError('Native inventory changed')
+            entry = {'leaseId': row['id'], 'threadId': row['threadId'], 'action': 'stop-intent'}
+            self.state['warmStops'].append(entry)
+            self.save()
+            self.verify_warm_holds()
+            if self.warm_thread(row) != snapshots[index] or self.clock() >= deadline:
+                raise RuntimeError('Warm stop no longer safe')
+            self.bb('thread', 'stop', row['threadId'])
+            while True:
+                status = self.warm_status(legacy)
+                if self.clock() >= deadline or self.running():
+                    raise RuntimeError('Native release not confirmed')
+                verified = status['verified']
+                if not isinstance(verified, list):
+                    raise RuntimeError('Missing native stop proof')
+                if status['leases'] == initial[index+1:] and row['id'] in verified:
+                    self.warm_thread(row)
+                    self.verify_warm_holds()
+                    entry['action'] = 'released'
+                    self.save()
+                    break
+                if status['leases'] not in (initial[index:], initial[index+1:]):
+                    raise RuntimeError('Native release identity changed')
+                self.sleep(0.25)
 
     def stop(self):
         # The CLI thread list is paginated; never use it as a complete inventory.

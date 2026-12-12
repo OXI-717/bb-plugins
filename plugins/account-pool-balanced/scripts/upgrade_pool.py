@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tempfile
 import traceback
 import urllib.parse
 import urllib.request
@@ -25,6 +26,7 @@ PREFIX = PLUGIN + '/'
 VERSION = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
 MANAGEMENT_KEY_FILE = None
 MANAGEMENT_GRANT_FILE = None
+GRANT_BATCH = None
 
 
 class UpgradeError(Exception):
@@ -121,7 +123,43 @@ def management_rpc(method, payload):
         raise UpgradeError('Private management request unavailable') from None
 
 
+def revoke_batch():
+    if GRANT_BATCH:
+        token = GRANT_BATCH.pop('token')
+        GRANT_BATCH.clear()
+        try:
+            management_rpc('management.lock', {'token':token})
+        except UpgradeError:
+            pass  # Also expires server-side after 60 seconds.
+
+
+@contextlib.contextmanager
+def grant_batch():
+    global GRANT_BATCH
+    GRANT_BATCH = {}
+    try:
+        yield
+    finally:
+        revoke_batch()
+        GRANT_BATCH = None
+
+
 def managed_pool(args, key_file):
+    if GRANT_BATCH is not None:
+        if not GRANT_BATCH or time.monotonic() >= GRANT_BATCH['renew']:
+            revoke_batch()
+            renew = time.monotonic()+45
+            GRANT_BATCH.update(token=issue_grant(key_file), renew=renew)
+        try:
+            return execute_pool(args, GRANT_BATCH['token'])
+        except Exception:
+            revoke_batch()
+            raise  # Never repeat a possibly accepted mutation.
+    with grant_batch():
+        return managed_pool(args, key_file)
+
+
+def issue_grant(key_file):
     descriptor = os.open(key_file, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor) as stream:
         stat = os.fstat(stream.fileno())
@@ -131,19 +169,16 @@ def managed_pool(args, key_file):
     match = re.fullmatch(r'POOL_MANAGEMENT_KEY=([A-Za-z0-9_-]{43})\n?', value)
     if not match:
         raise UpgradeError('Invalid private management key file')
-    grant = management_rpc('management.unlock', {'key': match[1], 'scope': 'manage', 'ttlSeconds': 60})
-    try:
-        result = subprocess.run(('bb', 'pool', 'management', 'execute', '--request-stdin'),
-                                input=json.dumps({'token': grant['token'], 'argv': [*args, '--json']}),
-                                capture_output=True, text=True, timeout=60)
-        if result.returncode:
-            raise UpgradeError('Authorized pool command failed')
-        return json.loads(result.stdout)
-    finally:
-        try:
-            management_rpc('management.lock', {'token': grant['token']})
-        except UpgradeError:
-            pass
+    return management_rpc('management.unlock', {'key': match[1], 'scope': 'manage', 'ttlSeconds': 60})['token']
+
+
+def execute_pool(args, token):
+    result = subprocess.run(('bb', 'pool', 'management', 'execute', '--request-stdin'),
+                            input=json.dumps({'token': token, 'argv': [*args, '--json']}),
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        raise UpgradeError('Authorized pool command failed')
+    return json.loads(result.stdout)
 
 
 def installed():
@@ -204,7 +239,7 @@ def explicit_private_file(raw_path, label):
 def inventory(pool, routing_keys=None):
     validate_pool_status(pool, ('accounts', 'routing', 'enabledAccountCount'))
     # Restrict only post-update verification; pre-update races remain strict.
-    fields = ('id', 'provider', 'kind', 'enabled', 'priority', 'role', 'cap', 'policy', 'weeklyBudget', 'projects', 'drainOnce', 'drainGeneration')
+    fields = ('id', 'provider', 'kind', 'enabled', 'priority', 'role', 'cap', 'policy', 'weeklyBudget', 'projects', 'modelRules', 'autopilotAllowed', 'drainOnce', 'drainGeneration')
     return {
         'accounts': sorted(({k: a.get(k) for k in fields} for a in pool['accounts']), key=lambda a: a['id']),
         'routing': {k: v for k, v in pool['routing'].items() if routing_keys is None or k in routing_keys},
@@ -357,19 +392,68 @@ def verify_pause(args, *, sealed=False):
         from pool_session_pause import verify_hold, verify_model_hold
         model = bb('pool', 'maintenance', 'status')
         verify_model_hold(model, args.maintenance_owner)
-        if sealed and model['lease'].get('upgrade') != 'sealed':
+        if (sealed and model['lease'].get('upgrade') != 'sealed') or (getattr(args,'prepared',None) and not sealed and model['lease'].get('upgrade') != 'draining'):
             raise UpgradeError('Model admission is not sealed; update refused')
         verify_hold(bb('pool-maintenance', 'status'), args.maintenance_owner)
 
 
+@contextlib.contextmanager
+def timed(say, phase):
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        say(f'{phase} {time.monotonic()-start:.1f}s')
+
+
+def verify_ci(target, sha):
+    url = 'https://api.github.com/repos/OXI-717/bb-plugins/actions/workflows/ci.yml/runs?head_sha=' + sha + '&event=push'
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent':'bb-pool-upgrade'}), timeout=30) as response:
+        runs = json.load(response)['workflow_runs']
+    tag = PREFIX + 'v' + target
+    latest = next((r for r in runs if r['head_branch'] == tag and r['event'] == 'push'), None)
+    if not latest or latest['head_sha'] != sha or latest['conclusion'] != 'success':
+        raise UpgradeError('No successful release CI for the selected commit')
+
+
+def verify_selection(source, target, sha):
+    # BB update resolves semver again. Recheck just the mutable selector,
+    # never repeat the immutable release or workflow requests under hold.
+    refs = run('git', 'ls-remote', '--tags', REPO, 'refs/tags/' + PREFIX + 'v*', timeout=10)
+    if parse_tags(refs, source['range']) != (target, sha):
+        raise UpgradeError('Release selection changed before update')
+
+
+def fast_idle(args):
+    deadline = time.monotonic() + 15
+    while True:
+        verify_pause(args)
+        count = pool_status(('inFlight',))['inFlight']
+        if type(count) is not int or count < 0:
+            raise UpgradeError('Invalid in-flight count')
+        leases = native_leases()
+        if any(row['state'] not in ('active','queued') for row in leases):
+            raise UpgradeError('Native stop unconfirmed')
+        idle = not count and not leases and not model_activity()
+        if time.monotonic() >= deadline:
+            raise UpgradeError('Short maintenance drain expired')
+        if idle:
+            return False
+        time.sleep(0.25)
+
+
 def perform(args, data, output, say):
-    info = installed()
-    source = source_info()
-    target, sha = release_target(source, args.version)
+    prepared = getattr(args, 'prepared', None)
+    if prepared:
+        info, source, target, sha, baseline, original_config = prepared
+    else:
+        info = installed()
+        source = source_info()
+        target, sha = release_target(source, args.version)
     say(f"Installed {info['version']}; selected {target}; commit {sha}")
     if version(target) < version(info['version']):
         raise UpgradeError('Downgrades are not supported')
-    if args.check:
+    if args.check and not getattr(args, 'pause_sessions', False):
         report_pool(pool_status(('inFlight', 'accounts')), say)
     if target == info['version']:
         if not source.get('history') or source['history'][0]['version'] != sha:
@@ -377,19 +461,33 @@ def perform(args, data, output, say):
         say('Already up to date.')
         return 'ALREADY_CURRENT'
     if args.check:
+        if getattr(args, 'pause_sessions', False):
+            verify_ci(target, sha)
+            pool = pool_status(('accepting', 'inFlight', 'accounts', 'routing', 'enabledAccountCount'))
+            config = bb('plugin', 'config', PLUGIN)['values']
+            if not pool['accepting']:
+                raise UpgradeError('Pool is unavailable')
+            baseline = inventory(pool)
+            with (output / 'inventory-before.json').open('x') as stream:
+                json.dump(baseline, stream)
+            with timed(say, 'online backup'):
+                backup_state(data, output / 'preliminary', pool, source, info, config)
+            args.prepared = (info, source, target, sha, baseline, config)
         say('Preflight passed; no update performed.')
         return 'PREFLIGHT_PASS'
     verify_pause(args)
     paused = getattr(args, 'pause_sessions', False) or getattr(args, 'drain_sessions', False)
     drain_deadline = getattr(args, 'drain_deadline', None)
-    forced = wait_idle(say, args.interrupt_now, offer_interrupt=not paused,
-                       deadline_seconds=90 if paused else 900, include_native=paused,
-                       deadline=drain_deadline)
+    with timed(say, 'drain'):
+        forced = fast_idle(args) if prepared else wait_idle(
+            say, args.interrupt_now, offer_interrupt=not paused,
+            deadline_seconds=90 if paused else 900, include_native=paused, deadline=drain_deadline)
     if drain_deadline is not None and time.monotonic() >= drain_deadline:
         raise UpgradeError('Natural session drain expired; nothing updated')
     if paused:
         from pool_session_pause import verify_model_hold
-        sealed = bb('pool', 'maintenance', 'seal-upgrade', '--owner', args.maintenance_owner)
+        with timed(say, 'seal'):
+            sealed = bb('pool', 'maintenance', 'seal-upgrade', '--owner', args.maintenance_owner)
         verify_model_hold(sealed, args.maintenance_owner)
         if sealed['lease'].get('upgrade') != 'sealed':
             raise UpgradeError('Model admission was not sealed; update refused')
@@ -399,15 +497,22 @@ def perform(args, data, output, say):
         raise UpgradeError('Pool state changed; retry after requests finish')
     verify_pause(args, sealed=True)
     if paused:
-        leases = native_blockers()
+        leases = native_leases() if prepared else native_blockers()
         if leases or model_activity():
             raise UpgradeError('Native processes or auxiliary work have not stopped; update refused'
                                + uncertain_lease_details(leases))
-    backup_state(data, output / 'backup', before, source, info, config)
+    if prepared and (inventory(before) != baseline or config != original_config or
+                     installed()['version'] != info['version']):
+        raise UpgradeError('Installation or inventory changed during preparation')
+    with timed(say, 'final backup'):
+        backup_state(data, output / 'backup', before, source, info, config)
     say('Verified backup created.')
     # Fail closed if a new release or a source/settings change appeared while waiting.
-    if source_info() != source or release_target(source, target) != (target, sha):
+    if source_info() != source or (not prepared and release_target(source, target) != (target, sha)):
         raise UpgradeError('Source or release changed while waiting; nothing updated')
+    if prepared:
+        with timed(say, 'selection check'):
+            verify_selection(source, target, sha)
     latest = pool_status(('inFlight', 'accounts', 'routing', 'enabledAccountCount'))
     if inventory(latest) != inventory(before) or bb('plugin', 'config', PLUGIN)['values'] != config:
         raise UpgradeError('Account settings changed during backup; retry')
@@ -415,30 +520,35 @@ def perform(args, data, output, say):
         raise UpgradeError('New requests arrived during backup; retry')
     verify_pause(args, sealed=True)
     if paused:
-        leases = native_blockers()
+        leases = native_leases() if prepared else native_blockers()
         if leases or model_activity():
             raise UpgradeError('Native processes or auxiliary work appeared during backup; update refused'
                                + uncertain_lease_details(leases))
     say(f'Updating to {target} using BB plugin update.')
-    run('bb', 'plugin', 'update', PLUGIN, '--yes', timeout=600)
-    after_info = installed()
-    after_source = source_info()
-    after = pool_status(('accepting', 'accounts', 'routing', 'enabledAccountCount'))
-    verify_pause(args, sealed=True)
-    if (after_info['version'] != target or not after_source.get('history')
-            or after_source['history'][0]['version'] != sha):
-        raise UpgradeError('Updated version or commit differs from verified release; inspect backup/RECOVERY.txt')
-    if not after['accepting'] or inventory(after, routing_keys=before['routing']) != inventory(before):
-        raise UpgradeError('Post-update account or routing verification failed; inspect backup/RECOVERY.txt')
-    after_config = bb('plugin', 'config', PLUGIN)['values']
-    if any(after_config.get(key) != value for key, value in config.items()):
-        raise UpgradeError('Pool configuration changed unexpectedly; inspect backup/RECOVERY.txt')
-    with contextlib.closing(sqlite3.connect((data / 'data.db').as_uri() + '?mode=ro', uri=True)) as db:
-        if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-            raise UpgradeError('Post-update database integrity check failed')
-    added_routing = sorted(after['routing'].keys() - before['routing'].keys())
-    if added_routing:
-        say('Added routing keys: ' + ', '.join(added_routing))
+    revoke_batch()  # A plugin reload invalidates all grants.
+    with timed(say, 'bb plugin update'):
+        run('bb', 'plugin', 'update', PLUGIN, '--yes', timeout=600)
+    with timed(say, 'post-update verification'):
+        after_info = installed()
+        after_source = source_info()
+        after = pool_status(('accepting', 'accounts', 'routing', 'enabledAccountCount'))
+        verify_pause(args, sealed=True)
+        if prepared and (native_leases() or model_activity()):
+            raise UpgradeError('Post-update native or transport activity detected')
+        if (after_info['version'] != target or not after_source.get('history')
+                or after_source['history'][0]['version'] != sha):
+            raise UpgradeError('Updated version or commit differs from verified release; inspect backup/RECOVERY.txt')
+        if not after['accepting'] or inventory(after, routing_keys=before['routing']) != inventory(before):
+            raise UpgradeError('Post-update account or routing verification failed; inspect backup/RECOVERY.txt')
+        after_config = bb('plugin', 'config', PLUGIN)['values']
+        if any(after_config.get(key) != value for key, value in config.items()):
+            raise UpgradeError('Pool configuration changed unexpectedly; inspect backup/RECOVERY.txt')
+        with contextlib.closing(sqlite3.connect((data / 'data.db').as_uri() + '?mode=ro', uri=True)) as db:
+            if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise UpgradeError('Post-update database integrity check failed')
+        added_routing = sorted(after['routing'].keys() - before['routing'].keys())
+        if added_routing:
+            say('Added routing keys: ' + ', '.join(added_routing))
     say('PASS: version, commit, accounts, routing, configuration and database verified.')
     return 'PASS'
 
@@ -455,10 +565,14 @@ def main():
     parser.add_argument('--drain-timeout', type=int, default=600, help='Natural drain deadline in seconds (1..2400)')
     parser.add_argument('--operator-key-file', help='Explicit private operator key for durable per-command grants across reload; no autodiscovery')
     parser.add_argument('--grant-file', help='Explicit private operator-issued management grant JSON; no automatic root-key access')
+    parser.add_argument('--stop-warm-native', action='store_true',
+                        help='With --pause-sessions, require idle work and verify warm AGY shutdown')
     parser.add_argument('--pause-sessions', action='store_true', help='Stop active sessions on ALL hosts, update, then continue the same sessions; history retained, current turns interrupted')
     parser.add_argument('--resume-sessions', help='Recover session continuation from a previous private operation receipt; never updates the pool')
     parser.add_argument('--sandbox', action='store_true', help='Exercise the full workflow on temporary synthetic state; no live BB or network')
     args = parser.parse_args()
+    if args.stop_warm_native and not args.pause_sessions:
+        parser.error('--stop-warm-native requires --pause-sessions')
     if args.operator_key_file and args.grant_file:
         parser.error('Choose operator key or one short-lived grant')
     if args.candidate_preflight:
@@ -509,13 +623,15 @@ def main():
             except BlockingIOError:
                 raise UpgradeError('Another pool upgrade is already running') from None
             stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-            output = backups / f'{PLUGIN}-upgrade-{stamp}-{os.getpid()}'
-            output.mkdir(mode=0o700)
+            output = Path(tempfile.mkdtemp(prefix=f'{PLUGIN}-upgrade-{stamp}-', dir=backups))
+            (output / 'started').touch(mode=0o600, exist_ok=False)
             print(f'Backup and log: {output}', flush=True)
-            with (output / 'upgrade.log').open('w') as log:
+            with (output / 'update.log').open('x') as log:
+                os.link(output / 'update.log', output / 'upgrade.log')
+                started = time.monotonic()
                 def say(message):
                     print(message, flush=True)
-                    log.write(message + '\n')
+                    log.write(f'{time.monotonic()-started:.1f}s {message}\n')
                     log.flush()
                 try:
                     if args.resume_sessions:
@@ -553,10 +669,12 @@ def main():
                                     pause.release_hold()
                     elif args.pause_sessions:
                         from pool_session_pause import SessionPause
-                        # Verify release and server before interrupting any session.
+                        # Prepare once outside the dispatch hold.
                         preflight = argparse.Namespace(**vars(args))
                         preflight.check = True
-                        checked = perform(preflight, data, output, say)
+                        with timed(say, 'preflight'):
+                            checked = perform(preflight, data, output, say)
+                        args.prepared = getattr(preflight, 'prepared', None)
                         if checked == 'ALREADY_CURRENT':
                             result = checked
                         else:
@@ -568,30 +686,38 @@ def main():
                                     or status['transportInFlight'] < 0 or 'lease' not in status):
                                 raise UpgradeError('All-client model pause API unavailable; no sessions paused')
                             pause = SessionPause(output / 'sessions.json', bb, say)
-                            try:
-                                pause.acquire_hold()
-                                args.maintenance_owner = pause.state['operationId']
-                                pause.acquire_model_hold('acquire-upgrade')
-                                pause.stop()
-                                result = perform(args, data, output, say)
-                            except (Exception, KeyboardInterrupt) as refusal:
-                                say('Update failed before recovery: ' + str(refusal))
+                            with timed(say, 'critical window'), grant_batch():
                                 try:
-                                    pause.release_model_hold()
-                                finally:
-                                    try:
-                                        pause.release_hold()
-                                    finally:
-                                        pause.resume(admission_released=True)
-                                raise
-                            else:
-                                try:
-                                    pause.release_model_hold()
-                                finally:
-                                    try:
-                                        pause.resume()
-                                    finally:
-                                        pause.release_hold()
+                                    with timed(say, 'acquire holds'):
+                                        pause.acquire_hold()
+                                        args.maintenance_owner = pause.state['operationId']
+                                        pause.acquire_model_hold('acquire-upgrade')
+                                    with timed(say, 'stop sessions'):
+                                        if args.stop_warm_native:
+                                            pause.stop_warm(legacy=args.prepared[0]['version']=='0.4.129')
+                                        else:
+                                            pause.stop()
+                                    result = perform(args, data, output, say)
+                                except (Exception, KeyboardInterrupt) as refusal:
+                                    say('Update failed before recovery: ' + str(refusal))
+                                    with timed(say, 'release holds and recover'):
+                                        try:
+                                            pause.release_model_hold()
+                                        finally:
+                                            try:
+                                                pause.release_hold()
+                                            finally:
+                                                pause.resume(admission_released=True)
+                                    raise
+                                else:
+                                    with timed(say, 'release holds and resume'):
+                                        try:
+                                            pause.release_model_hold()
+                                        finally:
+                                            try:
+                                                pause.resume()
+                                            finally:
+                                                pause.release_hold()
                     elif args.wait_idle:
                         wait_idle(say, offer_interrupt=False)
                         result = 'IDLE_PASS'

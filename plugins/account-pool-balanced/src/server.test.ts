@@ -9908,16 +9908,15 @@ describe('Codex Responses early overload recovery', () => {
       setSource: (make: () => ReadableStream<Uint8Array>) => { sourceForFirst = make; } };
   }
 
-  it('switches once before output and retains the actual 200 plus the bounded overload code', async () => {
+  it('refuses an unscoped switch before output and retains the actual 200 plus the bounded overload code', async () => {
     const t = await setup();
     const response = await t.send();
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe(created + delta + complete);
-    expect(t.attempts).toEqual(['Bearer value-1', 'Bearer value-2']);
+    expect(await response.text()).toBe(created + failure);
+    expect(t.attempts).toEqual(['Bearer value-1']);
     const rows = await t.observations();
     expect(rows.filter(row => row.event === 'upstream')).toEqual(expect.arrayContaining([
       expect.objectContaining({ status: 200, attempt: 1 }),
-      expect.objectContaining({ status: 200, attempt: 2 }),
     ]));
     expect(rows.filter(row => row.codexSseOverload !== undefined)).toEqual([
       expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
@@ -9937,8 +9936,8 @@ describe('Codex Responses early overload recovery', () => {
       accountId: t.fixture.account.id,
       modelRules: [{ pattern: "gpt-5.3-codex", mode: "pin", fallback }],
     });
-    expect(await (await t.send()).text()).toBe(fallback ? created + delta + complete : created + failure);
-    expect(t.attempts).toEqual(fallback ? ["Bearer value-1", "Bearer value-2"] : ["Bearer value-1"]);
+    expect(await (await t.send()).text()).toBe(created + failure);
+    expect(t.attempts).toEqual(["Bearer value-1"]);
   });
 
   it.each([{ previous_response_id: 'resp_test' }, { tools: [{ type: 'web_search' }] }, { store: true }])(
