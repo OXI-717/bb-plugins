@@ -125,6 +125,7 @@ export interface AccountRoute {
   fetch(ipv4:boolean,beforeSend?:(send:()=>Promise<Response>)=>Promise<Response>,scopedAttempt?:ScopedEgressAttempt):typeof fetch|undefined;
   scopeAccepted?(accountId:string,now:number):boolean;
   assertScope?():void;
+  assertCurrent?():void;
   prepareScope?():Promise<void>;
 }
 
@@ -379,6 +380,12 @@ export class AccountEgress {
           accountId,hostId:routeHost,profile:{id:profile.id,version:profile.version},profileFingerprint:profileFingerprint(profile),
         },now)};
     }
+    // Check both assigned and ordinary routes at replay dispatch, after any queue wait.
+    route.assertCurrent = () => {
+      const home = sessionKey ? this.state.pins[sessionKey] : undefined;
+      const current = home?.accountId === accountId ? home.ref : this.state.bindings[accountId];
+      if (current?.id !== ref?.id || current?.version !== ref?.version) throw new EgressUnavailable();
+    };
     // Pins survive settings edits. Capacity only limits new bookkeeping.
     // Providers outside central egress retain their policy even at capacity.
     if(sessionKey && (ref || await this.accountExists(accountId))){

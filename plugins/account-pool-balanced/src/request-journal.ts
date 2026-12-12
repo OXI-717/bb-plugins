@@ -30,6 +30,11 @@ export const observationSchema=z.object({
  oauthCode:z.enum(['invalid_grant','invalid_request','invalid_client','unauthorized_client','unsupported_grant_type','invalid_scope']).nullable().optional(),
  clientVersion:z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/).nullable().optional(),
  codexQuota:codexQuotaObservationSchema.optional(),
+ retry_skip_reason:z.enum([
+   'disabled','project','attempt_limit','route','identity','affinity','turn_state','model_pin','unsafe_request',
+   'mime','byte_limit','chunk_limit','deadline','output','unknown_frame','missing_terminal',
+   'no_alternative','retry_scheduled','canceled',
+ ]).optional(),
  codexSseOverload:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
 }).strip();
 export type Observation=z.infer<typeof observationSchema>;

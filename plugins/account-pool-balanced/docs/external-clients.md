@@ -238,18 +238,32 @@ The default is off. An operator can select one authorized project with
 `bb pool config set codexScopedReplayWindowMs 12000` to enable it (0 disables it).
 It applies to replayable streaming Codex Responses with an assigned egress and either
 an external client scope or an authenticated BB thread in the selected project.
-The retry uses the original account and egress profile version.
+An external retry always uses the original account and egress profile version.
+A prompt cache key alone is permitted. Session identifiers still inhibit external replay.
 
 For eligible requests, the gateway holds the initial headers and at most
-16 KiB or 32 chunks of SSE prelude until it sees output, an unrecognized event,
+512 KiB or 64 chunks of SSE prelude until it sees output, an unrecognized event,
 or the configured deadline. Only a recognized terminal overload in
 `response.failed` before output can trigger one retry. The original slot is
 released before a 2–3 second jittered backoff and fresh admission. The gateway
 does not repeat requests with turn state, a conversation, a previous response,
-a stored response, background work or server-side tools. Scoped external requests
-with a session or route pin remain ineligible. A BB thread can retain its placement
-when it still resolves to the same account and egress. The gateway does not retry
+a stored response, background work or server-side tools. Only the opt-in peek uses the larger limits.
+The ordinary peek retains its 16 KiB, 32 chunk and 300 ms limits. The gateway does not retry
 transport errors or missing or late events. The overall pre-delivery
 budget is 20 seconds, including the backoff. Once committed, normal streaming
 continues without this timer. Confirm client first-byte deadlines and compare
 client-visible completion rates before enabling it for a project.
+
+The same project and window settings enable a single BB thread retry even
+when `pinnedFailover` is off. With a verified host thread token and
+self-contained text input, this retry can use an eligible reserve with a
+matching project rule. Otherwise it stays on the original account and profile. A manual
+choice or model pin prevents this detour. The reserve uses its own credentials
+and current route. If assigned, its transport must be available. The thread's home
+route and affinity stay intact. The gateway rechecks the thread, project policy,
+model rules, quotas, Guard and admission before dispatch. No further retry follows.
+
+For each observed overload the stream-end journal records `retry_skip_reason`
+from a fixed vocabulary. `retry_scheduled` records the decision before backoff.
+A subsequent attempt entry confirms dispatch. The journal stores no frame data,
+request content or provider error messages.

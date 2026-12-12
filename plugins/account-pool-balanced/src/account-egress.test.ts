@@ -23,10 +23,15 @@ it('pins account and version across edits and server restart without changing pr
  const kv=storage(),e=new AccountEgress(kv,async()=>'host-one',async()=>true);cleanup.push(()=>e.close());
  await e.configure(profile);await e.bind(a,{id:profile.id,version:1});
  const initial=await e.acquire(a,'trusted-session');
+ const transient=await e.acquire(a), ordinary=await e.acquire(b);
  await e.configure({...profile,version:2,endpoint:'http://127.0.0.1:19082'});await e.bind(a,{id:profile.id,version:2});
  expect((await e.acquire(a,'trusted-session')).profile?.version).toBe(1);
+ expect(()=>initial.assertCurrent!()).not.toThrow();
+ expect(()=>transient.assertCurrent!()).toThrow(EgressUnavailable);
  expect((await e.acquire(a,'new-session')).profile?.version).toBe(2);
  expect((await e.acquire(b,'trusted-session')).assigned).toBe(false);
+ await e.bind(b,{id:profile.id,version:1});
+ expect(()=>ordinary.assertCurrent!()).toThrow(EgressUnavailable);
  const restarted=new AccountEgress(kv,async()=>'host-one',async()=>true);cleanup.push(()=>restarted.close());await restarted.initialize();
  expect((await restarted.acquire(a,'trusted-session')).profile?.version).toBe(1);
  const observed=vi.fn(async(_input:unknown,init?:RequestInit)=>{expect((init as any).dispatcher).toBeDefined();expect(init?.redirect).toBe('error');return Response.json({ok:true});});

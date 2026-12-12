@@ -8,8 +8,10 @@ it('persists manual choices, bounds oldest records and removes deleted accounts'
  await store.set('thread',id);
  const restarted=new ThreadAccountSelection(kv,async()=>exists);
  expect(await restarted.get('thread')).toBe(id);
+ expect(restarted.allowsReserve('thread')).toBe(false);
  // One instance owns the record in a running pool; a new instance reads what it stored.
- await restarted.set('thread',null);expect(await restarted.get('thread')).toBeNull();
+ await restarted.set('thread',null);
+ expect(restarted.allowsReserve('thread')).toBe(true);expect(await restarted.get('thread')).toBeNull();
  expect(await new ThreadAccountSelection(kv,async()=>exists).get('thread')).toBeNull();
  for(let i=0;i<1025;i++)await restarted.set('thread-'+i,id);
  expect(await restarted.get('thread-0')).toBeNull();expect(await restarted.get('thread-1024')).toBe(id);
@@ -29,5 +31,6 @@ it('serves requests from memory and treats malformed or unavailable storage as n
  stored={unexpected:true};expect(await new ThreadAccountSelection(kv,async()=>true).get('thread')).toBeNull();
  fail=true;const unavailable=new ThreadAccountSelection(kv,async()=>true);
  expect(await unavailable.get('thread')).toBeNull();
+ expect(unavailable.allowsReserve('thread')).toBe(false);
  fail=false;stored=[{key:'thread',accountId:id}];expect(await unavailable.get('thread')).toBe(id);
 });

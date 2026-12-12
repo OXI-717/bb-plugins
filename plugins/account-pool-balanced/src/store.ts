@@ -577,6 +577,12 @@ export class HubTokenStore {
     return this.dispatchCredential(presented) !== undefined;
   }
 
+  validatesThread(presented: string | null, hostId: string, projectId: string, threadId: string): boolean {
+    const token = this.dispatchCredential(presented);
+    return token?.machineHostId === hostId && token.projectId === projectId && token.threadId === threadId &&
+      token.accountScope === undefined && token.purpose === undefined;
+  }
+
   validatesAccountScope(presented: string | null, scope: ClientAccountScope): boolean {
     const token = this.dispatchCredential(presented);
     return token !== undefined && JSON.stringify(token.accountScope) === JSON.stringify(scope);
