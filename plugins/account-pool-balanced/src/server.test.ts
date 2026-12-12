@@ -1200,6 +1200,18 @@ describe("Account Pool plugin", () => {
     expect(refreshed.account.fiveHourUtilization).toBe(0);
     expect(refreshed.account.sevenDayUtilization).toBe(0);
     expect(refreshed.account.limitWindows).toEqual(expect.arrayContaining([expect.objectContaining({windowMinutes:43200,utilization:1,status:'rejected'})]));
+    const api=fixture.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('POST','/opencode-go/v1/chat/completions',{
+      headers:authHeaders(token),body:JSON.stringify({model:'mimo-v2.6-pro',messages:[]}),
+    });
+    expect((await send('invalid')).status).toBe(401);
+    const response=await send(fixture.key);
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_EXHAUSTED');
+    expect(await response.json()).toMatchObject({error:{code:'POOL_QUOTA_EXHAUSTED'}});
+    const file=path.join(fixture.dataDir,'external.token');
+    expect((await api.runCli(['client','add','quota','--output',file])).exitCode).toBe(0);
+    expect((await send((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
   });
 
   it("refuses outright when the pooled subscription is spent for days", async () => {
@@ -1243,7 +1255,7 @@ describe("Account Pool plugin", () => {
     );
     // The symptom this replaces: a 429 with a multi-day `retry-after`, which coding
     // agents obey in silence — the thread hangs and reports nothing at all.
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(400);
     expect(response.headers.get("retry-after")).toBeNull();
     expect(await response.text()).toContain("exhausted");
     expect(requests).toHaveLength(0);
@@ -8439,6 +8451,10 @@ describe('bounded request metadata observations',()=>{
     const event={...trace,at:now,event:'request',attempt:0,accountId:null,status:null,durationMs:null,inFlight:0,accountInFlight:0,retryAfterMs:null,retryAfterSupplied:null,quotaEvidence:null,holdSource:null,heldUntil:null,outcome:null,failover:null,errorClass:null};
     const accountId=(i:number)=>`00000000-0000-4000-8000-${i.toString().padStart(12,'0')}`;
     for(let i=0;i<HISTORY_MAX_ROWS-1;i++)journal.record({...event,accountId:accountId(i)});
+    for(let i=0;i<600;i++)for(let m=0;m<8;m++)journal.record({
+      ...event,event:'stream-end',accountId:accountId(i),status:200,model:'gpt-'+String(m).repeat(60),
+      codexSseOverload:'server_is_overloaded',
+    });
     journal.record({...event,accountId:accountId(HISTORY_MAX_ROWS-1),event:'upstream',status:429});
     // Evict even this last raw failure, while retaining its long-term bucket outside the first detail page.
     for(let i=0;i<2049;i++)journal.record({...event,accountId:accountId(0),event:'hold'});
@@ -8451,6 +8467,11 @@ describe('bounded request metadata observations',()=>{
       expect(bytes).toBeLessThanOrEqual(1048576);
       return JSON.parse(reply.stdout);
     };
+    const utc=(ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const hour=Math.floor(now/3600000)*3600000;
+    const diagnostics=await read(['diagnostics','--from',utc(hour),'--to',utc(hour+3600000),'--compare-previous','--json']);
+    expect(diagnostics.codexOverloads).toHaveLength(512);
+    expect(diagnostics.codexOverloadCoverage).toMatchObject({total:4800,omitted:4288});
     const observations=await read(['observations','--json']);
     expect(observations.providers[0].upstream429).toBe(0);
     expect(observations.history).not.toHaveProperty('rows');
@@ -9902,6 +9923,12 @@ describe('Codex Responses early overload recovery', () => {
       expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
     ]);
     expect(JSON.stringify(rows)).not.toContain('synthetic details');
+    const hour = Math.floor(rows[0]!.at/3600000)*3600000;
+    const utc = (ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const report = await t.fixture.host.harness.behavior.runCli(['diagnostics','--from',utc(hour),'--to',utc(hour+7200000),'--json']);
+    expect(JSON.parse(report.stdout).codexOverloads).toEqual([expect.objectContaining({
+      accountId:t.fixture.account.id,model:'gpt-5.3-codex',server_is_overloaded:1,service_unavailable_error:0,
+    })]);
   });
 
   it.each([true, false])("honors a model pin fallback of %s during replay-safe overload recovery", async fallback => {
@@ -9971,5 +9998,149 @@ describe('Codex Responses early overload recovery', () => {
     });
     expect(await (await t.send()).text()).toBe(created + failure);
     expect(t.attempts).toEqual(['Bearer value-1']);
+  });
+});
+
+it('offers only authenticated unbound BB Claude discovery a local catalog fallback', async () => {
+  const upstream = vi.fn(async () => Response.json({data:[],has_more:false,last_id:null}));
+  const f = await createFixture({upstreamUrl:'https://upstream.example', apiKey:'synthetic', options:{fetch:upstream}});
+  const api = f.host.harness.behavior;
+  await api.callRpc('account.setProjects', {accountId:f.account.id, projects:{
+    onlySelected:true, rules:[{projectId:'project-one',role:'inherit'}],
+  }});
+  const machine = async (threadId:string|null, projectId:string|null) => {
+    const entries = await api.resolveProviderEnv('claude-code',
+      {hostId:'host-one',threadId,projectId} as Parameters<typeof api.resolveProviderEnv>[1]);
+    return String(entries.find(entry=>entry.name==='ANTHROPIC_AUTH_TOKEN')!.value);
+  };
+  const key = await machine(null,null);
+  const headers = (token:string) => ({'x-bb-account-pool-token':token,authorization:'Bearer machine','anthropic-version':'2023-06-01'});
+  const catalog = (token:string,query='?limit=1000') => api.fetchHttp('GET','/claude/v1/models'+query,{headers:headers(token)});
+  upstream.mockClear();
+  expect((await catalog('invalid')).status).toBe(401);
+  expect((await catalog(await machine('thread-one',null))).status).toBe(403);
+  expect((await catalog(await machine(null,'other-project'))).status).toBe(403);
+  const file=path.join(f.dataDir,'external.token');
+  expect((await api.runCli(['client','add','catalog','--output',file])).exitCode).toBe(0);
+  expect((await catalog((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
+  expect((await catalog(key,'?limit=1000&project=project-one')).status).toBe(403);
+  expect((await api.fetchHttp('GET','/claude/v1/models?limit=1000',{headers:authHeaders(key)})).status).toBe(403);
+  for(const route of ['/v1/messages','/v1/messages/count_tokens']){
+    expect((await api.fetchHttp('POST',route,{headers:headers(key),body:'{}'})).status).toBe(403);
+  }
+  const fallback=await catalog(key);
+  expect(fallback.status).toBe(404);
+  expect(await fallback.text()).toBe('');
+  expect(upstream).not.toHaveBeenCalled();
+  expect((await catalog(f.key)).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+describe('catalog admission', () => {
+  async function statusOf(pending:Promise<Response>) {
+    const response=await pending;
+    await response.arrayBuffer();
+    return response.status;
+  }
+
+  async function catalogKey(f:Fixture, provider:string, name:string, projectId:string|null) {
+    const api=f.host.harness.behavior;
+    const context={hostId:'host-one',threadId:null,projectId} as unknown as Parameters<typeof api.resolveProviderEnv>[1];
+    const env=await api.resolveProviderEnv(provider,context);
+    const value=env.find(entry=>entry.name===name)?.value;
+    if(typeof value!=='string'||!value)throw Error('Missing catalog credential');
+    return value;
+  }
+
+  it.each([
+    ['codex','codex','CODEX_POOL_AUTH_TOKEN','/v1/models?client_version=1.2.3'],
+    ['opencode-go','acp-opencode-go','OPENCODE_API_KEY','/opencode-go/v1/models'],
+    ['zai','acp-opencode-zai','ZAI_API_KEY','/zai/v1/models'],
+    ['neuraldeep','acp-opencode-neuraldeep','NEURALDEEP_API_KEY','/neuraldeep/v1/models'],
+  ] as const)('scopes GET model listings for %s without granting a project implicitly',async(provider,id,name,route)=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider,source:provider==='codex'?'import':'api-key',
+      options:{importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'refresh',idToken:null,accountId:'fixture',email:null,expiresAt:null}),
+        fetch:async(input,init)=>{
+          const url=new URL(String(input));
+          if(url.pathname==='/models')calls.push((init?.method??'GET')+' '+url.pathname+url.search);
+          return Response.json({data:[]});
+        }}});
+    const api=f.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('GET',route,{headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}});
+    const machine=await catalogKey(f,id,name,null);
+    expect(await statusOf(send('invalid'))).toBe(401);
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    const blocked=await send(machine);
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers.get('x-bb-pool-error')).toBe('POOL_PROJECT_RESTRICTED');
+    expect(await statusOf(send(await catalogKey(f,id,name,'project-one')))).toBe(200);
+    const expected=provider==='codex'?'GET /models?client_version=1.2.3':'GET /models';
+    expect(calls).toEqual([expected,expected]);
+  });
+
+  it('keeps Grok discovery on the isolated managed route even with no account',async()=>{
+    const outbound=vi.fn(async()=>Response.json({}));
+    const f=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const api=f.host.harness.behavior;
+    outbound.mockClear();
+    for(const project of [null,'project-one']){
+      const token=await catalogKey(f,'acp-grok','XAI_API_KEY',project);
+      const result=await api.fetchHttp('GET','/grok/v1/models',{headers:{'x-bb-account-pool-token':token}});
+      expect(result.status).toBe(503);
+      expect(result.headers.get('x-bb-pool-error')).toBe('POOL_NO_ACCOUNTS');
+    }
+    expect((await resolveGrokEnv(f.host)).grokHome).toBeTruthy();
+    expect(outbound).not.toHaveBeenCalled();
+    await api.callRpc('routing.set',{provider:'grok',enabled:false});
+    expect(await api.resolveProviderEnv('acp-grok',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'})).toEqual([]);
+  });
+
+  it('keeps Cursor catalog RPCs scoped on both generic and compatibility routes',async()=>{
+    const rpc='aiserver.v1.AiService/AvailableModels';
+    let calls=0;
+    const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',options:{
+      fetch:async input=>{
+        if(String(input).endsWith(rpc))calls++;
+        return Response.json({accessToken:'synthetic-access',planUsage:{totalPercentUsed:10}});
+      }}});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-cursor','CURSOR_API_KEY',project);
+    const machine=await key(null), project=await key('project-one');
+    const send=(path:string,token:string)=>api.fetchHttp('POST',path,{headers:{
+      'x-bb-account-pool-token':token,'x-bb-cursor-rpc-path':rpc,'content-type':'application/proto',
+    },body:'synthetic'});
+    const paths=['/cursor/rpc','/cursor/'+rpc];
+    for(const path of paths)expect(await statusOf(send(path,machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    for(const path of paths){
+      expect(await statusOf(send(path,machine))).toBe(403);
+      expect(await statusOf(send(path,project))).toBe(200);
+    }
+    expect(calls).toBe(4);
+  });
+
+  it('applies project policy to the Devin model config RPC behind the machine proxy',async()=>{
+    const route='exa.api_server_pb.ApiServerService/GetCliModelConfigs';
+    let calls=0;
+    const upstream=await startUpstream(async (request,response)=>{
+      await readRequestBody(request);
+      if(request.url==='/'+route)calls++;
+      response.writeHead(200,{'content-type':'application/proto'}).end();
+    });
+    cleanups.push(upstream.close);
+    const f=await createFixture({provider:'devin',upstreamUrl:upstream.url});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-devin-pool','OXI_DEVIN_POOL_TOKEN',project);
+    const machine=await key(null);
+    const send=(token:string)=>api.fetchHttp('POST','/devin/'+route,{headers:{
+      'x-bb-account-pool-token':token,authorization:'Bearer machine','content-type':'application/proto',
+    },body:Buffer.from([10,3,26,1,65])});
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    expect(await statusOf(send(machine))).toBe(403);
+    expect(await statusOf(send(await key('project-one')))).toBe(200);
+    expect(calls).toBe(2);
   });
 });

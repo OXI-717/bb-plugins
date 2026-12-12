@@ -241,3 +241,8 @@ legacy OAuth controls are hidden; routing and VPN controls remain available
 for native execution. Official clients retain
 ownership of authentication. With managed mode off, registered cards remain
 visible with that state, and legacy controls remain available.
+
+When a catalog launch supplies an explicit project without a thread,
+executor selection also checks that project against the configured
+allowlist. The launch still requires the separate catalog identity and
+receives no task token.

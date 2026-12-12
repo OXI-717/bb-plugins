@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RequestJournal, newTrace, type Observation, MAX_ROWS } from './request-journal.js';
-import { TrafficHistory, HOUR_MS, HISTORY_MAX_ROWS, HISTORY_MAX_BYTES, HISTORY_TTL_MS } from './traffic-history.js';
+import { TrafficHistory, HOUR_MS, HISTORY_MAX_ROWS, HISTORY_MAX_BYTES, HISTORY_TTL_MS, MAX_OVERLOAD_DETAILS } from './traffic-history.js';
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const c of cleanups.splice(0).reverse()) await c(); });
 async function fixture() {
@@ -158,4 +158,87 @@ it('retains a Codex SSE overload separately from HTTP 503 after reloading histor
  const restored=new TrafficHistory(f.file,()=>f.now);await restored.initialize();
  const row=restored.snapshot().rows.find(row=>row.provider==='codex'&&row.accountId===account);
  expect(row).toMatchObject({upstreamResponses:2,codexSseOverloads:1,streamErrors:1,streamCanceled:0,upstream503:1,upstream5xx:1});
+});
+
+it('keeps bounded hourly model detail after ring eviction, with no replay on restart', async()=>{
+ const f=await fixture(), recent=path.join(f.dir,'recent.json');
+ const j=new RequestJournal(recent,f.clock);await j.initialize();cleanups.push(()=>j.close());
+ const hour=Math.floor(f.now/HOUR_MS)*HOUR_MS;
+ const other='22222222-2222-4222-8222-222222222222';
+ const end=f.event({event:'stream-end',status:200,outcome:'error',accountId:account,codexSseOverload:'server_is_overloaded'});
+ j.record(end);
+ j.record({...end,event:'result'});
+ j.record({...end,provider:'claude'});
+ j.record({...end,model:'gpt-5.3',codexSseOverload:'service_unavailable_error'});
+ for(let i=0;i<MAX_ROWS;i++)j.record(f.event());
+ f.setNow(f.now+HOUR_MS);
+ j.record({...end,at:f.clock(),accountId:other});
+ j.record({...end,at:f.clock(),codexSseOverload:'service_unavailable_error'});
+ await j.close();
+ const restored=new RequestJournal(recent,f.clock);await restored.initialize();cleanups.push(()=>restored.close());
+ expect(restored.historySnapshot().rows.filter(r=>r.codexOverloads)).toHaveLength(3);
+ expect(restored.historySummary(hour,hour+HOUR_MS).codexOverloads).toHaveLength(2);
+ const period=restored.historySummary(hour,hour+2*HOUR_MS);
+ expect(period.codexOverloads).toEqual(expect.arrayContaining([
+  {accountId:account,model:end.model,server_is_overloaded:1,service_unavailable_error:1},
+  {accountId:account,model:'gpt-5.3',server_is_overloaded:0,service_unavailable_error:1},
+  {accountId:other,model:end.model,server_is_overloaded:1,service_unavailable_error:0},
+ ]));
+ expect(period.codexOverloadCoverage).toMatchObject({total:4,omitted:0});
+ f.setNow(f.clock()+HISTORY_TTL_MS);
+ expect(restored.historySummary(hour,hour+2*HOUR_MS).codexOverloads).toEqual([]);
+});
+
+it('preserves legacy totals and discloses missing, unknown and excess model detail',async()=>{
+ const f=await fixture();
+ const end=f.event({event:'stream-end',accountId:account,codexSseOverload:'server_is_overloaded'});
+ f.history.record(end);await f.history.flush();
+ const data=JSON.parse(await fs.readFile(f.file,'utf8'));
+ delete data.rows[0].codexOverloads; delete data.overloadDetailStartedAt;
+ await fs.writeFile(f.file,JSON.stringify(data));
+ f.setNow(f.now+100);
+ const restored=new TrafficHistory(f.file,f.clock);await restored.initialize();
+ for(let i=0;i<11;i++)restored.record({...end,model:'gpt-'+i});
+ restored.record({...end,model:null});
+ restored.record({...end,model:'gpt-0'});
+ await restored.flush();
+ const again=new TrafficHistory(f.file,()=>f.clock()+100);await again.initialize();
+ const report=again.periodSummary(0,f.clock());
+ expect(report.codexOverloadCoverage).toMatchObject({total:14,omitted:5,startedAt:f.clock()});
+ expect(report.codexOverloads).toHaveLength(8);
+ expect(report.codexOverloads[0]).toMatchObject({model:'gpt-0',server_is_overloaded:2});
+ expect(again.summary().providers[0]?.codexSseOverloads).toBe(14);
+});
+
+it('bounds all overload details across restarts and frees expired capacity',async()=>{
+ const f=await fixture();
+ const end=f.event({event:'stream-end',codexSseOverload:'service_unavailable_error'});
+ for(let i=0;i<MAX_OVERLOAD_DETAILS;i++)f.history.record({...end,accountId:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`});
+ await f.history.flush();
+ expect((await fs.stat(f.file)).size).toBeLessThan(HISTORY_MAX_BYTES);
+ const restored=new TrafficHistory(f.file,f.clock);await restored.initialize();
+ restored.record({...end,accountId:account});
+ const period=restored.periodSummary(0,f.clock());
+ expect(restored.snapshot().overloadDetails).toBe(MAX_OVERLOAD_DETAILS);
+ expect(period.codexOverloads).toHaveLength(512);
+ expect(period.codexOverloadCoverage.omitted).toBe(MAX_OVERLOAD_DETAILS+1-512);
+ f.setNow(f.now+HISTORY_TTL_MS);
+ restored.record({...end,accountId:account,at:f.clock()});
+ expect(restored.snapshot().rows[0]?.codexOverloads).toHaveLength(1);
+});
+
+it('ignores malformed or duplicated detail without dropping historical totals',async()=>{
+ const f=await fixture();
+ f.history.record(f.event({event:'stream-end',accountId:account,codexSseOverload:'service_unavailable_error'}));
+ await f.history.flush();
+ const data=JSON.parse(await fs.readFile(f.file,'utf8'));
+ const detail=data.rows[0].codexOverloads[0];
+ for(const invalid of [[detail,detail],[{...detail,model:'private alias'}],[{...detail,service_unavailable_error:2}]]){
+  data.rows[0].codexOverloads=invalid;
+  await fs.writeFile(f.file,JSON.stringify(data));
+  const restored=new TrafficHistory(f.file,f.clock);await restored.initialize();
+  expect(restored.periodSummary(0,f.clock())).toMatchObject({
+   storageFailuresSinceStart:1,codexOverloads:[],codexOverloadCoverage:{total:1,omitted:1},
+  });
+ }
 });

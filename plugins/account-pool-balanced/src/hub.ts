@@ -140,6 +140,7 @@ interface HubOptions {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
+  isMachineToken?: (token: string | null) => boolean;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesAccountScope">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -850,6 +851,20 @@ export class AccountPoolHub {
       return response;
     };
     this.observe(trace,{event:'request'});
+    // BB falls back to its local catalog on 404. Only the machine's initial
+    // catalog request qualifies, and only when project policy excludes every
+    // enabled account. No account selection or upstream credential is needed.
+    if (adapter.provider === "claude" && request.method === "GET" && body.length === 0 &&
+        projectId === null && threadId === null && !purpose && !accountScope &&
+        request.headers.has(POOL_TOKEN_HEADER) && request.headers.get("anthropic-version") === "2023-06-01" &&
+        this.options.isMachineToken?.(credential ?? null)) {
+      const url = new URL(request.url);
+      const enabled = accounts.filter(account => account.enabled);
+      if ((url.pathname === "/claude/v1/models" || url.pathname === this.options.route + "/claude/v1/models") &&
+          url.search === "?limit=1000" && enabled.length && enabled.every(account => projectTier(account, null) === null)) {
+        return result(new Response(null, {status:404, headers:{"cache-control":"no-store"}}));
+      }
+    }
     const affinityKey =
       parsed.affinityId === null
         ? null
@@ -2326,7 +2341,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
@@ -2391,6 +2406,7 @@ export function createHub(options: {
   accounts: AccountStore;
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
+  isMachineToken?: (token: string | null) => boolean;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesAccountScope">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -2507,6 +2523,7 @@ export function createHub(options: {
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,
     hubTokens: options.hubTokens,
+    isMachineToken: options.isMachineToken,
     getSettings: options.getSettings,
     vpnPayload: options.vpnPayload,
     guardCheck: options.guardCheck,

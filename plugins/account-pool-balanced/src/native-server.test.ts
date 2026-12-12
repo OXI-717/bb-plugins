@@ -56,6 +56,13 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
+    for(const projectId of ['project-one','other-project']){
+      const context={...discoveryContext,projectId} as unknown as Parameters<typeof host.harness.behavior.resolveProviderEnv>[1];
+      const scoped=await host.harness.behavior.resolveProviderEnv('acp-agy',context);
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe(projectId==='project-one'?'native-one':'');
+    }
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('0');
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
     const acquire = {action:'acquire',executorId:'native-one',sessionId:randomUUID()};
