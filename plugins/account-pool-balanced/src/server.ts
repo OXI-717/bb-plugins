@@ -396,6 +396,7 @@ export function createAccountPoolPlugin(
       journal,
       affinity: new PoolAffinityStore(db),
       hubTokens: combinedTokens(hubTokens, externalClients.tokens),
+      isMachineToken: token => hubTokens.validatesCredential(token),
       getSettings: () => currentSettings,
       fetch: upstreamFetch,fetchIpv4:options.fetchIpv4??transport?.fetchIpv4,
       vpnPayload: options.vpnPayload,

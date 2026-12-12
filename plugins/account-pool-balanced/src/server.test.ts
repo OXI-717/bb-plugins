@@ -9973,3 +9973,38 @@ describe('Codex Responses early overload recovery', () => {
     expect(t.attempts).toEqual(['Bearer value-1']);
   });
 });
+
+it('offers only authenticated unbound BB Claude discovery a local catalog fallback', async () => {
+  const upstream = vi.fn(async () => Response.json({data:[],has_more:false,last_id:null}));
+  const f = await createFixture({upstreamUrl:'https://upstream.example', apiKey:'synthetic', options:{fetch:upstream}});
+  const api = f.host.harness.behavior;
+  await api.callRpc('account.setProjects', {accountId:f.account.id, projects:{
+    onlySelected:true, rules:[{projectId:'project-one',role:'inherit'}],
+  }});
+  const machine = async (threadId:string|null, projectId:string|null) => {
+    const entries = await api.resolveProviderEnv('claude-code',
+      {hostId:'host-one',threadId,projectId} as Parameters<typeof api.resolveProviderEnv>[1]);
+    return String(entries.find(entry=>entry.name==='ANTHROPIC_AUTH_TOKEN')!.value);
+  };
+  const key = await machine(null,null);
+  const headers = (token:string) => ({'x-bb-account-pool-token':token,authorization:'Bearer machine','anthropic-version':'2023-06-01'});
+  const catalog = (token:string,query='?limit=1000') => api.fetchHttp('GET','/claude/v1/models'+query,{headers:headers(token)});
+  upstream.mockClear();
+  expect((await catalog('invalid')).status).toBe(401);
+  expect((await catalog(await machine('thread-one',null))).status).toBe(403);
+  expect((await catalog(await machine(null,'other-project'))).status).toBe(403);
+  const file=path.join(f.dataDir,'external.token');
+  expect((await api.runCli(['client','add','catalog','--output',file])).exitCode).toBe(0);
+  expect((await catalog((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
+  expect((await catalog(key,'?limit=1000&project=project-one')).status).toBe(403);
+  expect((await api.fetchHttp('GET','/claude/v1/models?limit=1000',{headers:authHeaders(key)})).status).toBe(403);
+  for(const route of ['/v1/messages','/v1/messages/count_tokens']){
+    expect((await api.fetchHttp('POST',route,{headers:headers(key),body:'{}'})).status).toBe(403);
+  }
+  const fallback=await catalog(key);
+  expect(fallback.status).toBe(404);
+  expect(await fallback.text()).toBe('');
+  expect(upstream).not.toHaveBeenCalled();
+  expect((await catalog(f.key)).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
