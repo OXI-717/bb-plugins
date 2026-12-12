@@ -187,8 +187,13 @@ export class NativeSessions {
     });
     this.state.events=this.state.events.filter(e=>e.at>now-14*86400000);
   }
+  private permitsProject(executor:Executor,projectId:string) {
+    const projects=executor.projects;
+    return projects ? !projects.onlySelected || projects.rules.length===0 || projects.rules.some(rule=>rule.projectId===projectId)
+      : executor.projectIds.includes(projectId);
+  }
   private allowed(executor:Executor,caller:NativeCaller,kind:'task'|'catalog'|'diagnostic'='task'){
-    return (kind==='diagnostic'||executor.enabled)&&caller.projectId!==null&&(executor.projects ? (!executor.projects.onlySelected || executor.projects.rules.length === 0 || executor.projects.rules.some(rule => rule.projectId === caller.projectId)) : executor.projectIds.includes(caller.projectId))&&
+    return (kind==='diagnostic'||executor.enabled)&&caller.projectId!==null&&this.permitsProject(executor,caller.projectId)&&
       (kind==='catalog'?executor.catalogCallerIds:executor.callerIds).includes(caller.hostId)&&(!caller.purpose||executor.autopilotAllowed);
   }
   async available(caller:NativeCaller){return this.serial(()=>this.state.managed&&this.state.executors.some(e=>this.allowed(e,caller)));}
@@ -207,9 +212,10 @@ export class NativeSessions {
         ? this.state.accountRouting[executor.accountId]?.label : undefined) ?? executor.label,
     }));
   }
-  async catalogExecutorFor(hostId:string){return this.serial(()=>{
-    const matches=this.state.executors.filter(e=>e.enabled&&e.hostId===hostId&&e.catalogCallerIds.length>0);
-    return this.choose(matches);
+  async catalogExecutorFor(hostId:string,projectId:string|null=null){return this.serial(()=>{
+    const matches=this.state.executors.filter(e=>e.enabled&&e.hostId===hostId&&e.catalogCallerIds.length>0&&
+      (projectId===null||this.permitsProject(e,projectId)));
+    return this.choose(matches,projectId);
   });}
   private routing(executor:Executor) {
     return Object.hasOwn(this.state.accountRouting,executor.accountId)?this.state.accountRouting[executor.accountId]:{role:'primary' as const,priority:this.state.preferredExecutors[executor.hostId]===executor.id?0:10};

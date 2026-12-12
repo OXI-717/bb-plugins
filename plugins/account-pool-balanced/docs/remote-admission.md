@@ -75,3 +75,15 @@ For the initial Claude catalog request, BB can use its local fallback when
 project restrictions exclude every enabled account. The hub returns an
 empty, non-cacheable 404 for this authenticated machine request without a
 thread or project. The hub never selects a restricted account for discovery.
+
+BB 0.52 resolves provider environment entries for catalog launches with
+both thread and project unset. A workspace can still affect the catalog
+cache key. Verify the returned model list and bridge errors even when the
+process exits successfully. A Claude 404 uses the CLI initialization
+models. Codex needs a usable model list from its configured provider.
+
+OpenCode can use a separate listing command. For clients that query the
+gateway directly, Go, Z.ai and NeuralDeep accept authenticated GET model
+requests. The existing Go and Z.ai POST paths remain available. With Grok
+routing enabled, missing accounts keep the isolated profile and the pool
+route so the gateway can report `POOL_NO_ACCOUNTS`.

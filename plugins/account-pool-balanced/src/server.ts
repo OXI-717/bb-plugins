@@ -716,7 +716,7 @@ export function createAccountPoolPlugin(
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
         const executorId=!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context)?null:
-          catalog?await nativeSessions.catalogExecutorFor(context.hostId):await nativeSessions.executorFor(context);
+          catalog?await nativeSessions.catalogExecutorFor(context.hostId,context.projectId):await nativeSessions.executorFor(context);
         // Missing admission never restores local fallback or old gateway auth.
         return [{name:'OXI_AGY_NATIVE_REQUIRED',value:'1',reason:'Official native AGY managed by Pooler'},
           {name:'OXI_AGY_NATIVE_EXECUTOR',value:executorId??'',reason:'Explicit host and project executor'},
@@ -749,8 +749,7 @@ export function createAccountPoolPlugin(
     bb.providers.experimental_contributeEnv("acp-grok", async (context) => {
       if (
         !(await operations.isRoutingEnabled("grok")) ||
-        (await isThreadBypassed(context)) ||
-        !(await operations.hasUsableEnabledAccount("grok"))
+        (await isThreadBypassed(context))
       ) return [];
       const token = await scopedHubToken(context);
       const grokHome = browserHostContract.grokHome.output.parse(
@@ -902,11 +901,15 @@ export function createAccountPoolPlugin(
       );
     }
     for (const entry of openAiCompatibleRoutes) {
+      // Catalog clients use GET. Keep the existing POST aliases for older
+      // Go and Z.ai clients under the same token and project admission.
+      bb.http.route("GET", `/${entry.mountPrefix}v1/models`,
+        context => hub.handle(context.req.raw, entry.provider), { auth: "none" });
       // OpenCode Go multiplexes Anthropic Messages next to Chat Completions
       // and Responses on the same base URL — route all three wires through.
-      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions", "models"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
+      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
         bb.http.route(
-          entry.provider === "neuraldeep" && route === "models" ? "GET" : "POST",
+          "POST",
           `/${entry.mountPrefix}v1/${route}`,
           (context) => hub.handle(context.req.raw, entry.provider),
           { auth: "none" },

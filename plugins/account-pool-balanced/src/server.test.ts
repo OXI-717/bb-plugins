@@ -10035,3 +10035,112 @@ it('offers only authenticated unbound BB Claude discovery a local catalog fallba
   expect((await catalog(f.key)).status).toBe(200);
   expect(upstream).toHaveBeenCalledTimes(1);
 });
+
+describe('catalog admission', () => {
+  async function statusOf(pending:Promise<Response>) {
+    const response=await pending;
+    await response.arrayBuffer();
+    return response.status;
+  }
+
+  async function catalogKey(f:Fixture, provider:string, name:string, projectId:string|null) {
+    const api=f.host.harness.behavior;
+    const context={hostId:'host-one',threadId:null,projectId} as unknown as Parameters<typeof api.resolveProviderEnv>[1];
+    const env=await api.resolveProviderEnv(provider,context);
+    const value=env.find(entry=>entry.name===name)?.value;
+    if(typeof value!=='string'||!value)throw Error('Missing catalog credential');
+    return value;
+  }
+
+  it.each([
+    ['codex','codex','CODEX_POOL_AUTH_TOKEN','/v1/models?client_version=1.2.3'],
+    ['opencode-go','acp-opencode-go','OPENCODE_API_KEY','/opencode-go/v1/models'],
+    ['zai','acp-opencode-zai','ZAI_API_KEY','/zai/v1/models'],
+    ['neuraldeep','acp-opencode-neuraldeep','NEURALDEEP_API_KEY','/neuraldeep/v1/models'],
+  ] as const)('scopes GET model listings for %s without granting a project implicitly',async(provider,id,name,route)=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider,source:provider==='codex'?'import':'api-key',
+      options:{importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'refresh',idToken:null,accountId:'fixture',email:null,expiresAt:null}),
+        fetch:async(input,init)=>{
+          const url=new URL(String(input));
+          if(url.pathname==='/models')calls.push((init?.method??'GET')+' '+url.pathname+url.search);
+          return Response.json({data:[]});
+        }}});
+    const api=f.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('GET',route,{headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}});
+    const machine=await catalogKey(f,id,name,null);
+    expect(await statusOf(send('invalid'))).toBe(401);
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    const blocked=await send(machine);
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers.get('x-bb-pool-error')).toBe('POOL_PROJECT_RESTRICTED');
+    expect(await statusOf(send(await catalogKey(f,id,name,'project-one')))).toBe(200);
+    const expected=provider==='codex'?'GET /models?client_version=1.2.3':'GET /models';
+    expect(calls).toEqual([expected,expected]);
+  });
+
+  it('keeps Grok discovery on the isolated managed route even with no account',async()=>{
+    const outbound=vi.fn(async()=>Response.json({}));
+    const f=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const api=f.host.harness.behavior;
+    outbound.mockClear();
+    for(const project of [null,'project-one']){
+      const token=await catalogKey(f,'acp-grok','XAI_API_KEY',project);
+      const result=await api.fetchHttp('GET','/grok/v1/models',{headers:{'x-bb-account-pool-token':token}});
+      expect(result.status).toBe(503);
+      expect(result.headers.get('x-bb-pool-error')).toBe('POOL_NO_ACCOUNTS');
+    }
+    expect((await resolveGrokEnv(f.host)).grokHome).toBeTruthy();
+    expect(outbound).not.toHaveBeenCalled();
+    await api.callRpc('routing.set',{provider:'grok',enabled:false});
+    expect(await api.resolveProviderEnv('acp-grok',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'})).toEqual([]);
+  });
+
+  it('keeps Cursor catalog RPCs scoped on both generic and compatibility routes',async()=>{
+    const rpc='aiserver.v1.AiService/AvailableModels';
+    let calls=0;
+    const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',options:{
+      fetch:async input=>{
+        if(String(input).endsWith(rpc))calls++;
+        return Response.json({accessToken:'synthetic-access',planUsage:{totalPercentUsed:10}});
+      }}});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-cursor','CURSOR_API_KEY',project);
+    const machine=await key(null), project=await key('project-one');
+    const send=(path:string,token:string)=>api.fetchHttp('POST',path,{headers:{
+      'x-bb-account-pool-token':token,'x-bb-cursor-rpc-path':rpc,'content-type':'application/proto',
+    },body:'synthetic'});
+    const paths=['/cursor/rpc','/cursor/'+rpc];
+    for(const path of paths)expect(await statusOf(send(path,machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    for(const path of paths){
+      expect(await statusOf(send(path,machine))).toBe(403);
+      expect(await statusOf(send(path,project))).toBe(200);
+    }
+    expect(calls).toBe(4);
+  });
+
+  it('applies project policy to the Devin model config RPC behind the machine proxy',async()=>{
+    const route='exa.api_server_pb.ApiServerService/GetCliModelConfigs';
+    let calls=0;
+    const upstream=await startUpstream(async (request,response)=>{
+      await readRequestBody(request);
+      if(request.url==='/'+route)calls++;
+      response.writeHead(200,{'content-type':'application/proto'}).end();
+    });
+    cleanups.push(upstream.close);
+    const f=await createFixture({provider:'devin',upstreamUrl:upstream.url});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-devin-pool','OXI_DEVIN_POOL_TOKEN',project);
+    const machine=await key(null);
+    const send=(token:string)=>api.fetchHttp('POST','/devin/'+route,{headers:{
+      'x-bb-account-pool-token':token,authorization:'Bearer machine','content-type':'application/proto',
+    },body:Buffer.from([10,3,26,1,65])});
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    expect(await statusOf(send(machine))).toBe(403);
+    expect(await statusOf(send(await key('project-one')))).toBe(200);
+    expect(calls).toBe(2);
+  });
+});
