@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.131
+
+**Before upgrading**, make and verify a separate private backup of `account-egress-v1` from BB `plugin_kv`. Older readers cannot load `z1:` values. Reconcile later changes and restore compatible state before rolling back.
+
+- Recognize early Codex overloads in streams with service metadata and headers, even when Content-Type is missing (#382). Service headers are neither forwarded as HTTP headers nor logged.
+- Count each early overload once per upstream attempt for circuit breaker health, regardless of retry eligibility. Record circuit openings and the first reserve dispatch in the request journal.
+- Losslessly compress large egress decision maps in a single write. Expire routes by age only when both last use and confirmed thread deletion are more than 30 days old.
+
 ## 0.4.130
 
 - Count each completed Codex response once, whether it arrives as SSE or JSON (#380). A stream ending without a completion event no longer counts as success.
