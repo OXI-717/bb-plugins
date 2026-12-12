@@ -128,6 +128,14 @@ jobs:
         if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance')
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'federation-pilot' && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+      - name: Projects compatibility with BB 0.52
+        if: matrix.run && matrix.plugin == 'oxi-projects' && matrix.os == 'ubuntu-latest'
+        working-directory: plugins/oxi-projects
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund @get-bb/plugin-sdk@0.6.255
+          npm run typecheck
+          npx vitest run app-registration.test.ts sdk-compat.test.ts task-links.test.tsx thread-project-boundary.test.tsx work-bindings.test.ts
+          npm exec --yes --package=bb-app@0.52.0 -- bb plugin build .
       - name: Ensure checks leave tracked files clean
         if: matrix.run
         run: git diff --exit-code
@@ -157,6 +165,14 @@ jobs:
       - run: npm exec --yes --package=bb-app@0.49.0 -- bb plugin build .
         if: needs.plan.outputs.session_tree == 'true'
         working-directory: plugins/oxi-thread-list
+      - name: Session Tree compatibility with BB 0.52
+        if: needs.plan.outputs.session_tree == 'true'
+        working-directory: plugins/oxi-thread-list
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund @get-bb/plugin-sdk@0.6.255
+          npm run typecheck
+          npx vitest run --maxWorkers=2 app.test.tsx app/rows/ThreadRow.test.tsx app/selection/useThreadSelectionMenu.test.tsx
+          npm exec --yes --package=bb-app@0.52.0 -- bb plugin build .
       - run: git diff --exit-code
         if: needs.plan.outputs.session_tree == 'true'
       - name: Report unchanged Session Tree

@@ -1,3 +1,4 @@
+import {registerHeader, registerThreadPanel, useIssueComposer, useOpenThreadPanel, type HeaderProps, type ThreadPanelProps} from './sdk-compat';
 import {ThreadProjectBoundary} from './thread-project-boundary';
 import {registerMachineMarks} from './machine-marks-view';
 import {ProjectTaskLink} from './task-links-view';
@@ -23,16 +24,12 @@ import {
   definePluginApp,
   useBbContext,
   useBbNavigate,
-  useComposer,
-  useComposerView,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
   type PluginNavPanelProps,
   type PluginNewThreadPanelProps,
-  type PluginPendingInteractionProps,
-  type PluginThreadHeaderActionProps,
-  type PluginThreadPanelProps
+  type PluginPendingInteractionProps
 } from '@get-bb/plugin-sdk/app';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -1240,8 +1237,7 @@ function DirectCreateIssueAction({
 }
 
 function ComposerCreateIssueAction() {
-  const view = useComposerView();
-  const composer = useComposer();
+  const composer = useIssueComposer();
   const { projectId: contextProjectId } = useBbContext();
   const [open, setOpen] = useState(false);
   const [draftSession, setDraftSession] = useState<{
@@ -1249,10 +1245,10 @@ function ComposerCreateIssueAction() {
     prompt: string;
   } | null>(null);
   const projectId =
-    view.scope.kind === 'new-thread'
-      ? (view.scope.projectId ?? contextProjectId)
+    composer.scope.kind === 'new-thread'
+      ? (composer.scope.projectId ?? contextProjectId)
       : contextProjectId;
-  const hasPrompt = view.draft.text.trim().length > 0;
+  const hasPrompt = composer.text.trim().length > 0;
   const guidance = !projectId
     ? 'Choose a project to create an issue'
     : !hasPrompt
@@ -1272,7 +1268,7 @@ function ComposerCreateIssueAction() {
                 className="size-7 bg-transparent text-foreground hover:bg-state-hover"
                 aria-label="Create Taskboard issue"
                 data-taskboard-create-button
-                disabled={!projectId || !hasPrompt || view.run.isSubmitting}
+                disabled={!projectId || !hasPrompt || composer.isSubmitting}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => {
                   if (!projectId) {
@@ -1288,7 +1284,7 @@ function ComposerCreateIssueAction() {
                   }
                   setDraftSession({
                     projectId,
-                    prompt: view.draft.text
+                    prompt: composer.text
                   });
                   setOpen(true);
                 }}
@@ -1307,7 +1303,7 @@ function ComposerCreateIssueAction() {
             onOpenChange={setOpen}
             initialPrompt={draftSession.prompt}
             onCreated={result => {
-              composer.insertMention(result.mention);
+              composer.insert(result.mention);
               composer.focus();
             }}
           />
@@ -6802,7 +6798,7 @@ function TaskboardRightPanelTasks({
   );
 }
 
-function ProjectTaskDetailPanel(props: PluginThreadPanelProps) {
+function ProjectTaskDetailPanel(props: ThreadPanelProps) {
   const {params} = props;
   // The host action menu opens without a target: show the normal project picker.
   if (params === null) return <TaskboardThreadPanel {...props}/>;
@@ -6813,7 +6809,7 @@ function ProjectTaskDetailPanel(props: PluginThreadPanelProps) {
   </div>;
 }
 
-function TaskboardThreadPanel({ threadId }: PluginThreadPanelProps) {
+function TaskboardThreadPanel({ threadId }: ThreadPanelProps) {
   const { projectId: contextProjectId, threadId: contextThreadId } = useBbContext();
   const fallbackProjectId = contextThreadId === threadId ? contextProjectId : null;
   return <ThreadProjectBoundary threadId={threadId} fallbackProjectId={fallbackProjectId}>
@@ -6827,8 +6823,8 @@ function TaskboardNewThreadPanel({ projectId }: PluginNewThreadPanelProps) {
 
 function TaskboardThreadHeaderAction({
   threadId, isCompactViewport
-}: PluginThreadHeaderActionProps) {
-  const { openThreadPanel } = useBbNavigate();
+}: HeaderProps) {
+  const openThreadPanel = useOpenThreadPanel();
   const autoOpenedThreadRef = useRef<string | null>(null);
   const openTaskboard = useCallback(
     (showError: boolean) => {
@@ -6852,8 +6848,9 @@ function TaskboardThreadHeaderAction({
     ) {
       return;
     }
-    autoOpenedThreadRef.current = threadId;
-    const timeout = window.setTimeout(() => openTaskboard(false), 0);
+    const timeout = window.setTimeout(() => {
+      if (openTaskboard(false)) autoOpenedThreadRef.current = threadId;
+    }, 0);
     return () => window.clearTimeout(timeout);
   }, [isCompactViewport, openTaskboard, threadId]);
 
@@ -7136,7 +7133,7 @@ function TaskboardSettingsInfo() {
 export default definePluginApp(app => {
   registerMachineMarks(app);
   app.slots.messageDirective({id:'project-task',component:ProjectTaskLink});
-  app.slots.threadPanelAction({id:TASK_DETAIL_PANEL_ID,title:'Задача проекта',icon:'Target',component:ProjectTaskDetailPanel,layout:'flush'});
+  registerThreadPanel(app.slots, {id:TASK_DETAIL_PANEL_ID,title:'Задача проекта',icon:'Target',component:ProjectTaskDetailPanel,layout:'flush'});
   app.composer.customize({
     id: 'create-taskboard-issue',
     scopes: ['thread', 'new-thread'],
@@ -7144,7 +7141,7 @@ export default definePluginApp(app => {
       { id: 'create-issue', component: ComposerCreateIssueAction }
     ]
   });
-  app.slots.threadPanelAction({
+  registerThreadPanel(app.slots, {
     id: THREAD_PANEL_ACTION_ID,
     title: 'OXI Projects',
     icon: 'Target',
@@ -7158,7 +7155,7 @@ export default definePluginApp(app => {
     component: TaskboardNewThreadPanel,
     layout: 'flush'
   });
-  app.slots.experimental_threadHeaderAction({
+  registerHeader(app.slots, {
     id: 'open-taskboard-panel',
     title: 'OXI Projects',
     component: TaskboardThreadHeaderAction

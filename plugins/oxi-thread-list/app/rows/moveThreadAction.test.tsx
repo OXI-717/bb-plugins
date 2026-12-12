@@ -14,7 +14,7 @@ import {
   installTestPluginRuntime,
   renderSlot,
 } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, sdkResult } from "../model/fixtures.js";
+import { actionContext, actionData, makePluginProject, sdkResult } from "../model/fixtures.js";
 import {
   preferenceValueAtom,
   resetPreferencesSyncForTest,
@@ -46,6 +46,7 @@ function makeTarget(
     pinnedAt: null,
     sectionId: "sec_a",
     isUnread: false,
+    ...{ isHidden: false },
     status: "idle",
     environment: null,
     ...overrides,
@@ -62,7 +63,7 @@ interface Collected {
 function Probe({ collected }: { collected: { current: Collected | null } }) {
   const useData = moveThreadAction.useData;
   if (useData === undefined) throw new Error("Move reads its destinations");
-  const data = useData({ threadIds: [] });
+  const data = useData(actionData([]));
   const sdk: PluginBrowserBbSdk = useSdk();
   const navigate: BbNavigate = useBbNavigate();
   const experimental_panel = experimental_useAppPanel();
@@ -73,7 +74,7 @@ function Probe({ collected }: { collected: { current: Collected | null } }) {
         data,
         sdk,
         navigate,
-        experimental_panel,
+        ...actionContext(experimental_panel),
       }),
     bulkItem: (threads) =>
       moveThreadAction.experimental_bulkItem?.({
@@ -81,7 +82,7 @@ function Probe({ collected }: { collected: { current: Collected | null } }) {
         data,
         sdk,
         navigate,
-        experimental_panel,
+        ...actionContext(experimental_panel),
       }) ?? null,
   };
   return null;

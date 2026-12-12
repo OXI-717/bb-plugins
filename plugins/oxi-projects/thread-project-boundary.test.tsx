@@ -11,7 +11,7 @@ const {ThreadProjectBoundary} = await import('./thread-project-boundary');
 const panel = app.threadPanelActions.find(action => action.id === 'taskboard-panel')!;
 const header = app.threadHeaderActions.find(action => action.id === 'open-taskboard-panel')!;
 const refusal = () => Object.assign(new Error('Remote plugin refused'), {
-  code: 'unknown_error', serverCode: 'federation_plugin_not_federated', status: 409
+  code: 'federation_plugin_not_federated', status: 409
 });
 const context = {projectId: 'proj_example', threadId: 'thr_example'};
 const probe = {component: ({threadId}: {threadId: string}) =>

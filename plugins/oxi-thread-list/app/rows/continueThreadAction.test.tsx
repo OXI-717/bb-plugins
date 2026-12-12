@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, expect, it, vi } from "vitest";
 import { Toaster, toast } from "sonner";
-import { makeSidebarThread, sdkResult } from "../model/fixtures.js";
+import { actionContext, actionData, makeSidebarThread, sdkResult } from "../model/fixtures.js";
 import type { ThreadHealthReason } from "./threadHealth.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
@@ -39,7 +39,7 @@ function renderActions(
     const target = { ...thread, environment: null };
     const sidebar = makeContinueAction(sdk, target, reason);
     const header = registrations.find(({ placement }) => placement === "header")!.item({
-      sdk, navigate, experimental_panel, thread: target, data: new Map([[id, reason]]),
+      sdk, navigate, ...actionContext(experimental_panel), thread: target, data: new Map([[id, reason]]),
     });
     return <>
       {sidebar && <button onClick={() => void sidebar.run()}>{sidebar.label}</button>}
@@ -119,18 +119,17 @@ it("derives the native actions from the SDK's visible threads and stop boundary"
     makeSidebarThread({ id: "ordinary" }),
     makeSidebarThread({ id: "busy", status: "active", runtimeStatus: "active" }),
   ];
-  const ids = threads.map((thread) => thread.id);
   const list = vi.fn(({ threadId }: { threadId: string }) =>
     sdkResult(threadId === "manual" ? [stopped] : [])(),
   );
   function Probe() {
-    const data = registrations[0].useData!({ threadIds: ids });
+    const data = registrations[0].useData!(actionData(threads.map(thread => ({ ...thread, environment: null }))));
     const sdk = useSdk();
     const navigate = useBbNavigate();
     const experimental_panel = experimental_useAppPanel();
     return threads.map((thread) => {
       const action = registrations[0].item({
-        thread: { ...thread, environment: null }, data, sdk, navigate, experimental_panel,
+        thread: { ...thread, environment: null }, data, sdk, navigate, ...actionContext(experimental_panel),
       });
       return action && <button key={thread.id}>{action.label} {thread.id}</button>;
     });
@@ -158,7 +157,7 @@ it("shows one Continue item when the host folds header actions into the thread m
   function Header() {
     const common = {
       thread, data: new Map([[thread.id, "error"]]), sdk: useSdk(),
-      navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel(),
+      navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()),
     };
     const inline = [];
     menuEntries = [];

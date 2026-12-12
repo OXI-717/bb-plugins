@@ -4,7 +4,7 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginThreadListProps } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread } from "./app/model/fixtures.js";
+import { makePluginProject, listViewport, makeSidebarThread } from "./app/model/fixtures.js";
 import {
   resetPreferencesSyncForTest,
   setPreferencesMirrorStorageForTest,
@@ -82,7 +82,7 @@ function props(activeThreadId: string): PluginThreadListProps {
     activeProjectId: PERSONAL_PROJECT_ID,
     isCompactViewport: false,
     onNavigate,
-    searchQuery: "",
+    ...listViewport(),
   };
 }
 

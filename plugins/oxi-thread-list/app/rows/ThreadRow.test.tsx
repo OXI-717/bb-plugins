@@ -348,7 +348,8 @@ function hostThreadActions({
   ran?: RanThreadAction[];
   archiveRun?: () => Promise<void>;
 } = {}): TestThreadActionsResolver {
-  return (thread, { requestRename }) => {
+  return (target, { requestRename }) => {
+    const thread = makeSidebarThread({ ...target, environment: null });
     const entry = (
       key: string,
       label: string,
@@ -1887,7 +1888,7 @@ describe("native machine and health marks", () => {
     expect(nativeRow.querySelector(".bb-thread-title")?.textContent).toBe("Thread");
   });
 
-  const host = { id: "host_example", name: "Example" };
+  const host = { id: "host_example", name: "Example", experimental_icon: "Server" };
   const child = createThread({
     id: "thr_child",
     parentThreadId: "thr_test",

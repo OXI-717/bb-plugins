@@ -1,4 +1,5 @@
 import {it,expect,vi} from 'vitest';
+import {launchRequestSchema} from './launch-contract';
 import {WorkBindings,type WorkReference} from './work-bindings';
 const ref:WorkReference={projectId:'p',source:'github',kind:'issue',locator:'org/repo#1'};
 function setup(){const data=new Map<string,any>();const bb:any={storage:{kv:{get:async(k:string)=>data.get(k),set:async(k:string,v:any)=>data.set(k,v),list:async(p:string)=>[...data.keys()].filter(k=>k.startsWith(p))}},sdk:{threads:{get:vi.fn(async({threadId})=>({id:threadId,projectId:'p',providerId:'codex',environmentId:'env',status:'idle'})),list:async()=>[{id:'template',projectId:'p',providerId:'codex',environmentId:'env'}],defaultExecutionOptions:async()=>({model:'m',reasoningLevel:'low',permissionMode:'auto',serviceTier:'default'}),spawn:vi.fn(async()=>({id:'draft'})),updatePluginMetadata:vi.fn(async()=>({})),queuedMessages:{send:vi.fn()}}}};return {bb,data};}
@@ -43,4 +44,15 @@ it('rejects concurrent and completed launch replay for another reference', async
  await expect(service.launch(other,draft.id,request)).rejects.toThrow();
  expect(await service.links(other)).toEqual([]);
  expect(bb.sdk.threads.spawn).toHaveBeenCalledTimes(1);
+});
+
+it('forwards provider-specific composer options while keeping the launch boundary strict',async()=>{
+ const {bb}=setup();
+ const service=new WorkBindings(bb,async()=>({title:'Task',context:'facts'}));
+ const draft=await service.prepare(ref);
+ const options={reasoningLevel:'provider-specific',serviceTier:'standard',sessionOptions:{mode:'guided',fast:false}};
+ await service.launch(ref,draft.id,{...request,...options});
+ expect(bb.sdk.threads.spawn).toHaveBeenCalledWith(expect.objectContaining(options));
+ expect(launchRequestSchema.safeParse({...request,sessionOptions:{mode:123}}).success).toBe(false);
+ expect(launchRequestSchema.safeParse({...request,originPluginId:'other'}).success).toBe(false);
 });

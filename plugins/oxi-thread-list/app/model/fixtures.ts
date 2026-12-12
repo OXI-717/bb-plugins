@@ -1,5 +1,7 @@
 import type {
   PluginSidebarProject,
+  PluginThreadActionTarget,
+  experimental_useAppPanel,
 } from "@get-bb/plugin-sdk/app";
 import type { SidebarThread as PluginSidebarThread } from "./sidebar-thread.js";
 import type { SidebarProject } from "./use-sidebar-data.js";
@@ -9,8 +11,9 @@ export type SidebarThreadEnvironment = NonNullable<
 >;
 
 export type SidebarThreadOverrides = Partial<
-  Omit<PluginSidebarThread, "activity">
+  Omit<PluginSidebarThread, "activity" | "host">
 > & {
+  host?: { id: string; name: string; experimental_icon?: string } | null;
   activity?: Partial<PluginSidebarThread["activity"]>;
 };
 
@@ -81,12 +84,13 @@ export function makeSidebarThread(
     href: `/projects/${projectId}/threads/${id}`,
     isHidden: false,
     environment: null,
-    host: null,
     createdAt: 1,
     updatedAt: 1,
     lastReadAt,
     latestAttentionAt,
+    ...{ experimental_workEnvironmentIds: [], experimental_statusChangedAt: 1 },
     ...overrides,
+    host: overrides.host ? { experimental_icon: "Server", ...overrides.host } : null,
     activity: {
       workflows: 0,
       backgroundAgents: 0,
@@ -120,4 +124,22 @@ export function makeSidebarProject(
   overrides: Partial<SidebarProject> = {},
 ): SidebarProject {
   return { ...makePluginProject(overrides), threads: [], ...overrides };
+}
+
+export function actionData(threads: readonly PluginThreadActionTarget[]) {
+  return { threadIds: threads.map(thread => thread.id), experimental_threads: threads };
+}
+
+export function actionContext(panel: ReturnType<typeof experimental_useAppPanel>) {
+  const unexpected = async () => { throw new Error("Unexpected thread mutation"); };
+  return {
+    experimental_panel: panel,
+    panel,
+    composer: null,
+    threadRequests: { requestArchive: unexpected, requestDelete: unexpected },
+  };
+}
+
+export function listViewport() {
+  return { searchQuery: "", experimental_scrollElement: document.body };
 }

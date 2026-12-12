@@ -2,8 +2,8 @@
 import React from 'react';
 import {afterEach, expect, it, vi} from 'vitest';
 import {cleanup, fireEvent, render, screen} from '@testing-library/react';
-const {navigate} = vi.hoisted(() => ({navigate: {toPluginPanel: vi.fn(), openThreadPanel: vi.fn(() => true)}}));
-vi.mock('@get-bb/plugin-sdk/app', () => ({useBbNavigate: () => navigate}));
+const {navigate, panel} = vi.hoisted(() => ({panel: vi.fn(() => ({})), navigate: {toPluginPanel: vi.fn(), openThreadPanel: vi.fn(() => true)}}));
+vi.mock('@get-bb/plugin-sdk/app', () => ({useBbNavigate: () => navigate, experimental_useAppPanel: panel}));
 import {ProjectTaskLink} from './task-links-view';
 import {taskLinkDirective, taskLinkInstructions, parseTaskPanelTarget, taskItemSubPath} from './task-links';
 afterEach(() => {cleanup(); vi.clearAllMocks(); navigate.openThreadPanel.mockReturnValue(true);});
@@ -62,4 +62,18 @@ it('restores only valid panel targets and preserves raw locators without re-deco
  for (const params of [null,{}, {...target,projectId:'../bad'}, {...target,source:'autopilot'}, {...target,extra:'ignored'}]) {
   expect(parseTaskPanelTarget(params)).toBeNull();
  }
+});
+
+it('opens one action tab with the named project on the current panel controller', () => {
+ const openTab = vi.fn(() => true);
+ panel.mockReturnValue({openTab});
+ try {
+  render(<ProjectTaskLink attributes={{project:'proj_target',source:'linear',locator:'ABC-42'}} source="literal" message={message} openWorkspaceFile={null}/>);
+  fireEvent.click(screen.getByRole('button', {name:/ABC-42/}));
+  expect(openTab).toHaveBeenCalledExactlyOnceWith({
+   tab:{context:{kind:'thread'},availability:'action',id:'project-task-detail'},
+   title:'ABC-42',params:{projectId:'proj_target',source:'linear',locator:'ABC-42'},
+  });
+  expect(navigate.openThreadPanel).not.toHaveBeenCalled();
+ } finally { panel.mockReturnValue({}); }
 });

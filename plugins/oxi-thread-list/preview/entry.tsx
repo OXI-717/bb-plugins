@@ -1,5 +1,5 @@
 import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
+import { actionContext, actionData, makePluginProject, makeSidebarEnvironment, listViewport, makeSidebarThread, sdkResult } from "../app/model/fixtures.js";
 import { defaultPreferences } from "../shared/preferences.js";
 import { setPreferencesMirrorStorageForTest } from "../app/preferences/preferences-sync.js";
 import { createElement } from "react";
@@ -38,11 +38,11 @@ const admission = app.threadActions.find(action => action.id === "check-executor
 const Report = app.appOverlays.find(overlay => overlay.id === "executor-admission")!.component;
 function Preview() {
   const sdk = useSdk();
-  const common = { sdk, navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel() };
-  const selected = toThreadActionTarget(threads[1]);
-  const headerData = header.useData!({ threadIds: [selected.id] });
+  const common = { sdk, navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()) };
+  const selected = { ...toThreadActionTarget(threads[1]), environment: null };
+  const headerData = header.useData!(actionData([selected]));
   const action = header.item({ ...common, data: headerData, thread: selected });
-  const admissionData = admission.useData!({ threadIds: [selected.id] });
+  const admissionData = admission.useData!(actionData([selected]));
   const check = admission.item({ ...common, data: admissionData, thread: selected });
   return <>
     <Report />
@@ -57,7 +57,7 @@ function Preview() {
         ]}
       />
     </header>
-    <List activeThreadId={selected.id} activeProjectId={selected.projectId} isCompactViewport={compact} searchQuery="" onNavigate={() => {}} />
+    <List activeThreadId={selected.id} activeProjectId={selected.projectId} isCompactViewport={compact} {...listViewport()} onNavigate={() => {}} />
   </>;
 }
 renderSlot({ component: Preview }, {}, {

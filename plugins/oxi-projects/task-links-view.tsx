@@ -1,9 +1,10 @@
-import {useBbNavigate, type PluginMessageDirectiveProps} from '@get-bb/plugin-sdk/app';
+import {useOpenThreadPanel} from './sdk-compat';
+import {type PluginMessageDirectiveProps} from '@get-bb/plugin-sdk/app';
 import {useState} from 'react';
 import {parseTaskLink, TASK_DETAIL_PANEL_ID} from './task-links';
 
 export function ProjectTaskLink({attributes, source}: PluginMessageDirectiveProps) {
-  const navigate = useBbNavigate();
+  const openThreadPanel = useOpenThreadPanel();
   const [error, setError] = useState('');
   const target = parseTaskLink(attributes);
   if (!target) return <span>{source}</span>;
@@ -15,7 +16,7 @@ export function ProjectTaskLink({attributes, source}: PluginMessageDirectiveProp
     className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-primary hover:bg-accent"
     title={`Проект ${target.projectId} · ${target.source} · ${target.locator}`}
     onClick={() => {
-      const opened = navigate.openThreadPanel({actionId:TASK_DETAIL_PANEL_ID,title:locatorLabel,params:target});
+      const opened = openThreadPanel({actionId:TASK_DETAIL_PANEL_ID,title:locatorLabel,params:target});
       setError(opened ? '' : 'Боковая панель недоступна в этом представлении. Открой сообщение в основном треде.');
     }}
   >Открыть задачу сбоку · {locatorLabel}</button>{error && <span role="alert" className="text-xs text-destructive">{error}</span>}</span>;

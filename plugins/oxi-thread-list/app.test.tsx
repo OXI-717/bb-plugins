@@ -14,7 +14,7 @@ import {
   renderSlot,
   type RenderSlotOptions,
 } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread } from "./app/model/fixtures.js";
+import { makePluginProject, listViewport, makeSidebarThread } from "./app/model/fixtures.js";
 import {
   resetPreferencesSyncForTest,
   setPreferencesMirrorStorageForTest,
@@ -109,7 +109,7 @@ function props(): PluginThreadListProps {
     activeProjectId: null,
     isCompactViewport: false,
     onNavigate: vi.fn(),
-    searchQuery: "",
+    ...listViewport(),
   };
 }
 
