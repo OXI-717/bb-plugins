@@ -357,6 +357,18 @@ export function createAccountPoolPlugin(
     const egress=new AccountEgress(bb.storage.kv,async()=>{const id=(await bb.sdk.system.config()).primaryHostId;if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
       let observationKey=key;try{const value=JSON.parse(key);if(Array.isArray(value)&&value.length===4)observationKey=JSON.stringify(["thread",value[3],value[0],value[1],value[2]]);}catch{}
       return new PoolAffinityStore(db).observation(observationKey)?.lastUsedAt??null;
+    },async key=>{
+      // Sessions have no authoritative end timestamp. A missing, archived
+      // or inaccessible thread is not evidence that its route can expire.
+      try {
+        const parts=JSON.parse(key);
+        if(!Array.isArray(parts)||parts.length!==4||typeof parts[2]!=='string')return null;
+        const [,projectId,threadId]=parts;
+        const thread=await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(250)});
+        if(thread.id!==threadId || thread.projectId!==projectId || !thread.deletedAt)return null;
+        await manualSelection.get(key);
+        return manualSelection.allowsReserve(key)?thread.deletedAt:null;
+      } catch {return null;}
     });
     await egress.initialize();
     bb.onDispose(()=>egress.close());

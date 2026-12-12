@@ -1,3 +1,4 @@
+import { deflateSync, inflateSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { ProxySecrets, parseProxyUrl } from './proxy-secrets.js';
 import { HttpScopeAcceptances, httpScopeAcceptInputSchema, profileFingerprint, type HttpScopeEnforcementSource } from './http-scope-acceptance.js';
@@ -52,10 +53,62 @@ export const egressDisplayStateSchema = egressStateSchema.extend({displayNames: 
 export const ROUTE_RETENTION_MS=30*86400000;
 const MAX_REGISTRY_BYTES=240*1024; // Reserve space below the SDK's 256 KiB value bound.
 const registryBytes=(state:unknown)=>Buffer.byteLength(JSON.stringify(state),'utf8');
-const decisionCount=(state:z.infer<typeof egressStateSchema>)=>Object.keys(state.pins).length+
+type Registry = z.infer<typeof egressStateSchema>;
+const decisionCount=(state:Registry)=>Object.keys(state.pins).length+
   Object.values(state.unassigned).reduce((n,accounts)=>n+accounts.length,0);
-function requireRegistrySpace(state:unknown){
-  if(registryBytes(state)>MAX_REGISTRY_BYTES)throw Error('Egress registry byte capacity reached.');
+const COMPACT_AT=192*1024;
+const MAX_EXPANDED_BYTES=1024*1024;
+const MAX_DECISIONS=4096;
+const MAP_PREFIX='z1:';
+
+function pack(map:object) {
+  return MAP_PREFIX+deflateSync(JSON.stringify(map),{level:1}).toString('base64');
+}
+
+// Keep small records readable by the legacy strict reader. Large records
+// still use one atomic KV write, with profiles and bindings in plain JSON.
+function encodeRegistry(state:Registry) {
+  const size=registryBytes(state);
+  if(size<COMPACT_AT || size>MAX_EXPANDED_BYTES)return state;
+  const compact={...state,pins:pack(state.pins),unassigned:pack(state.unassigned)};
+  return registryBytes(compact)<size?compact:state;
+}
+
+function unpack(value:unknown):unknown {
+  if(typeof value!=='string'||!value.startsWith(MAP_PREFIX))throw Error('Invalid route map');
+  const bytes=Buffer.from(value.slice(MAP_PREFIX.length),'base64');
+  if(MAP_PREFIX+bytes.toString('base64')!==value)throw Error('Invalid route encoding');
+  // Node's sync typings omit the info:true return overload.
+  const result=inflateSync(bytes,{maxOutputLength:MAX_EXPANDED_BYTES,info:true}) as unknown as
+    {engine:{bytesWritten:number};buffer:Buffer};
+  // Reject trailing streams, invalid UTF-8, duplicate keys and noncanonical JSON.
+  if(result.engine.bytesWritten!==bytes.length)throw Error('Trailing route data');
+  const map=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(result.buffer));
+  if(!map || typeof map!=='object' || Array.isArray(map) || Object.keys(map).length>MAX_DECISIONS ||
+     !result.buffer.equals(Buffer.from(JSON.stringify(map))))throw Error('Invalid route map');
+  return map;
+}
+
+function decodeRegistry(value:unknown):Registry {
+  try {
+    const raw=value as Record<string,unknown>;
+    const packed=typeof raw.pins==='string'||typeof raw.unassigned==='string';
+    if(packed && registryBytes(raw)>256*1024)throw Error();
+    const expanded=packed?{...raw,pins:unpack(raw.pins),unassigned:unpack(raw.unassigned)}:raw;
+    if(registryBytes(expanded)>MAX_EXPANDED_BYTES)throw Error();
+    const state=egressStateSchema.parse(expanded);
+    if(decisionCount(state)>MAX_DECISIONS)throw Error();
+    for(const field of ['pins','unassigned'] as const){
+      if(Object.keys(state[field]).length!==Object.keys(expanded[field]??{}).length)throw Error();
+    }
+    return state;
+  } catch {
+    // Never recover with empty maps or expose a validation path containing a route.
+    throw Error('Invalid egress registry.');
+  }
+}
+function requireRegistrySpace(state:Registry){
+  if(registryBytes(encodeRegistry(state))>MAX_REGISTRY_BYTES)throw Error('Egress registry byte capacity reached.');
 }
 export class EgressUnavailable extends Error {
   readonly code = 'POOL_EGRESS_UNAVAILABLE';
@@ -137,34 +190,50 @@ export class AccountEgress {
   private readonly freshAgents = new Set<ProxyAgent>();
   private readonly sessions = new Map<string,{accountId:string;route:AccountRoute}>();
   private readonly lastSeen=new Map<string,number>();
+  private expiryCursor=0;
   private lastCleanup=Number.NEGATIVE_INFINITY;
   private mutation:Promise<unknown> = Promise.resolve();
   private readonly scopeAcceptances:HttpScopeAcceptances;
   constructor(private readonly kv:PoolKvStorage,private readonly hostId:()=>Promise<string>,
     private readonly accountExists:(id:string)=>Promise<boolean>,private readonly proxySecrets?:ProxySecrets,
     private readonly now:()=>number=Date.now,enforcement?:HttpScopeEnforcementSource,
-    private readonly observedAt:(key:string)=>number|null=()=>null){
+    private readonly observedAt:(key:string)=>number|null=()=>null,
+    private readonly endedAt:(key:string)=>Promise<number|null>=async()=>null){
       this.scopeAcceptances=new HttpScopeAcceptances(kv,now,enforcement);
     }
+  private async persist(next:Registry, encoded=encodeRegistry(next)){
+    if(registryBytes(encoded)>256*1024)throw Error('Egress registry byte capacity reached.');
+    await this.kv.set('account-egress-v1',encoded);
+    this.state=next;
+  }
   async initialize(){
-    const stored=await this.kv.get('account-egress-v1');if(stored!==undefined)this.state=egressStateSchema.parse(stored);
+    const stored=await this.kv.get('account-egress-v1');if(stored!==undefined)this.state=decodeRegistry(stored);
     const displayNames = await this.kv.get(displayNamesKey);
     const parsedNames = displayNamesSchema.safeParse(displayNames);
     if (parsedNames.success) this.displayNames = parsedNames.data;
     await this.scopeAcceptances.initialize();
-    await this.cleanup();
-    if(decisionCount(this.state)>=4096 || registryBytes(this.state)>=MAX_REGISTRY_BYTES)this.state.assignmentBlocked=true;
+    await this.cleanup(stored!==undefined && typeof (stored as Registry).pins!=='string');
   }
-  capacity(){return {decisions:decisionCount(this.state),maxDecisions:4096,bytes:registryBytes(this.state),maxBytes:MAX_REGISTRY_BYTES,retentionMs:ROUTE_RETENTION_MS,trackedKeys:this.lastSeen.size,cachedRoutes:this.sessions.size};}
-  cleanup(){return this.update(async()=>{
+  capacity(){return {decisions:decisionCount(this.state),maxDecisions:MAX_DECISIONS,bytes:registryBytes(encodeRegistry(this.state)),maxBytes:MAX_REGISTRY_BYTES,retentionMs:ROUTE_RETENTION_MS,trackedKeys:this.lastSeen.size,cachedRoutes:this.sessions.size};}
+  cleanup(legacy=false){return this.update(async()=>{
     const now=this.now();if(now-this.lastCleanup<3600000)return;
     const next=structuredClone(this.state),known=new Map<string,boolean>();
     const exists=async(id:string)=>{if(!known.has(id))known.set(id,await this.accountExists(id));return known.get(id)!;};
-    for(const key of new Set([...Object.keys(next.pins),...Object.keys(next.unassigned)])){
+    const keys=[...new Set([...Object.keys(next.pins),...Object.keys(next.unassigned)])];
+    // Bound lifecycle lookups per sweep, rotating through large registries.
+    const candidates=new Set([...keys,...keys].slice(this.expiryCursor,this.expiryCursor+16));
+    this.expiryCursor=(this.expiryCursor+16)%Math.max(1,keys.length);
+    for(const key of keys){
       const observed=this.observedAt(key);
       const last=Math.max(this.lastSeen.get(key)??observed??now,observed??0);
       this.lastSeen.set(key,last);
-      if(now-last>ROUTE_RETENTION_MS){delete next.pins[key];delete next.unassigned[key];this.sessions.delete(key);this.lastSeen.delete(key);continue;}
+      // Last use alone says nothing about whether an archived thread can resume.
+      if(candidates.has(key) && observed!==null && now-last>ROUTE_RETENTION_MS){
+        const ended=await this.endedAt(key);
+        if(ended!==null && ended>0 && now-ended>ROUTE_RETENTION_MS && this.lastSeen.get(key)===last){
+          delete next.pins[key];delete next.unassigned[key];continue;
+        }
+      }
       const pin=next.pins[key];
       if(pin&&!await exists(pin.accountId)){delete next.pins[key];this.sessions.delete(key);}
       if(next.unassigned[key]){
@@ -172,9 +241,15 @@ export class AccountEgress {
         if(retained.length)next.unassigned[key]=retained;else delete next.unassigned[key];
       }
     }
-    // Only cleanup that actually frees decisions may reopen bookkeeping.
-    if(decisionCount(next)<decisionCount(this.state)&&decisionCount(next)<4096&&registryBytes(next)<MAX_REGISTRY_BYTES)next.assignmentBlocked=false;
-    if(JSON.stringify(next)!==JSON.stringify(this.state)){await this.kv.set('account-egress-v1',next);this.state=next;}
+    const encoded=encodeRegistry(next);
+    const migrated=legacy && encoded!==next;
+    const bytes=registryBytes(encoded), count=decisionCount(next);
+    if(count>=MAX_DECISIONS || bytes>=MAX_REGISTRY_BYTES)next.assignmentBlocked=true;
+    else if((migrated || count<decisionCount(this.state)) && bytes+16384<MAX_REGISTRY_BYTES &&
+      registryBytes(next)+16384<MAX_EXPANDED_BYTES && Object.values(next.unassigned).every(ids=>ids.length<128)){
+      next.assignmentBlocked=false;
+    }
+    if(migrated || JSON.stringify(next)!==JSON.stringify(this.state))await this.persist(next);
     for(const key of this.lastSeen.keys())if(!next.pins[key]&&!next.unassigned[key]){this.lastSeen.delete(key);this.sessions.delete(key);}
     for(const key of this.sessions.keys())if(!next.pins[key]&&!next.unassigned[key])this.sessions.delete(key);
     this.lastCleanup=now;
@@ -226,7 +301,7 @@ export class AccountEgress {
     if(old)return;
     const next=egressStateSchema.parse({...this.state,profiles:[...this.state.profiles,profile]});
     requireRegistrySpace(next);
-    await this.kv.set('account-egress-v1',next);this.state=next;
+    await this.persist(next);
   });}
   /** Raw URLs enter only through the private operator RPC, never provider env. */
   async configureProxy(input:unknown){
@@ -265,8 +340,7 @@ export class AccountEgress {
       const next = egressStateSchema.parse({...this.state, profiles: [...this.state.profiles, profile]});
       requireRegistrySpace(next);
       await this.proxySecrets.write(secretRef, credentials);
-      await this.kv.set('account-egress-v1', next);
-      this.state = next;
+      await this.persist(next);
       return ref;
     });
   }
@@ -282,8 +356,8 @@ export class AccountEgress {
     }
     const next=egressStateSchema.parse({...this.state,bindings});
     // An old larger snapshot may still be safely reduced during rollback.
-    if(ref!==null || registryBytes(next)>=registryBytes(this.state) || registryBytes(next)>256*1024)requireRegistrySpace(next);
-    await this.kv.set('account-egress-v1',next);this.state=next;
+    if(ref!==null)requireRegistrySpace(next);
+    await this.persist(next);
   });}
   async acquire(accountId:string,sessionKey?:string|null):Promise<AccountRoute>{
     if(sessionKey&&(this.state.pins[sessionKey]||this.state.unassigned[sessionKey]))this.lastSeen.set(sessionKey,this.now());
@@ -398,14 +472,17 @@ export class AccountEgress {
           const next=ref
             ? {...this.state,pins:{...this.state.pins,[sessionKey]:{accountId,ref}}}
             : {...this.state,unassigned:{...this.state.unassigned,[sessionKey]:[...unassigned,accountId]}};
-          if(decisionCount(this.state)>=4096 || !ref && unassigned.length>=128 || registryBytes(next)>MAX_REGISTRY_BYTES){
+          const count=decisionCount(next);
+          if(count===MAX_DECISIONS)next.assignmentBlocked=true;
+          const encoded=encodeRegistry(next);
+          if(count>MAX_DECISIONS || sessionKey.length>2048 || !ref && unassigned.length>=128 || registryBytes(encoded)>MAX_REGISTRY_BYTES){
             if(ref)return;
             // Preserve ordinary service. Stop new bindings before forgetting
             // an unassigned route, rather than evicting a warm decision.
             const blocked={...this.state,assignmentBlocked:true};
-            await this.kv.set('account-egress-v1',blocked);this.state=blocked;return;
+            await this.persist(blocked);return;
           }
-          await this.kv.set('account-egress-v1',next);this.state=next;
+          await this.persist(next,encoded);
         }
         if(ref && this.state.pins[sessionKey]?.accountId===accountId)this.sessions.set(sessionKey,{accountId,route});
       });

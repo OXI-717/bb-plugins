@@ -946,13 +946,23 @@ function sizedPrelude(size: number, code = 'server_is_overloaded') {
     expect(data.length).toBeLessThanOrEqual(bytes);
     return `event: ${type}\ndata: ${data.padEnd(bytes)}\n\n`;
   };
-  const response = { output: [], error: null, instructions: 'x'.repeat(size - 200) };
+  const error = { code, type:'service_unavailable_error', param:null, headers:{}, message:'synthetic detail' };
+  const response = {
+    access_programs:[], background:false, completed_at:null, created_at:1, error:null, frequency_penalty:0,
+    id:'resp_' + 'a'.repeat(57), image:null, incomplete_details:null, input_transformations:[],
+    instructions:'x'.repeat(size - 1200), max_output_tokens:null, max_tool_calls:null, metadata:{},
+    model:'fixture', moderation:null, object:'response', output:[], parallel_tool_calls:true, presence_penalty:0,
+    previous_response_id:null, prompt_cache_key:null, prompt_cache_retention:null, reasoning:{effort:'high',summary:null},
+    safety_identifier:null, service_tier:'auto', status:'in_progress', store:false, temperature:1,
+    text:{format:{type:'text'}}, tool_choice:'auto', tool_usage:{}, tools:[], top_logprobs:0, top_p:1,
+    truncation:'disabled', usage:null, user:null,
+  };
   const first = sized('response.created', { sequence_number:0, response }, size) +
     sized('response.in_progress', { sequence_number:1, response }, size + 4);
   const last = sized('response.metadata', { sequence_number:2, response_id:'resp_' + 'a'.repeat(57),
     metadata:{openai_chatgpt_moderation_metadata:{generation:{}, prompt:{}, tool_call:{}, tool_response:{}}} }, 241) +
-    sized('error', { sequence_number:3, code, message:'synthetic detail' }, 263) +
-    sized('response.failed', { sequence_number:4, response:{...response, status:'failed', error:{code}} }, size + 204);
+    sized('error', { sequence_number:3, error }, 263) +
+    sized('response.failed', { sequence_number:4, response:{...response, status:'failed', error} }, size + 204);
   return {first, last};
 }
 
@@ -960,13 +970,14 @@ it.each([
   [2095, false, 'server_is_overloaded'],
   [2095, true, 'server_is_overloaded'],
   [51538, false, 'server_is_overloaded'],
+  [575931, false, 'server_is_overloaded'],
   [155 * 1024, false, 'service_unavailable_error'],
 ] as const)('scoped prelude %i cache=%s code=%s', async (size, cache, code) => {
   const f = await scopedReplayFixture();
   const {first,last} = sizedPrelude(size, code);
   let source!: ReadableStreamDefaultController<Uint8Array>;
   const bytes = new TextEncoder();
-  f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream({
     start(c) { source = c; c.enqueue(bytes.encode(first)); },
   }))).mockResolvedValueOnce(replayStream(replayComplete));
   vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
@@ -1017,8 +1028,8 @@ it.each(['assigned','direct','manual','non-project reserve','model','hold','wron
           return before!(()=>reserve(...args));
         }});
     }
-    const {first,last} = sizedPrelude(2095);
-    f.transport.mockResolvedValueOnce(replayStream(first+last)).mockResolvedValueOnce(replayStream(replayComplete));
+    const {first,last} = sizedPrelude(51538);
+    f.transport.mockResolvedValueOnce(new Response(new TextEncoder().encode(first+last))).mockResolvedValueOnce(replayStream(replayComplete));
     vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
     try {
       const persist = vi.spyOn(f.affinity,'putBinding');
@@ -1157,7 +1168,7 @@ it('diverts a fresh portable turn before POST after two overloads, then probes h
   f.settings.pinnedFailover=false;
   await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'reserve'}]});
   const reserve=vi.fn<typeof fetch>(async()=>replayStream(replayComplete));
-  f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'reserve'},fetch:()=>reserve});
+  f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'reserve'},fetch:(_,before)=>(...args)=>before!(()=>reserve(...args))});
   f.transport.mockImplementation(async()=>replayStream(replayFailed));
   vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
   try {
@@ -1285,4 +1296,37 @@ it('accepts a complete JSON document even on a streaming request, and never an a
     expect(count()).toBe(end==='complete'?1:0);
   }
   expect(f.transport).toHaveBeenCalledTimes(3);
+});
+
+it.each(['unsafe_request','unknown_frame'])('counts skipped early overloads once and journals the reserve before its first POST (%s)',async reason=>{
+  const f=await internalReplayFixture();
+  f.settings.pinnedFailover=false;
+  await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'reserve'}]});
+  const {first,last}=sizedPrelude(51538);
+  const wire=(first+(reason==='unknown_frame'?replayFrame('response.metadata',{metadata:{unknown:true}}):'')+last).replaceAll('"headers":{}','"headers":{"x-fixture":"private-marker"}');
+  f.transport.mockImplementation(async()=>new Response(new TextEncoder().encode(wire)));
+  const rows=()=>f.journal.snapshot().rows;
+  const reserve=vi.fn<typeof fetch>(async()=>{
+    expect(rows()).toContainEqual(expect.objectContaining({event:'attempt',attempt:1,breaker:'reserve',accountId:f.personal.id}));
+    return replayStream(replayComplete);
+  });
+  f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'reserve'},fetch:(_,before)=>(...args)=>before!(()=>reserve(...args))});
+  for(let i=1;i<=2;i++){
+    const response=await f.send({store:reason==='unsafe_request',input:'fixture'});
+    expect(response.headers.has('x-fixture')).toBe(false);
+    expect(await response.text()===wire).toBe(true);
+    expect(rows().filter(r=>r.retry_skip_reason===reason)).toHaveLength(i);
+    expect(rows().filter(r=>r.breaker==='open')).toHaveLength(i-1);
+  }
+  expect(rows()).toContainEqual(expect.objectContaining({event:'stream-end',breaker:'open',accountId:f.allowed.id}));
+  const persist=vi.spyOn(f.affinity,'putBinding');
+  expect(await (await f.send({input:'portable'})).text()).toBe(replayComplete);
+  expect(persist).not.toHaveBeenCalled();
+  expect(f.transport).toHaveBeenCalledTimes(2);
+  expect(reserve).toHaveBeenCalledOnce();
+  f.transport.mockResolvedValueOnce(replayStream(replayComplete));
+  await (await f.send({input:'portable'},f.token)).text();
+  expect(f.transport).toHaveBeenCalledTimes(3);
+  expect(reserve).toHaveBeenCalledOnce();
+  expect(JSON.stringify(rows())).not.toMatch(/private-marker|x-fixture|synthetic detail/);
 });

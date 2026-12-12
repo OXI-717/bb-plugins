@@ -33,11 +33,13 @@ export function frameJson(bytes: Uint8Array): unknown {
     }
     return invalid();
   }
-  function value(depth: number, keep: boolean): unknown {
+  function value(depth: number, keep: boolean, field = '', response = false, headerValue = false): unknown {
     if (depth > 64) invalid();
     space();
     const c = bytes[i];
-    if (c === 34) return string(keep);
+    if (headerValue && c!==34 && c!==91 && c!==110) invalid();
+    // Service values, including messages and header values, are never materialized.
+    if (c === 34) return string(keep && ['type','status','code','response_id','object','id','summary'].includes(field));
     if (c === 123 || c === 91) {
       i++;
       const end = c === 123 ? 125 : 93;
@@ -52,9 +54,15 @@ export function frameJson(bytes: Uint8Array): unknown {
             space();
             if (bytes[i++] !== 58) invalid();
             if (object && (++fields > 512 || Object.hasOwn(object, key))) invalid();
-            const child = value(depth+1, keep && !['instructions','tools','input','message','text','metadata_config'].includes(key));
+            // Only skip known request echoes in the response itself. The same
+            // names inside extensions must not hide an action or a delta.
+            const echo = response && ['instructions','tools','input'].includes(key);
+            const child = field==='headers'
+              ? value(depth+1,false,'',false,true)
+              : value(depth+1, keep && !echo, key, depth===0 && key==='response');
             if (object) object[key] = child;
           } else {
+            if (headerValue && bytes[i]!==34) invalid();
             // Only the emptiness of an output array matters.
             value(depth+1, false);
           }
@@ -64,6 +72,7 @@ export function frameJson(bytes: Uint8Array): unknown {
         } while (true);
       }
       if (bytes[i++] !== end) invalid();
+      if(field==='headers' && object)return Object.create(null);
       return keep ? object ?? (empty ? [] : [true]) : undefined;
     }
     const start = i;
