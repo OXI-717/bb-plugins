@@ -1029,3 +1029,21 @@ describe('task process reconciliation',()=>{
     expect(await restarted.uncertainLeases()).toEqual([expect.objectContaining({leaseId:lease.leaseId})]);
   });
 });
+
+it('requires a released lease and proof from its exact host process before a warm stop is confirmed',async()=>{
+  const {sessions}=await fixture();
+  const process={unit:'oxi-agy-'+'a'.repeat(32)+'.service',bootId:randomUUID(),pidNamespace:'pid:[123]',controllerPid:42};
+  const active=await sessions.request(caller,acquire(),undefined,process);
+  const verify=vi.fn(async()=>false);
+  const owner=randomUUID();
+  const before=await sessions.warmStatus(owner,verify);
+  expect(before.leases[0]).toMatchObject({id:active.leaseId,threadId:caller.threadId});
+  expect(before.verified).toEqual([]);
+  expect(verify).not.toHaveBeenCalled();
+  await sessions.request(caller,release(active.leaseId!));
+  expect((await sessions.warmStatus(owner,verify)).verified).toEqual([]);
+  expect(verify).toHaveBeenCalledWith(caller.hostId,process);
+  verify.mockResolvedValue(true);
+  expect((await sessions.warmStatus(owner,verify)).verified).toEqual([active.leaseId]);
+  expect((await sessions.warmStatus(randomUUID(),verify)).verified).toEqual([]);
+});

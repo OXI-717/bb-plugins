@@ -373,6 +373,39 @@ export class NativeSessions {
       ageMs: Math.max(0, Math.floor(now - lease.createdAt)),
     }));
   }
+  // The verifier must survive a normal release, which removes the process
+  // binding. Keep one bounded operation in memory, never export host PIDs.
+  private warm?: {owner:string; leases:Map<string,Lease>};
+  async warmStatus(owner:string, verify:NativeStopVerifier) {
+    const {leases,missing}=await this.enqueue(async()=>{
+      if (this.warm?.owner!==owner) this.warm={owner,leases:new Map()};
+      const saved=this.warm.leases;
+      const leases=this.state.leases.map(lease=>{
+        const {id,caller,executor,sessionId}=lease;
+        if (lease.kind!=='task' || lease.state!=='active' || lease.deadline<=this.now() ||
+            !localTaskProcessScope(caller,executor) || !lease.taskProcess ||
+            this.inspectThread({hostId:caller.hostId,projectId:caller.projectId!,threadId:caller.threadId!}).state!=='active')
+          throw Error('Native task is busy or lacks a verifiable binding');
+        const prior=saved.get(id);
+        if (prior && (prior.sessionId!==sessionId || !sameCaller(prior.caller,caller) ||
+            prior.executor.id!==executor.id || !sameProcess(prior.taskProcess,lease.taskProcess)))
+          throw Error('Native task changed');
+        if (!prior) {
+          if (saved.size>=128) throw Error('Unexpected native admission');
+          saved.set(id,structuredClone(lease));
+        }
+        return {id,sessionId,executorId:executor.id,hostId:executor.hostId,
+          threadId:caller.threadId!,projectId:caller.projectId!,state:lease.state};
+      });
+      return {leases,missing:[...saved.values()].filter(old=>!leases.some(l=>l.id===old.id))};
+    });
+    const verified:string[]=[];
+    for (const old of missing) {
+      if (await verify(old.executor.hostId,old.taskProcess!)) verified.push(old.id);
+    }
+    return {leases,verified};
+  }
+
   async snapshot(){return this.serial(()=>({managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,executors:this.state.executors,
     ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
     leases:this.state.leases.map(({id,executor,caller,kind,state,deadline,createdAt})=>({id,executorId:executor.id,accountId:executor.accountId,hostId:executor.hostId,projectId:caller.projectId,kind,state,deadline,createdAt})),
