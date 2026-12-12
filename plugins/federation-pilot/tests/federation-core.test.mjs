@@ -481,3 +481,16 @@ test('attachment ownership requires the configured tuple and a matching scoped r
   } finally {fed.dispose();}
   assert.equal(await fed.ensureRemoteThread(b),false);
 });
+
+test("remote host list and detail supply nullable OS metadata for older peers", async () => {
+  for (const os of [undefined, null, { family: "macos" }]) {
+    const host = { id: "host_remote01", name: "Remote", ...(os === undefined ? {} : { os }) };
+    const t = setup({ primary: { "GET /api/v1/hosts": [] }, remote: {
+      "GET /api/v1/hosts": [host], "GET /api/v1/hosts/host_remote01": host,
+    } });
+    const [listed] = await (await t.fetch("/api/v1/hosts")).json();
+    const detail = await (await t.fetch("/api/v1/hosts/host_remote01")).json();
+    assert.deepEqual(listed.os, os ?? null);
+    assert.deepEqual(detail.os, os ?? null);
+  }
+});

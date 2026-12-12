@@ -147,3 +147,9 @@ describe("buildSidebarData structural sharing", () => {
     resetSidebarDataCacheForTest();
   });
 });
+
+it("accepts a thread without machine metadata during refresh", () => {
+  const thread = makeSidebarThread();
+  Reflect.deleteProperty(thread, "host");
+  expect(buildSidebarData("ready", [thread], [], []).hostsById.size).toBe(0);
+});
