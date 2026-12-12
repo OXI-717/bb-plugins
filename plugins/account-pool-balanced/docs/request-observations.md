@@ -245,9 +245,9 @@ telemetry and process CPU deltas are needed to distinguish those cases.
 
 ## Codex Responses overload
 
-For HTTP 200 Responses, Pooler recognizes SSE frames with either
-`text/event-stream` or `text/plain` media types. It scans chunks as they are
-forwarded, with a bounded per-frame buffer and no wait for a terminal event.
+For HTTP 200 Responses, Pooler inspects bounded SSE frames even when
+Content-Type is missing. Only eligible replay candidates wait for a
+terminal decision. Observation continues after the first bytes are forwarded.
 The stream-end observation retains HTTP 200, sets outcome to error, and
 records the first allowlisted `codexSseOverload` code
 (`server_is_overloaded` or `service_unavailable_error`). Hourly history counts
@@ -262,11 +262,10 @@ totals and unknown models remain unattributed. The journal never replays
 the event ring into history. See [diagnostics](diagnostics.md) for period
 totals and omitted counts.
 
-Only the bounded prefix peek can enable a retry: before handing off any
-bytes and before output or an unknown event, the hub may make one extra
-attempt on an already eligible alternate account. Stored or previous
-responses, server-side tools, existing affinity, and assigned egress keep
-their original response. After streaming starts, overload events are passed
-through unchanged, without another attempt. The caller still receives
-the original provider event. Account, project, credential and network policy
-continue to govern dispatch.
+A recognized overload counts once per upstream attempt, even if replay
+is disabled or an unknown prelude prevents it. Generated output makes it a
+late failure. Cancellation is neutral. The opening attempt records
+`breaker=open` on `stream-end` with its account ID. A fresh eligible internal
+turn diverted by the circuit records `breaker=reserve` on the first
+`attempt` with the reserve account ID before sending the POST. Scoped
+requests stay on their route. See [retry policy](external-clients.md#optional-codex-responses-overload-retry).

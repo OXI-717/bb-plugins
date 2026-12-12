@@ -206,3 +206,109 @@ it('bounds large requests and hands off a crossing chunk intact',async()=>{
   expect(out.reason).toBe('byte_limit');
   expect(await out.response.text()===padding+failed).toBe(true);
 });
+
+it.each([[48524,146588],[572812,1719452]])('recognizes the five-frame wire fixture without MIME (%i)',async (size,total)=>{
+  const error={code:'server_is_overloaded',type:'service_unavailable_error',param:null,message:'synthetic',headers:{}};
+  const response={output:[],status:'in_progress',instructions:'x'.repeat(size),error:null,tools:[]};
+  const metadata={openai_chatgpt_moderation_metadata:{generation:{},prompt:{},tool_call:{},tool_response:{}}};
+  const wire=[{type:'response.created',response},{type:'response.in_progress',response},
+    {type:'response.metadata',response_id:'sample',metadata},{type:'error',error},
+    {type:'response.failed',response:{...response,status:'failed',error}}]
+    .map(({type,...fields},sequence_number)=>event(type,{...fields,sequence_number})).join('');
+  const bytes=encoder.encode(wire);
+  expect(bytes.byteLength).toBe(total);
+  const onFailure=vi.fn();
+  const result=await inspectCodexSse(new Response(bytes),{requestBytes:size,maxWaitMs:12000,onFailure});
+  expect(result.overload).toBe('server_is_overloaded');
+  expect(onFailure).toHaveBeenCalledExactlyOnceWith(true,'service_unavailable_error');
+  expect(await result.response.text()===wire).toBe(true);
+});
+
+it('ignores service extensions but rejects nested effects and contradictory failures',async()=>{
+  const extra={headers:{'x-fixture':'private-marker'},diagnostics:{region:'sample'}};
+  const error={code:'server_is_overloaded',type:'service_unavailable_error',...extra};
+  const moderation={generation:{},prompt:{},tool_call:{},tool_response:{}};
+  const metadata=event('response.metadata',{response_id:'sample',sequence_number:1,
+    metadata:{openai_chatgpt_moderation_metadata:moderation,...extra},...extra});
+  const failure=(fields={})=>event('response.failed',{response:{output:[],error,...fields},...extra});
+  const prefix=metadata+event('error',{error,...extra});
+  const ok=await inspectCodexSse(stream(prefix+failure()));
+  expect(ok.overload).toBe(error.code);
+  expect(ok.response.headers.has('x-fixture')).toBe(false);
+  for(const signal of [{text:'x'},{delta:1},{reasoning:{summary:['x']}},{action:{}},{type:'function_call'},
+    {items:[{}]},{tool_calls:[]},{output:[{}]},{moderation:{blocked:true}},{status:'completed'},{error:{code:'other'}}]){
+    for(const text of [prefix+failure({extension:signal}),event('error',{error:{...error,extension:signal}})+failure(),
+      metadata.replace('"sample"}','"sample","payload":'+JSON.stringify(signal)+'}')+failure()]){
+      expect((await inspectCodexSse(stream(text))).overload).toBeNull();
+    }
+  }
+  for(const text of [prefix+failure({error:{...error,type:'invalid_request_error'}}),
+    prefix+failure({error:{...error,code:'other'}}),prefix+failure({error:{...error,message:{delta:1}}}),
+    prefix+failure({text:'output'}),prefix+failure({reasoning:{content:'x'}}),prefix+failure({tool_usage:{calls:1}})]){
+    expect((await inspectCodexSse(stream(text))).overload).toBeNull();
+  }
+});
+
+it.each([null,{}, {'content-type':'synthetic','retry-after':['1','2'],type:null}])(
+  'treats service headers as opaque data %#',async headers=>{
+    const error={code:'server_is_overloaded',headers};
+    const wire=event('error',{error})+event('response.failed',{response:{
+      output:[],error,usage:{output_tokens:0},tool_usage:{calls:0},text:{format:{type:'text'}},reasoning:{effort:'low'}}});
+    const result=await inspectCodexSse(stream(wire));
+    expect(result.overload).toBe(error.code);
+    expect(result.response.headers.has('retry-after')).toBe(false);
+    expect(await result.response.text()).toBe(wire);
+  });
+
+it.each([
+  [event('response.metadata',{metadata:{unknown:true}})+overload+failed,true],
+  [event('fixture.service',{})+overload,true],
+  [event('response.created',{response:{output:[{type:'message'}]}})+failed,false],
+  [event('response.failed',{response:{output:[{type:'function_call'}],error:{code:'server_is_overloaded'}}}),false],
+  [event('response.created',{response:{output:[],reasoning:{content:['x']}}})+failed,false],
+  [overload+delta+failed,false],
+  [event('response.function_call_arguments.delta',{delta:'{}'})+failed,false],
+] as const)('reports health independently of a rejected replay %#',async(wire,early)=>{
+  const onFailure=vi.fn();
+  const result=await inspectCodexSse(stream(wire),{onFailure});
+  expect(result.overload).toBeNull();
+  expect(await result.response.text()).toBe(wire);
+  expect(onFailure).toHaveBeenCalledOnce(); expect(onFailure.mock.calls[0]?.[0]).toBe(early);
+});
+
+it('rejects conflicting identities, sequence numbers and malformed service maps',async()=>{
+  const start=event('response.created',{sequence_number:1,response:{id:'fixture_one',output:[]}});
+  const error={code:'server_is_overloaded'};
+  const response={id:'fixture_one',error,output:[]};
+  for(const terminal of [{sequence_number:1,response},{response:{...response,id:'fixture_two'}},
+    {response:{...response,reasoning:{summary:'generated'}}},
+    {response:{...response,tool_choice:{action:'run'}}},
+    {response:{...response,error:{...error,headers:{bad:[{delta:'x'}]}}}}]){
+    const wire=start+event('response.failed',terminal);
+    const result=await inspectCodexSse(stream(wire));
+    expect(result.overload).toBeNull();
+    expect(await result.response.text()).toBe(wire);
+  }
+});
+
+it('separates input accounting from generated tokens and tool execution',async()=>{
+  const input={input_tokens:11000,output_tokens:0,total_tokens:11000,input_tokens_details:{cached_tokens:1000}};
+  const error={code:'server_is_overloaded',headers:{}};
+  for(const [usage,tool_usage,early] of [
+    [input,{},true],
+    [{...input,output_tokens_details:{reasoning_tokens:0}},null,true],
+    [{...input,total_tokens:11001},{},false],
+    [{...input,output_tokens:1},{},false],
+    [{...input,output_tokens_details:{reasoning_tokens:1}},{},false],
+    [{...input,input_tokens_details:{cached_tokens:1000,reasoning_tokens:1}},{},false],
+    [input,{calls:1},false],
+    [{input_tokens:11000,total_tokens:11000},{},false],
+  ] as const){
+    const wire=event('response.failed',{response:{output:[],error,usage,tool_usage}});
+    const onFailure=vi.fn();
+    const result=await inspectCodexSse(stream(wire),{onFailure});
+    expect(result.overload).toBe(early?error.code:null);
+    expect(await result.response.text()).toBe(wire);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(early,undefined);
+  }
+});

@@ -1168,9 +1168,8 @@ export class AccountPoolHub {
               adapter,
               trace, attempt, route,
               {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,assertModelRule,retry,
-                health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && replayConfig.codexScopedReplayWindowMs &&
-                  projectId===replayConfig.codexScopedReplayProjectId && (threadReplay || accountScope)
-                  ? {projectId,model,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
+                health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
+                  ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
                 requireAssignedRoute:replayTarget !== null && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
@@ -2042,7 +2041,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2093,7 +2092,7 @@ export class AccountPoolHub {
     let upstreamStatus:number|null=null;
     const metrics: Partial<Observation> = {};
     let completed=false, early=false;
-    let finishHealth: ((outcome:HealthOutcome)=>void) | null = null;
+    let finishHealth: ((outcome:HealthOutcome)=>boolean|undefined) | null = null;
     let codexSseOverload: CodexSseOverload | null = null;
     const release = (outcome: "complete"|"error"|"canceled" = "complete") => {
       if (released) return;
@@ -2112,7 +2111,9 @@ export class AccountPoolHub {
       const canceled = (requestLifetime.aborted || controller.signal.aborted) && admission.retry.reason !== 'retry_scheduled';
       const successful = completed && !canceled && !metrics.codexFailureEvent && !codexSseOverload && outcome==='complete';
       if (successful) this.options.quotas.recordSuccessfulRequest(account.id);
-      finishHealth?.(successful ? 'completed' : canceled || !codexSseOverload ? 'neutral' : early ? 'early' : 'late');
+      if (finishHealth?.(successful ? 'completed' : canceled || !codexSseOverload ? 'neutral' : early ? 'early' : 'late')) {
+        metrics.breaker='open';
+      }
       const finalOutcome = canceled ? 'canceled' : codexSseOverload !== null || metrics.codexFailureEvent ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
       this.observe(trace,{...metrics,event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
         outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
@@ -2171,7 +2172,9 @@ export class AccountPoolHub {
                 admission.onDispatch?.();
                 upstreamStarted = true;
                 if (!auxiliary) this.dispatchedByAccount.set(account.id, (this.dispatchedByAccount.get(account.id) ?? 0) + 1);
-                this.observe(trace,{event:'attempt',attempt,accountId:account.id});
+                this.observe(trace,{event:'attempt',attempt,accountId:account.id,
+                  ...(admission.health?.breakerReserve
+                    ? {breaker:'reserve' as const} : {})});
               }
               if (account.provider === 'claude' && !counting) this.claudeStarts.dispatched(account.id, admission.freeTier ? null : this.options.quotas.get(account.id).heldUntil);
               phase='after-headers';return {response: send()};

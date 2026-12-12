@@ -30,6 +30,7 @@ export class CodexHealth {
     return (outcome:HealthOutcome)=>{
       if (finished) return;
       finished=true;
+      let opened=false;
       for (const key of keys) {
         const c=this.entries.get(key) ?? {early:0,late:0,level:0,until:0,probe:false};
         // Stale in-flight completions cannot close an open circuit.
@@ -42,6 +43,7 @@ export class CodexHealth {
         if (c.level || c.early>=2 || c.late>=3) {
           const delay=[30,60,120,300][Math.min(3,c.level)]!;
           c.until=this.now()+Math.round(delay*1000*(1+Math.random()*0.1));
+          opened=true;
           c.level=Math.min(4,c.level+1);
         }
         this.entries.delete(key);
@@ -52,6 +54,7 @@ export class CodexHealth {
         }
         this.entries.set(key,c);
       }
+      return opened;
     };
   }
 }

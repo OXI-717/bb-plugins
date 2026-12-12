@@ -36,6 +36,7 @@ export const observationSchema=z.object({
    'no_alternative','retry_scheduled','canceled',
  ]).optional(),
  upstream_content_type:z.string().regex(/^(?:missing|other|(?:application\/(?:octet-stream|json)|text\/(?:plain|html|event-stream))(?:; charset=(?:UTF-8|US-ASCII|ISO-8859-1))?)$/).optional(),
+ breaker:z.enum(['open','reserve']).optional(),
  codexErrorType:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
  codexFailureEvent:z.enum(['error','response.failed']).optional(),
  firstOutputMs:number.optional(), firstFailureMs:number.optional(),
