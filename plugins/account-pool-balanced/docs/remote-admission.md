@@ -61,3 +61,17 @@ Verify model discovery and one streamed turn per enabled provider. Check
 the selected account, Guard decision and stream completion in the pool
 journal. To roll back the launchers, restore the previous BB-only command
 paths and start a fresh session.
+
+The OpenCode Go bridge gives the child a dedicated, persistent
+`XDG_DATA_HOME` under the user's data directory. This keeps interactive
+saved connections from overriding the fresh loopback key. Sessions created
+in the interactive profile are outside this profile. Keep the pooled profile
+free of manual logins. A stale key still gets a local 401. The bridge refuses
+to launch if the parent pool key is duplicated in the child environment or
+arguments. Authenticated Go threads receive a terminal 400 with a pool
+error code when all usable accounts are quota blocked.
+
+For the initial Claude catalog request, BB can use its local fallback when
+project restrictions exclude every enabled account. The hub returns an
+empty, non-cacheable 404 for this authenticated machine request without a
+thread or project. The hub never selects a restricted account for discovery.

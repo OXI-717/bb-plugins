@@ -2341,7 +2341,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`

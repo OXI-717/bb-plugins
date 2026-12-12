@@ -1200,6 +1200,18 @@ describe("Account Pool plugin", () => {
     expect(refreshed.account.fiveHourUtilization).toBe(0);
     expect(refreshed.account.sevenDayUtilization).toBe(0);
     expect(refreshed.account.limitWindows).toEqual(expect.arrayContaining([expect.objectContaining({windowMinutes:43200,utilization:1,status:'rejected'})]));
+    const api=fixture.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('POST','/opencode-go/v1/chat/completions',{
+      headers:authHeaders(token),body:JSON.stringify({model:'mimo-v2.6-pro',messages:[]}),
+    });
+    expect((await send('invalid')).status).toBe(401);
+    const response=await send(fixture.key);
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_EXHAUSTED');
+    expect(await response.json()).toMatchObject({error:{code:'POOL_QUOTA_EXHAUSTED'}});
+    const file=path.join(fixture.dataDir,'external.token');
+    expect((await api.runCli(['client','add','quota','--output',file])).exitCode).toBe(0);
+    expect((await send((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
   });
 
   it("refuses outright when the pooled subscription is spent for days", async () => {
@@ -1243,7 +1255,7 @@ describe("Account Pool plugin", () => {
     );
     // The symptom this replaces: a 429 with a multi-day `retry-after`, which coding
     // agents obey in silence — the thread hangs and reports nothing at all.
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(400);
     expect(response.headers.get("retry-after")).toBeNull();
     expect(await response.text()).toContain("exhausted");
     expect(requests).toHaveLength(0);
