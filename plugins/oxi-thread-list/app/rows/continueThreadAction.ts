@@ -69,7 +69,7 @@ async function continueThread(
 
 export function makeContinueAction(
   sdk: PluginBrowserBbSdk,
-  thread: PluginThreadActionTarget,
+  thread: Pick<PluginThreadActionTarget, "id" | "archivedAt" | "status">,
   reason: ThreadHealthReason,
 ) {
   if (!reason || thread.archivedAt !== null) return null;

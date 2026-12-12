@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../model/fixtures.js";
+import { actionContext, actionData, makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../model/fixtures.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
 const { experimental_useAppPanel, useBbNavigate, useSdk } = await import("@get-bb/plugin-sdk/app");
@@ -26,9 +26,9 @@ function renderCheck(lookup: unknown, checked?: unknown, latest: Record<string, 
   const calls = vi.fn<(method: string, input: unknown) => void>();
   const get = vi.fn(sdkResult(latest));
   function Probe() {
-    const data = action.useData!({ threadIds: [row.id] });
+    const data = action.useData!(actionData([{ ...row, environment: null }]));
     const item = action.item({ data, thread: { ...row, environment: null },
-      sdk: useSdk(), navigate: useBbNavigate(), experimental_panel: experimental_useAppPanel() });
+      sdk: useSdk(), navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()) });
     return <><Report />{item && <button onClick={() => void item.run({ requestRename() {} })}>{item.label}</button>}</>;
   }
   renderSlot({ component: Probe }, {}, { sidebarThreads: { threads: [sidebar] }, sdk: {

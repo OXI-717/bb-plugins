@@ -1,12 +1,13 @@
+import {registerHeader,type HeaderProps} from './sdk-compat';
 import {MachineGlyph} from './machine-glyph';
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {experimental_useSidebarThreads,useRpc,useSettings,type PluginAppBuilder,type PluginThreadHeaderActionProps} from '@get-bb/plugin-sdk/app';
+import {experimental_useSidebarThreads,useRpc,useSettings,type PluginAppBuilder} from '@get-bb/plugin-sdk/app';
 import {machineMarksContract,type MachineMarksView} from './machine-marks-contract';
 import {defaultMachineMarksConfig,MACHINE_MARKS_SETTING,machineIcons,machineKinds,machineMarkStyle,parseMachineMarksConfig,resolveMachineMark,type MachineHost,type MachineMarksConfig,type MachineRole} from './machine-marks';
 
 const lifecycles={experimental_lifecycles:['active','archived'] as const};
 function useMarkConfig(){const {values}=useSettings();const raw=values?.[MACHINE_MARKS_SETTING];return useMemo(()=>parseMachineMarksConfig(raw),[raw]);}
-export function MachineHeaderMark({threadId}:PluginThreadHeaderActionProps){
+export function MachineHeaderMark({threadId}:HeaderProps){
  const config=useMarkConfig();const {threads}=experimental_useSidebarThreads(lifecycles);const rpc=useRpc<typeof machineMarksContract>();
  const known=threads.find(t=>t.id===threadId);const [fallback,setFallback]=useState<{threadId:string;host:MachineHost|null;failed:boolean}|null>(null);const [open,setOpen]=useState(false);
  useEffect(()=>{
@@ -48,6 +49,6 @@ export function MachineMarksSettings(){
  </div>;
 }
 export function registerMachineMarks(app:PluginAppBuilder){
- app.slots.experimental_threadHeaderAction({id:'machine-mark',title:'Машина треда',component:MachineHeaderMark});
+ registerHeader(app.slots, {id:'machine-mark',title:'Машина треда',component:MachineHeaderMark});
  app.slots.settingsSection({id:'machine-marks',title:'Значки машин',description:'Где выполняется каждый тред',component:MachineMarksSettings});
 }

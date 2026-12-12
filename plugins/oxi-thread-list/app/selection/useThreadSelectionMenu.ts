@@ -1,7 +1,6 @@
 import { useContext, useMemo, useRef } from "react";
 import type {
   PluginThreadActionsInlineItem,
-  PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { SidebarThreadIndexContext } from "../model/sidebar-thread-index.js";
 import { toThreadActionTarget } from "../rows/threadActionTarget.js";
@@ -10,7 +9,7 @@ import { useThreadSelectionStore } from "./threadSelection.js";
 const SELECTION_GROUP = "5_selection";
 
 export interface ThreadSelectionMenu {
-  selection: readonly PluginThreadActionTarget[];
+  selection: readonly ReturnType<typeof toThreadActionTarget>[];
   inline: readonly PluginThreadActionsInlineItem[];
   onEscapeKeyDown: () => void;
   onCloseAutoFocus: (event: Event) => void;
