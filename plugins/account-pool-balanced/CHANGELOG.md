@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.129
+
+- Buffer up to 512 KiB or 64 chunks before output for opt-in Codex overload retries (#378). Default limits are unchanged.
+- Record `retry_skip_reason` in the stream journal for each observed overload.
+- Allow eligible internal BB threads to retry once on a reserve account. Scoped external clients stay on their original account and egress profile.
+
 ## 0.4.128
 
 - Allow local Claude catalog fallback during initial authenticated machine discovery when project rules exclude all enabled accounts (#375).
