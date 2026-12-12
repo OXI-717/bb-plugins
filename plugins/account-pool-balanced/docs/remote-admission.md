@@ -1,0 +1,63 @@
+# Pool authentication on remote BB hosts
+
+The BB machine proxy can replace `Authorization`. A pooled client can carry
+its issued credential in `x-bb-account-pool-token`. When present, this header
+takes precedence even if it is empty or invalid. Pooler verifies the credential
+and its scope. The machine bearer alone cannot authorize a pool request.
+
+## Delivery order
+
+1. Update the server plugin. Start fresh sessions for the new environment.
+   Codex needs a bridge that maps `CODEX_POOL_AUTH_TOKEN` to the dedicated
+   header. Claude Code uses `ANTHROPIC_CUSTOM_HEADERS` for messages and
+   model discovery. The Devin launcher already sends the dedicated header.
+2. Update the [native launcher](native-agy.md) and the separate
+   [Cursor gateway](cursor-paths.md) on the machines that run them.
+3. For pooled Grok and OpenCode on remote hosts, install
+   `scripts/acp-pool.mjs` from the same package on the host. It requires
+   Node.js 22 or later. Compare its SHA-256 with the package before use.
+
+## Grok and OpenCode
+
+Use launchers in a BB-only executable directory ahead of the original
+commands in the remote daemon's PATH. Keep the original executables and
+the provider IDs. Pin the absolute paths of Node, the installed script and
+the original commands at installation time. Keep this directory out of the
+interactive shell's PATH. The following examples use shell variables for
+those paths. Never forward a credential in an argument.
+
+For the built-in Grok provider, the launcher named `grok` should run:
+
+```sh
+if [ "$1" = agent ]; then
+  exec "$NODE" "$BRIDGE" "$REAL_GROK" "$@"
+fi
+exec "$REAL_GROK" "$@"
+```
+
+For the pooled OpenCode routes, the launcher named `opencode-route`
+should run:
+
+```sh
+if [ "$1" = --pool-only ] && [ "$3" != --bb-models ]; then
+  exec "$NODE" "$BRIDGE" "$REAL_OPENCODE_ROUTE" "$@"
+fi
+exec "$REAL_OPENCODE_ROUTE" "$@"
+```
+
+The original commands must be named `grok` and `opencode-route` and live
+outside the launcher directory. Keep `--pool-only` first, followed by
+`opencode-go`, `opencode-zai`, `opencode-neuraldeep`, `opencode-kimi` or
+`opencode-kimi-highspeed`, then `acp`. The catalog-only OpenCode command
+reads its static model list without opening a session.
+
+The bridge requires the exact provider mount under the BB loopback
+origin. It generates a fresh local key for each launch and replaces the
+provider key and URL in the child environment. Only authenticated requests
+to listed paths reach the proxy. The bridge refuses redirects and exits
+with the child. Keep HTTP debug tracing disabled.
+
+Verify model discovery and one streamed turn per enabled provider. Check
+the selected account, Guard decision and stream completion in the pool
+journal. To roll back the launchers, restore the previous BB-only command
+paths and start a fresh session.

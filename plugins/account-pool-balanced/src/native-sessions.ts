@@ -1,7 +1,7 @@
 import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
-import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects} from './contracts.js';
+import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type AccountProjects} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {projectTier} from './project-policy.js';
@@ -772,7 +772,10 @@ export async function nativeHttp(
   };
   try{
     const bearer=request.headers.get('authorization');
-    const token=bearer?.startsWith('Bearer ')?bearer.slice(7):null;
+    // The remote machine proxy owns Authorization. Only an absent pool header
+    // permits legacy Bearer authentication, including for diagnostic callers.
+    const token=request.headers.get(POOL_TOKEN_HEADER) ??
+      (bearer?.startsWith('Bearer ')?bearer.slice(7):null);
     const diagnosticCaller=token?sessions.diagnosticCaller(token):null;
     const caller=diagnosticCaller??await authenticate(token);
     if(!caller){emit(401,'native-unauthorized');return Response.json({error:'native-unauthorized'},{status:401,headers});}

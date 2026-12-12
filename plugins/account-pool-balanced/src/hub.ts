@@ -31,7 +31,7 @@ import type {
   PoolStatus,
   ProviderReadiness,
 } from "./contracts.js";
-import { providerSchema } from "./contracts.js";
+import { POOL_TOKEN_HEADER, providerSchema } from "./contracts.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
 import {
   createCodexAdapter,
@@ -416,7 +416,7 @@ export class AccountPoolHub {
   }
 
   requestToken(request: Request, adapter?: ProviderAdapter): string | null {
-    return request.headers.get("x-bb-account-pool-token") ??
+    return request.headers.get(POOL_TOKEN_HEADER) ??
       readBearer(request.headers.get("authorization")) ?? adapter?.inboundToken?.(request.headers) ?? null;
   }
 

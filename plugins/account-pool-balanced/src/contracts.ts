@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const NATIVE_MAX_CONCURRENT_SESSIONS = 16;
+export const POOL_TOKEN_HEADER = "x-bb-account-pool-token";
 
 export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   anthropicUpstreamBaseUrl: "https://api.anthropic.com",

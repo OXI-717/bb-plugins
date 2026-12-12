@@ -11,6 +11,14 @@ No Google tokens, authorization codes, prompts, tools or raw provider errors are
 accepted by the admission endpoint. Native model selection and advertised editor
 identity are forwarded unchanged; there is no client impersonation.
 
+Remote launchers must send the scoped Pooler credential in
+`x-bb-account-pool-token` on every admission request, including polls and
+release. The machine proxy can replace `Authorization`. A legacy Pooler
+Bearer is accepted only when the dedicated header is absent. An empty,
+invalid or duplicated pool header fails authentication. Install the server
+update first and then update the separately installed launcher on each
+remote host. Keep redirects disabled on the admission connection.
+
 Official reference: [ACP](https://antigravity.google/docs/cli/acp/) and
 [headless execution](https://antigravity.google/docs/cli/headless/).
 These documented interfaces are not a guarantee against account restrictions.

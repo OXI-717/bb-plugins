@@ -545,6 +545,58 @@ describe("Account Pool config schema", () => {
 });
 
 describe("Account Pool plugin", () => {
+  it.each([
+    ["claude", "/v1/messages"],
+    ["codex", "/v1/responses"],
+    ["cursor", "/cursor/rpc"],
+    ["devin", "/devin/" + DEVIN_PROXIED_PATHS[0]],
+    ["grok", "/grok/v1/responses"],
+    ["kimi", "/kimi/v1/messages"],
+    ["zai", "/zai/v1/chat/completions"],
+    ["opencode-go", "/opencode-go/v1/messages"],
+    ["neuraldeep", "/neuraldeep/v1/chat/completions"],
+  ] as const)("authenticates %s independently of proxy Authorization", async (provider, route) => {
+    const forwarded: Headers[] = [];
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example",
+      provider,
+      source: provider === "codex" ? "import" : "api-key",
+      options: {
+        importCodexCredentials: async () => ({
+          accessToken: "synthetic-access", refreshToken: "synthetic-refresh", idToken: null,
+          accountId: "fixture", email: null, expiresAt: Date.now() + 3600000,
+        }),
+        fetch: async (url, init) => {
+          forwarded.push(new Request(url, init).headers);
+          return Response.json({accessToken: "synthetic-minted", refreshToken: "synthetic-refresh"});
+        },
+      },
+    });
+    const headers: Record<string, string> = authHeaders("machine");
+    let body: BodyInit = JSON.stringify({model: "synthetic", messages: [{role: "user", content: "hi"}]});
+    if (provider === "cursor") headers["x-bb-cursor-rpc-path"] = "agent.v1.AgentService/Run";
+    if (provider === "devin") {
+      headers["content-type"] = "application/proto";
+      headers["x-bb-devin-session"] = "synthetic-session";
+      body = Uint8Array.of(0x0a, 3, 0x1a, 1, 65);
+    }
+    forwarded.length = 0;
+    const post = () => fixture.host.harness.behavior.fetchHttp("POST", route, {headers, body});
+    expect((await post()).status).toBe(401);
+    headers["x-bb-account-pool-token"] = "invalid";
+    expect((await post()).status).toBe(401);
+    expect(forwarded).toHaveLength(0);
+    headers["x-bb-account-pool-token"] = fixture.key;
+    const accepted = await post();
+    expect(accepted.status).toBe(200);
+    await accepted.text();
+    expect(forwarded.length).toBeGreaterThan(0);
+    for (const upstream of forwarded) {
+      expect(upstream.has("x-bb-account-pool-token")).toBe(false);
+      expect(upstream.get("authorization")).not.toBe(headers.authorization);
+    }
+  });
+
   it("routes Grok ACP through the pool and isolates the CLI from machine login state", async () => {
     let upstreamAuthorization: string | undefined;
     const upstream = await startUpstream((request, response) => {
@@ -3158,7 +3210,9 @@ describe("Account Pool plugin", () => {
   });
 
   it("resolves pooled env without a thread for bb model listing", async () => {
+    const forwarded = vi.fn();
     const upstream = await startUpstream(async (request, response) => {
+      forwarded(request.headers["x-bb-account-pool-token"]);
       await readRequestBody(request);
       response.writeHead(200, { "content-type": "application/json" });
       response.end("{}");
@@ -3184,13 +3238,16 @@ describe("Account Pool plugin", () => {
     if (typeof token !== "string") {
       throw new Error("Catalog env omitted the hub token.");
     }
+    const custom = entries.find(entry => entry.name === "ANTHROPIC_CUSTOM_HEADERS");
+    expect(custom?.value).toBe(`x-bb-account-pool-token: ${token}`);
     const response = await fixture.host.harness.behavior.fetchHttp(
       "POST",
       "/v1/messages",
-      { headers: authHeaders(token), body: "{}" },
+      { headers: { ...authHeaders("machine"), "x-bb-account-pool-token": token }, body: "{}" },
     );
     expect(response.status).toBe(200);
     await response.text();
+    expect(forwarded).toHaveBeenCalledWith(undefined);
     expect(await fixture.host.bb.storage.kv.list("routed:")).not.toContain(
       "routed:null",
     );
@@ -3222,6 +3279,11 @@ describe("Account Pool plugin", () => {
         name: "ANTHROPIC_AUTH_TOKEN",
         value: fixture.key,
         reason: "Account Pooler hub token for this machine",
+      },
+      {
+        name: "ANTHROPIC_CUSTOM_HEADERS",
+        value: `x-bb-account-pool-token: ${fixture.key}`,
+        reason: "Preserve pool authentication through the machine proxy",
       },
       {
         name: "ENABLE_TOOL_SEARCH",
@@ -9744,7 +9806,8 @@ it('proxies GET /claude/v1/models?limit=1000 for provider-claude-code BB_CLAUDE_
   seen.length = 0;
   const response = await f.host.harness.behavior.fetchHttp('GET', '/claude/v1/models?limit=1000', {
     headers: {
-      authorization: `Bearer ${f.key}`,
+      authorization: 'Bearer machine',
+      'x-bb-account-pool-token': f.key,
       'anthropic-version': '2023-06-01',
     },
   });
