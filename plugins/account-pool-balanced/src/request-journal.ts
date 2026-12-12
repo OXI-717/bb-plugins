@@ -32,9 +32,13 @@ export const observationSchema=z.object({
  codexQuota:codexQuotaObservationSchema.optional(),
  retry_skip_reason:z.enum([
    'disabled','project','attempt_limit','route','identity','affinity','turn_state','model_pin','unsafe_request',
-   'mime','byte_limit','chunk_limit','deadline','output','unknown_frame','missing_terminal',
+   'mime','chunk_limit','byte_limit','deadline','output','unknown_frame','missing_terminal',
    'no_alternative','retry_scheduled','canceled',
  ]).optional(),
+ upstream_content_type:z.string().regex(/^(?:missing|other|(?:application\/(?:octet-stream|json)|text\/(?:plain|html|event-stream))(?:; charset=(?:UTF-8|US-ASCII|ISO-8859-1))?)$/).optional(),
+ codexErrorType:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
+ codexFailureEvent:z.enum(['error','response.failed']).optional(),
+ firstOutputMs:number.optional(), firstFailureMs:number.optional(),
  codexSseOverload:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
 }).strip();
 export type Observation=z.infer<typeof observationSchema>;
@@ -142,4 +146,13 @@ export class RequestJournal {
   try{await this.writing;}finally{this.writing=null;}
  }
  async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();}
+}
+
+// Never copy arbitrary MIME tokens, boundaries or parameters to diagnostics.
+export function upstreamContentType(raw:string|null) {
+  if (raw===null) return 'missing';
+  const base=raw.split(';',1)[0]!.trim().toLowerCase();
+  const charset=/;\s*charset\s*=\s*"?([a-z0-9-]+)"?\s*(?:;|$)/i.exec(raw)?.[1]?.toUpperCase();
+  const type=charset && ['UTF-8','US-ASCII','ISO-8859-1'].includes(charset) ? base+'; charset='+charset : base;
+  return observationSchema.shape.upstream_content_type.safeParse(type).success && base!=='missing' ? type : 'other';
 }

@@ -239,31 +239,33 @@ The default is off. An operator can select one authorized project with
 It applies to replayable streaming Codex Responses with an assigned egress and either
 an external client scope or an authenticated BB thread in the selected project.
 An external retry always uses the original account and egress profile version.
-A prompt cache key alone is permitted. Session identifiers still inhibit external replay.
+Session identifiers, turn state, model pins and declared tools can accompany
+a same-route retry. Stored or background responses, previous responses and
+conversations cannot be retried. The gateway requires a terminal overload
+with empty output, no evidence of tool execution, and an unambiguous end of
+stream. It forwards unknown frames, timeouts and transport errors without replay.
 
-For eligible requests, the gateway holds the initial headers and at most
-512 KiB or 64 chunks of SSE prelude until it sees output, an unrecognized event,
-or the configured deadline. Only a recognized terminal overload in
-`response.failed` before output can trigger one retry. The original slot is
-released before a 2–3 second jittered backoff and fresh admission. The gateway
-does not repeat requests with turn state, a conversation, a previous response,
-a stored response, background work or server-side tools. Only the opt-in peek uses the larger limits.
-The ordinary peek retains its 16 KiB, 32 chunk and 300 ms limits. The gateway does not retry
-transport errors or missing or late events. The overall pre-delivery
-budget is 20 seconds, including the backoff. Once committed, normal streaming
-continues without this timer. Confirm client first-byte deadlines and compare
-client-visible completion rates before enabling it for a project.
+The wire prefix grows on demand up to four times the
+request size, with a 4 MiB minimum budget and a 16 MiB ceiling. There is no
+read-count limit. Content-Type is diagnostic only. At the maximum setting
+(12000) the gateway allows 15.5 seconds per attempt for delayed terminals.
+The overall pre-delivery deadline is 30 seconds. At most two same-route
+retries use jittered delays of 1–2 seconds and fresh admission.
 
-The same project and window settings enable a single BB thread retry even
-when `pinnedFailover` is off. With a verified host thread token and
-self-contained text input, this retry can use an eligible reserve with a
-matching project rule. Otherwise it stays on the original account and profile. A manual
-choice or model pin prevents this detour. The reserve uses its own credentials
-and current route. If assigned, its transport must be available. The thread's home
-route and affinity stay intact. The gateway rechecks the thread, project policy,
-model rules, quotas, Guard and admission before dispatch. No further retry follows.
+Only authenticated internal threads with portable text input and no bound
+state may move to an explicit project reserve. A reserve dispatch uses its
+own current credentials, egress, Guard and admission checks and keeps the
+home binding. Manual choices and model pins prevent this detour. The reserve
+attempt is final. No general cross-account fallback follows an SSE error.
 
-For each observed overload the stream-end journal records `retry_skip_reason`
-from a fixed vocabulary. `retry_scheduled` records the decision before backoff.
-A subsequent attempt entry confirms dispatch. The journal stores no frame data,
-request content or provider error messages.
+The in-memory circuit breaker tracks each opted-in project's accounts and
+account/model pairs (1024 entries total). Two consecutive early overloads
+or three late overloads open a circuit. Eligible portable turns bypass the
+open route before dispatch. One probe can try it after 30, 60, 120 or 300
+seconds plus up to 10% jitter. Only a completed response counts as success.
+Cancellation is neutral. Scoped clients remain on their assigned route.
+
+The stream-end journal records safe media types and charsets, failure
+events, allowlisted overload codes, output and failure timings and
+`retry_skip_reason`. Other content types are grouped as `other`. The journal
+does not store provider messages, frame data or request content.

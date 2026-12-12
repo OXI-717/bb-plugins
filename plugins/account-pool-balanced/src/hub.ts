@@ -1,3 +1,4 @@
+import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
@@ -10,7 +11,7 @@ import { AccountAdmission, AdmissionUnavailable, ACCOUNT_QUEUE_MAX_WAIT_MS } fro
 import {createAgyAdapter} from "./agy-adapter.js";
 import { observeCodexQuotaHeaders } from './codex-quota-observation.js';
 import { zaiBudgetQuota, ZAI_BUDGET_MAX_AGE_MS } from './zai-budget.js';
-import { RequestJournal, newTrace, observationSchema, type Trace, type Observation } from "./request-journal.js";
+import { upstreamContentType, RequestJournal, newTrace, observationSchema, type Trace, type Observation } from "./request-journal.js";
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { NetworkFlights } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
@@ -213,9 +214,17 @@ class ClientPolicyDenied extends Error {}
 
 class ModelRulesChanged extends Error {}
 
+// The maximum configured window includes grace for a 15s terminal and
+// framing. Shorter explicit settings remain strict. Every attempt shares
+// the same absolute delivery deadline, including backoff and admission.
+const MAX_CONFIGURED_PEEK_MS = 12_000;
+const TERMINAL_GRACE_MS = 3_500;
+const peekDuration = (ms:number) => ms===MAX_CONFIGURED_PEEK_MS ? ms+TERMINAL_GRACE_MS : ms;
+
 export class AccountPoolHub {
   private accepting = false;
   private stopped = new AbortController();
+  private readonly codexHealth = new CodexHealth(()=>this.options.now());
   private readonly inFlightByAccount = new Map<string, number>();
   private admittedModelRequests = 0;
   private readonly activeControllers = new Set<AbortController>();
@@ -811,7 +820,7 @@ export class AccountPoolHub {
     const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
     let requestLifetime = parentLifetime;
     let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
-    const deliveryDeadline = performance.now() + 20_000;
+    const deliveryDeadline = performance.now() + 30_000;
     const deliveryTimeout = new AbortController();
     let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
     // A null profile denotes a one-request detour using the reserve's own current route.
@@ -843,7 +852,7 @@ export class AccountPoolHub {
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
     let attempt = 0;
-    let overloadReplayUsed = false;
+
     const egressRetry = { used: false };
     let lastAccount: string|null = null;
     const distinctAccounts = new Set<string>();
@@ -924,11 +933,47 @@ export class AccountPoolHub {
       };
       const projectReserve = (account: Account) => projectRule(account, projectId) !== undefined &&
         projectRole(account, projectId) === 'reserve';
+      const endpoint = new URL(request.url).pathname;
+      const replayable = adapter.provider === 'codex' && model !== null && MODEL_ID.test(model) &&
+        request.method === 'POST' && canReplayCodexResponses(body,endpoint,true,true);
+      const portable = replayable && !rulePinned.length && !request.headers.has('x-codex-turn-state') &&
+        !parsed.parentAffinityId &&
+        canReplayCodexResponses(body,endpoint,true) && portableCodexInput(body);
+      const blocked = (id:string) => this.codexHealth.blocked(projectId!,id,model!);
+      const reserveFor = (home:string) => {
+        if (!portable || !reserveAllowed(home)) return;
+        const now = this.options.now();
+        return this.eligibleEntries(adapter.provider,projectId,
+          accounts.filter(a=>candidateIds.has(a.id) && a.id!==home && !attempted.has(a.id) &&
+            projectReserve(a) && !blocked(a.id)),family,now,purpose,freeTier)
+          .eligible.find(entry=>(entry.quota.heldUntil ?? 0)<=now);
+      };
+      // Resolve an open home before select() can create affinity, advance a
+      // project cursor or acquire the home egress. Detours remain one-shot.
+      if (portable && trustedThread()) {
+        const eligible = this.eligibleEntries(adapter.provider,projectId,
+          accounts.filter(a=>candidateIds.has(a.id)),family,this.options.now(),purpose,freeTier).eligible;
+        const primaries = eligible.filter(({account})=>!projectReserve(account));
+        const binding = affinityKey && this.affinityBindings.get(affinityKey);
+        const bound = binding && this.options.now()-binding.lastUsedAt<AFFINITY_IDLE_TTL_MS ? binding.accountId : null;
+        const home = pinnedRouteAccountId ?? bound ?? primaries[0]?.account.id;
+        if (home && reserveAllowed(home)) {
+          const healthy = primaries.filter(({account})=>!blocked(account.id));
+          if (blocked(home) && (pinnedRouteAccountId || bound || !healthy.length)) {
+            const reserve = reserveFor(home);
+            if (!reserve) throw new EgressUnavailable();
+            previousAccountId=home;
+            replayTarget={accountId:reserve.account.id,profile:null};
+          } else {
+            for (const id of candidateIds) if (blocked(id)) candidateIds.delete(id);
+          }
+        }
+      }
       routeLoop: while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();
         this.options.maintenance?.assertAllowed();
         const detour = replayTarget?.profile === null;
-        const home = previousAccountId;
+        const home: string | null = previousAccountId;
         const assertReserve = () => {
           if (home === null || !reserveAllowed(home)) throw new EgressUnavailable();
         };
@@ -1003,14 +1048,14 @@ export class AccountPoolHub {
           if (detour) {
             assertReserve();
             const target = current.find(account => account.id === selected.account.id);
-            if (!target || !projectReserve(target)) throw new ClientPolicyDenied();
+            if (!target || !projectReserve(target) || blocked(target.id)) throw new ClientPolicyDenied();
           }
         };
         const assertModelRule = model === null && replayTarget === null ? undefined : (current: readonly Account[]) => {
           assertReplayPolicy(current);
           if (model === null) return;
           const rules = resolveModelRules(model, ruleAccounts(current));
-          if ((replayTarget !== null && rules.pinned.length > 0) ||
+          if ((detour && rules.pinned.length > 0) ||
               modelRuleConflict(rules, selected.account.id, ruleFallbackActive) !== null) throw new ModelRulesChanged();
         };
         // Root observation and host validation can both yield. Reacquire current
@@ -1095,28 +1140,18 @@ export class AccountPoolHub {
           const attemptStartedMonotonic = performance.now();
           const replayConfig = this.options.getSettings();
           const replayProfile = route.assigned ? route.profile : null;
-          // A prompt cache key alone is not continuation state. A scoped retry
-          // still has to resolve to the original account and profile version.
-          const cacheOnly = parsed.affinityId?.startsWith('cache:') && !parsed.parentAffinityId;
-          const scopedReplay = accountScope !== undefined &&
-            (routeSessionKey === null || cacheOnly) &&
-            (pinnedRouteAccountId === null || pinnedRouteAccountId === selected.account.id);
-          const threadReplay = adapter.provider === 'codex' && replayConfig.codexScopedReplayWindowMs > 0 &&
-            threadId !== null && trustedThread() &&
-            (pinnedRouteAccountId === null || pinnedRouteAccountId === selected.account.id);
+          const threadReplay = trustedThread();
           const gate: Observation['retry_skip_reason'] =
-            attempt !== 1 ? 'attempt_limit' :
+            detour || attempt > 2 || (attempt > 1 && replayTarget === null) ? 'attempt_limit' :
             adapter.provider !== 'codex' || !replayConfig.codexScopedReplayWindowMs ? 'disabled' :
             projectId === null || projectId !== replayConfig.codexScopedReplayProjectId ? 'project' :
             replayProfile === null ? 'route' :
-            !scopedReplay && !threadReplay ? (accountScope ? 'affinity' : 'identity') :
-            request.headers.has('x-codex-turn-state') ? 'turn_state' :
-            rulePinned.length > 0 ? 'model_pin' :
-            model === null || !MODEL_ID.test(model) || request.method !== 'POST' || !canReplayCodexResponses(body, new URL(request.url).pathname, true)
-              ? 'unsafe_request' : undefined;
+            !accountScope && !threadReplay ? 'identity' :
+            pinnedRouteAccountId !== null && pinnedRouteAccountId !== selected.account.id ? 'affinity' :
+            !replayable ? 'unsafe_request' : undefined;
           const replayWindow = gate === undefined ? replayConfig.codexScopedReplayWindowMs : 0;
           const retry: { reason?: Observation['retry_skip_reason'] } = { reason: gate };
-          if (replayWindow > 0) {
+          if ((replayWindow > 0 || detour) && deliveryTimer === undefined) {
             const remaining = deliveryDeadline - performance.now();
             if (remaining <= 0) deliveryTimeout.abort();
             else deliveryTimer = setTimeout(() => deliveryTimeout.abort(), remaining);
@@ -1132,14 +1167,19 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,assertModelRule,retry,requireAssignedRoute:replayTarget !== null && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
+              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,assertModelRule,retry,
+                health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && replayConfig.codexScopedReplayWindowMs &&
+                  projectId===replayConfig.codexScopedReplayProjectId && (threadReplay || accountScope)
+                  ? {projectId,model,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
+                  : undefined,
+                requireAssignedRoute:replayTarget !== null && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
                 distinctAccounts.add(selected.account.id);
               }},
               signal, requestLifetime,
-              replayWindow > 0 ? { deadline: Math.min(deliveryDeadline, attemptStartedMonotonic + replayWindow) } :
+              replayWindow > 0 ? { deadline: Math.min(deliveryDeadline, attemptStartedMonotonic + peekDuration(replayWindow)) } :
                 replayTarget !== null ? { deadline: performance.now() } : undefined,
             );
             upstream = deliveryTimer === undefined ? await opening : await abortable(opening, signal);
@@ -1189,17 +1229,13 @@ export class AccountPoolHub {
             quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
             ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
           if (overload !== null && replayWindow > 0 && replayProfile !== null) {
-            const backoffMs = 2_000 + Math.floor(Math.random() * 1_001);
+            const backoffMs = 1_000 + Math.floor(Math.random() * 1_001);
             // Require enough time for backoff and another admission before committing to replay.
             if (signal.aborted || performance.now() + backoffMs + 1_000 >= deliveryDeadline) {
               retry.reason = signal.aborted ? 'canceled' : 'deadline';
               return result(this.clientResponse(upstream, true));
             }
-            const now = this.options.now();
-            const reserve = threadReplay && reserveAllowed(selected.account.id) &&
-              portableCodexInput(body) ? this.eligibleEntries(adapter.provider, projectId,
-                accounts.filter(account => candidateIds.has(account.id) && !attempted.has(account.id) && projectReserve(account)),
-                family, now, purpose, freeTier).eligible.find(entry => (entry.quota.heldUntil ?? 0) <= now) : undefined;
+            const reserve = threadReplay && attempt===1 ? reserveFor(selected.account.id) : undefined;
             retry.reason = 'retry_scheduled';
             await this.discardUpstream(upstream, false);
             replayTarget = reserve ? { accountId: reserve.account.id, profile: null } :
@@ -1212,23 +1248,7 @@ export class AccountPoolHub {
             continue routeLoop;
           }
           if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true));
-          if (overload !== null) {
-            // HTTP status stays truthful. Never count the SSE error as successful use or rebind the route.
-            const now = this.options.now();
-            const alternative = replayTarget === null && !accountScope && !overloadReplayUsed && !route.assigned && !selected.keepAffinity &&
-              (pinnedRouteAccountId === null || this.options.getSettings().pinnedFailover) &&
-              canReplayCodexResponses(body, new URL(request.url).pathname) &&
-              this.eligibleEntries(adapter.provider,projectId,
-                (await this.options.accounts.list()).filter(account =>
-                  (candidateIds.has(account.id) || deferredByRule.includes(account.id)) && !attempted.has(account.id)),
-                family,now,purpose,freeTier).eligible.some(({quota}) => (quota.heldUntil ?? 0) <= now);
-            if (!alternative || signal.aborted) return result(this.clientResponse(upstream, true));
-            retry.reason = 'retry_scheduled';
-            overloadReplayUsed = true;
-            await this.discardUpstream(upstream, false);
-            failure = {status:503,message:"The upstream service rejected the streamed response before output.",headers:{}};
-            break;
-          }
+          if (overload !== null) return result(this.clientResponse(upstream, true));
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
@@ -1359,7 +1379,7 @@ export class AccountPoolHub {
             if(!detour && threadId!==null)this.options.affinity.recordObservation(JSON.stringify(['thread',adapter.provider,hostId,projectId,threadId]),selected.account.id,this.options.now());
             if (!detour) selected.accept();
             if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'accepted'});
-            this.options.quotas.recordSuccessfulRequest(selected.account.id);
+            if (!upstream.inspectedCodexResponses) this.options.quotas.recordSuccessfulRequest(selected.account.id);
           }
           return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
         }
@@ -2022,7 +2042,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2071,6 +2091,9 @@ export class AccountPoolHub {
     let upstreamStarted = false;
     const openedAt=this.options.now();
     let upstreamStatus:number|null=null;
+    const metrics: Partial<Observation> = {};
+    let completed=false, early=false;
+    let finishHealth: ((outcome:HealthOutcome)=>void) | null = null;
     let codexSseOverload: CodexSseOverload | null = null;
     const release = (outcome: "complete"|"error"|"canceled" = "complete") => {
       if (released) return;
@@ -2086,8 +2109,12 @@ export class AccountPoolHub {
       slotRelease();
       // A request held back by the recovery cap can start now.
       if (upstreamStarted && this.recoveryEndsAt(account.id) !== null) this.admissionLimitsChanged();
-      const finalOutcome = codexSseOverload !== null ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
-      this.observe(trace,{event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
+      const canceled = (requestLifetime.aborted || controller.signal.aborted) && admission.retry.reason !== 'retry_scheduled';
+      const successful = completed && !canceled && !metrics.codexFailureEvent && !codexSseOverload && outcome==='complete';
+      if (successful) this.options.quotas.recordSuccessfulRequest(account.id);
+      finishHealth?.(successful ? 'completed' : canceled || !codexSseOverload ? 'neutral' : early ? 'early' : 'late');
+      const finalOutcome = canceled ? 'canceled' : codexSseOverload !== null || metrics.codexFailureEvent ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
+      this.observe(trace,{...metrics,event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
         outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
         ...(codexSseOverload === null ? {} : {codexSseOverload,
           retry_skip_reason:controller.signal.aborted && outcome === 'canceled' && admission.retry.reason !== 'retry_scheduled'
@@ -2136,6 +2163,11 @@ export class AccountPoolHub {
               this.stopped.signal.throwIfAborted();
               this.options.maintenance?.assertAllowed();
               if (!upstreamStarted) {
+                if (admission.health) {
+                  const {projectId,model,enforce}=admission.health;
+                  finishHealth=this.codexHealth.begin(projectId,account.id,model,enforce);
+                  if (!finishHealth) throw new EgressUnavailable();
+                }
                 admission.onDispatch?.();
                 upstreamStarted = true;
                 if (!auxiliary) this.dispatchedByAccount.set(account.id, (this.dispatchedByAccount.get(account.id) ?? 0) + 1);
@@ -2199,12 +2231,24 @@ export class AccountPoolHub {
         try{forwarded=adapter.transformResponse(request,response,controller.signal);}
         catch{controller.abort();void response.body?.cancel().catch(()=>undefined);throw new UpstreamConnectionError('Invalid provider response');}
       }
-      const inspected = account.provider === 'codex' && mountedPathSuffix(request, 'v1/') === 'responses'
+      const responses = account.provider === 'codex' && mountedPathSuffix(request, 'v1/') === 'responses';
+      if (responses) {
+        const mime=forwarded.headers.get('content-type');
+        metrics.upstream_content_type=upstreamContentType(mime);
+      }
+      const inspected = responses
         ? await inspectCodexSse(forwarded, {
             ...(replayPrelude ? {
-              requireFailedEvent: true,
               maxWaitMs: Math.max(0, replayPrelude.deadline - performance.now()),
             } : {}),
+            requestBytes:body.byteLength, signal:controller.signal,
+            onEvent: event=>{
+              const ms=Math.max(0,this.options.now()-openedAt);
+              if (event==='output') metrics.firstOutputMs ??= ms;
+              else if (event==='response.completed') completed=true;
+              else {metrics.firstFailureMs ??= ms; metrics.codexFailureEvent=event;}
+            },
+            onFailure: (beforeOutput,type)=>{early ||= beforeOutput; metrics.codexErrorType ??= type;},
             onOverload: code => { codexSseOverload ??= code; },
           })
         : null;
