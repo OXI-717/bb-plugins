@@ -10,6 +10,7 @@ const MAX_ROWS=1024, MAX_BYTES=240*1024;
  */
 export class ThreadAccountSelection {
  private rows:Map<string,string>|null=null;
+ private valid=false;
  private loading:Promise<void>|null=null;
  private pending:Promise<unknown>=Promise.resolve();
  constructor(private kv:PoolKvStorage,private accountExists:(id:string)=>Promise<boolean>){}
@@ -34,10 +35,12 @@ export class ThreadAccountSelection {
    const parsed=schema.safeParse(await this.kv.get(KEY)??[]);
    const rows=new Map((parsed.success?parsed.data:[]).map(row=>[row.key,row.accountId] as const));
    if(await this.prune(rows))await this.persist(rows);
-   this.rows=rows;
+   this.rows=rows;this.valid=parsed.success;
   })().catch(error=>{this.loading=null;throw error;});
   return this.loading;
  }
+ /** A reserve dispatch needs positive evidence after loading the manual choices. */
+ allowsReserve(key:string):boolean{return this.valid && this.rows?.has(key)===false;}
  /** Unavailable storage degrades to the default (no manual choice) and is retried later. */
  async get(key:string):Promise<string|null>{
   if(this.rows===null){try{await this.load();}catch{return null;}}
@@ -49,7 +52,7 @@ export class ThreadAccountSelection {
    const rows=new Map(this.rows!);
    rows.delete(key);if(accountId!==null)rows.set(key,accountId);
    await this.prune(rows);await this.persist(rows);
-   this.rows=rows;
+   this.rows=rows;this.valid=true;
   });this.pending=result.catch(()=>undefined);return result;
  }
 }

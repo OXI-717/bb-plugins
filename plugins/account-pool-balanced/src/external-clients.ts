@@ -18,8 +18,9 @@ export class ExternalClients {
   private id(name: string) { return `external_${z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).parse(name)}`; }
 }
 
-export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesAccountScope" | "list" | "projectForToken"> {
+export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "list" | "projectForToken"> {
   return {
+    validatesThread(token, host, project, thread) { return hosts.validatesThread(token, host, project, thread); },
     validatesCredential(token) { return hosts.validatesCredential(token) || clients.validatesCredential(token); },
     validatesAccountScope(token, scope) { return hosts.validatesAccountScope(token, scope) || clients.validatesAccountScope(token, scope); },
     async inspectContext(token) { return await hosts.inspectContext(token) ?? await clients.inspectContext(token); },

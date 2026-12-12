@@ -7,7 +7,7 @@ const event = (type: string, value: object, nl = '\n') =>
   `event: ${type}${nl}data: ${JSON.stringify({ type, ...value })}${nl}${nl}`;
 const created = event('response.created', { response: { output: [] } }, '\r\n');
 const overload = event('error', { code: 'server_is_overloaded' }, '\r\n');
-const failed = event('response.failed', { response: { error: { type: 'service_unavailable_error' } } });
+const failed = event('response.failed', { response: { output: [], error: { type: 'service_unavailable_error' } } });
 const delta = event('response.output_text.delta', { delta: 'café' });
 const stream = (...chunks: string[]) => new Response(new ReadableStream({
   start(c) { for (const chunk of chunks) c.enqueue(encoder.encode(chunk)); c.close(); },
@@ -137,13 +137,35 @@ describe('scoped replay prelude', () => {
     expect(out.overload).toBeNull();
     expect(await out.response.text()).toBe(created + prefix + overload + failed);
   });
-  it.each([[Array.from({ length: 32 }, () => ': fixture\n\n')], [[':' + 'x'.repeat(16 * 1024) + '\n\n']]])(
+  it.each([[Array.from({ length: 64 }, () => ': fixture\n\n')], [[':' + 'x'.repeat(512 * 1024) + '\n\n']]])(
     'hands off a prefix that exhausted the size or read limit', async (chunks) => {
       const out = await inspectCodexSse(stream(...chunks, failed), strict);
       expect(out.overload).toBeNull();
       expect(await out.response.text()).toBe(chunks.join('') + failed);
     },
   );
+  it('allows exactly 64 reads and 512 KiB only in the opt-in peek', async () => {
+    const comments = Array.from({length:62},()=>': ok\n\n');
+    const padding = ':' + 'x'.repeat(512 * 1024 - comments.join('').length - failed.length - 3) + '\n\n';
+    for (const options of [{},strict]) {
+      const out = await inspectCodexSse(stream(...comments,padding,failed),options);
+      expect(out.overload).toBe(options === strict ? 'service_unavailable_error' : null);
+      expect(await out.response.text()).toBe(comments.join('') + padding + failed);
+    }
+  });
+  it.each([
+    event('response.failed',{response:{error:{code:'server_is_overloaded'}}}),
+    event('response.failed',{response:{output:[{}],error:{code:'server_is_overloaded'}}}),
+    event('response.failed',{response:{output:[],status:'completed',error:{code:'server_is_overloaded'}}}),
+    event('response.created',{response:{output:[]},delta:'unsafe'}) + failed,
+    event('error',{code:'server_is_overloaded',output:['unsafe']}) + failed,
+    event('response.metadata',{metadata:{unknown:true}}) + failed,
+    failed + delta,
+  ])('refuses ambiguous or output-bearing overload %#', async text => {
+    const out = await inspectCodexSse(stream(text), strict);
+    expect(out.overload).toBeNull();
+    expect(await out.response.text()).toBe(text);
+  });
   it('never retries a failure arriving after twelve seconds of silence', async () => {
     vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
     try {
@@ -159,3 +181,22 @@ describe('scoped replay prelude', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it.each(['response.output_text.delta','response.reasoning.delta','response.function_call_arguments.delta','fixture.unknown'])(
+  'hands off as soon as the event line identifies %s', async type => {
+    vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+    try {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const line = 'event: ' + type + '\r\n';
+      const pending = inspectCodexSse(new Response(new ReadableStream<Uint8Array>({
+        start(c) { source = c; c.enqueue(encoder.encode(line)); },
+      }),{headers}),{requireFailedEvent:true,maxWaitMs:12000});
+      const delivered = vi.fn();
+      void pending.then(delivered);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(delivered).toHaveBeenCalledOnce();
+      source.enqueue(encoder.encode('\r\n'+failed)); source.close();
+      expect(await (await pending).response.text()).toBe(line+'\r\n'+failed);
+    } finally { vi.useRealTimers(); }
+  },
+);

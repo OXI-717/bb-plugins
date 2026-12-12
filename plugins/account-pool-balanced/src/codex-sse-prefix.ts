@@ -1,5 +1,7 @@
 const MAX_BYTES = 16 * 1024;
 const MAX_CHUNKS = 32;
+const REPLAY_BYTES = 512 * 1024;
+const REPLAY_CHUNKS = 64;
 const MAX_WAIT_MS = 300;
 
 export type CodexSseOverload = 'server_is_overloaded' | 'service_unavailable_error';
@@ -20,12 +22,20 @@ function isEmptyModerationFrame(value: unknown): boolean {
   return hasKeys(moderation, keys) && keys.every(key => hasKeys(moderation[key], []));
 }
 
-function frameKind(frame: string): Frame {
+const preludeEvents = new Set(['response.created', 'response.in_progress', 'response.queued',
+  'response.metadata', 'error', 'response.failed']);
+const isOutput = (type: unknown) => typeof type === 'string' &&
+  /^response\.(output_|content_part\.|function_call_arguments\.|reasoning|[a-z_]*tool_call)/.test(type);
+
+function frameKind(frame: string, strict: boolean): Frame {
   let event: string | undefined;
   const data: string[] = [];
   const lines = frame.split(/\r?\n/).filter(line => line && line !== '\r');
   for (const line of lines) {
-    if (line.startsWith('event:')) event = line.slice(6).trim();
+    if (line.startsWith('event:')) {
+      if (event !== undefined) return { kind:'stop' };
+      event = line.slice(6).trim();
+    } else if (!line.startsWith('data:') && !line.startsWith(':')) return { kind:'stop' };
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
   if (!data.length) return { kind: !event && lines.every(line => line.startsWith(':')) ? 'metadata' : 'stop' };
@@ -33,14 +43,18 @@ function frameKind(frame: string): Frame {
     const value = JSON.parse(data.join('\n'));
     const type = value?.type ?? event;
     if (event && type !== event) return { kind: 'stop' };
+    const envelope = (keys: string[]) => Object.keys(value).every(key =>
+      key === 'type' || key === 'sequence_number' || keys.includes(key));
     if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
-      return { kind: Array.isArray(value.response?.output) && !value.response.output.length && value.response.error == null ? 'metadata' : 'stop' };
+      return { kind: envelope(['response']) && Array.isArray(value.response?.output) && !value.response.output.length && value.response.error == null ? 'metadata' : 'stop' };
     }
     if (type === 'response.metadata' && isEmptyModerationFrame(value)) return { kind: 'metadata', moderation: true };
-    if (typeof type === 'string' && (type.startsWith('response.output_') ||
-      type.startsWith('response.content_part.') || type.startsWith('response.function_call_arguments.'))) return { kind: 'output' };
-    const output = type === 'response.failed' && value.response?.output != null &&
-      (!Array.isArray(value.response.output) || value.response.output.length > 0);
+    if (isOutput(type)) return { kind: 'output' };
+    const output = type === 'response.failed'
+      ? !envelope(['response']) || (strict && (value.response?.output == null ||
+          (value.response.status !== undefined && value.response.status !== 'failed'))) ||
+        (value.response?.output != null && (!Array.isArray(value.response.output) || value.response.output.length > 0))
+      : type === 'error' && !envelope(['error','code','message','param','response_id']);
     const error = type === 'response.failed' ? value.response?.error : type === 'error' ? value.error ?? value : null;
     for (const code of [error?.code, error?.type]) {
       if (code === 'server_is_overloaded' || code === 'service_unavailable_error') return { kind: code, output, terminal: type === 'response.failed' };
@@ -51,17 +65,28 @@ function frameKind(frame: string): Frame {
 
 /** Copy at most one bounded frame while inspecting already-read bytes. Large frames
  * are skipped up to the next empty line. Nothing here buffers client delivery. */
-function frameScanner(onFrame: (frame: Frame) => void) {
-  const storage = new Uint8Array(MAX_BYTES);
+function frameScanner(strict: boolean, onFrame: (frame: Frame) => void) {
+  let capacity = strict ? REPLAY_BYTES : MAX_BYTES;
+  let storage = new Uint8Array(MAX_BYTES);
   const decoder = new TextDecoder();
-  let length = 0, lineLength = 0, carriage = false, skip = false;
+  let length = 0, lineStart = 0, lineLength = 0, carriage = false, skip = false;
   function append(chunk: Uint8Array) {
     if (skip) return;
-    if (chunk.length > storage.length - length) { skip = true; length = 0; onFrame({ kind: 'stop' }); return; }
+    if (chunk.length > capacity - length) { skip = true; length = 0; onFrame({ kind: 'stop' }); return; }
+    if (length + chunk.length > storage.length) {
+      const larger = new Uint8Array(Math.min(capacity, Math.max(storage.length * 2, length + chunk.length)));
+      larger.set(storage.subarray(0, length));
+      storage = larger;
+    }
     storage.set(chunk, length);
     length += chunk.length;
   }
-  return (chunk: Uint8Array) => {
+  return (chunk: Uint8Array, peeking: boolean) => {
+    if (!peeking && capacity !== MAX_BYTES) {
+      capacity = MAX_BYTES;
+      if (length > capacity) { length = 0; skip = true; }
+      if (storage.length > capacity) storage = storage.slice(0, capacity);
+    }
     for (let from = 0; from < chunk.length;) {
       const newline = chunk.indexOf(10, from);
       const end = newline < 0 ? chunk.length : newline;
@@ -70,24 +95,34 @@ function frameScanner(onFrame: (frame: Frame) => void) {
         lineLength = Math.min(2, lineLength + end - from);
       }
       if (newline >= 0 && (lineLength === 0 || (lineLength === 1 && carriage))) {
-        if (!skip && length) onFrame(frameKind(decoder.decode(storage.subarray(0, length))));
+        if (!skip && length) onFrame(frameKind(decoder.decode(storage.subarray(0, length)), strict));
         length = 0;
         skip = false;
       } else {
         append(chunk.subarray(from, newline < 0 ? end : end + 1));
+        // Hand off immediately, even when the data line has not arrived yet.
+        if (strict && peeking && !skip && newline >= 0 && storage[lineStart] === 101 /* e */) {
+          const line = decoder.decode(storage.subarray(lineStart, length));
+          const event = line.slice(6).trim();
+          if (!line.startsWith('event:') || !preludeEvents.has(event))
+            onFrame({kind: isOutput(event) ? 'output' : 'stop'});
+        }
       }
       if (newline < 0) break;
+      lineStart = length;
       lineLength = 0;
       from = end + 1;
     }
+    return length > 0 || skip;
   };
 }
 
+type StopReason = 'mime' | 'byte_limit' | 'chunk_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal';
 type Options = { maxWaitMs?: number; requireFailedEvent?: boolean; onOverload?: (code: CodexSseOverload) => void };
 
 /** Observe throughout delivery. Only the bounded peek can authorize a replay;
  * the forwarding stream owns the reader, including any pending read. */
-export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{ response: Response; overload: CodexSseOverload | null }> {
+export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{ response: Response; overload: CodexSseOverload | null; reason?: StopReason }> {
   const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
   if (response.status !== 200 || response.body === null) {
     return { response, overload: null };
@@ -97,13 +132,23 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   // Some Responses streams have generic or absent MIME metadata. Inspect their
   // frames during delivery, but only known streaming media may authorize a replay.
   let mayReplay = mediaType === 'text/event-stream' || mediaType === 'text/plain';
+  const strict = options.requireFailedEvent === true;
+  const maxBytes = strict ? REPLAY_BYTES : MAX_BYTES;
+  const maxChunks = strict ? REPLAY_CHUNKS : MAX_CHUNKS;
+  let reason: StopReason | undefined = mayReplay ? undefined : 'mime';
   let bytes = 0, ended = false, seenOverload = false;
   let overload: CodexSseOverload | null = null;
   let pending: ReturnType<typeof reader.read> | undefined;
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS;
   const deadline = performance.now() + maxWaitMs;
-  const feed = frameScanner(({ kind, output, terminal, moderation }) => {
-    if (kind === 'metadata' && (!moderation || options.requireFailedEvent)) return;
+  const feed = frameScanner(strict, ({ kind, output, terminal, moderation }) => {
+    if (strict && overload !== null) {
+      overload = null;
+      reason ??= 'unknown_frame';
+    }
+    if (kind === 'metadata' && (!moderation || strict)) return;
+    if (output || kind === 'output') reason ??= 'output';
+    if (kind === 'stop' || moderation) reason ??= 'unknown_frame';
     if (kind === 'server_is_overloaded' || kind === 'service_unavailable_error') {
       if (!seenOverload) {
         seenOverload = true;
@@ -113,29 +158,35 @@ export async function inspectCodexSse(response: Response, options: Options = {})
         if (options.requireFailedEvent && !terminal) return;
         overload = kind;
       }
-    } else if (options.requireFailedEvent) {
-      // If the same read contains non-metadata after a terminal error, it is ambiguous.
-      overload = null;
     }
     mayReplay = false;
   });
-  const scan = (chunk: Uint8Array) => { if (!seenOverload || (options.requireFailedEvent && (mayReplay || overload !== null))) feed(chunk); };
+  const scan = (chunk: Uint8Array) => {
+    if (seenOverload && !(strict && mayReplay)) return;
+    if (feed(chunk, mayReplay) && strict && overload !== null) {
+      // A partial frame following the failure could already be output.
+      overload = null;
+      reason = 'unknown_frame';
+    }
+  };
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const wait = mayReplay ? new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); }) : null;
   try {
-    while (mayReplay && prefix.length < MAX_CHUNKS && bytes < MAX_BYTES && performance.now() < deadline) {
+    while (mayReplay && prefix.length < maxChunks && bytes < maxBytes && performance.now() < deadline) {
       pending = reader.read();
       const chunk = await Promise.race([pending, wait!]);
-      if (chunk === null) break;
+      if (chunk === null) { reason = 'deadline'; break; }
       pending = undefined;
       if (chunk.done) { ended = true; break; }
       prefix.push(chunk.value);
       bytes += chunk.value.byteLength;
-      if (bytes > MAX_BYTES) mayReplay = false;
+      if (bytes > maxBytes) { reason = 'byte_limit'; mayReplay = false; }
       scan(chunk.value);
     }
   } catch { /* Delivery propagates the same reader error after any retained bytes. */ }
   finally { clearTimeout(timeout); }
+  if (overload === null) reason ??= bytes >= maxBytes ? 'byte_limit' : prefix.length >= maxChunks ? 'chunk_limit' :
+    performance.now() >= deadline ? 'deadline' : 'missing_terminal';
   mayReplay = false;
   let index = 0;
   const body = new ReadableStream<Uint8Array>({
@@ -159,7 +210,7 @@ export async function inspectCodexSse(response: Response, options: Options = {})
       try { await reader.cancel(reason); } finally { reader.releaseLock(); }
     },
   }, { highWaterMark: 0 });
-  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }), overload };
+  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }), overload, reason };
 }
 
 /** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
@@ -169,7 +220,22 @@ export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requ
     const value = JSON.parse(new TextDecoder().decode(body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) &&
       (!requireStreaming || value.stream === true) && value.previous_response_id == null && value.conversation == null && value.store === false &&
-      value.background !== true && (value.tools == null ||
+      (value.background == null || value.background === false) &&
+      value.client_metadata?.['x-codex-turn-state'] == null && value.turn_state == null && (value.tools == null ||
         (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => tool?.type === 'function')));
+  } catch { return false; }
+}
+
+/** Only self-contained input can move between accounts. */
+export function portableCodexInput(body: Uint8Array): boolean {
+  try {
+    const { input } = JSON.parse(new TextDecoder().decode(body));
+    if (typeof input === 'string') return true;
+    if (!Array.isArray(input)) return false;
+    return input.every(item => item && (item.type === undefined || item.type === 'message') &&
+      item.id == null && item.encrypted_content == null &&
+      (typeof item.content === 'string' || (Array.isArray(item.content) &&
+        item.content.every((part: {type?:string; text?:string}) =>
+          (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))));
   } catch { return false; }
 }

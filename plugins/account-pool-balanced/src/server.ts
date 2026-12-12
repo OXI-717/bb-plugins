@@ -386,6 +386,7 @@ export function createAccountPoolPlugin(
       maintenance,
       accountRoute:(accountId,sessionKey)=>egress.acquire(accountId,sessionKey),
       manualRouteAccount:sessionKey=>manualSelection.get(sessionKey),
+      allowsReserve:sessionKey=>manualSelection.allowsReserve(sessionKey),
       pinnedRouteAccount:sessionKey=>egress.pinnedAccount(sessionKey),
       routeCompatible:(accountId,sessionKey)=>egress.compatible(accountId,sessionKey),
       nativeAgyManaged:()=>nativeSessions.managed(),
