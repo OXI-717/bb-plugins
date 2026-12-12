@@ -96,3 +96,13 @@ The preview selects its light or dark palette from `?theme=light` or
 `uv run --with playwright python preview/check-admission.py <output-directory>`
 checks the dialog in Chromium, saves both screenshots, and tests for pixels
 showing through the panel. Use `--chromium <executable>` for an existing browser.
+
+### Failure isolation
+
+BB owns recovery for the thread-list slot. If the root renderer or a host hook
+throws, BB can switch to its built-in list and offer Reload. Sections have
+their own React error boundary so a single broken project or group can be
+retried while the other sections remain usable. The diagnostic records the
+surface and error category without including row contents. Use this same
+boundary placement around independent panels and cards. Async actions still
+need their own failure handling.

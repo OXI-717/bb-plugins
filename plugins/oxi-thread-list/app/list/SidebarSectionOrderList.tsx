@@ -6,6 +6,7 @@ import {
 } from "@dnd-kit/sortable";
 import type { SidebarSectionId } from "../model/sidebar-section-id.js";
 import type { ReorderDndContextProps } from "@/components/ui/use-reorder-dnd";
+import { SectionBoundary } from "./SectionBoundary.js";
 
 interface SidebarSectionOrderListProps {
   children: (sectionId: SidebarSectionId) => ReactNode;
@@ -23,7 +24,11 @@ export function SidebarSectionOrderList({
   const content = (
     <SortableContext items={[...order]} strategy={verticalListSortingStrategy}>
       <div className="space-y-4 max-md:pointer-coarse:space-y-8">
-        {order.map(children)}
+        {order.map((id) => (
+          <SectionBoundary key={id}>
+            <SectionContent id={id} renderSection={children} />
+          </SectionBoundary>
+        ))}
       </div>
     </SortableContext>
   );
@@ -36,4 +41,12 @@ export function SidebarSectionOrderList({
   ) : (
     content
   );
+}
+
+// Invoke the section renderer inside its boundary, including the render callback itself.
+function SectionContent({ id, renderSection }: {
+  id: SidebarSectionId;
+  renderSection: SidebarSectionOrderListProps["children"];
+}) {
+  return renderSection(id);
 }

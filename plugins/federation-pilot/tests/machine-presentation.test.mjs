@@ -25,7 +25,7 @@ test('native remote host selectors are branded without changing permissions or i
   const remote={id:'host_alpha',name:'Worker',type:'persistent',maxPermissionMode:'full'};
   const e=createEnv({primary:{'GET /api/v1/hosts':[local]},remotes:{alpha:{'GET /api/v1/hosts':[remote],'GET /api/v1/hosts/host_alpha':remote}}});
   const f=createFederation({win:e.win,config:{servers:[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',allowWrites:true}]},pluginId:'federation-pilot'});
-  const hosts=await(await e.win.fetch('/api/v1/hosts')).json();assert.deepEqual(hosts[0],local);assert.deepEqual(hosts[1],{...remote,name:'🌐 Worker · Remote BB: Alpha (alpha)'});
+  const hosts=await(await e.win.fetch('/api/v1/hosts')).json();assert.deepEqual(hosts[0],local);assert.deepEqual(hosts[1],{...remote,os:null,name:'🌐 Worker · Remote BB: Alpha (alpha)'});
   const detail=await(await e.win.fetch('/api/v1/hosts/host_alpha')).json();assert.equal(detail.name,hosts[1].name);
   for(const method of ['DELETE','PATCH','POST']){e.calls.length=0;const r=await e.win.fetch('/api/v1/hosts/host_alpha',{method,body:'{}'});assert.equal(r.status,403);assert.equal(e.calls.length,0);}
   e.calls.length=0;await e.win.fetch('/api/v1/hosts/host_local',{method:'PATCH',body:'{}'});assert.equal(e.calls[0].to,'primary');f.dispose();

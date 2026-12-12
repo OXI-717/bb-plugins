@@ -193,6 +193,10 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     state.counters.remote++;
     return r;
   }
+  // Older peers omit OS metadata. Newer sidebar and settings renderers expect null.
+  function presentHost(host, peer) {
+    return { ...host, name: remoteMachineName(host, peer), os: host.os ?? null };
+  }
   async function viaBridge(peer, method, path, body, {navigationProjectId, signal} = {}) {
     let r;
     try {
@@ -213,7 +217,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     if (!navigationProjectId && r.headers.get("content-type")?.includes("application/json")) {
       try { if(r.ok){
         const data=await r.clone().json();learnRemote(path,data,peer);
-        if(/^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(path.split('?')[0]))return json({...data,name:remoteMachineName(data,peer)},r.status);
+        if(/^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(path.split('?')[0]))return json(presentHost(data,peer),r.status);
       } } catch { /* non-JSON error body */ }
     }
     return r;
@@ -266,7 +270,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     results.forEach((b,n)=>{if(b)learnRemote(path,b,peers[n]);});state.counters.merged++;
     const extra=results.flatMap((b,n)=>{
       const rows=isBootstrap?b?.projects:b;
-      return (Array.isArray(rows)?rows:[]).filter(r=>r?.id!==PERSONAL&&!conflicts.has(r?.id)&&owners.get(r?.id)===peers[n]).map(r=>isBootstrap||url.pathname==="/api/v1/projects"?relabel(r,peers[n]):url.pathname==='/api/v1/hosts'?{...r,name:remoteMachineName(r,peers[n])}:r);
+      return (Array.isArray(rows)?rows:[]).filter(r=>r?.id!==PERSONAL&&!conflicts.has(r?.id)&&owners.get(r?.id)===peers[n]).map(r=>isBootstrap||url.pathname==="/api/v1/projects"?relabel(r,peers[n]):url.pathname==='/api/v1/hosts'?presentHost(r,peers[n]):r);
     });
     return json(isBootstrap?{...a,projects:[...(a.projects??[]),...extra]}:[...(Array.isArray(a)?a:[]),...extra]);
   }
