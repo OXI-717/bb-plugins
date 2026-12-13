@@ -225,8 +225,12 @@ export class NativeSessions {
   setQuotaPressure(pressured:(accountId:string)=>boolean){this.quotaPressure=pressured;}
   private choose(all:Executor[],projectId:string|null=null){
     // Callers pass only executors already permitted for the project; pressure reorders, never widens.
+    // If the unpressured set has no unique choice, the usual choice applies, so pressure never blocks.
     const relieved=all.filter(e=>!this.quotaPressure(e.accountId));
-    const matches=relieved.length?relieved:all;
+    if(relieved.length&&relieved.length<all.length)return this.pick(relieved,projectId)??this.pick(all,projectId);
+    return this.pick(all,projectId);
+  }
+  private pick(matches:Executor[],projectId:string|null){
     if(Object.keys(this.state.accountRouting).length && matches.length){
       const tier=(e:Executor)=>projectTier({...e,...this.routing(e)},projectId)??Infinity;
       const ordered=[...matches].sort((a,b)=>tier(a)-tier(b)||this.routing(a).priority-this.routing(b).priority);

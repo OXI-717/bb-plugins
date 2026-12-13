@@ -1072,3 +1072,14 @@ it('demotes an account under quota pressure while another executor can serve, ne
   pressured.clear();
   expect(await sessions.executorFor(caller)).toBe('mac-official');
 });
+
+it('falls back to the usual choice when quota pressure leaves only tied executors',async()=>{
+  const {sessions}=await fixture();
+  await sessions.configure({...executor,id:'second',accountId:'subscription-two'});
+  await sessions.configure({...executor,id:'third',accountId:'subscription-three'});
+  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  // Two unpressured executors remain without a tie-breaker: pressure must not make the provider unavailable.
+  sessions.setQuotaPressure(accountId=>accountId==='subscription-one');
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+});
