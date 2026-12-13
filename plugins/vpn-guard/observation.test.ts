@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {actsOnRunningWork,OBSERVATION_GRACE_MS,observationTracker} from './observation.js';
+import {actsOnRunningWork,OBSERVATION_GRACE_MS,observationTracker,PROBE_FAILURE_CONFIRM_MS} from './observation.js';
 
 const connected={kind:'evidence',state:'connected',reason:undefined} as const;
 const disconnected={kind:'evidence',state:'disconnected',reason:'probe_failed'} as const;
@@ -48,5 +48,39 @@ describe('observation grace tracker',()=>{
     expect(t.verdict('h',1_000)).toEqual({kind:'pending'});
     t.retain([]);
     expect(t.view('h')).toEqual({lastEvidenceAt:null,unobservedSince:null});
+  });
+  it('confirms a single failed probe after connected evidence before acting on running work',()=>{
+    const t=observationTracker();
+    t.record('h','vpn-required',connected,0,0);
+    t.record('h','vpn-required',disconnected,4_000,4_000);
+    expect(t.verdict('h',4_000)).toEqual({kind:'confirming',state:'disconnected',reason:'probe_failed'});
+    expect(actsOnRunningWork(t.verdict('h',4_000+PROBE_FAILURE_CONFIRM_MS))).toBe(false);
+    // A short probe flap that recovers within the window never acts.
+    t.record('h','vpn-required',connected,16_000,16_000);
+    expect(t.verdict('h',16_000)).toEqual({kind:'connected'});
+    // A persistent probe failure blocks once the window elapses.
+    t.record('h','vpn-required',disconnected,20_000,20_000);
+    t.record('h','vpn-required',disconnected,24_000,24_000);
+    expect(t.verdict('h',20_000+PROBE_FAILURE_CONFIRM_MS)).toMatchObject({kind:'confirming'});
+    expect(t.verdict('h',20_001+PROBE_FAILURE_CONFIRM_MS)).toEqual({kind:'blocked',state:'disconnected',reason:'probe_failed'});
+  });
+  it('keeps the confirmation window short of the grace period and blocks other negative evidence immediately',()=>{
+    expect(PROBE_FAILURE_CONFIRM_MS).toBeGreaterThanOrEqual(16_000);
+    expect(PROBE_FAILURE_CONFIRM_MS).toBeLessThan(OBSERVATION_GRACE_MS);
+    const t=observationTracker();
+    t.record('h','vpn-required',connected,0,0);
+    t.record('h','vpn-required',{kind:'evidence',state:'disconnected',reason:'no_route'},1_000,1_000);
+    expect(t.verdict('h',1_000)).toEqual({kind:'blocked',state:'disconnected',reason:'no_route'});
+    const u=observationTracker();
+    u.record('h','vpn-required',connected,0,0);
+    u.record('h','vpn-required',disconnected,1_000,1_000);
+    u.record('h','vpn-required',{kind:'evidence',state:'disconnected',reason:'no_core'},2_000,2_000);
+    expect(u.verdict('h',2_000)).toEqual({kind:'blocked',state:'disconnected',reason:'no_core'});
+    // An unreadable machine during confirmation still follows the grace rules.
+    const v=observationTracker();
+    v.record('h','vpn-required',connected,0,0);
+    v.record('h','vpn-required',disconnected,1_000,1_000);
+    v.record('h','vpn-required',failed,2_000,2_000);
+    expect(v.verdict('h',1_001+PROBE_FAILURE_CONFIRM_MS)).toEqual({kind:'blocked',state:'disconnected',reason:'probe_failed'});
   });
 });

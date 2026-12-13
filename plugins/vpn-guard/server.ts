@@ -1,6 +1,6 @@
 import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence} from './remote-evidence.js';
 import {randomUUID} from 'node:crypto';
-import {automationStatusSchema,type AutomationStatus} from './automation-contract.js';
+import {AUTOMATION_FAILURE_CONFIRM_MS,automationStatusSchema,type AutomationStatus} from './automation-contract.js';
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
@@ -53,6 +53,7 @@ export default async function plugin(bb: BbPluginApi) {
   let lastAutomationSuccess:number|null=null;
   let automationRetryAt:number|null=null;
   let automationFailed=false;
+  let automationFailingSince:number|null=null;
   let lastCoordinatedVersion:number|null=null;
   let disposed=false;
   const lifetime=new AbortController();
@@ -75,13 +76,15 @@ export default async function plugin(bb: BbPluginApi) {
       automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();
       try {
         const value=await operation();assertAutomationCurrent();
-        lastAutomationSuccess=Date.now();automationRetryAt=null;
+        lastAutomationSuccess=Date.now();automationRetryAt=null;automationFailingSince=null;
         if(automationFailed){automationFailed=false;event({kind:'automation_recovered'});}
         return value;
       } catch(error) {
         if(!disposed&&automationOperationVersion===automationPolicyVersion&&!(error instanceof AutomationPolicyChanged)) {
           automationError=String(error);automationDesired=null;automationRetryAt=Date.now()+5000;
-          if(!automationFailed){automationFailed=true;event({kind:'automation_failed',reason:'controller_unavailable'});}
+          // Journal only a failure that outlives the confirmation window; the retry runs regardless.
+          const now=Date.now();automationFailingSince??=now;
+          if(!automationFailed&&now-automationFailingSince>AUTOMATION_FAILURE_CONFIRM_MS){automationFailed=true;event({kind:'automation_failed',reason:'controller_unavailable'});}
         }
         throw error;
       } finally {automationBusy=false;}
@@ -420,7 +423,8 @@ export default async function plugin(bb: BbPluginApi) {
     for(const observation of snapshot.hosts.filter(h=>h.selected&&h.networkMode!=='direct')) {
       // Unobservability becomes an event only when its grace period expires.
       const verdict=verdicts.get(observation.id);
-      if(!verdict||verdict.kind==='pending')continue;
+      // A probe failure under confirmation is not yet an event: short flaps stay out of the journal.
+      if(!verdict||verdict.kind==='pending'||verdict.kind==='confirming')continue;
       const state=verdict.kind==='connected'?'connected':verdict.kind==='blocked'?verdict.state:'unknown';
       const reason=verdict.kind==='connected'?undefined:verdict.reason;
       const key=`${state}:${reason??'ok'}`;

@@ -13,7 +13,7 @@ async function setup(){
   threads:{listRunning:async()=>[]},
  },experimental_callHostRpc:async({hostId,method,input})=>{
   if(offline&&hostId==='mac')throw Error('Mac offline');
-  if(method==='readState')return verifiedHostResult(connected?'connected':'disconnected');
+  if(method==='readState')return verifiedHostResult(connected?'connected':'disconnected','no_route');
   const args=input as {action:string;instanceId:string};calls.push({hostId,action:args.action});
   if(args.action==='hold'){report.holds=[{owner:'vpn-guard:'+args.instanceId,reason:'VPN'}];report.blocked=true;}
   if(args.action==='release'){report.holds=[];report.recoveryPending=true;}

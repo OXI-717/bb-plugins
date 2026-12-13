@@ -8,7 +8,7 @@ async function setup(options:{pending?:boolean;pauseAction?:string;hostId?:strin
  let entered=deferred<void>();let pause=deferred<void>();const actions:string[]=[];let stops=0;
  const report=()=>({schema:'oxi-auto/protection-status/1',blocked:!!owner||pending,holds:owner?[{owner,reason:'Guard'}]:[],recoveryPending:pending,pausedCount:pending?1:0,activeRuns:[],errors:[],legacyBlocked:false,restoreRevision:'a'.repeat(64)});
  const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{plugins:{list:async()=>({plugins:[{id:'provider-codex',enabled:nativeEnabled},{id:'provider-claude-code',enabled:false}]}),disable:async()=>{nativeEnabled=false;return {} as never;}},system:{config:async()=>({primaryHostId:hostId}) as never},hosts:{list:async()=>[makeHostResponse({id:hostId})]},threads:{listRunning:async()=>[{id:'thread-a',hostId}],get:async()=>makeThreadResponse({id:'thread-a',providerId:'codex'}),stop:async()=>{stops++;return {} as never;}}},experimental_callHostRpc:async({method,input})=>{
-  if(method==='readState')return verifiedHostResult(connected?'connected':'disconnected');
+  if(method==='readState')return verifiedHostResult(connected?'connected':'disconnected','no_route');
   const args=input as {action:string;instanceId:string};actions.push(args.action);
   if(args.action===pausedAction){pausedAction=null;entered.resolve();await pause.promise;}
   if(args.action==='hold'){owner='vpn-guard:'+args.instanceId;pending=true;}
