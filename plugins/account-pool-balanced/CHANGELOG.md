@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.132
+
+- Bound the Grok home lookup by host with a 3-second deadline and cache successful results for 10 minutes (#384). Concurrent lookups share one request and failures are not cached.
+- Prefer native AGY accounts below the quota pressure threshold (an active alert at 90% or more) when choosing an executor (#384). Fall back to the full candidate set when every candidate is under pressure.
+- Keep disabled accounts in Settings only (#386). Status, diagnostics, the thread picker and the Codex, Z.ai and provider budget lists show enabled accounts only.
+- Turn Grok routing off by default unless an enabled Grok account exists (#386). An explicit provider setting still takes precedence.
+
 ## 0.4.131
 
 **Before upgrading**, make and verify a separate private backup of `account-egress-v1` from BB `plugin_kv`. Older readers cannot load `z1:` values. Reconcile later changes and restore compatible state before rolling back.
