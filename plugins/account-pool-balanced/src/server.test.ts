@@ -10079,6 +10079,16 @@ describe('catalog admission', () => {
     expect(calls).toEqual([expected,expected]);
   });
 
+  it('asks each machine for the isolated Grok home once',async()=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider:'grok',apiKey:'synthetic-xai-key',
+      callBrowserHost:async({hostId,method})=>{calls.push(`${hostId}:${method}`);return {path:`/synthetic/${hostId}/grok-acp-home`};}});
+    const env=(hostId:string)=>f.host.harness.behavior.resolveProviderEnv('acp-grok',{hostId,projectId:'project-one',threadId:'thread-one'});
+    await env('host-one');await env('host-one');await env('host-two');
+    expect(calls).toEqual(['host-one:grokHome','host-two:grokHome']);
+    expect((await env('host-two')).find(e=>e.name==='GROK_HOME')?.value).toBe('/synthetic/host-two/grok-acp-home');
+  });
+
   it('keeps Grok discovery on the isolated managed route even with no account',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));
     const f=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});

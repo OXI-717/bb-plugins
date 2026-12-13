@@ -33,7 +33,15 @@ fixed failure category. Provider Usage shows only current windows.
 and threshold across plugin reloads. The optional BB Push Notifications plugin
 gets one best-effort notification per observation with newly crossed levels.
 Already recorded events remain deduplicated if shutdown or account disablement
-interrupts push delivery. This telemetry does not take part in admission or enable disabled executors.
+interrupts push delivery. These events never take part in admission or enable disabled executors.
+Executor choice uses one signal from them: while an account has a 90% event in a window
+that has not reset, a new native session prefers another executor that is permitted for the
+same host and project. If every candidate is under pressure, or only one exists, the usual
+order applies, so an alert never blocks work. The preference ends when the window resets.
+
+The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.
+Pooler asks each machine for that directory once, re-verifies it after ten minutes, and
+bounds the lookup to three seconds so it stays inside BB's five-second environment budget.
 
 # Recovering a native lease
 

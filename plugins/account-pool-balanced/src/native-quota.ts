@@ -10,6 +10,8 @@ import {
 export type NativeQuotaCandidate = NativeQuotaTarget & {label?:string};
 const retryDelay = 60_000;
 const thresholds = [70,85,90] as const;
+/** Used-percent at which native executor choice prefers another account. */
+export const PRESSURE_THRESHOLD = 90;
 const thresholdSchema = z.union([z.literal(70), z.literal(85), z.literal(90)]);
 const alertSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{64}$/),
@@ -108,6 +110,13 @@ export class NativeQuota {
     if (!quota || quota.observedAt + nativeQuotaMaxAgeMs <= now) return null;
     const rows = quota.rows.filter(row => row.resetAt > now);
     return rows.length ? {...quota,rows} : null;
+  }
+
+  /** True while the account has a recorded ≥90 % alert in a window that has not reset yet. */
+  pressured(accountId: string) {
+    const now = this.now();
+    return this.state.alerts.some(alert => alert.accountId === accountId && alert.threshold >= PRESSURE_THRESHOLD &&
+      alert.observedAt <= now && alert.resetAt > now);
   }
 
   recentAlerts(candidates: NativeQuotaTarget[]) {

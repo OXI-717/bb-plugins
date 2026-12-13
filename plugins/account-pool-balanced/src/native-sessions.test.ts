@@ -1047,3 +1047,28 @@ it('requires a released lease and proof from its exact host process before a war
   expect((await sessions.warmStatus(owner,verify)).verified).toEqual([active.leaseId]);
   expect((await sessions.warmStatus(randomUUID(),verify)).verified).toEqual([]);
 });
+
+it('demotes an account under quota pressure while another executor can serve, never blocking the only one',async()=>{
+  const {sessions}=await fixture();
+  const pressured=new Set<string>();
+  sessions.setQuotaPressure(accountId=>pressured.has(accountId));
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  pressured.add('subscription-one');
+  // A single executor is never blocked by quota pressure.
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  await sessions.configure({...executor,id:'second',accountId:'subscription-two',catalogCallerIds:['catalog-two']});
+  await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
+  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
+  pressured.clear();
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  expect(await sessions.catalogExecutorFor('mac')).toBe('mac-official');
+  pressured.add('subscription-one');
+  expect(await sessions.executorFor(caller)).toBe('second');
+  expect(await sessions.catalogExecutorFor('mac')).toBe('second');
+  // Both under pressure: the explicit preference applies again.
+  pressured.add('subscription-two');
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  // The window reset clears the pressure and restores the preferred account.
+  pressured.clear();
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+});
