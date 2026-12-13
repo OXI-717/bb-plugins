@@ -52,7 +52,8 @@ export async function readOperationalStatus(input: {
       managed:native.managed,
       admission:input.nativeAdmission(),
       quotaAlerts:input.nativeQuota.recentAlerts(targets),
-      accounts:native.accounts.map(account=>{
+      // Outside settings a disabled account is not shown, unless it still holds a lease to recover.
+      accounts:native.accounts.filter(account=>account.executors.some(executor=>executor.enabled)||(account.leases?.length??0)>0).map(account=>{
         const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
@@ -76,7 +77,7 @@ export async function readOperationalStatus(input: {
         };
       }),
     },
-    accounts:accounts.filter(account=>!account.draft).map(account=>({
+    accounts:accounts.filter(account=>!account.draft&&account.enabled).map(account=>({
       accountId:account.id,provider:account.provider,enabled:account.enabled,
       windows:standardWindows(account.provider,input.quotas.get(account.id),sampledAt),
     })),

@@ -762,8 +762,9 @@ it('collects quota on its background service, publishes read-only windows and co
         expect.objectContaining({remainingPercent:9,stale:false}),
         expect.objectContaining({remainingPercent:64,stale:false}),
       ]}),
-      expect.objectContaining({accountId:disabled.accountId,windows:[]}),
     ]));
+    // Outside settings an account without an enabled executor or lease is not shown.
+    expect(native.accounts.map((account:{accountId:string})=>account.accountId)).not.toContain(disabled.accountId);
     expect(native.quotaAlerts.map((event:{threshold:number})=>event.threshold)).toEqual([70,85,90]);
     expect(JSON.stringify(native.quotaAlerts)).not.toContain('fixture models');
   } finally {

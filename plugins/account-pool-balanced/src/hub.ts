@@ -1568,7 +1568,7 @@ export class AccountPoolHub {
       try { await this.assertNetworkAllowed('codex'); } catch { networkAllowed = false; }
       const threadBypassed = context.threadId ? await bypassed(context.threadId) : false;
       const routeReady = !context.accountScope && this.modelAdmissionOpen() && routingEnabled && networkAllowed && !threadBypassed;
-      const accounts = (await this.options.accounts.list()).filter(a => a.provider === 'codex' && inClientScope(a.id,context.accountScope) && projectTier(a, context.projectId) !== null);
+      const accounts = (await this.options.accounts.list()).filter(a => a.provider === 'codex' && a.enabled && inClientScope(a.id,context.accountScope) && projectTier(a, context.projectId) !== null);
       const eligible = new Set(this.eligibleEntries('codex', context.projectId, accounts, 'other', now, context.purpose).eligible.map(({ account }) => account.id));
       return reply({
         schema: 'bb-account-pool/codex-budget/1', observedAt: now, maxAgeMs: CODEX_BUDGET_MAX_AGE_MS,
@@ -1600,7 +1600,7 @@ export class AccountPoolHub {
     try {await this.assertNetworkAllowed('zai');} catch {networkAllowed=false;}
     const threadBypassed=context.threadId?await bypassed(context.threadId):false;
     const routeReady=!context.accountScope && this.modelAdmissionOpen() && routingEnabled && networkAllowed && !threadBypassed;
-    const accounts=(await this.options.accounts.list()).filter(a=>a.provider==='zai' && inClientScope(a.id,context.accountScope) && projectTier(a,context.projectId)!==null);
+    const accounts=(await this.options.accounts.list()).filter(a=>a.provider==='zai' && a.enabled && inClientScope(a.id,context.accountScope) && projectTier(a,context.projectId)!==null);
     const eligible=new Set(this.eligibleEntries('zai',context.projectId,accounts,'other',now,context.purpose).eligible.map(({account})=>account.id));
     return reply({schema:'bb-account-pool/zai-budget/1',observedAt:now,maxAgeMs:ZAI_BUDGET_MAX_AGE_MS,projectId:context.projectId,
       ...(context.purpose?{purpose:context.purpose}:{}),
@@ -1627,7 +1627,7 @@ export class AccountPoolHub {
       let networkAllowed=true;try{await this.assertNetworkAllowed(provider);}catch{networkAllowed=false;}
       const threadBypassed=context.threadId?await bypassed(context.threadId):false;
       const ready=!context.accountScope&&this.modelAdmissionOpen()&&routingEnabled&&networkAllowed&&!threadBypassed;
-      const accounts=(await this.options.accounts.list()).filter(a=>a.provider===provider&&inClientScope(a.id,context.accountScope)&&projectTier(a,context.projectId)!==null);
+      const accounts=(await this.options.accounts.list()).filter(a=>a.provider===provider&&a.enabled&&inClientScope(a.id,context.accountScope)&&projectTier(a,context.projectId)!==null);
       // Available applies shared project/purpose/policy gates before any family filter.
       // A blocked 'other' family must not hide an account selectable by Sonnet.
       const eligible=new Set(this.eligibleEntries(provider,context.projectId,accounts,'other',now,context.purpose).available.map(e=>e.account.id));

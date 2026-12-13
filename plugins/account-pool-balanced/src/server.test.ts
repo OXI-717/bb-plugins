@@ -7118,7 +7118,8 @@ describe("Account Pool plugin", () => {
       agy: true,
       cursor: true,
       devin: true,
-      grok: true,
+      // Grok routes by default only while the pool has an enabled Grok account.
+      grok: false,
     });
   });
 
@@ -10089,10 +10090,24 @@ describe('catalog admission', () => {
     expect((await env('host-two')).find(e=>e.name==='GROK_HOME')?.value).toBe('/synthetic/host-two/grok-acp-home');
   });
 
-  it('keeps Grok discovery on the isolated managed route even with no account',async()=>{
+  it('turns Grok routing off by default while the pool has no enabled Grok account',async()=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',callBrowserHost:async({method})=>{calls.push(method);return {path:'/synthetic/grok-acp-home'};}});
+    const api=f.host.harness.behavior;
+    const env=()=>api.resolveProviderEnv('acp-grok',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'});
+    expect(await env()).toEqual([]);
+    expect(calls).toEqual([]);
+    const added=await api.callRpc('account.add',{provider:'grok',source:{kind:'api-key',apiKey:'synthetic-xai-key'},label:'Grok',priority:1}) as {id:string};
+    expect((await env()).map(e=>e.name)).toContain('GROK_HOME');
+    await api.callRpc('account.disable',{id:added.id});
+    expect(await env()).toEqual([]);
+  });
+
+  it('keeps Grok discovery on the isolated managed route when routing is explicitly on without an account',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));
     const f=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
     const api=f.host.harness.behavior;
+    await api.callRpc('routing.set',{provider:'grok',enabled:true});
     outbound.mockClear();
     for(const project of [null,'project-one']){
       const token=await catalogKey(f,'acp-grok','XAI_API_KEY',project);

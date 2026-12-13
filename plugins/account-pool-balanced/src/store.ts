@@ -802,6 +802,12 @@ export class RoutingStore {
     return (await this.kv.get(`routing.${provider}`)) !== false;
   }
 
+  /** The saved routing switch, or null when the owner never set it. */
+  async providerSetting(provider: PoolProvider): Promise<boolean | null> {
+    const value = await this.kv.get(`routing.${provider}`);
+    return typeof value === "boolean" ? value : null;
+  }
+
   async setProviderEnabled(
     provider: PoolProvider,
     enabled: boolean,

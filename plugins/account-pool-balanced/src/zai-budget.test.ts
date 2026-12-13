@@ -128,7 +128,8 @@ it('attests the actual project/purpose selectable set read-only, including unkno
  expect(body.accounts).toHaveLength(2);expect(JSON.stringify(body)).not.toMatch(/synthetic|email|label|provider-key/);expect(JSON.stringify(body)).not.toContain(token);expect(JSON.stringify(body)).not.toContain(foreign.id);
  clock+=60001;await read();expect(await snapshot()).toEqual(authBefore);expect(await accounts.list()).toEqual(inventory);clock=now;
  quotas.put({...quotas.get(first.id),heldUntil:now+30000});expect(await (await read()).json()).toMatchObject({accounts:[{eligible:true,budgetReady:false},{}]});quotas.put({...complete(),accountId:first.id});
- await accounts.setEnabled(first.id,false);expect(await (await read()).json()).toMatchObject({accounts:[{eligible:false},{}]});await accounts.setEnabled(first.id,true);
+ // A disabled account is not reported outside settings at all.
+ await accounts.setEnabled(first.id,false);const off=await (await read()).json();expect(off.accounts).toHaveLength(1);expect(JSON.stringify(off)).not.toContain(first.id);await accounts.setEnabled(first.id,true);
  await accounts.setCap(first.id,{early:0.1,late:0.1});expect(await (await read()).json()).toMatchObject({accounts:[{eligible:false},{}]});await accounts.setCap(first.id,null);
  await accounts.setPolicy(first.id,{enabled:true,fiveHourKeep:null,weeklyKeep:null,reserveDrainHours:null,schedule:{timeZone:'UTC',intervals:[]}});expect(await (await read()).json()).toMatchObject({accounts:[{eligible:false},{}]});await accounts.setPolicy(first.id,undefined);
  await accounts.setRole(first.id,'reserve');quotas.put({...quotas.get(first.id),sevenDayResetAt:now+7*86400000,sevenDayUtilization:0.95});expect(await (await read()).json()).toMatchObject({accounts:[{eligible:false},{}]});await accounts.setRole(first.id,'primary');quotas.put({...complete(),accountId:first.id});

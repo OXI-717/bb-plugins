@@ -80,6 +80,8 @@ it('authenticates the project-bound route and scopes real router eligibility wit
   const foreign = await accounts.add({ ...first, label: 'Foreign', projects: { onlySelected: true, rules: [{ projectId: 'other-project', role: 'inherit' }] } }, { kind: 'oauth', accessToken: randomBytes(24).toString('hex'), refreshToken: randomBytes(24).toString('hex'), expiresAt: now + 100000 });
   const quotas = new QuotaStore(host.bb.storage.database());
   quotas.put({ ...quota(complete()), accountId: first.id });
+  const disabled = await accounts.add({ ...first, label: 'Disabled' }, { kind: 'oauth', accessToken: randomBytes(24).toString('hex'), refreshToken: randomBytes(24).toString('hex'), expiresAt: now + 3_600_000 } as never);
+  await accounts.setEnabled(disabled.id, false);
   const resolveToken = async (projectId: string | null) => {
     const env = await host.harness.behavior.resolveProviderEnv('codex', { hostId: 'fixture-host', threadId: null, projectId } as never);
     return env.find(item => item.name === 'CODEX_POOL_AUTH_TOKEN')!.value as string;
@@ -97,6 +99,7 @@ it('authenticates the project-bound route and scopes real router eligibility wit
   const body = await response.json();
   expect(body).toMatchObject({ schema: 'bb-account-pool/codex-budget/1', projectId: 'project-one', route: { ready: true }, accounts: [{ accountId: first.id, eligible: true, budgetReady: true }] });
   expect(JSON.stringify(body)).not.toContain(foreign.id); expect(JSON.stringify(body)).not.toContain(token);
+  expect(JSON.stringify(body)).not.toContain(disabled.id);
   expect(await accounts.list()).toEqual(inventory);
   const clientFile=path.join(dataDir,'purpose.token');
   const issued=await host.harness.behavior.runCli(['client','add','worker','--project','project-one','--purpose','autopilot','--output',clientFile]);
