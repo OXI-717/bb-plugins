@@ -7,7 +7,7 @@ import {statusSchema} from './contract.js';
 import {OBSERVATION_GRACE_MS} from './observation.js';
 
 type PluginList = Awaited<ReturnType<BbPluginApi['sdk']['plugins']['list']>>;
-async function setup(options:{failDisable?:boolean;failCodexDisable?:boolean;failHostRpc?:boolean;evidenceAgeMs?:number;passive?:boolean}={}) {
+async function setup(options:{failDisable?:boolean;failCodexDisable?:boolean;failHostRpc?:boolean;evidenceAgeMs?:number;passive?:boolean;tunnelLoss?:boolean}={}) {
   const states=new Map([['host-a','disconnected'],['host-b','connected']]);
   const available=new Set(['host-a','host-b']);
   const enabled=new Map([['provider-codex',true],['provider-claude-code',false],['provider-acp',true]]);
@@ -42,7 +42,7 @@ async function setup(options:{failDisable?:boolean;failCodexDisable?:boolean;fai
         stop:async({threadId})=>{stopped.push(threadId);stoppedTimes.set(threadId,Date.now());return {} as never;},
       },
     },
-    experimental_callHostRpc:async({hostId})=>{hostCalls.push(hostId);if(options.failHostRpc)throw Error('sensitive-synthetic-payload');if(!available.has(hostId)) throw Error('host unavailable');if(pausedRpc?.hostId===hostId){const pause=pausedRpc;pausedRpc=null;pause.entered();await pause.release;}const result=verifiedHostResult((states.get(hostId)??'unknown') as 'connected'|'disconnected'|'unknown');if(options.evidenceAgeMs!==undefined)result.evidence.updatedAt-=options.evidenceAgeMs;if(options.passive&&result.state==='connected')return {state:'connected' as const,evidence:{state:'connected' as const,assurance:'system_ipv4' as const,source:'tailscale' as const,reason:'ok',updatedAt:Date.now(),probeAt:null}};return result;},
+    experimental_callHostRpc:async({hostId})=>{hostCalls.push(hostId);if(options.failHostRpc)throw Error('sensitive-synthetic-payload');if(!available.has(hostId)) throw Error('host unavailable');if(pausedRpc?.hostId===hostId){const pause=pausedRpc;pausedRpc=null;pause.entered();await pause.release;}const result=verifiedHostResult((states.get(hostId)??'unknown') as 'connected'|'disconnected'|'unknown',options.tunnelLoss?'no_route':'probe_failed');if(options.evidenceAgeMs!==undefined)result.evidence.updatedAt-=options.evidenceAgeMs;if(options.passive&&result.state==='connected')return {state:'connected' as const,evidence:{state:'connected' as const,assurance:'system_ipv4' as const,source:'tailscale' as const,reason:'ok',updatedAt:Date.now(),probeAt:null}};return result;},
   });
   await plugin(fake.bb);
   const hook=fake.harness.registrations.hooks['message.dispatch'];
@@ -231,7 +231,8 @@ describe('guard admission and reconciliation',()=>{
     await fake.harness.lifecycle.dispose();
   });
   it.each(['enable','compensation','journal'])('retries owned suspension with the option off after %s failure and reload',async failure=>{
-    const options={failDisable:false};
+    // A tunnel loss acts at once; a probe failure after connected evidence is confirmed first.
+    const options={failDisable:false,tunnelLoss:true};
     const {fake,states,enabled,setEnableAction}=await setup(options);await select(fake,['host-a']);
     await fake.harness.behavior.callRpc('setGlobalSuspension',{enabled:true,acknowledgeGlobalImpact:true});await mode(fake,'enforce');
     await fake.harness.behavior.callRpc('setGlobalSuspension',{enabled:false,acknowledgeGlobalImpact:false});

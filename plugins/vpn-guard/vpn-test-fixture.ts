@@ -8,9 +8,12 @@ export function vpnProof(nowMs:number) {
     last_probe_attempt:{ts,ok:true},traffic_probe_max_age:390,file_ttl:90};
 }
 
-/** Match the host RPC evidence contract rather than inventing a state-only allow. */
-export function verifiedHostResult(state:VpnState) {
+/**
+ * Match the host RPC evidence contract rather than inventing a state-only allow.
+ * `no_route` models tunnel loss, which Guard acts on without a probe confirmation window.
+ */
+export function verifiedHostResult(state:VpnState,failure:'probe_failed'|'no_route'='probe_failed') {
   const observedAt=Date.now();
   return {state,evidence:{state,assurance:state==='connected'?'verified_ipv4' as const:'unverified' as const,
-    reason:state==='connected'?'ok':'probe_failed',updatedAt:observedAt,probeAt:observedAt}};
+    reason:state==='connected'?'ok':failure,updatedAt:observedAt,probeAt:observedAt}};
 }
