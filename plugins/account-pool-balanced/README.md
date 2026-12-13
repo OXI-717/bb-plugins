@@ -43,6 +43,20 @@ The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok acco
 Pooler asks each machine for that directory once, re-verifies it after ten minutes, and
 bounds the lookup to three seconds so it stays inside BB's five-second environment budget.
 
+# Disabled accounts
+
+A disabled account stays in Settings, where it can be enabled again or removed.
+Elsewhere it is neither polled nor shown. That covers Provider Usage, the read-only
+status, the diagnostics report, the budget endpoints for clients and the thread
+account picker. In the read-only status, a native account with no enabled executor
+is omitted unless it still holds a lease that needs recovery.
+
+# Grok routing default
+
+Until the routing switch for Grok is set explicitly, Grok routes through the pool only
+while an enabled Grok account exists. With no such account, the `acp-grok` environment
+is left untouched and no machine is asked for the isolated Grok directory.
+
 # Recovering a native lease
 
 Use **Check process and release** in Pooler settings, or run

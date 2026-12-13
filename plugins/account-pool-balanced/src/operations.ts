@@ -351,7 +351,14 @@ export class PoolOperations {
     this.onAccountsChanged();
   }
 
-  isRoutingEnabled(provider: PoolProvider): Promise<boolean> {
+  async isRoutingEnabled(provider: PoolProvider): Promise<boolean> {
+    // Grok has no implicit default: without an explicit switch it routes only
+    // while the pool has an enabled Grok account, so idle machines are not probed.
+    if (provider === "grok") {
+      const setting = await this.routing.providerSetting("grok");
+      if (setting !== null) return setting;
+      return (await this.accounts.list()).some(account => account.provider === "grok" && account.enabled && !account.draft);
+    }
     return this.routing.isProviderEnabled(provider);
   }
 
@@ -376,7 +383,7 @@ export class PoolOperations {
         truncated:observations.truncated,evictedSinceStart:observations.evictedSinceStart,
         retentionMs:observations.retentionMs,storageFailuresSinceStart:observations.storageFailuresSinceStart,
       }:{unavailable:true},
-      accounts:status.accounts.map(a=>({id:a.id,provider:a.provider,enabled:a.enabled,status:a.status,
+      accounts:status.accounts.filter(a=>a.enabled).map(a=>({id:a.id,provider:a.provider,enabled:a.enabled,status:a.status,
         eligible:a.eligible,inFlight:a.inFlight,queuedRequests:a.queuedRequests,concurrencyLimit:a.concurrencyLimit})),
       fresh,limitations,
       codexOverloads:'history' in first?first.codexOverloads:[],
@@ -423,7 +430,7 @@ export class PoolOperations {
       this.routing.isProviderEnabled("agy"),
       this.routing.isProviderEnabled("cursor"),
       this.routing.isProviderEnabled("devin"),
-      this.routing.isProviderEnabled("grok"),
+      this.isRoutingEnabled("grok"),
     ]);
     return {
       ...status,

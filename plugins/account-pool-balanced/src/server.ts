@@ -599,7 +599,8 @@ export function createAccountPoolPlugin(
     };
     const choices=async(threadId:string)=>{
       const context=await selectionContext(threadId),manual=await manualSelection.get(context.key);
-      const rows=(await operations.list()).filter(a=>a.provider===context.provider && projectTier(a,context.projectId)!==null);
+      // Disabled accounts are managed only in settings; the thread picker never offers them.
+      const rows=(await operations.list()).filter(a=>a.provider===context.provider && a.enabled && projectTier(a,context.projectId)!==null);
       const routes=egress.snapshot();
       // Global status applies global roles; this thread is admitted by its project's rules.
       const available=await hub.projectAvailability(context.provider,context.projectId);
