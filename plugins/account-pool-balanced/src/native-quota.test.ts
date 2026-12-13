@@ -255,3 +255,18 @@ it('shuts down while a background tick shares a request started by the UI',async
   }
   expect(notify).not.toHaveBeenCalled();
 });
+
+it('reports quota pressure only for a current window at or above 90 % used',async()=>{
+  let now=time;
+  const quota=new NativeQuota(async()=>[primary,reserve],async()=>({...report,rows:[
+    {group:'Gemini Pro',window:'fiveHour',remainingPercent:20,resetAt:time+60_000},
+    {group:'Gemini Pro',window:'weekly',remainingPercent:8,resetAt:time+120_000},
+  ]}),()=>now);
+  expect(quota.pressured('google-primary')).toBe(false);
+  await quota.refreshAccount([primary]);
+  // 80 % on the five-hour window is below the threshold; 92 % weekly is above it.
+  expect(quota.pressured('google-primary')).toBe(true);
+  expect(quota.pressured('google-reserve')).toBe(false);
+  now=time+120_000;
+  expect(quota.pressured('google-primary')).toBe(false);
+});

@@ -3,6 +3,7 @@ import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
+import {GROK_HOME_TIMEOUT_MS,grokHomeCache} from './grok-home-cache.js';
 import {policyThresholds} from './account-policy.js';
 import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
@@ -303,6 +304,7 @@ export function createAccountPoolPlugin(
       },
     );
     await nativeQuota.initialize();
+    nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
@@ -777,15 +779,18 @@ export function createAccountPoolPlugin(
         );
       }
     }
+    // Isolation still applies without a Grok account, so the path is cached
+    // per machine instead of being skipped.
+    const grokHomes = grokHomeCache((hostId, signal) =>
+      browserHost.call("grokHome", {}, { hostId, timeoutMs: GROK_HOME_TIMEOUT_MS, signal })
+        .then(value => browserHostContract.grokHome.output.parse(value).path));
     bb.providers.experimental_contributeEnv("acp-grok", async (context) => {
       if (
         !(await operations.isRoutingEnabled("grok")) ||
         (await isThreadBypassed(context))
       ) return [];
       const token = await scopedHubToken(context);
-      const grokHome = browserHostContract.grokHome.output.parse(
-        await browserHost.call("grokHome", {}, { hostId: context.hostId, timeoutMs: 10_000 }),
-      ).path;
+      const grokHome = await grokHomes.get(context.hostId);
       return [
         {
           name: "GROK_HOME",
