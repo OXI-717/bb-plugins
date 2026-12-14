@@ -10,6 +10,8 @@ export default experimental_defineHostEntry({
   handlers: {
     automation:automationCommand,
     async readState(_input,context) {
+      // Monotonic, host-local duration of this handler only; never compared with server clocks.
+      const started=performance.now();
       const file=path.join(homedir(),'.local','state','vpnks','vpn-state.json');
       const signal=AbortSignal.any([context.signal,context.lifecycle.signal]);
       const stored=await readVpnEvidence(file);
@@ -19,7 +21,7 @@ export default experimental_defineHostEntry({
         return readCommand(command,args,signal);
       }));
       signal.throwIfAborted();
-      return {state:evidence.state,evidence};
+      return {state:evidence.state,evidence,timing:{executionMs:Math.round((performance.now()-started)*10)/10}};
     },
   },
 });

@@ -107,6 +107,14 @@ The response is checked again on arrival: the status file must remain at most 90
 
 `bb vpn-guard status --json` includes `hosts[].rpc` for selected VPN hosts: a safe category (`ok`, `timeout`, `host_unavailable`, `cancelled`, `rpc_error`) and elapsed milliseconds. The category describes the RPC, not VPN health. Failure logs contain the host ID, category and elapsed time, never the exception payload, and are written only when a host's category changes (one line on failure, one on recovery), not on every check. Direct hosts do not need VPN evidence.
 
+### Shared in-flight reads and admission timings
+
+Concurrent checks share one in-progress read of the BB machine list and one evidence read per machine. A check joins a read only when it uses the same policy version, the read started at most 250 ms before the check asked, and the read runs at least as long as the check's own budget. A completed read is never reused: the next check after it reads again. Every check still verifies the evidence timestamps itself, keeps its own budget and cancellation, and a cancelled check never cancels the others. A read is cancelled once its last waiting check leaves, on its own deadline, or on plugin disposal. Decisions are never cached.
+
+`networkDecisionV4` returns the V3 decision plus two optional fields. `hostConfirmed: true` appears only when that check's own machine-list read found the machine connected, so Pooler can skip its duplicate enrollment lookup. `timings` holds monotonic durations in milliseconds: `poolPolicyMs`, `hostsListMs`, `readStateRpcMs` (server round trip), `readStateHostMs` (handler execution on the target machine; `null` for older host workers) and `totalMs`. When the budget or the caller ends the check, measured stages are kept and `stageAtTimeout` and `stageElapsedMs` name the stage still waiting. Such a check never reports `hostConfirmed`. `networkDecisionV3` keeps its exact older shape. Admissions slower than 1 second log these timings at debug level with the check ID but without the machine ID or evidence.
+
+Параллельные проверки делят один текущий запрос списка машин и одно чтение свидетельства на машину. Присоединение возможно только при той же версии политики, если чтение началось не раньше чем за 250 мс и продлится не меньше собственного лимита проверки. Завершённое чтение не переиспользуется, решения не кэшируются; свежесть свидетельства каждая проверка оценивает сама. `networkDecisionV4` дополнительно сообщает `hostConfirmed` (только если этот же запрос списка машин в этой проверке видел машину подключённой) и раздельные тайминги, включая время выполнения `readState` на самой машине. При таймауте сохраняются уже измеренные стадии и стадия, на которой проверка ждала.
+
 ### Observation grace / Выдержка наблюдения
 
 Guard distinguishes two outcomes for a selected machine:

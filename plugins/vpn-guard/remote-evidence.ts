@@ -6,7 +6,7 @@ const VPN_PROBE_TTL_MS=390_000;
 
 export const rpcDiagnosticSchema=z.object({category:z.enum(['ok','timeout','host_unavailable','cancelled','rpc_error']),elapsedMs:z.number().int().nonnegative()});
 type Diagnostic=z.infer<typeof rpcDiagnosticSchema>;
-type HostState={state:VpnState;evidence?:VpnEvidence};
+export type HostState={state:VpnState;evidence?:VpnEvidence;timing?:{executionMs:number}};
 const errorShape=z.object({code:z.string().optional(),body:z.object({code:z.string().optional()}).optional()});
 function rpcErrorCode(error:unknown) {
   const parsed=errorShape.safeParse(error);
@@ -27,12 +27,17 @@ const evidenceTimestampIsFresh=(at:number|null,now:number,ttl:number)=>
 export const fileEvidenceIsFresh=(at:number|null,now:number)=>evidenceTimestampIsFresh(at,now,VPN_FILE_TTL_MS);
 export const probeEvidenceIsFresh=(at:number|null,now:number)=>evidenceTimestampIsFresh(at,now,VPN_PROBE_TTL_MS);
 
-export async function readRemoteEvidence(call:(timeoutMs:number)=>Promise<HostState>,onFailure:(diagnostic:Diagnostic)=>void):Promise<HostState&{rpc:Diagnostic}> {
+/** Host-side execution time, measured on the host's monotonic clock; null when the worker does not report it. */
+export function hostExecutionMs(result:{timing?:{executionMs:number}}):number|null {
+  const value=result.timing?.executionMs;
+  return typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
+}
+export async function readRemoteEvidence(call:(timeoutMs:number)=>Promise<HostState>,onFailure:(diagnostic:Diagnostic)=>void):Promise<HostState&{rpc:Diagnostic;hostExecutionMs:number|null}> {
   const started=performance.now();
   const diagnostic=(category:Diagnostic['category']):Diagnostic=>({category,elapsedMs:Math.max(0,Math.round(performance.now()-started))});
   let result:HostState;
   try {result=await call(10_000);}
-  catch(error){const rpc=diagnostic(errorCategory(error));onFailure(rpc);return {state:'unknown',rpc};}
+  catch(error){const rpc=diagnostic(errorCategory(error));onFailure(rpc);return {state:'unknown',rpc,hostExecutionMs:null};}
   const evidence=result.evidence;
   const now=Date.now();
   const fresh=(at:number|null,ttl:number)=>evidenceTimestampIsFresh(at,now,ttl);
@@ -46,5 +51,7 @@ export async function readRemoteEvidence(call:(timeoutMs:number)=>Promise<HostSt
     else if(!fresh(evidence.updatedAt,VPN_FILE_TTL_MS))reason='file_stale_or_schema';
     else if(!fresh(evidence.probeAt,VPN_PROBE_TTL_MS)||evidence.probeAt===null||evidence.updatedAt===null||evidence.probeAt>evidence.updatedAt)reason='probe_unverified';
   }
-  return {...(reason?{state:'unknown' as const,evidence:{state:'unknown' as const,assurance:'invalid' as const,reason,updatedAt:null,probeAt:null}}:result),rpc:diagnostic('ok')};
+  const rpc=diagnostic('ok');
+  const {timing:_timing,...reported}=result;
+  return {...(reason?{state:'unknown' as const,evidence:{state:'unknown' as const,assurance:'invalid' as const,reason,updatedAt:null,probeAt:null}}:reported),rpc,hostExecutionMs:hostExecutionMs(result)};
 }

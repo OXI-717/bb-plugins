@@ -181,6 +181,17 @@ generates one, so every response and rejection stays attributable.
   receives a retryable 503 with its previous expiry intact. A definite denial
   still receives 403. Only a fresh permission from Guard may activate or renew a
   protected lease. Guard versions without V3 retain their V2 denial behavior.
+- Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
+  after Guard's own machine-list read in the same check, Pooler skips its own
+  enrollment lookup. Without that confirmation, including `outside_scope`,
+  `observe` and other decisions Guard makes before reading the list, Pooler checks
+  enrollment itself after the decision, and a missing host still wins over a Guard
+  denial. Guard versions without V4 use the original order: enrollment, then V3,
+  then V2. A missing V4 is remembered for 60 seconds; permissions are not.
+  Concurrent enrollment lookups share one in-flight machine-list read, and a
+  completed list is never reused. Guard stage timings (`guardTimings`) and the
+  lookup owner (`hostLookup`) join the debug diagnostic for failed checks and for
+  allowed checks slower than 1 second.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
 Metadata serialization is bounded independently of request history. No additional
