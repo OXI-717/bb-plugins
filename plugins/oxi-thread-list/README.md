@@ -51,6 +51,18 @@ Pooler checks the specific lease and can release it after verifying the stop.
 An absent admission leaves process status unknown. The action reports the
 result even when the sidebar is closed.
 
+When a session hangs in Thinking or Working, choose **Перезапустить сессию** in
+its actions menu: the sidebar row menu, its right-click menu, the compact
+long-press drawer, or the open thread's header menu at any width. After a short
+confirmation, Session Tree stops the thread and releases its runtime. It waits
+up to 12 seconds for the thread to become idle or failed, then clears the model
+context of the same thread. It never clears context on a thread that did not
+settle. Child threads, history and bindings are kept. The optional
+**Сразу попросить восстановить контекст** checkbox is off by default; when
+checked, Session Tree sends one short recovery prompt after the context is
+cleared, which starts a new model turn. A second restart of the same thread is
+ignored while one runs.
+
 Machine assignments are read from the existing `machineMarksRead` settings
 provider. The tree does not rewrite `threadMachineMarks`. When upgrading both
 plugins, keep the settings service and editor available. Disable the previous
@@ -96,6 +108,9 @@ The preview selects its light or dark palette from `?theme=light` or
 `uv run --with playwright python preview/check-admission.py <output-directory>`
 checks the dialog in Chromium, saves both screenshots, and tests for pixels
 showing through the panel. Use `--chromium <executable>` for an existing browser.
+`preview/check-restart.py <output-directory>` does the same for the restart
+confirmation in light, dark and phone widths, and checks that recovery starts
+unchecked.
 
 ### Failure isolation
 

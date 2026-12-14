@@ -3,6 +3,7 @@ import { actionContext, actionData, makePluginProject, makeSidebarEnvironment, l
 import { defaultPreferences } from "../shared/preferences.js";
 import { setPreferencesMirrorStorageForTest } from "../app/preferences/preferences-sync.js";
 import { createElement } from "react";
+import { Toaster } from "sonner";
 
 const laptop = { id: "host_laptop", name: "Mac" };
 const server = { id: "host_server", name: "Сервер" };
@@ -22,6 +23,7 @@ host.__bbPluginRuntime.pluginSdkApp.experimental_Icon = ({ name, ...props }: { n
     Play: "M7 4l13 8-13 8z", Server: "M3 4h18v7H3zM3 13h18v7H3z",
     Laptop: "M4 4h16v13H4zM2 20h20", MoreHorizontal: "M4 12h1m6 0h1m6 0h1",
     MessageSquarePlus: "M4 4h16v13H9l-5 4zM8 10h8m-4-4v8", Check: "M4 12l5 5L20 6",
+    Refresh: "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4",
   };
   return createElement("svg", { ...props, "data-icon-root": "", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
     createElement("path", { d: paths[name] ?? "M5 5h14v14H5z" }));
@@ -36,6 +38,10 @@ const header = app.threadActions.find(action => action.placement === "header")!;
 const foldedHeader = compact || new URLSearchParams(location.search).get("split") === "narrow";
 const admission = app.threadActions.find(action => action.id === "check-executor-admission")!;
 const Report = app.appOverlays.find(overlay => overlay.id === "executor-admission")!.component;
+const restart = app.threadActions.find(action => action.id === "restart-session")!;
+const RestartDialog = app.appOverlays.find(overlay => overlay.id === "restart-session")!.component;
+// A short synthetic delay keeps the dialog's busy state visible in the preview.
+const settle = <T,>(value: T) => new Promise<T>(resolve => setTimeout(() => resolve(value), 1500));
 function Preview() {
   const sdk = useSdk();
   const common = { sdk, navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()) };
@@ -44,8 +50,12 @@ function Preview() {
   const action = header.item({ ...common, data: headerData, thread: selected });
   const admissionData = admission.useData!(actionData([selected]));
   const check = admission.item({ ...common, data: admissionData, thread: selected });
+  const restartData = restart.useData!(actionData([selected]));
+  const restartItem = restart.item({ ...common, data: restartData, thread: selected });
   return <>
     <Report />
+    <RestartDialog />
+    <Toaster theme={document.documentElement.classList.contains("dark") ? "dark" : "light"} position="bottom-center" />
     <header className="mb-3 flex items-center justify-between border-b p-2">
       <strong>{threads[1].title}</strong>
       {!foldedHeader && action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
@@ -54,6 +64,7 @@ function Preview() {
         inline={[
           ...(foldedHeader && action ? [{ key: header.id, group: header.group, action }] : []),
           ...(check ? [{ key: admission.id, group: admission.group, action: check }] : []),
+          ...(restartItem ? [{ key: restart.id, group: restart.group, action: restartItem }] : []),
         ]}
       />
     </header>
@@ -77,6 +88,7 @@ renderSlot({ component: Preview }, {}, {
         deletedAt: null, archivedAt: null, visibility: "visible", queuedMessageCount: 0,
         runtime: { displayStatus: threadId === "thr_child" ? "error" : "idle" } })(),
       retry: sdkResult({ delivery: "sent" }), send: sdkResult({ delivery: "sent" }),
+      stop: () => settle({ ok: true }), clearContext: () => settle({ ok: true }),
     },
   },
   pluginId: "oxi-thread-list",
