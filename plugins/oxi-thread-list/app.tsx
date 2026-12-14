@@ -12,6 +12,7 @@ import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
 import { admissionCheck, AdmissionReport } from "./app/rows/admissionCheck.js";
 import { continueHeaderAction } from "./app/rows/continueThreadAction.js";
 import { moveThreadAction } from "./app/rows/moveThreadAction.js";
+import { restartSessionAction, RestartSessionDialog } from "./app/rows/restartSessionAction.js";
 import { ThreadSelectionProvider } from "./app/selection/threadSelection.js";
 
 function ThreadList({
@@ -58,7 +59,9 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadAction(moveThreadAction);
   app.slots.experimental_threadAction(continueHeaderAction);
   app.slots.experimental_threadAction(admissionCheck);
+  app.slots.experimental_threadAction(restartSessionAction);
   app.slots.experimental_appOverlay({ id: "executor-admission", component: AdmissionReport });
+  app.slots.experimental_appOverlay({ id: "restart-session", component: RestartSessionDialog });
   (app.slots as HeaderActionSlot).experimental_threadHeaderAction?.(
     conductorHeaderAction,
   );
