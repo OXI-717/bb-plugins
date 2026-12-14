@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.133
+
+- Prepare Codex accounts before sign-in, as Claude accounts already can (#394). A draft has no secret, never routes and cannot be enabled before sign-in. CLI: `bb pool account add --provider <claude|codex> --draft --email <email>`.
+- Sign a Codex draft in on the same account id through its own egress route (#394). The sign-in must return the draft email, and the account stays disabled until it is enabled explicitly. Name, priority, projects and proxy binding are kept.
+- Report the HTTP status when the Codex device login token exchange or user-code request fails (#394). Previously such a session could keep answering `pending`.
+
 ## 0.4.132
 
 - Bound the Grok home lookup by host with a 3-second deadline and cache successful results for 10 minutes (#384). Concurrent lookups share one request and failures are not cached.
