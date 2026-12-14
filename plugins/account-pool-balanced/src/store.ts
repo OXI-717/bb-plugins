@@ -92,7 +92,11 @@ export class AccountStore {
 
   async list(): Promise<Account[]> {
     const [accounts, budgets] = await Promise.all([this.listMetadata(), this.weeklyBudgets()]);
-    return accounts.map(account => budgets[account.id] === undefined ? account : { ...account, weeklyBudget: budgets[account.id] });
+    // A draft has no credential: report it disabled even if persisted state says otherwise.
+    return accounts.map(stored => {
+      const account = stored.draft ? { ...stored, enabled: false } : stored;
+      return budgets[account.id] === undefined ? account : { ...account, weeklyBudget: budgets[account.id] };
+    });
   }
 
   async get(id: string): Promise<Account | null> {
@@ -127,11 +131,12 @@ export class AccountStore {
     });
   }
 
-  async addDraft(input: {label:string;email:string;priority:number}):Promise<Account> {
+  async addDraft(input: {provider:'claude'|'codex';label:string;email:string;priority:number}):Promise<Account> {
     return this.serialized(async()=>{
       const accounts=await this.listMetadata();
-      if(accounts.some(a=>a.provider==='claude'&&a.email?.toLowerCase()===input.email.toLowerCase()))throw Error('Этот аккаунт Claude уже добавлен.');
-      const account=accountMetadataSchema.parse({...input,id:randomUUID(),provider:'claude',kind:'oauth',draft:true,
+      const title=input.provider==='codex'?'Codex':'Claude';
+      if(accounts.some(a=>a.provider===input.provider&&a.email?.toLowerCase()===input.email.toLowerCase()))throw Error(`Этот аккаунт ${title} уже добавлен.`);
+      const account=accountMetadataSchema.parse({...input,id:randomUUID(),kind:'oauth',draft:true,
         accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:false,createdAt:Date.now()});
       accounts.push(account);await this.kv.set(ACCOUNTS_KEY,accounts);return account;
     });
@@ -382,17 +387,48 @@ export class AccountStore {
     });
   }
 
-  async replaceCodexAuthorization(id: string, codexAccountId: string, secret: AccountSecret): Promise<Account> {
+  /** `identity.draftEmail` is the draft email captured when the sign-in started; it stays binding
+   * even if a parallel sign-in has already completed the draft. */
+  async replaceCodexAuthorization(id: string, codexAccountId: string, secret: AccountSecret, identity?: {email: string | null; draftEmail?: string}): Promise<Account> {
     return this.serialized(async () => {
-      const account = (await this.listMetadata()).find(candidate => candidate.id === id);
+      const accounts = await this.listMetadata();
+      const index = accounts.findIndex(candidate => candidate.id === id);
+      const account = accounts[index];
       if (account?.provider !== "codex" || account.kind !== "oauth") {
         throw new Error("Codex OAuth account no longer exists.");
       }
-      if (account.codexAccountId !== codexAccountId) {
-        throw new Error("Codex sign-in selected a different ChatGPT account.");
+      const email = identity?.email ?? null;
+      const sameEmail = (expected: string | null) => email !== null && expected !== null && email.toLowerCase() === expected.toLowerCase();
+      const differentAccount = () => new Error("Codex — вы вошли в другой аккаунт. Войдите под почтой, указанной при добавлении / Signed in to a different account.");
+      if (identity?.draftEmail !== undefined && !sameEmail(identity.draftEmail)) throw differentAccount();
+      if (!account.draft) {
+        if (account.codexAccountId !== codexAccountId) {
+          throw new Error("Codex sign-in selected a different ChatGPT account.");
+        }
+        await this.writeSecret(id, secret);
+        return account;
       }
-      await this.writeSecret(id, secret);
-      return account;
+      // First sign-in of a prepared account: bind only the identity it was created for.
+      if (email === null || !sameEmail(account.email)) throw differentAccount();
+      if (accounts.some(other => other.id !== id && other.provider === "codex" && other.codexAccountId === codexAccountId &&
+          other.email?.toLowerCase() === email.toLowerCase())) {
+        throw new Error("Codex — этот аккаунт уже добавлен в пул / This Codex account is already in the pool.");
+      }
+      const {draft: _draft, ...prepared} = account;
+      const updated = accountMetadataSchema.parse({...prepared, email, codexAccountId, enabled: false});
+      try {
+        await this.writeSecret(id, secret);
+        accounts[index] = updated;
+        await this.kv.set(ACCOUNTS_KEY, accounts);
+      } catch (error) {
+        try {
+          await fs.rm(this.accountSecretPath(id), {force: true});
+        } catch {
+          throw new Error("Не удалось сохранить или откатить авторизацию Codex. Проверьте хранилище и повторите вход / Codex authorization persistence and rollback failed.");
+        }
+        throw error;
+      }
+      return updated;
     });
   }
 
