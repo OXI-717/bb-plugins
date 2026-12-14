@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { resetRolesSyncForTest } from "./roles-sync.js";
-import { ROLE_PROMPTS, setRolePromptClockForTest } from "./rolePrompt.js";
+import {
+  isRolePromptPending,
+  ROLE_PROMPTS,
+  setRolePromptClockForTest,
+} from "./rolePrompt.js";
 
 const app = await loadPluginApp(() => import("../../app"));
 const registration = app.threadHeaderActions.find(
@@ -334,16 +338,60 @@ describe("thread role header menu", () => {
         "Сохранение роли не подтвердилось вовремя. Промпт не отправлен, проверьте роль и повторите.",
       ),
     );
-    // The thread is free again for another attempt.
+    // The send guard is released; the unconfirmed role still cannot be prompted.
+    expect(isRolePromptPending("thr_regular_2")).toBe(false);
     await openMenu("thr_regular_2");
     expect(
-      screen.getByRole("menuitem", { name: /Отправить промпт роли|Назначить Дирижёром/ })
-        .getAttribute("aria-disabled"),
-    ).not.toBe("true");
-    // A late answer to the save never turns into a send.
+      screen.getByRole("menuitem", { name: /Сохраняем роль/ }).getAttribute("aria-disabled"),
+    ).toBe("true");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // A late answer to the save never turns into a send, and frees the action.
     await act(async () => finishSave(undefined));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(send).not.toHaveBeenCalled();
+    await openMenu("thr_regular_2");
+    expect(
+      screen.getByRole("menuitem", { name: /Отправить промпт роли/ }).getAttribute("aria-disabled"),
+    ).not.toBe("true");
+  });
+
+  it("keeps the prompt action disabled until a chosen role is saved", async () => {
+    vi.spyOn(toast, "success").mockImplementation(() => "");
+    const rpc = serverRpc({});
+    const saves: (() => void)[] = [];
+    const slow = {
+      ...rpc,
+      setRole: (input: { threadId: string; role: string }) =>
+        new Promise((resolve) => saves.push(() => resolve(rpc.setRole(input)))),
+    };
+    const { send } = renderHeaders(slow as never);
+    await waitFor(() => expect(trigger("thr_regular_2").disabled).toBe(false));
+    const menu = await openMenu("thr_regular_2");
+    fireEvent.click(
+      Array.from(menu.querySelectorAll('[role="menuitemradio"]')).find((item) =>
+        item.textContent?.includes("Оркестратор"),
+      )!,
+    );
+    await waitFor(() => expect(trigger("thr_regular_2").dataset.threadRole).toBe("orchestrator"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    // Reopened before the save finished: the optimistic role must not be prompted.
+    await openMenu("thr_regular_2");
+    const pending = screen.getByRole("menuitem", { name: /промпт/i });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(pending);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await act(async () => saves[0]!());
+    await openMenu("thr_regular_2");
+    const ready = screen.getByRole("menuitem", { name: /Отправить промпт роли/ });
+    expect(ready.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(ready);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   });
 
   it("rolls back and shows the error when saving a role fails", async () => {

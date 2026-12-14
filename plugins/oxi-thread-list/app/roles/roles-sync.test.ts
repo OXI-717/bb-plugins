@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ThreadRole } from "../../shared/thread-roles.js";
 import {
   applyRolesSignal,
+  isRoleSavePending,
   resetRolesSyncForTest,
+  roleSavePendingAtom,
   rolesStore,
   setRolesForTest,
   setThreadRole,
@@ -90,6 +92,23 @@ describe("thread role write ordering", () => {
     calls[0]!.reject(new Error("offline"));
     await expect(write).rejects.toThrow("offline");
     expect(roleOf("thr_cond_1")).toBe("conductor");
+  });
+
+  it("reports a thread as saving until every write for it settles", async () => {
+    setRolesForTest({});
+    const { rpc, calls } = deferredRpc();
+    expect(isRoleSavePending("thr_orch_1")).toBe(false);
+    const first = setThreadRole(rpc, "thr_orch_1", "orchestrator");
+    const second = setThreadRole(rpc, "thr_orch_1", "conductor");
+    expect(isRoleSavePending("thr_orch_1")).toBe(true);
+    expect(rolesStore.get(roleSavePendingAtom("thr_orch_1"))).toBe(true);
+    calls[0]!.resolve({ thr_orch_1: "orchestrator" });
+    await first;
+    expect(isRoleSavePending("thr_orch_1")).toBe(true);
+    calls[1]!.reject(new Error("offline"));
+    await expect(second).rejects.toThrow();
+    expect(isRoleSavePending("thr_orch_1")).toBe(false);
+    expect(rolesStore.get(roleSavePendingAtom("thr_orch_1"))).toBe(false);
   });
 
   it("ignores malformed signals and drops only invalid entries", () => {

@@ -5,7 +5,11 @@ import {
   THREAD_ROLE_LABELS,
   type AssignedThreadRole,
 } from "../../shared/thread-roles.js";
-import { setThreadRole, type RolesRpc } from "./roles-sync.js";
+import {
+  isRoleSavePending,
+  setThreadRole,
+  type RolesRpc,
+} from "./roles-sync.js";
 
 /**
  * Starting prompts for each role. They are generic on purpose: no project,
@@ -26,6 +30,7 @@ export type RolePromptFailure =
   | "gone"
   | "host-offline"
   | "thread-busy"
+  | "role-saving"
   | "read-failed"
   | "assign-failed"
   | "assign-timeout"
@@ -89,6 +94,11 @@ async function send(
   assign: boolean,
   clock: RolePromptClock,
 ): Promise<RolePromptOutcome> {
+  // The shown role is optimistic until its save settles; never prompt an
+  // unsaved role that may still roll back.
+  if (!assign && isRoleSavePending(threadId)) {
+    return { ok: false, reason: "role-saving" };
+  }
   let thread: ThreadState;
   try {
     thread = await sdk.threads.get({
@@ -173,6 +183,7 @@ const failureMessages: Record<Exclude<RolePromptFailure, "busy">, string> = {
   gone: "Тред архивирован или удалён. Промпт не отправлен.",
   "host-offline": "Машина недоступна. Промпт не отправлен, попробуйте позже.",
   "thread-busy": "Тред сейчас работает. Дождитесь окончания хода и повторите.",
+  "role-saving": "Роль ещё сохраняется. Повторите, когда она сохранится.",
   "read-failed":
     "Не удалось проверить состояние треда. Проверьте подключение и повторите попытку.",
   "assign-failed": "Не удалось сохранить роль. Промпт не отправлен.",

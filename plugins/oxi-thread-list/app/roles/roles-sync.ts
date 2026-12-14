@@ -25,6 +25,32 @@ const EMPTY: ThreadRoleMap = new Map();
 const rolesAtom: PrimitiveAtom<ThreadRoleMap> = atom(EMPTY);
 const readyAtom = atom(false);
 const perThread = new Map<string, Atom<ThreadRole>>();
+const EMPTY_SET: ReadonlySet<string> = new Set();
+/** Threads with a role write still waiting on the server. */
+const savingAtom: PrimitiveAtom<ReadonlySet<string>> = atom(EMPTY_SET);
+const savingPerThread = new Map<string, Atom<boolean>>();
+const savingCounts = new Map<string, number>();
+
+function trackSaving(threadId: string, delta: 1 | -1): void {
+  const count = (savingCounts.get(threadId) ?? 0) + delta;
+  if (count > 0) savingCounts.set(threadId, count);
+  else savingCounts.delete(threadId);
+  rolesStore.set(savingAtom, new Set(savingCounts.keys()));
+}
+
+/** True while any role write for the thread is unconfirmed; the shown role is optimistic. */
+export function isRoleSavePending(threadId: string): boolean {
+  return savingCounts.has(threadId);
+}
+
+export function roleSavePendingAtom(threadId: string): Atom<boolean> {
+  let existing = savingPerThread.get(threadId);
+  if (existing === undefined) {
+    existing = atom((get) => get(savingAtom).has(threadId));
+    savingPerThread.set(threadId, existing);
+  }
+  return existing;
+}
 
 interface SyncState {
   /** Server truth from the latest list, response or signal. */
@@ -155,6 +181,7 @@ export async function setThreadRole(
   const origin = `${state.origin}.${++state.requestSeq}`;
   state.inFlight.set(origin, false);
   state.pending.set(threadId, role);
+  trackSaving(threadId, 1);
   publish();
   const version = state.version;
   try {
@@ -177,6 +204,7 @@ export async function setThreadRole(
     throw error;
   } finally {
     state.inFlight.delete(origin);
+    trackSaving(threadId, -1);
   }
 }
 
@@ -193,6 +221,8 @@ export function resetRolesSyncForTest(): void {
   state.version += 1;
   state.loading = null;
   state.inFlight.clear();
+  savingCounts.clear();
+  rolesStore.set(savingAtom, EMPTY_SET);
   rolesStore.set(rolesAtom, EMPTY);
   rolesStore.set(readyAtom, false);
 }

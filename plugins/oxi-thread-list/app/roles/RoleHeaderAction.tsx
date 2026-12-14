@@ -24,7 +24,12 @@ import {
   ORCHESTRATOR_GLYPH_PATH,
 } from "./glyphs.js";
 import { useRolesSync, useThreadRole } from "./RolesSync.js";
-import { rolesReadyAtom, rolesStore, setThreadRole } from "./roles-sync.js";
+import {
+  roleSavePendingAtom,
+  rolesReadyAtom,
+  rolesStore,
+  setThreadRole,
+} from "./roles-sync.js";
 import {
   isRolePromptPending,
   reportRolePromptOutcome,
@@ -107,7 +112,8 @@ export function RoleHeaderMenu({
   const sending = useAtomValue(rolePromptPendingAtom, {
     store: rolePromptStore,
   }).has(threadId);
-  const [saving, setSaving] = useState(false);
+  // Any unconfirmed role write for this thread, from this menu or elsewhere.
+  const saving = useAtomValue(roleSavePendingAtom(threadId), { store: rolesStore });
   const [error, setError] = useState(false);
   const label = THREAD_ROLE_LABELS[role];
   const title = error
@@ -120,14 +126,11 @@ export function RoleHeaderMenu({
 
   const choose = async (next: ThreadRole) => {
     if (next === role) return;
-    setSaving(true);
     setError(false);
     try {
       await setThreadRole(rpc, threadId, next);
     } catch {
       setError(true);
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -187,7 +190,7 @@ export function RoleHeaderMenu({
               <DropdownMenuItem
                 key={target}
                 data-role-prompt={target}
-                disabled={sending}
+                disabled={sending || saving}
                 onSelect={() => void sendPrompt(target)}
               >
                 <span>{assignAndSendLabels[target]}</span>
@@ -196,11 +199,17 @@ export function RoleHeaderMenu({
           ) : (
             <DropdownMenuItem
               data-role-prompt={role}
-              disabled={sending}
+              disabled={sending || saving}
               onSelect={() => void sendPrompt(role)}
             >
               <span className="flex flex-col">
-                <span>{sending ? "Отправляем промпт…" : SEND_ROLE_PROMPT_LABEL}</span>
+                <span>
+                  {sending
+                    ? "Отправляем промпт…"
+                    : saving
+                      ? "Сохраняем роль…"
+                      : SEND_ROLE_PROMPT_LABEL}
+                </span>
                 <span className="session-tree-role-detail">
                   Начнёт новый ход с промптом роли «{label}»
                 </span>
