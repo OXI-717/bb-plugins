@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7
 
 The orchestrator's starting prompt no longer assumes a single level under a conductor. It describes both ways of working: under a parent conductor, taking tasks from it and reporting back with verifiable results, or on its own, working directly with the owner in plain language and asking questions through a choice card. The shared duties stay the same in both modes.
 
