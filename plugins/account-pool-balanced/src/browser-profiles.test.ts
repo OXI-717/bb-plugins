@@ -570,3 +570,21 @@ describe("listBrowserProfiles", () => {
     expect(primary.profileDirectory).toBe("Profile 1");
   });
 });
+
+describe("Codex account awaiting sign-in", () => {
+  const draft = account({ id: "66666666-6666-4666-8666-666666666666", provider: "codex", label: "Prepared Codex", email: "same@example.test", draft: true, enabled: false });
+  const claude = account({ id: "77777777-7777-4777-8777-777777777777", provider: "claude", label: "Same mailbox", email: "same@example.test" });
+  it("opens its own named profile before sign-in, separate from a same-email Claude account", async () => {
+    const box = await sandbox();
+    const { spawnImpl, captured } = fakeSpawn();
+    const options = { ...baseOptions(box), accounts: [claude, draft], readVpn: verifiedVpn, fetcher: geoFetcher, spawnImpl };
+    const codex = await openAccountBrowser({ ...options, query: draft.id });
+    expect(codex.profileName).toBe("Codex · same@example.test");
+    const other = await openAccountBrowser({ ...options, query: claude.id });
+    expect(other.profileName).toBe("Claude · same@example.test");
+    expect(other.profileDirectory).not.toBe(codex.profileDirectory);
+    expect(captured[0]!.args.join(" ")).toContain(`--profile-directory=${codex.profileDirectory}`);
+    const rows = await listBrowserProfiles({ accounts: [claude, draft], dataDir: box.dataDir, pluginId: "account-pool-balanced", heliumRoot: box.heliumRoot });
+    expect(rows.find(row => row.accountId === draft.id)).toMatchObject({ provider: "codex", profileName: "Codex · same@example.test", exists: true });
+  });
+});
