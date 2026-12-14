@@ -6,25 +6,28 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { threadListRpcContract } from "../../server.js";
-import { CONDUCTORS_CHANGED_CHANNEL } from "../../shared/conductors.js";
 import {
-  applyConductorsSignal,
-  conductorsStore,
-  hydrateConductors,
-  isConductorAtom,
-} from "./conductors-sync.js";
+  THREAD_ROLES_CHANGED_CHANNEL,
+  type ThreadRole,
+} from "../../shared/thread-roles.js";
+import {
+  applyRolesSignal,
+  hydrateRoles,
+  rolesStore,
+  threadRoleAtom,
+} from "./roles-sync.js";
 
-/** Load the conductor list once per window and follow its realtime signal. */
-export function useConductorsSync(): void {
+/** Load the role map once per window and follow its realtime signal. */
+export function useRolesSync(): void {
   const rpc = useRpc<typeof threadListRpcContract>();
   const pluginId = experimental_usePluginId();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     const load = () => {
-      void hydrateConductors(rpc).catch((error: unknown) => {
+      void hydrateRoles(rpc).catch((error: unknown) => {
         console.warn(
-          `${pluginId}: loading conductor threads failed: ${
+          `${pluginId}: loading thread roles failed: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
@@ -36,14 +39,14 @@ export function useConductorsSync(): void {
     load();
     return () => clearTimeout(timer);
   }, [pluginId, rpc]);
-  useRealtime(CONDUCTORS_CHANGED_CHANNEL, applyConductorsSignal);
+  useRealtime(THREAD_ROLES_CHANGED_CHANNEL, applyRolesSignal);
 }
 
-export function ConductorsSync() {
-  useConductorsSync();
+export function RolesSync() {
+  useRolesSync();
   return null;
 }
 
-export function useIsConductor(threadId: string): boolean {
-  return useAtomValue(isConductorAtom(threadId), { store: conductorsStore });
+export function useThreadRole(threadId: string): ThreadRole {
+  return useAtomValue(threadRoleAtom(threadId), { store: rolesStore });
 }

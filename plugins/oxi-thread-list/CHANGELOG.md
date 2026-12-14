@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Threads now have three roles: **Обычная**, **Оркестратор** and **Дирижёр**. The thread header's compact role menu replaces the **Дирижёр** toggle; choosing a role never sends a message. An orchestrator's machine mark is a calm teal, `light-dark(#0d9488, #2dd4bf)`, with a hub-and-nodes glyph when no machine mark applies; conductors keep the blue and the crown. A failed thread keeps the destructive red with a dot in its role colour.
+
+The same menu sends a role's short, generic starting prompt into the thread in one click, optionally assigning the role first. It refuses archived, deleted, running and offline threads, bounds each call to 15 seconds, ignores double clicks and confirms with a toast.
+
+`bb oxi-thread-list role list|set|unset` and the `listRoles`/`setRole` RPC methods manage roles. Existing conductors stay in `conductors:v1` unchanged, orchestrators use the new `orchestrators:v1` key, and the `conductor list|set|unset` commands and RPC methods keep their 0.1.5 behaviour; `conductor unset` leaves an orchestrator unchanged.
+
 ## 0.1.5
 
 The conductor highlight in the list and the header **Дирижёр** toggle accent switched from amber to a calm blue, `light-dark(#2563eb, #60a5fa)`, so a conductor stays distinct from red error marks. A failed conductor still keeps the destructive red with a small blue dot.

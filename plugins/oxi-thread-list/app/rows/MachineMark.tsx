@@ -5,7 +5,15 @@ import {
   type PluginBrowserBbSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import "../conductors/conductor.css";
+import "../roles/roles.css";
+import {
+  CONDUCTOR_GLYPH_PATH,
+  ORCHESTRATOR_GLYPH_PATH,
+} from "../roles/glyphs.js";
+import {
+  THREAD_ROLE_LABELS,
+  type ThreadRole,
+} from "../../shared/thread-roles.js";
 import type { ThreadHealthReason } from "./threadHealth.js";
 
 const roleSchema = z.object({
@@ -111,21 +119,21 @@ const paths = {
     "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0ZM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0",
   error: "M12 3L2 20h20z M12 9v5m0 2v1",
   "manual-stop": "M5 5h14v14H5z",
-  conductor: "M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z",
+  conductor: CONDUCTOR_GLYPH_PATH,
+  orchestrator: ORCHESTRATOR_GLYPH_PATH,
 };
-const CONDUCTOR_LABEL = "Дирижёр";
 
 export function MachineMark({
   host,
   ownReason,
   descendantReason,
-  conductor = false,
+  role = "none",
 }: {
   host: PluginSidebarThread["host"];
   ownReason: ThreadHealthReason;
   descendantReason: ThreadHealthReason;
-  /** Accent the mark; a failure keeps its red so it is never masked. */
-  conductor?: boolean;
+  /** Accent the mark in the role colour; a failure keeps its red so it is never masked. */
+  role?: ThreadRole;
 }) {
   const sdk = useSdk();
   let store = stores.get(sdk);
@@ -151,15 +159,17 @@ export function MachineMark({
     machineLabel = `${kinds[kind]} · ${host.name}`;
     if (!reason) color = "var(--muted-foreground)";
   }
-  if (conductor && !reason) {
-    icon ??= "conductor";
+  const hasRole = role !== "none";
+  const conductor = role === "conductor";
+  if (hasRole && !reason) {
+    icon ??= role;
     // The accent colour comes from the stylesheet so it follows the theme.
     color = undefined;
   }
   if (!icon) return null;
   const labels = { error: "Ошибка", "manual-stop": "Остановлена вручную" };
   const label = [
-    conductor && CONDUCTOR_LABEL,
+    hasRole && THREAD_ROLE_LABELS[role],
     machineLabel,
     ownReason && labels[ownReason],
     descendantReason && "Есть упавшие или остановленные дочерние сессии",
@@ -172,10 +182,13 @@ export function MachineMark({
       aria-label={label}
       title={label}
       data-thread-health={reason ?? undefined}
+      data-thread-role={hasRole ? role : undefined}
+      data-role-state={hasRole ? (reason ? "alert" : "accent") : undefined}
       data-conductor={conductor ? "true" : undefined}
       data-conductor-state={conductor ? (reason ? "alert" : "accent") : undefined}
       className={
         "pointer-events-auto relative mr-1.5 inline-flex size-4 shrink-0" +
+        (hasRole ? " session-tree-role-mark" : "") +
         (conductor ? " session-tree-conductor-mark" : "")
       }
       style={color === undefined ? undefined : { color }}
@@ -192,8 +205,12 @@ export function MachineMark({
       >
         <path d={paths[icon]} />
       </svg>
-      {conductor && reason ? (
-        <span data-conductor-dot="" className="session-tree-conductor-dot" />
+      {hasRole && reason ? (
+        <span
+          data-role-dot={role}
+          data-conductor-dot={conductor ? "" : undefined}
+          className="session-tree-role-dot"
+        />
       ) : null}
     </span>
   );

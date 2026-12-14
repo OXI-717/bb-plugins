@@ -48,9 +48,9 @@ import {
   resetPreferencesSyncForTest,
 } from "../preferences/preferences-sync.js";
 import {
-  resetConductorsSyncForTest,
-  setConductorsForTest,
-} from "../conductors/conductors-sync.js";
+  resetRolesSyncForTest,
+  setRolesForTest,
+} from "../roles/roles-sync.js";
 import {
   CustomizeRowActionsContext,
   ThreadRowActionsCustomizingContext,
@@ -400,7 +400,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetSidebarTitleDoubleClickForTest();
   resetPreferencesSyncForTest();
-  resetConductorsSyncForTest();
+  resetRolesSyncForTest();
 });
 
 describe("ThreadRow", () => {
@@ -2002,7 +2002,7 @@ describe("native machine and health marks", () => {
       }),
     );
   });
-  describe("conductor threads", () => {
+  describe("thread role marks", () => {
     const machineConfig = () =>
       vi.fn().mockResolvedValue({
         config: {
@@ -2024,7 +2024,7 @@ describe("native machine and health marks", () => {
     });
 
     it("paints a healthy conductor's machine glyph in the accent and leaves the provider icon alone", async () => {
-      setConductorsForTest(["thr_cond_1"]);
+      setRolesForTest({ thr_cond_1: "conductor" });
       const provider = {
         id: "provider-test",
         pluginId: "provider-test",
@@ -2068,7 +2068,7 @@ describe("native machine and health marks", () => {
     });
 
     it("keeps the destructive red on a failed conductor and names both", async () => {
-      setConductorsForTest(["thr_cond_1"]);
+      setRolesForTest({ thr_cond_1: "conductor" });
       renderThreadRow({
         thread: createThread({ id: "thr_cond_1", host, status: "error" }),
         sdk: {
@@ -2086,7 +2086,7 @@ describe("native machine and health marks", () => {
     });
 
     it("keeps the red for a conductor with failed children when machine marks are off", () => {
-      setConductorsForTest(["thr_cond_1"]);
+      setRolesForTest({ thr_cond_1: "conductor" });
       renderThreadRow({
         thread: createThread({ id: "thr_cond_1", status: "error" }),
         options: {
@@ -2106,7 +2106,7 @@ describe("native machine and health marks", () => {
     });
 
     it("shows the conductor glyph when no machine mark would render", () => {
-      setConductorsForTest(["thr_cond_1"]);
+      setRolesForTest({ thr_cond_1: "conductor" });
       renderThreadRow({ thread: createThread({ id: "thr_cond_1" }) });
       const mark = screen.getByRole("img", { name: "Дирижёр" });
       expect(mark.title).toBe("Дирижёр");
@@ -2114,6 +2114,76 @@ describe("native machine and health marks", () => {
       expect(mark.getAttribute("data-conductor-state")).toBe("accent");
       expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
         "conductor",
+      );
+    });
+
+    it("paints a healthy orchestrator's machine glyph teal, distinct from the conductor", async () => {
+      setRolesForTest({ thr_orch_1: "orchestrator" });
+      const slot = renderThreadRow({
+        thread: createThread({ id: "thr_orch_1", host }),
+        sdk: { plugins: { callRpc: machineConfig() } },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Оркестратор · Основной сервер · Example",
+      });
+      expect(mark.getAttribute("data-thread-role")).toBe("orchestrator");
+      expect(mark.getAttribute("data-role-state")).toBe("accent");
+      expect(mark.getAttribute("data-conductor")).toBeNull();
+      expect(mark.className).toContain("session-tree-role-mark");
+      expect(mark.className).not.toContain("session-tree-conductor-mark");
+      expect(mark.style.color).toBe("");
+      expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe("server");
+      expect(slot.container.querySelectorAll("[data-thread-role]")).toHaveLength(1);
+    });
+
+    it("keeps the destructive red on a failed orchestrator with a teal role dot", async () => {
+      setRolesForTest({ thr_orch_1: "orchestrator" });
+      renderThreadRow({
+        thread: createThread({ id: "thr_orch_1", host, status: "error" }),
+        sdk: {
+          plugins: { callRpc: machineConfig() },
+          threads: { events: { list: vi.fn().mockResolvedValue([]) } },
+        },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Оркестратор · Основной сервер · Example · Ошибка",
+      });
+      expect(mark.style.color).toBe("var(--destructive)");
+      expect(mark.getAttribute("data-thread-role")).toBe("orchestrator");
+      expect(mark.getAttribute("data-role-state")).toBe("alert");
+      const dot = mark.querySelector("[data-role-dot]");
+      expect(dot?.getAttribute("data-role-dot")).toBe("orchestrator");
+      expect(dot?.hasAttribute("data-conductor-dot")).toBe(false);
+      expect(dot?.className).toBe("session-tree-role-dot");
+    });
+
+    it("marks a failed conductor's dot with the conductor role too", async () => {
+      setRolesForTest({ thr_cond_1: "conductor" });
+      renderThreadRow({
+        thread: createThread({ id: "thr_cond_1", host, status: "error" }),
+        sdk: {
+          plugins: { callRpc: machineConfig() },
+          threads: { events: { list: vi.fn().mockResolvedValue([]) } },
+        },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Дирижёр · Основной сервер · Example · Ошибка",
+      });
+      expect(mark.getAttribute("data-thread-role")).toBe("conductor");
+      expect(mark.querySelector("[data-role-dot]")?.getAttribute("data-role-dot")).toBe(
+        "conductor",
+      );
+    });
+
+    it("shows the orchestrator glyph, not the crown, when no machine mark would render", () => {
+      setRolesForTest({ thr_orch_1: "orchestrator" });
+      renderThreadRow({ thread: createThread({ id: "thr_orch_1" }) });
+      const mark = screen.getByRole("img", { name: "Оркестратор" });
+      expect(mark.title).toBe("Оркестратор");
+      expect(mark.getAttribute("data-thread-role")).toBe("orchestrator");
+      expect(mark.getAttribute("data-role-state")).toBe("accent");
+      expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
+        "orchestrator",
       );
     });
 
@@ -2125,13 +2195,19 @@ describe("native machine and health marks", () => {
         sdk: { plugins: { callRpc } },
       });
       await screen.findAllByRole("img", { name: "Основной сервер · Example" });
-      act(() => setConductorsForTest(["thr_cond_1"]));
+      act(() => setRolesForTest({ thr_cond_1: "conductor" }));
       expect(
         screen.getByRole("img", { name: "Дирижёр · Основной сервер · Example" }),
       ).toBeDefined();
       expect(slot.container.querySelectorAll('[data-conductor="true"]')).toHaveLength(1);
-      act(() => setConductorsForTest([]));
+      act(() => setRolesForTest({ thr_cond_1: "orchestrator", thr_regular_2: "conductor" }));
+      expect(
+        screen.getByRole("img", { name: "Оркестратор · Основной сервер · Example" }),
+      ).toBeDefined();
+      expect(slot.container.querySelectorAll('[data-conductor="true"]')).toHaveLength(1);
+      act(() => setRolesForTest({}));
       expect(slot.container.querySelector("[data-conductor]")).toBeNull();
+      expect(slot.container.querySelector("[data-thread-role]")).toBeNull();
       expect(slot.inspection.rpcCalls).toEqual([]);
       expect(callRpc).toHaveBeenCalledTimes(1);
     });

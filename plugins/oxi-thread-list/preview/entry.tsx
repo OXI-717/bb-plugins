@@ -7,15 +7,26 @@ import { Toaster } from "sonner";
 
 const laptop = { id: "host_laptop", name: "Mac" };
 const server = { id: "host_server", name: "Сервер" };
-// Conductor states: healthy (thr_site), failed child (thr_parent) and no host (thr_plan).
-const conductorIds = new Set(["thr_parent", "thr_site", "thr_plan"]);
+// Role states side by side: regular (thr_docs), healthy orchestrator (thr_mobile)
+// and conductor (thr_site), failed orchestrator (thr_orch_failed) and conductor
+// (thr_cond_failed), and both roles without a machine (thr_ops, thr_plan).
+const roles = new Map<string, "conductor" | "orchestrator">([
+  ["thr_parent", "conductor"], ["thr_site", "conductor"], ["thr_plan", "conductor"],
+  ["thr_cond_failed", "conductor"], ["thr_mobile", "orchestrator"],
+  ["thr_orch_failed", "orchestrator"], ["thr_ops", "orchestrator"],
+]);
+const rolesRecord = () => Object.fromEntries([...roles].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 const threads = [
   makeSidebarThread({ id: "thr_parent", projectId: "proj_app", title: "Подготовить выпуск", host: laptop }),
   makeSidebarThread({ id: "thr_child", providerId: "acp-agy", environment: makeSidebarEnvironment(), projectId: "proj_app", title: "Проверить на сервере", status: "error", parentThreadId: "thr_parent", host: server }),
   makeSidebarThread({ id: "thr_build", projectId: "proj_app", title: "Собрать приложение", host: server }),
+  makeSidebarThread({ id: "thr_orch_failed", projectId: "proj_app", title: "Разобрать очередь задач", status: "error", host: server }),
+  makeSidebarThread({ id: "thr_cond_failed", projectId: "proj_app", title: "Свести итоги недели", status: "error", host: laptop }),
   makeSidebarThread({ id: "thr_mobile", projectId: "proj_site", title: "Проверить мобильную версию", host: laptop }),
+  makeSidebarThread({ id: "thr_docs", projectId: "proj_site", title: "Обновить документацию", host: laptop }),
   makeSidebarThread({ id: "thr_site", projectId: "proj_site", title: "Обновить сайт", host: server }),
   makeSidebarThread({ id: "thr_plan", projectId: "proj_site", title: "Спланировать релиз", host: null }),
+  makeSidebarThread({ id: "thr_ops", projectId: "proj_site", title: "Координировать проверки", host: null }),
 ];
 const providers = [{
   id: "provider-test", pluginId: "provider-test", displayName: "Synthetic provider", logoUrl: null,
@@ -57,7 +68,7 @@ const restart = app.threadActions.find(action => action.id === "restart-session"
 const RestartDialog = app.appOverlays.find(overlay => overlay.id === "restart-session")!.component;
 // A short synthetic delay keeps the dialog's busy state visible in the preview.
 const settle = (value: unknown) => new Promise<never>(resolve => setTimeout(() => resolve(value as never), 1500));
-const Conductor = app.threadHeaderActions.find(action => action.id === "conductor")!.component;
+const RoleMenu = app.threadHeaderActions.find(action => action.id === "conductor")!.component;
 function Preview() {
   const sdk = useSdk();
   const common = { sdk, navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()) };
@@ -72,11 +83,12 @@ function Preview() {
     <Report />
     <RestartDialog />
     <Toaster theme={document.documentElement.classList.contains("dark") ? "dark" : "light"} position="bottom-center" />
-    <header className="mb-3 flex items-center justify-between border-b p-2">
+    <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b p-2">
       <strong>{threads[1].title}</strong>
       <span className="flex items-center gap-2">
-        <Conductor threadId="thr_parent" projectId="proj_app" isCompactViewport={compact} />
-        <Conductor threadId={selected.id} projectId={selected.projectId} isCompactViewport={compact} />
+        <span data-preview-role="none"><RoleMenu threadId={selected.id} projectId={selected.projectId} isCompactViewport={compact} /></span>
+        <span data-preview-role="orchestrator"><RoleMenu threadId="thr_mobile" projectId="proj_site" isCompactViewport={compact} /></span>
+        <span data-preview-role="conductor"><RoleMenu threadId="thr_parent" projectId="proj_app" isCompactViewport={compact} /></span>
       </span>
       {!foldedHeader && action && <button className="rounded border px-2 py-1" onClick={() => void action.run({ requestRename() {} })}>{action.label}</button>}
       <Menu thread={selected}
@@ -120,11 +132,11 @@ renderSlot({ component: Preview }, {}, {
   rpc: {
     listPreferences: () => ({ preferences: { ...defaultPreferences(), organizationMode: "project" } }),
     setPreference: (input: unknown) => input,
-    listConductors: () => ({ threadIds: [...conductorIds].sort() }),
-    setConductor: (input: unknown) => {
-      const { threadId, conductor } = input as { threadId: string; conductor: boolean };
-      if (conductor) conductorIds.add(threadId); else conductorIds.delete(threadId);
-      return { threadId, conductor, threadIds: [...conductorIds].sort() };
+    listRoles: () => ({ roles: rolesRecord(), threadIds: Object.keys(rolesRecord()) }),
+    setRole: (input: unknown) => {
+      const { threadId, role } = input as { threadId: string; role: "none" | "conductor" | "orchestrator" };
+      if (role === "none") roles.delete(threadId); else roles.set(threadId, role);
+      return { threadId, role, roles: rolesRecord() };
     },
   },
 });

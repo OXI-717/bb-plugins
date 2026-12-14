@@ -1,0 +1,124 @@
+/* Thread role accents. Both keep contrast on light and dark sidebars and stay
+   distinct from each other and from the red error marks:
+   - conductor: calm blue, 4.9:1 on the light sidebar and 6.5:1 on the dark one;
+   - orchestrator: calm teal, 3.6:1 (non-text glyph) on the light sidebar and
+     8.9:1 on the dark one. Its header text uses a darker teal in light mode
+     (5.2:1) so the label also meets the 4.5:1 text minimum.
+   BB's --destructive still wins on a failed thread; see MachineMark. */
+[data-bb-plugin] .session-tree-role-mark,
+.session-tree-role-mark,
+.session-tree-role-toggle,
+.session-tree-role-menu {
+  --session-tree-conductor: light-dark(#2563eb, #60a5fa);
+  --session-tree-orchestrator: light-dark(#0d9488, #2dd4bf);
+  --session-tree-orchestrator-text: light-dark(#0f766e, #2dd4bf);
+}
+
+.session-tree-role-mark[data-thread-role="conductor"] {
+  --session-tree-role: var(--session-tree-conductor);
+  --session-tree-role-tint: 16%;
+}
+
+.session-tree-role-mark[data-thread-role="orchestrator"] {
+  --session-tree-role: var(--session-tree-orchestrator);
+  /* A lighter tint keeps the teal glyph above 3:1 on the light sidebar. */
+  --session-tree-role-tint: 10%;
+}
+
+.session-tree-role-mark {
+  border-radius: 4px;
+  padding: 1px;
+}
+
+.session-tree-role-mark[data-role-state="accent"] {
+  color: var(--session-tree-role);
+  background-color: color-mix(in srgb, var(--session-tree-role) var(--session-tree-role-tint), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--session-tree-role) 55%, transparent);
+}
+
+/* On a failed thread the glyph stays red; a small dot in the role colour keeps the mark. */
+.session-tree-role-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--session-tree-role);
+  box-shadow: 0 0 0 1.5px var(--sidebar, light-dark(#fafafa, #1f1f1f));
+}
+
+.session-tree-role-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 100%;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border, light-dark(#c6c6c6, #555));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.session-tree-role-toggle > svg {
+  flex-shrink: 0;
+}
+
+.session-tree-role-chevron {
+  opacity: 0.7;
+}
+
+.session-tree-role-toggle[data-thread-role="none"] {
+  color: var(--muted-foreground, inherit);
+}
+
+.session-tree-role-toggle[data-thread-role="conductor"] {
+  color: var(--session-tree-conductor);
+  border-color: color-mix(in srgb, var(--session-tree-conductor) 60%, transparent);
+  background-color: color-mix(in srgb, var(--session-tree-conductor) 14%, transparent);
+}
+
+.session-tree-role-toggle[data-thread-role="orchestrator"] {
+  color: var(--session-tree-orchestrator-text);
+  border-color: color-mix(in srgb, var(--session-tree-orchestrator) 60%, transparent);
+  background-color: color-mix(in srgb, var(--session-tree-orchestrator) 10%, transparent);
+}
+
+.session-tree-role-toggle[data-error] {
+  color: var(--destructive, light-dark(#c62828, #f87171));
+  border-color: currentColor;
+}
+
+.session-tree-role-toggle:disabled {
+  opacity: 0.6;
+}
+
+.session-tree-role-toggle:focus-visible {
+  outline: 2px solid var(--ring, currentColor);
+  outline-offset: 1px;
+}
+
+/* Keyed on the glyph itself: the compact sheet's items drop data attributes. */
+.session-tree-role-menu [data-role-glyph="conductor"] {
+  color: var(--session-tree-conductor);
+}
+
+.session-tree-role-menu [data-role-glyph="orchestrator"] {
+  color: var(--session-tree-orchestrator-text);
+}
+
+.session-tree-role-check {
+  margin-left: auto;
+  min-width: 1em;
+  text-align: right;
+}
+
+.session-tree-role-detail {
+  color: var(--muted-foreground, inherit);
+  font-size: 11px;
+}
