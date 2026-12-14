@@ -64,8 +64,8 @@ export class PoolOperations {
       throw new Error("Use Antigravity login in the Pooler UI; local credentials are not imported.");
     }
     if(input.source.kind==='draft'){
-      if(input.provider!=='claude')throw Error('Предварительное добавление пока доступно для Claude.');
-      const account=await this.accounts.addDraft({email:input.source.email,label:input.label??input.source.email,priority:input.priority});
+      if(input.provider!=='claude'&&input.provider!=='codex')throw Error('Предварительное добавление доступно только для Claude и Codex.');
+      const account=await this.accounts.addDraft({provider:input.provider,email:input.source.email,label:input.label??input.source.email,priority:input.priority});
       this.onAccountsChanged();return account;
     }
     if (input.source.kind === "api-key") {
@@ -168,6 +168,7 @@ export class PoolOperations {
   async addCodexOAuth(
     authenticated: CodexDeviceAccount,
     targetAccountId?: string,
+    draftEmail?: string,
   ): Promise<AccountSummary> {
     const secret: AccountSecret = {
       kind: "oauth",
@@ -183,7 +184,8 @@ export class PoolOperations {
           subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100,
         }, secret)
       : await this.hub.replaceAccountAuthorization(targetAccountId,
-          () => this.accounts.replaceCodexAuthorization(targetAccountId, authenticated.accountId, secret));
+          () => this.accounts.replaceCodexAuthorization(targetAccountId, authenticated.accountId, secret,
+            {email: authenticated.email, ...(draftEmail === undefined ? {} : {draftEmail})}));
     if (targetAccountId !== undefined) {
       const quota = this.quotas.get(account.id);
       this.quotas.put({ ...quota, error: null, heldUntil: null });

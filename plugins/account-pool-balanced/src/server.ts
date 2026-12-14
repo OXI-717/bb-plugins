@@ -535,7 +535,11 @@ export function createAccountPoolPlugin(
       },
       now,
       authBaseUrl: options.codexAuthBaseUrl,
-      addAccount: (authenticated, accountId) => operations.addCodexOAuth(authenticated, accountId),
+      draftEmail: async accountId => {
+        const account = await accounts.get(accountId);
+        return account?.provider === "codex" && account.draft ? account.email ?? undefined : undefined;
+      },
+      addAccount: (authenticated, accountId, draftEmail) => operations.addCodexOAuth(authenticated, accountId, draftEmail),
     });
     const grokLogin = new GrokDeviceLogin({
       beforeSpawn: () => hub.assertLoginAllowed("grok"),
