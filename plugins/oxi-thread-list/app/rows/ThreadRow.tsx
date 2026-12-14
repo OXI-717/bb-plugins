@@ -107,6 +107,7 @@ import { SidebarThreadDragChip } from "../dnd/sidebarThreadDragChip.js";
 import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
 import { useSidebarRowHealth } from "./threadHealth.js";
 import { MachineMark } from "./MachineMark.js";
+import { useIsConductor } from "../conductors/ConductorsSync.js";
 import { makeContinueAction } from "./continueThreadAction.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
 import { toThreadActionTarget } from "./threadActionTarget.js";
@@ -400,6 +401,7 @@ function ThreadRowComponent({
   const multiSelection = useMultiSelectionContaining(thread.id);
   const selectionMenu = useThreadSelectionMenu(multiSelection);
   const showProviderIcons = useAtomValue(sidebarShowProviderIconsAtom);
+  const isConductor = useIsConductor(thread.id);
   const rowMetadataEnabled = experimental_useExperiment(
     THREAD_ROW_METADATA_EXPERIMENT,
   );
@@ -776,6 +778,7 @@ function ThreadRowComponent({
                 host={thread.host}
                 ownReason={ownReason}
                 descendantReason={descendantReason}
+                conductor={isConductor}
               />
             )}
             {isEditing ? (
