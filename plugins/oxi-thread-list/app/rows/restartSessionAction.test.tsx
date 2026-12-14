@@ -16,10 +16,13 @@ const label = "Перезапустить сессию";
 
 let clock = 0;
 const sleep = vi.fn(async (ms: number) => { clock += ms; });
+// Unsigned calls never run out of time unless a test expires them.
+const expire = vi.fn((_ms: number) => new Promise<void>(() => {}));
 beforeEach(() => {
   clock = 0;
   sleep.mockClear();
-  setRestartClockForTest({ now: () => clock, sleep });
+  expire.mockReset().mockImplementation(() => new Promise<void>(() => {}));
+  setRestartClockForTest({ now: () => clock, sleep, expire });
 });
 afterEach(() => {
   const cancel = screen.queryByRole("button", { name: "Отмена" });
@@ -251,6 +254,22 @@ it("reports a read failure and a failed recovery prompt distinctly", async () =>
   fireEvent.click(confirmButton());
   await waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringMatching(/восстановления отправить не удалось/)));
   expect(clearContext).toHaveBeenCalledTimes(1);
+});
+
+it("releases the dialog when the recovery prompt never answers", async () => {
+  const warning = vi.spyOn(toast, "warning").mockReturnValue("toast");
+  const { row, get, send } = renderAction("thr_stalled_send");
+  get.mockImplementation(sdkResult(state(row, "idle")));
+  send.mockImplementation(() => new Promise(() => {}));
+  expire.mockImplementation(async () => {});
+  openDialog();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Сразу попросить/ }));
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringMatching(/не подтвердилась вовремя/)));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(expire).toHaveBeenCalledWith(15_000);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(menuItem().hasAttribute("disabled")).toBe(false));
 });
 
 type Mock = ReturnType<typeof vi.fn>;

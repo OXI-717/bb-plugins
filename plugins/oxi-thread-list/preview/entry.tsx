@@ -41,7 +41,7 @@ const Report = app.appOverlays.find(overlay => overlay.id === "executor-admissio
 const restart = app.threadActions.find(action => action.id === "restart-session")!;
 const RestartDialog = app.appOverlays.find(overlay => overlay.id === "restart-session")!.component;
 // A short synthetic delay keeps the dialog's busy state visible in the preview.
-const settle = <T,>(value: T) => new Promise<T>(resolve => setTimeout(() => resolve(value), 1500));
+const settle = (value: unknown) => new Promise<never>(resolve => setTimeout(() => resolve(value as never), 1500));
 function Preview() {
   const sdk = useSdk();
   const common = { sdk, navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()) };
@@ -88,7 +88,7 @@ renderSlot({ component: Preview }, {}, {
         deletedAt: null, archivedAt: null, visibility: "visible", queuedMessageCount: 0,
         runtime: { displayStatus: threadId === "thr_child" ? "error" : "idle" } })(),
       retry: sdkResult({ delivery: "sent" }), send: sdkResult({ delivery: "sent" }),
-      stop: () => settle({ ok: true }), clearContext: () => settle({ ok: true }),
+      stop: () => settle({ ok: true, progress: "complete" }), clearContext: () => settle({ ok: true }),
     },
   },
   pluginId: "oxi-thread-list",

@@ -33,17 +33,20 @@ export type RestartFailure =
   | "clear-failed";
 
 export type RestartOutcome =
-  | { ok: true; recovery: "skipped" | "sent" | "failed" }
+  | { ok: true; recovery: "skipped" | "sent" | "failed" | "unconfirmed" }
   | { ok: false; reason: RestartFailure };
 
 export interface RestartClock {
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** Resolves once a call without an abort signal has run out of time. */
+  expire(ms: number): Promise<void>;
 }
 
 const realClock: RestartClock = {
   now: () => Date.now(),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  expire: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
 let defaultClock = realClock;
 
@@ -129,13 +132,16 @@ async function restart(
     return { ok: false, reason: "clear-failed" };
   }
   if (!recover) return { ok: true, recovery: "skipped" };
+  // `threads.send` takes no abort signal. Bound the wait without resending:
+  // a late answer may still have delivered the prompt.
   try {
-    await sdk.threads.send({
+    const sent = sdk.threads.send({
       threadId,
       mode: "start",
       input: [{ type: "text", text: recoveryPrompt, mentions: [] }],
-    });
-    return { ok: true, recovery: "sent" };
+    }).then(() => "sent" as const);
+    const expired = clock.expire(CALL_TIMEOUT_MS).then(() => "unconfirmed" as const);
+    return { ok: true, recovery: await Promise.race([sent, expired]) };
   } catch {
     return { ok: true, recovery: "failed" };
   }
@@ -177,6 +183,10 @@ export function reportRestartOutcome(outcome: RestartOutcome) {
   }
   if (outcome.recovery === "failed") {
     toast.warning("Сессия перезапущена, контекст очищен. Сообщение для восстановления отправить не удалось.");
+    return;
+  }
+  if (outcome.recovery === "unconfirmed") {
+    toast.warning("Сессия перезапущена, контекст очищен. Отправка сообщения для восстановления не подтвердилась вовремя, проверьте тред.");
     return;
   }
   toast.success(
