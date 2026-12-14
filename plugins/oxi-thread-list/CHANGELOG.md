@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+The conductor highlight in the list and the header **Дирижёр** toggle accent switched from amber to a calm blue, `light-dark(#2563eb, #60a5fa)`, so a conductor stays distinct from red error marks. A failed conductor still keeps the destructive red with a small blue dot.
+
 ## 0.1.4
 
 Threads can be marked as conductors from the thread header's **Дирижёр** toggle or `bb oxi-thread-list conductor set|unset`. A conductor's machine mark turns amber in the list; failures keep their red. Marks are stored in one key and update every window in realtime.
