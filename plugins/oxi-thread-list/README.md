@@ -73,9 +73,9 @@ rows. Restore the previous renderer together with the old tree on rollback.
 
 The open thread's header has a **Дирижёр** toggle. One click marks the thread as
 a conductor, another removes the mark; the title is never changed. In the list a
-conductor's machine mark turns amber, and a conductor without a machine mark
-shows an amber crown in the same place. A failed or stopped conductor keeps the
-destructive red, with a small amber dot, so a failure is never masked. Provider
+conductor's machine mark turns blue, and a conductor without a machine mark
+shows a blue crown in the same place. A failed or stopped conductor keeps the
+destructive red, with a small blue dot, so a failure is never masked. Provider
 icons stay as they are.
 
 All conductor thread ids are stored in one plugin key and loaded with one

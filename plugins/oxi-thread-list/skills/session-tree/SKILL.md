@@ -20,7 +20,7 @@ A child on a different host stays under its parent.
 The first load imports native settings once through supported RPC and keeps the
 native provider unchanged. Read README.md for import failure and fallback details.
 
-Conductor marks highlight a thread's machine mark in amber and appear as the
+Conductor marks highlight a thread's machine mark in blue and appear as the
 **Дирижёр** header toggle. `bb oxi-thread-list conductor list --json` returns
 `{"threadIds": [...]}` without changing anything. `conductor set <threadId>`
 and `conductor unset <threadId>` are idempotent, accept `--json` and update every
