@@ -4,6 +4,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { conductorHeaderAction } from "./app/conductors/ConductorHeaderAction.js";
+import { ConductorsSync } from "./app/conductors/ConductorsSync.js";
 import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
@@ -22,6 +24,7 @@ function ThreadList({
     <CompactViewportOverrideProvider isCompactViewport={isCompactViewport}>
       <TooltipProvider>
         <PreferencesSync />
+        <ConductorsSync />
         <ThreadSelectionProvider activeThreadId={activeThreadId}>
           <ProjectList
             activeThreadId={activeThreadId}
@@ -32,6 +35,17 @@ function ThreadList({
     </CompactViewportOverrideProvider>
   );
 }
+
+/**
+ * The thread header component slot. bb still collects and renders it, but
+ * newer SDK typings only describe button-style header actions, so register it
+ * only where the host provides it.
+ */
+type HeaderActionSlot = {
+  experimental_threadHeaderAction?: (
+    registration: typeof conductorHeaderAction,
+  ) => void;
+};
 
 export default definePluginApp((app) => {
   app.slots.experimental_threadList({
@@ -45,4 +59,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadAction(continueHeaderAction);
   app.slots.experimental_threadAction(admissionCheck);
   app.slots.experimental_appOverlay({ id: "executor-admission", component: AdmissionReport });
+  (app.slots as HeaderActionSlot).experimental_threadHeaderAction?.(
+    conductorHeaderAction,
+  );
 });

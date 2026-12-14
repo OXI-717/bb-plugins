@@ -1,6 +1,6 @@
 ---
 name: session-tree
-description: Inspect or adjust OXI Session Tree's optional machine groups inside projects, per-project overrides and saved collapse state.
+description: Inspect or adjust OXI Session Tree's optional machine groups inside projects, per-project overrides, saved collapse state and conductor thread marks.
 ---
 
 Use `bb oxi-thread-list prefs list --json` to inspect this sidebar provider.
@@ -19,3 +19,9 @@ A child on a different host stays under its parent.
 
 The first load imports native settings once through supported RPC and keeps the
 native provider unchanged. Read README.md for import failure and fallback details.
+
+Conductor marks highlight a thread's machine mark in amber and appear as the
+**Дирижёр** header toggle. `bb oxi-thread-list conductor list --json` returns
+`{"threadIds": [...]}` without changing anything. `conductor set <threadId>`
+and `conductor unset <threadId>` are idempotent, accept `--json` and update every
+open window. Read the list back after a change.

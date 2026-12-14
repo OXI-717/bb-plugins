@@ -15,6 +15,7 @@ import {
   type RenderSlotOptions,
 } from "@get-bb/plugin-sdk/testing/app";
 import { makePluginProject, listViewport, makeSidebarThread } from "./app/model/fixtures.js";
+import { resetConductorsSyncForTest } from "./app/conductors/conductors-sync.js";
 import {
   resetPreferencesSyncForTest,
   setPreferencesMirrorStorageForTest,
@@ -128,6 +129,7 @@ function renderList(
         preferences: { ...defaultPreferences(), ...preferences },
       }),
       setPreference: (input: unknown) => input,
+      listConductors: () => ({ threadIds: ["thr_parent"] }),
     },
     ...options,
   });
@@ -150,6 +152,7 @@ function threadIds(): string[] {
 afterEach(() => {
   cleanup();
   resetPreferencesSyncForTest();
+  resetConductorsSyncForTest();
   setPreferencesMirrorStorageForTest(undefined);
 });
 
@@ -168,12 +171,38 @@ describe("thread-list plugin", () => {
     expect(threadIds()).toEqual([]);
   });
 
+  it("marks conductor rows from one list call and follows the realtime signal", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const slot = renderList({ organizationMode: "chronological" });
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll('[data-conductor="true"]'),
+      ).toHaveLength(1),
+    );
+    const parentRow = document
+      .querySelector('[data-sidebar-thread-id="thr_parent"]')
+      ?.closest("[data-sidebar-rename-row]");
+    expect(parentRow?.querySelector('[data-conductor="true"]')).not.toBeNull();
+    await slot.behavior.emitRealtime("conductors", {
+      threadIds: ["thr_later", "thr_pinned"],
+      origin: null,
+    });
+    expect(document.querySelectorAll('[data-conductor="true"]')).toHaveLength(2);
+    expect(parentRow?.querySelector("[data-conductor]")).toBeNull();
+    expect(
+      slot.inspection.rpcCalls.filter((call) => call.method === "listConductors"),
+    ).toHaveLength(1);
+  });
+
   it("renders pinned, custom sections, and loose threads in chronological mode", async () => {
     setPreferencesMirrorStorageForTest(null);
     const { rpcCalls } = renderList({ organizationMode: "chronological" });
 
     await screen.findByText("Pinned thread");
-    expect(rpcCalls.map((call) => call.method)).toEqual(["listPreferences"]);
+    expect(rpcCalls.map((call) => call.method)).toEqual([
+      "listPreferences",
+      "listConductors",
+    ]);
     expect(sectionHeaders()).toEqual(["Pinned", "Later", "Review", "Threads"]);
     expect(threadIds()).toEqual([
       "thr_pinned",

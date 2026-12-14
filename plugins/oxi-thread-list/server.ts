@@ -20,6 +20,14 @@ import {
   type PreferenceValue,
   type PreferenceValues,
 } from "./shared/preferences.js";
+import {
+  CONDUCTORS_CHANGED_CHANNEL,
+  CONDUCTORS_KV_KEY,
+  CONDUCTORS_MAX_COUNT,
+  normalizeConductorIds,
+  parseStoredConductors,
+  threadIdSchema,
+} from "./shared/conductors.js";
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -54,6 +62,26 @@ export const threadListRpcContract = defineRpcContract({
   resetPreference: {
     input: z.object({ key: preferenceKeySchema }).strict(),
     output: z.object({ key: preferenceKeySchema, value: z.unknown() }).strict(),
+  },
+  listConductors: {
+    input: z.null(),
+    output: z.object({ threadIds: z.array(z.string()) }).strict(),
+  },
+  setConductor: {
+    input: z
+      .object({
+        threadId: threadIdSchema,
+        conductor: z.boolean(),
+        origin: z.string().min(1).optional(),
+      })
+      .strict(),
+    output: z
+      .object({
+        threadId: z.string(),
+        conductor: z.boolean(),
+        threadIds: z.array(z.string()),
+      })
+      .strict(),
   },
 });
 
@@ -117,6 +145,66 @@ export function createPreferenceStore(bb: BbPluginApi) {
   }
 
   return { read, readAll, write, reset };
+}
+
+export class ConductorLimitError extends Error {
+  constructor() {
+    super(`At most ${CONDUCTORS_MAX_COUNT} conductor threads can be marked`);
+    this.name = "ConductorLimitError";
+  }
+}
+
+/**
+ * Conductor thread ids live in one KV key, so the sidebar reads them with one
+ * call and every change broadcasts the whole list. Writes run one at a time:
+ * each is a read-modify-write of the same key.
+ */
+export function createConductorStore(bb: BbPluginApi) {
+  let queue: Promise<unknown> = Promise.resolve();
+
+  function serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = queue.then(task, task);
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async function list(): Promise<string[]> {
+    const stored = await bb.storage.kv.get<unknown>(CONDUCTORS_KV_KEY);
+    const parsed = parseStoredConductors(stored);
+    if (!parsed.valid) {
+      bb.log.warn(
+        `stored conductor threads are invalid (${parsed.message}); keeping the valid ids`,
+      );
+    }
+    return parsed.threadIds;
+  }
+
+  function set(
+    threadId: string,
+    conductor: boolean,
+    origin: string | null,
+  ): Promise<string[]> {
+    const id = threadIdSchema.parse(threadId);
+    return serialize(async () => {
+      const current = await list();
+      const has = current.includes(id);
+      if (has === conductor) return current;
+      if (conductor && current.length >= CONDUCTORS_MAX_COUNT) {
+        throw new ConductorLimitError();
+      }
+      const next = conductor
+        ? normalizeConductorIds([...current, id])
+        : current.filter((candidate) => candidate !== id);
+      await bb.storage.kv.set(CONDUCTORS_KV_KEY, next);
+      bb.realtime.publish(CONDUCTORS_CHANGED_CHANNEL, {
+        threadIds: next,
+        origin,
+      });
+      return next;
+    });
+  }
+
+  return { list, set };
 }
 
 export class PreferenceValidationError extends Error {
@@ -214,6 +302,15 @@ function requireCliPreferenceKey(raw: string): PreferenceKey {
   });
 }
 
+function requireCliThreadId(raw: string): string {
+  const parsed = threadIdSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  throw new PluginCliError(`Invalid thread id: ${JSON.stringify(raw)}`, {
+    code: "invalid_thread_id",
+    hint: "Pass a thread id such as the one shown by `bb thread list`.",
+  });
+}
+
 const JSON_OPTION = {
   type: "boolean",
   description: "Emit machine-readable JSON",
@@ -222,6 +319,7 @@ const JSON_OPTION = {
 export default async function threadListPlugin(bb: BbPluginApi) {
   await importNativePreferences(bb);
   const store = createPreferenceStore(bb);
+  const conductors = createConductorStore(bb);
 
   bb.rpc.register(threadListRpcContract, {
     async listPreferences() {
@@ -233,16 +331,79 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     async resetPreference({ key }) {
       return { key, value: await store.reset(key) };
     },
+    async listConductors() {
+      return { threadIds: await conductors.list() };
+    },
+    async setConductor({ threadId, conductor, origin }) {
+      const threadIds = await conductors.set(threadId, conductor, origin ?? null);
+      return { threadId, conductor, threadIds };
+    },
   });
+
+  function conductorCommand(conductor: boolean) {
+    return cliCommand({
+      summary: conductor
+        ? "Mark a thread as a conductor thread"
+        : "Remove a thread's conductor mark",
+      description: conductor
+        ? "Idempotent. The sidebar and thread header update in every open window."
+        : "Idempotent. Unmarking a thread that is not a conductor succeeds.",
+      positionals: [
+        { name: "threadId", description: "Thread id", required: true },
+      ],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const threadId = requireCliThreadId(input.positionals.threadId);
+        let threadIds: string[];
+        try {
+          threadIds = await conductors.set(threadId, conductor, null);
+        } catch (error) {
+          if (error instanceof ConductorLimitError) {
+            throw new PluginCliError(error.message, {
+              code: "conductor_limit",
+              hint: "Unset conductor threads you no longer need.",
+            });
+          }
+          throw error;
+        }
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ threadId, conductor, threadIds })
+            : `${threadId} is ${conductor ? "a" : "not a"} conductor thread.`,
+        };
+      },
+    });
+  }
 
   bb.cli.register(
     defineCli({
       name: bb.pluginId,
       summary:
-        "Inspect and change the sidebar thread list's layout preferences",
+        "Inspect and change the sidebar thread list's layout preferences and conductor threads",
       description:
-        "Organization mode, sort, section order, hidden groups, and collapsed groups for bb's sidebar thread list. Values are JSON; a bare word is read as a string.",
+        "Organization mode, sort, section order, hidden groups, and collapsed groups for bb's sidebar thread list. Values are JSON; a bare word is read as a string. Conductor threads are marked in the thread header and highlighted in the list.",
       commands: {
+        "conductor list": cliCommand({
+          summary: "List conductor thread ids",
+          description: 'Read-only. --json prints {"threadIds": [...]}.',
+          options: { json: JSON_OPTION },
+          async run(input) {
+            const threadIds = await conductors.list();
+            if (input.options.json) {
+              return { exitCode: 0, stdout: JSON.stringify({ threadIds }) };
+            }
+            return {
+              exitCode: 0,
+              stdout:
+                threadIds.length === 0
+                  ? "No conductor threads are marked."
+                  : threadIds.join("\n"),
+            };
+          },
+        }),
+        "conductor set": conductorCommand(true),
+        "conductor unset": conductorCommand(false),
         "prefs list": cliCommand({
           summary: "List every preference and its current value",
           options: { json: JSON_OPTION },

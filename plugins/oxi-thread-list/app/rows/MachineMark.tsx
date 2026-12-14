@@ -5,6 +5,7 @@ import {
   type PluginBrowserBbSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
+import "../conductors/conductor.css";
 import type { ThreadHealthReason } from "./threadHealth.js";
 
 const roleSchema = z.object({
@@ -110,16 +111,21 @@ const paths = {
     "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0ZM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0",
   error: "M12 3L2 20h20z M12 9v5m0 2v1",
   "manual-stop": "M5 5h14v14H5z",
+  conductor: "M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z",
 };
+const CONDUCTOR_LABEL = "Дирижёр";
 
 export function MachineMark({
   host,
   ownReason,
   descendantReason,
+  conductor = false,
 }: {
   host: PluginSidebarThread["host"];
   ownReason: ThreadHealthReason;
   descendantReason: ThreadHealthReason;
+  /** Accent the mark; a failure keeps its red so it is never masked. */
+  conductor?: boolean;
 }) {
   const sdk = useSdk();
   let store = stores.get(sdk);
@@ -135,7 +141,7 @@ export function MachineMark({
   const reason = ownReason ?? descendantReason;
   let icon: keyof typeof paths | null = reason;
   let machineLabel: string | null = null;
-  let color = "var(--destructive)";
+  let color: string | undefined = "var(--destructive)";
   if (host && config?.enabled) {
     const role = Object.hasOwn(config.hosts, host.id)
       ? config.hosts[host.id]
@@ -145,9 +151,15 @@ export function MachineMark({
     machineLabel = `${kinds[kind]} · ${host.name}`;
     if (!reason) color = "var(--muted-foreground)";
   }
+  if (conductor && !reason) {
+    icon ??= "conductor";
+    // The accent colour comes from the stylesheet so it follows the theme.
+    color = undefined;
+  }
   if (!icon) return null;
   const labels = { error: "Ошибка", "manual-stop": "Остановлена вручную" };
   const label = [
+    conductor && CONDUCTOR_LABEL,
     machineLabel,
     ownReason && labels[ownReason],
     descendantReason && "Есть упавшие или остановленные дочерние сессии",
@@ -160,8 +172,13 @@ export function MachineMark({
       aria-label={label}
       title={label}
       data-thread-health={reason ?? undefined}
-      className="pointer-events-auto relative mr-1.5 inline-flex size-4 shrink-0"
-      style={{ color }}
+      data-conductor={conductor ? "true" : undefined}
+      data-conductor-state={conductor ? (reason ? "alert" : "accent") : undefined}
+      className={
+        "pointer-events-auto relative mr-1.5 inline-flex size-4 shrink-0" +
+        (conductor ? " session-tree-conductor-mark" : "")
+      }
+      style={color === undefined ? undefined : { color }}
     >
       <svg
         data-machine-glyph={icon}
@@ -175,6 +192,9 @@ export function MachineMark({
       >
         <path d={paths[icon]} />
       </svg>
+      {conductor && reason ? (
+        <span data-conductor-dot="" className="session-tree-conductor-dot" />
+      ) : null}
     </span>
   );
 }

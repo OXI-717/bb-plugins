@@ -57,6 +57,20 @@ plugins, keep the settings service and editor available. Disable the previous
 sidebar content script and its overlay controller when switching to native
 rows. Restore the previous renderer together with the old tree on rollback.
 
+## Conductor threads
+
+The open thread's header has a **Дирижёр** toggle. One click marks the thread as
+a conductor, another removes the mark; the title is never changed. In the list a
+conductor's machine mark turns amber, and a conductor without a machine mark
+shows an amber crown in the same place. A failed or stopped conductor keeps the
+destructive red, with a small amber dot, so a failure is never masked. Provider
+icons stay as they are.
+
+All conductor thread ids are stored in one plugin key and loaded with one
+`listConductors` call per window. Every change publishes the whole list on the
+`conductors` realtime channel, so the sidebar, headers and other windows update
+without reloading or per-row requests. Writes are serialized on the server.
+
 ## CLI
 
 `bb oxi-thread-list prefs list --json` lists the current preferences.
@@ -65,6 +79,16 @@ rows. Restore the previous renderer together with the old tree on rollback.
 - `projectMachineOverrides`: object mapping project IDs to `machines` or `plain`;
   absence means inherit. Example: `{"proj_demo":"plain"}`.
 - `collapsedProjectMachines`: internal list of structured project/host keys.
+
+Conductor marks:
+
+- `bb oxi-thread-list conductor list --json` prints `{"threadIds": [...]}`.
+  It is read-only; without `--json` it prints one id per line.
+- `bb oxi-thread-list conductor set <threadId> --json` and
+  `... conductor unset <threadId> --json` are idempotent and print
+  `{"threadId": "...", "conductor": true|false, "threadIds": [...]}`.
+
+The `listConductors` and `setConductor` RPC methods return the same shapes.
 
 Other preference keys follow the bundled list contract. Resetting the new keys
 does not change native settings or thread data. The plugin does not create,

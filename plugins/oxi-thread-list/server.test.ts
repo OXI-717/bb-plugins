@@ -381,3 +381,233 @@ it("validates lifecycle selection through CLI and RPC and broadcasts it", async 
     payload: { key: "threadLifecycles", value: ["archived"], origin: null },
   });
 });
+
+describe("conductor threads", () => {
+  it("lists nothing on a fresh install and persists set/unset idempotently in one KV key", async () => {
+    const { bb, harness } = setup();
+    await plugin(bb);
+    await expect(
+      harness.behavior.callRpc("listConductors", null),
+    ).resolves.toEqual({ threadIds: [] });
+
+    await expect(
+      harness.behavior.callRpc("setConductor", {
+        threadId: "thr_cond_2",
+        conductor: true,
+        origin: "window-a",
+      }),
+    ).resolves.toEqual({
+      threadId: "thr_cond_2",
+      conductor: true,
+      threadIds: ["thr_cond_2"],
+    });
+    await harness.behavior.callRpc("setConductor", {
+      threadId: "thr_cond_1",
+      conductor: true,
+    });
+    await expect(
+      harness.behavior.callRpc("setConductor", {
+        threadId: "thr_cond_1",
+        conductor: true,
+      }),
+    ).resolves.toEqual({
+      threadId: "thr_cond_1",
+      conductor: true,
+      threadIds: ["thr_cond_1", "thr_cond_2"],
+    });
+    await expect(bb.storage.kv.get("conductors:v1")).resolves.toEqual([
+      "thr_cond_1",
+      "thr_cond_2",
+    ]);
+
+    await expect(
+      harness.behavior.callRpc("setConductor", {
+        threadId: "thr_cond_2",
+        conductor: false,
+      }),
+    ).resolves.toEqual({
+      threadId: "thr_cond_2",
+      conductor: false,
+      threadIds: ["thr_cond_1"],
+    });
+    await expect(
+      harness.behavior.callRpc("setConductor", {
+        threadId: "thr_regular_2",
+        conductor: false,
+      }),
+    ).resolves.toEqual({
+      threadId: "thr_regular_2",
+      conductor: false,
+      threadIds: ["thr_cond_1"],
+    });
+    await expect(
+      harness.behavior.callRpc("listConductors", null),
+    ).resolves.toEqual({ threadIds: ["thr_cond_1"] });
+
+    // Only real changes broadcast, each with the full list and its origin.
+    expect(
+      harness.realtimeSignals.filter((signal) => signal.channel === "conductors"),
+    ).toEqual([
+      {
+        channel: "conductors",
+        payload: { threadIds: ["thr_cond_2"], origin: "window-a" },
+      },
+      {
+        channel: "conductors",
+        payload: { threadIds: ["thr_cond_1", "thr_cond_2"], origin: null },
+      },
+      {
+        channel: "conductors",
+        payload: { threadIds: ["thr_cond_1"], origin: null },
+      },
+    ]);
+  });
+
+  it("keeps every write when set and unset calls race", async () => {
+    const { bb, harness } = setup();
+    await plugin(bb);
+    await harness.behavior.callRpc("setConductor", {
+      threadId: "thr_cond_old",
+      conductor: true,
+    });
+    const ids = Array.from({ length: 12 }, (_, index) => `thr_cond_${index}`);
+    await Promise.all([
+      ...ids.map((threadId) =>
+        harness.behavior.callRpc("setConductor", { threadId, conductor: true }),
+      ),
+      harness.behavior.callRpc("setConductor", {
+        threadId: "thr_cond_old",
+        conductor: false,
+      }),
+    ]);
+    const listed = (await harness.behavior.callRpc("listConductors", null)) as {
+      threadIds: string[];
+    };
+    expect(listed.threadIds).toEqual([...ids].sort());
+  });
+
+  it("reads corrupt storage without failing and drops only the invalid ids", async () => {
+    const corrupt = setup();
+    await corrupt.bb.storage.kv.set("conductors:v1", { not: "a list" });
+    await plugin(corrupt.bb);
+    await expect(
+      corrupt.harness.behavior.callRpc("listConductors", null),
+    ).resolves.toEqual({ threadIds: [] });
+    await expect(
+      corrupt.harness.behavior.callRpc("setConductor", {
+        threadId: "thr_cond_1",
+        conductor: true,
+      }),
+    ).resolves.toMatchObject({ threadIds: ["thr_cond_1"] });
+
+    const mixed = setup();
+    await mixed.bb.storage.kv.set("conductors:v1", [
+      "thr_cond_b",
+      42,
+      "",
+      "has space",
+      "thr_cond_a",
+      "thr_cond_b",
+    ]);
+    await plugin(mixed.bb);
+    await expect(
+      mixed.harness.behavior.callRpc("listConductors", null),
+    ).resolves.toEqual({ threadIds: ["thr_cond_a", "thr_cond_b"] });
+  });
+
+  it("rejects invalid thread ids and leaves storage alone", async () => {
+    const { bb, harness } = setup();
+    await plugin(bb);
+    for (const threadId of ["", "thr bad", "thr\u0000bad", "x".repeat(257)]) {
+      await expect(
+        harness.behavior.callRpc("setConductor", { threadId, conductor: true }),
+      ).rejects.toThrow();
+    }
+    await expect(bb.storage.kv.get("conductors:v1")).resolves.toBeUndefined();
+    expect(
+      harness.realtimeSignals.filter((signal) => signal.channel === "conductors"),
+    ).toEqual([]);
+  });
+
+  it("lists, sets, and unsets through the CLI with the documented JSON shape", async () => {
+    const { bb, harness } = setup();
+    await plugin(bb);
+
+    const empty = await harness.behavior.runCli(["conductor", "list", "--json"]);
+    expect(empty.exitCode).toBe(0);
+    expect(JSON.parse(empty.stdout)).toEqual({ threadIds: [] });
+    const emptyText = await harness.behavior.runCli(["conductor", "list"]);
+    expect(emptyText.stdout).toBe("No conductor threads are marked.");
+
+    const set = await harness.behavior.runCli([
+      "conductor",
+      "set",
+      "thr_cond_1",
+      "--json",
+    ]);
+    expect(set.exitCode).toBe(0);
+    expect(JSON.parse(set.stdout)).toEqual({
+      threadId: "thr_cond_1",
+      conductor: true,
+      threadIds: ["thr_cond_1"],
+    });
+    const again = await harness.behavior.runCli([
+      "conductor",
+      "set",
+      "thr_cond_1",
+    ]);
+    expect(again.exitCode).toBe(0);
+    expect(again.stdout).toBe("thr_cond_1 is a conductor thread.");
+    await harness.behavior.runCli(["conductor", "set", "thr_cond_2"]);
+
+    const listed = await harness.behavior.runCli(["conductor", "list", "--json"]);
+    expect(JSON.parse(listed.stdout)).toEqual({
+      threadIds: ["thr_cond_1", "thr_cond_2"],
+    });
+    const listedText = await harness.behavior.runCli(["conductor", "list"]);
+    expect(listedText.stdout).toBe("thr_cond_1\nthr_cond_2");
+
+    const unset = await harness.behavior.runCli([
+      "conductor",
+      "unset",
+      "thr_cond_1",
+      "--json",
+    ]);
+    expect(JSON.parse(unset.stdout)).toEqual({
+      threadId: "thr_cond_1",
+      conductor: false,
+      threadIds: ["thr_cond_2"],
+    });
+    const unsetText = await harness.behavior.runCli([
+      "conductor",
+      "unset",
+      "thr_cond_1",
+    ]);
+    expect(unsetText.stdout).toBe("thr_cond_1 is not a conductor thread.");
+    expect(
+      harness.realtimeSignals.filter((signal) => signal.channel === "conductors"),
+    ).toEqual([
+      { channel: "conductors", payload: { threadIds: ["thr_cond_1"], origin: null } },
+      {
+        channel: "conductors",
+        payload: { threadIds: ["thr_cond_1", "thr_cond_2"], origin: null },
+      },
+      { channel: "conductors", payload: { threadIds: ["thr_cond_2"], origin: null } },
+    ]);
+
+    const bad = await harness.behavior.runCli([
+      "conductor",
+      "set",
+      "thr bad",
+      "--json",
+    ]);
+    expect(bad.exitCode).not.toBe(0);
+    expect(JSON.parse(bad.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "invalid_thread_id" },
+    });
+    await expect(bb.storage.kv.get("conductors:v1")).resolves.toEqual([
+      "thr_cond_2",
+    ]);
+  });
+});
