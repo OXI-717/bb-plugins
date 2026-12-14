@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.134
+
+- Ask VPN Guard `networkDecisionV4` first for native admissions (#399). Skip Pooler's own enrollment lookup only when V4 reports `hostConfirmed` for a decision made after Guard's machine-list read in the same check. Otherwise, including `outside_scope`, `observe` and other decisions made before that read, check enrollment after the decision; a missing host still wins over a Guard denial.
+- Keep compatibility with older VPN Guard versions (#399). Without V4 the original order applies: enrollment, then V3, then V2. A missing V4 is remembered for 60 seconds; permissions are never cached.
+- Share in-flight enrollment lookups between concurrent native checks (#399). A completed machine list is never reused.
+- Add Guard stage timings (`guardTimings`) and the lookup owner (`hostLookup`) with the check ID to the debug diagnostic for failed checks and for allowed checks slower than 1 second (#399).
+
 ## 0.4.133
 
 - Prepare Codex accounts before sign-in, as Claude accounts already can (#394). A draft has no secret, never routes and cannot be enabled before sign-in. CLI: `bb pool account add --provider <claude|codex> --draft --email <email>`.

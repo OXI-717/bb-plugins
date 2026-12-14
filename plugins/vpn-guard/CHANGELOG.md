@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.1.32
+
+- Share one in-progress machine-list read and one `readState` per host between concurrent admissions: native V3/V4, `message.dispatch`, V2 and status (#399). A check joins only a read of the same policy generation that started at most 250 ms earlier and runs at least as long as its own budget.
+- Never keep a completed read, evidence or decision (#399). The next check after a finished read reads again. Every check judges evidence freshness itself and keeps its own budget and cancellation; a cancelled check never cancels the others. A shared read is cancelled and settled when its last caller leaves, on its own deadline or on plugin disposal, even if the SDK ignores the abort signal.
+- Add `networkDecisionV4`: the V3 decision plus optional `hostConfirmed` and `timings` (#399). `hostConfirmed: true` appears only when the check's own machine-list read saw the host connected. `timings` holds monotonic durations for pool policy, machine list, the `readState` round trip and `readState` execution on the target host, and marks which reads were joined. On timeout or cancellation the measured stages, `stageAtTimeout` and `stageElapsedMs` are kept and `hostConfirmed` is never reported. Admissions slower than 1 second log these timings at debug level with the check ID, without the host ID or evidence.
+- Compatibility: `networkDecisionV3` and V2 keep their exact shapes. `readState` reports optional host-side execution time; older host workers omit it (reported as `null`) and older servers strip it.
