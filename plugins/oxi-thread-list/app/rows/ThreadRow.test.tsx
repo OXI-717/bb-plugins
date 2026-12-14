@@ -48,6 +48,10 @@ import {
   resetPreferencesSyncForTest,
 } from "../preferences/preferences-sync.js";
 import {
+  resetConductorsSyncForTest,
+  setConductorsForTest,
+} from "../conductors/conductors-sync.js";
+import {
   CustomizeRowActionsContext,
   ThreadRowActionsCustomizingContext,
 } from "../list/customizeRowActionsContext.js";
@@ -396,6 +400,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetSidebarTitleDoubleClickForTest();
   resetPreferencesSyncForTest();
+  resetConductorsSyncForTest();
 });
 
 describe("ThreadRow", () => {
@@ -1996,5 +2001,139 @@ describe("native machine and health marks", () => {
         types: ["turn/started", "system/thread/interrupted"],
       }),
     );
+  });
+  describe("conductor threads", () => {
+    const machineConfig = () =>
+      vi.fn().mockResolvedValue({
+        config: {
+          enabled: true,
+          hosts: { [host.id]: { kind: "primary" } },
+        },
+      });
+
+    it("keeps a regular thread's machine mark grey and unmarked", async () => {
+      renderThreadRow({
+        thread: createThread({ id: "thr_regular_2", host }),
+        sdk: { plugins: { callRpc: machineConfig() } },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Основной сервер · Example",
+      });
+      expect(mark.style.color).toBe("var(--muted-foreground)");
+      expect(mark.getAttribute("data-conductor")).toBeNull();
+    });
+
+    it("paints a healthy conductor's machine glyph in the accent and leaves the provider icon alone", async () => {
+      setConductorsForTest(["thr_cond_1"]);
+      const provider = {
+        id: "provider-test",
+        pluginId: "provider-test",
+        displayName: "Test Provider",
+        logoUrl: "/provider-test.svg",
+        available: true,
+        maintenance: { health: false, usage: false, installation: false },
+        capabilities: {
+          supportsThreadArchive: true,
+          supportsThreadRename: true,
+          supportsServiceTier: false,
+          supportsNativeUserQuestion: false,
+          supportsFork: true,
+          supportsSessionRewind: false,
+          modelCatalogScope: "workspace",
+          permissionModes: ["accept-edits", "auto", "full"],
+        },
+        composerActions: [],
+        completedTurnDisplay: "collapse",
+      } satisfies PluginProvidersState["providers"][number];
+      const slot = renderThreadRow({
+        thread: createThread({ id: "thr_cond_1", host }),
+        providers: [provider],
+        sdk: { plugins: { callRpc: machineConfig() } },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Дирижёр · Основной сервер · Example",
+      });
+      expect(mark.getAttribute("data-conductor")).toBe("true");
+      expect(mark.getAttribute("data-conductor-state")).toBe("accent");
+      expect(mark.style.color).toBe("");
+      expect(mark.title).toBe("Дирижёр · Основной сервер · Example");
+      expect(
+        mark.querySelector("svg")?.getAttribute("data-machine-glyph"),
+      ).toBe("server");
+
+      const providerMark = screen.getByRole("img", { name: "Test Provider" });
+      expect(providerMark.getAttribute("data-conductor")).toBeNull();
+      expect(providerMark.className).not.toMatch(/conductor/);
+      expect(slot.container.querySelectorAll("[data-conductor]")).toHaveLength(1);
+    });
+
+    it("keeps the destructive red on a failed conductor and names both", async () => {
+      setConductorsForTest(["thr_cond_1"]);
+      renderThreadRow({
+        thread: createThread({ id: "thr_cond_1", host, status: "error" }),
+        sdk: {
+          plugins: { callRpc: machineConfig() },
+          threads: { events: { list: vi.fn().mockResolvedValue([]) } },
+        },
+      });
+      const mark = await screen.findByRole("img", {
+        name: "Дирижёр · Основной сервер · Example · Ошибка",
+      });
+      expect(mark.style.color).toBe("var(--destructive)");
+      expect(mark.getAttribute("data-conductor")).toBe("true");
+      expect(mark.getAttribute("data-conductor-state")).toBe("alert");
+      expect(mark.querySelector("[data-conductor-dot]")).not.toBeNull();
+    });
+
+    it("keeps the red for a conductor with failed children when machine marks are off", () => {
+      setConductorsForTest(["thr_cond_1"]);
+      renderThreadRow({
+        thread: createThread({ id: "thr_cond_1", status: "error" }),
+        options: {
+          ...collapsed,
+          childActivity: { ...collapsed.childActivity, threadIds: [child.id] },
+        },
+        unmountedThreads: [{ ...child, parentThreadId: "thr_cond_1", status: "error" }],
+        sdk: { threads: { events: { list: vi.fn().mockResolvedValue([]) } } },
+      });
+      const mark = screen.getByRole("img", {
+        name: "Дирижёр · Ошибка · Есть упавшие или остановленные дочерние сессии",
+      });
+      expect(mark.style.color).toBe("var(--destructive)");
+      expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
+        "error",
+      );
+    });
+
+    it("shows the conductor glyph when no machine mark would render", () => {
+      setConductorsForTest(["thr_cond_1"]);
+      renderThreadRow({ thread: createThread({ id: "thr_cond_1" }) });
+      const mark = screen.getByRole("img", { name: "Дирижёр" });
+      expect(mark.title).toBe("Дирижёр");
+      expect(mark.getAttribute("data-conductor")).toBe("true");
+      expect(mark.getAttribute("data-conductor-state")).toBe("accent");
+      expect(mark.querySelector("svg")?.getAttribute("data-machine-glyph")).toBe(
+        "conductor",
+      );
+    });
+
+    it("follows the shared conductor list without any per-row request", async () => {
+      const callRpc = machineConfig();
+      const slot = renderThreadRow({
+        thread: createThread({ id: "thr_cond_1", host }),
+        siblings: [createThread({ id: "thr_regular_2", host })],
+        sdk: { plugins: { callRpc } },
+      });
+      await screen.findAllByRole("img", { name: "Основной сервер · Example" });
+      act(() => setConductorsForTest(["thr_cond_1"]));
+      expect(
+        screen.getByRole("img", { name: "Дирижёр · Основной сервер · Example" }),
+      ).toBeDefined();
+      expect(slot.container.querySelectorAll('[data-conductor="true"]')).toHaveLength(1);
+      act(() => setConductorsForTest([]));
+      expect(slot.container.querySelector("[data-conductor]")).toBeNull();
+      expect(slot.inspection.rpcCalls).toEqual([]);
+      expect(callRpc).toHaveBeenCalledTimes(1);
+    });
   });
 });
