@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+The orchestrator's starting prompt no longer assumes a single level under a conductor. It describes both ways of working: under a parent conductor, taking tasks from it and reporting back with verifiable results, or on its own, working directly with the owner in plain language and asking questions through a choice card. The shared duties stay the same in both modes.
+
+The header role menu locks role changes while a role prompt is being sent, including **Назначить … и отправить промпт**, so reopening the menu mid-send can no longer change the role in parallel.
+
 ## 0.1.6
 
 Threads now have three roles: **Обычная**, **Оркестратор** and **Дирижёр**. The thread header's compact role menu replaces the **Дирижёр** toggle; choosing a role never sends a message. An orchestrator's machine mark is a calm teal, `light-dark(#0d9488, #2dd4bf)`, with a hub-and-nodes glyph when no machine mark applies; conductors keep the blue and the crown. A failed thread keeps the destructive red with a dot in its role colour.

@@ -212,6 +212,55 @@ describe("thread role header menu", () => {
     expect(setRoleCalls(slot)).toEqual([]);
   });
 
+  it("locks role changes while the role prompt is being sent", async () => {
+    vi.spyOn(toast, "success").mockImplementation(() => "");
+    let finish!: (value: unknown) => void;
+    const send = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    const { slot } = renderHeaders(serverRpc({}), { send });
+    await waitFor(() => expect(trigger("thr_regular_2").disabled).toBe(false));
+    await openMenu("thr_regular_2");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Назначить Оркестратором и отправить промпт" }),
+    );
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(isRolePromptPending("thr_regular_2")).toBe(true);
+    expect(setRoleCalls(slot).map(({ role }) => role)).toEqual(["orchestrator"]);
+
+    // Reopened mid-send: every role is locked and choosing one changes nothing.
+    // A failed check must still settle the send so later tests are not blocked.
+    try {
+      await assertLocked();
+    } catch (failure) {
+      await act(async () => finish({ delivery: "sent" }));
+      throw failure;
+    }
+    async function assertLocked() {
+    const menu = await openMenu("thr_regular_2");
+    const radios = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+    expect(radios).toHaveLength(3);
+    for (const radio of radios) expect(radio.getAttribute("aria-disabled")).toBe("true");
+    for (const radio of radios) fireEvent.click(radio);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setRoleCalls(slot).map(({ role }) => role)).toEqual(["orchestrator"]);
+    expect(trigger("thr_regular_2").dataset.threadRole).toBe("orchestrator");
+    }
+
+    // The send settles: roles can change again.
+    await act(async () => finish({ delivery: "sent" }));
+    await waitFor(() => expect(isRolePromptPending("thr_regular_2")).toBe(false));
+    const unlocked = await openMenu("thr_regular_2");
+    const conductor = Array.from(
+      unlocked.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find((item) => item.textContent?.includes("Дирижёр"))!;
+    expect(conductor.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(conductor);
+    await waitFor(() =>
+      expect(setRoleCalls(slot).map(({ role }) => role)).toEqual(["orchestrator", "conductor"]),
+    );
+  });
+
   it("assigns the role and sends its prompt in one click from a regular thread", async () => {
     vi.spyOn(toast, "success").mockImplementation(() => "");
     const { slot, send } = renderHeaders(serverRpc({}));

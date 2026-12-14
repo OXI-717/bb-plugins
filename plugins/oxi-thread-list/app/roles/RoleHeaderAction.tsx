@@ -96,6 +96,7 @@ const assignAndSendLabels: Record<AssignedThreadRole, string> = {
 /**
  * The open thread's role, in the header. Choosing a role only saves the mark;
  * a role's starting prompt goes into the thread only from its own menu item.
+ * While that prompt is being sent the roles are locked.
  */
 export function RoleHeaderMenu({
   threadId,
@@ -125,7 +126,9 @@ export function RoleHeaderMenu({
         : `Роль треда: ${label}. Нажмите, чтобы изменить роль или отправить её промпт.`;
 
   const choose = async (next: ThreadRole) => {
-    if (next === role) return;
+    // A role prompt in flight may still assign or prompt the current role;
+    // changing it in parallel would race that send.
+    if (next === role || isRolePromptPending(threadId)) return;
     setError(false);
     try {
       await setThreadRole(rpc, threadId, next);
@@ -175,6 +178,7 @@ export function RoleHeaderMenu({
               aria-checked={option === role}
               data-thread-role={option}
               className="session-tree-role-option"
+              disabled={sending}
               onSelect={() => void choose(option)}
             >
               <RoleGlyph role={option} />

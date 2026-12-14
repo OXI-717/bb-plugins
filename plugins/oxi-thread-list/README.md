@@ -91,8 +91,12 @@ thread as a new turn: **Отправить промпт роли** for a thread 
 **Назначить … и отправить промпт** to assign a role and send its prompt in one
 click. The prompt is never sent to an archived, deleted or running thread or
 while its machine is offline; each call is bounded to 15 seconds, a second click
-is ignored while one is in flight, and a toast reports the result. Both prompts
-are generic and contain no project, repository or personal names.
+is ignored while one is in flight, and a toast reports the result. While a
+prompt is being sent the roles in the menu are locked, so reopening the menu
+cannot change the role in parallel. Both prompts are generic and contain no
+project, repository or personal names. The orchestrator prompt covers both ways
+of working: under a parent conductor, reporting back to it, or on its own,
+working directly with the owner.
 
 Conductors stay in the `conductors:v1` key exactly as 0.1.4 and 0.1.5 wrote it,
 so existing marks need no migration and a rollback still sees every conductor.
