@@ -69,21 +69,45 @@ plugins, keep the settings service and editor available. Disable the previous
 sidebar content script and its overlay controller when switching to native
 rows. Restore the previous renderer together with the old tree on rollback.
 
-## Conductor threads
+## Thread roles
 
-The open thread's header has a **Дирижёр** toggle. One click marks the thread as
-a conductor, another removes the mark; the title is never changed. In the list a
-conductor's machine mark turns blue, and a conductor without a machine mark
-shows a blue crown in the same place. A failed or stopped conductor keeps the
-destructive red, with a small blue dot, so a failure is never masked. Provider
-icons stay as they are.
+A thread has one of three roles: **Обычная** (none, the default),
+**Оркестратор** (orchestrator) or **Дирижёр** (conductor). The open thread's
+header has a compact role menu that shows the current role and changes it;
+choosing a role only saves the mark and never sends anything into the thread.
+The title is never changed.
 
-All conductor thread ids are stored in one plugin key and loaded with one
-`listConductors` call per window. Every write, including an idempotent one,
-publishes the whole list and its request origin on the `conductors` realtime
-channel, so the sidebar, headers and other windows update without reloading or
-per-row requests. Writes are serialized on the server, and a window never lets
-its own slower response override a newer change from elsewhere.
+In the list a conductor's machine mark turns calm blue,
+`light-dark(#2563eb, #60a5fa)`, and an orchestrator's turns calm teal,
+`light-dark(#0d9488, #2dd4bf)`; the header label uses a darker teal in light
+mode so its text keeps a 4.5:1 contrast. Without a machine mark a conductor
+shows a blue crown and an orchestrator a teal hub-and-nodes glyph in the same
+place. A failed or stopped thread keeps the destructive red, with a small dot
+in its role colour, so a failure is never masked. Provider icons stay as they
+are.
+
+Below the roles, the same menu sends the role's short starting prompt into the
+thread as a new turn: **Отправить промпт роли** for a thread that has a role, or
+**Назначить … и отправить промпт** to assign a role and send its prompt in one
+click. The prompt is never sent to an archived, deleted or running thread or
+while its machine is offline; each call is bounded to 15 seconds, a second click
+is ignored while one is in flight, and a toast reports the result. Both prompts
+are generic and contain no project, repository or personal names.
+
+Conductors stay in the `conductors:v1` key exactly as 0.1.4 and 0.1.5 wrote it,
+so existing marks need no migration and a rollback still sees every conductor.
+Orchestrators are stored in `orchestrators:v1` in the same shape. A move between
+roles writes the new list first, so an interrupted write can only leave a
+thread in both lists, which reads as a conductor and is cleaned up by the next
+write for that thread. Invalid stored values are ignored without failing.
+
+Each window loads every role with one `listRoles` call. Every write, including
+an idempotent one, publishes the whole role map and its request origin on the
+`thread-roles` realtime channel (and the conductor list on the older
+`conductors` channel), so the sidebar, headers and other windows update without
+reloading or per-row requests. Writes are serialized on the server, and a
+window never lets its own slower response override a newer change from
+elsewhere.
 
 ## CLI
 
@@ -94,13 +118,29 @@ its own slower response override a newer change from elsewhere.
   absence means inherit. Example: `{"proj_demo":"plain"}`.
 - `collapsedProjectMachines`: internal list of structured project/host keys.
 
-Conductor marks:
+Thread roles:
 
-- `bb oxi-thread-list conductor list --json` prints `{"threadIds": [...]}`.
-  It is read-only; without `--json` it prints one id per line.
+- `bb oxi-thread-list role list [--role conductor|orchestrator] --json` prints
+  `{"roles": {"<threadId>": "conductor"|"orchestrator"}, "threadIds": [...]}`,
+  sorted by thread id and filtered by `--role` when given. It is read-only;
+  without `--json` it prints one `threadId<TAB>role` line per thread.
+- `bb oxi-thread-list role set <threadId> <conductor|orchestrator|none> --json`
+  and `... role unset <threadId> --json` (the same as `set … none`) are
+  idempotent and print `{"threadId": "...", "role": "...", "roles": {...}}`.
+
+The `listRoles` (input `null` or `{"role": ...}`) and `setRole` RPC methods
+return the same shapes.
+
+The conductor commands from 0.1.4 keep working unchanged:
+
+- `bb oxi-thread-list conductor list --json` prints `{"threadIds": [...]}` with
+  the conductors only. It is read-only; without `--json` it prints one id per
+  line.
 - `bb oxi-thread-list conductor set <threadId> --json` and
   `... conductor unset <threadId> --json` are idempotent and print
-  `{"threadId": "...", "conductor": true|false, "threadIds": [...]}`.
+  `{"threadId": "...", "conductor": true|false, "threadIds": [...]}`. `set`
+  makes the thread a conductor, replacing an orchestrator role; `unset` clears
+  only a conductor role and leaves an orchestrator as it is.
 
 The `listConductors` and `setConductor` RPC methods return the same shapes.
 

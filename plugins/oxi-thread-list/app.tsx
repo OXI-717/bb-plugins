@@ -4,8 +4,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { conductorHeaderAction } from "./app/conductors/ConductorHeaderAction.js";
-import { ConductorsSync } from "./app/conductors/ConductorsSync.js";
+import { roleHeaderAction } from "./app/roles/RoleHeaderAction.js";
+import { RolesSync } from "./app/roles/RolesSync.js";
 import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
@@ -25,7 +25,7 @@ function ThreadList({
     <CompactViewportOverrideProvider isCompactViewport={isCompactViewport}>
       <TooltipProvider>
         <PreferencesSync />
-        <ConductorsSync />
+        <RolesSync />
         <ThreadSelectionProvider activeThreadId={activeThreadId}>
           <ProjectList
             activeThreadId={activeThreadId}
@@ -44,7 +44,7 @@ function ThreadList({
  */
 type HeaderActionSlot = {
   experimental_threadHeaderAction?: (
-    registration: typeof conductorHeaderAction,
+    registration: typeof roleHeaderAction,
   ) => void;
 };
 
@@ -63,6 +63,6 @@ export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({ id: "executor-admission", component: AdmissionReport });
   app.slots.experimental_appOverlay({ id: "restart-session", component: RestartSessionDialog });
   (app.slots as HeaderActionSlot).experimental_threadHeaderAction?.(
-    conductorHeaderAction,
+    roleHeaderAction,
   );
 });
