@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6
 
 Threads now have three roles: **Обычная**, **Оркестратор** and **Дирижёр**. The thread header's compact role menu replaces the **Дирижёр** toggle; choosing a role never sends a message. An orchestrator's machine mark is a calm teal, `light-dark(#0d9488, #2dd4bf)`, with a hub-and-nodes glyph when no machine mark applies; conductors keep the blue and the crown. A failed thread keeps the destructive red with a dot in its role colour.
 
