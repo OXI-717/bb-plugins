@@ -309,6 +309,43 @@ describe("thread role header menu", () => {
     expect(trigger("thr_regular_2").hasAttribute("data-error")).toBe(true);
   });
 
+  it("bounds a stalled role save to 15 seconds and never sends after it", async () => {
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+    let release!: () => void;
+    const expired = new Promise<void>((resolve) => (release = resolve));
+    expire.mockImplementation(() => expired);
+    let finishSave!: (value: unknown) => void;
+    const rpc = serverRpc({});
+    const stalled = {
+      ...rpc,
+      setRole: (input: { threadId: string; role: string }) =>
+        new Promise((resolve) => (finishSave = () => resolve(rpc.setRole(input)))),
+    };
+    const { send } = renderHeaders(stalled as never);
+    await waitFor(() => expect(trigger("thr_regular_2").disabled).toBe(false));
+    await openMenu("thr_regular_2");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Назначить Дирижёром и отправить промпт" }),
+    );
+    await waitFor(() => expect(expire).toHaveBeenCalledWith(15_000));
+    await act(async () => release());
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        "Сохранение роли не подтвердилось вовремя. Промпт не отправлен, проверьте роль и повторите.",
+      ),
+    );
+    // The thread is free again for another attempt.
+    await openMenu("thr_regular_2");
+    expect(
+      screen.getByRole("menuitem", { name: /Отправить промпт роли|Назначить Дирижёром/ })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    // A late answer to the save never turns into a send.
+    await act(async () => finishSave(undefined));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("rolls back and shows the error when saving a role fails", async () => {
     renderHeaders(serverRpc({}, { failSet: () => true }));
     await waitFor(() => expect(trigger("thr_cond_1").disabled).toBe(false));

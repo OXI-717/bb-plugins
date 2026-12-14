@@ -28,6 +28,7 @@ export type RolePromptFailure =
   | "thread-busy"
   | "read-failed"
   | "assign-failed"
+  | "assign-timeout"
   | "send-failed";
 
 export type RolePromptOutcome =
@@ -106,8 +107,16 @@ async function send(
     return { ok: false, reason: "thread-busy" };
   }
   if (assign) {
+    // Bound the save like every other step. Once it runs out of time this call
+    // returns, so a late answer can never turn into a send.
     try {
-      await setThreadRole(rpc, threadId, role);
+      const saved = setThreadRole(rpc, threadId, role).then(() => "saved" as const);
+      const expired = clock
+        .expire(ROLE_PROMPT_TIMEOUT_MS)
+        .then(() => "expired" as const);
+      if ((await Promise.race([saved, expired])) === "expired") {
+        return { ok: false, reason: "assign-timeout" };
+      }
     } catch {
       return { ok: false, reason: "assign-failed" };
     }
@@ -167,6 +176,8 @@ const failureMessages: Record<Exclude<RolePromptFailure, "busy">, string> = {
   "read-failed":
     "Не удалось проверить состояние треда. Проверьте подключение и повторите попытку.",
   "assign-failed": "Не удалось сохранить роль. Промпт не отправлен.",
+  "assign-timeout":
+    "Сохранение роли не подтвердилось вовремя. Промпт не отправлен, проверьте роль и повторите.",
   "send-failed": "Не удалось отправить промпт роли. Повторите попытку.",
 };
 
