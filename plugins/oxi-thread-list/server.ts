@@ -188,14 +188,18 @@ export function createConductorStore(bb: BbPluginApi) {
     return serialize(async () => {
       const current = await list();
       const has = current.includes(id);
-      if (has === conductor) return current;
-      if (conductor && current.length >= CONDUCTORS_MAX_COUNT) {
+      if (!has && conductor && current.length >= CONDUCTORS_MAX_COUNT) {
         throw new ConductorLimitError();
       }
-      const next = conductor
-        ? normalizeConductorIds([...current, id])
-        : current.filter((candidate) => candidate !== id);
-      await bb.storage.kv.set(CONDUCTORS_KV_KEY, next);
+      const next =
+        has === conductor
+          ? current
+          : conductor
+            ? normalizeConductorIds([...current, id])
+            : current.filter((candidate) => candidate !== id);
+      if (next !== current) await bb.storage.kv.set(CONDUCTORS_KV_KEY, next);
+      // Publish idempotent writes too: each request's signal, in order, lets
+      // windows tell their own write from newer ones.
       bb.realtime.publish(CONDUCTORS_CHANGED_CHANNEL, {
         threadIds: next,
         origin,

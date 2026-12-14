@@ -444,7 +444,8 @@ describe("conductor threads", () => {
       harness.behavior.callRpc("listConductors", null),
     ).resolves.toEqual({ threadIds: ["thr_cond_1"] });
 
-    // Only real changes broadcast, each with the full list and its origin.
+    // Every write broadcasts the full list with its origin, idempotent ones
+    // included, so a window can recognise its own write among newer ones.
     expect(
       harness.realtimeSignals.filter((signal) => signal.channel === "conductors"),
     ).toEqual([
@@ -458,8 +459,20 @@ describe("conductor threads", () => {
       },
       {
         channel: "conductors",
+        payload: { threadIds: ["thr_cond_1", "thr_cond_2"], origin: null },
+      },
+      {
+        channel: "conductors",
         payload: { threadIds: ["thr_cond_1"], origin: null },
       },
+      {
+        channel: "conductors",
+        payload: { threadIds: ["thr_cond_1"], origin: null },
+      },
+    ]);
+    // An idempotent write leaves storage untouched.
+    await expect(bb.storage.kv.get("conductors:v1")).resolves.toEqual([
+      "thr_cond_1",
     ]);
   });
 
@@ -588,10 +601,12 @@ describe("conductor threads", () => {
       harness.realtimeSignals.filter((signal) => signal.channel === "conductors"),
     ).toEqual([
       { channel: "conductors", payload: { threadIds: ["thr_cond_1"], origin: null } },
+      { channel: "conductors", payload: { threadIds: ["thr_cond_1"], origin: null } },
       {
         channel: "conductors",
         payload: { threadIds: ["thr_cond_1", "thr_cond_2"], origin: null },
       },
+      { channel: "conductors", payload: { threadIds: ["thr_cond_2"], origin: null } },
       { channel: "conductors", payload: { threadIds: ["thr_cond_2"], origin: null } },
     ]);
 

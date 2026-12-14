@@ -34,6 +34,9 @@ interface SyncState {
   version: number;
   loading: Promise<void> | null;
   origin: string;
+  /** Writes awaiting a response, by request origin; true once its signal arrived. */
+  inFlight: Map<string, boolean>;
+  requestSeq: number;
 }
 
 function createOrigin(): string {
@@ -48,6 +51,8 @@ const state: SyncState = {
   version: 0,
   loading: null,
   origin: createOrigin(),
+  inFlight: new Map(),
+  requestSeq: 0,
 };
 
 export function isConductorAtom(threadId: string): Atom<boolean> {
@@ -116,34 +121,42 @@ export function hydrateConductors(rpc: ConductorsRpc): Promise<void> {
 export function applyConductorsSignal(payload: unknown): void {
   const parsed = conductorsChangedSignalSchema.safeParse(payload);
   if (!parsed.success) return;
-  confirm(parsed.data.threadIds);
+  const { origin, threadIds } = parsed.data;
+  if (origin !== null && state.inFlight.has(origin)) state.inFlight.set(origin, true);
+  confirm(threadIds);
 }
 
 /**
  * Show the new value at once and send it. On failure the mark returns to the
  * last confirmed value and the error propagates to the caller.
+ *
+ * The server publishes every write, in order, tagged with the request's own
+ * origin. Signals are therefore the source of truth: once this write's signal
+ * has arrived, later signals are newer and the response is not replayed. A
+ * signal seen before it can only be older, so the write is applied on top.
  */
 export async function setConductor(
   rpc: ConductorsRpc,
   threadId: string,
   conductor: boolean,
 ): Promise<void> {
+  const origin = `${state.origin}.${++state.requestSeq}`;
+  state.inFlight.set(origin, false);
   state.pending.set(threadId, conductor);
   publish();
   const version = state.version;
   try {
-    const response = await rpc.call("setConductor", {
-      threadId,
-      conductor,
-      origin: state.origin,
-    });
+    const response = await rpc.call("setConductor", { threadId, conductor, origin });
     const threadIds = readThreadIds(response);
+    const ownSignalSeen = state.inFlight.get(origin) === true;
     if (state.pending.get(threadId) === conductor) state.pending.delete(threadId);
     if (threadIds === null) throw new Error("unexpected setConductor response");
-    if (version === state.version) {
+    if (ownSignalSeen) {
+      publish();
+    } else if (version === state.version) {
       confirm(threadIds);
     } else {
-      // A newer list arrived meanwhile; keep it and apply only this write.
+      // Only older signals arrived meanwhile; apply this write on top of them.
       const next = new Set(state.confirmed);
       if (conductor) next.add(threadId);
       else next.delete(threadId);
@@ -153,6 +166,8 @@ export async function setConductor(
     if (state.pending.get(threadId) === conductor) state.pending.delete(threadId);
     publish();
     throw error;
+  } finally {
+    state.inFlight.delete(origin);
   }
 }
 
@@ -166,6 +181,7 @@ export function resetConductorsSyncForTest(): void {
   state.pending.clear();
   state.version += 1;
   state.loading = null;
+  state.inFlight.clear();
   conductorsStore.set(conductorIdsAtom, EMPTY);
   conductorsStore.set(readyAtom, false);
 }

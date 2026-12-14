@@ -94,7 +94,7 @@ describe("conductor header toggle", () => {
       expect.objectContaining({ threadId: "thr_regular_2", conductor: false }),
     ]);
     for (const call of sets) {
-      expect((call.input as { origin: string }).origin).toMatch(/^[0-9a-f]{32}$/);
+      expect((call.input as { origin: string }).origin).toMatch(/^[0-9a-f]{32}\.\d+$/);
     }
     expect(
       slot.inspection.rpcCalls.filter((call) => call.method === "listConductors"),

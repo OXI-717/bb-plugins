@@ -67,9 +67,11 @@ destructive red, with a small amber dot, so a failure is never masked. Provider
 icons stay as they are.
 
 All conductor thread ids are stored in one plugin key and loaded with one
-`listConductors` call per window. Every change publishes the whole list on the
-`conductors` realtime channel, so the sidebar, headers and other windows update
-without reloading or per-row requests. Writes are serialized on the server.
+`listConductors` call per window. Every write, including an idempotent one,
+publishes the whole list and its request origin on the `conductors` realtime
+channel, so the sidebar, headers and other windows update without reloading or
+per-row requests. Writes are serialized on the server, and a window never lets
+its own slower response override a newer change from elsewhere.
 
 ## CLI
 
