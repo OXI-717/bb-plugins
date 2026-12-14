@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 Threads can be marked as conductors from the thread header's **Дирижёр** toggle or `bb oxi-thread-list conductor set|unset`. A conductor's machine mark turns amber in the list; failures keep their red. Marks are stored in one key and update every window in realtime.
+
+A stuck session can be recovered with **Перезапустить сессию** from the row menu, the context menu or the thread header menu. After confirmation it stops the thread, waits up to 12 seconds for it to settle, then clears the model context; a thread that does not settle is never cleared. Children, history and bindings stay unchanged, and an optional recovery prompt is off by default.
 
 ## 0.1.3
 
