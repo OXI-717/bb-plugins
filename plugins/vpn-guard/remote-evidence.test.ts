@@ -19,7 +19,18 @@ it.each([
 ])('records only a safe RPC category and elapsed duration for failure %#',async(error,category)=>{
   const reports:unknown[]=[];
   const result=await readRemoteEvidence(async()=>{throw error;},value=>reports.push(value));
-  expect(result).toEqual({state:'unknown',rpc:{category,elapsedMs:expect.any(Number)}});
+  expect(result).toEqual({state:'unknown',rpc:{category,elapsedMs:expect.any(Number)},hostExecutionMs:null});
   expect(reports).toEqual([result.rpc]);
   expect(JSON.stringify(result)).not.toContain('private-payload');
+});
+it('passes through only a valid host execution time and never invents one',async()=>{
+  const connected=verifiedHostResult('connected');
+  expect(await readRemoteEvidence(async()=>({...connected,timing:{executionMs:3.5}}),()=>{})).toMatchObject({hostExecutionMs:3.5});
+  expect(await readRemoteEvidence(async()=>connected,()=>{})).toMatchObject({hostExecutionMs:null});
+  for(const executionMs of [-1,Number.NaN,Number.POSITIVE_INFINITY])
+    expect(await readRemoteEvidence(async()=>({...connected,timing:{executionMs}}),()=>{})).toMatchObject({hostExecutionMs:null});
+  const stale=verifiedHostResult('connected');stale.evidence.updatedAt=Date.now()-100_000;
+  const rejected=await readRemoteEvidence(async()=>({...stale,timing:{executionMs:2}}),()=>{});
+  expect(rejected).toMatchObject({state:'unknown',hostExecutionMs:2});
+  expect(rejected).not.toHaveProperty('timing');
 });

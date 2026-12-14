@@ -236,6 +236,8 @@ it('shares in-flight native Guard checks per host without caching completed deci
       hosts:{list:async()=>[{id:'host-one',name:'One'}]},
       plugins:{
         callRpc:async(request)=>{
+          // This Guard predates V4; Pooler keeps its V3 and V2 paths for it.
+          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
           if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV3'){
             const input=request.input as {hostId:string;provider:string;checkId:string};
             rpcCalls+=1;
@@ -343,6 +345,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
 });
 
 const upgradeOwner = '11111111-1111-4111-8111-111111111111';
+const olderGuard = () => Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
 
 async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBlocked = false) {
   const host = createFakePluginHost({pluginId:'account-pool',sdk:{
@@ -351,6 +354,7 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBloc
       return [{id:'host-one',name:'One'}];
     }},
     ...(guardBlocked?{plugins:{callRpc:async request=>{
+      if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
       if(request.pluginId!=='vpn-guard'||request.method!=='networkDecisionV3')throw Error('Unexpected RPC');
       const {hostId,checkId}=request.input as {hostId:string;checkId:string};
       return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:false,temporary:false,reason:'manual_block'};
@@ -385,6 +389,7 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
   const f=await upgradeFixture(()=>now,async()=>{monotonicNow+=enrollmentMs;});
   const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
   const guard=vi.fn(async(request:{method:string;input:unknown})=>{
+    if(request.method==='networkDecisionV4')throw olderGuard();
     expect(request.method).toBe('networkDecisionV3');
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     monotonicNow+=guardMs;
@@ -444,7 +449,8 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
 
 it('requires Pooler enrollment even when the native Guard policy allows outside scope',async()=>{
   const f=await upgradeFixture();
-  const guard=vi.fn(async(request:{input:unknown})=>{
+  const guard=vi.fn(async(request:{method:string;input:unknown})=>{
+    if(request.method==='networkDecisionV4')throw olderGuard();
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:true,temporary:false,reason:'outside_scope'};
   });
@@ -593,7 +599,10 @@ it('rechecks admission after host verification for acquire, queued poll and unlo
       f.post({action:'poll',leaseId:queued.leaseId}),
       f.post({action:'unlock-start',leaseId:active.leaseId}),
     ];
-    await vi.waitFor(()=>expect(checks).toBe(3));
+    // The three concurrent enrollment checks share one in-flight host list.
+    await vi.waitFor(()=>expect(checks).toBe(1));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    expect(checks).toBe(1);
     expect((await f.maintenance('acquire-upgrade')).exitCode).toBe(0);
     expect((await f.post({action:'release',leaseId:active.leaseId,completed:true})).status).toBe(200);
     resume();

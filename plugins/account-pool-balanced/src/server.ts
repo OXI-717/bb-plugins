@@ -23,7 +23,8 @@ import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-l
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
 import {GuardRequiredError} from "./network-errors.js";
-import {acceptNativeGuardDecision,nativeGuardDecisionSchema} from "./native-guard.js";
+import {NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import { registerNetworkRetry } from "./network-retry.js";
@@ -121,6 +122,7 @@ interface ProviderEnvScope {
 }
 
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
+const SLOW_NATIVE_GUARD_LOG_MS = 1_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 function hubBasePath(pluginId: string): string {
   return `/api/v1/plugins/${pluginId}/http`;
@@ -183,34 +185,29 @@ export function createAccountPoolPlugin(
     // enrollment and RPC overhead while staying below the 5000 ms heartbeat.
     const nativeGuardTimeoutMs=4500;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
+    // In-flight sharing only. A finished host list is never reused.
+    const lifetime=new AbortController();
+    bb.onDispose(()=>lifetime.abort());
+    const hostCatalog=sharedFlight<'catalog',Awaited<ReturnType<typeof bb.sdk.hosts.list>>>((_key,signal)=>bb.sdk.hosts.list({signal}),
+      {lifetime:lifetime.signal,extendDeadline:true});
+    const listEnrolledHosts=async(signal?:AbortSignal)=>(await hostCatalog.run('catalog',{generation:0,signal})).value;
+    let guardV4MissingUntil=-Infinity;
+    const nativeGuardAccess:NativeGuardAccess={
+      listHosts:signal=>listEnrolledHosts(signal),
+      callGuard:async(method,input,signal)=>method==='networkDecisionV4'
+        ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionV4Schema,signal})
+        : method==='networkDecisionV3'
+          ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionSchema,signal})
+          : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
+      v4:{available:()=>performance.now()>=guardV4MissingUntil,markMissing:()=>{guardV4MissingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;}},
+    };
     const nativeGuardCheckFor=(hostId:string)=>{
       let check=nativeGuardChecks.get(hostId);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
-        check=createGuardNetworkCheck(async(provider,signal,trace)=>{
-          trace.host(hostId);
-          trace.stage('server-host');
-          if(!(await bb.sdk.hosts.list({signal})).some(host=>host.id===hostId))
-            throw new GuardRequiredError('agy',true,'rpc_failed',{checkId:trace.checkId,reason:'host_unavailable'});
-          trace.stage('guard-rpc');
-          let decision:unknown;
-          try {
-            decision=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV3',
-              input:{hostId,provider,checkId:trace.checkId},outputSchema:nativeGuardDecisionSchema,signal});
-          } catch(error) {
-            // Older Guard versions lack V3. Its explicit denials stay hard,
-            // and failures from a registered V3 never fall back.
-            const missing=z.object({status:z.literal(404),code:z.literal('unknown_method')}).safeParse(error);
-            if(!missing.success)throw error;
-            signal.throwIfAborted();
-            const legacy=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',
-              input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal});
-            decision={...legacy,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
-          }
-          trace.stage('validate-host');
-          return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-        },nativeGuardTimeoutMs,event=>{
-          if(event.outcome==='allowed'||event.outcome==='direct')return;
+        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),nativeGuardTimeoutMs,event=>{
+          // Successful checks stay quiet unless slow; stage timings explain the delay.
+          if((event.outcome==='allowed'||event.outcome==='direct')&&event.durationMs<SLOW_NATIVE_GUARD_LOG_MS)return;
           bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
         },'native');
         nativeGuardChecks.set(hostId,check);
@@ -226,7 +223,7 @@ export function createAccountPoolPlugin(
     };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      if(!currentSettings.vpnGuardEnabled&&!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))
+      if(!currentSettings.vpnGuardEnabled&&!(await listEnrolledHosts()).some(host=>host.id===hostId))
         throw new NativeSessionError(403,'native-host-not-enrolled');
       // Enrollment may have completed under different settings. Use the
       // current policy, then reject a permission made stale by a later edit.
