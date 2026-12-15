@@ -1620,6 +1620,7 @@ describe("Account Pool plugin", () => {
             });
           }
           if (request.url.startsWith("https://usage.example/")) {
+            if(request.url.endsWith('/GetPlanInfo'))return Response.json({});
             usageCalls += 1;
             expect(request.headers.get("authorization")).toBe(
               "Bearer minted-access-token",
@@ -10171,21 +10172,39 @@ describe('catalog admission', () => {
 
 it('reads cached Cursor billing percentages without disclosing extra fields or calling upstream',async()=>{
  const now=1_900_000_000_000, resetAt=now+3_600_000;
- const fetch=vi.fn(async(input:RequestInfo|URL)=>{
+ let planAvailable=true;
+ const planCalls:Request[]=[];
+ const fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const request=new Request(input,init);
+  if(request.url==='https://usage.example/GetPlanInfo'){
+   planCalls.push(request);
+   if(!planAvailable)throw Error('unavailable');
+   return Response.json({planInfo:{planName:'Premium',includedUsagePeriod:'INCLUDED_USAGE_PERIOD_WEEKLY',billingCycleEnd:resetAt+86_400_000,label:'arbitrary'}});
+  }
   const url=input instanceof Request?input.url:String(input);
   if(url.startsWith('https://exchange.example/'))return Response.json({accessToken:'synthetic-access'});
   return Response.json({billingCycleEnd:String(resetAt),enabled:true,planName:'arbitrary',accountId:'untrusted',
    planUsage:{totalPercentUsed:40,apiPercentUsed:99.5,autoPercentUsed:0,label:'arbitrary'}});
  });
  const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',
-  options:{now:()=>now,cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/usage',fetch}});
+  options:{now:()=>now,cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/GetCurrentPeriodUsage',fetch}});
  await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ expect(planCalls.length).toBeGreaterThan(0);
+ const plan=planCalls.at(-1)!;
+ expect([plan.method,plan.redirect,plan.headers.get('connect-protocol-version'),await plan.text()]).toEqual(['POST','error','1','{}']);
+ expect(plan.headers.get('authorization')==='Bearer synthetic-access').toBe(true);
  fetch.mockClear();
  const read=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
  expect(read.exitCode).toBe(0);
  expect(JSON.parse(read.stdout).accounts).toEqual([{accountId:f.account.id,enabled:true,provider:'cursor',role:'primary',
-  windows:[],billingCycle:{remainingPercent:60,observedAt:now,resetAt,stale:false,usageEnabled:true,apiRemainingPercent:0.5,autoComposerRemainingPercent:100}}]);
+  windows:[],billingCycle:{remainingPercent:60,observedAt:now,resetAt,stale:false,planName:'Premium',includedUsagePeriod:'WEEKLY',usageEnabled:true,apiRemainingPercent:0.5,autoComposerRemainingPercent:100}}]);
  expect(fetch).not.toHaveBeenCalled();
+ planAvailable=false;
+ await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ const after=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ const cycle=JSON.parse(after.stdout).accounts[0].billingCycle;
+ expect(cycle).toMatchObject({remainingPercent:60,stale:false});
+ expect(cycle).not.toHaveProperty('planName');
 });
 
 it('logs one routed Cursor payment failure without a retry, account hold or quota change',async()=>{

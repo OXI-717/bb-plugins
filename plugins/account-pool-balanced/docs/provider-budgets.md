@@ -100,9 +100,12 @@ are stale. Missing observations remain unknown.
 The existing usage refresh can also supply `apiRemainingPercent` and
 `autoComposerRemainingPercent`. Each is 100 minus its own reported percentage
 used (0 to 100). Neither is inferred from the total. The optional boolean
-`usageEnabled` reflects only the usage response's `enabled` field. A recognized
-`planInfo.planName` can supply `planName` if present in the same payload.
-The collector does not request separate plan information. These extra fields
+`usageEnabled` reflects only the usage response's `enabled` field. During a normal
+usage refresh, the collector can also request `GetPlanInfo` on the same
+authenticated account route. A recognized `planName` and `includedUsagePeriod`
+(`WEEKLY` or `MONTHLY`) are optional. Missing plan information does not invalidate
+the usage observation. Only the usage response determines the reset timestamp.
+These extra fields
 are cached in memory until invalidation or restart and refreshed with usage.
 They do not indicate payment method status, model access or admission.
 Read-only status makes no provider requests.

@@ -109,15 +109,19 @@ export function providerBudgetQuota(provider:PoolProvider,quota:AccountQuota,now
 }
 
 // Display-only metadata from the same observation. No admission or spending inference.
-export function cursorUsageDetails(payload: unknown) {
+export function cursorUsageDetails(payload: unknown, planResponse?: unknown) {
   const data = object(payload), plan = object(data.planUsage);
   const api = number(plan.apiPercentUsed), auto = number(plan.autoPercentUsed);
-  const name = object(data.planInfo).planName;
-  const planName = (['Pro', 'Pro+', 'Ultra', 'Teams', 'Enterprise'] as const).find(value=>value===name);
+  const response = object(planResponse);
+  const info = object(response.error!=null || response.success===false ? undefined : response.planInfo ?? data.planInfo);
+  const planName = (['Free', 'Plus', 'Premium', 'Super', 'Pro', 'Pro+', 'Ultra', 'Teams', 'Enterprise'] as const)
+    .find(value=>value===info.planName);
+  const includedUsagePeriod = (['WEEKLY', 'MONTHLY'] as const).find(value=>`INCLUDED_USAGE_PERIOD_${value}`===info.includedUsagePeriod);
   return {
     ...(api!==null && api>=0 && api<=100 ? {apiRemainingPercent:100-api} : {}),
     ...(auto!==null && auto>=0 && auto<=100 ? {autoComposerRemainingPercent:100-auto} : {}),
     ...(typeof data.enabled==='boolean' ? {usageEnabled:data.enabled} : {}),
     ...(planName ? {planName} : {}),
+    ...(includedUsagePeriod ? {includedUsagePeriod} : {}),
   };
 }

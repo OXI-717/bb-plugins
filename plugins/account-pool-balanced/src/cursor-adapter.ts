@@ -226,7 +226,8 @@ export function createCursorAdapter(options: {
       // `freshSecret` already hands back a token minted from the pooled API key.
       const secret = await context.freshSecret();
       if (secret.kind !== "oauth") return;
-      const response = await context.fetch(options.usageUrl, {
+      const usageRequest: RequestInit = {
+        redirect: "error",
         method: "POST",
         headers: {
           authorization: `Bearer ${secret.accessToken}`,
@@ -236,7 +237,8 @@ export function createCursorAdapter(options: {
         },
         body: "{}",
         signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
-      });
+      };
+      const response = await context.fetch(options.usageUrl, usageRequest);
       if (!response.ok) {
         await response.body?.cancel();
         return "error";
@@ -250,19 +252,32 @@ export function createCursorAdapter(options: {
       const used = Number(rawUsed);
       if (String(rawUsed).trim() === "" || !Number.isFinite(used) || used < 0) return "error";
       const cycleEnd = parseReset(parsed.data.billingCycleEnd ?? null);
+      const observedAt = context.now();
+      const proof = providerEvidenceFromUsage('cursor', parsed.data, observedAt);
+      let plan: unknown;
+      // Best effort, on the same account route and origin as the usage refresh.
+      if (proof && options.usageUrl.endsWith('/GetCurrentPeriodUsage')) {
+        try {
+          const info = await context.fetch(new URL('GetPlanInfo', options.usageUrl).href, {
+            ...usageRequest, signal: AbortSignal.timeout(3000),
+          });
+          if (info.ok) plan = await info.json();
+          else await info.body?.cancel();
+        } catch { /* Missing plan metadata must not invalidate usage. */ }
+      }
       const previous = context.quotas.get(context.account.id);
       context.quotas.put({
         ...previous,
-        providerBudgetEvidence:providerEvidenceFromUsage('cursor',parsed.data,context.now()),
+        providerBudgetEvidence: proof,
         // Cursor meters one billing cycle rather than a rolling week; it lands in the
         // long-window slot because that is the one the gate paces against.
         // Over-plan usage saturates pacing even when it cannot produce strict budget evidence.
         sevenDayUtilization: Math.min(used / 100, 1),
         sevenDayResetAt: cycleEnd !== null && cycleEnd > 0 && cycleEnd <= 8.64e15 ? cycleEnd : null,
         sevenDayStatus: null,
-        observedAt: context.now(),
+        observedAt,
         error: null,
-      }, cursorUsageDetails(parsed.data));
+      }, cursorUsageDetails(parsed.data, plan));
       return "observed";
     },
     errorResponse(status, message, headers, request) {

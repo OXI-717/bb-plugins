@@ -235,6 +235,10 @@ it('keeps Cursor percentage buckets independent of the total and the admission c
  const details=cursorUsageDetails(raw);
  expect(details).toEqual({apiRemainingPercent:0,autoComposerRemainingPercent:97.5,usageEnabled:false,planName:'Ultra'});
  expect(cursorUsageDetails(payload('cursor'))).toEqual({});
+ expect(cursorUsageDetails({}, {planInfo:{includedUsagePeriod:'WEEKLY'}})).toEqual({});
+ expect(cursorUsageDetails({}, {error:{},planInfo:{planName:'Premium'}})).toEqual({});
+ expect(cursorUsageDetails({}, {planInfo:{includedUsagePeriod:'INCLUDED_USAGE_PERIOD_MONTHLY'}}))
+   .toEqual({includedUsagePeriod:'MONTHLY'});
  const quotas=store(), quota=complete('cursor');
  quotas.put({...quota,providerBudgetEvidence:proof},details);
  expect(quotas.get(id)).toEqual(quota);
