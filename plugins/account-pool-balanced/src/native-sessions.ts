@@ -7,6 +7,9 @@ import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {projectTier} from './project-policy.js';
 import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts} from './native-accounts.js';
+import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativeReleaseUncertainInputSchema,
+  type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
+  type NativeManagementAudit,type NativeReleaseUncertainResult} from './native-management-wire.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeExecutionSchema=z.object({
@@ -110,6 +113,24 @@ const externalStateSchema=z.object({
 type ExternalState=z.infer<typeof externalStateSchema>;
 const EXTERNAL_KEY='native-agy-external-v1';
 const RETENTION_MS=14*86400000;
+// Owner actions taken from a BB client. Its own key again: an earlier Pooler
+// ignores it, and an unreadable record never stops the plugin.
+// The byte limit matters more than the count: one caller edit can name 64
+// identifiers of 80 characters, and the store refuses a value near 256 KiB.
+export const NATIVE_MANAGEMENT_AUDIT=64, NATIVE_MANAGEMENT_AUDIT_BYTES=96*1024;
+const managementAuditStateSchema=z.object({entries:z.array(nativeManagementAuditSchema).max(NATIVE_MANAGEMENT_AUDIT)}).strict();
+const MANAGEMENT_AUDIT_KEY='native-agy-management-audit-v1';
+/** A lease whose owner addressed it this recently is treated as running. The
+ * same window follows a restart, when nothing is known about any owner yet. */
+export const NATIVE_OWNER_QUIET_MS=2*30_000;
+/** A host verdict that showed a running process stays in force this long,
+ * whatever a later check answers: an unreachable host is not a stopped process. */
+export const NATIVE_LIVE_VERDICT_HOLD_MS=5*60_000;
+/** Host verdicts that positively show a running process. */
+const LIVE_KEPT_REASONS:ReadonlySet<NativeKeptReason>=new Set(['controller-alive','unit-active','unit-substituted','cgroup-populated']);
+/** Stands for every project no executor names. Not a valid project identifier. */
+const ANY_PROJECT='*';
+type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never;
 interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
@@ -149,6 +170,18 @@ export class NativeSessions {
   private external:ExternalState={releases:[],audit:[]};
   private externalDirty=false;
   private kept=new Map<string,NativeKeptReason>();
+  /** When the owner of a lease last addressed it. Memory only: a sign of life, never authority. */
+  private contact=new Map<string,number>();
+  private liveVerdict=new Map<string,{signal:NativeLiveSignal;at:number}>();
+  /** Host checks in flight per lease: their answer may still show a running process. */
+  private checking=new Map<string,number>();
+  private startedAt=Number.NEGATIVE_INFINITY;
+  private managementAudit:NativeManagementAudit[]=[];
+  private managementAuditDirty=false;
+  /** Bounded metadata of a successful owner action. No credential is ever part of it. */
+  onManagementAudit:(entry:NativeManagementAudit)=>void=()=>{};
+  /** The action is stored and reported; only its copy in the trail is waiting for the next write. */
+  onManagementAuditUnstored:()=>void=()=>{};
   /** Set by the server. Without a host verifier every external lease is kept. */
   verifyExternalTask:NativeExternalTaskVerifier=async()=>{throw new Error('native-external-verifier-unavailable');};
   /** Bounded metadata only: no credentials, units, PIDs or boot identifiers. */
@@ -164,6 +197,9 @@ export class NativeSessions {
     // the earlier refusal, so an unreadable record is dropped, not fatal.
     const external=externalStateSchema.safeParse(await this.storage.get(EXTERNAL_KEY));
     if(external.success)this.external=external.data;
+    const audit=managementAuditStateSchema.safeParse(await this.storage.get(MANAGEMENT_AUDIT_KEY));
+    if(audit.success)this.managementAudit=audit.data.entries;
+    this.startedAt=this.now();
     // A plugin restart does not establish termination of remote children.
     for(const lease of this.state.leases)if(lease.state==='active')this.uncertain(lease);
     this.sweep();
@@ -214,6 +250,14 @@ export class NativeSessions {
         if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
         await this.storage.set(KEY,structuredClone(this.state));
       }catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
+      // The trail follows the change it describes: a change that was not stored
+      // leaves no record of success. A trail that cannot be written is retried
+      // with the next write and never undoes a stored change.
+      if(this.managementAuditDirty){
+        try{await this.storage.set(MANAGEMENT_AUDIT_KEY,{entries:structuredClone(this.managementAudit)});this.managementAuditDirty=false;}
+        catch{try{this.onManagementAuditUnstored();}catch{/* Diagnostics cannot alter a lease. */}}
+      }
+      this.flushAnnouncements();
       const notify=changed||this.writePending;
       this.writePending=false;
       this.persistedBlockers=this.countBlockers();
@@ -255,6 +299,8 @@ export class NativeSessions {
     this.state.leases=this.state.leases.filter(l=>l!==lease);
     this.guardWaiting.delete(lease.id);
     this.kept.delete(lease.id);
+    this.contact.delete(lease.id);
+    this.liveVerdict.delete(lease.id);
     if(!lease.externalTaskProcess)return;
     const now=this.now();
     this.external.releases=[...this.external.releases.filter(r=>r.at>now-RETENTION_MS&&r.leaseId!==lease.id).slice(-(EXTERNAL_RELEASES-1)),
@@ -263,6 +309,10 @@ export class NativeSessions {
     this.audit(lease,how);
   }
   private keep(lease:Lease,reason:NativeKeptReason){
+    // A local host returns false both for a live process and when it cannot
+    // rule one out. Treat that explicit response conservatively. A missing
+    // response is host-unavailable, and a missing binding is no-binding.
+    if(LIVE_KEPT_REASONS.has(reason)||reason==='stop-unconfirmed')this.liveVerdict.set(lease.id,{signal:reason as NativeLiveSignal,at:this.now()});
     if(this.kept.get(lease.id)===reason)return;
     this.kept.set(lease.id,reason);
     this.audit(lease,'kept',reason);
@@ -290,11 +340,16 @@ export class NativeSessions {
       this.finish(lease,'cancelled','lapsed');
     }
     this.state.events=this.state.events.filter(e=>e.at>now-14*86400000);
+    if(this.managementAudit.some(entry=>entry.at<=now-RETENTION_MS)){
+      this.managementAudit=this.managementAudit.filter(entry=>entry.at>now-RETENTION_MS);
+      this.managementAuditDirty=true;
+    }
     if(this.external.releases.some(r=>r.at<=now-RETENTION_MS)){
       this.external.releases=this.external.releases.filter(r=>r.at>now-RETENTION_MS);
       this.externalDirty=true;
     }
     for(const leaseId of this.kept.keys())if(!this.state.leases.some(l=>l.id===leaseId))this.kept.delete(leaseId);
+    for(const map of [this.contact,this.liveVerdict])for(const leaseId of map.keys())if(!this.state.leases.some(l=>l.id===leaseId))map.delete(leaseId);
   }
   private permitsProject(executor:Executor,projectId:string) {
     const projects=executor.projects;
@@ -529,12 +584,178 @@ export class NativeSessions {
   async snapshot(){return this.serial(()=>({managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,executors:this.state.executors,
     ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
     leases:this.state.leases.map(({id,executor,caller,kind,state,deadline,createdAt})=>({id,executorId:executor.id,accountId:executor.accountId,hostId:executor.hostId,projectId:caller.projectId,kind,state,deadline,createdAt})),
-    events:this.state.events,...(this.external.audit.length?{externalAudit:structuredClone(this.external.audit)}:{}),budget:'unknown' as const}));}
+    events:this.state.events,...(this.external.audit.length?{externalAudit:structuredClone(this.external.audit)}:{}),
+    ...(this.managementAudit.length?{managementAudit:structuredClone(this.managementAudit)}:{}),budget:'unknown' as const}));}
   async attestStopped(leaseId:string){return this.serial(()=>{
     const lease=this.state.leases.find(l=>l.id===leaseId);
     if(!lease||lease.state!=='uncertain')throw new NativeSessionError(409,'native-not-uncertain');
     this.finish(lease,'attested-stopped','attested-stopped');return {released:true};
   });}
+  private effectiveState(lease:Lease,now:number){
+    return lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state;
+  }
+  /** Digest of the stored record as it stands after expiry. Signs of life and
+   * the kept reason are not part of it: they are evaluated again on every write. */
+  private leaseRevision(lease:Lease,now:number){
+    return createHash('sha256').update(JSON.stringify(['native-lease/1',{...lease,state:this.effectiveState(lease,now)}])).digest('hex');
+  }
+  /** A positive sign that the process may still run. Absence proves nothing. */
+  private liveSignal(lease:Lease,now:number):NativeLiveSignal|undefined{
+    if(this.effectiveState(lease,now)!=='uncertain')return 'lease-active';
+    if(lease.deadline>now)return 'lease-not-expired';
+    if(lease.kind==='diagnostic'&&[...this.diagnostics.values()].some(r=>r.sessionId===lease.sessionId&&!r.finished))return 'probe-running';
+    if(this.unlockJobs.has(lease.id))return 'unlock-running';
+    const seen=this.contact.get(lease.id);
+    if(seen!==undefined&&now-seen<NATIVE_OWNER_QUIET_MS)return 'owner-contact';
+    // The latest verdict counts for as long as it is the latest; an earlier one
+    // outlives a later answer that merely failed to see the process.
+    const reason=this.kept.get(lease.id);
+    if(reason!==undefined&&LIVE_KEPT_REASONS.has(reason))return reason as NativeLiveSignal;
+    const verdict=this.liveVerdict.get(lease.id);
+    if(verdict&&now-verdict.at<NATIVE_LIVE_VERDICT_HOLD_MS)return verdict.signal;
+    // Contact is kept in memory only: after a restart a running owner needs a moment to show up.
+    return now-this.startedAt<NATIVE_OWNER_QUIET_MS?'restart-grace':undefined;
+  }
+  private recordManagement(fields:DistributiveOmit<NativeManagementAudit,'at'|'origin'>){
+    const now=this.now();
+    const entry=nativeManagementAuditSchema.parse({...fields,at:now,origin:'bb-client'});
+    let entries=[...this.managementAudit.filter(e=>e.at>now-RETENTION_MS).slice(-(NATIVE_MANAGEMENT_AUDIT-1)),entry];
+    // The oldest entries give way; the entry being recorded always fits on its own.
+    while(entries.length>1&&Buffer.byteLength(JSON.stringify({entries}))>NATIVE_MANAGEMENT_AUDIT_BYTES)entries=entries.slice(1);
+    this.managementAudit=entries;
+    this.managementAuditDirty=true;
+    return entry;
+  }
+  private accountLabel(executor:Executor){
+    return (Object.hasOwn(this.state.accountRouting,executor.accountId)?this.state.accountRouting[executor.accountId]?.label:undefined)??executor.label;
+  }
+  private describeLease(lease:Lease,now:number):NativeLeaseDetail{
+    const label=this.accountLabel(lease.executor),live=this.liveSignal(lease,now);
+    return {leaseId:lease.id,accountId:lease.executor.accountId,...(label?{accountLabel:label}:{}),executorId:lease.executor.id,
+      executorHostId:lease.executor.hostId,kind:lease.kind,phase:this.effectiveState(lease,now),caller:structuredClone(lease.caller),
+      ageMs:Math.max(0,Math.floor(now-lease.createdAt)),reason:this.keptReason(lease),...(live?{live}:{}),revision:this.leaseRevision(lease,now)};
+  }
+  /** Read-only view of one lease for the release dialog. Never sweeps or writes. */
+  async leaseDetail(leaseId:string):Promise<NativeLeaseDetail|null>{
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      const now=this.now();
+      const lease=this.state.leases.find(l=>l.id===leaseId&&(l.state!=='queued'||l.deadline>now));
+      return lease?this.describeLease(lease,now):null;
+    });
+  }
+  /** Releases exactly one uncertain lease on the owner's word. The ordinary host
+   * check runs first; a stop it proves is reported as verified. Nothing here
+   * stops a process, and no request can name more than one lease. */
+  async releaseUncertain(value:unknown,verify:NativeStopVerifier):Promise<NativeReleaseUncertainResult>{
+    const input=nativeReleaseUncertainInputSchema.parse(value);
+    const refusal=(now:number):NativeReleaseUncertainResult|{lease:Lease}=>{
+      const lease=this.state.leases.find(l=>l.id===input.leaseId&&(l.state!=='queued'||l.deadline>now));
+      if(!lease)return {state:'refused',code:'lease-gone'};
+      if(lease.executor.accountId!==input.accountId||lease.executor.id!==input.executorId)return {state:'refused',code:'lease-mismatch'};
+      if(this.leaseRevision(lease,now)!==input.expectedRevision)return {state:'refused',code:'lease-changed'};
+      if(this.effectiveState(lease,now)!=='uncertain')return {state:'refused',code:'not-uncertain',live:'lease-active'};
+      return {lease};
+    };
+    // A wrong or stale request is refused before any host is asked anything.
+    const early=await this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      return refusal(this.now());
+    });
+    if('state' in early)return early;
+    const checked=await this.checkStopped(input.leaseId,verify);
+    if(checked.state==='released')return {state:'released',mode:'verified'};
+    return this.serial<NativeReleaseUncertainResult>(()=>{
+      // Identity, state and signs of life are decided again inside the write lane.
+      const now=this.now();
+      const current=refusal(now);
+      if('state' in current)return current;
+      const {lease}=current;
+      const live=this.liveSignal(lease,now);
+      if(live)return {state:'refused',code:'process-alive',live};
+      // Another check of this lease has not answered yet and may still show a running process.
+      if(this.reconcileClosed||this.checking.get(lease.id))return {state:'refused',code:'check-running'};
+      const entry=this.recordManagement({action:'lease-emergency-release',leaseId:lease.id,accountId:lease.executor.accountId,
+        executorId:lease.executor.id,hostId:lease.executor.hostId,callerId:lease.caller.hostId,projectId:lease.caller.projectId,
+        kind:lease.kind,ageMs:Math.max(0,Math.floor(now-lease.createdAt)),reason:this.keptReason(lease)});
+      this.finish(lease,'attested-stopped','attested-stopped');
+      this.announce.push(entry);
+      return {state:'released',mode:'emergency'};
+    });
+  }
+  // Flush inside the write lane after the store accepted the change.
+  private announce:NativeManagementAudit[]=[];
+  private flushAnnouncements(){
+    const entries=this.announce.splice(0);
+    for(const entry of entries){try{this.onManagementAudit(structuredClone(entry));}catch{/* Diagnostics cannot alter a lease. */}}
+  }
+  /** Caller and project combinations in which several executors match and the
+   * real selection picks none. Evaluated with the selection itself, not a model of it. */
+  private ambiguousChoices(executors:Executor[],callers:Iterable<string>,hostId:string){
+    const projects=new Set<string>([ANY_PROJECT]);
+    for(const e of executors){for(const p of e.projectIds)projects.add(p);for(const r of e.projects?.rules??[])projects.add(r.projectId);}
+    const found=new Set<string>();
+    const judge=(key:string,matches:Executor[],projectId:string|null)=>{if(matches.length>1&&this.pick(matches,projectId)===null)found.add(key);};
+    const catalog=executors.filter(e=>e.enabled&&e.hostId===hostId&&e.catalogCallerIds.length>0);
+    judge('catalog',catalog,null);
+    for(const projectId of projects){
+      judge(`catalog ${projectId}`,catalog.filter(e=>this.permitsProject(e,projectId)),projectId);
+      for(const callerId of callers)for(const purpose of [undefined,'autopilot'] as const)
+        judge(`task ${callerId} ${projectId} ${purpose??''}`,executors.filter(e=>this.allowed(e,{hostId:callerId,projectId,...(purpose?{purpose}:{})})),projectId);
+    }
+    return found;
+  }
+  private callersRevision(executor:Executor){
+    return createHash('sha256').update(JSON.stringify(['native-executor-callers/1',executor])).digest('hex');
+  }
+  private describeCallers(executor:Executor,now:number):NativeExecutorCallers{
+    const leases={active:0,queued:0,uncertain:0};
+    for(const lease of this.state.leases){
+      if(lease.executor.id!==executor.id||(lease.state==='queued'&&lease.deadline<=now))continue;
+      leases[this.effectiveState(lease,now)]++;
+    }
+    return {accountId:executor.accountId,executorId:executor.id,hostId:executor.hostId,callerIds:[...executor.callerIds],
+      catalogCallerIds:[...executor.catalogCallerIds],leases,revision:this.callersRevision(executor)};
+  }
+  /** Read-only: the two caller lists of one executor and nothing else of it. */
+  async executorCallers(accountId:string,executorId:string):Promise<NativeExecutorCallers|null>{
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      const executor=this.state.executors.find(e=>e.id===executorId&&e.accountId===accountId);
+      return executor?this.describeCallers(executor,this.now()):null;
+    });
+  }
+  /** Replaces the two caller lists of one executor. Every other setting of the
+   * executor, every other executor and all routing rules stay as stored. */
+  async updateCallers(value:unknown):Promise<NativeCallersUpdateResult>{
+    const input=nativeCallersUpdateInputSchema.parse(value);
+    return this.serial<NativeCallersUpdateResult>(()=>{
+      const index=this.state.executors.findIndex(e=>e.id===input.executorId&&e.accountId===input.accountId);
+      const executor=this.state.executors[index];
+      if(!executor)return {state:'refused',code:'executor-not-found'};
+      if(this.callersRevision(executor)!==input.expectedRevision)return {state:'refused',code:'executor-changed'};
+      // A lease carries a copy of its executor; changing the record under it would strand the session.
+      const {leases}=this.describeCallers(executor,this.now());
+      if(leases.active+leases.queued+leases.uncertain>0)return {state:'refused',code:'executor-busy',leases};
+      const task=diffCallers(executor.callerIds,input.callerIds),catalog=diffCallers(executor.catalogCallerIds,input.catalogCallerIds);
+      const added={callerIds:task.added,catalogCallerIds:catalog.added},removed={callerIds:task.removed,catalogCallerIds:catalog.removed};
+      if(!task.added.length&&!task.removed.length&&!catalog.added.length&&!catalog.removed.length)return {state:'refused',code:'unchanged'};
+      const next=nativeExecutorSchema.parse({...executor,callerIds:[...input.callerIds],catalogCallerIds:[...input.catalogCallerIds]});
+      const executors=this.state.executors.map((e,i)=>i===index?next:e);
+      // The same aim as the project invariant in setProjects, for either routing
+      // mode: a caller that had one executor must not end up with none because
+      // two now match and neither wins. Ambiguity that existed before is not judged.
+      const callers=new Set([...executor.callerIds,...next.callerIds]);
+      const before=this.ambiguousChoices(this.state.executors,callers,executor.hostId);
+      for(const choice of this.ambiguousChoices(executors,callers,executor.hostId))
+        if(!before.has(choice))return {state:'refused',code:'callers-ambiguous'};
+      this.state.executors=executors;
+      this.announce.push(this.recordManagement({action:'executor-callers-update',accountId:next.accountId,executorId:next.id,added,removed}));
+      // The stored record changed without a lease event; make the lane persist it.
+      this.writePending=true;
+      return {state:'saved',callers:this.describeCallers(next,this.now()),added,removed};
+    });
+  }
   private inspectThread(scope:NativeThreadScope) {
     const now = this.now();
     const candidates = this.state.leases.filter(({kind,caller,state,deadline}) =>
@@ -586,42 +807,51 @@ export class NativeSessions {
       });
     });
     if(this.reconcileClosed)return 0;
-    const results=await Promise.allSettled(candidates.map(async(candidate):Promise<NativeKeptReason|null>=>{
-      if(!candidate.external)return await verify(candidate.hostId,{...candidate.binding})===true?null:'stop-unconfirmed';
-      if(!('unit' in candidate.binding))return 'no-binding';
-      // Only a well-formed verdict from the assigned host counts.
-      const verdict=nativeExternalTaskVerdictSchema.safeParse(await this.verifyExternalTask(candidate.hostId,
-        {...candidate.binding,leaseId:candidate.id,sessionId:candidate.sessionId,poolScope:candidate.poolScope}));
-      if(!verdict.success)return 'host-unavailable';
-      return verdict.data.verdict==='kept'?verdict.data.reason:null;
-    }));
-    const outcomes=new Map(candidates.map((candidate,index)=>{
-      const result=results[index];
-      return [candidate.id,{candidate,reason:result.status==='fulfilled'?result.value:'host-unavailable' as const}] as const;
-    }));
-    if(!outcomes.size||this.reconcileClosed)return 0;
-    const apply=()=>{
-      if(this.reconcileClosed || !scopeMatches())return 0;
-      let released=0;
-      const now=this.now();
-      for(const lease of [...this.state.leases]){
-        const outcome=outcomes.get(lease.id);
-        if(!outcome)continue;
-        const {candidate:evidence,reason}=outcome;
-        // The lease must still be the one the host was asked about.
-        const target=reconcileBinding(lease,now);
-        if(lease.state!=='uncertain'||lease.kind!==evidence.kind||lease.sessionId!==evidence.sessionId||
-          lease.deadline!==evidence.deadline||lease.executor.hostId!==evidence.hostId||!sameCaller(lease.caller,evidence.caller)||
-          poolScope(lease.executor)!==evidence.poolScope||!target||target.external!==evidence.external||
-          !sameProcess(target.binding,evidence.binding)){this.keep(lease,'lease-changed');continue;}
-        if(reason!==null){this.keep(lease,reason);continue;}
-        this.finish(lease,'released',evidence.external?'recovered':'released');
-        released++;
+    // Counted until the answer is applied, so a release without proof cannot overtake it.
+    for(const {id} of candidates)this.checking.set(id,(this.checking.get(id)??0)+1);
+    try{
+      const results=await Promise.allSettled(candidates.map(async(candidate):Promise<NativeKeptReason|null>=>{
+        if(!candidate.external)return await verify(candidate.hostId,{...candidate.binding})===true?null:'stop-unconfirmed';
+        if(!('unit' in candidate.binding))return 'no-binding';
+        // Only a well-formed verdict from the assigned host counts.
+        const verdict=nativeExternalTaskVerdictSchema.safeParse(await this.verifyExternalTask(candidate.hostId,
+          {...candidate.binding,leaseId:candidate.id,sessionId:candidate.sessionId,poolScope:candidate.poolScope}));
+        if(!verdict.success)return 'host-unavailable';
+        return verdict.data.verdict==='kept'?verdict.data.reason:null;
+      }));
+      const outcomes=new Map(candidates.map((candidate,index)=>{
+        const result=results[index];
+        return [candidate.id,{candidate,reason:result.status==='fulfilled'?result.value:'host-unavailable' as const}] as const;
+      }));
+      if(!outcomes.size||this.reconcileClosed)return 0;
+      const apply=()=>{
+        if(this.reconcileClosed || !scopeMatches())return 0;
+        let released=0;
+        const now=this.now();
+        for(const lease of [...this.state.leases]){
+          const outcome=outcomes.get(lease.id);
+          if(!outcome)continue;
+          const {candidate:evidence,reason}=outcome;
+          // The lease must still be the one the host was asked about.
+          const target=reconcileBinding(lease,now);
+          if(lease.state!=='uncertain'||lease.kind!==evidence.kind||lease.sessionId!==evidence.sessionId||
+            lease.deadline!==evidence.deadline||lease.executor.hostId!==evidence.hostId||!sameCaller(lease.caller,evidence.caller)||
+            poolScope(lease.executor)!==evidence.poolScope||!target||target.external!==evidence.external||
+            !sameProcess(target.binding,evidence.binding)){this.keep(lease,'lease-changed');continue;}
+          if(reason!==null){this.keep(lease,reason);continue;}
+          this.finish(lease,'released',evidence.external?'recovered':'released');
+          released++;
+        }
+        return released;
+      };
+      // Only a release needs the store; a kept lease records its reason in memory.
+      return await ([...outcomes.values()].some(outcome=>outcome.reason===null)?this.serial(apply):this.enqueue(async()=>apply()));
+    }finally{
+      for(const {id} of candidates){
+        const left=(this.checking.get(id)??1)-1;
+        if(left>0)this.checking.set(id,left);else this.checking.delete(id);
       }
-      return released;
-    };
-    // Only a release needs the store; a kept lease records its reason in memory.
-    return [...outcomes.values()].some(outcome=>outcome.reason===null)?this.serial(apply):this.enqueue(async()=>apply());
+    }
   }
 
   async checkStopped(leaseId:string,verify:NativeStopVerifier,scope?:NativeThreadScope){
@@ -643,6 +873,15 @@ export class NativeSessions {
       throw new NativeSessionError(403,'native-task-process-denied');
     if(input.action==='acquire'&&input.catalogProcess&&input.kind!=='catalog')
       throw new NativeSessionError(400,'native-catalog-process-only');
+    // A client that still polls its own lease is running, whatever the lease state.
+    if(input.action==='poll'||input.action==='unlock-start'){
+      const own=this.state.leases.find(l=>l.id===input.leaseId&&sameCaller(l.caller,caller));
+      if(own)this.contact.set(own.id,this.now());
+    }else if(input.action==='acquire'){
+      // An idempotent retry may be waiting on admission I/O during a release.
+      const own=this.state.leases.find(l=>l.sessionId===input.sessionId&&sameCaller(l.caller,caller));
+      if(own)this.contact.set(own.id,this.now());
+    }
     const activePoll=allowDrainPoll&&input.action==='poll'?()=>{
       const lease=this.owned(caller,input.leaseId);
       return lease.state==='active'&&lease.deadline>this.now();
@@ -717,7 +956,7 @@ export class NativeSessions {
       if(existing&&(existing.executor.id!==executor.id||existing.kind!==input.kind||
         !sameProcess(existing.catalogProcess,input.catalogProcess)||!sameProcess(existing.taskProcess,localProcess)||
         !sameProcess(existing.externalTaskProcess,externalProcess)))throw new NativeSessionError(409,'native-session-bound');
-      if(existing)lease=existing;
+      if(existing){lease=existing;this.contact.set(existing.id,this.now());}
       else{
         if(input.kind==='task'&&caller.threadId!==undefined&&this.accountCapacity(executor.accountId)>1&&
             this.state.leases.some(l=>l.kind==='task'&&l.executor.accountId===executor.accountId&&l.caller.threadId===caller.threadId)){

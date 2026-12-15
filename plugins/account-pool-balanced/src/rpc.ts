@@ -5,6 +5,10 @@ import {updateStartSchema, updateStatusSchema, type PoolUpdate} from './pool-upd
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
 import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
+import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
+  nativeLeaseDetailSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
+  type NativeCallersUpdateInput,type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,
+  type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -76,6 +80,11 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.updateAccount": {input:nativeAccountUpdateSchema,output:z.null()},
   "native.accounts": {input: z.null(), output: nativeAccountsSchema},
   "native.checkStopped": {input: nativeCheckStoppedInputSchema, output: nativeCheckStoppedDetailSchema},
+  // Owner actions behind plain buttons. The boundary admits a verified BB client only.
+  "native.leaseDetail": {input: nativeCheckStoppedInputSchema, output: nativeLeaseDetailSchema.nullable()},
+  "native.releaseUncertain": {input: nativeReleaseUncertainInputSchema, output: nativeReleaseUncertainResultSchema},
+  "native.executorCallers": {input: nativeExecutorCallersInputSchema, output: nativeExecutorCallersSchema.nullable()},
+  "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
   "native.prefer": {input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
   "egress.registerProxy":{input:registerProxyInputSchema,output:z.object({id:z.string(),version:z.number().int().positive()}).strict()},
@@ -234,6 +243,13 @@ export const accountPoolRpcContract = defineRpcContract({
   },
 });
 
+export interface NativeOwnerActions {
+  leaseDetail(leaseId:string):Promise<NativeLeaseDetail|null>;
+  releaseUncertain(input:NativeReleaseUncertainInput):Promise<NativeReleaseUncertainResult>;
+  executorCallers(accountId:string,executorId:string):Promise<NativeExecutorCallers|null>;
+  updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
+}
+
 export function createRpcHandlers(
   operations: PoolOperations,
   login: ClaudeOAuthLogin,
@@ -255,13 +271,19 @@ export function createRpcHandlers(
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
   selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<ThreadAccountChoices>},
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
+  nativeOwner?: NativeOwnerActions,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
+  const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
     "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
     "update.status":()=>update?.status()??null,
     "update.start":()=>{if(!update)throw Error('Updater unavailable');return update.start();},
     "native.accounts": () => nativeAccounts(),
     "native.checkStopped": ({leaseId}) => checkNativeStopped(leaseId),
+    "native.leaseDetail": ({leaseId}) => owner().leaseDetail(leaseId),
+    "native.releaseUncertain": input => owner().releaseUncertain(input),
+    "native.executorCallers": ({accountId,executorId}) => owner().executorCallers(accountId,executorId),
+    "native.updateCallers": input => owner().updateCallers(input),
     "native.probe": input=>nativeProbe(input),
     "native.updateAccount": input => nativeUpdateAccount(input),
     "native.prefer": ({executorId,expectedRevision}) => nativePrefer(executorId,expectedRevision),

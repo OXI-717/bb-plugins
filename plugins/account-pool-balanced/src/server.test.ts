@@ -2772,7 +2772,7 @@ describe("Account Pool plugin", () => {
       }),
     ).resolves.toBeNull();
     expect(host.harness.inspection.needsConfigurationMessages).toEqual([
-      "Add and enable a Claude, Codex, or Grok account with `bb pool account add`.",
+      "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
     ]);
     const hello = helloResponse();
     expect(hello.status).toBe(200);

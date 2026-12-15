@@ -21,6 +21,13 @@ const pluginReads = new Map<string, ReadonlySet<string>>([
   // Without it Guard reports the linkage as unavailable and refuses a VPN-required pool host.
   ['vpn-guard', new Set(['vpnPolicy.get', 'config.get'])],
 ]);
+// Owner actions offered as plain buttons in the BB client. They need the host's
+// own statement that a BB client is calling: a missing context, another plugin
+// and the grant path are all refused. A client is any program that talks to the
+// BB server without a plugin identity; this does not tell a settings page from the rest.
+export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
+  'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
+]);
 const readCli = (argv: string[]) =>
   (['status', 'readiness', 'diagnostics', 'observations', 'history'].includes(argv[0] ?? '')) ||
   (argv[0] === 'account' && argv[1] === 'list') ||
@@ -31,7 +38,7 @@ const readCli = (argv: string[]) =>
 export function managementInvoke(access: ManagementAccess, handlers: Handlers) {
   return async (token: string, method: string, input: unknown): Promise<unknown> => {
     access.assert(token, rpcScope(method));
-    if (!Object.hasOwn(accountPoolRpcContract, method) || !Object.hasOwn(handlers, method)) throw new PoolManagementLocked();
+    if (!Object.hasOwn(accountPoolRpcContract, method) || !Object.hasOwn(handlers, method) || clientOnlyRpcMethods.has(method)) throw new PoolManagementLocked();
     const name = method as keyof Handlers;
     const parsed = accountPoolRpcContract[name].input.safeParse(input);
     if (!parsed.success) throw new Error('Invalid management request.');
@@ -52,6 +59,10 @@ export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, access: Mana
       // These declarations may only enter through management.call with a manage grant.
       if(method==='egress.scopeAccept'||method==='egress.scopeRevoke'||method==='egress.registerProxy')throw new PoolManagementLocked();
       const caller = (context as { experimental_caller?: { kind?: string; pluginId?: string } } | undefined)?.experimental_caller;
+      if (clientOnlyRpcMethods.has(method)) {
+        if (caller?.kind !== 'client' || caller.pluginId !== undefined) throw new PoolManagementLocked();
+        return (handler as (input: unknown) => unknown)(input);
+      }
       if (!caller || caller.kind === 'client') return (handler as (input: unknown) => unknown)(input);
       if (caller?.kind !== 'plugin' || typeof caller.pluginId !== 'string' || pluginReads.get(caller.pluginId)?.has(method) !== true) throw new PoolManagementLocked();
       return (handler as (input: unknown) => unknown)(input);

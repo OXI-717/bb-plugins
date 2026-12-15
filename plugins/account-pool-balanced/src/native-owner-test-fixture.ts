@@ -1,0 +1,75 @@
+import fs from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
+import {createAccountPoolPlugin} from './server.js';
+
+/** The real plugin on the SDK's fake host, with synthetic identities only.
+ * RPC calls enter through the registered handlers with the caller context the
+ * BB server would attach, so the boundary under test is the shipped one. */
+export const CLIENT={experimental_caller:{kind:'client'}} as const;
+export const EXECUTOR={id:'executor-one',accountId:'subscription-one',hostId:'host-one',label:'Example Google',
+  callerIds:['host-one'],catalogCallerIds:['host-one'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
+export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hostId:'host-two',label:'Second Google',
+  callerIds:['host-two'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
+
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR]){
+  const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
+  let clock=Date.now();
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,
+    sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'},{id:'host-two',name:'Two'}]}}});
+  const registrations:Record<string,(input:unknown,context?:unknown)=>unknown>={};
+  type Schema={parse(value:unknown):unknown};
+  const contracts:Record<string,{input:Schema;output:Schema}>={};
+  const register=host.bb.rpc.register.bind(host.bb.rpc);
+  host.bb.rpc.register=((contract:typeof contracts,handlers:typeof registrations,options?:unknown)=>{
+    Object.assign(registrations,handlers);
+    Object.assign(contracts,contract);
+    return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
+  }) as typeof host.bb.rpc.register;
+  await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
+  const key=(await fs.readFile(path.join(dataDir,'plugins','account-pool','secrets','accounts','management','operator.env'),'utf8')).trim().split('=')[1]!;
+  /** A pool CLI command under an operator grant, as an administrator session runs it. */
+  const operator=async(argv:string[])=>{
+    const grant=await registrations['management.unlock']!({key,scope:'manage',ttlSeconds:60}) as {token:string};
+    try{return await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({token:grant.token,argv})]);}
+    finally{await registrations['management.lock']!({token:grant.token});}
+  };
+  for(const executor of executors){
+    const configured=await operator(['native','configure',JSON.stringify(executor)]);
+    if(configured.exitCode!==0)throw Error('Fixture executor was refused');
+  }
+  if((await operator(['native','mode','managed'])).exitCode!==0)throw Error('Fixture mode was refused');
+  // No default for the context: an absent one must reach the boundary as absent.
+  // As the BB server dispatches: contract input, handler with the caller context,
+  // contract output, then JSON as it travels to the client.
+  const call=async(method:string,input:unknown,context:unknown)=>{
+    const handler=registrations[method],contract=contracts[method];
+    if(!handler||!contract)throw Error(`RPC ${method} is not registered`);
+    const result=await handler(contract.input.parse(input===undefined?null:JSON.parse(JSON.stringify(input))),context);
+    return JSON.parse(JSON.stringify(contract.output.parse(result))) as unknown;
+  };
+  return {
+    host,registrations,call,operator,
+    /** Calls as the settings page does: a BB client, JSON in and out. */
+    client:(method:string,input:unknown)=>call(method,input,CLIENT),
+    advance:(ms:number)=>{clock+=ms;},
+    logs:()=>host.harness.inspection.logEntries,
+    /** Admits one thread task the way the official launcher does. */
+    async admit(scope={hostId:'host-one',projectId:'project-one',threadId:'thread-one'},executorId=EXECUTOR.id){
+      const env=await host.harness.behavior.resolveProviderEnv('acp-agy',scope);
+      const token=env.find(entry=>entry.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
+      const send=async(body:object)=>host.harness.behavior.fetchHttp('POST','/native/agy',{
+        headers:{'x-bb-account-pool-token':token},body:JSON.stringify(body)});
+      const response=await send({action:'acquire',executorId,sessionId:randomUUID()});
+      const lease=await response.json() as {leaseId:string;state:string};
+      return {token,leaseId:lease.leaseId,state:lease.state,poll:()=>send({action:'poll',leaseId:lease.leaseId})};
+    },
+    async dispose(){
+      await host.harness.lifecycle.dispose();
+      await fs.rm(dataDir,{recursive:true,force:true});
+    },
+  };
+}
+export type NativeOwnerPool=Awaited<ReturnType<typeof startNativeOwnerPool>>;
