@@ -18,6 +18,75 @@ route = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(route)
 
 
+class SplitModelSelectionTest(unittest.TestCase):
+    def setup_picker(self, ids, fast, model='grok-4.7'):
+        self.policy = route.ModelPolicy(route.IncludedModels(ids), None)
+        self.call(1, 'session/load')
+        choices = [model, 'composer-2.5', 'default', 'outside']
+        self.picker = {'id':'engine', 'category':'model', 'currentValue':model, 'defaultValue':model,
+                       'options':[{'group':'native','options':[{'value':v} for v in choices]}]}
+        self.legacy = {'currentModelId':model, 'defaultModelId':model,
+                       'availableModels':[{'modelId':v} for v in choices]}
+        self.policy.child({'id':1, 'result':{'models':self.legacy, 'configOptions':[
+            self.picker, {'id':'reasoning_effort','category':'thought_level','currentValue':'medium'},
+            {'id':'fast','currentValue':fast}]}})
+
+    def call(self, identifier, method, **params):
+        return self.policy.client({'id':identifier, 'method':method,
+                                   'params':{'sessionId':'sample', **params}})
+
+    def test_split_model_variant_only(self):
+        for fast, slug in [('false','grok-4.7-medium'), ('true','grok-4.7-medium-fast')]:
+            with self.subTest(slug=slug):
+                self.setup_picker([slug], fast)
+                self.assertIsNone(self.call(2,'session/prompt'))
+                self.assertEqual(self.picker['options'],[{'group':'native','options':[{'value':'grok-4.7'}]}])
+                self.assertEqual(self.picker['currentValue'],'grok-4.7')
+                self.assertEqual(self.picker['defaultValue'],'grok-4.7')
+                self.assertEqual(self.legacy, {'currentModelId':'grok-4.7','defaultModelId':'grok-4.7',
+                                               'availableModels':[{'modelId':'grok-4.7'}]})
+                self.assertIsNone(self.call(3,'session/set_config_option',configId='engine',value='grok-4.7'))
+                self.policy.child({'id':3,'result':None})
+                self.assertIsNone(self.call(4,'session/set_model',modelId='grok-4.7'))
+                self.policy.child({'id':4,'result':{}})
+                self.assertIsNone(self.call(5,'session/prompt'))
+
+    def test_split_model_no_bare_fallback(self):
+        for fast, other in [('true','grok-4.7-medium'), ('false','grok-4.7-high')]:
+            with self.subTest(fast=fast):
+                self.setup_picker(['grok-4.7',other], fast)
+                self.assertEqual(self.picker['options'],[])
+                self.assertNotIn('currentValue',self.picker)
+                self.assertNotIn('defaultValue',self.picker)
+                self.assertEqual(self.legacy,{'availableModels':[]})
+                self.assertIsNotNone(self.call(2,'session/set_config_option',configId='engine',value='grok-4.7'))
+                self.assertIsNotNone(self.call(3,'session/set_model',modelId='grok-4.7'))
+                self.assertIsNotNone(self.call(4,'session/prompt'))
+
+    def test_split_model_partial_parameters_keep_other_controls(self):
+        self.setup_picker(['grok-4.7','grok-4.7-medium','composer-2.5-fast'], 'true')
+        for value in ('grok-4.7[context=256k]', 'grok-4.7[reasoning_effort=medium]'):
+            self.assertIsNotNone(self.call(2,'session/set_model',modelId=value))
+        self.assertIsNone(self.call(3,'session/set_model',modelId='composer-2.5[fast=true]'))
+        self.policy.child({'id':3,'result':None})
+        self.assertIsNone(self.call(4,'session/prompt'))
+
+    def test_split_model_switch_drops_only_inapplicable_settings(self):
+        for target, slug in [('composer-2.5','composer-2.5-fast'), ('default','default')]:
+            with self.subTest(target=target):
+                self.setup_picker(['grok-4.7-medium-fast',slug], 'true')
+                self.assertIn({'value':target},self.picker['options'][0]['options'])
+                self.assertIsNone(self.call(2,'session/set_model',modelId=target))
+                self.policy.child({'id':2,'result':None})
+                self.assertIsNone(self.call(3,'session/prompt'))
+        self.setup_picker(['grok-4.7-medium-fast','composer-2.5'], 'true')
+        self.assertIsNotNone(self.call(2,'session/set_model',modelId='composer-2.5'))
+        self.setup_picker(['grok-4.7-medium','composer-2.5'], 'false')
+        self.assertIsNone(self.call(3,'session/set_config_option',configId='engine',value='composer-2.5'))
+        self.policy.child({'id':3,'result':{}})
+        self.assertIsNone(self.call(4,'session/prompt'))
+
+
 class PooledCatalogTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

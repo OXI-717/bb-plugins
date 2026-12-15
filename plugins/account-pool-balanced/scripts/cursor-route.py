@@ -442,9 +442,23 @@ class ModelPolicy:
             'keys': {'model': 'model', 'effort': 'effort', 'thought_level': 'effort',
                      'reasoning': 'effort', 'reasoning_effort': 'effort', 'fast': 'fast'}})
 
+    @staticmethod
+    def model_controls(state, model):
+        # An inline parameter replaces only its own control. The complete
+        # variant (including inline syntax) is still validated by permits().
+        if not isinstance(model, str):
+            return None, None
+        base, _, params = model.partition('[')
+        if base in ('auto', 'default'):
+            return None, None
+        inline = {pair.partition('=')[0] for pair in params.split(',')}
+        effort = None if base == 'composer-2.5' or inline & {'effort', 'reasoning_effort'} else state.get('effort')
+        fast = None if 'fast' in inline else state.get('fast')
+        return effort, fast
+
     def accepts(self, state, kind, value):
         if kind == 'model':
-            return self.allowed.permits(value)
+            return self.allowed.permits(value, *self.model_controls(state, value))
         if kind == 'fast' and isinstance(value, bool):
             value = 'true' if value else 'false'
         if not isinstance(value, str):
@@ -467,13 +481,13 @@ class ModelPolicy:
         session = params.get('sessionId')
         if method != 'session/new' and (not isinstance(session, str) or not session):
             return denied
-        if 'modelId' in params and not self.allowed.permits(params['modelId']):
+        state = self.session(session) if isinstance(session, str) else {}
+        if method != 'session/set_model' and 'modelId' in params and not self.accepts(state, 'model', params['modelId']):
             return denied
-        state = self.session(session) if isinstance(session, str) else None
         kind = value = None
         if method == 'session/prompt':
             if (any(entry[0] == session for entry in self.pending.values())
-                    or not self.allowed.permits(state['model'], state['effort'], state['fast'])):
+                    or not self.accepts(state, 'model', state['model'])):
                 return denied
             return
         if method == 'session/set_model':
@@ -511,6 +525,8 @@ class ModelPolicy:
             session = result.get('sessionId', session)
             if kind and isinstance(session, str):
                 state = self.session(session)
+                if kind == 'model':
+                    state['effort'], state['fast'] = self.model_controls(state, value)
                 state[kind] = value
         if not isinstance(session, str):
             return False
@@ -519,21 +535,11 @@ class ModelPolicy:
 
     def filter_state(self, state, result):
         models = result.get('models', result)
-        if isinstance(models, dict):
-            if 'availableModels' in models:
-                rows = models['availableModels']
-                models['availableModels'] = [row for row in rows if isinstance(row, dict)
-                    and self.allowed.permits(row.get('modelId'))] if isinstance(rows, list) else []
-            if 'currentModelId' in models:
-                state['model'] = models['currentModelId']
-            for field in ('currentModelId', 'defaultModelId'):
-                if field in models and not self.allowed.permits(models[field]):
-                    del models[field]
+        if isinstance(models, dict) and 'currentModelId' in models:
+            state['model'] = models['currentModelId']
         options = result.get('configOptions')
-        if not isinstance(options, list):
-            return
         controls = []
-        for option in options:
+        for option in options if isinstance(options, list) else ():
             if not isinstance(option, dict) or not isinstance(option.get('id'), str):
                 continue
             key, category = option['id'], option.get('category')
@@ -552,6 +558,15 @@ class ModelPolicy:
                 if kind == 'fast' and isinstance(current, bool):
                     current = 'true' if current else 'false'
                 state[kind] = current
+        # Legacy models and the picker can share the same separate controls.
+        if isinstance(models, dict):
+            if 'availableModels' in models:
+                rows = models['availableModels']
+                models['availableModels'] = [row for row in rows if isinstance(row, dict)
+                    and self.accepts(state, 'model', row.get('modelId'))] if isinstance(rows, list) else []
+            for field in ('currentModelId', 'defaultModelId'):
+                if field in models and not self.accepts(state, 'model', models[field]):
+                    del models[field]
         for option, kind in controls:
             def accept(value):
                 return self.accepts(state, kind, value)
