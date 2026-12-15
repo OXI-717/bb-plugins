@@ -213,7 +213,7 @@ it('reports expired native leases through pool status until the operator confirm
     const status=async()=>JSON.parse((await cli('status','--json')).stdout);
     expect((await status()).uncertainNativeLeases).toEqual([]);
     now+=125_000;
-    const expected=[{leaseId,executorId:executor.id,kind:'task',ageMs:125_000}];
+    const expected=[{leaseId,executorId:executor.id,kind:'task',ageMs:125_000,reason:'no-binding'}];
     expect((await status()).uncertainNativeLeases).toEqual(expected);
     expect(await host.harness.behavior.callRpc('status.get',null)).toMatchObject({uncertainNativeLeases:expected});
     expect((await cli('status')).stdout).toContain(`bb pool native attest-stopped ${leaseId} --confirmed`);

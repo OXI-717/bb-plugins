@@ -150,6 +150,14 @@ systemd unit, and an empty or removed unit cgroup. A live controller, a populate
 cgroup, or an inaccessible check preserves the lease. The controller can still
 start a worker after admission, so an absent unit alone is insufficient.
 
+External launchers, which have no BB thread, send the same header under a
+separate contract: [external-task-leases.md](external-task-leases.md). There the
+header is only a claim. Pooler releases such a lease on the launcher's
+root-owned launch receipt plus the stopped controller, unit and cgroup, or a
+verified boot change, and acknowledges a repeated release from its owner. A
+kept lease reports its reason in the settings page, `bb pool status` and the
+`check-stopped` reply.
+
 Before rolling back to a Pooler version without support for the recorded binding type, drain
 bound task leases using the current version so its older storage reader sees
 no task binding fields. If a bound process has already stopped and automatic

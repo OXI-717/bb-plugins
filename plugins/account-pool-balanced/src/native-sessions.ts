@@ -1,4 +1,5 @@
-import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema} from './native-probe-wire.js';
+import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema,
+  nativeExternalTaskVerdictSchema,nativeKeptReasonSchema,type NativeExternalTaskCheck,type NativeExternalTaskVerdict,type NativeKeptReason} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type AccountProjects} from './contracts.js';
@@ -29,6 +30,9 @@ type Executor = z.infer<typeof nativeExecutorSchema>;
 export interface NativeCaller { hostId: string; projectId: string | null; threadId?: string; purpose?: 'autopilot' }
 export interface NativeThreadScope {hostId:string; projectId:string; threadId:string}
 export type NativeStopVerifier = (hostId:string, binding:NativeTaskProcess)=>Promise<boolean>;
+/** Asks the assigned executor host about one external launch. The reply is
+ * validated again here; anything but a well-formed verdict keeps the lease. */
+export type NativeExternalTaskVerifier = (hostId:string, check:NativeExternalTaskCheck)=>Promise<NativeExternalTaskVerdict>;
 interface NativeReply {
   diagnostic?:NativeProbeInput&{sessionId:string;reservationId:string};
   released?:boolean;leaseId?:string;state?:'queued'|'active';ttlMs?:number;heartbeatMs?:number;accountId?:string;hostId?:string;
@@ -37,13 +41,17 @@ interface NativeReply {
   requestId?:string;deadline?:number;stopped?:boolean;wait?:NativeAdmissionView;guardPending?:NativeGuardDenial;
 }
 function sameCaller(a:NativeCaller,b:NativeCaller){return a.hostId===b.hostId&&a.projectId===b.projectId&&a.threadId===b.threadId&&a.purpose===b.purpose;}
+const callerSchema=z.object({hostId:id,projectId:id.nullable(),threadId:id.optional(),purpose:z.literal('autopilot').optional()}).strict();
 const leaseSchema = z.object({
   id: z.string().uuid(), sessionId: z.string().uuid(), executor: nativeExecutorSchema,
   kind: nativeLeaseKindSchema.default('task'),
-  caller: z.object({hostId:id,projectId:id.nullable(),threadId:id.optional(),purpose:z.literal('autopilot').optional()}).strict(),
+  caller: callerSchema,
   state: z.enum(['queued','active','uncertain']), deadline: z.number(), createdAt: z.number(),
   catalogProcess:nativeCatalogProcessSchema.optional(),
   taskProcess:nativeTaskProcessSchema.optional(),
+  // A claim from an external launcher. It is never evidence on its own: the
+  // assigned host must find the launcher's receipt for exactly this lease.
+  externalTaskProcess:nativeLinuxTaskProcessSchema.optional(),
   unlock:z.object({requestId:z.string().uuid(),deadline:z.number(),state:z.enum(['issued','consumed','completed','uncertain'])}).strict().optional(),
 }).strict();
 type Lease = z.infer<typeof leaseSchema>;
@@ -60,11 +68,22 @@ function sameProcess(a:NativeTaskProcess|undefined,b:NativeTaskProcess|undefined
   }
   return 'groupId' in b&&a.groupId===b.groupId;
 }
-function reconcileBinding(lease:Lease,now:number){
-  if(lease.kind==='catalog')return lease.catalogProcess;
-  if(lease.kind==='task'&&lease.deadline<=now&&localTaskProcessScope(lease.caller,lease.executor)&&
-    (!lease.unlock||lease.unlock.state==='completed'))return lease.taskProcess;
-  return undefined;
+function externalTaskScope(caller:NativeCaller,executor:Executor){
+  // Operator-issued external clients have no BB thread and no host of their own.
+  // Their launch claim is checked on the executor host, never trusted as sent.
+  return caller.threadId===undefined&&caller.projectId!==null&&caller.hostId.startsWith('external_')&&!executor.execution&&!executor.unlock;
+}
+/** Same value the launcher writes into its receipt: one hash of the executor identity. */
+function poolScope(executor:Executor){
+  return createHash('sha256').update(JSON.stringify([executor.hostId,executor.id,executor.accountId])).digest('hex');
+}
+function reconcileBinding(lease:Lease,now:number):{binding:NativeTaskProcess;external:boolean}|undefined{
+  if(lease.kind==='catalog')return lease.catalogProcess?{binding:lease.catalogProcess,external:false}:undefined;
+  if(lease.kind!=='task'||lease.deadline>now||(lease.unlock&&lease.unlock.state!=='completed'))return undefined;
+  // The two bindings never substitute for each other: a stored thread binding
+  // under an external caller stays unverifiable, as it always was.
+  if(lease.externalTaskProcess)return externalTaskScope(lease.caller,lease.executor)?{binding:lease.externalTaskProcess,external:true}:undefined;
+  return lease.taskProcess&&localTaskProcessScope(lease.caller,lease.executor)?{binding:lease.taskProcess,external:false}:undefined;
 }
 
 const eventSchema = z.object({at:z.number(),event:z.enum(['queued','active','uncertain','released','cancelled','attested-stopped']),executorId:id,accountId:id,hostId:id,projectId:id.nullable()});
@@ -76,6 +95,21 @@ const stateSchema = z.object({
   leases:z.array(leaseSchema).max(128), events:z.array(eventSchema).max(256),
 }).strict();
 type State = z.infer<typeof stateSchema>;
+// Kept under its own key so an older Pooler never meets fields it cannot read.
+// One stored value must stay far below the key-value store's size limit even
+// with identifiers of the maximum length, or admission would stop on a full record.
+export const EXTERNAL_RELEASES=256, EXTERNAL_AUDIT=96, EXTERNAL_BYTES=160*1024;
+const externalAuditSchema=z.object({at:z.number(),
+  event:z.enum(['claimed','released','lapsed','recovered','attested-stopped','release-replayed','kept']),
+  leaseId:z.uuid(),executorId:id.optional(),accountId:id.optional(),hostId:id.optional(),projectId:id.nullable(),callerId:id,reason:nativeKeptReasonSchema.optional()}).strict();
+export type NativeExternalAudit=z.infer<typeof externalAuditSchema>;
+const externalStateSchema=z.object({
+  releases:z.array(z.object({leaseId:z.uuid(),caller:callerSchema,at:z.number()}).strict()).max(EXTERNAL_RELEASES),
+  audit:z.array(externalAuditSchema).max(EXTERNAL_AUDIT),
+}).strict();
+type ExternalState=z.infer<typeof externalStateSchema>;
+const EXTERNAL_KEY='native-agy-external-v1';
+const RETENTION_MS=14*86400000;
 interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
@@ -112,6 +146,13 @@ export class NativeSessions {
   private writePending=false;
   private guardWaiting=new Set<string>();
   private unlockJobs=new Map<string,{abort:AbortController;done:Promise<void>}>();
+  private external:ExternalState={releases:[],audit:[]};
+  private externalDirty=false;
+  private kept=new Map<string,NativeKeptReason>();
+  /** Set by the server. Without a host verifier every external lease is kept. */
+  verifyExternalTask:NativeExternalTaskVerifier=async()=>{throw new Error('native-external-verifier-unavailable');};
+  /** Bounded metadata only: no credentials, units, PIDs or boot identifiers. */
+  onExternalAudit:(entry:NativeExternalAudit)=>void=()=>{};
   constructor(private storage:Storage,private now=Date.now,private admit: (hostId:string,caller:NativeCaller)=>Promise<void>=async()=>{},
     private validateExecution:(executor:Executor)=>void=executor=>{if(executor.execution)throw new NativeSessionError(503,'native-execution-unprepared');},
     private launchUnlock:(requestId:string,signal:AbortSignal)=>Promise<void>=async()=>{throw new NativeSessionError(503,'native-unlock-unavailable');},
@@ -119,9 +160,15 @@ export class NativeSessions {
   async initialize(){
     const stored=await this.storage.get(KEY);
     this.state=stored==null?this.state:stateSchema.parse(stored);
+    // Acknowledgement memory is an addition: without it a repeated release gets
+    // the earlier refusal, so an unreadable record is dropped, not fatal.
+    const external=externalStateSchema.safeParse(await this.storage.get(EXTERNAL_KEY));
+    if(external.success)this.external=external.data;
     // A plugin restart does not establish termination of remote children.
     for(const lease of this.state.leases)if(lease.state==='active')this.uncertain(lease);
     this.sweep();
+    // A waiting lease that lapsed while the plugin was down is remembered first.
+    if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
     await this.storage.set(KEY,this.state);
     this.persistedBlockers=this.countBlockers();
   }
@@ -162,8 +209,11 @@ export class NativeSessions {
       // A pure renewal affects only the live deadline. The active reservation
       // itself is already durable and is quarantined on restart.
       if(!this.writePending&&!changed&&isHeartbeat?.(result))return result;
-      try{await this.storage.set(KEY,structuredClone(this.state));}
-      catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
+      try{
+        // Acknowledgements first: a lease that is gone must already be remembered.
+        if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
+        await this.storage.set(KEY,structuredClone(this.state));
+      }catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
       const notify=changed||this.writePending;
       this.writePending=false;
       this.persistedBlockers=this.countBlockers();
@@ -177,15 +227,74 @@ export class NativeSessions {
     this.state.events.push({at:now,event,executorId:lease.executor.id,accountId:lease.executor.accountId,hostId:lease.executor.hostId,projectId:lease.caller.projectId});
   }
   private uncertain(lease:Lease){lease.state='uncertain';this.event(lease,'uncertain');}
+  private audit(lease:Lease,event:NativeExternalAudit['event'],reason?:NativeKeptReason){
+    if(!lease.externalTaskProcess)return;
+    this.record({event,leaseId:lease.id,executorId:lease.executor.id,accountId:lease.executor.accountId,
+      hostId:lease.executor.hostId,projectId:lease.caller.projectId,callerId:lease.caller.hostId,...(reason?{reason}:{})});
+  }
+  private record(fields:Omit<NativeExternalAudit,'at'>,store=true){
+    const now=this.now();
+    const entry:NativeExternalAudit={at:now,...fields};
+    if(store){
+      this.external.audit=[...this.external.audit.filter(e=>e.at>now-RETENTION_MS).slice(-(EXTERNAL_AUDIT-1)),entry];
+      this.fitExternal();
+    }
+    try{this.onExternalAudit(structuredClone(entry));}catch{/* Diagnostics cannot alter a lease. */}
+  }
+  /** Size backstop: the audit trail gives way first, then the oldest acknowledgements. */
+  private fitExternal(){
+    this.externalDirty=true;
+    const size=()=>Buffer.byteLength(JSON.stringify(this.external));
+    while(this.external.audit.length&&size()>EXTERNAL_BYTES)this.external.audit=this.external.audit.slice(Math.ceil(this.external.audit.length/2));
+    while(this.external.releases.length&&size()>EXTERNAL_BYTES)this.external.releases=this.external.releases.slice(Math.ceil(this.external.releases.length/8));
+  }
+  /** Removes a lease. An external lease leaves a record that lets its owner's
+   * repeated release be acknowledged instead of refused. */
+  private finish(lease:Lease,event:'released'|'cancelled'|'attested-stopped',how:'released'|'lapsed'|'recovered'|'attested-stopped'){
+    if(how!=='lapsed')this.event(lease,event);
+    this.state.leases=this.state.leases.filter(l=>l!==lease);
+    this.guardWaiting.delete(lease.id);
+    this.kept.delete(lease.id);
+    if(!lease.externalTaskProcess)return;
+    const now=this.now();
+    this.external.releases=[...this.external.releases.filter(r=>r.at>now-RETENTION_MS&&r.leaseId!==lease.id).slice(-(EXTERNAL_RELEASES-1)),
+      {leaseId:lease.id,caller:structuredClone(lease.caller),at:now}];
+    this.fitExternal();
+    this.audit(lease,how);
+  }
+  private keep(lease:Lease,reason:NativeKeptReason){
+    if(this.kept.get(lease.id)===reason)return;
+    this.kept.set(lease.id,reason);
+    this.audit(lease,'kept',reason);
+  }
+  /** Why an unconfirmed lease still holds its slot. Classification only. */
+  private keptReason(lease:Lease):NativeKeptReason{
+    const now=this.now();
+    if(lease.state==='queued'||(lease.state==='active'&&lease.deadline>now))return 'lease-active';
+    if(lease.kind==='diagnostic'||(lease.kind==='catalog'&&!lease.catalogProcess))return 'no-binding';
+    if(lease.kind==='task'){
+      if(lease.unlock&&lease.unlock.state!=='completed')return 'unlock-unconfirmed';
+      const bound=lease.externalTaskProcess?externalTaskScope(lease.caller,lease.executor)
+        :lease.taskProcess!==undefined&&localTaskProcessScope(lease.caller,lease.executor);
+      if(!bound)return 'no-binding';
+      if(lease.deadline>now)return 'lease-not-expired';
+    }
+    return this.kept.get(lease.id)??'stop-unconfirmed';
+  }
   private sweep(){
     const now=this.now();
     for(const lease of this.state.leases)if(lease.state==='active'&&lease.deadline<=now)this.uncertain(lease);
-    this.state.leases=this.state.leases.filter(l=>{
-      if(l.state!=='queued'||l.deadline>now)return true;
-      this.guardWaiting.delete(l.id);
-      return false;
-    });
+    for(const lease of this.state.leases){
+      if(lease.state!=='queued'||lease.deadline>now)continue;
+      // Nothing was admitted. An external owner may still deliver its release.
+      this.finish(lease,'cancelled','lapsed');
+    }
     this.state.events=this.state.events.filter(e=>e.at>now-14*86400000);
+    if(this.external.releases.some(r=>r.at<=now-RETENTION_MS)){
+      this.external.releases=this.external.releases.filter(r=>r.at>now-RETENTION_MS);
+      this.externalDirty=true;
+    }
+    for(const leaseId of this.kept.keys())if(!this.state.leases.some(l=>l.id===leaseId))this.kept.delete(leaseId);
   }
   private permitsProject(executor:Executor,projectId:string) {
     const projects=executor.projects;
@@ -381,6 +490,7 @@ export class NativeSessions {
       (lease.state === 'active' && lease.deadline <= now)).map(lease => ({
       leaseId: lease.id, executorId: lease.executor.id, kind: lease.kind,
       ageMs: Math.max(0, Math.floor(now - lease.createdAt)),
+      reason: this.keptReason(lease),
     }));
   }
   // The verifier must survive a normal release, which removes the process
@@ -419,11 +529,11 @@ export class NativeSessions {
   async snapshot(){return this.serial(()=>({managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,executors:this.state.executors,
     ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
     leases:this.state.leases.map(({id,executor,caller,kind,state,deadline,createdAt})=>({id,executorId:executor.id,accountId:executor.accountId,hostId:executor.hostId,projectId:caller.projectId,kind,state,deadline,createdAt})),
-    events:this.state.events,budget:'unknown' as const}));}
+    events:this.state.events,...(this.external.audit.length?{externalAudit:structuredClone(this.external.audit)}:{}),budget:'unknown' as const}));}
   async attestStopped(leaseId:string){return this.serial(()=>{
     const lease=this.state.leases.find(l=>l.id===leaseId);
     if(!lease||lease.state!=='uncertain')throw new NativeSessionError(409,'native-not-uncertain');
-    this.event(lease,'attested-stopped');this.state.leases=this.state.leases.filter(l=>l!==lease);return {released:true};
+    this.finish(lease,'attested-stopped','attested-stopped');return {released:true};
   });}
   private inspectThread(scope:NativeThreadScope) {
     const now = this.now();
@@ -447,7 +557,8 @@ export class NativeSessions {
     const current = await this.threadRecovery(scope);
     if (current.state === 'absent') return {state:'absent' as const};
     if (current.state !== 'uncertain' || current.leaseId !== leaseId) return {state:'kept' as const};
-    return this.checkStopped(leaseId, verify, scope);
+    // Installed thread clients compare this reply as a whole; the reason stays on the operator path.
+    return {state:(await this.checkStopped(leaseId, verify, scope)).state};
   }
 
   async reconcileNativeProcesses(verify:NativeStopVerifier,leaseId?:string,scope?:NativeThreadScope){
@@ -468,40 +579,58 @@ export class NativeSessions {
       if (!scopeMatches()) return [];
       const now=this.now();
       return this.state.leases.flatMap(lease=>{
-        const binding=lease.state==='uncertain'&&(leaseId===undefined||lease.id===leaseId)?reconcileBinding(lease,now):undefined;
-        return binding?[{id:lease.id,kind:lease.kind,sessionId:lease.sessionId,deadline:lease.deadline,
-          hostId:lease.executor.hostId,binding:structuredClone(binding)}]:[];
+        const target=lease.state==='uncertain'&&(leaseId===undefined||lease.id===leaseId)?reconcileBinding(lease,now):undefined;
+        return target?[{id:lease.id,kind:lease.kind,sessionId:lease.sessionId,deadline:lease.deadline,
+          hostId:lease.executor.hostId,binding:structuredClone(target.binding),external:target.external,
+          caller:structuredClone(lease.caller),poolScope:poolScope(lease.executor)}]:[];
       });
     });
     if(this.reconcileClosed)return 0;
-    const results=await Promise.allSettled(candidates.map(async({hostId,binding})=>verify(hostId,{...binding})));
-    const stopped=new Map(candidates.flatMap((candidate,index)=>{
-      const result=results[index];
-      return result.status==='fulfilled'&&result.value===true?[[candidate.id,candidate] as const]:[];
+    const results=await Promise.allSettled(candidates.map(async(candidate):Promise<NativeKeptReason|null>=>{
+      if(!candidate.external)return await verify(candidate.hostId,{...candidate.binding})===true?null:'stop-unconfirmed';
+      if(!('unit' in candidate.binding))return 'no-binding';
+      // Only a well-formed verdict from the assigned host counts.
+      const verdict=nativeExternalTaskVerdictSchema.safeParse(await this.verifyExternalTask(candidate.hostId,
+        {...candidate.binding,leaseId:candidate.id,sessionId:candidate.sessionId,poolScope:candidate.poolScope}));
+      if(!verdict.success)return 'host-unavailable';
+      return verdict.data.verdict==='kept'?verdict.data.reason:null;
     }));
-    if(!stopped.size||this.reconcileClosed)return 0;
-    return this.serial(()=>{
+    const outcomes=new Map(candidates.map((candidate,index)=>{
+      const result=results[index];
+      return [candidate.id,{candidate,reason:result.status==='fulfilled'?result.value:'host-unavailable' as const}] as const;
+    }));
+    if(!outcomes.size||this.reconcileClosed)return 0;
+    const apply=()=>{
       if(this.reconcileClosed || !scopeMatches())return 0;
       let released=0;
       const now=this.now();
-      this.state.leases=this.state.leases.filter(lease=>{
-        const evidence=stopped.get(lease.id);
-        if(!evidence||lease.state!=='uncertain'||lease.kind!==evidence.kind||lease.sessionId!==evidence.sessionId||
-          lease.deadline!==evidence.deadline||lease.executor.hostId!==evidence.hostId||
-          !sameProcess(reconcileBinding(lease,now),evidence.binding))return true;
-        this.event(lease,'released');
+      for(const lease of [...this.state.leases]){
+        const outcome=outcomes.get(lease.id);
+        if(!outcome)continue;
+        const {candidate:evidence,reason}=outcome;
+        // The lease must still be the one the host was asked about.
+        const target=reconcileBinding(lease,now);
+        if(lease.state!=='uncertain'||lease.kind!==evidence.kind||lease.sessionId!==evidence.sessionId||
+          lease.deadline!==evidence.deadline||lease.executor.hostId!==evidence.hostId||!sameCaller(lease.caller,evidence.caller)||
+          poolScope(lease.executor)!==evidence.poolScope||!target||target.external!==evidence.external||
+          !sameProcess(target.binding,evidence.binding)){this.keep(lease,'lease-changed');continue;}
+        if(reason!==null){this.keep(lease,reason);continue;}
+        this.finish(lease,'released',evidence.external?'recovered':'released');
         released++;
-        return false;
-      });
+      }
       return released;
-    });
+    };
+    // Only a release needs the store; a kept lease records its reason in memory.
+    return [...outcomes.values()].some(outcome=>outcome.reason===null)?this.serial(apply):this.enqueue(async()=>apply());
   }
 
   async checkStopped(leaseId:string,verify:NativeStopVerifier,scope?:NativeThreadScope){
     if(await this.reconcileNativeProcesses(verify,leaseId,scope))return {state:'released' as const};
-    return this.enqueue(async()=>{
-      const present = scope ? this.inspectThread(scope).state !== 'absent' : this.state.leases.some(lease=>lease.id===leaseId);
-      return {state:present ? 'kept' as const : 'absent' as const};
+    return this.enqueue(async():Promise<{state:'kept';reason?:NativeKeptReason}|{state:'absent'}>=>{
+      const lease=this.state.leases.find(candidate=>candidate.id===leaseId);
+      const present = scope ? this.inspectThread(scope).state !== 'absent' : lease!==undefined;
+      if(!present)return {state:'absent'};
+      return {state:'kept',...(lease?{reason:this.keptReason(lease)}:{})};
     });
   }
 
@@ -535,7 +664,8 @@ export class NativeSessions {
       const previous=input.action==='poll'?this.owned(caller,input.leaseId):undefined;
       const executor=input.action==='acquire'?this.state.executors.find(e=>e.id===input.executorId):previous!.executor;
       if(!executor||!this.allowed(executor,caller,input.action==='acquire'?input.kind:previous!.kind))throw new NativeSessionError(403,'native-executor-denied');
-      if(taskProcess&&!localTaskProcessScope(caller,executor))throw new NativeSessionError(403,'native-task-process-denied');
+      if(taskProcess&&!localTaskProcessScope(caller,executor)&&!(externalTaskScope(caller,executor)&&'unit' in taskProcess))
+        throw new NativeSessionError(403,'native-task-process-denied');
       checkedHost=executor.hostId;
       // Do network I/O outside the serialization lane, then repeat policy below.
       try{await this.admit(checkedHost,caller);}
@@ -546,12 +676,19 @@ export class NativeSessions {
     }
     return this.serial<NativeReply>(()=>{
     if(input.action==='release'){
+      if(!this.state.leases.some(l=>l.id===input.leaseId)){
+        // The lease is gone. Its owner, and nobody else, gets the same
+        // acknowledgement again; the reply is lost often enough to matter.
+        const done=this.external.releases.find(r=>r.leaseId===input.leaseId);
+        if(!done||!sameCaller(done.caller,caller))throw new NativeSessionError(403,'native-lease-denied');
+        // Repeats go to the log only: a retry storm must not push real events out.
+        this.record({event:'release-replayed',leaseId:done.leaseId,projectId:done.caller.projectId,callerId:done.caller.hostId},false);
+        return {released:true};
+      }
       const lease=this.owned(caller,input.leaseId);
       if(lease.unlock&&lease.unlock.state!=='completed')throw new NativeSessionError(409,'native-unlock-stop-unconfirmed');
       if(lease.state==='uncertain'&&!input.stopped)throw new NativeSessionError(409,'native-stop-unconfirmed');
-      this.event(lease,lease.state==='queued'?'cancelled':'released');
-      this.state.leases=this.state.leases.filter(l=>l!==lease);
-      this.guardWaiting.delete(lease.id);
+      this.finish(lease,lease.state==='queued'?'cancelled':'released','released');
       if(reservation?.finished&&diagnosticToken)this.diagnostics.delete(createHash('sha256').update(diagnosticToken).digest('hex'));
       return {released:true};
     }
@@ -561,7 +698,9 @@ export class NativeSessions {
     if(input.action==='acquire'){
       const executor=this.state.executors.find(e=>e.id===input.executorId);
       if(!executor||!this.allowed(executor,caller,input.kind))throw new NativeSessionError(403,'native-executor-denied');
-      if(taskProcess&&(executor.hostId!==checkedHost||!localTaskProcessScope(caller,executor)))
+      const externalProcess=taskProcess&&'unit' in taskProcess&&externalTaskScope(caller,executor)?taskProcess:undefined;
+      const localProcess=externalProcess?undefined:taskProcess;
+      if(taskProcess&&(executor.hostId!==checkedHost||(!externalProcess&&!localTaskProcessScope(caller,executor))))
         throw new NativeSessionError(403,'native-task-process-denied');
       if(input.kind==='diagnostic'){
         if(reservation&&reservation.deadline<=this.now())throw new NativeSessionError(403,'native-diagnostic-expired');
@@ -576,7 +715,8 @@ export class NativeSessions {
       // Idempotent acquisition prevents losing a slot on an uncertain response.
       const existing=this.state.leases.find(l=>l.sessionId===input.sessionId&&sameCaller(l.caller,caller));
       if(existing&&(existing.executor.id!==executor.id||existing.kind!==input.kind||
-        !sameProcess(existing.catalogProcess,input.catalogProcess)||!sameProcess(existing.taskProcess,taskProcess)))throw new NativeSessionError(409,'native-session-bound');
+        !sameProcess(existing.catalogProcess,input.catalogProcess)||!sameProcess(existing.taskProcess,localProcess)||
+        !sameProcess(existing.externalTaskProcess,externalProcess)))throw new NativeSessionError(409,'native-session-bound');
       if(existing)lease=existing;
       else{
         if(input.kind==='task'&&caller.threadId!==undefined&&this.accountCapacity(executor.accountId)>1&&
@@ -584,11 +724,15 @@ export class NativeSessions {
           const blocker=this.state.leases.find(l=>l.kind==='task'&&l.executor.accountId===executor.accountId&&l.caller.threadId===caller.threadId);
           throw new NativeSessionError(409,'native-thread-already-bound',blocker?{admission:this.queueView(blocker)}:undefined);
         }
+        // One unit is one launch. A second lease cannot borrow its evidence.
+        if(externalProcess&&this.state.leases.some(l=>[l.taskProcess,l.externalTaskProcess].some(p=>p&&'unit' in p&&p.unit===externalProcess.unit)))
+          throw new NativeSessionError(403,'native-task-process-denied');
         if(this.state.leases.length>=128)throw new NativeSessionError(429,'native-queue-full');
         const now=this.now();
         lease={id:randomUUID(),sessionId:input.sessionId,executor:structuredClone(executor),caller:structuredClone(caller),kind:input.kind,state:'queued',createdAt:now,deadline:now+NATIVE_LEASE_MS,
-          ...(input.catalogProcess?{catalogProcess:input.catalogProcess}:{}),...(taskProcess?{taskProcess:structuredClone(taskProcess)}:{})};
-        this.state.leases.push(lease);this.event(lease,'queued');
+          ...(input.catalogProcess?{catalogProcess:input.catalogProcess}:{}),...(localProcess?{taskProcess:structuredClone(localProcess)}:{}),
+          ...(externalProcess?{externalTaskProcess:structuredClone(externalProcess)}:{})};
+        this.state.leases.push(lease);this.event(lease,'queued');this.audit(lease,'claimed');
       }
     }else lease=this.owned(caller,input.leaseId);
     if(lease.kind==='diagnostic'&&lease.sessionId!==reservation?.sessionId)throw new NativeSessionError(403,'native-diagnostic-denied');

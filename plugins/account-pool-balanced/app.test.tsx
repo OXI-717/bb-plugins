@@ -439,6 +439,21 @@ describe("Account Pool settings", () => {
     expect(slot.rpcCalls).toContainEqual({method:"native.checkStopped", input:{leaseId}});
   });
 
+  it("explains why an unconfirmed lease keeps its slot", async () => {
+    const leaseId = "22222222-2222-4222-8222-222222222222";
+    const slot = render([], {
+      "status.get": () => ({
+        ...status([]),
+        uncertainNativeLeases: [{leaseId, executorId:"example-executor", kind:"task", ageMs:45_000, reason:"receipt-missing"}],
+      }),
+      "native.checkStopped": () => ({state:"kept", reason:"unit-active"}),
+    });
+    expect(await slot.findByText("Причина: на машине нет квитанции запуска для этого допуска")).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
+    await slot.findByText("Остановка не подтверждена. Допуск сохранён. Причина: задача ещё работает.");
+    expect(slot.getByText("example-executor · задача · 45 с")).toBeTruthy();
+  });
+
   it("sorts managed priorities without presenting an active admission as usage or copying OAuth quota", async () => {
     const native = {
       projects: {onlySelected:false, rules:[]}, projectsRevision: "a".repeat(64), mixedProjects:false,
