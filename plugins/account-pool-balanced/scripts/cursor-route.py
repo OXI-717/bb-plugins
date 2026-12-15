@@ -317,12 +317,28 @@ class ConnectCompletion:
 
 MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,127}')
 USAGE_RPC = 'aiserver.v1.DashboardService/GetCurrentPeriodUsage'
+USAGE_AUTH_DENIED = '[CURSOR_USAGE_AUTH_DENIED] Cursor subscription check authorization denied.'
+USAGE_UNAVAILABLE = '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.'
+MODEL_NOT_INCLUDED = '[CURSOR_MODEL_NOT_INCLUDED] Model not included in the Cursor pool.'
+
+
+def usage_object(pairs):
+    # The default JSON decoder silently picks the last of conflicting grants.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def reject_nonfinite(value):
+    raise ValueError
 
 
 def model_ids(values):
-    if not isinstance(values, list) or len(values) > 2048 or not all(isinstance(v, str) for v in values):
-        return set()
-    return {value for value in values if MODEL_ID.fullmatch(value)}
+    if (not isinstance(values, list) or not 1 <= len(values) <= 2048
+            or not all(isinstance(v, str) and MODEL_ID.fullmatch(v) for v in values)):
+        raise SystemExit(USAGE_UNAVAILABLE)
+    return set(values)
 
 
 def included_ids(target, env):
@@ -333,30 +349,35 @@ def included_ids(target, env):
     if not token:
         return limit or set()
     if target.scheme == 'http' and target.hostname not in ('127.0.0.1', 'localhost', '::1'):
-        return set()
+        raise SystemExit(USAGE_UNAVAILABLE)
     transport = http.client.HTTPSConnection if target.scheme == 'https' else http.client.HTTPConnection
-    connection = transport(target.hostname, target.port, timeout=4)
+    connection = None
     try:
+        connection = transport(target.hostname, target.port, timeout=4)
+        # The BB machine proxy replaces Authorization before Pooler admission.
         connection.request('POST', target.path + '/rpc', body=b'{}', headers={
-            'authorization': 'Bearer ' + token, 'content-type': 'application/json',
+            'x-bb-account-pool-token': token, 'content-type': 'application/json',
             'connect-protocol-version': '1', 'x-bb-cursor-rpc-path': USAGE_RPC})
         response = connection.getresponse()
+        if response.status in (401, 403):
+            raise SystemExit(USAGE_AUTH_DENIED)
         if response.status != 200:
-            return set()
+            raise SystemExit(USAGE_UNAVAILABLE)
         raw = response.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            return set()
-        data = json.loads(raw)
-        if not isinstance(data, dict) or data.get('error') is not None or data.get('success') is False:
-            return set()
-        if 'autoBucketModels' not in data:
-            return limit or set()
-        ids = model_ids(data['autoBucketModels'])
+        if len(raw) > 1024 * 1024 or response.length:
+            raise SystemExit(USAGE_UNAVAILABLE)
+        data = json.loads(raw, object_pairs_hook=usage_object, parse_constant=reject_nonfinite)
+        if not isinstance(data, dict) or data.get('error') is not None or data.get('success', True) is not True:
+            raise SystemExit(USAGE_UNAVAILABLE)
+        if 'autoBucketModels' not in data and limit is not None:
+            return limit
+        ids = model_ids(data.get('autoBucketModels'))
         return ids if limit is None else ids & limit
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
-        return set()
+        raise SystemExit(USAGE_UNAVAILABLE) from None
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 class IncludedModels:
@@ -800,13 +821,13 @@ def run_gateway(executable, argv, env):
             selected.append(arg.split('=', 1)[1])
     if acp or listing or selected:
         allowed = IncludedModels(included_ids(target, env))
+        if (listing or selected) and not allowed.ids:
+            raise SystemExit(MODEL_NOT_INCLUDED if env.get('CURSOR_API_KEY') else USAGE_UNAVAILABLE)
         if selected:
             model = selected[0]
             included = allowed.permits(model) if '[' in model else allowed.cli(model)
             if len(selected) != 1 or not included:
-                raise SystemExit('Select a model included in the Cursor pool.')
-        if listing and not allowed.ids:
-            raise SystemExit('No included Cursor models verified.')
+                raise SystemExit(MODEL_NOT_INCLUDED)
         policy = ModelPolicy(allowed, selected[0] if selected else None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -972,10 +993,11 @@ def run_gateway(executable, argv, env):
             if len(output) > 1024 * 1024:
                 raise SystemExit('Cursor model catalog is too large.')
             rows = list(allowed.listing(output.decode('utf-8', 'replace').splitlines()))
-            if process.wait() == 0 and rows:
-                print('\n'.join(rows))
-            else:
-                raise SystemExit('No included Cursor models verified.')
+            if process.wait() != 0:
+                raise SystemExit('Cursor model catalog unavailable.')
+            if not rows:
+                raise SystemExit(MODEL_NOT_INCLUDED)
+            print('\n'.join(rows))
         elif acp:
             relay_acp(process, failures, policy)
         code = process.wait()

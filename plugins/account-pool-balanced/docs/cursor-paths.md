@@ -189,6 +189,25 @@ does not follow redirects or run inference to discover models. The list
 contains only matching CLI rows. Labels, usage percentages, plan names and
 the current or default markers cannot grant access.
 
+The usage request carries the scoped pool key in
+[`x-bb-account-pool-token`](remote-admission.md). The BB machine proxy can
+replace `Authorization` on the way to Pooler. This lookup uses the same
+endpoint and scope as the session.
+
+Both `--list-models` and `--model <id> acp` stop before starting the CLI
+when the subscription check fails. The launcher reports a fixed reason
+without printing credentials or response bodies.
+
+| Reason | Meaning |
+| --- | --- |
+| `CURSOR_USAGE_AUTH_DENIED` | The usage request returned HTTP 401 or 403. Check pool credentials and scope. |
+| `CURSOR_USAGE_UNAVAILABLE` | The check timed out, failed in transit, returned another non-200 status or supplied unusable metadata. |
+| `CURSOR_MODEL_NOT_INCLUDED` | A verified list excludes the selection or has no overlap with the configured restriction or CLI catalog. |
+
+An empty, malformed or ambiguous model list cannot grant access. A catalog
+with no matching rows can only be detected after the CLI lists its models.
+`CURSOR_PAYMENT_REQUIRED` remains a separate response to a running prompt.
+
 The CLI name `auto` corresponds to the provider's `default`. The ACP picker can
 also send parameterized choices. Each reasoning and Fast combination must
 match an included variant. An unavailable saved model is removed from the
