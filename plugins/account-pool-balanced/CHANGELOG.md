@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.136
+
+**Client update required.** Deploy the standalone `cursor-route.py` launcher separately to each client host, start fresh Cursor sessions and refresh the model catalog. Updating the plugin alone leaves existing launchers unchanged (#405).
+
+- Build the pooled Cursor catalog at launch from the models included in the current plan, as reported by `autoBucketModels` (#405). The picker and prompt handler check the same combination of model, Fast mode and reasoning effort. If a saved choice is no longer included, select an allowed variant before sending another prompt.
+- When Cursor replies only with “Add a payment method to continue”, report `CURSOR_PAYMENT_REQUIRED` instead of a successful turn (#405). Pooler does not retry the turn or place the account on hold.
+- Show Cursor usage in a separate `billingCycle` in read-only status (#405). When available, include the remaining percentages for API and Auto/Composer usage, the plan name and the included usage period. Read-only status uses cached data and makes no provider requests.
+
 ## 0.4.135
 
 **Before rolling back**, drain every external task lease that carries a process claim. Older versions cannot start while the stored leases contain that field (#401).
