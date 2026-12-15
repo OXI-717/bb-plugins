@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.137
+
+- Fix slow Cursor gateway startup on macOS by binding directly to IPv4 loopback without waiting for a reverse DNS lookup (#407). Routing and model selection policies are unchanged.
+- This release also includes the Cursor changes from #405 described in 0.4.136 below.
+
+**Client update required.** Update the standalone `cursor-route.py` separately on each client host, start fresh Cursor sessions and refresh the model catalog.
+
 ## 0.4.136
 
 **Client update required.** Deploy the standalone `cursor-route.py` launcher separately to each client host, start fresh Cursor sessions and refresh the model catalog. Updating the plugin alone leaves existing launchers unchanged (#405).
