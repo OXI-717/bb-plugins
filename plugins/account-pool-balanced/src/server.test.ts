@@ -7,7 +7,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeThreadResponse, makeTurnFailedEvent } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CURSOR_PROXIED_PATHS } from "./cursor-adapter.js";
 import { DEVIN_PROXIED_PATHS } from "./devin-adapter.js";
@@ -1620,6 +1620,7 @@ describe("Account Pool plugin", () => {
             });
           }
           if (request.url.startsWith("https://usage.example/")) {
+            if(request.url.endsWith('/GetPlanInfo'))return Response.json({});
             usageCalls += 1;
             expect(request.headers.get("authorization")).toBe(
               "Bearer minted-access-token",
@@ -10167,4 +10168,73 @@ describe('catalog admission', () => {
     expect(await statusOf(send(await key('project-one')))).toBe(200);
     expect(calls).toBe(2);
   });
+});
+
+it('reads cached Cursor billing percentages without disclosing extra fields or calling upstream',async()=>{
+ const now=1_900_000_000_000, resetAt=now+3_600_000;
+ let planAvailable=true;
+ const planCalls:Request[]=[];
+ const fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const request=new Request(input,init);
+  if(request.url==='https://usage.example/GetPlanInfo'){
+   planCalls.push(request);
+   if(!planAvailable)throw Error('unavailable');
+   return Response.json({planInfo:{planName:'Premium',includedUsagePeriod:'INCLUDED_USAGE_PERIOD_WEEKLY',billingCycleEnd:resetAt+86_400_000,label:'arbitrary'}});
+  }
+  const url=input instanceof Request?input.url:String(input);
+  if(url.startsWith('https://exchange.example/'))return Response.json({accessToken:'synthetic-access'});
+  return Response.json({billingCycleEnd:String(resetAt),enabled:true,planName:'arbitrary',accountId:'untrusted',
+   planUsage:{totalPercentUsed:40,apiPercentUsed:99.5,autoPercentUsed:0,label:'arbitrary'}});
+ });
+ const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',
+  options:{now:()=>now,cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/GetCurrentPeriodUsage',fetch}});
+ await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ expect(planCalls.length).toBeGreaterThan(0);
+ const plan=planCalls.at(-1)!;
+ expect([plan.method,plan.redirect,plan.headers.get('connect-protocol-version'),await plan.text()]).toEqual(['POST','error','1','{}']);
+ expect(plan.headers.get('authorization')==='Bearer synthetic-access').toBe(true);
+ fetch.mockClear();
+ const read=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ expect(read.exitCode).toBe(0);
+ expect(JSON.parse(read.stdout).accounts).toEqual([{accountId:f.account.id,enabled:true,provider:'cursor',role:'primary',
+  windows:[],billingCycle:{remainingPercent:60,observedAt:now,resetAt,stale:false,planName:'Premium',includedUsagePeriod:'WEEKLY',usageEnabled:true,apiRemainingPercent:0.5,autoComposerRemainingPercent:100}}]);
+ expect(fetch).not.toHaveBeenCalled();
+ planAvailable=false;
+ await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ const after=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ const cycle=JSON.parse(after.stdout).accounts[0].billingCycle;
+ expect(cycle).toMatchObject({remainingPercent:60,stale:false});
+ expect(cycle).not.toHaveProperty('planName');
+});
+
+it('logs one routed Cursor payment failure without a retry, account hold or quota change',async()=>{
+ const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',options:{
+  cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/usage',
+  fetch:async()=>Response.json({accessToken:'synthetic-access',planUsage:{totalPercentUsed:10}}),
+ }});
+ const {sdk,behavior,inspection}=f.host.harness;
+ const threadId='thread-acp-oxi-cursor';
+ const snapshot=async()=>JSON.parse((await behavior.runCli(['status','--read-only','--json'])).stdout).accounts;
+ const before=await snapshot();
+ const holds=async()=>statusSchema.parse(await behavior.callRpc('status.get',null)).accounts.map(a=>a.heldUntil);
+ const initialHolds=await holds();
+ sdk.stub('threads.get',async()=>makeThreadResponse({id:threadId,providerId:'acp-oxi-cursor',status:'error'}));
+ const fail=async(requestId:string)=>{
+  sdk.stub('threads.events.list',async()=>[
+   {threadId,type:'provider/error',data:{message:'Provider error',detail:'Internal error: [CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}},
+   {threadId,type:'client/turn/requested',data:{requestId}},
+  ] as never);
+  await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId,requestId,errorInfo:null}));
+ };
+ const warnings=()=>inspection.logEntries.filter(e=>e.message.includes('CURSOR_PAYMENT_REQUIRED'));
+ await fail('first');
+ expect(warnings().map(e=>e.message)).toEqual(['Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.']);
+ expect(await holds()).toEqual(initialHolds);
+ expect(await snapshot()).toEqual(before);
+ const env=await behavior.resolveProviderEnv('acp-oxi-cursor',{threadId,projectId:'project-one',hostId:'host-one'});
+ expect(env.some(entry=>entry.name==='CURSOR_POOL_RPC_GATEWAY')).toBe(true);
+ await behavior.callRpc('bypass.set',{threadId,bypassed:true});
+ await fail('second');
+ expect(warnings()).toHaveLength(1);
+ expect(inspection.sdk.callsTo('threads.retry')).toHaveLength(0);
 });

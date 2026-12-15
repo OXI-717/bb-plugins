@@ -87,3 +87,25 @@ consumer admission require their own evidence; source tests do not establish the
 Antigravity source: the native client documents [model quota usage](https://antigravity.google/docs/cli/commands/usage). Its CCPA quota-summary request uses the same server-bound personal subscription project and endpoint as generation; no local host login or paid API fallback is used.
 
 NeuralDeep source: [Limits API](https://neuraldeep.ru/docs/limits-api.md). This integration starts parsing the payload already requested by the existing collector; it does not add a second request or send the provider key to clients.
+
+### Cursor read-only status
+
+In `bb pool status --read-only --json`, Cursor accounts can include a
+`billingCycle` object alongside the existing fixed-duration `windows` array.
+It reports `remainingPercent`, `resetAt`, `observedAt` and `stale`. Times are Unix
+milliseconds. A cycle has no fixed length. Expired cycles, observations older
+than ten minutes, collection errors and legacy estimates without usage evidence
+are stale. Missing observations remain unknown.
+
+The existing usage refresh can also supply `apiRemainingPercent` and
+`autoComposerRemainingPercent`. Each is 100 minus its own reported percentage
+used (0 to 100). Neither is inferred from the total. The optional boolean
+`usageEnabled` reflects only the usage response's `enabled` field. During a normal
+usage refresh, the collector can also request `GetPlanInfo` on the same
+authenticated account route. A recognized `planName` and `includedUsagePeriod`
+(`WEEKLY` or `MONTHLY`) are optional. Missing plan information does not invalidate
+the usage observation. Only the usage response determines the reset timestamp.
+These extra fields
+are cached in memory until invalidation or restart and refreshed with usage.
+They do not indicate payment method status, model access or admission.
+Read-only status makes no provider requests.

@@ -14,6 +14,17 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+## Included Cursor models
+
+For pooled `acp-oxi-cursor`, the standalone launcher limits model discovery and
+selection to the current profile's reported included models. Refresh the
+launcher separately on every client. A saved selection outside the list
+requires an explicit new choice. Local Cursor sessions are unchanged.
+
+See [Cursor routing and catalog configuration](docs/cursor-paths.md) for the
+optional exact-ID restriction and [read-only usage](docs/provider-budgets.md)
+for plan and billing details.
+
 ## Managed Antigravity quota
 
 Pooler refreshes native quota through each enrolled account's existing catalog

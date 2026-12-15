@@ -16,14 +16,16 @@ export function retryableNetworkFailure(failure:PluginTurnFailedEvent):boolean {
 }
 // ACP drops JSON-RPC error.data. Read only the latest provider error in the
 // exact failed request, never assistant output or an older failure.
-async function normalizedCursorFailure(bb:BbPluginApi,failure:PluginTurnFailedEvent):Promise<PluginTurnFailedEvent> {
-  if(failure.errorInfo&&(!['unknown','internal'].includes(failure.errorInfo.category)||failure.errorInfo.providerCode))return failure;
+const paymentMarker='[CURSOR_PAYMENT_REQUIRED] Cursor payment required.';
+async function normalizedCursorFailure(bb:BbPluginApi,failure:PluginTurnFailedEvent):Promise<PluginTurnFailedEvent|'payment'> {
   const rows=await bb.sdk.threads.events.list({threadId:failure.threadId,order:'desc',limit:'8',types:['provider/error','client/turn/requested']});
   let message:string|undefined;
   for(const row of rows){
     if(row.threadId!==failure.threadId)return failure;
     if(row.type==='client/turn/requested'){
       if(row.data.requestId!==failure.requestId||!message)return failure;
+      if(message===paymentMarker||message==='Internal error: '+paymentMarker)return 'payment';
+      if(failure.errorInfo&&(!['unknown','internal'].includes(failure.errorInfo.category)||failure.errorInfo.providerCode))return failure;
       const match=/^(?:Internal error: )?\[(POOL_EGRESS_UNAVAILABLE|POOL_UPSTREAM_UNAVAILABLE|VPN_REQUIRED|VPN_GUARD_BLOCKED|VPN_GUARD_UNAVAILABLE)\] Pooler connection temporarily unavailable\.$/.exec(message);
       return match?{...failure,errorInfo:{category:'connection-failed',httpStatusCode:503,providerCode:match[1]!}}:failure;
     }
@@ -142,9 +144,12 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       }));
     },
   });
+  const reportedPayments=new Set<string>();
   bb.events.on('turn.failed',async failure=>{
-    if(disposed||!claims||!Number.isInteger(failure.attemptNumber)||failure.attemptNumber<1||failure.attemptNumber>3||flights.has(failure.threadId))return;
-    flights.add(failure.threadId);
+    if(disposed)return;
+    const retrySlot=claims!==null && Number.isInteger(failure.attemptNumber) && failure.attemptNumber>=1 &&
+      failure.attemptNumber<=3 && !flights.has(failure.threadId);
+    if(retrySlot)flights.add(failure.threadId);
     const started=now();
     let phase='thread',outcome='rpc-error',records=0;
     const observe=(next:string,result='pending')=>{
@@ -160,11 +165,26 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     observe('thread');
     try {
       const thread=await bb.sdk.threads.get({threadId:failure.threadId});
-      if(disposed||thread.status!=='error'||thread.archivedAt!=null||thread.deletedAt!=null||thread.queuedMessageCount){outcome='thread-unavailable';return;}
+      const cursor=thread.providerId==='acp-oxi-cursor';
+      if(disposed||thread.id!==failure.threadId||thread.status!=='error'||thread.archivedAt!=null||thread.deletedAt!=null||
+         (!cursor&&(!retrySlot||thread.queuedMessageCount))){outcome='thread-unavailable';return;}
       observe('eligible');
       if(!await eligible(thread.id,thread.providerId)){outcome='route-unavailable';return;}
       observe('classification');
-      const classified=thread.providerId==='acp-oxi-cursor'?await normalizedCursorFailure(bb,failure):failure;
+      const classified=cursor?await normalizedCursorFailure(bb,failure):failure;
+      if(disposed)return;
+      if(classified==='payment'){
+        // Observation only. Neither queue state nor automatic retry limits apply.
+        outcome='payment';
+        const key=JSON.stringify([thread.id,failure.requestId]);
+        if(!reportedPayments.has(key)){
+          if(reportedPayments.size>=256)reportedPayments.delete(reportedPayments.values().next().value!);
+          reportedPayments.add(key);
+          bb.log.warn('Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.');
+        }
+        return;
+      }
+      if(!retrySlot||thread.queuedMessageCount){outcome='thread-unavailable';return;}
       if(!retryableNetworkFailure(classified)){outcome='not-retryable';return;}
       observe('queue');
       if((await bb.sdk.threads.queue.list({threadId:thread.id})).length){outcome='queue-occupied';return;}
@@ -206,6 +226,9 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       // A timed-out RPC may already have queued the retry. Keep the durable
       // claim instead of blindly sending again; no raw exception in logs.
       if(!disposed)bb.log.warn('Pooler automatic network retry could not be confirmed; inspect the thread queue.');
-    } finally {observe(phase,outcome);flights.delete(failure.threadId);}
+    } finally {
+      if(retrySlot)flights.delete(failure.threadId);
+      if(retrySlot&&outcome!=='payment')observe(phase,outcome);
+    }
   });
 }

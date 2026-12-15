@@ -18,7 +18,352 @@ route = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(route)
 
 
+class SplitModelSelectionTest(unittest.TestCase):
+    def setup_picker(self, ids, fast, model='grok-4.7'):
+        self.policy = route.ModelPolicy(route.IncludedModels(ids), None)
+        self.call(1, 'session/load')
+        choices = [model, 'composer-2.5', 'default', 'outside']
+        self.picker = {'id':'engine', 'category':'model', 'currentValue':model, 'defaultValue':model,
+                       'options':[{'group':'native','options':[{'value':v} for v in choices]}]}
+        self.legacy = {'currentModelId':model, 'defaultModelId':model,
+                       'availableModels':[{'modelId':v} for v in choices]}
+        self.policy.child({'id':1, 'result':{'models':self.legacy, 'configOptions':[
+            self.picker, {'id':'reasoning_effort','category':'thought_level','currentValue':'medium'},
+            {'id':'fast','currentValue':fast}]}})
+
+    def call(self, identifier, method, **params):
+        return self.policy.client({'id':identifier, 'method':method,
+                                   'params':{'sessionId':'sample', **params}})
+
+    def test_split_model_variant_only(self):
+        for fast, slug in [('false','grok-4.7-medium'), ('true','grok-4.7-medium-fast')]:
+            with self.subTest(slug=slug):
+                self.setup_picker([slug], fast)
+                self.assertIsNone(self.call(2,'session/prompt'))
+                self.assertEqual(self.picker['options'],[{'group':'native','options':[{'value':'grok-4.7'}]}])
+                self.assertEqual(self.picker['currentValue'],'grok-4.7')
+                self.assertEqual(self.picker['defaultValue'],'grok-4.7')
+                self.assertEqual(self.legacy, {'currentModelId':'grok-4.7','defaultModelId':'grok-4.7',
+                                               'availableModels':[{'modelId':'grok-4.7'}]})
+                self.assertIsNone(self.call(3,'session/set_config_option',configId='engine',value='grok-4.7'))
+                self.policy.child({'id':3,'result':None})
+                self.assertIsNone(self.call(4,'session/set_model',modelId='grok-4.7'))
+                self.policy.child({'id':4,'result':{}})
+                self.assertIsNone(self.call(5,'session/prompt'))
+
+    def test_split_model_no_bare_fallback(self):
+        for fast, other in [('true','grok-4.7-medium'), ('false','grok-4.7-high')]:
+            with self.subTest(fast=fast):
+                self.setup_picker(['grok-4.7',other], fast)
+                self.assertEqual(self.picker['options'],[])
+                self.assertNotIn('currentValue',self.picker)
+                self.assertNotIn('defaultValue',self.picker)
+                self.assertEqual(self.legacy,{'availableModels':[]})
+                self.assertIsNotNone(self.call(2,'session/set_config_option',configId='engine',value='grok-4.7'))
+                self.assertIsNotNone(self.call(3,'session/set_model',modelId='grok-4.7'))
+                self.assertIsNotNone(self.call(4,'session/prompt'))
+
+    def test_split_model_partial_parameters_keep_other_controls(self):
+        self.setup_picker(['grok-4.7','grok-4.7-medium','composer-2.5-fast'], 'true')
+        for value in ('grok-4.7[context=256k]', 'grok-4.7[reasoning_effort=medium]'):
+            self.assertIsNotNone(self.call(2,'session/set_model',modelId=value))
+        self.assertIsNone(self.call(3,'session/set_model',modelId='composer-2.5[fast=true]'))
+        self.policy.child({'id':3,'result':None})
+        self.assertIsNone(self.call(4,'session/prompt'))
+
+    def test_split_model_switch_drops_only_inapplicable_settings(self):
+        for target, slug in [('composer-2.5','composer-2.5-fast'), ('default','default')]:
+            with self.subTest(target=target):
+                self.setup_picker(['grok-4.7-medium-fast',slug], 'true')
+                self.assertIn({'value':target},self.picker['options'][0]['options'])
+                self.assertIsNone(self.call(2,'session/set_model',modelId=target))
+                self.policy.child({'id':2,'result':None})
+                self.assertIsNone(self.call(3,'session/prompt'))
+        self.setup_picker(['grok-4.7-medium-fast','composer-2.5'], 'true')
+        self.assertIsNotNone(self.call(2,'session/set_model',modelId='composer-2.5'))
+        self.setup_picker(['grok-4.7-medium','composer-2.5'], 'false')
+        self.assertIsNone(self.call(3,'session/set_config_option',configId='engine',value='composer-2.5'))
+        self.policy.child({'id':3,'result':{}})
+        self.assertIsNone(self.call(4,'session/prompt'))
+
+
+class PooledCatalogTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cli = Path(tmp.name) / 'cursor-agent'
+        cli.write_text('#!' + sys.executable + '\n' + r"""
+import json, sys
+if '--list-models' in sys.argv:
+    print('Available models')
+    print('auto - Auto (default)')
+    print('\x1b[32mexample-medium\x1b[0m - Example (current, default)')
+    print('example-high-fast - Example High Fast')
+    print('example-medium-fast - Example Medium Fast')
+    print('outside - example-medium')
+    print('Tip: use --model outside')
+    for n in range(52):
+        print('other-%s - Other' % n)
+else:
+    for line in sys.stdin:
+        r = json.loads(line)
+        if r['method'] == 'session/new':
+            result = {'sessionId':'sample','models':{'currentModelId':'outside',
+                'availableModels':[{'modelId':'outside'},{'modelId':'example-medium'}]}}
+        elif r['method'] == 'session/set_model':
+            result = {'models':{'currentModelId':r['params']['modelId']}}
+        else:
+            result = {'stopReason':'end_turn'}
+        print(json.dumps({'id':r['id'],'result':result}),flush=True)
+""")
+        cli.chmod(0o755)
+        self.calls = []
+        self.payload = {'autoBucketModels':['default','example-medium','example-high-fast'],
+                        'displayMessage':'synthetic-private'}
+        self.status = 200
+        fixture = self
+
+        class Hub(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                fixture.calls.append((self.path, self.headers.get('x-bb-cursor-rpc-path'),
+                                      self.headers.get('connect-protocol-version'),
+                                      self.headers.get('content-type'),
+                                      self.headers.get('authorization') == 'Bearer synthetic',
+                                      self.rfile.read(int(self.headers['content-length']))))
+                self.send_response(fixture.status)
+                self.send_header('Location', '/elsewhere')
+                self.end_headers()
+                self.wfile.write(json.dumps(fixture.payload).encode())
+
+        hub = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+        threading.Thread(target=hub.serve_forever, daemon=True).start()
+        self.addCleanup(hub.server_close)
+        self.addCleanup(hub.shutdown)
+        self.env = dict(HOME=tmp.name, PATH=tmp.name, CURSOR_API_KEY='synthetic',
+                        CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',
+                        CURSOR_POOL_RPC_GATEWAY='1')
+
+    def launch(self, *args, **env):
+        return subprocess.run([sys.executable, str(WRAPPER), *args], env={**self.env, **env},
+                              input='', text=True, capture_output=True, timeout=10)
+
+    def test_exact_profile_intersection_and_passthrough(self):
+        result = self.launch('--list-models')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), ['auto - Auto (default)',
+            'example-medium - Example (current, default)', 'example-high-fast - Example High Fast'])
+        self.assertEqual(self.calls, [('/cursor/rpc','aiserver.v1.DashboardService/GetCurrentPeriodUsage',
+                                       '1','application/json',True,b'{}')])
+        self.assertEqual(result.stderr, '')
+        self.payload = {'autoBucketModels':['outside']}
+        self.assertEqual(self.launch('--list-models').stdout, 'outside - example-medium\n')
+        self.assertIn('other-51', self.launch('--list-models', CURSOR_API_ENDPOINT='').stdout)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_unknown_metadata_and_explicit_restriction(self):
+        self.assertEqual(self.launch('--list-models', CURSOR_POOL_INCLUDED_MODELS='default,outside').stdout,
+                         'auto - Auto (default)\n')
+        self.payload = {}
+        self.assertEqual(self.launch('--list-models').stdout, '')
+        self.assertEqual(self.launch('--list-models', CURSOR_POOL_INCLUDED_MODELS='example-medium').stdout,
+                         'example-medium - Example (current, default)\n')
+        self.payload = {'autoBucketModels':['default']}
+        self.status = 307
+        self.assertEqual(self.launch('--list-models').stdout, '')
+        self.assertEqual(len(self.calls), 4)
+        self.status = 200
+        for bad in ([], 'example-medium', [True], ['*'], ['example-medium', None]):
+            self.payload = {'autoBucketModels':bad}
+            self.assertEqual(self.launch('--list-models').stdout, '')
+
+    def test_hidden_launch_flag_is_rejected_before_spawn(self):
+        for args in (['--model','outside','acp'], ['--model=example-medium-fast','acp'],
+                     ['--model','outside','--fast','acp'], ['--fast','acp'],
+                     ['acp','--model=outside'], ['--model','example-medium','--model','outside','acp']):
+            result = self.launch(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('outside', result.stderr)
+
+    def test_relay_requires_explicit_selection_after_hidden_current(self):
+        process = subprocess.Popen([sys.executable,str(WRAPPER),'acp'], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def call(i, method, **params):
+            process.stdin.write(json.dumps({'jsonrpc':'2.0','id':i,'method':method,'params':params})+'\n')
+            process.stdin.flush()
+            import select
+            self.assertTrue(select.select([process.stdout], [], [], 10)[0])
+            reply = json.loads(process.stdout.readline())
+            self.assertEqual(reply['id'], i)
+            return reply
+        try:
+            setup = call(1,'session/new')['result']
+            self.assertEqual(setup['models'], {'availableModels':[{'modelId':'example-medium'}]})
+            self.assertIn('error', call(2,'session/prompt',sessionId='sample'))
+            self.assertIn('error', call(3,'session/set_model',sessionId='sample',modelId='outside'))
+            self.assertIn('result', call(4,'session/set_model',sessionId='sample',modelId='example-medium'))
+            self.assertIn('result', call(5,'session/prompt',sessionId='sample'))
+        finally:
+            process.communicate(timeout=10)
+
+    def test_variant_pairs_are_exact(self):
+        allowed = route.IncludedModels(['default','example','example-fast','cursor-grok-4.6',
+                                        'cursor-grok-4.6-medium','cursor-grok-4.6-high-fast'])
+        for value in ('auto', 'default[]', 'example[fast=true]', 'grok-4.6[effort=medium,fast=false]',
+                      'grok-4.6[fast=true,effort=high]'):
+            self.assertTrue(allowed.permits(value), value)
+        for value in ('example-extra','example[fast=true,fast=false]','example[context=1m]',
+                      'grok-4.6[effort=high]', 'grok-4.6[effort=medium,fast=true]', 'grok-4.6[fast=1]'):
+            self.assertFalse(allowed.permits(value), value)
+
+    def test_native_reasoning_context_and_fast_are_one_variant(self):
+        allowed = route.IncludedModels(['default', 'composer-2.5', 'composer-2.5-fast',
+            'grok-4.7-medium', 'grok-4.7-high-fast', 'cursor-grok-4.5', 'cursor-grok-4.5-low-fast',
+            'grok-4.5-xhigh', 'cursor-grok-4.6-low-fast'])
+        for value in ('default[]', 'composer-2.5[fast=false]', 'composer-2.5[fast=true]',
+                      'grok-4.7[context=256k,reasoning_effort=medium,fast=false]',
+                      'grok-4.7[context=500k,reasoning_effort=high,fast=true]',
+                      'grok-4.5[effort=low,fast=true]', 'grok-4.6[effort=low,fast=true]'):
+            self.assertTrue(allowed.permits(value), value)
+        for value in ('grok-4.7[context=500k,reasoning_effort=medium,fast=true]',
+                      'grok-4.7[context=unknown,reasoning_effort=medium,fast=false]',
+                      'grok-4.7[effort=medium,reasoning_effort=medium,fast=false]',
+                      'grok-4.5[effort=xhigh,fast=false]', 'composer-2.5[context=256k]'):
+            self.assertFalse(allowed.permits(value), value)
+
+    def test_rejected_setter_and_stale_fast_cannot_authorize_a_prompt(self):
+        policy = route.ModelPolicy(route.IncludedModels(['example', 'example-medium']), None)
+        def request(i, name, **params):
+            return policy.client({'id':i,'method':name,'params':{'sessionId':'sample',**params}})
+        request(1, 'session/load')
+        policy.child({'id':1,'result':{'configOptions':[
+            {'id':'model','currentValue':'example'},
+            {'id':'reasoning_effort','category':'thought_level','currentValue':'medium'},
+            {'id':'fast','currentValue':'true'}]}})
+        self.assertIsNotNone(request(2,'session/prompt'))
+        self.assertIsNone(request(3,'session/set_config_option',configId='fast',value='false'))
+        self.assertIsNotNone(request(4,'session/prompt'))
+        policy.child({'id':3,'error':{'code':-32602,'message':'rejected'}})
+        self.assertIsNotNone(request(5,'session/prompt'))
+        self.assertIsNone(request(6,'session/set_config_option',configId='fast',value='false'))
+        policy.child({'id':6,'result':None})
+        self.assertIsNone(request(7,'session/prompt'))
+        self.assertIsNotNone(request(8,'session/set_config_option',configId='reasoning_effort',value='high'))
+
+    def test_grouped_options_updates_and_session_isolation(self):
+        for method in ('session/new','session/load','session/resume','session/fork'):
+            policy = route.ModelPolicy(route.IncludedModels(['example','example-medium','example-high-fast']), None)
+            def request(i, name, **params):
+                return policy.client({'id':i, 'method':name, 'params':{'sessionId':'one', **params}})
+            request(1,method)
+            options = [
+                {'category':'model','id':'engine','type':'select','currentValue':'example','defaultValue':'paid',
+                 'options':[{'group':'a','options':[{'value':'example'},{'value':'paid'}]},
+                            {'group':'b','options':[{'value':'paid'}]}]},
+                {'category':'thought_level','id':'depth','type':'select','currentValue':'medium',
+                 'options':[{'value':'high'},{'value':'medium'}]},
+                {'id':'fast','type':'select','currentValue':'false','options':[{'value':'true'},{'value':'false'}]},
+                {'id':'mode','currentValue':'paid','options':[{'value':'paid'}]}]
+            reply = {'id':1,'result':{'configOptions':options}}
+            if method in ('session/new','session/fork'):
+                reply['result']['sessionId']='one'
+            policy.child(reply)
+            self.assertEqual(options[0]['options'],[{'group':'a','options':[{'value':'example'}]}])
+            self.assertNotIn('defaultValue',options[0])
+            self.assertEqual(options[1]['options'],[{'value':'medium'}])
+            self.assertEqual(options[2]['options'],[{'value':'false'}])
+            self.assertEqual(options[3]['currentValue'],'paid')
+            for key, value in [('depth','high'),('fast','true'),('engine','paid')]:
+                self.assertIsNotNone(request(2,'session/set_config_option',configId=key,value=value))
+            self.assertIsNone(request(3,'session/prompt'))
+            update={'sessionUpdate':'config_option_update','configOptions':[
+                {'id':'engine','category':'model','currentValue':'paid','options':[{'value':'paid'}]}]}
+            policy.child({'method':'session/update','params':{'sessionId':'two','update':update}})
+            self.assertNotIn('paid',json.dumps(update))
+            self.assertIsNone(request(4,'session/prompt'))
+            self.assertIsNotNone(request(5,'session/prompt',sessionId='two'))
+            unrelated={'id':6,'result':{'models':{'currentModelId':'paid'}}}
+            policy.child(unrelated)
+            self.assertEqual(unrelated['result']['models']['currentModelId'],'paid')
+
+
 class CursorRouteTest(unittest.TestCase):
+    def test_payment_relay_with_global_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / 'cursor-agent'
+            cli.write_text('#!' + sys.executable + '\n' + r"""
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    for text in ['\n', '\nAdd a pay', 'ment method to continue']:
+        update = {'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update',
+            'params':{'sessionId':request['params']['sessionId'],'update':update}}), flush=True)
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end_turn'}}), flush=True)
+""")
+            cli.chmod(0o755)
+            request = {'jsonrpc':'2.0','id':'sample','method':'session/prompt',
+                       'params':{'sessionId':'one','prompt':[{'type':'text','text':'Hello'}]}}
+            result = subprocess.run([sys.executable, str(WRAPPER), '--model', 'composer-2.5', 'acp'],
+                env=dict(HOME=tmp, PATH=tmp, CURSOR_POOL_INCLUDED_MODELS='composer-2.5', CURSOR_API_ENDPOINT='http://127.0.0.1:1/cursor',
+                         CURSOR_POOL_RPC_GATEWAY='1'),
+                input=json.dumps(request)+'\n', capture_output=True, text=True, timeout=15, check=True)
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {
+                'jsonrpc':'2.0','id':'sample','error':{'code':-32603,
+                'message':'[CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}})
+
+    def test_payment_only_for_complete_agent_text(self):
+        phrase = 'Add a payment method to continue'
+        prompt = {'method':'session/prompt','id':1,'params':{'sessionId':'one'}}
+        end = {'id':1,'result':{'stopReason':'end_turn'}}
+
+        def chunk(text, kind='agent_message_chunk', session='one', content_type='text'):
+            return {'method':'session/update','params':{'sessionId':session,'update':{
+                'sessionUpdate':kind,'content':{'type':content_type,'text':text}}}}
+
+        for text in (phrase, '\n\n'+phrase, ' '+phrase+'. \r\n', 'Add  a payment method to continue.'):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            for char in text:
+                state.child(chunk(char))
+            self.assertIn('CURSOR_PAYMENT_REQUIRED', state.child(end)['error']['message'])
+
+        for chunks in ([chunk('> '+phrase)], [chunk('"'+phrase+'"')], [chunk('```'),chunk(phrase),chunk('```')],
+                       [chunk(phrase),chunk(' extra')], [chunk(phrase+' '*500+'extra')],
+                       [chunk('prefix'),chunk(phrase)], [chunk(phrase+'!')], [chunk(phrase.lower())],
+                       [chunk(phrase,session='other')], [chunk(phrase,content_type='resource')],
+                       [chunk(phrase,'user_message_chunk')], [chunk(phrase,'agent_thought_chunk')],
+                       [chunk(phrase,'tool_call')], [chunk(phrase),chunk('output','tool_call_update')],
+                       [chunk(phrase),chunk('binary',content_type='image')]):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            for update in chunks:
+                state.child(update)
+            self.assertIs(state.child(end), end, chunks)
+
+        for reply in ({'id':1,'error':{'code':-32603,'message':'other'}},
+                      {'id':1,'result':{'stopReason':'cancelled'}}, {'id':1,'result':{'stopReason':'max_tokens'}}):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            state.child(chunk(phrase))
+            self.assertIs(state.child(reply), reply)
+
+        for follow in ({'method':'session/cancel','params':prompt['params']}, prompt, dict(prompt,id=2)):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            state.client(follow)
+            state.child(chunk(phrase))
+            self.assertIs(state.child(end), end)
+        state = route.AcpPoolFailures()
+        state.client(prompt)
+        state.client(dict(prompt,id=2,params={'sessionId':'two'}))
+        state.child(chunk(phrase))
+        self.assertIn('error', state.child(end))
+        self.assertIn('result', state.child(dict(end,id=2)))
+
     def test_completed_prompt_releases_open_streams_before_cli_exits(self):
         import select
         closed=[]; released=threading.Event()
@@ -50,7 +395,7 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':{'stopReason':'end_turn'
 sys.stdin.readline()
 """)
                 cli.chmod(0o755)
-                env=dict(os.environ,HOME=tmp,PATH=tmp+os.pathsep+os.environ['PATH'],CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',CURSOR_POOL_RPC_GATEWAY='1')
+                env=dict(os.environ,HOME=tmp,PATH=tmp+os.pathsep+os.environ['PATH'],CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',CURSOR_POOL_RPC_GATEWAY='1',CURSOR_POOL_INCLUDED_MODELS='synthetic-model',CURSOR_API_KEY='')
                 process=subprocess.Popen([sys.executable,str(WRAPPER),'--model','synthetic-model','acp'],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 process.stdin.write(json.dumps({'id':1,'method':'session/prompt','params':{'sessionId':'synthetic'}})+'\n');process.stdin.flush()
                 self.assertTrue(select.select([process.stdout],[],[],60)[0],'ACP reply did not arrive')
@@ -267,12 +612,12 @@ for text in ['Error: RetriableError: [unavailable] [POOL_', 'UPSTREAM_UNAVAILABL
 print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end_turn'}}),flush=True)
 ''')
                 cli.chmod(0o755)
-                env=dict(os.environ, HOME=tmp, PATH=tmp+os.pathsep+os.environ['PATH'], CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1')
+                env=dict(os.environ, HOME=tmp, PATH=tmp+os.pathsep+os.environ['PATH'], CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', CURSOR_POOL_INCLUDED_MODELS='synthetic-model', CURSOR_API_KEY='')
                 request={'jsonrpc':'2.0','id':7,'method':'session/prompt','params':{'sessionId':'synthetic'}}
                 try:
                     result=subprocess.run([sys.executable,'-c',
                         'import faulthandler,runpy,sys; faulthandler.dump_traceback_later(20); path=sys.argv[1]; sys.argv=sys.argv[1:]; runpy.run_path(path,run_name="__main__")',
-                        str(WRAPPER),'acp'],input=json.dumps(request)+'\n',env=env,capture_output=True,text=True,timeout=60)
+                        str(WRAPPER),'--model','synthetic-model','acp'],input=json.dumps(request)+'\n',env=env,capture_output=True,text=True,timeout=60)
                 except subprocess.TimeoutExpired as error:
                     self.fail('Synthetic ACP roundtrip stalled: '+str(error.stderr))
                 self.assertEqual(result.returncode,0,result.stderr)
@@ -338,7 +683,7 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],**reply}),flush=True)
 """)
                 cli.chmod(0o755)
                 env = dict(os.environ, HOME=tmp, PATH=tmp+os.pathsep+os.environ['PATH'],
-                    CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', BODY_MODE=mode)
+                    CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', CURSOR_POOL_INCLUDED_MODELS='synthetic-model', CURSOR_API_KEY='', BODY_MODE=mode)
                 result = subprocess.run([sys.executable, str(WRAPPER), '--model', 'synthetic-model', 'acp'],
                     input=json.dumps({'id':7,'method':'session/prompt','params':{'sessionId':'synthetic'}})+'\n',
                     env=env,capture_output=True,text=True,timeout=60)

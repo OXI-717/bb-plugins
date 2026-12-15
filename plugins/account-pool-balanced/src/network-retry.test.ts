@@ -259,3 +259,38 @@ it.each([503,403])('retries egress failure only for 5xx (%s)',async httpStatusCo
  const {fake,retry,fail}=await setup();await fail({errorInfo:{category:'connection-failed',httpStatusCode,providerCode:'POOL_EGRESS_UNAVAILABLE'}});
  expect(retry).toHaveBeenCalledTimes(httpStatusCode===503?1:0);await fake.harness.lifecycle.dispose();
 });
+
+const paymentLog='Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.';
+const marker='[CURSOR_PAYMENT_REQUIRED] Cursor payment required.';
+const paymentDetail='Internal error: '+marker;
+it.each([1,4,5])('reports a Cursor payment refusal once regardless of retry eligibility (attempt %i)',async attemptNumber=>{
+ const {fake,retry,fail}=await setup();
+ fake.harness.sdk.stub('threads.get',async()=>makeThreadResponse({id:'thread-one',providerId:'acp-oxi-cursor',status:'error',queuedMessageCount:attemptNumber===1?0:1}));
+ fake.harness.sdk.stub('threads.events.list',async()=>[
+  {threadId:'thread-one',type:'provider/error',data:attemptNumber===5?{message:marker}:{message:'Provider error',detail:paymentDetail}},
+  {threadId:'thread-one',type:'client/turn/requested',data:{requestId:'request-one'}}
+ ] as never);
+ await fail({attemptNumber,...(attemptNumber===1?{}:{errorInfo:null})});
+ await fail({attemptNumber,...(attemptNumber===1?{}:{errorInfo:null})});
+ expect(fake.harness.inspection.logEntries.filter(e=>e.message.startsWith('Account Pooler cursor transport failed:')).map(e=>e.message)).toEqual([paymentLog]);
+ expect(retry).not.toHaveBeenCalled();
+ await fake.harness.lifecycle.dispose();
+});
+
+it.each(['wrong-provider','wrong-thread','wrong-request','bypass','assistant','suffix','later-error','raw','wrong-wrapper'])(
+ 'rejects unverified Cursor payment signals (%s)',async mode=>{
+ const {fake,retry,eligible,fail}=await setup();
+ eligible.mockResolvedValue(mode!=='bypass');
+ fake.harness.sdk.stub('threads.get',async()=>makeThreadResponse({id:'thread-one',providerId:mode==='wrong-provider'?'acp-cursor':'acp-oxi-cursor',status:'error'}));
+ const detail=mode==='suffix'?paymentDetail+'\n':mode==='raw'?'Add a payment method to continue':paymentDetail;
+ fake.harness.sdk.stub('threads.events.list',async()=>[
+  ...(mode==='later-error'?[{threadId:'thread-one',type:'provider/error',data:{message:'other'}}]:[]),
+  {threadId:mode==='wrong-thread'?'other':'thread-one',type:mode==='assistant'?'item/agentMessage/delta':'provider/error',
+   data:mode==='wrong-wrapper'?{message:'Other',detail}:{message:'Provider error',detail}},
+  {threadId:'thread-one',type:'client/turn/requested',data:{requestId:mode==='wrong-request'?'other':'request-one'}}
+ ] as never);
+ await fail({errorInfo:null});
+ expect(fake.harness.inspection.logEntries.some(e=>e.message.includes('CURSOR_PAYMENT_REQUIRED'))).toBe(false);
+ expect(retry).not.toHaveBeenCalled();
+ await fake.harness.lifecycle.dispose();
+});

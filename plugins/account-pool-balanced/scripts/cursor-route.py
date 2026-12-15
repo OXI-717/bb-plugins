@@ -145,6 +145,23 @@ class AcpPoolFailures:
         with self.lock:
             self.model_streams.pop(key, None)
 
+    @staticmethod
+    def payment_chunk(current, update, content, text):
+        # A truncated prefix must never become a complete answer. Once excluded,
+        # later deltas (including after a new model RPC) cannot restart matching.
+        candidate = current['payment']
+        if candidate is None:
+            return
+        kind = update.get('sessionUpdate') if isinstance(update, dict) else None
+        if kind in ('usage_update', 'session_info_update', 'current_mode_update',
+                    'config_option_update', 'available_commands_update'):
+            return
+        if (kind == 'agent_message_chunk' and isinstance(text, str)
+                and content.get('type') == 'text' and len(candidate) + len(text) <= 128):
+            current['payment'] = candidate + text
+        else:
+            current['payment'] = None
+
     def client(self, message):
         if not isinstance(message, dict):
             return
@@ -167,12 +184,18 @@ class AcpPoolFailures:
             return
         with self.lock:
             self.note('prompt', pendingCount=len(self.pending))
+            params = message.get('params')
+            session = params.get('sessionId') if isinstance(params, dict) else None
+            unique = isinstance(session, str) and bool(session) and identifier not in self.pending
+            for key, current in self.pending.items():
+                if key == identifier or current['session'] == session:
+                    current['payment'] = None
+                    unique = False
             if len(self.pending) < 64:
                 self.generation += 1
-                params = message.get('params') or {}
                 ambiguous = identifier in self.pending
                 self.pending[identifier] = {'generation': self.generation, 'ambiguous': ambiguous,
-                    'session': params.get('sessionId') if isinstance(params, dict) else None,
+                    'session': session, 'payment': '' if unique else None,
                     'reason': None, 'reported': False, 'prefix': '',
                     'request': None, 'interrupted': False}
                 if len(self.pending) > 1:
@@ -225,10 +248,11 @@ class AcpPoolFailures:
                 if isinstance(text, str) and text.strip().startswith(('Error: RetriableError: Stream ended without turnEnded', 'Error: RetriableError: [invalid_argument] protocol error: incomplete envelope')):
                     self.observed_error = True
                     self.note('known_transport_text')
-                if isinstance(update, dict) and update.get('sessionUpdate') == 'agent_message_chunk' and isinstance(text, str):
-                    for current in self.pending.values():
-                        if params.get('sessionId') != current['session']:
-                            continue
+                for current in self.pending.values():
+                    if not isinstance(params, dict) or params.get('sessionId') != current['session']:
+                        continue
+                    self.payment_chunk(current, update, content, text)
+                    if isinstance(update, dict) and update.get('sessionUpdate') == 'agent_message_chunk' and isinstance(text, str):
                         current['prefix'] = (current['prefix'] + text[:256])[:256]
                         match = re.match(r'^(?:Error: )?(?:RetriableError: )?\[(?:unavailable|permission_denied)\] \[([A-Z_]+)\]', current['prefix'])
                         if match and match[1] == current['reason']:
@@ -249,6 +273,11 @@ class AcpPoolFailures:
                     r'(?:Internal error: )?(?:Error: )?(?:RetriableError: )?(?:\[invalid_argument\] protocol error: incomplete envelope|Stream ended without turnEnded — connection likely dropped mid-stream|\[aborted\] socket hang up)',
                     rpc_error['message'].strip()) is not None)
             false_success = isinstance(message.get('result'), dict) and message['result'].get('stopReason') == 'end_turn'
+            if (current and false_success and 'error' not in message and 'method' not in message
+                    and not current['reason'] and current['payment'] is not None
+                    and re.fullmatch(r'Add[ \t]+a[ \t]+payment[ \t]+method[ \t]+to[ \t]+continue\.?', current['payment'].strip())):
+                return {'jsonrpc': '2.0', 'id': identifier, 'error': {
+                    'code': -32603, 'message': '[CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}}
             if current and current['reason'] and (current['reported'] or current['interrupted']) and (false_success or (current['interrupted'] and interrupted_rpc)):
                 reason = current['reason']
                 return {'jsonrpc': '2.0', 'id': identifier, 'error': {
@@ -285,28 +314,307 @@ class ConnectCompletion:
                         self.complete = True
 
 
-def relay_acp(process, failures):
-    """Preserve JSONL traffic except an explicitly correlated failed prompt."""
+MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,127}')
+USAGE_RPC = 'aiserver.v1.DashboardService/GetCurrentPeriodUsage'
+
+
+def model_ids(values):
+    if not isinstance(values, list) or len(values) > 2048 or not all(isinstance(v, str) for v in values):
+        return set()
+    return {value for value in values if MODEL_ID.fullmatch(value)}
+
+
+def included_ids(target, env):
+    """Use only the launcher's own scoped pool route. Never follow redirects."""
+    configured = env.get('CURSOR_POOL_INCLUDED_MODELS')
+    limit = model_ids(configured.split(',')) if configured is not None else None
+    token = env.get('CURSOR_API_KEY')
+    if not token:
+        return limit or set()
+    if target.scheme == 'http' and target.hostname not in ('127.0.0.1', 'localhost', '::1'):
+        return set()
+    transport = http.client.HTTPSConnection if target.scheme == 'https' else http.client.HTTPConnection
+    connection = transport(target.hostname, target.port, timeout=4)
+    try:
+        connection.request('POST', target.path + '/rpc', body=b'{}', headers={
+            'authorization': 'Bearer ' + token, 'content-type': 'application/json',
+            'connect-protocol-version': '1', 'x-bb-cursor-rpc-path': USAGE_RPC})
+        response = connection.getresponse()
+        if response.status != 200:
+            return set()
+        raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return set()
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get('error') is not None or data.get('success') is False:
+            return set()
+        if 'autoBucketModels' not in data:
+            return limit or set()
+        ids = model_ids(data['autoBucketModels'])
+        return ids if limit is None else ids & limit
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return set()
+    finally:
+        connection.close()
+
+
+class IncludedModels:
+    """Compare complete variant IDs. A family never grants its other tiers."""
+
+    def __init__(self, ids):
+        self.ids = set(ids)
+
+    def cli(self, value):
+        return value in self.ids or (value == 'auto' and 'default' in self.ids)
+
+    def permits(self, value, effort=None, fast=None):
+        if not isinstance(value, str) or len(value) > 256:
+            return False
+        base, bracket, tail = value.partition('[')
+        if not MODEL_ID.fullmatch(base):
+            return False
+        if bracket:
+            if not tail.endswith(']'):
+                return False
+            params = {}
+            for pair in tail[:-1].split(',') if tail[:-1] else ():
+                key, _, arg = pair.partition('=')
+                if key == 'reasoning_effort':
+                    key = 'effort'
+                if key not in ('context', 'effort', 'fast') or key in params or not arg:
+                    return False
+                params[key] = arg
+            # Only these two native context values share a billing slug.
+            if 'context' in params and (base != 'grok-4.7' or params['context'] not in ('256k', '500k')):
+                return False
+            if (effort is not None and 'effort' in params) or (fast is not None and 'fast' in params):
+                return False
+            effort, fast = params.get('effort', effort), params.get('fast', fast)
+        if isinstance(fast, bool):
+            fast = 'true' if fast else 'false'
+        if fast not in (None, 'true', 'false') or effort not in (None, 'low', 'medium', 'high', 'xhigh', 'max', 'none'):
+            return False
+        # The parameterized picker drops the Cursor prefix from Grok families.
+        # Where both namespaces exist, use only the native Cursor slug.
+        prefixed = 'cursor-' + base
+        if base.startswith('grok-') and (prefixed in self.ids or any(
+                item.startswith(prefixed + '-') for item in self.ids)):
+            base = prefixed
+        suffix = '-' + effort if effort else ''
+        variant = base + suffix
+        if fast == 'true':
+            return variant + '-fast' in self.ids or base + '-fast' + suffix in self.ids
+        return self.cli(variant)
+
+    def listing(self, lines):
+        for line in lines:
+            clean = re.sub(r'\x1b\[[0-9;]*m', '', line).strip()
+            identifier, separator, label = clean.partition(' - ')
+            if separator and label and clean.isprintable() and self.cli(identifier):
+                yield clean
+
+
+def filter_choices(choices, accept):
+    kept = []
+    for option in choices if isinstance(choices, list) else ():
+        if not isinstance(option, dict):
+            continue
+        if 'options' in option:
+            nested = filter_choices(option['options'], accept)
+            if nested and 'group' in option and 'value' not in option:
+                kept.append({**option, 'options': nested})
+        elif accept(option.get('value')):
+            kept.append(option)
+    return kept
+
+
+class ModelPolicy:
+    """Correlate ACP configuration replies by request ID and state by session."""
+
+    def __init__(self, allowed, launch):
+        self.allowed = allowed
+        self.launch = launch
+        self.pending = {}
+        self.sessions = {}
+
+    def session(self, key):
+        return self.sessions.setdefault(key, {'model': self.launch, 'effort': None, 'fast': None,
+            'keys': {'model': 'model', 'effort': 'effort', 'thought_level': 'effort',
+                     'reasoning': 'effort', 'reasoning_effort': 'effort', 'fast': 'fast'}})
+
+    @staticmethod
+    def model_controls(state, model):
+        # An inline parameter replaces only its own control. The complete
+        # variant (including inline syntax) is still validated by permits().
+        if not isinstance(model, str):
+            return None, None
+        base, _, params = model.partition('[')
+        if base in ('auto', 'default'):
+            return None, None
+        inline = {pair.partition('=')[0] for pair in params.split(',')}
+        effort = None if base == 'composer-2.5' or inline & {'effort', 'reasoning_effort'} else state.get('effort')
+        fast = None if 'fast' in inline else state.get('fast')
+        return effort, fast
+
+    def accepts(self, state, kind, value):
+        if kind == 'model':
+            return self.allowed.permits(value, *self.model_controls(state, value))
+        if kind == 'fast' and isinstance(value, bool):
+            value = 'true' if value else 'false'
+        if not isinstance(value, str):
+            return False
+        return self.allowed.permits(state['model'],
+            value if kind == 'effort' else state['effort'],
+            value if kind == 'fast' else state['fast'])
+
+    def client(self, message):
+        method = message.get('method')
+        if method not in ('session/new', 'session/load', 'session/resume', 'session/fork',
+                          'session/set_config_option', 'session/set_model', 'session/set_mode', 'session/prompt'):
+            return
+        params = message.get('params')
+        identifier = message.get('id')
+        denied = {'jsonrpc':'2.0', 'id':identifier, 'error':{'code':-32602,
+            'message':'Select a model and settings included in the Cursor pool.'}}
+        if not isinstance(params, dict) or type(identifier) not in (int, str):
+            return denied
+        session = params.get('sessionId')
+        if method != 'session/new' and (not isinstance(session, str) or not session):
+            return denied
+        state = self.session(session) if isinstance(session, str) else {}
+        if method != 'session/set_model' and 'modelId' in params and not self.accepts(state, 'model', params['modelId']):
+            return denied
+        kind = value = None
+        if method == 'session/prompt':
+            if (any(entry[0] == session for entry in self.pending.values())
+                    or not self.accepts(state, 'model', state['model'])):
+                return denied
+            return
+        if method == 'session/set_model':
+            kind, value = 'model', params.get('modelId')
+        elif method == 'session/set_config_option':
+            key = params.get('configId')
+            if not isinstance(key, str):
+                return denied
+            kind, value = state['keys'].get(key), params.get('value')
+        if kind and (not self.accepts(state, kind, value) or any(
+                entry[0] == session and entry[1] for entry in self.pending.values())):
+            return denied
+        if identifier in self.pending or len(self.pending) >= 128:
+            return denied
+        self.pending[identifier] = (session, kind, value if kind else None)
+
+    def child(self, message):
+        if message.get('method') == 'session/update':
+            params = message.get('params')
+            if not isinstance(params, dict):
+                return False
+            session, result = params.get('sessionId'), params.get('update')
+            if not isinstance(result, dict) or not any(key in result for key in
+                    ('configOptions', 'models', 'currentModelId', 'defaultModelId', 'availableModels')):
+                return False
+        else:
+            identifier = message.get('id')
+            if 'method' in message or type(identifier) not in (str, int):
+                return False
+            pending = self.pending.pop(identifier, None)
+            if not pending or 'error' in message or 'result' not in message:
+                return False
+            session, kind, value = pending
+            result = message['result'] if isinstance(message['result'], dict) else {}
+            session = result.get('sessionId', session)
+            if kind and isinstance(session, str):
+                state = self.session(session)
+                if kind == 'model':
+                    state['effort'], state['fast'] = self.model_controls(state, value)
+                state[kind] = value
+        if not isinstance(session, str):
+            return False
+        self.filter_state(self.session(session), result)
+        return True
+
+    def filter_state(self, state, result):
+        models = result.get('models', result)
+        if isinstance(models, dict) and 'currentModelId' in models:
+            state['model'] = models['currentModelId']
+        options = result.get('configOptions')
+        controls = []
+        for option in options if isinstance(options, list) else ():
+            if not isinstance(option, dict) or not isinstance(option.get('id'), str):
+                continue
+            key, category = option['id'], option.get('category')
+            kind = {'model':'model', 'thought_level':'effort'}.get(category) if isinstance(category, str) else None
+            kind = kind or state['keys'].get(key)
+            if kind is None:
+                continue
+            state['keys'][key] = kind
+            controls.append((option, kind))
+        # A full model configuration replaces the previous model's controls.
+        if any(kind == 'model' for _, kind in controls):
+            state.update(effort=None, fast=None)
+        for option, kind in controls:
+            if 'currentValue' in option:
+                current = option['currentValue']
+                if kind == 'fast' and isinstance(current, bool):
+                    current = 'true' if current else 'false'
+                state[kind] = current
+        # Legacy models and the picker can share the same separate controls.
+        if isinstance(models, dict):
+            if 'availableModels' in models:
+                rows = models['availableModels']
+                models['availableModels'] = [row for row in rows if isinstance(row, dict)
+                    and self.accepts(state, 'model', row.get('modelId'))] if isinstance(rows, list) else []
+            for field in ('currentModelId', 'defaultModelId'):
+                if field in models and not self.accepts(state, 'model', models[field]):
+                    del models[field]
+        for option, kind in controls:
+            def accept(value):
+                return self.accepts(state, kind, value)
+            if 'options' in option:
+                option['options'] = filter_choices(option['options'], accept)
+            for key in ('currentValue', 'defaultValue', 'default'):
+                if key in option and not accept(option[key]):
+                    del option[key]
+
+
+def relay_acp(process, failures, policy=None):
+    """Preserve JSONL traffic outside model selection and correlated failures."""
+    protocol = threading.Lock()
+
+    def emit(line):
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+
+    def encode(message):
+        return json.dumps(message, separators=(',', ':')).encode() + b'\n'
+
     stopped = threading.Event()
     input_fd = sys.stdin.fileno()
+    # Do not forward a partial JSON object past model validation. Leave room
+    # for large ACP prompt attachments while bounding both line buffers.
+    line_limit = 16 * 1024 * 1024
+
     def parse(line):
-        if len(line) > 1024 * 1024:
-            with failures.lock:
-                failures.note('parse_too_large', bytesRead=len(line))
-            return None
         try:
             return json.loads(line)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             return None
 
     def incoming():
         pending = bytearray()
-        limit = 1024 * 1024 + 1
+        limit = line_limit + 1
 
         def forward(line):
             message = parse(line)
-            if message is not None:
-                failures.client(message)
+            if policy and not isinstance(message, dict):
+                return
+            if isinstance(message, dict):
+                with protocol:
+                    refusal = policy.client(message) if policy else None
+                    if refusal:
+                        emit(encode(refusal))
+                        return
+                    failures.client(message)
             process.stdin.write(line)
             process.stdin.flush()
 
@@ -324,7 +632,9 @@ def relay_acp(process, failures):
                     newline = pending.find(b'\n', 0, limit)
                     if newline < 0 and len(pending) < limit:
                         break
-                    length = newline + 1 if newline >= 0 else limit
+                    if newline < 0:
+                        return
+                    length = newline + 1
                     forward(bytes(pending[:length]))
                     del pending[:length]
         except (BrokenPipeError, OSError):
@@ -338,15 +648,21 @@ def relay_acp(process, failures):
     reader.start()
     try:
         while True:
-            line = process.stdout.readline(1024 * 1024 + 1)
+            line = process.stdout.readline(line_limit + 1)
+            if len(line) > line_limit:
+                raise SystemExit('ACP response exceeds the relay limit.')
             if not line:
                 break
             message = parse(line)
-            transformed = failures.child(message) if message is not None else message
-            if transformed is not message:
-                line = json.dumps(transformed, separators=(',', ':')).encode() + b'\n'
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
+            if message is None:
+                # An unobserved chunk might contain additional answer text.
+                with failures.lock:
+                    for current in failures.pending.values():
+                        current['payment'] = None
+            with protocol:
+                changed = policy and isinstance(message, dict) and policy.child(message)
+                transformed = failures.child(message) if message is not None else message
+                emit(encode(transformed) if changed or transformed is not message else line)
     finally:
         stopped.set()
         reader.join(timeout=1)
@@ -456,6 +772,30 @@ def run_gateway(executable, argv, env):
     if target.scheme not in ("http", "https") or not target.hostname or target.query or target.fragment or target.username:
         raise SystemExit("Invalid Cursor pool endpoint")
     failures = AcpPoolFailures()
+    acp = is_acp_invocation(argv)
+    listing = '--list-models' in argv[1:]
+    if listing and argv[1:] != ['--list-models']:
+        raise SystemExit('Model listing accepts no other arguments.')
+    # Fast is a variant in the pool. A second flag must not upgrade a
+    # verified ID or route an ACP launch around the protocol relay.
+    if 'acp' in argv[1:] and any(arg == '--fast' or arg.startswith('--fast=') for arg in argv[1:]):
+        raise SystemExit('Select an included Cursor variant explicitly.')
+    selected = []
+    for i, arg in enumerate(argv[1:], 1):
+        if arg == '--model':
+            selected.append(argv[i+1] if i+1 < len(argv) else '')
+        elif arg.startswith('--model='):
+            selected.append(arg.split('=', 1)[1])
+    if acp or listing or selected:
+        allowed = IncludedModels(included_ids(target, env))
+        if selected:
+            model = selected[0]
+            included = allowed.permits(model) if '[' in model else allowed.cli(model)
+            if len(selected) != 1 or not included:
+                raise SystemExit('Select a model included in the Cursor pool.')
+        if listing and not allowed.ids:
+            raise SystemExit('No included Cursor models verified.')
+        policy = ModelPolicy(allowed, selected[0] if selected else None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -606,16 +946,26 @@ def run_gateway(executable, argv, env):
     local_env = dict(env)
     local_env[ENDPOINT_VAR] = "http://127.0.0.1:%d" % server.server_port
     command = build_argv(executable, argv, local_env)
-    acp = is_acp_invocation(argv)
-    process = subprocess.Popen(command, env=local_env,
-        **({'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE} if acp else {}))
+    streams = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE} if acp else {}
+    if listing:
+        streams = {'stdout': subprocess.PIPE}
+    process = subprocess.Popen(command, env=local_env, **streams)
     def stop(signum, _frame):
         process.send_signal(signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        if acp:
-            relay_acp(process, failures)
+        if listing:
+            output = process.stdout.read(1024 * 1024 + 1)
+            if len(output) > 1024 * 1024:
+                raise SystemExit('Cursor model catalog is too large.')
+            rows = list(allowed.listing(output.decode('utf-8', 'replace').splitlines()))
+            if process.wait() == 0 and rows:
+                print('\n'.join(rows))
+            else:
+                raise SystemExit('No included Cursor models verified.')
+        elif acp:
+            relay_acp(process, failures, policy)
         code = process.wait()
     finally:
         if process.poll() is None:
