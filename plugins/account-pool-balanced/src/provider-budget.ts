@@ -107,3 +107,17 @@ export function providerBudgetQuota(provider:PoolProvider,quota:AccountQuota,now
     providerAllowed:proof?.canRequest??null,usage:proof?{source:'usage',complete:true,observedAt:proof.observedAt}:null,
     windows:valid?proof.windows:[],coverage:provider==='cursor'?'plan-billing-cycle':provider==='agy'?'all-reported-quota-groups':provider==='neuraldeep'?'chat-session-and-week':'reported-subscription-windows'};
 }
+
+// Display-only metadata from the same observation. No admission or spending inference.
+export function cursorUsageDetails(payload: unknown) {
+  const data = object(payload), plan = object(data.planUsage);
+  const api = number(plan.apiPercentUsed), auto = number(plan.autoPercentUsed);
+  const name = object(data.planInfo).planName;
+  const planName = (['Pro', 'Pro+', 'Ultra', 'Teams', 'Enterprise'] as const).find(value=>value===name);
+  return {
+    ...(api!==null && api>=0 && api<=100 ? {apiRemainingPercent:100-api} : {}),
+    ...(auto!==null && auto>=0 && auto<=100 ? {autoComposerRemainingPercent:100-auto} : {}),
+    ...(typeof data.enabled==='boolean' ? {usageEnabled:data.enabled} : {}),
+    ...(planName ? {planName} : {}),
+  };
+}

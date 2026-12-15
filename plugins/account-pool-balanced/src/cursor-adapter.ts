@@ -1,4 +1,4 @@
-import { providerEvidenceFromUsage } from './provider-budget.js';
+import { cursorUsageDetails, providerEvidenceFromUsage } from './provider-budget.js';
 import { poolErrorResponse } from "./pool-errors.js";
 import { z } from "zod";
 import type { AccountSecret } from "./contracts.js";
@@ -262,7 +262,7 @@ export function createCursorAdapter(options: {
         sevenDayStatus: null,
         observedAt: context.now(),
         error: null,
-      });
+      }, cursorUsageDetails(parsed.data));
       return "observed";
     },
     errorResponse(status, message, headers, request) {

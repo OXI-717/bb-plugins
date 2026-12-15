@@ -50,7 +50,18 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
   const kimi=await read('kimi',{...quota,limitWindows:[fiveHour]});
   expect(kimi.accounts[0].windows).toEqual([]);
   const cursor=await read('cursor',{...quota,fiveHourUtilization:null,sevenDayResetAt:now+4000,limitWindows:[]});
-  expect(cursor.accounts[0].windows).toEqual([]);
+  expect(cursor.accounts[0]).toMatchObject({windows:[],billingCycle:{
+    remainingPercent:80,resetAt:now+4000,observedAt:now,stale:true,
+  }});
+  const proof={provider:'cursor' as const,source:'usage' as const,observedAt:now,
+    windows:[{id:'billingCycle',durationMinutes:null,remainingPercent:35,resetAt:now+900_000}]};
+  const cycle=async(observedAt:number,resetAt=now+900_000)=> (await read('cursor',{...quota,error:null,
+    providerBudgetEvidence:{...proof,observedAt,windows:[{...proof.windows[0],resetAt}]}})).accounts[0];
+  expect(await cycle(now)).toMatchObject({billingCycle:{remainingPercent:35,observedAt:now,resetAt:now+900_000,stale:false}});
+  expect(await cycle(now-600_001)).toMatchObject({billingCycle:{stale:true}});
+  expect(await cycle(now-1,now)).toMatchObject({billingCycle:{stale:true}});
+  expect(await cycle(now+1)).not.toHaveProperty('billingCycle');
+  expect((await read('codex',{...quota,providerBudgetEvidence:proof})).accounts[0]).not.toHaveProperty('billingCycle');
   const globalWeek={id:'weekly',durationMinutes:10_080,remainingPercent:80,resetAt:now+4000};
   const claude=await read('claude',{...quota,limitWindows:[],providerBudgetEvidence:{
     provider:'claude',source:'usage',observedAt:now,

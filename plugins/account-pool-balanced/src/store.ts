@@ -1,3 +1,4 @@
+import type {cursorUsageDetails} from './provider-budget.js';
 import { clientAccountScopeSchema, type ClientAccountScope } from "./client-scope.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
@@ -994,7 +995,16 @@ export class QuotaStore {
     });
   }
 
-  put(quota: AccountQuota): void {
+  // The persisted evidence and row schemas are strict on previous releases.
+  // Keep optional display data local to the observation and out of both schemas.
+  private readonly cursorDetails = new Map<string, {observedAt:number, details:ReturnType<typeof cursorUsageDetails>}>();
+
+  cursorUsage(accountId:string, observedAt:number) {
+    const cached=this.cursorDetails.get(accountId);
+    return cached?.observedAt===observedAt ? cached.details : undefined;
+  }
+
+  put(quota: AccountQuota, cursorDetails?:ReturnType<typeof cursorUsageDetails>): void {
     const value = quotaSchema.parse(quota);
     this.db
       .prepare(
@@ -1042,9 +1052,13 @@ export class QuotaStore {
         value.providerBudgetEvidence === undefined ? null : JSON.stringify(value.providerBudgetEvidence),
         this.now(),
       );
+    const proof=value.providerBudgetEvidence;
+    if(proof?.provider!=='cursor')this.cursorDetails.delete(value.accountId);
+    else if(cursorDetails)this.cursorDetails.set(value.accountId,{observedAt:proof.observedAt,details:cursorDetails});
   }
 
   remove(accountId: string): void {
+    this.cursorDetails.delete(accountId);
     this.db
       .prepare("DELETE FROM account_quota WHERE account_id = ?")
       .run(accountId);

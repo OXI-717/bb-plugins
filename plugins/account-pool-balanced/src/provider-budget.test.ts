@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {AccountStore,QuotaStore,QUOTA_MIGRATIONS} from './store.js';
-import {providerEvidenceFromUsage as evidence,providerBudgetQuota as budget,ADDITIONAL_BUDGET_PROVIDERS,PROVIDER_BUDGET_MAX_AGE_MS} from './provider-budget.js';
+import {cursorUsageDetails,providerEvidenceFromUsage as evidence,providerBudgetQuota as budget,ADDITIONAL_BUDGET_PROVIDERS,PROVIDER_BUDGET_MAX_AGE_MS} from './provider-budget.js';
 import {quotaFromUsage} from './usage.js';
 import {kimiQuotaFromUsages} from './kimi-usage.js';
 import {opencodeGoQuotaFromUsages} from './openai-compatible-usage.js';
@@ -222,4 +222,24 @@ it('budget includes a Claude account selected by Sonnet despite a blocked other-
  const snapshot=await (await host.harness.behavior.fetchHttp('GET','/budget/claude',{headers})).json();
  expect(snapshot.eligibilityScope).toBe('shared-policy-superset');
  expect(snapshot.accounts).toEqual([expect.objectContaining({accountId:account.id,eligible:true,budgetReady:true})]);
+});
+
+it('keeps Cursor percentage buckets independent of the total and the admission contract',()=>{
+ for(const bad of ['',null,false,'0x10','1e2',-1,101,Infinity,NaN,{},'sample']){
+  expect(cursorUsageDetails({enabled:'true',planInfo:{planName:'arbitrary'},planUsage:{
+   totalPercentUsed:40,autoPercentUsed:bad,apiPercentUsed:0}})).toEqual({apiRemainingPercent:100});
+ }
+ const raw={billingCycleEnd:String(reset),enabled:false,planInfo:{planName:'Ultra'},
+  planUsage:{totalPercentUsed:40,autoPercentUsed:'2.5',apiPercentUsed:100}};
+ const proof=evidence('cursor',raw,now);
+ const details=cursorUsageDetails(raw);
+ expect(details).toEqual({apiRemainingPercent:0,autoComposerRemainingPercent:97.5,usageEnabled:false,planName:'Ultra'});
+ expect(cursorUsageDetails(payload('cursor'))).toEqual({});
+ const quotas=store(), quota=complete('cursor');
+ quotas.put({...quota,providerBudgetEvidence:proof},details);
+ expect(quotas.get(id)).toEqual(quota);
+ expect(quotas.cursorUsage(id,now)).toEqual(details);
+ expect(quotas.cursorUsage(id,now+1)).toBeUndefined();
+ quotas.put({...quota,providerBudgetEvidence:undefined});
+ expect(quotas.cursorUsage(id,now)).toBeUndefined();
 });

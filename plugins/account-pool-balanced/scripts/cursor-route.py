@@ -145,6 +145,23 @@ class AcpPoolFailures:
         with self.lock:
             self.model_streams.pop(key, None)
 
+    @staticmethod
+    def payment_chunk(current, update, content, text):
+        # A truncated prefix must never become a complete answer. Once excluded,
+        # later deltas (including after a new model RPC) cannot restart matching.
+        candidate = current['payment']
+        if candidate is None:
+            return
+        kind = update.get('sessionUpdate') if isinstance(update, dict) else None
+        if kind in ('usage_update', 'session_info_update', 'current_mode_update',
+                    'config_option_update', 'available_commands_update'):
+            return
+        if (kind == 'agent_message_chunk' and isinstance(text, str)
+                and content.get('type') == 'text' and len(candidate) + len(text) <= 128):
+            current['payment'] = candidate + text
+        else:
+            current['payment'] = None
+
     def client(self, message):
         if not isinstance(message, dict):
             return
@@ -167,12 +184,18 @@ class AcpPoolFailures:
             return
         with self.lock:
             self.note('prompt', pendingCount=len(self.pending))
+            params = message.get('params')
+            session = params.get('sessionId') if isinstance(params, dict) else None
+            unique = isinstance(session, str) and bool(session) and identifier not in self.pending
+            for key, current in self.pending.items():
+                if key == identifier or current['session'] == session:
+                    current['payment'] = None
+                    unique = False
             if len(self.pending) < 64:
                 self.generation += 1
-                params = message.get('params') or {}
                 ambiguous = identifier in self.pending
                 self.pending[identifier] = {'generation': self.generation, 'ambiguous': ambiguous,
-                    'session': params.get('sessionId') if isinstance(params, dict) else None,
+                    'session': session, 'payment': '' if unique else None,
                     'reason': None, 'reported': False, 'prefix': '',
                     'request': None, 'interrupted': False}
                 if len(self.pending) > 1:
@@ -225,10 +248,11 @@ class AcpPoolFailures:
                 if isinstance(text, str) and text.strip().startswith(('Error: RetriableError: Stream ended without turnEnded', 'Error: RetriableError: [invalid_argument] protocol error: incomplete envelope')):
                     self.observed_error = True
                     self.note('known_transport_text')
-                if isinstance(update, dict) and update.get('sessionUpdate') == 'agent_message_chunk' and isinstance(text, str):
-                    for current in self.pending.values():
-                        if params.get('sessionId') != current['session']:
-                            continue
+                for current in self.pending.values():
+                    if not isinstance(params, dict) or params.get('sessionId') != current['session']:
+                        continue
+                    self.payment_chunk(current, update, content, text)
+                    if isinstance(update, dict) and update.get('sessionUpdate') == 'agent_message_chunk' and isinstance(text, str):
                         current['prefix'] = (current['prefix'] + text[:256])[:256]
                         match = re.match(r'^(?:Error: )?(?:RetriableError: )?\[(?:unavailable|permission_denied)\] \[([A-Z_]+)\]', current['prefix'])
                         if match and match[1] == current['reason']:
@@ -249,6 +273,11 @@ class AcpPoolFailures:
                     r'(?:Internal error: )?(?:Error: )?(?:RetriableError: )?(?:\[invalid_argument\] protocol error: incomplete envelope|Stream ended without turnEnded — connection likely dropped mid-stream|\[aborted\] socket hang up)',
                     rpc_error['message'].strip()) is not None)
             false_success = isinstance(message.get('result'), dict) and message['result'].get('stopReason') == 'end_turn'
+            if (current and false_success and 'error' not in message and 'method' not in message
+                    and not current['reason'] and current['payment'] is not None
+                    and re.fullmatch(r'Add[ \t]+a[ \t]+payment[ \t]+method[ \t]+to[ \t]+continue\.?', current['payment'].strip())):
+                return {'jsonrpc': '2.0', 'id': identifier, 'error': {
+                    'code': -32603, 'message': '[CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}}
             if current and current['reason'] and (current['reported'] or current['interrupted']) and (false_success or (current['interrupted'] and interrupted_rpc)):
                 reason = current['reason']
                 return {'jsonrpc': '2.0', 'id': identifier, 'error': {
@@ -342,6 +371,11 @@ def relay_acp(process, failures):
             if not line:
                 break
             message = parse(line)
+            if message is None:
+                # An unobserved chunk might contain additional answer text.
+                with failures.lock:
+                    for current in failures.pending.values():
+                        current['payment'] = None
             transformed = failures.child(message) if message is not None else message
             if transformed is not message:
                 line = json.dumps(transformed, separators=(',', ':')).encode() + b'\n'

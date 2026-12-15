@@ -19,6 +19,80 @@ spec.loader.exec_module(route)
 
 
 class CursorRouteTest(unittest.TestCase):
+    def test_payment_relay_with_global_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / 'cursor-agent'
+            cli.write_text('#!' + sys.executable + '\n' + r"""
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    for text in ['\n', '\nAdd a pay', 'ment method to continue']:
+        update = {'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update',
+            'params':{'sessionId':request['params']['sessionId'],'update':update}}), flush=True)
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end_turn'}}), flush=True)
+""")
+            cli.chmod(0o755)
+            request = {'jsonrpc':'2.0','id':'sample','method':'session/prompt',
+                       'params':{'sessionId':'one','prompt':[{'type':'text','text':'Hello'}]}}
+            result = subprocess.run([sys.executable, str(WRAPPER), '--model', 'composer-2.5', 'acp'],
+                env=dict(HOME=tmp, PATH=tmp, CURSOR_API_ENDPOINT='http://127.0.0.1:1/cursor',
+                         CURSOR_POOL_RPC_GATEWAY='1'),
+                input=json.dumps(request)+'\n', capture_output=True, text=True, timeout=15, check=True)
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {
+                'jsonrpc':'2.0','id':'sample','error':{'code':-32603,
+                'message':'[CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}})
+
+    def test_payment_only_for_complete_agent_text(self):
+        phrase = 'Add a payment method to continue'
+        prompt = {'method':'session/prompt','id':1,'params':{'sessionId':'one'}}
+        end = {'id':1,'result':{'stopReason':'end_turn'}}
+
+        def chunk(text, kind='agent_message_chunk', session='one', content_type='text'):
+            return {'method':'session/update','params':{'sessionId':session,'update':{
+                'sessionUpdate':kind,'content':{'type':content_type,'text':text}}}}
+
+        for text in (phrase, '\n\n'+phrase, ' '+phrase+'. \r\n', 'Add  a payment method to continue.'):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            for char in text:
+                state.child(chunk(char))
+            self.assertIn('CURSOR_PAYMENT_REQUIRED', state.child(end)['error']['message'])
+
+        for chunks in ([chunk('> '+phrase)], [chunk('"'+phrase+'"')], [chunk('```'),chunk(phrase),chunk('```')],
+                       [chunk(phrase),chunk(' extra')], [chunk(phrase+' '*500+'extra')],
+                       [chunk('prefix'),chunk(phrase)], [chunk(phrase+'!')], [chunk(phrase.lower())],
+                       [chunk(phrase,session='other')], [chunk(phrase,content_type='resource')],
+                       [chunk(phrase,'user_message_chunk')], [chunk(phrase,'agent_thought_chunk')],
+                       [chunk(phrase,'tool_call')], [chunk(phrase),chunk('output','tool_call_update')],
+                       [chunk(phrase),chunk('binary',content_type='image')]):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            for update in chunks:
+                state.child(update)
+            self.assertIs(state.child(end), end, chunks)
+
+        for reply in ({'id':1,'error':{'code':-32603,'message':'other'}},
+                      {'id':1,'result':{'stopReason':'cancelled'}}, {'id':1,'result':{'stopReason':'max_tokens'}}):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            state.child(chunk(phrase))
+            self.assertIs(state.child(reply), reply)
+
+        for follow in ({'method':'session/cancel','params':prompt['params']}, prompt, dict(prompt,id=2)):
+            state = route.AcpPoolFailures()
+            state.client(prompt)
+            state.client(follow)
+            state.child(chunk(phrase))
+            self.assertIs(state.child(end), end)
+        state = route.AcpPoolFailures()
+        state.client(prompt)
+        state.client(dict(prompt,id=2,params={'sessionId':'two'}))
+        state.child(chunk(phrase))
+        self.assertIn('error', state.child(end))
+        self.assertIn('result', state.child(dict(end,id=2)))
+
     def test_completed_prompt_releases_open_streams_before_cli_exits(self):
         import select
         closed=[]; released=threading.Event()

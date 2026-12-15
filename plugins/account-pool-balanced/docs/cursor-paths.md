@@ -161,3 +161,19 @@ ownership, ambiguous reused live request IDs and unrelated prompts are not
 closed based on a thread-wide idle event. The registry is bounded, and finished
 HTTP bodies remove their entries. This cleanup does not change Guard policy
 or authorize retries.
+
+## Payment refusal
+
+Update the standalone launcher on each client using the installation steps above
+when deploying this change. The plugin build does not generate or replace it.
+Only the pooled ACP relay normalizes an entire standalone agent answer of
+`Add a payment method to continue` (optional final period and surrounding
+whitespace). It checks up to 128 characters across text chunks in the same
+session, discarding overlong or mixed answers. A successful `end_turn` then
+becomes a JSON-RPC error with the original prompt ID and the
+`CURSOR_PAYMENT_REQUIRED` marker. Cancellation and existing RPC errors pass through.
+
+For an eligible pooled Cursor thread, the failed-turn handler checks the latest
+provider error against the failed request before logging the fixed warning
+`Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.` It does not
+retry the turn, set an account hold or decide which models can run.
