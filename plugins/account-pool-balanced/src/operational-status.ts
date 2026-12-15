@@ -57,6 +57,7 @@ export async function readOperationalStatus(input: {
         const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
+          role:account.role??'primary',
           taskCapacity:account.maxConcurrentSessions??1,
           catalogCapacity:1,
           active:account.active,
@@ -78,7 +79,7 @@ export async function readOperationalStatus(input: {
       }),
     },
     accounts:accounts.filter(account=>!account.draft&&account.enabled).map(account=>({
-      accountId:account.id,provider:account.provider,enabled:account.enabled,
+      accountId:account.id,provider:account.provider,enabled:account.enabled,role:account.role,
       windows:standardWindows(account.provider,input.quotas.get(account.id),sampledAt),
     })),
   };

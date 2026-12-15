@@ -42,7 +42,7 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   expect(JSON.parse(snapshot.stdout)).toEqual({
     schemaVersion: 1, sampledAt: expect.any(Number), httpInFlight: 0,
     native: { managed: false, admission: 'open', accounts: [], quotaAlerts: [] },
-    accounts: [{ accountId: created.result.id, provider: 'claude', enabled: true, windows: [] }],
+    accounts: [{ accountId: created.result.id, provider: 'claude', enabled: true, role: 'primary', windows: [] }],
   });
   expect((await host.harness.behavior.runCli(['status', '--read-only', '--json', '--refresh'])).exitCode).toBe(1);
   expect((await host.harness.behavior.runCli(['native', 'status', '--read-only'])).exitCode).toBe(1);
