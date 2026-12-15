@@ -119,7 +119,9 @@ accounts and reset their slot counts to 1. This removes the persisted override.
 Expiry or a plugin restart quarantines active leases. Queued leases expire
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
-`bb pool native attest-stopped <lease-id> --confirmed`.
+`bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
+the same single lease from the settings page; the conditions and the trust
+behind that button are in the [README](../README.md#recovering-a-native-lease).
 
 For local macOS tasks, the trusted scoped launcher creates an inert process
 group before the initial acquire. Every retry for that session must send the

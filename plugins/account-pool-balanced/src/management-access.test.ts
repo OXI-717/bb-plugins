@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { BbPluginApi, PluginRpcHandlers } from '@get-bb/plugin-sdk';
 import { ManagementAccess, PoolManagementLocked } from './management-access.js';
-import { managementCli, managementInvoke, registerManagementRpc } from './management-boundary.js';
+import { clientOnlyRpcMethods, managementCli, managementInvoke, registerManagementRpc } from './management-boundary.js';
 import { accountPoolRpcContract } from './rpc.js';
 import { registerUsageSource } from './usage-source.js';
 import { usageListMethod, usageFetchMethod } from './usage-contract.js';
@@ -93,9 +93,12 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
       expect(()=>handler(null)).toThrow(PoolManagementLocked);
       continue;
     }
-    for (const caller of [undefined, { kind: 'client', pluginId: 'model-connections' }])
-      await handler({ threadId: 'owner-thread', projectId: 'owner-project' }, { experimental_caller: caller });
-    expect(handlers[method as keyof typeof handlers]).toHaveBeenCalledTimes(2);
+    const clientOnly = clientOnlyRpcMethods.has(method);
+    const input = { threadId: 'owner-thread', projectId: 'owner-project' };
+    if (clientOnly) expect(() => handler(input)).toThrow(PoolManagementLocked);
+    else await handler(input);
+    await handler(input, { experimental_caller: { kind: 'client' } });
+    expect(handlers[method as keyof typeof handlers]).toHaveBeenCalledTimes(clientOnly ? 1 : 2);
     vi.mocked(handlers[method as keyof typeof handlers]).mockClear();
     expect(() => handler(null,{experimental_caller:{kind:'plugin',pluginId:'untrusted'}})).toThrow(PoolManagementLocked);
     if (!['status.get', 'thread.account'].includes(method)) expect(() => handler(null, { experimental_caller: { kind: 'plugin', pluginId: 'model-connections' } })).toThrow(PoolManagementLocked);

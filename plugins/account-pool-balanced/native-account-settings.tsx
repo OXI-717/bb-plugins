@@ -7,6 +7,7 @@ import {AccountListRow, AccountRowStatus, QuotaEmpty, SettingsBadge} from './acc
 import {AccountProjectsForm} from './account-projects-form';
 import type {NativeAccounts, NativeAccountUpdate} from './src/native-accounts.js';
 import {NATIVE_MAX_CONCURRENT_SESSIONS} from './src/contracts.js';
+import {NativeCallersForm, type NativeCallersAccess} from './native-callers-form';
 type Account=NativeAccounts['accounts'][number];
 type Projects=Array<{id:string;name:string}>;
 type Patch=Omit<NativeAccountUpdate,'accountId'|'expectedRevision'>;
@@ -89,7 +90,7 @@ export function NativeAccountRow({
     />
   );
 }
-export function NativeAccountSettings({account,revision,save,loadProjects,probe}:{probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
+export function NativeAccountSettings({account,revision,save,loadProjects,probe,callers}:{probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;callers?:NativeCallersAccess;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
   const priority = nativePriority(account);
   const capacity=account.maxConcurrentSessions??1;
   const busy=account.active+account.queued+account.uncertain>0;
@@ -164,6 +165,7 @@ export function NativeAccountSettings({account,revision,save,loadProjects,probe}
         <Button size="sm" variant="outline" disabled={pending||!probe||!probeProject||!e.hostId} onClick={()=>{setPending(true);setProbeMessage('');void probe!({accountId:account.accountId,executorId:e.id,hostId:e.hostId!,projectId:probeProject,...(probeModel.trim()?{model:probeModel.trim()}:{} )}).then(result=>setProbeMessage(`${new Date(result.observedAt).toISOString().replace('T',' ').slice(0,19)+' UTC'} · ${result.model??'Каталог'} · ${probeText[result.status]}${result.catalog.length?` Моделей в каталоге: ${result.catalog.length}.`:''}`)).catch(()=>setProbeMessage('Проверка не запускалась или результат не подтверждён. Проверьте разрешения проекта и занятость аккаунта.')).finally(()=>setPending(false));}}>Проверить аккаунт</Button>
         <label className="pool-settings-toggle"><input type="checkbox" aria-label={`Включить ${e.id}`} checked={e.enabled} onChange={event=>apply({executor:{id:e.id,enabled:event.target.checked}})}/>Включён</label>
         <label className="pool-settings-toggle"><input type="checkbox" aria-label={`Разрешить автопилоту ${e.id}`} checked={e.autopilotAllowed} onChange={event=>apply({executor:{id:e.id,autopilotAllowed:event.target.checked}})}/>Разрешить автопилоту</label>
+        {callers&&<NativeCallersForm accountId={account.accountId} executorId={e.id} access={callers}/>}
       </div>)}</fieldset>
     </section>
     {probeMessage&&<p role="status" className="pool-settings-help">{probeMessage}</p>}
