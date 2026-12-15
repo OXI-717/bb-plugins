@@ -1,4 +1,5 @@
 """Cursor launcher checks with a synthetic CLI and local HTTP hub only."""
+import http.client
 import http.server
 import importlib.util
 import json
@@ -105,8 +106,12 @@ class PooledCatalogTest(unittest.TestCase):
         cli = Path(tmp.name) / 'cursor-agent'
         cli.write_text('#!' + sys.executable + '\n' + r"""
 import json, sys
+from pathlib import Path
+Path(__file__).with_suffix('.started').touch()
 if '--list-models' in sys.argv:
     print('Available models')
+    print('composer-2.5 - Composer 2.5')
+    print('cursor-grok-4.6-medium - Grok Medium')
     print('auto - Auto (default)')
     print('\x1b[32mexample-medium\x1b[0m - Example (current, default)')
     print('example-high-fast - Example High Fast')
@@ -128,7 +133,9 @@ else:
         print(json.dumps({'id':r['id'],'result':result}),flush=True)
 """)
         cli.chmod(0o755)
+        self.started = cli.with_suffix('.started')
         self.calls = []
+        self.remote = False
         self.payload = {'autoBucketModels':['default','example-medium','example-high-fast'],
                         'displayMessage':'synthetic-private'}
         self.status = 200
@@ -139,15 +146,18 @@ else:
                 pass
 
             def do_POST(self):
+                valid = self.headers.get_all('x-bb-account-pool-token') == ['synthetic']
+                auth = self.headers.get_all('authorization', [])
                 fixture.calls.append((self.path, self.headers.get('x-bb-cursor-rpc-path'),
                                       self.headers.get('connect-protocol-version'),
                                       self.headers.get('content-type'),
-                                      self.headers.get('authorization') == 'Bearer synthetic',
+                                      valid and auth == (['Bearer machine'] if fixture.remote else []),
                                       self.rfile.read(int(self.headers['content-length']))))
-                self.send_response(fixture.status)
+                self.send_response(fixture.status if valid else 401)
                 self.send_header('Location', '/elsewhere')
                 self.end_headers()
-                self.wfile.write(json.dumps(fixture.payload).encode())
+                self.wfile.write(fixture.payload if isinstance(fixture.payload, bytes)
+                                 else json.dumps(fixture.payload).encode())
 
         started = time.monotonic()
         self.hub = hub = route.LoopbackHTTPServer(Hub)
@@ -162,6 +172,118 @@ else:
     def launch(self, *args, **env):
         return subprocess.run([sys.executable, str(WRAPPER), *args], env={**self.env, **env},
                               input='', text=True, capture_output=True, timeout=10)
+
+    def through_machine_proxy(self):
+        fixture = self
+        self.remote = True
+        self.requests = []
+
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                fixture.requests.append((self.command, self.path, 'Authorization' in self.headers))
+                del self.headers['Authorization']
+                self.headers['Authorization'] = 'Bearer machine'
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                conn = http.client.HTTPConnection(*fixture.hub.server_address, timeout=3)
+                try:
+                    conn.request('POST', self.path, body, dict(self.headers))
+                    response = conn.getresponse()
+                    self.send_response(response.status)
+                    self.send_header('Location', '/elsewhere')
+                    data = response.read()
+                    self.send_header('Content-Length', str(len(data) + int(fixture.truncated)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                finally:
+                    conn.close()
+
+            def do_GET(self):
+                fixture.requests.append((self.command, self.path, 'Authorization' in self.headers))
+                self.send_error(404)
+
+        self.truncated = False
+        proxy = route.LoopbackHTTPServer(Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.env['CURSOR_API_ENDPOINT'] = f'http://127.0.0.1:{proxy.server_port}/cursor'
+
+    def test_remote_usage_selection(self):
+        self.through_machine_proxy()
+        models = ['composer-2.5', 'cursor-grok-4.6-medium']
+        self.payload = {'autoBucketModels': models, 'displayMessage': 'synthetic-private'}
+        result = self.launch('--list-models')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), ['composer-2.5 - Composer 2.5',
+                                                       'cursor-grok-4.6-medium - Grok Medium'])
+        self.assertEqual(result.stderr, '')
+        for model in models:
+            self.started.unlink()
+            result = self.launch('--model', model, 'acp')
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+            self.assertTrue(self.started.exists())
+        self.assertEqual(self.requests, [('POST', '/cursor/rpc', False)] * 3)
+        self.assertEqual(self.calls, [('/cursor/rpc', route.USAGE_RPC, '1', 'application/json', True, b'{}')] * 3)
+
+    def check_refusal(self, args, reason, **env):
+        result = self.launch(*args, **env)
+        self.assertFalse(self.started.exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(result.stderr, reason + '\n')
+
+    def test_remote_usage_failures(self):
+        self.through_machine_proxy()
+        denied = '[CURSOR_USAGE_AUTH_DENIED] Cursor subscription check authorization denied.'
+        unavailable = '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.'
+        model = 'composer-2.5'
+        valid = {'autoBucketModels': [model], 'displayMessage': 'synthetic-private'}
+        cases = [
+            (401, valid, denied), (403, valid, denied), (503, valid, unavailable),
+            (307, valid, unavailable), (302, valid, unavailable),
+            (200, b'synthetic-private', unavailable), (200, {'success': False}, unavailable),
+            (200, {**valid, 'error': 'synthetic-private'}, unavailable),
+            (200, {**valid, 'success': 0}, unavailable),
+            (200, b'{"value":NaN,"autoBucketModels":["composer-2.5"]}', unavailable),
+            (200, b'{"autoBucketModels":[],"autoBucketModels":["composer-2.5"]}', unavailable),
+            (200, b' ' * (1024 * 1024) + json.dumps(valid).encode(), unavailable),
+        ]
+        for value in (None, [], model, [model, None], [model, '*'], [model, ''], [model, 'MixedCase'], [model] * 2049):
+            cases.append((200, {'autoBucketModels': value}, unavailable))
+        for self.status, self.payload, reason in cases:
+            for args in (['--list-models'], ['--model', model, 'acp']):
+                with self.subTest(status=self.status, args=args, request=len(self.requests)):
+                    self.check_refusal(args, reason, CURSOR_POOL_INCLUDED_MODELS=model)
+        self.assertEqual(self.requests, [('POST', '/cursor/rpc', False)] * (2 * len(cases)))
+        self.payload = valid
+        for args in (['--list-models'], ['--model', model, 'acp']):
+            self.check_refusal(args, denied, CURSOR_API_KEY='synthetic-wrong')
+        self.truncated = True
+        for args in (['--list-models'], ['--model', model, 'acp']):
+            self.check_refusal(args, unavailable)
+
+    def test_remote_model_exclusion(self):
+        self.through_machine_proxy()
+        excluded = '[CURSOR_MODEL_NOT_INCLUDED] Model not included in the Cursor pool.'
+        self.payload = {'autoBucketModels': ['composer-2.5']}
+        self.check_refusal(['--model', 'cursor-grok-4.6-medium', 'acp'], excluded)
+        for args in (['--list-models'], ['--model', 'composer-2.5', 'acp']):
+            self.check_refusal(args, excluded, CURSOR_POOL_INCLUDED_MODELS='outside')
+        self.payload = {}
+        for args in (['--list-models'], ['--model', 'composer-2.5', 'acp']):
+            self.check_refusal(args, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.')
+
+    def test_usage_transport_failure(self):
+        for error in (TimeoutError, ConnectionError):
+            for args in (['--list-models'], ['--model', 'example-medium', 'acp']):
+                with mock.patch.object(http.client.HTTPConnection, 'request', side_effect=error('synthetic-private')), \
+                        mock.patch.object(route.subprocess, 'Popen') as child, self.assertRaises(SystemExit) as failure:
+                    route.run_gateway('cursor-agent', ['cursor-route', *args], self.env)
+                child.assert_not_called()
+                self.assertEqual(failure.exception.code, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.')
 
     def test_loopback_listener_and_synthetic_cli_startup(self):
         host, port = self.hub.socket.getsockname()
