@@ -33,7 +33,7 @@ import {
   type ModelFamily,
   type PoolStatusReport,
   attestNativeLeaseCommand,
-  nativeCheckStoppedInputSchema, type NativeCheckStoppedResult,
+  nativeCheckStoppedInputSchema, NATIVE_KEPT_REASON_TEXT, type NativeCheckStoppedResult,
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
 import type {createBrowserRouter} from "./browser-host.js";
@@ -237,7 +237,7 @@ function formatStatus(status: PoolStatusReport): string {
     `Enabled accounts: ${status.enabledAccountCount}`,
     `In flight: ${status.inFlight}`,
     ...(status.uncertainNativeLeases ?? []).map(lease =>
-      `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s. Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
+      `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s.${lease.reason ? ` Kept: ${NATIVE_KEPT_REASON_TEXT[lease.reason]} (${lease.reason}).` : ''} Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
     ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes`]:[]),
     ...(status.historyCapacity?[`History: ${status.historyCapacity.rows}/${status.historyCapacity.maxRows} rows; byte limit ${status.historyCapacity.maxBytes}`]:[]),
     "",

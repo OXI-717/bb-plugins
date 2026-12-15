@@ -429,9 +429,10 @@ describe('official native session admission',()=>{
     expect(await sessions.uncertainLeases()).toHaveLength(1);
     const other=await sessions.request(catalog,{...acquire(),kind:'catalog',catalogProcess:{...process,groupId:5678}});
     const verified=vi.fn(async()=>true);
-    expect(await sessions.checkStopped(other.leaseId!,verified)).toEqual({state:'kept'});
+    expect(await sessions.checkStopped(other.leaseId!,verified)).toEqual({state:'kept',reason:'lease-active'});
     expect(verified).not.toHaveBeenCalled();
-    expect(await sessions.checkStopped(tracked.leaseId!,async()=>false)).toEqual({state:'kept'});
+    expect(await sessions.checkStopped(tracked.leaseId!,async()=>false)).toEqual({state:'kept',reason:'stop-unconfirmed'});
+    expect(await sessions.checkStopped(tracked.leaseId!,async()=>{throw new Error('offline')})).toEqual({state:'kept',reason:'host-unavailable'});
     expect(await sessions.checkStopped(tracked.leaseId!,verified)).toEqual({state:'released'});
     expect(verified).toHaveBeenCalledExactlyOnceWith(executor.hostId,process);
     expect(await sessions.checkStopped(tracked.leaseId!,verified)).toEqual({state:'absent'});

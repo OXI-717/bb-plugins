@@ -253,6 +253,10 @@ export function createAccountPoolPlugin(
       ('unit' in binding
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
+    // External launch claims are checked on the executor host from the server
+    // record. An older host without this method fails the call and keeps the lease.
+    nativeSessions.verifyExternalTask=(hostId,check)=>browserHost.call('externalTaskStatus',check,{hostId,timeoutMs:5000});
+    nativeSessions.onExternalAudit=entry=>bb.log.info('Account Pooler external task lease '+JSON.stringify(entry));
     registerNativeThreadRecovery(bb,nativeSessions,verifyNativeStopped);
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
     const db = bb.storage.database();

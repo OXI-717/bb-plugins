@@ -92,6 +92,29 @@ import {
   statusSchema,
   attestNativeLeaseCommand,
 } from "./src/contracts.js";
+import type { NativeKeptReason } from "./src/native-probe-wire.js";
+
+// Почему допуск остаётся занятым. Любая причина сохраняет слот до подтверждения.
+const NATIVE_KEPT_REASON: Record<NativeKeptReason, string> = {
+  "lease-active": "допуск ещё активен",
+  "lease-not-expired": "срок допуска ещё не истёк",
+  "no-binding": "у допуска нет проверяемой привязки к процессу",
+  "unlock-unconfirmed": "не подтверждено завершение разблокировки",
+  "stop-unconfirmed": "машина не подтвердила остановку",
+  "host-unavailable": "машина исполнителя не ответила",
+  "lease-changed": "допуск изменился во время проверки",
+  "unsupported-host": "машина исполнителя не умеет проверять этот запуск",
+  "receipt-missing": "на машине нет квитанции запуска для этого допуска",
+  "receipt-unavailable": "каталог квитанций запуска недоступен для чтения",
+  "receipt-untrusted": "у квитанции запуска неверный владелец, права или формат",
+  "receipt-mismatch": "квитанция запуска относится к другому допуску или процессу",
+  "namespace-mismatch": "запуск был в другом пространстве процессов",
+  "controller-alive": "процесс запуска ещё работает",
+  "unit-active": "задача ещё работает",
+  "unit-substituted": "задача была запущена заново или перенесена",
+  "cgroup-populated": "у задачи остались процессы",
+  "host-check-failed": "проверку на машине не удалось завершить",
+};
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
@@ -1238,12 +1261,12 @@ function UnlockedAccountPoolSettings() {
     setLeaseCheck(leaseId);
     setLeaseNotice(null);
     try {
-      const { state } = await rpc.call("native.checkStopped", { leaseId });
+      const { state, reason } = await rpc.call("native.checkStopped", { leaseId });
       if (!mounted.current) return;
       setLeaseNotice({
         released: "Остановка подтверждена. Допуск освобождён.",
         absent: "Допуск уже освобождён.",
-        kept: "Остановка не подтверждена. Допуск сохранён.",
+        kept: `Остановка не подтверждена. Допуск сохранён.${reason ? ` Причина: ${NATIVE_KEPT_REASON[reason]}.` : ""}`,
       }[state]);
       await refresh();
     } catch {
@@ -1712,6 +1735,7 @@ function UnlockedAccountPoolSettings() {
             {status.uncertainNativeLeases.map(lease => (
               <li key={lease.leaseId}>
                 <span>{lease.executorId} · {{task:"задача", catalog:"каталог", diagnostic:"диагностика"}[lease.kind]} · {lease.ageMs >= 60_000 ? `${Math.floor(lease.ageMs / 60_000)} мин` : `${Math.floor(lease.ageMs / 1000)} с`}</span>
+                {lease.reason && <p className="text-muted-foreground">Причина: {NATIVE_KEPT_REASON[lease.reason]}</p>}
                 <div className="mt-1">
                   <Button size="sm" variant="outline" disabled={leaseCheck !== null} onClick={() => void checkNativeStopped(lease.leaseId)}>
                     {leaseCheck === lease.leaseId ? "Проверяю…" : "Проверить процесс и освободить"}

@@ -28,3 +28,34 @@ export const nativeLinuxTaskProcessSchema = z.object({
 export type NativeLinuxTaskProcess = z.infer<typeof nativeLinuxTaskProcessSchema>;
 export const nativeTaskProcessSchema = z.union([nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema]);
 export type NativeTaskProcess = z.infer<typeof nativeTaskProcessSchema>;
+
+/** Host-side question about one external task lease. The claim comes from the
+ * acquire header; lease, session and pool scope come from the server record. */
+export const nativeExternalTaskCheckSchema = z.object({
+  ...nativeLinuxTaskProcessSchema.shape,
+  leaseId: z.uuid(),
+  sessionId: z.uuid(),
+  poolScope: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type NativeExternalTaskCheck = z.infer<typeof nativeExternalTaskCheckSchema>;
+
+const externalKeptReasons = [
+  'unsupported-host', 'receipt-missing', 'receipt-unavailable', 'receipt-untrusted', 'receipt-mismatch',
+  'namespace-mismatch', 'controller-alive', 'unit-active', 'unit-substituted', 'cgroup-populated', 'host-check-failed',
+] as const;
+export const nativeExternalKeptReasonSchema = z.enum(externalKeptReasons);
+export type NativeExternalKeptReason = z.infer<typeof nativeExternalKeptReasonSchema>;
+export const nativeExternalTaskVerdictSchema = z.discriminatedUnion('verdict', [
+  z.object({verdict: z.literal('stopped')}).strict(),
+  z.object({verdict: z.literal('rebooted')}).strict(),
+  z.object({verdict: z.literal('kept'), reason: nativeExternalKeptReasonSchema}).strict(),
+]);
+export type NativeExternalTaskVerdict = z.infer<typeof nativeExternalTaskVerdictSchema>;
+
+/** Fixed classification of why an unconfirmed lease keeps its slot. */
+export const nativeKeptReasonSchema = z.enum([
+  ...externalKeptReasons,
+  'lease-active', 'lease-not-expired', 'no-binding', 'unlock-unconfirmed', 'stop-unconfirmed',
+  'host-unavailable', 'lease-changed',
+]);
+export type NativeKeptReason = z.infer<typeof nativeKeptReasonSchema>;

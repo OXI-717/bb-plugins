@@ -1,4 +1,4 @@
-import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeProbeLaunchSchema,nativeProbeResultSchema} from './native-probe-wire.js';
+import {nativeCatalogProcessSchema,nativeExternalTaskCheckSchema,nativeExternalTaskVerdictSchema,nativeLinuxTaskProcessSchema,nativeProbeLaunchSchema,nativeProbeResultSchema} from './native-probe-wire.js';
 import {nativeQuotaReportSchema,nativeQuotaTargetSchema} from './native-quota-wire.js';
 import {defineRpcContract} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
@@ -22,6 +22,7 @@ export const browserHostContract=defineRpcContract({
  nativeQuota:{input:nativeQuotaTargetSchema,output:nativeQuotaReportSchema},
  linuxTaskProcessStatus:{input:nativeLinuxTaskProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
  catalogProcessStatus:{input:nativeCatalogProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
+ externalTaskStatus:{input:nativeExternalTaskCheckSchema,output:nativeExternalTaskVerdictSchema},
  grokHome:{input:z.object({}).strict(),output:z.object({path:z.string().min(1).max(4096)}).strict()},
  open:{input:openInput,output:z.object({opened:z.literal(true)}).strict()},
  list:{input:listInput,output:z.array(rowSchema).max(256)},

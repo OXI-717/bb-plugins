@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nativeKeptReasonSchema, type NativeKeptReason } from "./native-probe-wire.js";
 
 export const NATIVE_MAX_CONCURRENT_SESSIONS = 16;
 export const POOL_TOKEN_HEADER = "x-bb-account-pool-token";
@@ -553,12 +554,40 @@ export const uncertainNativeLeaseSchema = z.object({
   executorId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
   kind: nativeLeaseKindSchema,
   ageMs: z.number().int().nonnegative(),
+  reason: nativeKeptReasonSchema.optional(),
 }).strict();
 export const nativeCheckStoppedInputSchema = z.object({ leaseId: z.uuid() }).strict();
 export const nativeCheckStoppedResultSchema = z.object({
   state: z.enum(['released', 'absent', 'kept']),
 }).strict();
-export type NativeCheckStoppedResult = z.infer<typeof nativeCheckStoppedResultSchema>;
+/** Operator view of the same check. The thread reply above stays as it is:
+ * installed thread clients parse it strictly. */
+export const nativeCheckStoppedDetailSchema = z.object({
+  state: z.enum(['released', 'absent', 'kept']),
+  reason: nativeKeptReasonSchema.optional(),
+}).strict();
+export type NativeCheckStoppedResult = z.infer<typeof nativeCheckStoppedDetailSchema>;
+/** Operator wording for a kept lease. Every reason keeps the slot; none of them is an error to retry blindly. */
+export const NATIVE_KEPT_REASON_TEXT: Record<NativeKeptReason, string> = {
+  'lease-active': 'lease is still active',
+  'lease-not-expired': 'lease has not expired yet',
+  'no-binding': 'no verifiable process binding (legacy lease)',
+  'unlock-unconfirmed': 'keyring unlock is not confirmed as finished',
+  'stop-unconfirmed': 'the host did not confirm the stop',
+  'host-unavailable': 'the executor host did not answer',
+  'lease-changed': 'the lease changed during the check',
+  'unsupported-host': 'the executor host cannot verify this launch',
+  'receipt-missing': 'no launch receipt for this lease on the executor host',
+  'receipt-unavailable': 'the launch receipt directory is not readable',
+  'receipt-untrusted': 'the launch receipt has the wrong owner, mode or format',
+  'receipt-mismatch': 'the launch receipt belongs to another lease or process',
+  'namespace-mismatch': 'the launch ran in another PID namespace',
+  'controller-alive': 'the launcher process is still running',
+  'unit-active': 'the task unit is still running',
+  'unit-substituted': 'the task unit was started again or moved',
+  'cgroup-populated': 'the task unit still has processes',
+  'host-check-failed': 'the host check could not be completed',
+};
 export const attestNativeLeaseCommand = (leaseId: string) => `bb pool native attest-stopped ${leaseId} --confirmed`;
 
 export const statusSchema = z
