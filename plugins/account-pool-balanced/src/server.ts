@@ -64,7 +64,7 @@ import {
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
-import { accountPoolRpcContract, createRpcHandlers } from "./rpc.js";
+import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions } from "./rpc.js";
 import { openAccountBrowser, listBrowserProfiles } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
@@ -259,6 +259,26 @@ export function createAccountPoolPlugin(
     nativeSessions.onExternalAudit=entry=>bb.log.info('Account Pooler external task lease '+JSON.stringify(entry));
     registerNativeThreadRecovery(bb,nativeSessions,verifyNativeStopped);
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
+    // Every outcome of an owner action leaves a line: success with its bounded
+    // metadata, refusal with its code. No credential or process detail is logged.
+    nativeSessions.onManagementAudit=entry=>bb.log.info('Account Pooler native owner action '+JSON.stringify(entry));
+    nativeSessions.onManagementAuditUnstored=()=>bb.log.warn('Account Pooler native owner action trail is not stored yet; it is retried with the next write.');
+    const nativeOwner:NativeOwnerActions={
+      leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
+      executorCallers:(accountId,executorId)=>nativeSessions.executorCallers(accountId,executorId),
+      releaseUncertain:async input=>{
+        const result=await nativeSessions.releaseUncertain(input,verifyNativeStopped);
+        if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
+          action:'lease-emergency-release',leaseId:input.leaseId,code:result.code,...(result.live?{live:result.live}:{})}));
+        return result;
+      },
+      updateCallers:async input=>{
+        const result=await nativeSessions.updateCallers(input);
+        if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
+          action:'executor-callers-update',accountId:input.accountId,executorId:input.executorId,code:result.code}));
+        return result;
+      },
+    };
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
     const readNativeQuota=db.prepare<[],{state_json:string}>(
@@ -551,7 +571,7 @@ export function createAccountPoolPlugin(
     });
     if ((await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
-        "Add and enable a Claude, Codex, or Grok account with `bb pool account add`.",
+        "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
       );
     }
     const browser=createBrowserRouter({
@@ -655,7 +675,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};

@@ -90,31 +90,8 @@ import {
   DEFAULT_ACCOUNT_POOL_CONFIG,
   modelFamilySchema,
   statusSchema,
-  attestNativeLeaseCommand,
 } from "./src/contracts.js";
-import type { NativeKeptReason } from "./src/native-probe-wire.js";
-
-// Почему допуск остаётся занятым. Любая причина сохраняет слот до подтверждения.
-const NATIVE_KEPT_REASON: Record<NativeKeptReason, string> = {
-  "lease-active": "допуск ещё активен",
-  "lease-not-expired": "срок допуска ещё не истёк",
-  "no-binding": "у допуска нет проверяемой привязки к процессу",
-  "unlock-unconfirmed": "не подтверждено завершение разблокировки",
-  "stop-unconfirmed": "машина не подтвердила остановку",
-  "host-unavailable": "машина исполнителя не ответила",
-  "lease-changed": "допуск изменился во время проверки",
-  "unsupported-host": "машина исполнителя не умеет проверять этот запуск",
-  "receipt-missing": "на машине нет квитанции запуска для этого допуска",
-  "receipt-unavailable": "каталог квитанций запуска недоступен для чтения",
-  "receipt-untrusted": "у квитанции запуска неверный владелец, права или формат",
-  "receipt-mismatch": "квитанция запуска относится к другому допуску или процессу",
-  "namespace-mismatch": "запуск был в другом пространстве процессов",
-  "controller-alive": "процесс запуска ещё работает",
-  "unit-active": "задача ещё работает",
-  "unit-substituted": "задача была запущена заново или перенесена",
-  "cgroup-populated": "у задачи остались процессы",
-  "host-check-failed": "проверку на машине не удалось завершить",
-};
+import { NATIVE_KEPT_REASON, NativeLeaseRelease, leaseAge } from "./native-lease-release";
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
@@ -1169,10 +1146,6 @@ function ConfigFieldRow({
 }
 
 function AccountPoolSettings() {
-  return <UnlockedAccountPoolSettings />;
-}
-
-function UnlockedAccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
   const [status, setStatus] = useState<PoolStatus | null>(null);
@@ -1181,6 +1154,7 @@ function UnlockedAccountPoolSettings() {
   const [nativeError, setNativeError] = useState<string | null>(null);
   const [leaseCheck, setLeaseCheck] = useState<string | null>(null);
   const [leaseNotice, setLeaseNotice] = useState<string | null>(null);
+  const [leaseRelease, setLeaseRelease] = useState<string | null>(null);
   const [statusIsCached, setStatusIsCached] = useState(status !== null);
   const [config, setConfig] = useState<AccountPoolConfig | null>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
@@ -1733,22 +1707,34 @@ function UnlockedAccountPoolSettings() {
           <p className="font-medium">Остановка исполнителя Antigravity не подтверждена</p>
           <ul className="mt-2 space-y-2">
             {status.uncertainNativeLeases.map(lease => (
-              <li key={lease.leaseId}>
-                <span>{lease.executorId} · {{task:"задача", catalog:"каталог", diagnostic:"диагностика"}[lease.kind]} · {lease.ageMs >= 60_000 ? `${Math.floor(lease.ageMs / 60_000)} мин` : `${Math.floor(lease.ageMs / 1000)} с`}</span>
+              <li key={lease.leaseId} className="[overflow-wrap:anywhere]">
+                <span>{lease.executorId} · {{task:"задача", catalog:"каталог", diagnostic:"диагностика"}[lease.kind]} · {leaseAge(lease.ageMs)}</span>
                 {lease.reason && <p className="text-muted-foreground">Причина: {NATIVE_KEPT_REASON[lease.reason]}</p>}
-                <div className="mt-1">
+                <div className="mt-1 flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" disabled={leaseCheck !== null} onClick={() => void checkNativeStopped(lease.leaseId)}>
                     {leaseCheck === lease.leaseId ? "Проверяю…" : "Проверить процесс и освободить"}
                   </Button>
+                  <Button size="sm" variant="ghost" disabled={leaseCheck !== null} aria-haspopup="dialog"
+                    aria-label={`Освободить без подтверждения остановки: ${lease.executorId}`}
+                    onClick={() => { setLeaseNotice(null); setLeaseRelease(lease.leaseId); }}>
+                    Освободить без подтверждения…
+                  </Button>
                 </div>
-                <details className="mt-1 text-muted-foreground">
-                  <summary className="cursor-pointer">Ручное подтверждение остановки</summary>
-                  <code className="block [overflow-wrap:anywhere]">{attestNativeLeaseCommand(lease.leaseId)}</code>
-                </details>
               </li>
             ))}
           </ul>
         </div>
+      )}
+      {leaseRelease !== null && (
+        <NativeLeaseRelease
+          key={leaseRelease}
+          leaseId={leaseRelease}
+          hosts={status?.hosts ?? []}
+          load={leaseId => rpc.call("native.leaseDetail", { leaseId })}
+          release={input => rpc.call("native.releaseUncertain", input)}
+          released={notice => { setLeaseRelease(null); setLeaseNotice(notice); void refresh(); void refreshNative(); }}
+          close={() => { setLeaseRelease(null); void refresh(); }}
+        />
       )}
       {status !== null && !statusIsCached && accounts.length === 0 && nativeAccounts?.accounts.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
@@ -1846,7 +1832,13 @@ function UnlockedAccountPoolSettings() {
                         <NativeAccountSettings account={account} revision={nativeAccounts.selectionRevision}
                           loadProjects={() => rpc.call("projects.list", null)}
                           save={async input => { await rpc.call("native.updateAccount", input); await refreshNative(); }}
-                          probe={input => rpc.call("native.probe", input)} />
+                          probe={input => rpc.call("native.probe", input)}
+                          callers={{
+                            hosts: status?.hosts ?? [],
+                            load: (accountId, executorId) => rpc.call("native.executorCallers", { accountId, executorId }),
+                            save: input => rpc.call("native.updateCallers", input),
+                            saved: refreshNative,
+                          }} />
                       </section>
                     )}
                   </div>

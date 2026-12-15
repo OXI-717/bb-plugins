@@ -432,7 +432,8 @@ describe("Account Pool settings", () => {
       "native.checkStopped": () => { released = true; return {state:"released"}; },
     });
     expect(await slot.findByText("example-executor · каталог · 2 мин")).toBeTruthy();
-    expect(slot.getByText(`bb pool native attest-stopped ${leaseId} --confirmed`)).toBeTruthy();
+    expect(slot.queryByText(/attest-stopped/)).toBeNull();
+    expect(slot.getByRole("button", {name:"Освободить без подтверждения остановки: example-executor"})).toBeTruthy();
     fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
     await slot.findByText("Остановка подтверждена. Допуск освобождён.");
     await waitFor(() => expect(slot.queryByText("example-executor · каталог · 2 мин")).toBeNull());

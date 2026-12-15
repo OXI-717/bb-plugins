@@ -176,6 +176,10 @@ Otherwise the lease is kept and the reason is shown on the settings page, in
 
 A kept lease is released by the launcher's own `release`, or by an operator with
 `bb pool native attest-stopped <lease-id> --confirmed` after establishing the stop.
+The owner can release it from the settings page as well, unless the host reported
+`controller-alive`, `unit-active`, `unit-substituted` or `cgroup-populated` within
+the last 5 minutes; see the [README](../README.md#recovering-a-native-lease). Either
+way the launcher's later `release` is still acknowledged.
 
 ## Audit
 
