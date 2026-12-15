@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.135
+
+**Before rolling back**, drain every external task lease that carries a process claim. Older versions cannot start while the stored leases contain that field (#401).
+
+- Automatically recover expired external task leases when the executor host verifies a privileged launcher's receipt and confirms a reboot or that the controller, unit and cgroup have all stopped (#401). A client claim alone is insufficient. The owner's `release` is idempotent across restarts while the acknowledgement record is retained.
+- Use Settings buttons to release one uncertain lease or edit the task and catalog caller lists for one idle executor (#402). Both actions check revisions and record a bounded audit trail. Emergency release neither stops the process nor proves it has stopped.
+- Any program with BB client RPC access can perform both actions without a separate grant (#402). Pooler cannot distinguish the Settings page from another BB client. CLI grant requirements and plugin restrictions remain in place.
+- Show the global `role` (`primary` or `reserve`) for both regular and native accounts in read-only status (#403). Native accounts default to `primary`. Project overrides do not apply to this view.
+
 ## 0.4.134
 
 - Ask VPN Guard `networkDecisionV4` first for native admissions (#399). Skip Pooler's own enrollment lookup only when V4 reports `hostConfirmed` for a decision made after Guard's machine-list read in the same check. Otherwise, including `outside_scope`, `observe` and other decisions made before that read, check enrollment after the decision; a missing host still wins over a Guard denial.
