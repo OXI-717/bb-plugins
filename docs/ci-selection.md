@@ -6,7 +6,7 @@ build with the published BB CLI. Linux means `ubuntu-latest`. Mac means
 
 | Plugin | Job | Platforms | Change triggers and additional coverage |
 |---|---|---|---|
-| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux and Mac. See selection rules below. |
+| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate workflow checks it on Mac after merge. |
 | `automation-catalog` | `check` | Linux and Mac | Catalog files select the package suite and Python collector tests. |
 | `vpn-guard` | `check` | Linux and Mac | Guard files select the package suite. Shared VPN evidence selects the full matrix. |
 | `oxi-projects` | `check` | Linux and Mac | Projects files select Node tests in `test/` and the separate Vitest UI and integration suite. Vitest excludes `test/`. Visual acceptance is separate. |
@@ -35,7 +35,8 @@ manual request.
 | Pull request | Compare the tested head with its merge base. Select affected plugin and auxiliary jobs. |
 | Push to `main` | Select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
 | Plugin release tag | Compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
-| Manual `CI` | Run all jobs, including Cursor on both platforms and Session Tree on Linux. |
+| Manual `CI` | Run all CI jobs, including Cursor and Session Tree on Linux. |
+| `Cursor gateway on macOS` | On pushes to `main`, a Linux job uses the same CI planner and push range to select the Mac gateway suite. Manual dispatch always selects it. No PR or tag triggers. |
 | `Extended compatibility` | Run the cross-platform matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets on manual request and pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
 
 Renames count as deletion and creation. Workflow, planner, shared and unknown
@@ -62,8 +63,14 @@ other Python files in Pool’s scripts directory that could be shared helpers.
 The known Claude host diagnostics and upgrade tooling have their own checks.
 Run the Pool package suite for TypeScript changes, including the Cursor HTTP
 contract in both BB and standalone mode. Unknown paths, shared code and changes
-to the planner or workflows retain the gateway suite. Manual full checks
-retain both platforms. The standalone AGY Python helper tests have no hosted job.
+to the planner or workflows retain the gateway suite. The standalone AGY
+Python helper tests have no hosted job.
+
+The [Mac gateway workflow](../.github/workflows/cursor-macos.yml) runs the
+same Python 3.12 suite with the same 12-minute limit. A test failure fails
+that workflow independently. The release gate and updater only wait for the
+Linux gateway within CI. Other Mac package and upgrade checks keep their
+existing selection rules. Extended compatibility still runs both gateway platforms.
 
 Cursor can skip a release range containing unrelated plugin changes and
 coherent version bumps. A real Cursor input, relevant CI file, shared or
@@ -76,7 +83,7 @@ existing metadata fallback for other jobs, which recognizes only the strict
 single-Pool version vector.
 
 The stable `release-gate` requires every selected job to succeed, including
-both Cursor runners when selected. Skipped, cancelled, failed or missing
+the Linux Cursor gateway when selected. Skipped, cancelled, failed or missing
 selected jobs fail the gate. Hygiene and secret checks must always succeed.
 See [CI workflow](../.github/workflows/ci.yml) and
 [Extended compatibility](../.github/workflows/ci-extended.yml).

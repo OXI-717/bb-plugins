@@ -4,10 +4,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import io
@@ -16,6 +18,15 @@ WRAPPER = Path(__file__).resolve().parents[1] / "plugins/account-pool-balanced/s
 spec = importlib.util.spec_from_file_location("cursor_route", WRAPPER)
 route = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(route)
+
+
+def setUpModule():
+    # Guard every fixture bind, including on machines with a fast resolver.
+    # Replace only http.server's reference, leaving socket itself untouched.
+    patcher = mock.patch.object(http.server, 'socket', wraps=http.server.socket)
+    resolver = patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+    resolver.getfqdn.side_effect = AssertionError('Unexpected loopback name lookup')
 
 
 class SplitModelSelectionTest(unittest.TestCase):
@@ -138,7 +149,9 @@ else:
                 self.end_headers()
                 self.wfile.write(json.dumps(fixture.payload).encode())
 
-        hub = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+        started = time.monotonic()
+        self.hub = hub = route.LoopbackHTTPServer(Hub)
+        self.bind_elapsed = time.monotonic() - started
         threading.Thread(target=hub.serve_forever, daemon=True).start()
         self.addCleanup(hub.server_close)
         self.addCleanup(hub.shutdown)
@@ -149,6 +162,29 @@ else:
     def launch(self, *args, **env):
         return subprocess.run([sys.executable, str(WRAPPER), *args], env={**self.env, **env},
                               input='', text=True, capture_output=True, timeout=10)
+
+    def test_loopback_listener_and_synthetic_cli_startup(self):
+        host, port = self.hub.socket.getsockname()
+        self.assertEqual(host, '127.0.0.1')
+        self.assertGreater(port, 0)
+        self.assertEqual((self.hub.server_name, self.hub.server_port), (host, port))
+
+        # Compare cold starts on the same runner without timing a real DNS lookup.
+        started = time.monotonic()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+            tcp.bind(('127.0.0.1', 0))
+            tcp_elapsed = time.monotonic() - started
+        started = time.monotonic()
+        subprocess.run([sys.executable, '-c', 'pass'], env=self.env, check=True,
+                       capture_output=True, timeout=10)
+        python_elapsed = time.monotonic() - started
+        started = time.monotonic()
+        cli = subprocess.run(['cursor-agent', '--list-models'], env=self.env, check=True,
+                             capture_output=True, text=True, timeout=10)
+        cli_elapsed = time.monotonic() - started
+        self.assertIn('other-51', cli.stdout)
+        print(f'tcp={tcp_elapsed:.4f}s http={self.bind_elapsed:.4f}s '
+              f'python={python_elapsed:.4f}s cli={cli_elapsed:.4f}s', file=sys.stderr)
 
     def test_exact_profile_intersection_and_passthrough(self):
         result = self.launch('--list-models')
@@ -290,6 +326,17 @@ else:
 
 
 class CursorRouteTest(unittest.TestCase):
+    def test_gateway_binds_without_name_lookup(self):
+        # Exercise the actual launcher in this process under the fixture guard.
+        with mock.patch.object(route, 'signal'), mock.patch.object(route, 'subprocess') as child:
+            child.Popen.return_value.wait.return_value = 0
+            with self.assertRaises(SystemExit) as exit_status:
+                route.run_gateway('cursor-agent', ['cursor-route', '-p', 'probe'],
+                                  {'CURSOR_API_ENDPOINT': 'http://127.0.0.1:1/cursor'})
+            self.assertEqual(exit_status.exception.code, 0)
+            endpoint = child.Popen.call_args.kwargs['env']['CURSOR_API_ENDPOINT']
+            self.assertRegex(endpoint, r'^http://127\.0\.0\.1:[1-9][0-9]*$')
+
     def test_payment_relay_with_global_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             cli = Path(tmp) / 'cursor-agent'
@@ -377,7 +424,7 @@ for line in sys.stdin:
                 if select.select([self.connection],[],[],5)[0] and self.connection.recv(1)==b'':
                     closed.append(True)
                     if len(closed)==2:released.set()
-        hub=http.server.ThreadingHTTPServer(('127.0.0.1',0),Hub)
+        hub = route.LoopbackHTTPServer(Hub)
         worker=threading.Thread(target=hub.serve_forever,daemon=True);worker.start()
         process=None
         try:
@@ -395,7 +442,7 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':{'stopReason':'end_turn'
 sys.stdin.readline()
 """)
                 cli.chmod(0o755)
-                env=dict(os.environ,HOME=tmp,PATH=tmp+os.pathsep+os.environ['PATH'],CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',CURSOR_POOL_RPC_GATEWAY='1',CURSOR_POOL_INCLUDED_MODELS='synthetic-model',CURSOR_API_KEY='')
+                env=dict(HOME=tmp, PATH=tmp, CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',CURSOR_POOL_RPC_GATEWAY='1',CURSOR_POOL_INCLUDED_MODELS='synthetic-model',CURSOR_API_KEY='')
                 process=subprocess.Popen([sys.executable,str(WRAPPER),'--model','synthetic-model','acp'],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 process.stdin.write(json.dumps({'id':1,'method':'session/prompt','params':{'sessionId':'synthetic'}})+'\n');process.stdin.flush()
                 self.assertTrue(select.select([process.stdout],[],[],60)[0],'ACP reply did not arrive')
@@ -449,7 +496,7 @@ sys.stdin.readline()
                     self.wfile.write(("%x\r\n" % len(chunk)).encode() + chunk + b"\r\n")
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
-        hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+        hub = route.LoopbackHTTPServer(Hub)
         thread = threading.Thread(target=hub.serve_forever, daemon=True)
         thread.start()
         try:
@@ -471,7 +518,7 @@ for path in ["aiserver.v7.FutureService/NewTool", "auth/exchange_user_api_key"]:
 print("PROBE_OK")
 ''')
                 cli.chmod(0o755)
-                env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ["PATH"], CURSOR_API_ENDPOINT=f"http://127.0.0.1:{hub.server_port}/cursor", CURSOR_POOL_RPC_GATEWAY="1", CURSOR_CONFIG_DIR=tmp)
+                env = dict(HOME=tmp, PATH=tmp, CURSOR_API_ENDPOINT=f"http://127.0.0.1:{hub.server_port}/cursor", CURSOR_POOL_RPC_GATEWAY="1", CURSOR_CONFIG_DIR=tmp)
                 result = subprocess.run([sys.executable, str(WRAPPER), "acp"], env=env, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), "PROBE_OK")
@@ -485,8 +532,6 @@ print("PROBE_OK")
             thread.join()
 
     def gateway_stream_case(self, mode, *, close_response=False, idle_seconds=0.7, header_deadline=0.3):
-        import time
-        import socket
         disconnected = []
         class Hub(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -518,7 +563,7 @@ print("PROBE_OK")
                 except (OSError, TimeoutError):
                     pass
 
-        hub = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+        hub = route.LoopbackHTTPServer(Hub)
         worker = threading.Thread(target=hub.serve_forever, daemon=True)
         worker.start()
         try:
@@ -551,7 +596,7 @@ else:
     print('STREAM_OK')
 ''')
                 cli.chmod(0o755)
-                env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ['PATH'],
+                env = dict(HOME=tmp, PATH=tmp,
                     CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor',
                     CURSOR_POOL_RPC_GATEWAY='1', STREAM_CASE=mode, STREAM_TIMEOUT=str(idle_seconds + 10))
                 # Scale only the wrapper's real socket deadline; the CLI keeps its own.
@@ -594,7 +639,7 @@ else:
                 self.send_header('x-bb-pool-error', 'POOL_UPSTREAM_UNAVAILABLE')
                 self.send_header('Content-Length', '0')
                 self.end_headers()
-        hub = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+        hub = route.LoopbackHTTPServer(Hub)
         thread = threading.Thread(target=hub.serve_forever, daemon=True)
         thread.start()
         try:
@@ -612,7 +657,7 @@ for text in ['Error: RetriableError: [unavailable] [POOL_', 'UPSTREAM_UNAVAILABL
 print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end_turn'}}),flush=True)
 ''')
                 cli.chmod(0o755)
-                env=dict(os.environ, HOME=tmp, PATH=tmp+os.pathsep+os.environ['PATH'], CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', CURSOR_POOL_INCLUDED_MODELS='synthetic-model', CURSOR_API_KEY='')
+                env=dict(HOME=tmp, PATH=tmp, CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', CURSOR_POOL_INCLUDED_MODELS='synthetic-model', CURSOR_API_KEY='')
                 request={'jsonrpc':'2.0','id':7,'method':'session/prompt','params':{'sessionId':'synthetic'}}
                 try:
                     result=subprocess.run([sys.executable,'-c',
@@ -653,7 +698,7 @@ print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end
                     self.wfile.write(b'0\r\n\r\n')
                     self.wfile.flush()
                 self.close_connection = True
-        hub = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub)
+        hub = route.LoopbackHTTPServer(Hub)
         worker = threading.Thread(target=hub.serve_forever, daemon=True)
         worker.start()
         try:
@@ -682,7 +727,7 @@ reply={'error':{'code':-32603,'message':'[aborted] socket hang up'}} if os.envir
 print(json.dumps({'jsonrpc':'2.0','id':r['id'],**reply}),flush=True)
 """)
                 cli.chmod(0o755)
-                env = dict(os.environ, HOME=tmp, PATH=tmp+os.pathsep+os.environ['PATH'],
+                env = dict(HOME=tmp, PATH=tmp,
                     CURSOR_API_ENDPOINT=f'http://127.0.0.1:{hub.server_port}/cursor', CURSOR_POOL_RPC_GATEWAY='1', CURSOR_POOL_INCLUDED_MODELS='synthetic-model', CURSOR_API_KEY='', BODY_MODE=mode)
                 result = subprocess.run([sys.executable, str(WRAPPER), '--model', 'synthetic-model', 'acp'],
                     input=json.dumps({'id':7,'method':'session/prompt','params':{'sessionId':'synthetic'}})+'\n',

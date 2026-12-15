@@ -224,6 +224,10 @@ class ReleaseGateTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         validate(needs)
                 needs[name]['result'] = original
+        gateway = needs.pop('cursor-gateway')
+        with self.assertRaises(ValueError):
+            validate(needs)
+        needs['cursor-gateway'] = gateway
         needs['plan']['outputs']['cursor'] = 'false'
         needs['cursor-gateway']['result'] = 'skipped'
         validate(needs)
@@ -256,16 +260,48 @@ class WorkflowContractTests(unittest.TestCase):
         for workflow in (critical, extended):
             self.assertNotIn('  schedule:', workflow)
             self.assertIn('  workflow_dispatch:', workflow)
-            matching_job = workflow.split('\n  cursor-gateway:\n')[1].split('\n  secrets:')[0]
-            self.assertIn('os: [ubuntu-latest, macos-latest]', matching_job)
-            self.assertGreaterEqual(int(re.search(r'timeout-minutes: (\d+)', matching_job)[1]), 12)
-            self.assertIn('unittest discover -s scripts -p test_cursor_route.py', matching_job)
-            self.assertEqual(workflow.count('test_cursor_route.py'), 1)
-        self.assertIn("if: needs.plan.outputs.cursor == 'true'", critical)
         self.assertIn('steps.select.outputs.cursor', critical)
         self.assertIn('release-gate:\n    if: always()', critical)
         self.assertIn('session-tree, cursor-gateway, provider-icons]', critical)
-        self.assertNotIn('    if:', extended.split('\n  cursor-gateway:\n')[1].split('\n  secrets:')[0])
+
+    def assert_gateway_suite(self, workflow, job):
+        self.assertEqual(workflow.count('test_cursor_route.py'), 1)
+        self.assertNotIn('continue-on-error', job)
+        self.assertIn("python-version: '3.12'", job)
+        self.assertIn('    timeout-minutes: 12\n', job)
+        self.assertIn('        run: python3 -m unittest discover -s scripts -p test_cursor_route.py -v\n', job)
+
+    def test_cursor_gate_keeps_linux_and_extended_keeps_both_platforms(self):
+        workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
+        for filename, platforms in [('ci.yml', 'ubuntu-latest'),
+                                    ('ci-extended.yml', 'ubuntu-latest, macos-latest')]:
+            with self.subTest(filename=filename):
+                workflow = (workflows / filename).read_text()
+                job = workflow.split('\n  cursor-gateway:\n')[1].split('\n  secrets:')[0]
+                self.assert_gateway_suite(workflow, job)
+                self.assertIn(f'        os: [{platforms}]\n', job)
+                self.assertIn('    runs-on: ${{ matrix.os }}\n', job)
+                if filename == 'ci.yml':
+                    self.assertNotIn('macos-latest', job)
+                    self.assertIn("    needs: plan\n    if: needs.plan.outputs.cursor == 'true'\n", job)
+                else:
+                    self.assertNotIn('    if:', job)
+
+    def test_cursor_mac_runs_independently_on_main_and_dispatch(self):
+        path = Path(__file__).resolve().parent.parent / '.github/workflows/cursor-macos.yml'
+        self.assertTrue(path.is_file())
+        workflow = path.read_text()
+        triggers = workflow.split('\non:\n')[1].split('\n\n')[0]
+        self.assertEqual(triggers, '  push:\n    branches: [main]\n  workflow_dispatch:')
+        selection, job = workflow.split('\n  cursor-gateway-macos:\n')
+        for line in ('runs-on: ubuntu-latest', 'fetch-depth: 0', 'run: python3 scripts/ci_plan.py',
+                     'cursor: ${{ steps.select.outputs.cursor }}', 'EVENT_NAME: ${{ github.event_name }}',
+                     'GIT_REF: ${{ github.ref }}', 'DIFF_HEAD: ${{ github.sha }}',
+                     'PUSH_BEFORE: ${{ github.event.before }}'):
+            self.assertIn(line + '\n', selection)
+        self.assertIn("    needs: select\n    if: needs.select.outputs.cursor == 'true'\n", job)
+        self.assertIn('    runs-on: macos-latest\n', job)
+        self.assert_gateway_suite(workflow, job)
 
     def test_projects_suite_and_repository_checks_run_once_per_scope(self):
         root = Path(__file__).resolve().parent.parent

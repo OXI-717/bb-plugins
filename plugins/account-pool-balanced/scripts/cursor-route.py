@@ -28,6 +28,7 @@ import json
 import re
 import select
 import socket
+import socketserver
 import time
 import stat
 from collections import deque
@@ -766,6 +767,17 @@ def watch_client_disconnect(client, upstream, stopped, disconnected=None):
         return
 
 
+class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
+    def __init__(self, handler):
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def server_bind(self):
+        # HTTPServer calls getfqdn even for numeric loopback. Keep the actual
+        # bound address and ephemeral port without blocking on reverse DNS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 def run_gateway(executable, argv, env):
     """Translate arbitrary Cursor RPC paths to BB's one exact gateway route."""
     target = urlsplit(env[ENDPOINT_VAR].rstrip("/"))
@@ -940,7 +952,7 @@ def run_gateway(executable, argv, env):
                 if connection:
                     connection.close()
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = LoopbackHTTPServer(Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     local_env = dict(env)
