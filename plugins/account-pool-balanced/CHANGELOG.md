@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.138
+
+- Remote Cursor usage checks now send the scoped pool token in the `x-bb-account-pool-token` header so they stay authenticated when the BB machine proxy replaces `Authorization` (#409).
+- The launcher distinguishes denied access from unavailable usage data and reports a model exclusion only after verifying the subscription. Model listing and startup with an explicit model fail closed if the check cannot confirm access.
+
+**Client update required.** Update the standalone `cursor-route.py` launcher separately on each client machine. Updating the plugin alone leaves existing launchers unchanged.
+
 ## 0.4.137
 
 - Fix slow Cursor gateway startup on macOS by binding directly to IPv4 loopback without waiting for a reverse DNS lookup (#407). Routing and model selection policies are unchanged.
