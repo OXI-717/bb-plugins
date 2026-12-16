@@ -205,7 +205,7 @@ export function summarizeProviderKpis(input: {
 }
 
 export function providerNeedsAttention(kpi: ProviderKpiSummary): boolean {
-  return kpi.total > 0 && (kpi.tone === "err" || (kpi.routingEnabled && kpi.errored > 0));
+  return kpi.tone === "err" || (kpi.routingEnabled && kpi.errored > 0);
 }
 
 export function summarizePoolOverview(

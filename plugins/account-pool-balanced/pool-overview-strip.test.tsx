@@ -116,6 +116,27 @@ describe("pool-overview-strip", () => {
     });
   });
 
+  it("flags a native account load failure without counting an empty provider as configured", () => {
+    function overview(nativeError: string | null) {
+      const kpi = summarizeProviderKpis({
+        provider: "agy",
+        accounts: [],
+        nativeRows: [],
+        managedAgy: true,
+        nativeError,
+        routingEnabled: true,
+        threshold: DEFAULT_THRESHOLD,
+      });
+      return summarizePoolOverview([{ title: "Antigravity", kpi }]);
+    }
+
+    expect(overview(null).attentionProviders).toEqual([]);
+    expect(overview("registry unavailable")).toMatchObject({
+      readyAccounts: 0, enabledAccounts: 0, totalAccounts: 0,
+      readyProviders: 0, configuredProviders: 0, attentionProviders: ["Antigravity"],
+    });
+  });
+
   it("computes per-provider and aggregate pool KPIs across standard and managed Antigravity accounts", () => {
     const claudeKpi = summarizeProviderKpis({
       provider: "claude",

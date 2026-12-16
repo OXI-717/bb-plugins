@@ -2255,6 +2255,22 @@ it("shows the model rules editor only for providers whose HTTP adapter sees the 
   expect(slot.queryByRole("region", { name: "Правила моделей" })).toBeNull();
 });
 
+it("navigates from the pool overview to Antigravity after a native account load failure", async () => {
+  const slot = render([account()], {
+    "native.accounts": () => Promise.reject(new Error("registry unavailable")),
+  });
+  const overview = within(await slot.findByRole("region", { name: "Обзор пула" }));
+  await overview.findByText("из 1 настр.");
+  const target = document.getElementById("pool-provider-agy")!;
+  expect(await within(target).findByRole("alert")).toHaveProperty(
+    "textContent", "Не удалось загрузить исполнителей: registry unavailable",
+  );
+  const scrollIntoView = vi.fn();
+  target.scrollIntoView = scrollIntoView;
+  fireEvent.click(overview.getByRole("button", { name: /Внимание \(перейти\).*Antigravity/ }));
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+});
+
 it("renders the pool KPI overview strip and focuses the provider that needs attention", async () => {
   const reserveClaude = account({
     eligible: false,
