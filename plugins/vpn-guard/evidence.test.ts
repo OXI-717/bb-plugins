@@ -18,6 +18,12 @@ it('verifies only coherent fresh IPv4 evidence',()=>{
   {...proof(),last_probe_attempt:{ts:now/1000+1,ok:true}},
  ]) expect(evaluateVpnEvidence(sample,now).state).not.toBe('connected');
 });
+it('accepts a dynamic INCY Network Extension tunnel with complete proof',()=>{
+ expect(evaluateVpnEvidence({...proof(),tunnel:{iface:'utun15',core_pid:123}},now)).toMatchObject({state:'connected',assurance:'verified_ipv4'});
+ for(const iface of ['utun','utunx15','utun15x','en0']) {
+  expect(evaluateVpnEvidence({...proof(),tunnel:{iface,core_pid:123}},now).state).not.toBe('connected');
+ }
+});
 it('recognizes a valid explicit denial without requiring successful proof',()=>{
  expect(evaluateVpnEvidence({...proof(),state:'disconnected',reason:'probe_failed',traffic_probe_ok:false,traffic_probe_unix:null,traffic_probe_epoch_hash:'-'},now).state).toBe('disconnected');
 });

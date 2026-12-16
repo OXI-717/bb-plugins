@@ -33,7 +33,7 @@ export function evaluateVpnEvidence(payload: unknown, nowMs: number): VpnEvidenc
       evidence.failedProbeAt=attempt.ts*1000;
     return evidence;
   }
-  if (tunnel.iface !== 'utun244' || tunnel.core_pid <= 0 || !payload.traffic_probe_ok ||
+  if (!/^utun[0-9]+$/.test(tunnel.iface) || tunnel.core_pid <= 0 || !payload.traffic_probe_ok ||
       payload.epoch_hash !== payload.traffic_probe_epoch_hash || !fresh(payload.traffic_probe_unix,nowMs,390) ||
       (payload.traffic_probe_unix as number) > payload.updated_unix) return invalid('probe_unverified');
   return {...evidence,assurance:'verified_ipv4'};
