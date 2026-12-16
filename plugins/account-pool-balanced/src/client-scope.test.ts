@@ -94,20 +94,24 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   let route:AccountRoute={assigned:true,profile:proxyScope?httpProfile:profile,fetch:(_ipv4,beforeSend)=>(...args)=>beforeSend?beforeSend(()=>direct(...args)):direct(...args)};
   const fallback=vi.fn<typeof fetch>(async()=>{throw Error('Unexpected personal transport');});
   let guardAction=async()=>{};
+  let pinnedAccount: string | null = null;
+  let manual: string | null = null;
+  const routes = new Map<string, AccountRoute>();
+  const acquire = vi.fn(async (id:string, _session?:string|null) => routes.get(id) ?? route);
   const settings=accountPoolConfigSchema.parse({vpnOnlyProviders:[],vpnPolicyVersion:2,vpnGuardEnabled:true});
   let now=1900000000000;
   const journal=new RequestJournal(path.join(dir,'recent.json'),()=>now);
   await journal.initialize();
   cleanups.push(()=>journal.close());
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,
-    accountRoute:async()=>route,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
+    accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
-    status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
+  return {hub,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+    status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
 it('ignores client claims and personal active/parent affinity; leaves legacy active persistence untouched',async()=>{
@@ -543,8 +547,8 @@ it.each(['retry-once', 'guard-deny', 'revoked', 'rebound', 'nontransient'] as co
   },
 );
 
-it.each(['late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
-  'scoped Codex uses a fresh tunnel and never duplicates the upstream POST (%s)',
+it.each(['early-overload','early-missing', 'late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
+  'scoped Codex repeats a POST only for a confirmed early overload (%s)',
   async scenario => {
     const f = await fixture('codex', undefined, true);
     const dir = await directory();
@@ -568,6 +572,14 @@ it.each(['late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
       request.resume();
       request.once('end', () => {
         posts.push(request.method + ' ' + request.url);
+        if (scenario.startsWith('early-')) {
+          response.writeHead(200, scenario==='early-missing'?{}:{ 'content-type':'text/plain; charset=UTF-8' });
+          if (posts.length > 1) return response.end(replayComplete);
+          const {first,last} = sizedPrelude(51538);
+          response.write(first);
+          setTimeout(()=>response.end(last), 500);
+          return;
+        }
         if (scenario !== 'late-overload') return request.socket.destroy();
         response.writeHead(200, { 'content-type': 'application/octet-stream' });
         response.write(created);
@@ -584,7 +596,7 @@ it.each(['late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
     let connects = 0;
     proxy.on('connect', (request, socket, head) => {
       expect(request.url).toBe(`127.0.0.1:${originAddress.port}`);
-      if (++connects === 1 && scenario !== 'reset-on-first-post') return socket.end('HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n');
+      if (++connects === 1 && scenario !== 'reset-on-first-post' && !scenario.startsWith('early-')) return socket.end('HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n');
       const target = net.connect(originAddress.port, '127.0.0.1');
       socket.on('error', () => target.destroy());
       target.on('error', () => socket.destroy());
@@ -606,12 +618,26 @@ it.each(['late-overload', 'reset-after-retry', 'reset-on-first-post'] as const)(
     cleanups.push(() => egress.close());
     const ref = await egress.registerProxy({ id: profile.id, label: 'Fixture', url: `http://127.0.0.1:${proxyAddress.port}/` });
     await egress.bind(f.allowed.id, ref);
-    f.route(await egress.acquire(f.allowed.id));
-    const response = await f.hub.handle(new Request('https://pool.example/v1/responses', {
+    f.acquire.mockImplementation((id,key)=>egress.acquire(id,key));
+    if (scenario.startsWith('early-')) Object.assign(f.settings, {
+      codexScopedReplayWindowMs:12000, codexScopedReplayProjectId:'project',
+    });
+    const response = await f.hub.handle(new Request('https://pool.example/plugins/fixture/http/v1/responses', {
       method: 'POST',
-      headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true }),
+      headers: { authorization: `Bearer ${f.token}`, 'content-type':'application/json', accept:'text/event-stream', 'user-agent':'fixture' },
+      body: JSON.stringify({ model:'gpt-5.3-codex', store:false, stream:true, instructions:'fixture', input:'x'.repeat(48000),
+        tools:[1,2,3].map(i=>({type:'function',name:'tool'+i})), reasoning:{effort:'medium'} }),
     }), 'codex');
+    if (scenario.startsWith('early-')) {
+      expect(await response.text()).toBe(replayComplete);
+      expect(f.acquire.mock.calls).toEqual([[f.allowed.id,null],[f.allowed.id,null]]);
+      expect(posts).toEqual(['POST /responses','POST /responses']);
+      expect(f.journal.snapshot().rows.find(row=>row.codexSseOverload)).toMatchObject({
+        upstream_content_type:scenario==='early-missing'?'missing':'text/plain; charset=UTF-8',
+      });
+      expect(f.fallback).not.toHaveBeenCalled();
+      return;
+    }
     if (scenario === 'late-overload') {
       expect(response.status).toBe(200);
       finish();
@@ -664,4 +690,643 @@ it('does not retry or refresh upstream after revoking a legacy client during its
   expect(f.transport).toHaveBeenCalledTimes(1);
   expect(f.refreshes).toEqual([]);
   expect(f.fallback).not.toHaveBeenCalled();
+});
+
+const replayFrame = (type: string, value: object) =>
+  `event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`;
+const replayMetadata = replayFrame('response.created', { response: { output: [] } }) +
+  replayFrame('response.metadata', { response_id: 'resp_fixture', sequence_number: 1, metadata: {
+    openai_chatgpt_moderation_metadata: { generation: {}, prompt: {}, tool_call: {}, tool_response: {} },
+  } });
+const replayFailed = replayFrame('error', { code: 'server_is_overloaded' }) +
+  replayFrame('response.failed', { response: { status: 'failed', output: [], error: { code: 'server_is_overloaded' } } });
+const replayComplete = replayFrame('response.output_text.delta', { delta: 'fixture' }) +
+  replayFrame('response.completed', {});
+const replayStream = (body: string | ReadableStream<Uint8Array>) =>
+  new Response(body, { headers: { 'content-type': 'text/plain; charset=UTF-8' } });
+
+async function scopedReplayFixture() {
+  const f = await fixture('codex', undefined, true);
+  Object.assign(f.settings, { codexScopedReplayWindowMs: 12_000, codexScopedReplayProjectId: 'project', maxConcurrentRequestsPerAccount: 1 });
+  const send = (payload: object = {}, headers: Record<string, string> = {}, signal?: AbortSignal) =>
+    f.hub.handle(new Request('https://pool.example/v1/responses', {
+      method: 'POST', signal, headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true, ...payload }),
+    }), 'codex');
+  return { ...f, send };
+}
+
+async function settleUntil(check: () => boolean) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  throw new Error('Expected request phase did not start');
+}
+
+it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 'revoked', 'disabled'] as const)(
+  'scoped replay re-enters admission once, then handles %s', async mode => {
+    const f = await scopedReplayFixture();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const cancel = new AbortController();
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const bytes = new TextEncoder();
+      f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({
+        start(c) { source = c; c.enqueue(bytes.encode(replayMetadata)); },
+      })));
+      if (mode === 'deadline') f.transport.mockImplementationOnce(() => new Promise(() => {}));
+      else if (mode==='overload again') f.transport.mockImplementation(async()=>replayStream(replayMetadata+replayFailed));
+      else f.transport.mockResolvedValueOnce(replayStream(replayComplete));
+      let checks = 0, deny = false;
+      f.onGuard(async () => { checks++; if (deny) throw new GuardRequiredError('codex'); });
+      const result = f.send({}, {}, cancel.signal);
+      await settleUntil(() => checks >= 2);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(f.transport).toHaveBeenCalledTimes(1);
+      source.enqueue(bytes.encode(replayFailed));source.close();
+      await settleUntil(() => f.journal.snapshot().rows.some(row => row.event === 'stream-end' && row.codexSseOverload !== undefined));
+      expect(f.journal.snapshot().rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event:'stream-end', attempt:1, accountId:f.allowed.id, accountInFlight:0, outcome:'error' }),
+      ]));
+      deny = mode === 'guard denial';
+      if (mode === 'caller cancel') cancel.abort();
+      if (mode === 'revoked') await f.tokens.remove('external_fixture');
+      if (mode === 'disabled') f.settings.codexScopedReplayWindowMs = 0;
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(f.transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2);
+      if (mode === 'pass' || mode === 'overload again' || mode === 'deadline') {
+        await settleUntil(() => f.transport.mock.calls.length === 2);
+        expect(f.transport.mock.calls.map(([, options]) => new Headers(options?.headers).get('authorization')))
+          .toEqual(['Bearer fixture-permitted', 'Bearer fixture-permitted']);
+      }
+      if (mode === 'deadline') await vi.advanceTimersByTimeAsync(20_499);
+      if (mode==='overload again') await vi.advanceTimersByTimeAsync(2100);
+      const response = await result;
+      expect(response.status).toBe(mode === 'deadline' ? 504 : mode === 'guard denial' ? 503 : mode === 'caller cancel' ? 499 : mode === 'revoked' || mode === 'disabled' ? 403 : 200);
+      const body = await response.text();
+      if (mode === 'pass') {
+        expect(body).toBe(replayComplete);
+        expect(f.journal.snapshot().rows.filter(row => row.event === 'stream-end')).toEqual([
+          expect.objectContaining({attempt:1,status:200,outcome:'error',codexSseOverload:'server_is_overloaded'}),
+          expect.objectContaining({attempt:2,status:200,outcome:'complete'}),
+        ]);
+      }
+      if (mode === 'overload again') {
+        expect(body).toBe(replayMetadata + replayFailed);
+        expect(f.journal.snapshot().rows.filter(row => row.codexSseOverload !== undefined)).toHaveLength(3);
+      }
+      if (mode === 'guard denial' || mode === 'caller cancel' || mode === 'revoked' || mode === 'disabled') expect(f.transport).toHaveBeenCalledTimes(1);
+      expect(f.fallback).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  },
+);
+
+const noReplayCases: Array<{
+  payload?: object; headers?: Record<string, string>; project?: string; window?: number;
+  text?: string; failure?: boolean;
+}> = [
+  { payload:{previous_response_id:'resp_fixture'} },
+  { payload:{conversation:'fixture'} },
+  { payload:{store:true} },
+  { payload:{background:true} },
+  { payload:{stream:false} },
+  { project:'a-different-project' },
+  { window:0 },
+  { text:replayFrame('response.reasoning_summary_text.delta', {delta:'fixture'}) + replayFailed },
+  { text:replayComplete + replayFailed },
+  { failure:true },
+];
+it.each(noReplayCases)('does not replay prohibited, disabled, or non-SSE failures (%j)', async scenario => {
+  const f = await scopedReplayFixture();
+  if (scenario.project) f.settings.codexScopedReplayProjectId = scenario.project;
+  if (scenario.window !== undefined) f.settings.codexScopedReplayWindowMs = scenario.window;
+  if (scenario.failure) f.transport.mockRejectedValueOnce(new Error('synthetic TCP failure'));
+  else f.transport.mockResolvedValueOnce(replayStream(replayMetadata + (scenario.text ?? replayFailed)));
+  const response = await f.send(scenario.payload, scenario.headers);
+  expect(response.status).toBe(scenario.failure ? 502 : 200);
+  await response.text();
+  expect(f.transport).toHaveBeenCalledTimes(1);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+async function internalReplayFixture() {
+  const f = await fixture('codex', undefined, true);
+  const token = await f.tokens.forThread('fixture-host', 'project', 'thr_fixture');
+  f.pin(f.allowed.id);
+  Object.assign(f.settings, { codexScopedReplayWindowMs: 12_000, codexScopedReplayProjectId: 'project', maxConcurrentRequestsPerAccount: 1 });
+  const send = (payload: object = {}, credential = token, headers: Record<string, string> = {}) =>
+    f.hub.handle(new Request('https://pool.example/v1/responses', {
+      method: 'POST', headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ model: 'gpt-5.3-codex', store: false, stream: true, ...payload }),
+    }), 'codex');
+  return { ...f, send, threadToken: token };
+}
+
+it.each(['pass', 'guard denied', 'egress changed', 'no assigned transport', 'pin changed', 'account disabled', 'deadline'] as const)(
+  'internal BB replay preserves the assigned route and handles %s', async mode => {
+    const f = await internalReplayFixture();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const bytes = new TextEncoder();
+      f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({
+        start(c) { source = c; c.enqueue(bytes.encode(replayMetadata)); },
+      })));
+      if (mode === 'deadline') f.transport.mockImplementationOnce(() => new Promise(() => {}));
+      else f.transport.mockResolvedValueOnce(replayStream(replayComplete));
+      let checks = 0, deny = false;
+      f.onGuard(async () => { checks++; if (deny) throw new GuardRequiredError('codex'); });
+      const responsePending = f.send({ prompt_cache_key: 'fixture-cache' }, f.threadToken, { 'session-id': 'fixture-session' });
+      const delivered = vi.fn();
+      void responsePending.then(delivered);
+      await settleUntil(() => checks >= 2);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(delivered).not.toHaveBeenCalled();
+      source.enqueue(bytes.encode(replayFailed));source.close();
+      await settleUntil(() => f.journal.snapshot().rows.some(row => row.event === 'stream-end' && row.codexSseOverload !== undefined));
+      expect(f.journal.snapshot().rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event:'stream-end', threadId:'thr_fixture', attempt:1, accountId:f.allowed.id, accountInFlight:0, outcome:'error' }),
+      ]));
+      deny = mode === 'guard denied';
+      if (mode === 'egress changed' || mode === 'no assigned transport') f.route({
+        assigned: true, profile: { ...httpProfile, version: mode === 'egress changed' ? 2 : 1 },
+        fetch: () => mode === 'no assigned transport' ? undefined : f.transport,
+      });
+      if (mode === 'pin changed') f.pin(f.personal.id);
+      if (mode === 'account disabled') await f.accounts.setEnabled(f.allowed.id, false);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(f.transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2);
+      if (mode === 'pass' || mode === 'deadline') {
+        await settleUntil(() => f.transport.mock.calls.length === 2);
+        expect(f.transport.mock.calls.map(([, options]) => new Headers(options?.headers).get('authorization')))
+          .toEqual(['Bearer fixture-permitted', 'Bearer fixture-permitted']);
+        expect(f.transport.mock.calls[0]?.[1]?.body).toEqual(f.transport.mock.calls[1]?.[1]?.body);
+      }
+      if (mode === 'deadline') await vi.advanceTimersByTimeAsync(20_499);
+      const response = await responsePending;
+      expect(response.status).toBe(mode === 'pass' ? 200 : mode === 'deadline' ? 504 : 503);
+      const body = await response.text();
+      if (mode === 'pass') {
+        expect(body).toBe(replayComplete);
+        expect(checks).toBeGreaterThanOrEqual(5);
+        expect(f.journal.snapshot().rows.filter(row => row.event === 'stream-end')).toEqual([
+          expect.objectContaining({attempt:1,status:200,outcome:'error',codexSseOverload:'server_is_overloaded'}),
+          expect.objectContaining({attempt:2,status:200,outcome:'complete'}),
+        ]);
+      } else if (mode !== 'deadline') expect(f.transport).toHaveBeenCalledTimes(1);
+      expect(f.fallback).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  },
+);
+
+const internalNoReplayCases: Array<{
+  payload?: object; headers?: Record<string, string>; prefix?: string;
+  disabled?: boolean; project?: string; legacy?: boolean; transportFailure?: boolean;
+}> = [
+  { payload: {previous_response_id:'resp_fixture'} },
+  { payload: {conversation:'fixture'} },
+  { payload: {store:true} },
+  { payload: {store:null} },
+  { prefix: replayComplete },
+  { prefix: replayFrame('response.reasoning_summary_text.delta', {delta:'fixture'}) },
+  { prefix: replayFrame('response.function_call_arguments.delta', {delta:'fixture'}) },
+  { prefix: replayFrame('response.metadata', {metadata:{unknown:true}}) },
+  { disabled: true },
+  { project: 'different-project' },
+  { legacy: true, headers: {'x-bb-thread-id':'thr_fixture','x-bb-project-id':'project'} },
+  { transportFailure: true },
+];
+it.each(internalNoReplayCases)('internal BB replay rejects unsafe, unrelated, or disabled requests (%j)', async scenario => {
+  const f = await internalReplayFixture();
+  if (scenario.disabled) f.settings.codexScopedReplayWindowMs = 0;
+  if (scenario.project) f.settings.codexScopedReplayProjectId = scenario.project;
+  const body = replayMetadata + (scenario.prefix ?? '') + replayFailed;
+  if (scenario.transportFailure) f.transport.mockRejectedValueOnce(new Error('synthetic TCP failure'));
+  else f.transport.mockResolvedValueOnce(replayStream(body));
+  const response = await f.send(scenario.payload, scenario.legacy ? f.legacy : f.threadToken, scenario.headers);
+  expect(response.status).toBe(scenario.transportFailure ? 502 : 200);
+  if (!scenario.transportFailure) expect(await response.text()).toBe(body);
+  expect(f.transport).toHaveBeenCalledTimes(1);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it.each(['silent', 'late overload'] as const)('internal BB does not replay a %s prelude', async mode => {
+  const f = await internalReplayFixture();
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const bytes = new TextEncoder();
+    f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({
+      start(c) { source = c; if (mode === 'late overload') c.enqueue(bytes.encode(replayMetadata)); },
+    })));
+    let checks = 0;
+    f.onGuard(async () => { checks++; });
+    const queued = f.send();
+    await settleUntil(() => checks >= 3);
+    await vi.advanceTimersByTimeAsync(15_501);
+    const response = await queued;
+    expect(response.status).toBe(200);
+    if (mode === 'late overload') source.enqueue(bytes.encode(replayFailed));
+    source.close();
+    expect(await response.text()).toBe(mode === 'late overload' ? replayMetadata + replayFailed : '');
+    expect(f.transport).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+// Match data line lengths independently of TCP and SSE framing.
+function sizedPrelude(size: number, code = 'server_is_overloaded') {
+  const sized = (type:string, value:object, bytes:number) => {
+    const data = JSON.stringify({ type, ...value });
+    expect(data.length).toBeLessThanOrEqual(bytes);
+    return `event: ${type}\ndata: ${data.padEnd(bytes)}\n\n`;
+  };
+  const error = { code, type:'service_unavailable_error', param:null, headers:{}, message:'synthetic detail' };
+  const response = {
+    access_programs:[], background:false, completed_at:null, created_at:1, error:null, frequency_penalty:0,
+    id:'resp_' + 'a'.repeat(57), image:null, incomplete_details:null, input_transformations:[],
+    instructions:'x'.repeat(size - 1200), max_output_tokens:null, max_tool_calls:null, metadata:{},
+    model:'fixture', moderation:null, object:'response', output:[], parallel_tool_calls:true, presence_penalty:0,
+    previous_response_id:null, prompt_cache_key:null, prompt_cache_retention:null, reasoning:{effort:'high',summary:null},
+    safety_identifier:null, service_tier:'auto', status:'in_progress', store:false, temperature:1,
+    text:{format:{type:'text'}}, tool_choice:'auto', tool_usage:{}, tools:[], top_logprobs:0, top_p:1,
+    truncation:'disabled', usage:null, user:null,
+  };
+  const first = sized('response.created', { sequence_number:0, response }, size) +
+    sized('response.in_progress', { sequence_number:1, response }, size + 4);
+  const last = sized('response.metadata', { sequence_number:2, response_id:'resp_' + 'a'.repeat(57),
+    metadata:{openai_chatgpt_moderation_metadata:{generation:{}, prompt:{}, tool_call:{}, tool_response:{}}} }, 241) +
+    sized('error', { sequence_number:3, error }, 263) +
+    sized('response.failed', { sequence_number:4, response:{...response, status:'failed', error} }, size + 204);
+  return {first, last};
+}
+
+it.each([
+  [2095, false, 'server_is_overloaded'],
+  [2095, true, 'server_is_overloaded'],
+  [51538, false, 'server_is_overloaded'],
+  [575931, false, 'server_is_overloaded'],
+  [155 * 1024, false, 'service_unavailable_error'],
+] as const)('scoped prelude %i cache=%s code=%s', async (size, cache, code) => {
+  const f = await scopedReplayFixture();
+  const {first,last} = sizedPrelude(size, code);
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const bytes = new TextEncoder();
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(c) { source = c; c.enqueue(bytes.encode(first)); },
+  }))).mockResolvedValueOnce(replayStream(replayComplete));
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    f.settings.pinnedFailover = true;
+    await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'reserve'}]});
+    const pending = f.send({tools:Array.from({length:3}, () => ({type:'function'})),
+      input:'x'.repeat(48000), ...(cache ? {prompt_cache_key:'fixture'} : {})}, {'x-bb-thread-id':'thr_fixture'});
+    await settleUntil(() => f.transport.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(4817);
+    source.enqueue(bytes.encode(last)); source.close();
+    await vi.advanceTimersByTimeAsync(3100);
+    const response = await pending;
+    await response.text();
+    expect(f.transport).toHaveBeenCalledTimes(2);
+    expect(f.transport.mock.calls.map(([,init])=>new Headers(init?.headers).get('authorization')))
+      .toEqual(['Bearer fixture-permitted','Bearer fixture-permitted']);
+    expect(f.fallback).not.toHaveBeenCalled();
+    const row = f.journal.snapshot().rows.find(row=>row.codexSseOverload);
+    expect(row).toMatchObject({codexSseOverload:code,retry_skip_reason:'retry_scheduled'});
+    expect(JSON.stringify(row)).not.toContain('synthetic detail');
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['assigned','direct','manual','non-project reserve','model','hold','wrong project','late pin','late model','late role','late policy','late quota','late transport','late revocation','late dispatch pin','state','guard','second overload'] as const)(
+  'BB reserve replay respects %s', async mode => {
+    const f = await internalReplayFixture();
+    f.settings.pinnedFailover = false;
+    await f.accounts.setProjects(f.allowed.id,{onlySelected:true,rules:[{projectId:'project',role:'primary'}]});
+    await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[
+      {projectId:mode==='wrong project'?'another':'project',role:'reserve'},
+    ]});
+    if (mode === 'non-project reserve') {
+      await f.accounts.setProjects(f.personal.id,{onlySelected:false,rules:[]});
+      await f.accounts.setRole(f.personal.id,'reserve');
+    }
+    if (mode === 'manual') f.manual(f.allowed.id);
+    if (mode === 'model') await f.accounts.setModelRules(f.personal.id,[{pattern:'gpt-5.3-codex',mode:'deny'}]);
+    if (mode === 'hold') f.quotas.put({...f.quotas.get(f.personal.id),heldUntil:1900000100000});
+    const reserve = vi.fn<typeof fetch>(async()=>replayStream(mode==='second overload'?replayFailed:replayComplete));
+    if (mode === 'direct') {
+      f.routes.set(f.personal.id,{assigned:false,profile:null,fetch:()=>undefined});
+      f.fallback.mockImplementation(reserve);
+    } else {
+      f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'fixture-reserve'},
+        fetch:(_,before)=>mode==='late transport'?undefined:(...args)=>{
+          if (mode==='late dispatch pin') f.manual(f.allowed.id);
+          return before!(()=>reserve(...args));
+        }});
+    }
+    const {first,last} = sizedPrelude(51538);
+    f.transport.mockResolvedValueOnce(new Response(new TextEncoder().encode(first+last))).mockResolvedValueOnce(replayStream(replayComplete));
+    vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+    try {
+      const persist = vi.spyOn(f.affinity,'putBinding');
+      const pending = f.send({prompt_cache_key:'fixture',input:mode==='state'?[{type:'item_reference',id:'fixture'}]:'fixture'});
+      await settleUntil(()=>f.journal.snapshot().rows.some(row=>row.codexSseOverload!==undefined));
+      if (mode === 'late pin') f.manual(f.allowed.id);
+      if (mode === 'late model') await f.accounts.setModelRules(f.personal.id,[{pattern:'gpt-5.3-codex',mode:'deny'}]);
+      if (mode === 'late role') await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'primary'}]});
+      if (mode === 'late policy') f.settings.codexScopedReplayWindowMs = 0;
+      if (mode === 'late quota') f.quotas.put({...f.quotas.get(f.personal.id),fiveHourUtilization:100,fiveHourResetAt:1900000100000});
+      if (mode === 'late revocation') await f.tokens.remove('fixture-host');
+      if (mode === 'guard') f.onGuard(async()=>{throw new GuardRequiredError('codex');});
+      await vi.advanceTimersByTimeAsync(3100);
+      const response = await pending;
+      const body = await response.text();
+      const switched = ['assigned','direct','second overload'].includes(mode);
+      expect(reserve).toHaveBeenCalledTimes(switched?1:0);
+      if (switched) {
+        expect(f.transport).toHaveBeenCalledTimes(1);
+        expect(new Headers(reserve.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-personal');
+        expect(f.acquire.mock.calls[1]).toEqual([f.personal.id,null]);
+        expect(body).toBe(mode==='second overload'?replayFailed:replayComplete);
+        expect(f.journal.snapshot().rows.filter(row=>row.event==='attempt').map(row=>row.accountId)).toEqual([f.allowed.id,f.personal.id]);
+        expect(persist).not.toHaveBeenCalled();
+        const next = await f.send({prompt_cache_key:'fixture',input:'next'});
+        expect(await next.text()).toBe(replayComplete);
+        expect(f.acquire.mock.calls[2]).toEqual(f.acquire.mock.calls[0]);
+        expect(reserve).toHaveBeenCalledTimes(1);
+        if (mode==='second overload') expect(f.journal.snapshot().rows.filter(row=>row.codexSseOverload).at(-1))
+          .toMatchObject({retry_skip_reason:'attempt_limit'});
+      } else if (mode==='guard' || mode.startsWith('late ')) expect(response.ok).toBe(false);
+      else expect(f.transport).toHaveBeenCalledTimes(2);
+      if (mode!=='direct') expect(f.fallback).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  },
+);
+
+it.each(['output','unknown_frame','missing_terminal','byte_limit','unsafe_request','disabled','project'] as const)(
+  'journals the scoped overload decision without payloads (%s)', async reason => {
+    const f = await scopedReplayFixture();
+    if (reason==='disabled') f.settings.codexScopedReplayWindowMs = 0;
+    if (reason==='project') f.settings.codexScopedReplayProjectId = 'other';
+    const prefix = reason==='output' ? replayComplete :
+      reason==='unknown_frame' ? replayFrame('response.metadata',{metadata:{unknown:true}}) :
+      reason==='byte_limit' ? ':'+'a'.repeat(4*1024*1024)+'\n\n' : replayMetadata;
+    const body = prefix + (reason==='missing_terminal'?replayFrame('error',{code:'server_is_overloaded'}):replayFailed);
+    f.transport.mockResolvedValueOnce(replayStream(body));
+    const response = await f.send(reason==='unsafe_request'?{previous_response_id:'fixture'}:{});
+    expect(await response.text()===body).toBe(true);
+    expect(f.transport).toHaveBeenCalledTimes(1);
+    expect(f.journal.snapshot().rows.find(row=>row.codexSseOverload)).toMatchObject({retry_skip_reason:reason});
+  },
+);
+
+it('holds a short fragmented text/plain prelude past read 32 for the scoped project',async()=>{
+  const f = await scopedReplayFixture();
+  const {first,last} = sizedPrelude(2095);
+  const bytes = new TextEncoder();
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({
+    start(c) {
+      source = c;
+      for (let i=0;i<first.length;i+=128) c.enqueue(bytes.encode(first.slice(i,i+128)));
+    },
+  }))).mockResolvedValueOnce(replayStream(replayComplete));
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    const pending = f.send({instructions:'fixture',input:'x'.repeat(48000),reasoning:{effort:'medium'},
+      tools:[1,2,3].map(i=>({type:'function',name:'tool'+i}))},{accept:'text/event-stream','user-agent':'fixture'});
+    const delivered = vi.fn();
+    void pending.then(delivered);
+    await settleUntil(()=>f.transport.mock.calls.length===1);
+    await vi.advanceTimersByTimeAsync(4817);
+    const committed = delivered.mock.calls.length;
+    source.enqueue(bytes.encode(last)); source.close();
+    await vi.advanceTimersByTimeAsync(3100);
+    const response = await pending;
+    await response.text();
+    expect(committed).toBe(0);
+    expect(f.acquire.mock.calls).toEqual([[f.allowed.id,null],[f.allowed.id,null]]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('limits reserve authentication to thread credentials in the host store',async()=>{
+  const hosts = new HubTokenStore(await directory());
+  const clients = new HubTokenStore(await directory());
+  const combined = combinedTokens(hosts,clients);
+  const args = ['fixture-host','project','thr_fixture'] as const;
+  const token = await hosts.forThread(...args);
+  expect(combined.validatesThread(token,...args)).toBe(true);
+  expect(combined.validatesThread(await clients.forThread(...args),...args)).toBe(false);
+  expect(combined.validatesThread(token,args[0],'other',args[2])).toBe(false);
+  await hosts.remove(args[0]);
+  expect(combined.validatesThread(token,...args)).toBe(false);
+});
+
+it.each([1, 32, 64, 201, 1000])('recognizes the same large prelude over %i reads without MIME', async count => {
+  const {first,last} = sizedPrelude(240 * 1024);
+  const bytes = new TextEncoder().encode(first + last + ': done\n\ndata: [DONE]\n\n');
+  const response = new Response(new ReadableStream({
+    start(c) {
+      for (let i=0;i<count;i++) c.enqueue(bytes.subarray(i*bytes.length/count,(i+1)*bytes.length/count));
+      c.close();
+    },
+  }));
+  const {inspectCodexSse} = await import('./codex-sse-prefix.js');
+  const result = await inspectCodexSse(response,{maxWaitMs:12000});
+  expect(result.overload).toBe('server_is_overloaded');
+  expect(await result.response.text() === new TextDecoder().decode(bytes)).toBe(true);
+});
+
+it.each(['application/octet-stream','text/plain; charset=UTF-8','text/event-stream','application/x-fixture'])(
+  'keeps two SAME retries on the scoped route with state and a model pin (%s)', async mime => {
+    const f = await scopedReplayFixture();
+    await f.accounts.setModelRules(f.allowed.id,[{pattern:'gpt-5.3-codex',mode:'pin'}]);
+    const success = vi.spyOn(f.quotas,'recordSuccessfulRequest');
+    for(let i=0;i<2;i++) f.transport.mockResolvedValueOnce(new Response(replayFailed,{headers:{'content-type':mime}}));
+    f.transport.mockResolvedValueOnce(replayStream(replayComplete));
+    vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+    try {
+      const pending=f.send({tools:[{type:'web_search'}]}, {'session-id':'fixture','x-codex-turn-state':'opaque'});
+      for(let i=1;i<=2;i++){
+        await settleUntil(()=>f.transport.mock.calls.length>=i);
+        await vi.advanceTimersByTimeAsync(2100);
+      }
+      expect(await (await pending).text()).toBe(replayComplete);
+      expect(success).toHaveBeenCalledExactlyOnceWith(f.allowed.id);
+      expect(f.acquire.mock.calls.map(([id])=>id)).toEqual(Array(3).fill(f.allowed.id));
+      expect(JSON.stringify(f.journal.snapshot())).not.toContain('x-fixture');
+    } finally {vi.useRealTimers();}
+  });
+
+it('diverts a fresh portable turn before POST after two overloads, then probes home once',async()=>{
+  const f=await internalReplayFixture();
+  const success=vi.spyOn(f.quotas,'recordSuccessfulRequest');
+  f.settings.pinnedFailover=false;
+  await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'reserve'}]});
+  const reserve=vi.fn<typeof fetch>(async()=>replayStream(replayComplete));
+  f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'reserve'},fetch:(_,before)=>(...args)=>before!(()=>reserve(...args))});
+  f.transport.mockImplementation(async()=>replayStream(replayFailed));
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    const pending=f.send({input:[{type:'item_reference',id:'fixture'}]});
+    for(let i=1;i<=2;i++){
+      await settleUntil(()=>f.transport.mock.calls.length>=i);
+      await vi.advanceTimersByTimeAsync(3100);
+    }
+    await (await pending).text();
+    expect(success).not.toHaveBeenCalled();
+    const previous=f.transport.mock.calls.length;
+    expect(await (await f.send({input:'portable'},f.threadToken,{'session-id':'fixture'})).text()).toBe(replayComplete);
+    expect(f.transport).toHaveBeenCalledTimes(previous);
+    expect(reserve).toHaveBeenCalledOnce();
+    f.advance(40000);
+    f.transport.mockImplementation(async()=>replayStream(replayComplete));
+    const probe=await f.send({input:'probe'});
+    expect(await (await f.send({input:'parallel'})).text()).toBe(replayComplete);
+    expect(reserve).toHaveBeenCalledTimes(2);
+    await probe.text();
+    await (await f.send({input:'restored'})).text();
+    expect(f.transport).toHaveBeenCalledTimes(previous+2);
+  } finally {vi.useRealTimers();}
+});
+
+it('does not credit a late overload or a canceled stream as a success',async()=>{
+  const f=await internalReplayFixture();
+  const success=vi.spyOn(f.quotas,'recordSuccessfulRequest');
+  f.transport.mockResolvedValueOnce(replayStream(replayFrame('response.output_text.delta',{delta:'x'})+replayFailed))
+    .mockResolvedValueOnce(replayStream(replayComplete));
+  await (await f.send()).text();
+  await (await f.send()).body!.cancel();
+  expect(success).not.toHaveBeenCalled();
+});
+
+it('includes a 15 second terminal at the configured 12000 setting',async()=>{
+  const f=await scopedReplayFixture();
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    let source!:ReadableStreamDefaultController<Uint8Array>;
+    f.transport.mockResolvedValueOnce(replayStream(new ReadableStream({start(c){source=c;}})))
+      .mockResolvedValueOnce(replayStream(replayComplete));
+    const pending=f.send();
+    await settleUntil(()=>f.transport.mock.calls.length===1);
+    await vi.advanceTimersByTimeAsync(15000);
+    source.enqueue(new TextEncoder().encode(replayFailed));source.close();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await (await pending).text()).toBe(replayComplete);
+  } finally {vi.useRealTimers();}
+});
+
+it('credits a completed non-streaming Responses JSON once without waiting for SSE', async () => {
+  const f = await scopedReplayFixture();
+  const id = f.allowed.id;
+  const json = JSON.stringify({id:'resp_fixture',object:'response',status:'completed',error:null,
+    output:[{type:'message',content:[{type:'output_text',text:'fixture'}]}]});
+  const bytes = new TextEncoder().encode(json);
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    start(c) { source = c; c.enqueue(bytes.slice(0, 3)); },
+  }), {headers:{'content-type':'application/json'}}));
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    const pending = f.send({stream:false});
+    const delivered = vi.fn();
+    void pending.then(delivered);
+    await settleUntil(()=>f.transport.mock.calls.length===1);
+    await vi.advanceTimersByTimeAsync(1);
+    const immediate = delivered.mock.calls.length;
+    expect(f.quotas.successfulRequests(id)).toBe(0);
+    source.enqueue(bytes.slice(3)); source.close();
+    const response = await pending;
+    expect(await response.text()).toBe(json);
+    expect(f.quotas.successfulRequests(id)).toBe(1);
+    expect(immediate).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([undefined,'application/octet-stream','application/json','text/event-stream'])(
+  'uses Responses body semantics for non-stream requests with MIME %s', async mime=>{
+    const f=await scopedReplayFixture();
+    const count=()=>f.quotas.successfulRequests(f.allowed.id);
+    const send=(body:string)=>{
+      f.transport.mockResolvedValueOnce(new Response(new TextEncoder().encode(body),
+        {headers:mime ? {'content-type':mime} : {}}));
+      return f.send({stream:false});
+    };
+    const delta=replayFrame('response.output_text.delta',{delta:'{"status":"completed"}'});
+    for (const body of [delta,delta+replayFailed,'{"status":"failed"}','{"status":"completed","error":{}}',
+      '{"status":"completed"} trailing','{"response":{"status":"completed"}}']) {
+      expect(await (await send(body)).text()).toBe(body);
+      expect(count()).toBe(0);
+    }
+    await (await send('{"status":"completed"}')).body!.cancel();
+    expect(count()).toBe(0);
+    await (await send(' \r\n{\n\n "status": "completed"\n}')).text();
+    expect(count()).toBe(1);
+    await (await send(replayComplete)).text();
+    expect(count()).toBe(2);
+  });
+
+it('accepts a complete JSON document even on a streaming request, and never an aborted or truncated one',async()=>{
+  const f=await scopedReplayFixture();
+  const wire=new TextEncoder().encode('{"status":"completed"}');
+  const count=()=>f.quotas.successfulRequests(f.allowed.id);
+  for (const end of ['abort','truncated','complete']) {
+    let source!:ReadableStreamDefaultController<Uint8Array>;
+    f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(c) { source=c; c.enqueue(wire.slice(0,1)); },
+    }),{headers:{'content-type':'application/octet-stream'}}));
+    const abort=new AbortController();
+    const response=await f.send({}, {}, abort.signal);
+    const reader=response.body!.getReader();
+    expect((await reader.read()).value).toEqual(wire.slice(0,1));
+    source.enqueue(wire.slice(1,end==='truncated' ? -1 : undefined));
+    await reader.read();
+    expect(count()).toBe(0);
+    if (end==='abort') {
+      abort.abort();
+      await reader.cancel();
+    } else {
+      source.close();
+      expect((await reader.read()).done).toBe(true);
+    }
+    expect(count()).toBe(end==='complete'?1:0);
+  }
+  expect(f.transport).toHaveBeenCalledTimes(3);
+});
+
+it.each(['unsafe_request','unknown_frame'])('counts skipped early overloads once and journals the reserve before its first POST (%s)',async reason=>{
+  const f=await internalReplayFixture();
+  f.settings.pinnedFailover=false;
+  await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'project',role:'reserve'}]});
+  const {first,last}=sizedPrelude(51538);
+  const wire=(first+(reason==='unknown_frame'?replayFrame('response.metadata',{metadata:{unknown:true}}):'')+last).replaceAll('"headers":{}','"headers":{"x-fixture":"private-marker"}');
+  f.transport.mockImplementation(async()=>new Response(new TextEncoder().encode(wire)));
+  const rows=()=>f.journal.snapshot().rows;
+  const reserve=vi.fn<typeof fetch>(async()=>{
+    expect(rows()).toContainEqual(expect.objectContaining({event:'attempt',attempt:1,breaker:'reserve',accountId:f.personal.id}));
+    return replayStream(replayComplete);
+  });
+  f.routes.set(f.personal.id,{assigned:true,profile:{...httpProfile,id:'reserve'},fetch:(_,before)=>(...args)=>before!(()=>reserve(...args))});
+  for(let i=1;i<=2;i++){
+    const response=await f.send({store:reason==='unsafe_request',input:'fixture'});
+    expect(response.headers.has('x-fixture')).toBe(false);
+    expect(await response.text()===wire).toBe(true);
+    expect(rows().filter(r=>r.retry_skip_reason===reason)).toHaveLength(i);
+    expect(rows().filter(r=>r.breaker==='open')).toHaveLength(i-1);
+  }
+  expect(rows()).toContainEqual(expect.objectContaining({event:'stream-end',breaker:'open',accountId:f.allowed.id}));
+  const persist=vi.spyOn(f.affinity,'putBinding');
+  expect(await (await f.send({input:'portable'})).text()).toBe(replayComplete);
+  expect(persist).not.toHaveBeenCalled();
+  expect(f.transport).toHaveBeenCalledTimes(2);
+  expect(reserve).toHaveBeenCalledOnce();
+  f.transport.mockResolvedValueOnce(replayStream(replayComplete));
+  await (await f.send({input:'portable'},f.token)).text();
+  expect(f.transport).toHaveBeenCalledTimes(3);
+  expect(reserve).toHaveBeenCalledOnce();
+  expect(JSON.stringify(rows())).not.toMatch(/private-marker|x-fixture|synthetic detail/);
 });

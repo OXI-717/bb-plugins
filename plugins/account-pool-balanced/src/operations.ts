@@ -64,8 +64,8 @@ export class PoolOperations {
       throw new Error("Use Antigravity login in the Pooler UI; local credentials are not imported.");
     }
     if(input.source.kind==='draft'){
-      if(input.provider!=='claude')throw Error('Предварительное добавление пока доступно для Claude.');
-      const account=await this.accounts.addDraft({email:input.source.email,label:input.label??input.source.email,priority:input.priority});
+      if(input.provider!=='claude'&&input.provider!=='codex')throw Error('Предварительное добавление доступно только для Claude и Codex.');
+      const account=await this.accounts.addDraft({provider:input.provider,email:input.source.email,label:input.label??input.source.email,priority:input.priority});
       this.onAccountsChanged();return account;
     }
     if (input.source.kind === "api-key") {
@@ -168,6 +168,7 @@ export class PoolOperations {
   async addCodexOAuth(
     authenticated: CodexDeviceAccount,
     targetAccountId?: string,
+    draftEmail?: string,
   ): Promise<AccountSummary> {
     const secret: AccountSecret = {
       kind: "oauth",
@@ -183,7 +184,8 @@ export class PoolOperations {
           subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100,
         }, secret)
       : await this.hub.replaceAccountAuthorization(targetAccountId,
-          () => this.accounts.replaceCodexAuthorization(targetAccountId, authenticated.accountId, secret));
+          () => this.accounts.replaceCodexAuthorization(targetAccountId, authenticated.accountId, secret,
+            {email: authenticated.email, ...(draftEmail === undefined ? {} : {draftEmail})}));
     if (targetAccountId !== undefined) {
       const quota = this.quotas.get(account.id);
       this.quotas.put({ ...quota, error: null, heldUntil: null });
@@ -351,7 +353,14 @@ export class PoolOperations {
     this.onAccountsChanged();
   }
 
-  isRoutingEnabled(provider: PoolProvider): Promise<boolean> {
+  async isRoutingEnabled(provider: PoolProvider): Promise<boolean> {
+    // Grok has no implicit default: without an explicit switch it routes only
+    // while the pool has an enabled Grok account, so idle machines are not probed.
+    if (provider === "grok") {
+      const setting = await this.routing.providerSetting("grok");
+      if (setting !== null) return setting;
+      return (await this.accounts.list()).some(account => account.provider === "grok" && account.enabled && !account.draft);
+    }
     return this.routing.isProviderEnabled(provider);
   }
 
@@ -359,6 +368,7 @@ export class PoolOperations {
     const first=this.hub.trafficDiagnostics(from,to);
     const observations=this.hub.observations(2048);
     const status=await this.hub.status();
+    const {fresh,limitations}=summarizeDiagnostics({from,to},[],'rows' in observations?observations.rows:[]);
     return {
       schema:'bb-account-pool/diagnostics/1',period:{from,to},
       collectedAt:Date.now(),
@@ -375,9 +385,11 @@ export class PoolOperations {
         truncated:observations.truncated,evictedSinceStart:observations.evictedSinceStart,
         retentionMs:observations.retentionMs,storageFailuresSinceStart:observations.storageFailuresSinceStart,
       }:{unavailable:true},
-      accounts:status.accounts.map(a=>({id:a.id,provider:a.provider,enabled:a.enabled,status:a.status,
+      accounts:status.accounts.filter(a=>a.enabled).map(a=>({id:a.id,provider:a.provider,enabled:a.enabled,status:a.status,
         eligible:a.eligible,inFlight:a.inFlight,queuedRequests:a.queuedRequests,concurrencyLimit:a.concurrencyLimit})),
-      ...summarizeDiagnostics({from,to},[],'rows' in observations?observations.rows:[]),
+      fresh,limitations,
+      codexOverloads:'history' in first?first.codexOverloads:[],
+      codexOverloadCoverage:'history' in first?first.codexOverloadCoverage:{unavailable:true},
       history:'history' in first?first.history:[],
     };
   }
@@ -420,7 +432,7 @@ export class PoolOperations {
       this.routing.isProviderEnabled("agy"),
       this.routing.isProviderEnabled("cursor"),
       this.routing.isProviderEnabled("devin"),
-      this.routing.isProviderEnabled("grok"),
+      this.isRoutingEnabled("grok"),
     ]);
     return {
       ...status,

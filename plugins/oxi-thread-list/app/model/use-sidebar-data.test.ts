@@ -65,8 +65,8 @@ describe("buildSidebarData", () => {
     });
     expect(data.personalProject?.id).toBe("proj_me");
     expect([...data.hostsById.entries()]).toEqual([
-      ["h1", { id: "h1", name: "Mac" }],
-      ["h2", { id: "h2", name: "Box" }],
+      ["h1", { id: "h1", name: "Mac", experimental_icon: "Server" }],
+      ["h2", { id: "h2", name: "Box", experimental_icon: "Server" }],
     ]);
   });
 
@@ -146,4 +146,10 @@ describe("buildSidebarData structural sharing", () => {
     );
     resetSidebarDataCacheForTest();
   });
+});
+
+it("accepts a thread without machine metadata during refresh", () => {
+  const thread = makeSidebarThread();
+  Reflect.deleteProperty(thread, "host");
+  expect(buildSidebarData("ready", [thread], [], []).hostsById.size).toBe(0);
 });

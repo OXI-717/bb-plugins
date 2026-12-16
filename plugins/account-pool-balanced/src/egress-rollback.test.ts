@@ -57,7 +57,7 @@ it('old strict reader accepts state after cleanup and restart',async()=>{
  const kv={get:async(k:string)=>records.get(k),set:async(k:string,v:unknown)=>{records.set(k,structuredClone(v));},delete:async(k:string)=>{records.delete(k);},list:async()=>[...records.keys()]};
  const account='11111111-1111-4111-8111-111111111111';
  await kv.set('account-egress-v1',{schema:1,profiles:[],bindings:{},pins:{},unassigned:{stale:[account],warm:[account]},assignmentBlocked:true});
- const e=new AccountEgress(kv,async()=>'fixture-host',async()=>true,undefined,()=>40*86400000,undefined,key=>key==='stale'?1:40*86400000);
+ const e=new AccountEgress(kv,async()=>'fixture-host',async()=>true,undefined,()=>40*86400000,undefined,key=>key==='stale'?1:40*86400000,async key=>key==='stale'?1:null);
  await e.initialize();
  const saved=records.get('account-egress-v1');
  expect(egressStateSchema.parse(saved)).toEqual(saved);

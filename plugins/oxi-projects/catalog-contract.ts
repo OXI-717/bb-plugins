@@ -10,7 +10,9 @@ export const catalogLocal=z.object({autopilot:z.record(z.string(),z.array(z.stri
 export type CatalogLocal=z.infer<typeof catalogLocal>;
 export const catalogReport=z.object({findings:z.array(finding),checkedAt:z.number()});
 
+import {rulesHostAction} from './control-contract.js';
 export const catalogHostContract=defineRpcContract({
+ rulesInspect:rulesHostAction,
  catalogLocal:{input:z.object({sourcePaths:z.array(z.string())}),output:catalogLocal},
  // jiraEnv только читает текстовый файл внутри $HOME на хосте — без исполнения.
  jiraEnv:{input:z.object({path:z.string(),prefix:z.string().optional()}),output:z.object({baseUrl:z.string(),cloudId:z.string(),email:z.string(),token:z.string()})}

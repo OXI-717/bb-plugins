@@ -85,7 +85,7 @@ export function buildSidebarData(
     } else {
       bucket.push(thread);
     }
-    if (thread.host !== null && !hostsById.has(thread.host.id)) {
+    if (thread.host?.id && !hostsById.has(thread.host.id)) {
       hostsById.set(thread.host.id, thread.host);
     }
   }

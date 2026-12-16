@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread, makeSidebarEnvironment } from "./app/model/fixtures.js";
+import { makePluginProject, listViewport, makeSidebarThread, makeSidebarEnvironment } from "./app/model/fixtures.js";
 import { defaultPreferences, type PreferenceValues } from "./shared/preferences.js";
 import { flushPreferenceWritesForTest, resetPreferencesSyncForTest, setPreferencesMirrorStorageForTest } from "./app/preferences/preferences-sync.js";
 import { projectMachineKey } from "./app/model/project-machine-groups.js";
@@ -27,7 +27,7 @@ const threads = [
 function render(preferences: Partial<PreferenceValues> = {}, compact = false, routedThreadId: string | null = null, inputThreads: SidebarThread[] = threads) {
   setPreferencesMirrorStorageForTest(null);
   return renderSlot(app.threadLists[0]!, {
-    activeThreadId: null, activeProjectId: null, isCompactViewport: compact, onNavigate: vi.fn(), searchQuery: "",
+    activeThreadId: null, activeProjectId: null, isCompactViewport: compact, onNavigate: vi.fn(), ...listViewport(),
   }, {
     pluginId: "oxi-thread-list",
     context: { projectId: routedThreadId ? "proj_alpha" : null, threadId: routedThreadId },

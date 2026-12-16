@@ -1,153 +1,387 @@
-const MAX_BYTES = 16 * 1024;
-const MAX_CHUNKS = 32;
-const MAX_WAIT_MS = 300;
+import { isUtf8 } from 'node:buffer';
+import { frameJson } from './codex-frame-json.js';
 
+const MiB = 1024 * 1024;
+export const prefixLimit = (requestBytes = 0) => Math.min(16 * MiB, Math.max(4 * MiB, 4 * requestBytes));
 export type CodexSseOverload = 'server_is_overloaded' | 'service_unavailable_error';
+const hasKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
-type FrameKind = 'metadata' | 'output' | 'stop' | CodexSseOverload;
-type Frame = { kind: FrameKind; output?: boolean };
+const record = (v:unknown): v is Record<string,unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
 
-function frameKind(frame: string): Frame {
-  let event: string | undefined;
-  const data: string[] = [];
-  const lines = frame.split(/\r?\n/).filter(line => line && line !== '\r');
-  for (const line of lines) {
-    if (line.startsWith('event:')) event = line.slice(6).trim();
-    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
-  }
-  if (!data.length) return { kind: !event && lines.every(line => line.startsWith(':')) ? 'metadata' : 'stop' };
-  try {
-    const value = JSON.parse(data.join('\n'));
-    const type = value?.type ?? event;
-    if (event && type !== event) return { kind: 'stop' };
-    if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
-      return { kind: Array.isArray(value.response?.output) && !value.response.output.length && value.response.error == null ? 'metadata' : 'stop' };
-    }
-    if (typeof type === 'string' && (type.startsWith('response.output_') ||
-      type.startsWith('response.content_part.') || type.startsWith('response.function_call_arguments.'))) return { kind: 'output' };
-    const output = type === 'response.failed' && value.response?.output != null &&
-      (!Array.isArray(value.response.output) || value.response.output.length > 0);
-    const error = type === 'response.failed' ? value.response?.error : type === 'error' ? value.error ?? value : null;
-    for (const code of [error?.code, error?.type]) {
-      if (code === 'server_is_overloaded' || code === 'service_unavailable_error') return { kind: code, output };
-    }
-  } catch { /* An unknown frame may represent output, so never retry past it. */ }
-  return { kind: 'stop' };
-}
-
-/** Copy at most one bounded frame while inspecting already-read bytes. Large frames
- * are skipped up to the next empty line. Nothing here buffers client delivery. */
-function frameScanner(onFrame: (frame: Frame) => void) {
-  const storage = new Uint8Array(MAX_BYTES);
-  const decoder = new TextDecoder();
-  let length = 0, lineLength = 0, carriage = false, skip = false;
-  function append(chunk: Uint8Array) {
-    if (skip) return;
-    if (chunk.length > storage.length - length) { skip = true; length = 0; onFrame({ kind: 'stop' }); return; }
-    storage.set(chunk, length);
-    length += chunk.length;
-  }
-  return (chunk: Uint8Array) => {
-    for (let from = 0; from < chunk.length;) {
-      const newline = chunk.indexOf(10, from);
-      const end = newline < 0 ? chunk.length : newline;
-      if (end > from) {
-        if (lineLength === 0) carriage = chunk[from] === 13;
-        lineLength = Math.min(2, lineLength + end - from);
-      }
-      if (newline >= 0 && (lineLength === 0 || (lineLength === 1 && carriage))) {
-        if (!skip && length) onFrame(frameKind(decoder.decode(storage.subarray(0, length))));
-        length = 0;
-        skip = false;
-      } else {
-        append(chunk.subarray(from, newline < 0 ? end : end + 1));
-      }
-      if (newline < 0) break;
-      lineLength = 0;
-      from = end + 1;
-    }
-  };
-}
-
-type Options = { maxWaitMs?: number; onOverload?: (code: CodexSseOverload) => void };
-
-/** Observe throughout delivery. Only the bounded peek can authorize a replay;
- * the forwarding stream owns the reader, including any pending read. */
-export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{ response: Response; overload: CodexSseOverload | null }> {
-  const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (response.status !== 200 || response.body === null) {
-    return { response, overload: null };
-  }
-  const reader = response.body.getReader();
-  const prefix: Uint8Array[] = [];
-  // Some Responses streams have generic or absent MIME metadata. Inspect their
-  // frames during delivery, but only known streaming media may authorize a replay.
-  let mayReplay = mediaType === 'text/event-stream' || mediaType === 'text/plain';
-  let bytes = 0, ended = false, seenOverload = false;
-  let overload: CodexSseOverload | null = null;
-  let pending: ReturnType<typeof reader.read> | undefined;
-  const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS;
-  const deadline = performance.now() + maxWaitMs;
-  const feed = frameScanner(({ kind, output }) => {
-    if (kind === 'metadata') return;
-    if ((kind === 'server_is_overloaded' || kind === 'service_unavailable_error') && !seenOverload) {
-      seenOverload = true;
-      if (mayReplay && !output && performance.now() < deadline) overload = kind;
-      try { options.onOverload?.(kind); } catch { /* Diagnostics cannot change delivery. */ }
-    }
-    mayReplay = false;
+// Extensions may carry service annotations, but never a second envelope,
+// output, side effects or a moderation decision. Nonempty arrays are opaque
+// in the bounded JSON projection and cannot prove absence of output.
+function annotations(value:unknown, known:readonly string[]=[]):boolean {
+  if (Array.isArray(value)) return value.length===0;
+  if (!record(value)) return true;
+  return Object.entries(value).every(([key,child])=>{
+    if (known.includes(key)) return true;
+    const name=key.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase();
+    if (/(^|[^a-z])(output|text|delta|content|items?|reasoning|tool|tools|calls?|action|actions|function|arguments|result|refusal|moderation|error|code|status|type|event|response|message|completed|cancelled|canceled)([^a-z]|$)/.test(name)) return false;
+    return (key!=='headers' || child===null || record(child)) && annotations(child);
   });
-  const scan = (chunk: Uint8Array) => { if (!seenOverload) feed(chunk); };
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const wait = mayReplay ? new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), maxWaitMs); }) : null;
-  try {
-    while (mayReplay && prefix.length < MAX_CHUNKS && bytes < MAX_BYTES && performance.now() < deadline) {
-      pending = reader.read();
-      const chunk = await Promise.race([pending, wait!]);
-      if (chunk === null) break;
-      pending = undefined;
-      if (chunk.done) { ended = true; break; }
-      prefix.push(chunk.value);
-      bytes += chunk.value.byteLength;
-      if (bytes > MAX_BYTES) mayReplay = false;
-      scan(chunk.value);
+}
+
+function isEmptyModerationFrame(value: Record<string,unknown>): boolean {
+  if (!annotations(value,['type','response_id','sequence_number','metadata']) ||
+      typeof value.response_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value.response_id) ||
+      typeof value.sequence_number !== 'number' || !Number.isSafeInteger(value.sequence_number) || value.sequence_number < 0 ||
+      !record(value.metadata) || !annotations(value.metadata,['openai_chatgpt_moderation_metadata'])) return false;
+  const moderation = value.metadata.openai_chatgpt_moderation_metadata;
+  const keys = ['generation', 'prompt', 'tool_call', 'tool_response'];
+  return hasKeys(moderation, keys) && keys.every(key => hasKeys(moderation[key], []));
+}
+
+function reasoningMode(value:unknown) {
+  return typeof value==='string' && ['auto','concise','detailed'].includes(value);
+}
+
+function zeroUsage(value:unknown):boolean {
+  return value==null || value===0 || record(value) && Object.values(value).every(zeroUsage);
+}
+
+function inputOnlyUsage(value:unknown):boolean {
+  if (zeroUsage(value)) return true;
+  if (!record(value)) return false;
+  const {input_tokens:input, output_tokens:output, total_tokens:total, input_tokens_details:details, ...rest}=value;
+  const count=(n:unknown):n is number=>typeof n==='number' && Number.isSafeInteger(n) && n>=0;
+  if (!count(input) || output!==0 || !zeroUsage(rest)) return false;
+  if (total!==undefined && (!count(total) || total>input)) return false;
+  if (details==null) return true;
+  if (!record(details)) return false;
+  const {cached_tokens:cached,...other}=details;
+  return (cached===undefined || count(cached) && cached<=input) && zeroUsage(other);
+}
+
+// Replay can stop for an unfamiliar envelope. Health still follows actual
+// generated data, including inline output on a terminal or unknown frame.
+function hasOutput(value:unknown, response=false):boolean {
+  if (!record(value)) return false;
+  return Object.entries(value).some(([key,child])=>{
+    if (child==null || key==='headers') return false;
+    if (response) {
+      if (key==='tools' || key==='input' || key==='instructions') return false;
+      if (key==='usage') return !inputOnlyUsage(child);
+      if (key==='tool_usage') return !zeroUsage(child);
+      if (key==='text' && record(child)) return hasOutput(child);
+      if (key==='reasoning' && record(child)) return hasOutput(child) ||
+        child.summary!=null && !reasoningMode(child.summary);
     }
-  } catch { /* Delivery propagates the same reader error after any retained bytes. */ }
-  finally { clearTimeout(timeout); }
-  mayReplay = false;
-  let index = 0;
-  const body = new ReadableStream<Uint8Array>({
+    if (key==='type') return isOutput(child) || typeof child==='string' &&
+      /^(?:message|reasoning|function_call|output_text|.*tool_call)$/.test(child);
+    if (/^(?:output|output_text|text|delta|content|items?|reasoning|reasoning_content|tool_calls?|function_call|arguments|actions?|refusal)$/.test(key))
+      return Array.isArray(child)?child.length>0:!hasKeys(child,[]);
+    return hasOutput(child,key==='response');
+  });
+}
+
+function emptyResponse(r:unknown):boolean {
+  if (!record(r) || !Array.isArray(r.output) || r.output.length || r.completed_at!=null || r.incomplete_details!=null) return false;
+  if (r.object!=null && r.object!=='response' || r.previous_response_id!=null ||
+      r.parallel_tool_calls!=null && typeof r.parallel_tool_calls!=='boolean' ||
+      r.tool_choice!=null && typeof r.tool_choice!=='string' ||
+      [r.max_output_tokens,r.max_tool_calls].some(n=>n!=null && !Number.isSafeInteger(n))) return false;
+  // Echoed configuration is distinct from generated text/reasoning.
+  if (r.text!=null && (!record(r.text) || !annotations(r.text,['format']) ||
+      r.text.format!=null && (!record(r.text.format) || !annotations(r.text.format,['type']) ||
+      r.text.format.type!=='text' && r.text.format.type!=='json_object'))) return false;
+  if (r.reasoning!=null && (!record(r.reasoning) || !annotations(r.reasoning) ||
+      r.reasoning.summary!=null && !reasoningMode(r.reasoning.summary))) return false;
+  if (r.moderation!=null && !hasKeys(r.moderation,[])) return false;
+  if (!zeroUsage(r.tool_usage) || !inputOnlyUsage(r.usage)) return false;
+  return annotations(r,['output','error','status','text','reasoning','moderation','tool_usage','usage',
+    'completed_at','previous_response_id','max_output_tokens','max_tool_calls','tool_choice','parallel_tool_calls','tools']);
+}
+
+const preludeEvents = new Set(['response.created', 'response.in_progress', 'response.queued',
+  'response.metadata', 'error', 'response.failed']);
+const isOutput = (type: unknown) => typeof type === 'string' &&
+  /^response\.(output_|content_part\.|function_call_arguments\.|reasoning|[a-z_]*tool_call)/.test(type);
+
+type StopReason = 'byte_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal' | 'canceled';
+type Options = {
+  maxWaitMs?: number; requestBytes?: number; signal?: AbortSignal;
+  onJsonCompleted?: () => void;
+  onOverload?: (code: CodexSseOverload) => void;
+  onFailure?: (early:boolean, type?:CodexSseOverload) => void;
+  onEvent?: (event: 'output' | 'error' | 'response.failed' | 'response.completed') => void;
+};
+type Kind = 'metadata' | 'output' | 'stop' | 'done' | 'comment' | 'response.completed' | 'response.failed' | 'error';
+type Frame = { kind: Kind; sequence?:number; responseId?:string; generated?:boolean; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean };
+const stop: Frame = {kind:'stop'};
+const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+
+function classify(event: string | undefined, data: Uint8Array): Frame {
+  if (data.length === 6 && decoder.decode(data) === '[DONE]' && !event) return {kind:'done'};
+  const value = frameJson(data) as Record<string,unknown>;
+  const generated=hasOutput(value);
+  const parsed=classifyEnvelope(event,value);
+  const id=record(value?.response)?value.response.id:value?.response_id;
+  return {...parsed, generated, sequence:value?.sequence_number as number|undefined,
+    responseId:typeof id==='string'?id:undefined,
+    unsafe:parsed.unsafe || generated || id!==undefined && typeof id!=='string'};
+}
+
+function classifyEnvelope(event:string|undefined,value:Record<string,unknown>):Frame {
+  const type = value?.type;
+  if (typeof type !== 'string' || (event !== undefined && event !== type)) return stop;
+  if (isOutput(type)) return {kind:'output'};
+  const envelope = (...keys: string[]) => annotations(value,['type','sequence_number',...keys]) &&
+    (!Object.hasOwn(value,'sequence_number') || (Number.isSafeInteger(value.sequence_number) && Number(value.sequence_number)>=0));
+  const response = value.response as Record<string, unknown> | undefined;
+  if (type === 'response.completed') {
+    return envelope('response') && (response===undefined || (record(response) && response.error == null &&
+      (response.status === undefined || response.status === 'completed'))) ? {kind:type} : stop;
+  }
+  if (type === 'response.metadata') return isEmptyModerationFrame(value) ? {kind:'metadata'} : stop;
+  const empty = envelope('response') && emptyResponse(response);
+  if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
+    return empty && response?.error == null && (response?.status === undefined ||
+      response.status === 'in_progress' || response.status === 'queued') ? {kind:'metadata'} : stop;
+  }
+  if (type !== 'error' && type !== 'response.failed') return stop;
+  const terminal = type === 'response.failed';
+  const error = (terminal ? response?.error : value.error ?? value) as Record<string,unknown> | undefined;
+  const code = error?.code ?? error?.type;
+  const flat = error===value;
+  const safeError = record(error) && annotations(error,['type','code','message','param','response_id']) &&
+    (error.message==null || typeof error.message==='string') && (error.param==null || typeof error.param==='string') &&
+    (flat || error.type==null || error.type==='service_unavailable_error' || error.type==='server_is_overloaded');
+  const unsafe = terminal ? !empty || response?.status !== undefined && response.status !== 'failed'
+    : !(flat ? envelope('code','message','param','response_id') : envelope('error','response_id'));
+  const known = code === 'server_is_overloaded' || code === 'service_unavailable_error';
+  return {kind:type, code:known ? code : undefined,
+    errorType:error?.type==='service_unavailable_error' || error?.type==='server_is_overloaded' ? error.type : undefined,
+    unsafe:unsafe || !known || !safeError};
+}
+
+// The common single data line aliases the wire buffer. Multiline data gets
+// one bounded copy, without allocating an array of lines.
+function parseFrame(bytes: Uint8Array): Frame {
+  if (!isUtf8(bytes)) return stop;
+  let event: string | undefined, data: Uint8Array | undefined, joined: Uint8Array | undefined;
+  for (let i=0; i<bytes.length;) {
+    const lf = bytes.indexOf(10,i);
+    if (lf < 0) return stop;
+    const end = bytes[lf-1] === 13 ? lf-1 : lf;
+    const line = bytes.subarray(i,end);
+    i=lf+1;
+    if (line.includes(13) || line.includes(0)) return stop;
+    if (line[0] === 58) continue;
+    if (line.length <= 128 && line[0] === 101 && decoder.decode(line.subarray(0,6)) === 'event:') {
+      if (event !== undefined) return stop;
+      event=decoder.decode(line.subarray(6)).replace(/^ /,'');
+    } else if (decoder.decode(line.subarray(0,5)) === 'data:') {
+      const field = line.subarray(line[5] === 32 ? 6 : 5);
+      if (!data) data = field;
+      else {
+        if (!joined) { joined = new Uint8Array(bytes.length); joined.set(data); }
+        joined[data.length]=10;
+        joined.set(field,data.length+1);
+        data=joined.subarray(0,data.length+1+field.length);
+      }
+    } else return stop;
+  }
+  return data ? classify(event,data) : event === undefined ? {kind:'comment'} : stop;
+}
+
+export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{
+  response: Response; overload: CodexSseOverload | null; reason?: StopReason;
+}> {
+  if (response.status !== 200 || !response.body) return {response, overload:null};
+  const reader = response.body.getReader();
+  const limit = prefixLimit(options.requestBytes);
+  const deadline = performance.now() + (options.maxWaitMs ?? 300);
+  let state: 'PRE_OUTPUT' | 'RETRY_ALLOWED' | 'COMMITTED' | 'CANCELED' = 'PRE_OUTPUT';
+  let reason: StopReason | undefined, overload: CodexSseOverload | null = null;
+  let observed = false, output = false, reported=false;
+  let lastSequence=-1, prefixId:string|undefined;
+  let observedType:CodexSseOverload|undefined;
+  function reportFailure() {
+    if (!reported && observed && !options.signal?.aborted) {
+      reported=true;
+      options.onFailure?.(!output,observedType);
+    }
+  }
+  function commit(why: StopReason) {
+    state = why === 'canceled' ? 'CANCELED' : 'COMMITTED';
+    reason ??= why;
+    overload = null;
+  }
+  function handle({kind,code,unsafe,errorType,generated,sequence,responseId}: Frame) {
+    if (kind === 'comment' || kind === 'done' && state === 'RETRY_ALLOWED') return;
+    if ((kind === 'output' || generated) && !output) { output=true; options.onEvent?.('output'); }
+    if (kind === 'error' || kind === 'response.failed' || kind === 'response.completed') options.onEvent?.(kind);
+    if (code && !observed) {
+      // Health is per upstream attempt. A precursor is evidence even
+      // when the request cannot replay or the terminal frame never arrives.
+      observed=true;
+      observedType=errorType;
+      try { options.onOverload?.(code); } catch { /* telemetry only */ }
+    }
+    if (state === 'COMMITTED' || state === 'CANCELED') return;
+    if (kind === 'output') return commit('output');
+    if (responseId!==undefined) {
+      if (prefixId!==undefined && prefixId!==responseId) return commit('unknown_frame');
+      prefixId=responseId;
+    }
+    if (sequence!==undefined) {
+      if (sequence<=lastSequence) return commit('unknown_frame');
+      lastSequence=sequence;
+    }
+    if (state === 'RETRY_ALLOWED' || unsafe) return commit('unknown_frame');
+    if (kind === 'metadata' || kind === 'error') return;
+    if (kind === 'response.failed' && code) { state='RETRY_ALLOWED'; overload=code; }
+    else commit('unknown_frame');
+  }
+
+  // One geometrically grown buffer doubles as frame storage. Never retain a
+  // view of the transport's backing store or a promise reaction per read.
+  let buffer = new Uint8Array(0), size=0, frame=0, line=0, skipping=false;
+  let format: 'json' | 'sse' | 'oversized' | undefined;
+  function append(bytes: Uint8Array) {
+    const required=size+bytes.length;
+    if (required>buffer.length) {
+      const next=new Uint8Array(Math.min(limit,Math.max(16384,buffer.length*2,required)));
+      next.set(buffer);
+      buffer=next;
+    }
+    buffer.set(bytes,size);
+    size=required;
+  }
+  function scan(chunk: Uint8Array, peek: boolean) {
+    // A JSON object cannot begin a Responses event. Hand it off immediately,
+    // but wait for clean EOF before crediting a complete, unambiguous document.
+    if (!format) {
+      const first=chunk.find(byte=>byte!==32 && byte!==9 && byte!==10 && byte!==13);
+      if (first!==undefined) format=first===123 ? 'json' : 'sse';
+    }
+    if (format==='oversized') return;
+    if (format==='json') {
+      commit('unknown_frame');
+      if (chunk.length<=limit-size) append(chunk);
+      else { format='oversized'; buffer=new Uint8Array(0); }
+      return;
+    }
+    for (let from=0;from<chunk.length;) {
+      const newline=chunk.indexOf(10,from);
+      const end=newline<0 ? chunk.length : newline+1;
+      const required=size+end-from;
+      if (required>limit) {
+        if (peek) throw Error('Prefix overflow');
+        skipping=true;
+        size=frame=line=0;
+      }
+      if (!skipping) append(chunk.subarray(from,end));
+      if (newline>=0) {
+        const length=skipping ? newline-from : size-line-1;
+        const blank=length===0 || length===1 && (skipping ? chunk[from] : buffer[line])===13;
+        if (blank) {
+          if (!skipping && line>frame) {
+            try { handle(parseFrame(buffer.subarray(frame,line))); } catch { commit('unknown_frame'); }
+          }
+          skipping=false;
+          if (!peek) size=0;
+          frame=size;
+        } else if (peek && buffer[line]===101) {
+          const name=length<=128 && isUtf8(buffer.subarray(line,size-1)) ? decoder.decode(buffer.subarray(line,size-1)).replace(/\r$/,'').replace(/^event: ?/,'') : '';
+          if (!preludeEvents.has(name) && name!=='response.completed') handle({kind:isOutput(name)?'output':'stop'});
+        }
+        line=size;
+      }
+      from=end;
+    }
+  }
+  let pending: ReturnType<typeof reader.read> | undefined;
+  let ended=false, overflow: Uint8Array | undefined;
+  let wake: (()=>void) | undefined;
+  const expire=()=>wake?.();
+  const timer=setTimeout(expire,Math.max(0,deadline-performance.now()));
+  options.signal?.addEventListener('abort',expire,{once:true});
+  try {
+    const inspecting=()=>state==='PRE_OUTPUT'||state==='RETRY_ALLOWED';
+    while (inspecting() && performance.now()<deadline && !options.signal?.aborted && size<limit) {
+      pending=reader.read();
+      const chunk=await new Promise<ReadableStreamReadResult<Uint8Array>|null>((resolve,reject)=>{
+        wake=()=>resolve(null);
+        pending!.then(resolve,reject);
+      });
+      if (!chunk) break;
+      pending=undefined;
+      if (chunk.done) { ended=true; break; }
+      if (chunk.value.length>limit-size) { overflow=chunk.value; commit('byte_limit'); break; }
+      scan(chunk.value,true);
+    }
+  } catch { commit('unknown_frame'); }
+  finally { clearTimeout(timer); options.signal?.removeEventListener('abort',expire); wake=undefined; }
+  if (options.signal?.aborted) commit('canceled');
+  else if (performance.now()>=deadline) commit('deadline');
+  else if (overload && (!ended || frame<size)) commit('unknown_frame');
+  else if (!overload) commit(size>=limit?'byte_limit':'missing_terminal');
+
+  // Wait for the tail: an error followed by generated data is not early.
+  if (ended) reportFailure();
+  let retained: Uint8Array | undefined = size ? buffer.subarray(0,size) : undefined;
+  // Continue observing after commitment. Release the large prefix as soon
+  // as the consumer takes it, retaining only an unfinished frame.
+  if (format==='json') frame=0;
+  else if (size-frame>64*1024) { skipping=true; frame=line=size; }
+  buffer=buffer.slice(frame,size);
+  line-=frame; size-=frame; frame=0;
+  const body=new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        if (index < prefix.length) {
-          controller.enqueue(prefix[index]!);
-          prefix[index++] = new Uint8Array(0);
-          return;
+        if (retained) {controller.enqueue(retained); retained=undefined; return;}
+        const next=overflow ? {done:false,value:overflow} as const :
+          ended ? {done:true} as const : await (pending ?? reader.read());
+        overflow=undefined; pending=undefined;
+        if (next.done) {
+          if (format==='json' && !options.signal?.aborted) {
+            try {
+              const value=frameJson(buffer.subarray(0,size)) as Record<string,unknown>;
+              if (value.status==='completed' && value.error==null && value.type===undefined &&
+                  (value.object===undefined || value.object==='response')) options.onJsonCompleted?.();
+            } catch { /* Invalid JSON passes through without success credit. */ }
+          }
+          reportFailure();
+          reader.releaseLock();
+          controller.close();
         }
-        const next = ended ? { done: true } as const : await (pending ?? reader.read());
-        pending = undefined;
-        if (next.done) { reader.releaseLock(); controller.close(); }
-        else { scan(next.value); controller.enqueue(next.value); }
-      } catch (error) {
-        reader.releaseLock();
-        controller.error(error);
-      }
+        else { scan(next.value,false); controller.enqueue(next.value); }
+      } catch (error) { reportFailure(); reader.releaseLock(); controller.error(error); }
     },
-    async cancel(reason) {
-      try { await reader.cancel(reason); } finally { reader.releaseLock(); }
+    async cancel(why) {
+      try { await reader.cancel(why); } finally { reader.releaseLock(); }
     },
-  }, { highWaterMark: 0 });
-  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers }), overload };
+  },{highWaterMark:0});
+  return {response:new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),overload,reason};
 }
-
 /** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
-export function canReplayCodexResponses(body: Uint8Array, endpoint: string): boolean {
+export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false, sameRoute = false): boolean {
   if (!endpoint.endsWith('/v1/responses')) return false;
   try {
-    const value = JSON.parse(new TextDecoder().decode(body));
+    const value = JSON.parse(decoder.decode(body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-      value.previous_response_id == null && value.conversation == null && value.store === false &&
-      value.background !== true && (value.tools == null ||
-        (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => tool?.type === 'function')));
+      (!requireStreaming || value.stream === true) && value.previous_response_id == null && value.conversation == null && value.store === false &&
+      (value.background == null || value.background === false) &&
+      (sameRoute || value.client_metadata?.['x-codex-turn-state'] == null && value.turn_state == null) && (value.tools == null ||
+        (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => typeof tool?.type === 'string' && (sameRoute || tool.type === 'function'))));
+  } catch { return false; }
+}
+
+/** Only self-contained input can move between accounts. */
+export function portableCodexInput(body: Uint8Array): boolean {
+  try {
+    const { input } = JSON.parse(decoder.decode(body));
+    if (typeof input === 'string') return true;
+    if (!Array.isArray(input)) return false;
+    return input.every(item => item && (item.type === undefined || item.type === 'message') &&
+      item.id == null && item.encrypted_content == null &&
+      (typeof item.content === 'string' || (Array.isArray(item.content) &&
+        item.content.every((part: {type?:string; text?:string}) =>
+          (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))));
   } catch { return false; }
 }

@@ -2,7 +2,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {createFakePluginHost,makeHostResponse,makeMessageDispatchHookContext,makeThreadResponse} from '@get-bb/plugin-sdk/testing';
 import plugin from './server.js';
 import {statusSchema} from './contract.js';
-import {OBSERVATION_GRACE_MS} from './observation.js';
+import {OBSERVATION_GRACE_MS,PROBE_FAILURE_CONFIRM_MS} from './observation.js';
 import {verifiedHostResult} from './vpn-test-fixture.js';
 
 type State='connected'|'disconnected'|'unknown';
@@ -119,12 +119,16 @@ describe('observation grace for running work',()=>{
       expect(s.stopped).toEqual(['turn-a']);
     } finally {await s.fake.harness.lifecycle.dispose();}
   });
-  it('stops immediately on not-connected evidence, which stays effective during the grace period',async()=>{
+  it('stops on confirmed not-connected evidence, which stays effective during the grace period',async()=>{
     const s=await setup();
     try {
       await enforce(s);
       s.failing.add('host-a');await s.cycle();
       s.failing.delete('host-a');s.vpn.set('host-a','disconnected');await s.cycle();
+      // A failed probe right after connected evidence is confirmed before running work stops.
+      expect(s.stopped).toEqual([]);
+      expect((await s.status()).events.some(e=>e.kind==='vpn_blocked')).toBe(false);
+      s.advance(PROBE_FAILURE_CONFIRM_MS+1);await s.cycle();
       expect(s.stopped).toEqual(['turn-a']);
       expect((await s.status()).stopHistory?.at(-1)?.reason).toBe('probe_failed');
       // A turn that bypassed admission while the machine is briefly unreachable.

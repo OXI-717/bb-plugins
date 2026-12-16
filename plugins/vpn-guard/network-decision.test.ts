@@ -83,12 +83,14 @@ it('uses one budget across policy, catalog and a host that ignores cancellation'
     const result=decide();
     await vi.advanceTimersByTimeAsync(2499);
     expect(signals).toHaveLength(2);
-    expect(signals[0]).toBe(signals[1]);
-    expect(read.mock.calls[0][0].signal).toBe(signals[0]);
-    expect(signals[0].aborted).toBe(false);
+    // Catalog and evidence reads are shared flights with their own signals; the
+    // admission budget still ends them when this check is their only caller.
+    const readSignal=read.mock.calls[0][0].signal!;
+    expect([...signals,readSignal].every(signal=>!signal.aborted)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(await result).toMatchObject({allowed:false,temporary:true,reason:'timeout'});
     expect(signals[0].aborted).toBe(true);
+    expect(readSignal.aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(50);
     expect(read).toHaveBeenCalledTimes(1);
     fake.harness.sdk.stub('hosts.list',async()=>[]);

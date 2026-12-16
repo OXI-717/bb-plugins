@@ -161,3 +161,65 @@ ownership, ambiguous reused live request IDs and unrelated prompts are not
 closed based on a thread-wide idle event. The registry is bounded, and finished
 HTTP bodies remove their entries. This cleanup does not change Guard policy
 or authorize retries.
+
+## Payment refusal
+
+Update the standalone launcher on each client using the installation steps above
+when deploying this change. The plugin build does not generate or replace it.
+Only the pooled ACP relay normalizes an entire standalone agent answer of
+`Add a payment method to continue` (optional final period and surrounding
+whitespace). It checks up to 128 characters across text chunks in the same
+session, discarding overlong or mixed answers. A successful `end_turn` then
+becomes a JSON-RPC error with the original prompt ID and the
+`CURSOR_PAYMENT_REQUIRED` marker. Cancellation and existing RPC errors pass through.
+
+For an eligible pooled Cursor thread, the failed-turn handler checks the latest
+provider error against the failed request before logging the fixed warning
+`Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.` It does not
+retry the turn, set an account hold or decide which models can run.
+
+## Included-model catalog
+
+Configure the custom provider's model list command to reach
+`cursor-route --list-models` and its select flag to use `--model`. Both the list
+command and ACP sessions need the pooled gateway environment described above.
+For each launch the wrapper reads `autoBucketModels` from a bounded
+`GetCurrentPeriodUsage` response through the configured pool RPC route. It
+does not follow redirects or run inference to discover models. The list
+contains only matching CLI rows. Labels, usage percentages, plan names and
+the current or default markers cannot grant access.
+
+The usage request carries the scoped pool key in
+[`x-bb-account-pool-token`](remote-admission.md). The BB machine proxy can
+replace `Authorization` on the way to Pooler. This lookup uses the same
+endpoint and scope as the session.
+
+Both `--list-models` and `--model <id> acp` stop before starting the CLI
+when the subscription check fails. The launcher reports a fixed reason
+without printing credentials or response bodies.
+
+| Reason | Meaning |
+| --- | --- |
+| `CURSOR_USAGE_AUTH_DENIED` | The usage request returned HTTP 401 or 403. Check pool credentials and scope. |
+| `CURSOR_USAGE_UNAVAILABLE` | The check timed out, failed in transit, returned another non-200 status or supplied unusable metadata. |
+| `CURSOR_MODEL_NOT_INCLUDED` | A verified list excludes the selection or has no overlap with the configured restriction or CLI catalog. |
+
+An empty, malformed or ambiguous model list cannot grant access. A catalog
+with no matching rows can only be detected after the CLI lists its models.
+`CURSOR_PAYMENT_REQUIRED` remains a separate response to a running prompt.
+
+The CLI name `auto` corresponds to the provider's `default`. The ACP picker can
+also send parameterized choices. Each reasoning and Fast combination must
+match an included variant. An unavailable saved model is removed from the
+catalog and cannot run a prompt until an allowed model is explicitly selected.
+This check applies to the pooled launcher. It does not change subscription
+terms or enforce an account-wide spending limit.
+
+For other plans, set `CURSOR_POOL_INCLUDED_MODELS` in the custom agent environment
+to a comma-separated list of exact billing IDs, for example
+`example-medium,example-high-fast`. Apply the same setting to list and session
+launches. This can narrow a reported list. On profiles whose successful usage
+response omits the field, the explicit list provides the operator's verified
+choices. There are no wildcard grants. An empty list, failed lookup or invalid
+response cannot promote the full CLI catalog. Recheck the list after plan
+changes and start a fresh provider session to refresh the snapshot.

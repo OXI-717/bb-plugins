@@ -1,4 +1,4 @@
-import type {AccountQuota, PoolProvider} from './contracts.js';
+import {PROVIDER_BUDGET_MAX_AGE_MS, type AccountQuota, type PoolProvider} from './contracts.js';
 import {quotaGroupId, type NativeQuota} from './native-quota.js';
 import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
 import type {NativeSessions} from './native-sessions.js';
@@ -31,9 +31,31 @@ function standardWindows(provider: PoolProvider, quota: AccountQuota, at: number
   return [...windows.values()].sort((a,b)=>a.windowMinutes-b.windowMinutes);
 }
 
+type StatusQuotas = Pick<QuotaStore,'get'> & Partial<Pick<QuotaStore,'cursorUsage'>>;
+
+function cursorCycle(quota:AccountQuota, at:number, quotas:StatusQuotas) {
+  const proof=quota.providerBudgetEvidence;
+  if(proof && proof.provider!=='cursor')return;
+  const cycle=proof?.windows.find(window=>window.id==='billingCycle' && window.durationMinutes===null);
+  if(proof && !cycle)return;
+  // A legacy long slot may survive an unsuccessful refresh. Never mark it fresh.
+  const observedAt=proof?.observedAt ?? quota.observedAt;
+  const resetAt=cycle ? cycle.resetAt : quota.sevenDayResetAt;
+  const remainingPercent=cycle?.remainingPercent ??
+    (quota.sevenDayUtilization===null ? null : (1-quota.sevenDayUtilization)*100);
+  if(observedAt===null || !Number.isSafeInteger(observedAt) || observedAt<=0 || observedAt>at ||
+     resetAt===null || !Number.isSafeInteger(resetAt) || resetAt<=observedAt || resetAt>8.64e15 ||
+     remainingPercent===null || !Number.isFinite(remainingPercent) || remainingPercent<0 || remainingPercent>100)return;
+  return {
+    remainingPercent,resetAt,observedAt,
+    stale:!proof || quota.error!==null || resetAt<=at || at-observedAt>PROVIDER_BUDGET_MAX_AGE_MS,
+    ...(proof ? quotas.cursorUsage?.(quota.accountId,observedAt) : {}),
+  };
+}
+
 export async function readOperationalStatus(input: {
   accounts: Pick<AccountStore,'list'>;
-  quotas: Pick<QuotaStore,'get'>;
+  quotas: StatusQuotas;
   nativeSessions: Pick<NativeSessions,'accounts'|'quotaTargets'>;
   nativeQuota: Pick<NativeQuota,'statusAccount'|'recentAlerts'>;
   now: () => number;
@@ -52,10 +74,12 @@ export async function readOperationalStatus(input: {
       managed:native.managed,
       admission:input.nativeAdmission(),
       quotaAlerts:input.nativeQuota.recentAlerts(targets),
-      accounts:native.accounts.map(account=>{
+      // Outside settings a disabled account is not shown, unless it still holds a lease to recover.
+      accounts:native.accounts.filter(account=>account.executors.some(executor=>executor.enabled)||(account.leases?.length??0)>0).map(account=>{
         const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
+          role:account.role??'primary',
           taskCapacity:account.maxConcurrentSessions??1,
           catalogCapacity:1,
           active:account.active,
@@ -76,9 +100,14 @@ export async function readOperationalStatus(input: {
         };
       }),
     },
-    accounts:accounts.filter(account=>!account.draft).map(account=>({
-      accountId:account.id,provider:account.provider,enabled:account.enabled,
-      windows:standardWindows(account.provider,input.quotas.get(account.id),sampledAt),
-    })),
+    accounts:accounts.filter(account=>!account.draft&&account.enabled).map(account=>{
+      const quota=input.quotas.get(account.id);
+      const billingCycle=account.provider==='cursor' ? cursorCycle(quota,sampledAt,input.quotas) : undefined;
+      return {
+        accountId:account.id,provider:account.provider,enabled:account.enabled,role:account.role,
+        windows:standardWindows(account.provider,quota,sampledAt),
+        ...(billingCycle ? {billingCycle} : {}),
+      };
+    }),
   };
 }

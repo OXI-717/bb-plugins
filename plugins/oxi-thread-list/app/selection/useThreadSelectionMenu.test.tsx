@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { PluginThreadActionTarget } from "@get-bb/plugin-sdk/app";
+import { toThreadActionTarget } from "../rows/threadActionTarget.js";
 import {
   installTestPluginRuntime,
   renderSlot,
@@ -35,18 +35,7 @@ function Selection() {
         First
       </a>
       <ThreadActionsContextMenu
-        thread={{
-          id: "b",
-          projectId: "proj_test",
-          parentThreadId: null,
-          parentNotifications: "auto",
-          archivedAt: null,
-          pinnedAt: null,
-          sectionId: null,
-          isUnread: false,
-          status: "idle",
-          environment: null,
-        }}
+        thread={toThreadActionTarget(makeSidebarThread({ id: "b" }))}
         {...(menu === null
           ? {}
           : {
@@ -79,7 +68,7 @@ function Harness() {
 }
 
 function renderSelection() {
-  const evaluated: (readonly PluginThreadActionTarget[])[] = [];
+  const evaluated: (readonly { id: string; pinnedAt?: number | null }[])[] = [];
   const slot = renderSlot(
     { component: Harness },
     {},

@@ -15,6 +15,27 @@ def fresh_source(source, now):
             and 0 <= now - source['lastSuccessAt'] <= source['staleAfterMs'])
 
 
+def matches_exclusion(config, host, scheduler, scope, unit, *, transient):
+    if transient and scheduler != 'systemd':
+        return False
+    for rule in config.get('exclusions', []):
+        if not isinstance(rule, dict) or rule.get('transientOnly', False) is not transient:
+            continue
+        if (rule.get('host'), rule.get('scheduler'), rule.get('scope')) != (host, scheduler, scope):
+            continue
+        reason = rule.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            continue
+        units, prefixes = rule.get('units', []), rule.get('prefixes', [])
+        if any(not isinstance(values, list) or any(not isinstance(value, str) or not value.strip()
+                                                    for value in values)
+               for values in (units, prefixes)):
+            continue
+        if unit in units or any(unit.startswith(prefix) for prefix in prefixes):
+            return True
+    return False
+
+
 def evaluate(config, inventories, sources, now, *, catalog_tasks=None):
     """All expected hosts/sources are explicit. Failed coverage is never empty success."""
     findings = {}
@@ -81,16 +102,13 @@ def evaluate(config, inventories, sources, now, *, catalog_tasks=None):
                 continue
             execution = systemd_execution(row)
             if execution is not None:
+                if matches_exclusion(config, host, row['scheduler'], row['scope'], row['unit'], transient=True):
+                    continue
                 # Preserve the existing identity/card and all earlier audit runs.
-                # This is a classification, never an exclusion or a recovery.
                 add('execution', ident, 'Observed one-off systemd execution; session outcome is not inferred',
                     key_kind='unregistered', execution=execution, unit=row['unit'], scope=row['scope'])
                 continue
-            # Explicit exact/prefix exclusions, constrained to host/scheduler/scope.
-            excluded = any(e['host'] == host and e['scheduler'] == row['scheduler'] and e['scope'] == row['scope']
-                           and e.get('reason') and (row['unit'] in e.get('units', []) or any(row['unit'].startswith(p) for p in e.get('prefixes', [])))
-                           for e in config.get('exclusions', []))
-            if not excluded:
+            if not matches_exclusion(config, host, row['scheduler'], row['scope'], row['unit'], transient=False):
                 data = row.get('systemd', {})
                 disproved = (isinstance(data, dict) and data.get('Id') == row['unit']
                              and data.get('LoadState') == 'loaded' and (
@@ -117,9 +135,7 @@ def explicitly_classified(config, finding):
     for row in config.get('registry', []):
         if (row['host'], row['scheduler'], row['scope'], row['unit']) == (host, scheduler, scope, unit):
             return all(row.get(field) for field in REQUIRED)
-    return any(e['host'] == host and e['scheduler'] == scheduler and e['scope'] == scope
-               and e.get('reason') and (unit in e.get('units', []) or any(unit.startswith(p) for p in e.get('prefixes', [])))
-               for e in config.get('exclusions', []))
+    return matches_exclusion(config, host, scheduler, scope, unit, transient=False)
 
 
 def coverage_blocks(old, failed):
@@ -174,16 +190,38 @@ def evidence_task(task, saved):
     return task
 
 
+def excludes_saved_execution(config, old, registry):
+    ident = old['finding']['identity']
+    if ident in registry:
+        return False
+    try:
+        parts = json.loads(ident)
+    except (ValueError, TypeError):
+        return False
+    return (isinstance(parts, list) and len(parts) == 4
+            and all(isinstance(part, str) and part for part in parts)
+            and matches_exclusion(config, *parts, transient=True))
+
+
 def snapshot(config, findings, previous, now):
     """Stable visible cards; bounded repeat history, recovery recorded only after valid coverage."""
     from catalog_collect import task_base
     tasks, runs = [], []
     state = dict(previous)
     budget = config.get('maxEventsPerCycle', 20)
+    registry = {identity(r['host'], r['scheduler'], r['scope'], r['unit']) for r in config.get('registry', [])}
     keys = sorted(set(findings) | set(previous))
     for key in keys:
         item = findings.get(key)
         old = previous.get(key)
+        excluded_execution = (old and old['finding']['kind'] == 'execution'
+                              and excludes_saved_execution(config, old, registry))
+        if excluded_execution and not old.get('executionOverflow'):
+            # Drop the old card and outbox before publishing any evidence or recovery.
+            state.pop(key)
+            old = None
+            if item is None:
+                continue
         saved = dict(old or {})
         saved['executionEvidence'] = {k: dict(v) for k,v in saved.get('executionEvidence', {}).items()}
         if old and old['finding']['kind'] == 'execution':
@@ -208,7 +246,7 @@ def snapshot(config, findings, previous, now):
         if saved['executionEvidence'] or saved.get('executionOverflow'):
             state[key] = saved
         if (item and item['kind'] == 'unregistered' and item.get('classificationUnknown')
-                and old and old['finding']['kind'] == 'execution'):
+                and old and old['finding']['kind'] == 'execution' and not excluded_execution):
             item = dict(old['finding'], unresolved=True)
         if item is None and old:
             if saved.get('executionOverflow'):
@@ -261,5 +299,8 @@ def snapshot(config, findings, previous, now):
                              startedAt=now, finishedAt=now, exitCode=1, summary=item['summary'], evidence='execution'))
             state[key] = dict(state.get(key, {}), active=True, lastEvent=now, finding=item)
             budget -= 1
-    return dict(source=dict(id=config['sourceId'], name=config['name'], staleAfterMs=config['staleAfterMs']),
-                observedAt=now, error=None, tasks=tasks, runs=runs), state
+    # The audit snapshot carries its own retained and resolved cards. Hide omitted
+    # cards from catalog listings while preserving their published history.
+    source = dict(id=config['sourceId'], name=config['name'], staleAfterMs=config['staleAfterMs'],
+                  taskIds=[task['id'] for task in tasks])
+    return dict(source=source, observedAt=now, error=None, tasks=tasks, runs=runs), state

@@ -60,6 +60,8 @@ class FakeBB:
             return {'schemaVersion': 1, 'scope': 'all-hosts-all-projects', 'lease': self.lease}
         if args[:2] == ('thread', 'list'):
             return copy.deepcopy(list(self.threads.values()))
+        if args[:3] == ('thread', 'background-tasks', 'list'):
+            return {'backgroundTasks':[]}
         thread = self.threads[args[2]]
         if args[1] == 'show':
             return {'thread': copy.deepcopy(thread)}
@@ -579,6 +581,203 @@ class GracefulMainTests(unittest.TestCase):
 
     def test_legacy_pool_is_refused_before_taking_a_hold(self):
         self.assertEqual(self.run_drain(legacy=True), [])
+
+
+
+class WarmUpdateTests(unittest.TestCase):
+    def simulate(self, fault=None, repeats=1):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / 'plugins' / upgrade.PLUGIN
+            data.mkdir(parents=True)
+            with contextlib.closing(upgrade.sqlite3.connect(data / 'data.db')) as db:
+                db.execute('create table fixture(value text)')
+            fake = FakeBB()
+            fake.threads['thread-a'].update(status='idle', providerId='acp-agy',
+                queuedMessageCount=0, activeBackgroundAgentCount=0, archivedAt=None, deletedAt=None,
+                runtime={'displayStatus':'idle'})
+            calls = []
+            target = ('1.0.1','b'*40)
+            state = dict(accepting=True, inFlight=0, accounts=[], routing={}, enabledAccountCount=0)
+            warm = dict(id='lease',sessionId='session',hostId='host',threadId='thread-a',
+                        projectId='project-a',environmentId='env-a',executorId='executor',state='active')
+            def bb(*args):
+                nonlocal reads, released
+                calls.append(args)
+                if args == ('status',):
+                    return {'dataDir':directory}
+                if args == ('pool','status'):
+                    return state
+                if args[:2] == ('plugin','config'):
+                    return {'values':{}}
+                if args == ('pool','native','status'):
+                    return {'leases':[] if released else [dict(id='lease',state='active')]}
+                if args[:3] == ('pool','native','warm-status'):
+                    self.assertEqual(fake.lease['owner'],fake.model_lease['owner'])
+                    self.assertEqual(args[3],fake.lease['owner'])
+                    reads += 1
+                    if released:
+                        return {'leases':[], 'verified':[] if fault=='no-proof' else ['lease']}
+                    row = warm.copy()
+                    if reads==2:
+                        if fault=='foreign': fake.lease['owner']='foreign'
+                        if fault=='model': fake.model_lease['owner']='foreign'
+                        if fault=='binding': row['sessionId']='other'
+                        if fault=='uncertain': row['state']='uncertain'
+                        if fault=='active': fake.threads['thread-a']['status']='active'
+                        if fault=='queued': fake.threads['thread-a']['queuedMessageCount']=1
+                        if fault=='background': fake.threads['thread-a']['activeBackgroundAgentCount']=1
+                    return {'leases':[row],'verified':[]}
+                if args[:3] == ('thread','background-tasks','list') and reads==2:
+                    if fault=='unknown-background': return {}
+                    if fault=='command': return {'backgroundTasks':[{}]}
+                if args[:2] == ('thread','stop'):
+                    self.assertEqual(fake.lease['owner'],fake.model_lease['owner'])
+                    released=True
+                if args[:3] == ('pool','maintenance','seal-upgrade'):
+                    self.assertTrue(released)
+                    fake.model_lease['upgrade']='sealed'
+                return fake(*args)
+            def run(*args, **kwargs):
+                nonlocal updated
+                self.assertEqual(args,('bb','plugin','update',upgrade.PLUGIN,'--yes'))
+                self.assertEqual(fake.model_lease['upgrade'],'sealed')
+                self.assertEqual(fake.lease['owner'],fake.model_lease['owner'])
+                self.assertTrue(released)
+                updated=True
+            def backup(*args):
+                if args[1].name=='preliminary':
+                    self.assertIsNone(fake.lease)
+                else:
+                    self.assertEqual(fake.model_lease['upgrade'],'sealed')
+                original(*args)
+            original=upgrade.backup_state
+            with contextlib.ExitStack() as stack:
+                def mock(obj,key,**kwargs):
+                    return stack.enter_context(patch.object(obj,key,**kwargs))
+                mock(upgrade,'bb',side_effect=bb)
+                mock(upgrade,'run',side_effect=run)
+                mock(upgrade,'installed',side_effect=lambda:{'version':'1.0.1' if updated else '1.0.0'})
+                mock(upgrade,'source_info',side_effect=lambda:{'history':[{'version':target[1] if updated else 'a'*40}]})
+                release=mock(upgrade,'release_target',return_value=target)
+                ci=mock(upgrade,'verify_ci')
+                mock(upgrade,'verify_selection',side_effect=upgrade.UpgradeError('selection changed') if fault=='selection' else None)
+                mock(upgrade,'backup_state',side_effect=backup)
+                mock(upgrade.sys,'argv',new=['upgrade','--pause-sessions','--stop-warm-native'])
+                mock(upgrade.time,'sleep',side_effect=AssertionError('unexpected wait'))
+                stack.enter_context(patch('pool_session_pause.running_threads',fake.running))
+                stack.enter_context(patch.dict(upgrade.os.environ,{'BB_SERVER_URL':'http://127.0.0.1'}))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                for _ in range(repeats):
+                    reads=0
+                    released=updated=False
+                    self.assertEqual(upgrade.main(), int(bool(fault)))
+                    self.assertEqual(updated, not fault)
+                self.assertEqual(release.call_count,repeats)
+                self.assertEqual(ci.call_count,repeats)
+            runs=list((root/'backups').glob('*-upgrade-*/started'))
+            self.assertEqual(len(runs),repeats)
+            for marker in runs:
+                folder=marker.parent
+                self.assertEqual(folder.stat().st_mode & 0o777,0o700)
+                self.assertTrue((folder/'inventory-before.json').exists())
+                self.assertTrue((folder/'preliminary'/'data.db').exists())
+                log=(folder/'update.log').read_text()
+                self.assertRegex(log,r'critical window [0-9]+\.[0-9]s')
+                if not fault:
+                    self.assertRegex(log,r'bb plugin update [0-9]+\.[0-9]s')
+            if fault not in ('selection','no-proof',None):
+                self.assertFalse(any(c[:2]==('thread','stop') for c in calls))
+            self.assertFalse(any(c[:2]==('thread','tell') for c in calls))
+            self.assertEqual(calls.count(('pool-maintenance','status'))>=1,True)
+
+    def test_previous_cli_requires_one_matched_release_with_stable_identity(self):
+        for fault in (None, 'silent', 'attested', 'host', 'session', 'busy', 'other-event'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                fake = FakeBB()
+                thread = fake.threads['thread-a']
+                thread.update(status='idle', providerId='acp-agy', queuedMessageCount=0,
+                              activeBackgroundAgentCount=0, archivedAt=None, deletedAt=None,
+                              runtime={'displayStatus':'idle'}, environment={'hostId':'host','id':'env-a'})
+                identity = dict(hostId='host', projectId='project-a', executorId='executor', accountId='account')
+                lease = dict(identity, id='lease', kind='task', state='active')
+                row = dict(hostId='host', leaseId='lease', executorId='executor', threadId=thread['id'],
+                           sessionId='session', kind='task', phase='active')
+                events = [dict(identity, event='active', at=i) for i in range(256)]
+                stopped = False
+                reads = 0
+
+                def bb(*args):
+                    nonlocal stopped, reads
+                    if args == ('pool','native','status'):
+                        reads += 1
+                        if reads == 2:
+                            if fault=='session': row['sessionId']='changed'
+                            if fault=='host': thread['environment']['hostId']='other'
+                            if fault=='busy': thread['queuedMessageCount']=1
+                        return dict(leases=[] if stopped else [lease], events=events.copy())
+                    if args == ('pool','native','leases'):
+                        return {'accounts':[dict(accountId='account', leases=[] if stopped else [row])]}
+                    if args[:2]==('thread','stop'):
+                        stopped=True
+                        if fault!='silent':
+                            events.pop(0)
+                            events.append(dict(identity, event='attested-stopped' if fault=='attested' else 'released'))
+                            if fault=='other-event': events[-1]['projectId']='other'
+                    return fake(*args)
+
+                pause=SessionPause(Path(directory)/'sessions.json', bb, lambda _:None, running=fake.running,
+                                   sleep=lambda _: (_ for _ in ()).throw(RuntimeError('unconfirmed')))
+                pause.acquire_hold()
+                pause.acquire_model_hold('acquire-upgrade')
+                with patch('pool_session_pause.thread_environment',return_value=thread):
+                    if fault:
+                        with self.assertRaises(RuntimeError):
+                            pause.stop_warm(legacy=True)
+                    else:
+                        pause.stop_warm(legacy=True)
+                        self.assertEqual(pause.state['warmStops'][0]['action'],'released')
+                self.assertEqual(stopped, fault not in ('host','session','busy'))
+                self.assertFalse(any(c[:3]==('pool','native','warm-status') for c in fake.calls))
+                self.assertEqual(pause.state['sessions'],[])
+
+    def test_release_ci_is_the_tag_push_and_never_a_main_run(self):
+        target = '1.0.1'
+        sha = 'a'*40
+        main = dict(head_branch='main',head_sha=sha,event='push',conclusion='success')
+        tag = dict(main,head_branch=upgrade.PREFIX+'v'+target)
+        for runs in ([main], [main,dict(tag,conclusion='failure'),tag], [dict(tag,event='pull_request')], [main,tag]):
+            with patch.object(upgrade.urllib.request,'urlopen',return_value=io.StringIO(json.dumps({'workflow_runs':runs}))):
+                if runs == [main,tag]:
+                    upgrade.verify_ci(target,sha)
+                else:
+                    with self.assertRaises(upgrade.UpgradeError):
+                        upgrade.verify_ci(target,sha)
+
+    def test_management_batch_renews_after_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key=Path(directory)/'fixture'
+            key.write_text('POOL_MANAGEMENT_KEY='+'x'*43)
+            key.chmod(0o600)
+            def rpc(method,payload):
+                return {'token':'temporary'} if method=='management.unlock' else None
+            with patch.object(upgrade,'management_rpc',side_effect=rpc) as grants, \
+                    patch.object(upgrade.subprocess,'run',return_value=upgrade.subprocess.CompletedProcess([],0,'{}')), \
+                    upgrade.grant_batch():
+                for _ in range(5):
+                    upgrade.managed_pool(['status'],key)
+                upgrade.revoke_batch()
+                upgrade.managed_pool(['status'],key)
+            self.assertEqual([c.args[0] for c in grants.call_args_list],['management.unlock','management.lock']*2)
+
+    def test_three_unique_warm_updates(self):
+        self.simulate(repeats=3)
+
+    def test_warm_races_and_missing_proof_fail_closed(self):
+        for fault in ('foreign','model','binding','uncertain','active','queued','background','command','unknown-background','no-proof','selection'):
+            with self.subTest(fault=fault):
+                self.simulate(fault)
 
 
 if __name__ == '__main__':

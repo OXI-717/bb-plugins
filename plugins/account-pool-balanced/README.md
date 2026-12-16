@@ -14,6 +14,17 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+## Included Cursor models
+
+For pooled `acp-oxi-cursor`, the standalone launcher limits model discovery and
+selection to the current profile's reported included models. Refresh the
+launcher separately on every client. A saved selection outside the list
+requires an explicit new choice. Local Cursor sessions are unchanged.
+
+See [Cursor routing and catalog configuration](docs/cursor-paths.md) for the
+optional exact-ID restriction and [read-only usage](docs/provider-budgets.md)
+for plan and billing details.
+
 ## Managed Antigravity quota
 
 Pooler refreshes native quota through each enrolled account's existing catalog
@@ -33,7 +44,29 @@ fixed failure category. Provider Usage shows only current windows.
 and threshold across plugin reloads. The optional BB Push Notifications plugin
 gets one best-effort notification per observation with newly crossed levels.
 Already recorded events remain deduplicated if shutdown or account disablement
-interrupts push delivery. This telemetry does not take part in admission or enable disabled executors.
+interrupts push delivery. These events never take part in admission or enable disabled executors.
+Executor choice uses one signal from them: while an account has a 90% event in a window
+that has not reset, a new native session prefers another executor that is permitted for the
+same host and project. If every candidate is under pressure, or only one exists, the usual
+order applies, so an alert never blocks work. The preference ends when the window resets.
+
+The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.
+Pooler asks each machine for that directory once, re-verifies it after ten minutes, and
+bounds the lookup to three seconds so it stays inside BB's five-second environment budget.
+
+# Disabled accounts
+
+A disabled account stays in Settings, where it can be enabled again or removed.
+Elsewhere it is neither polled nor shown. That covers Provider Usage, the read-only
+status, the diagnostics report, the budget endpoints for clients and the thread
+account picker. In the read-only status, a native account with no enabled executor
+is omitted unless it still holds a lease that needs recovery.
+
+# Grok routing default
+
+Until the routing switch for Grok is set explicitly, Grok routes through the pool only
+while an enabled Grok account exists. With no such account, the `acp-grok` environment
+is left untouched and no machine is asked for the isolated Grok directory.
 
 # Recovering a native lease
 
@@ -43,10 +76,52 @@ lease on its assigned host. A live process, missing identity, or unavailable
 host leaves the lease in place. The CLI returns JSON and exit code 2 when
 the lease is kept.
 
-Manual `attest-stopped --confirmed` still requires the existing operator
-grant. Replacing this override requires a verified BB owner signal or another
-explicit authorization capability. The general SDK client caller is not
-sufficient to authorize an override.
+The settings page also offers **Release without stop confirmation** for one
+uncertain lease. The dialog shows the account, lease ID, executor and host,
+caller, age and reason for keeping the lease. It warns that another session
+could start while the first is still running. **Releasing a lease does not
+stop a process.** An unreachable host may still be running the original job.
+
+Confirmation names one lease, its account and executor, and the revision
+shown in the dialog. Pooler refuses active, queued, missing, mismatched and
+changed leases. It repeats the ordinary host check where possible. If the
+host proves a stop, Pooler reports an ordinary verified release.
+
+For an emergency release, Pooler checks again inside the serialized write.
+It keeps the lease during the first 60 seconds after startup or owner contact,
+while the deadline is in the future, and during an unlock, diagnostic or
+concurrent host check. A local host reply of `stopped: false` can mean a live
+process. Pooler blocks on that reply and on an external host reporting a live
+controller, active or substituted unit, or populated cgroup. These signals
+remain in memory for five minutes even if the next check cannot reach the host.
+If none of these protections apply, confirmation frees only the selected lease.
+
+## Executor access and client trust
+
+Open **Who can start work** on an executor to edit its task and model catalog
+caller lists. Review additions and removals before saving. The server checks
+the executor revision and refuses changes while it has active, queued or
+uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
+
+Both actions use the BB client boundary. Any program with BB client RPC
+access can make the same calls as the settings page without a key or grant.
+Pooler requires explicit client attribution for `native.leaseDetail`,
+`native.releaseUncertain`, `native.executorCallers` and `native.updateCallers`.
+Plugin callers and `management.call` cannot invoke these methods.
+
+The CLI still requires an operator grant for manual attestation, executor
+configuration and the full status snapshot. Existing read-only summaries
+and verified stop checks remain available. Egress declarations, proxy
+registration, prepared-native unlock and external credentials retain their
+existing controls.
+
+Emergency releases and caller edits are logged with bounded metadata and
+recorded in `managementAudit` in the operator's `bb pool native status --json`
+snapshot. The trail holds up to 64 entries for 14 days within 96 KiB.
+`origin: "bb-client"` identifies the access path. Application refusals are
+logged with their reason code. A failed trail write leaves the stored action
+in effect and is retried on the next write. Verified releases use the usual
+lease event history.
 
 # Optional automatic prepared-native unlock
 
@@ -64,7 +139,8 @@ The finite operation uses a deadline at most 25 seconds and no later than the
 issuing lease. Polling cannot extend that operation deadline. No retry or fallback
 is performed. `unlock-cancel`, RPC loss, expiry and restart retain an uncertain
 slot when cleanup cannot be proven. A caller's `stopped: true` alone cannot release
-an unconfirmed operation. Existing operator attestation remains the recovery path.
+an unconfirmed operation. Operator attestation, or the release without confirmation
+described above once the unlock is no longer running, remains the recovery path.
 BB must support verified plugin RPC caller and abort context (0.48.1+); otherwise
 this optional RPC refuses. See [Oxi Op's fixed mapping and limits](../oxi-op/README.md#prepared-native-tasks-optional-linux-default-off).
 This source path does not activate prepared isolation or prove a live provider.

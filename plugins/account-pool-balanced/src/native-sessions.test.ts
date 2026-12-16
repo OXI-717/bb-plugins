@@ -429,9 +429,10 @@ describe('official native session admission',()=>{
     expect(await sessions.uncertainLeases()).toHaveLength(1);
     const other=await sessions.request(catalog,{...acquire(),kind:'catalog',catalogProcess:{...process,groupId:5678}});
     const verified=vi.fn(async()=>true);
-    expect(await sessions.checkStopped(other.leaseId!,verified)).toEqual({state:'kept'});
+    expect(await sessions.checkStopped(other.leaseId!,verified)).toEqual({state:'kept',reason:'lease-active'});
     expect(verified).not.toHaveBeenCalled();
-    expect(await sessions.checkStopped(tracked.leaseId!,async()=>false)).toEqual({state:'kept'});
+    expect(await sessions.checkStopped(tracked.leaseId!,async()=>false)).toEqual({state:'kept',reason:'stop-unconfirmed'});
+    expect(await sessions.checkStopped(tracked.leaseId!,async()=>{throw new Error('offline')})).toEqual({state:'kept',reason:'host-unavailable'});
     expect(await sessions.checkStopped(tracked.leaseId!,verified)).toEqual({state:'released'});
     expect(verified).toHaveBeenCalledExactlyOnceWith(executor.hostId,process);
     expect(await sessions.checkStopped(tracked.leaseId!,verified)).toEqual({state:'absent'});
@@ -1028,4 +1029,58 @@ describe('task process reconciliation',()=>{
     expect(checked).toEqual([]);
     expect(await restarted.uncertainLeases()).toEqual([expect.objectContaining({leaseId:lease.leaseId})]);
   });
+});
+
+it('requires a released lease and proof from its exact host process before a warm stop is confirmed',async()=>{
+  const {sessions}=await fixture();
+  const process={unit:'oxi-agy-'+'a'.repeat(32)+'.service',bootId:randomUUID(),pidNamespace:'pid:[123]',controllerPid:42};
+  const active=await sessions.request(caller,acquire(),undefined,process);
+  const verify=vi.fn(async()=>false);
+  const owner=randomUUID();
+  const before=await sessions.warmStatus(owner,verify);
+  expect(before.leases[0]).toMatchObject({id:active.leaseId,threadId:caller.threadId});
+  expect(before.verified).toEqual([]);
+  expect(verify).not.toHaveBeenCalled();
+  await sessions.request(caller,release(active.leaseId!));
+  expect((await sessions.warmStatus(owner,verify)).verified).toEqual([]);
+  expect(verify).toHaveBeenCalledWith(caller.hostId,process);
+  verify.mockResolvedValue(true);
+  expect((await sessions.warmStatus(owner,verify)).verified).toEqual([active.leaseId]);
+  expect((await sessions.warmStatus(randomUUID(),verify)).verified).toEqual([]);
+});
+
+it('demotes an account under quota pressure while another executor can serve, never blocking the only one',async()=>{
+  const {sessions}=await fixture();
+  const pressured=new Set<string>();
+  sessions.setQuotaPressure(accountId=>pressured.has(accountId));
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  pressured.add('subscription-one');
+  // A single executor is never blocked by quota pressure.
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  await sessions.configure({...executor,id:'second',accountId:'subscription-two',catalogCallerIds:['catalog-two']});
+  await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
+  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
+  pressured.clear();
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  expect(await sessions.catalogExecutorFor('mac')).toBe('mac-official');
+  pressured.add('subscription-one');
+  expect(await sessions.executorFor(caller)).toBe('second');
+  expect(await sessions.catalogExecutorFor('mac')).toBe('second');
+  // Both under pressure: the explicit preference applies again.
+  pressured.add('subscription-two');
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  // The window reset clears the pressure and restores the preferred account.
+  pressured.clear();
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+});
+
+it('falls back to the usual choice when quota pressure leaves only tied executors',async()=>{
+  const {sessions}=await fixture();
+  await sessions.configure({...executor,id:'second',accountId:'subscription-two'});
+  await sessions.configure({...executor,id:'third',accountId:'subscription-three'});
+  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
+  // Two unpressured executors remain without a tie-breaker: pressure must not make the provider unavailable.
+  sessions.setQuotaPressure(accountId=>accountId==='subscription-one');
+  expect(await sessions.executorFor(caller)).toBe('mac-official');
 });

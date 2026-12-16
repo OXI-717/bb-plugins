@@ -1,0 +1,29 @@
+# Changelog
+
+## 0.1.7
+
+The orchestrator's starting prompt no longer assumes a single level under a conductor. It describes both ways of working: under a parent conductor, taking tasks from it and reporting back with verifiable results, or on its own, working directly with the owner in plain language and asking questions through a choice card. The shared duties stay the same in both modes.
+
+The header role menu locks role changes while a role prompt is being sent, including **Назначить … и отправить промпт**, so reopening the menu mid-send can no longer change the role in parallel.
+
+## 0.1.6
+
+Threads now have three roles: **Обычная**, **Оркестратор** and **Дирижёр**. The thread header's compact role menu replaces the **Дирижёр** toggle; choosing a role never sends a message. An orchestrator's machine mark is a calm teal, `light-dark(#0d9488, #2dd4bf)`, with a hub-and-nodes glyph when no machine mark applies; conductors keep the blue and the crown. A failed thread keeps the destructive red with a dot in its role colour.
+
+The same menu sends a role's short, generic starting prompt into the thread in one click, optionally assigning the role first. It refuses archived, deleted, running and offline threads, bounds each call to 15 seconds, ignores double clicks and confirms with a toast.
+
+`bb oxi-thread-list role list|set|unset` and the `listRoles`/`setRole` RPC methods manage roles. Existing conductors stay in `conductors:v1` unchanged, orchestrators use the new `orchestrators:v1` key, and the `conductor list|set|unset` commands and RPC methods keep their 0.1.5 behaviour; `conductor unset` leaves an orchestrator unchanged.
+
+## 0.1.5
+
+The conductor highlight in the list and the header **Дирижёр** toggle accent switched from amber to a calm blue, `light-dark(#2563eb, #60a5fa)`, so a conductor stays distinct from red error marks. A failed conductor still keeps the destructive red with a small blue dot.
+
+## 0.1.4
+
+Threads can be marked as conductors from the thread header's **Дирижёр** toggle or `bb oxi-thread-list conductor set|unset`. A conductor's machine mark turns amber in the list; failures keep their red. Marks are stored in one key and update every window in realtime.
+
+A stuck session can be recovered with **Перезапустить сессию** from the row menu, the context menu or the thread header menu. After confirmation it stops the thread, waits up to 12 seconds for it to settle, then clears the model context; a thread that does not settle is never cleared. Children, history and bindings stay unchanged, and an optional recovery prompt is off by default.
+
+## 0.1.3
+
+A failed sidebar section can now be retried while sibling sections remain usable. Threads without machine metadata remain readable during refresh. BB retains its built-in thread list fallback for root failures.

@@ -1,4 +1,5 @@
 import {isLinuxTaskProcessStopped} from './native-linux-task-process.js';
+import {inspectExternalTask} from './native-external-task.js';
 import {isNativeCatalogProcessStopped} from './native-catalog-process.js';
 import {collectNativeQuota} from './native-quota-host.js';
 import {nativeProbeCapabilities,runNativeProbe} from './native-probe-host.js';
@@ -12,6 +13,7 @@ export default experimental_defineHostEntry({contract:browserHostContract,handle
  nativeQuota:async(input,context)=>collectNativeQuota(input,context.signal),
  linuxTaskProcessStatus:async input=>({stopped:await isLinuxTaskProcessStopped(input)}),
  catalogProcessStatus:async input=>({stopped:await isNativeCatalogProcessStopped(input)}),
+ externalTaskStatus:async input=>inspectExternalTask(input),
  grokHome:async(_input,context)=>({path:await ensureGrokAcpHome(context.experimental_paths.dataDir)}),
  open:async(input,context)=>{context.signal.throwIfAborted();return browser.open(input,context.signal);},
  list:async(input,context)=>{context.signal.throwIfAborted();return browser.list(input);},

@@ -36,11 +36,11 @@ describe("AccountStore", () => {
     const host=createFakePluginHost({pluginId:'account-pool',dataDir:dir});
     cleanups.push(async()=>{await host.harness.lifecycle.dispose();await fs.rm(dir,{recursive:true,force:true});});
     const store=new AccountStore(host.bb.storage.kv,path.join(dir,'secrets'));
-    const a=await store.addDraft({label:'Team subscription',email:'fixture@example.com',priority:8});
+    const a=await store.addDraft({provider:'claude',label:'Team subscription',email:'fixture@example.com',priority:8});
     expect(a).toMatchObject({enabled:false,draft:true,provider:'claude',kind:'oauth'});
     await expect(fs.stat(path.join(dir,'secrets'))).rejects.toThrow();
     await expect(store.setEnabled(a.id,true)).rejects.toThrow('вход');
-    await expect(store.addDraft({label:'duplicate',email:'FIXTURE@example.com',priority:9})).rejects.toThrow('уже');
+    await expect(store.addDraft({provider:'claude',label:'duplicate',email:'FIXTURE@example.com',priority:9})).rejects.toThrow('уже');
     const identity={email:'wrong@example.com',accountUuid:'00000000-0000-4000-8000-000000000001',subscriptionType:null,rateLimitTier:null};
     const secret={kind:'oauth' as const,accessToken:'synthetic-access',refreshToken:'synthetic-refresh',expiresAt:null};
     await expect(store.replaceClaudeAuthorization(a.id,identity,secret)).rejects.toThrow('другой');
@@ -48,6 +48,49 @@ describe("AccountStore", () => {
     expect(result).toMatchObject({id:a.id,label:a.label,priority:8,enabled:false});
     expect(result.draft).toBeUndefined();expect(await store.readSecret(a.id)).toEqual(secret);
     expect((await store.setEnabled(a.id,true))?.enabled).toBe(true);
+  });
+
+  it('creates Codex drafts per provider and authorizes them only for the expected, unclaimed identity',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'pool-codex-draft-'));
+    const host=createFakePluginHost({pluginId:'account-pool',dataDir:dir});
+    cleanups.push(async()=>{await host.harness.lifecycle.dispose();await fs.rm(dir,{recursive:true,force:true});});
+    const store=new AccountStore(host.bb.storage.kv,path.join(dir,'secrets'));
+    const claude=await store.addDraft({provider:'claude',label:'Claude mailbox',email:'shared@example.test',priority:5});
+    const draft=await store.addDraft({provider:'codex',label:'Prepared Codex',email:'Shared@example.test',priority:7});
+    expect(draft).toMatchObject({provider:'codex',kind:'oauth',draft:true,enabled:false,email:'Shared@example.test'});
+    expect(draft.codexAccountId).toBeUndefined();
+    await expect(store.addDraft({provider:'codex',label:'again',email:'shared@EXAMPLE.test',priority:1})).rejects.toThrow('Codex уже');
+    await expect(store.setEnabled(draft.id,true)).rejects.toThrow('вход');
+    await expect(fs.stat(path.join(dir,'secrets'))).rejects.toThrow();
+    const secret={kind:'oauth' as const,accessToken:'synthetic-access',refreshToken:'synthetic-refresh',idToken:'synthetic-id',expiresAt:null};
+    await expect(store.replaceCodexAuthorization(claude.id,'workspace-1',secret,{email:'shared@example.test'})).rejects.toThrow('Codex OAuth account no longer exists');
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-1',secret,{email:'other@example.test'})).rejects.toThrow('другой');
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-1',secret,{email:null})).rejects.toThrow('другой');
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-1',secret)).rejects.toThrow('другой');
+    await expect(store.readSecret(draft.id)).rejects.toThrow();
+    const existing=await store.add({provider:'codex',kind:'oauth',label:'Existing',email:'shared@example.test',accountUuid:null,codexAccountId:'workspace-taken',subscriptionType:null,rateLimitTier:null,enabled:true,priority:1},{...secret,accessToken:'existing-access'});
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-taken',secret,{email:'shared@example.test'})).rejects.toThrow('уже добавлен');
+    expect(await store.get(draft.id)).toMatchObject({draft:true,enabled:false});
+    const authorized=await store.replaceCodexAuthorization(draft.id,'workspace-1',secret,{email:'shared@example.test'});
+    expect(authorized).toMatchObject({id:draft.id,provider:'codex',label:'Prepared Codex',priority:7,enabled:false,email:'shared@example.test',codexAccountId:'workspace-1'});
+    expect(authorized.draft).toBeUndefined();
+    expect(await store.readSecret(draft.id)).toEqual(secret);
+    expect(await store.readSecret(existing.id)).toMatchObject({accessToken:'existing-access'});
+    expect(await store.get(claude.id)).toMatchObject({provider:'claude',draft:true,enabled:false});
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-2',secret,{email:'shared@example.test'})).rejects.toThrow('different ChatGPT account');
+    expect((await store.setEnabled(draft.id,true))?.enabled).toBe(true);
+  });
+
+  it('never reports a persisted draft as enabled',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'pool-draft-invariant-'));
+    const host=createFakePluginHost({pluginId:'account-pool',dataDir:dir});
+    cleanups.push(async()=>{await host.harness.lifecycle.dispose();await fs.rm(dir,{recursive:true,force:true});});
+    const store=new AccountStore(host.bb.storage.kv,path.join(dir,'secrets'));
+    const draft=await store.addDraft({provider:'codex',label:'Prepared',email:'prepared@example.test',priority:1});
+    const stored=await host.bb.storage.kv.get('accounts:v1') as Array<Record<string,unknown>>;
+    await host.bb.storage.kv.set('accounts:v1',stored.map(item=>({...item,enabled:true})));
+    expect(await store.get(draft.id)).toMatchObject({draft:true,enabled:false});
+    expect((await store.list()).filter(item=>item.enabled)).toEqual([]);
   });
 
   it("restores previous authorization when reauthorization metadata cannot be persisted", async () => {
@@ -67,6 +110,27 @@ describe("AccountStore", () => {
       {...previous,accessToken:'new-access',refreshToken:'new-refresh'})).rejects.toThrow('metadata storage failed');
     expect(await store.readSecret(account.id)).toEqual(previous);
     expect(await store.get(account.id)).toEqual(account);
+  });
+  it("leaves a Codex draft without a secret when its first authorization metadata cannot be persisted", async () => {
+    const dataDir=await mkdtemp(path.join(tmpdir(),'bb-account-store-'));
+    const host=createFakePluginHost({pluginId:'account-pool',dataDir});
+    cleanups.push(async()=>{await host.harness.lifecycle.dispose();await fs.rm(dataDir,{recursive:true,force:true});});
+    const kv=host.bb.storage.kv;let rejectWrite=false;
+    const store=new AccountStore({
+      get:key=>kv.get(key),delete:key=>kv.delete(key),list:prefix=>kv.list(prefix),
+      set:async(key,value)=>{if(rejectWrite&&key==='accounts:v1')throw new Error('metadata storage failed');await kv.set(key,value);},
+    },path.join(dataDir,'secrets'));
+    const draft=await store.addDraft({provider:'codex',label:'Prepared',email:'prepared@example.test',priority:3});
+    rejectWrite=true;
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-1',
+      {kind:'oauth',accessToken:'new-access',refreshToken:'new-refresh',idToken:'new-id',expiresAt:null},{email:'prepared@example.test'}))
+      .rejects.toThrow('metadata storage failed');
+    await expect(store.readSecret(draft.id)).rejects.toThrow();
+    expect(await store.get(draft.id)).toEqual(draft);
+    rejectWrite=false;
+    await expect(store.replaceCodexAuthorization(draft.id,'workspace-1',
+      {kind:'oauth',accessToken:'new-access',refreshToken:'new-refresh',idToken:'new-id',expiresAt:null},{email:'prepared@example.test'}))
+      .resolves.toMatchObject({id:draft.id,enabled:false,codexAccountId:'workspace-1'});
   });
   it("loads account metadata written before account UUIDs were stored", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));

@@ -238,7 +238,7 @@ function renderMachineMode(
           ...thread,
           host:
             thread.host !== null && thread.host.id in hosts
-              ? { id: thread.host.id, name: hosts[thread.host.id] ?? "" }
+              ? { ...thread.host, name: hosts[thread.host.id] ?? "" }
               : null,
         })),
       },

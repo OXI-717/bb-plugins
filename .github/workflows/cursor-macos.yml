@@ -1,0 +1,46 @@
+name: Cursor gateway on macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      cursor: ${{ steps.select.outputs.cursor }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: select
+        run: python3 scripts/ci_plan.py
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          DIFF_HEAD: ${{ github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+
+  cursor-gateway-macos:
+    needs: select
+    if: needs.select.outputs.cursor == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test Cursor gateway with a synthetic local CLI
+        run: python3 -m unittest discover -s scripts -p test_cursor_route.py -v

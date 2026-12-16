@@ -29,6 +29,130 @@ class TransientTests(unittest.TestCase):
     def evaluate(self):
         return evaluate(self.config, {'worker': self.inventory}, {}, 1000)
 
+    def transient_exclusion(self, **changes):
+        return dict(host='worker', scheduler='systemd', scope='system',
+                    prefixes=['sample.'], reason='Ephemeral test jobs', transientOnly=True) | changes
+
+    def test_matching_transient_exclusion_suppresses_execution(self):
+        for selector in (dict(prefixes=['sample.']), dict(prefixes=[], units=['sample.service'])):
+            with self.subTest(selector=selector):
+                self.config['exclusions'] = [self.transient_exclusion(**selector)]
+                findings = self.evaluate()
+                result, state = snapshot(self.config, findings, {}, 1000)
+                self.assertEqual(findings, {})
+                self.assertEqual(result['tasks'], [])
+                self.assertEqual(result['runs'], [])
+                self.assertEqual(state, {})
+
+    def test_transient_exclusion_requires_positive_evidence(self):
+        self.config['exclusions'] = [self.transient_exclusion()]
+        observations = [row(metadata(**changes)) for changes in (
+            dict(Transient='no'), dict(Restart='always'), dict(TriggeredBy='sample.timer'),
+            dict(InvocationID=''), dict(LoadState='not-found'),
+        )]
+        missing = row()
+        del missing['systemd']
+        for observation in [*observations, missing]:
+            with self.subTest(observation=observation):
+                self.inventory['observations'] = [observation]
+                self.assertEqual([f['kind'] for f in self.evaluate().values()], ['unregistered'])
+
+    def test_malformed_transient_flag_does_not_become_an_ordinary_exclusion(self):
+        self.config['exclusions'] = [self.transient_exclusion(transientOnly='true')]
+        self.inventory['observations'] = [row(metadata(Transient='no'))]
+        self.assertEqual([f['kind'] for f in self.evaluate().values()], ['unregistered'])
+
+    def test_transient_exclusion_does_not_resolve_unregistered_during_coverage_loss(self):
+        self.inventory['observations'] = [row(metadata(Transient='no'))]
+        _, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+        self.config['exclusions'] = [self.transient_exclusion()]
+        findings = evaluate(self.config, {}, {}, 1001)
+        result, state = snapshot(self.config, findings, previous, 1001)
+        self.assertEqual([r['status'] for r in result['runs']], ['failed'])
+        self.assertTrue(all(state[key]['active'] for key in previous))
+
+    def test_nonmatching_and_ordinary_exclusions_keep_execution_evidence(self):
+        for rule in (self.transient_exclusion(prefixes=['other-']),
+                     self.transient_exclusion(transientOnly=False)):
+            with self.subTest(rule=rule):
+                self.config['exclusions'] = [rule]
+                findings = self.evaluate()
+                self.assertEqual([f['kind'] for f in findings.values()], ['execution'])
+                result, state = snapshot(self.config, findings, {}, 1000)
+                retained, _ = snapshot(self.config, {}, state, 1001)
+                self.assertEqual([r['exitCode'] for r in result['runs']], [70])
+                self.assertEqual(retained['tasks'][0]['state'], 'failed')
+                self.assertEqual(retained['runs'], [])
+
+    def test_saved_execution_is_removed_without_publishing_runs(self):
+        for budget in (0, 1):
+            with self.subTest(budget=budget):
+                self.config.update(exclusions=[], maxEventsPerCycle=budget)
+                _, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+                original = copy.deepcopy(previous)
+                self.config.update(exclusions=[self.transient_exclusion()], maxEventsPerCycle=1)
+                result, state = snapshot(self.config, {}, previous, 1001)
+                self.assertEqual(result['tasks'], [])
+                self.assertEqual(result['runs'], [])
+                self.assertEqual(state, {})
+                self.assertEqual(previous, original)
+
+    def test_saved_execution_does_not_hide_new_unregistered_finding(self):
+        self.config['maxEventsPerCycle'] = 0
+        _, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+        self.config.update(exclusions=[self.transient_exclusion()], maxEventsPerCycle=1)
+        del self.inventory['observations'][0]['systemd']
+        result, state = snapshot(self.config, self.evaluate(), previous, 1001)
+        self.assertEqual(result['tasks'][0]['scheduler'], 'inventory-audit')
+        self.assertEqual([r['exitCode'] for r in result['runs']], [1])
+        self.assertEqual(next(iter(state.values()))['finding']['kind'], 'unregistered')
+        self.assertFalse(next(iter(state.values())).get('executionEvidence'))
+
+    def test_saved_execution_overflow_survives_exclusion(self):
+        first, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+        key = first['tasks'][0]['id']
+        previous[key]['executionOverflow'] = True
+        self.config['exclusions'] = [self.transient_exclusion()]
+        result, state = snapshot(self.config, self.evaluate(), previous, 1001)
+        self.assertEqual(result['tasks'][0]['state'], 'blocked')
+        self.assertIn('overflow', result['tasks'][0]['description'].lower())
+        self.assertTrue(state[key]['executionOverflow'])
+        self.assertEqual(result['runs'], [])
+
+    def test_registry_takes_precedence_over_transient_exclusion(self):
+        first, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+        self.config['exclusions'] = [self.transient_exclusion()]
+        for expected in (False, True):
+            with self.subTest(expected=expected):
+                self.config['registry'] = [dict(host='worker', scheduler='systemd', scope='system',
+                                                unit='sample.service', expectedPresent=expected)]
+                self.inventory['observations'] = [row()]
+                findings = self.evaluate()
+                self.assertEqual([f['kind'] for f in findings.values()], ['noncompliant'])
+                self.inventory['observations'] = []
+                findings = self.evaluate()
+                self.assertEqual([f['kind'] for f in findings.values()], ['missing-required'] if expected else [])
+                result, state = snapshot(self.config, findings, previous, 1001)
+                self.assertIn(first['tasks'][0]['id'], state)
+                self.assertTrue(any(t['scheduler'] == 'systemd' for t in result['tasks']))
+
+    def test_invalid_transient_exclusion_preserves_execution(self):
+        rules = [self.transient_exclusion(**changes) for changes in (
+            dict(reason='   '), dict(host='other'), dict(scope='user'), dict(scheduler='cron'),
+            dict(prefixes=[]), dict(prefixes=['']), dict(prefixes='sample.'),
+        )]
+        missing_reason = self.transient_exclusion()
+        del missing_reason['reason']
+        for rule in [*rules, missing_reason]:
+            with self.subTest(rule=rule):
+                self.config['exclusions'] = []
+                _, previous = snapshot(self.config, self.evaluate(), {}, 1000)
+                self.config['exclusions'] = [rule]
+                self.assertEqual([f['kind'] for f in self.evaluate().values()], ['execution'])
+                result, state = snapshot(self.config, {}, previous, 1001)
+                self.assertEqual(result['tasks'][0]['state'], 'failed')
+                self.assertEqual(set(state), set(previous))
+
     def test_metadata_allowlist_and_command_bound(self):
         calls = []
         def run(argv):

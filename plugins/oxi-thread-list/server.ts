@@ -20,6 +20,29 @@ import {
   type PreferenceValue,
   type PreferenceValues,
 } from "./shared/preferences.js";
+import {
+  CONDUCTORS_CHANGED_CHANNEL,
+  CONDUCTORS_KV_KEY,
+  CONDUCTORS_MAX_COUNT,
+  normalizeConductorIds,
+  parseStoredConductors,
+  threadIdSchema,
+} from "./shared/conductors.js";
+import {
+  assignedThreadRoleSchema,
+  isThreadRole,
+  ORCHESTRATORS_KV_KEY,
+  roleMapFromLists,
+  rolesRecord,
+  THREAD_ROLE_MAX_COUNT,
+  THREAD_ROLES,
+  THREAD_ROLES_CHANGED_CHANNEL,
+  threadIdsWithRole,
+  threadRoleSchema,
+  type AssignedThreadRole,
+  type ThreadRole,
+  type ThreadRoleMap,
+} from "./shared/thread-roles.js";
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -54,6 +77,54 @@ export const threadListRpcContract = defineRpcContract({
   resetPreference: {
     input: z.object({ key: preferenceKeySchema }).strict(),
     output: z.object({ key: preferenceKeySchema, value: z.unknown() }).strict(),
+  },
+  listConductors: {
+    input: z.null(),
+    output: z.object({ threadIds: z.array(z.string()) }).strict(),
+  },
+  setConductor: {
+    input: z
+      .object({
+        threadId: threadIdSchema,
+        conductor: z.boolean(),
+        origin: z.string().min(1).optional(),
+      })
+      .strict(),
+    output: z
+      .object({
+        threadId: z.string(),
+        conductor: z.boolean(),
+        threadIds: z.array(z.string()),
+      })
+      .strict(),
+  },
+  listRoles: {
+    input: z
+      .object({ role: assignedThreadRoleSchema.optional() })
+      .strict()
+      .nullable(),
+    output: z
+      .object({
+        roles: z.record(z.string(), assignedThreadRoleSchema),
+        threadIds: z.array(z.string()),
+      })
+      .strict(),
+  },
+  setRole: {
+    input: z
+      .object({
+        threadId: threadIdSchema,
+        role: threadRoleSchema,
+        origin: z.string().min(1).optional(),
+      })
+      .strict(),
+    output: z
+      .object({
+        threadId: z.string(),
+        role: threadRoleSchema,
+        roles: z.record(z.string(), assignedThreadRoleSchema),
+      })
+      .strict(),
   },
 });
 
@@ -117,6 +188,165 @@ export function createPreferenceStore(bb: BbPluginApi) {
   }
 
   return { read, readAll, write, reset };
+}
+
+export class ThreadRoleLimitError extends Error {
+  constructor(readonly role: AssignedThreadRole) {
+    super(`At most ${THREAD_ROLE_MAX_COUNT} ${role} threads can be marked`);
+    this.name = "ThreadRoleLimitError";
+  }
+}
+
+/** Kept for callers of 0.1.5; the conductor variant of the role limit. */
+export class ConductorLimitError extends ThreadRoleLimitError {
+  constructor() {
+    super("conductor");
+    this.name = "ConductorLimitError";
+  }
+}
+
+interface StoredRoleLists {
+  conductors: string[];
+  orchestrators: string[];
+}
+
+/**
+ * Thread roles live in one KV key per role (see shared/thread-roles.ts), so
+ * the sidebar reads them with one call and every change broadcasts the whole
+ * map. Writes run one at a time: each is a read-modify-write of those keys.
+ */
+export function createThreadRoleStore(bb: BbPluginApi) {
+  let queue: Promise<unknown> = Promise.resolve();
+
+  function serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = queue.then(task, task);
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async function readList(key: string, role: AssignedThreadRole): Promise<string[]> {
+    const parsed = parseStoredConductors(await bb.storage.kv.get<unknown>(key));
+    if (!parsed.valid) {
+      bb.log.warn(
+        `stored ${role} threads are invalid (${parsed.message}); keeping the valid ids`,
+      );
+    }
+    return parsed.threadIds;
+  }
+
+  async function readLists(): Promise<StoredRoleLists> {
+    const [conductors, orchestrators] = await Promise.all([
+      readList(CONDUCTORS_KV_KEY, "conductor"),
+      readList(ORCHESTRATORS_KV_KEY, "orchestrator"),
+    ]);
+    return { conductors, orchestrators };
+  }
+
+  async function roles(): Promise<ThreadRoleMap> {
+    const lists = await readLists();
+    return roleMapFromLists(lists.conductors, lists.orchestrators);
+  }
+
+  async function writeList(
+    key: string,
+    current: string[],
+    next: string[],
+  ): Promise<void> {
+    if (
+      current.length !== next.length ||
+      current.some((threadId, index) => threadId !== next[index])
+    ) {
+      await bb.storage.kv.set(key, next);
+    }
+  }
+
+  /**
+   * Change one thread's role. `decide` sees the current role inside the write
+   * queue, so a conditional change (the legacy conductor unset) cannot race.
+   */
+  function update(
+    threadId: string,
+    decide: (current: ThreadRole) => ThreadRole,
+    origin: string | null,
+  ): Promise<ThreadRoleMap> {
+    const id = threadIdSchema.parse(threadId);
+    return serialize(async () => {
+      const lists = await readLists();
+      const current =
+        roleMapFromLists(lists.conductors, lists.orchestrators).get(id) ?? "none";
+      const role = decide(current);
+      const without = (ids: string[]) => ids.filter((candidate) => candidate !== id);
+      const next: StoredRoleLists = {
+        conductors: without(lists.conductors),
+        orchestrators: without(lists.orchestrators),
+      };
+      if (role !== "none") {
+        const target = role === "conductor" ? next.conductors : next.orchestrators;
+        const before = role === "conductor" ? lists.conductors : lists.orchestrators;
+        if (!before.includes(id) && before.length >= THREAD_ROLE_MAX_COUNT) {
+          throw role === "conductor"
+            ? new ConductorLimitError()
+            : new ThreadRoleLimitError(role);
+        }
+        const added = normalizeConductorIds([...target, id]);
+        if (role === "conductor") next.conductors = added;
+        else next.orchestrators = added;
+      }
+      // Add before removing: an interrupted move leaves the id in both lists,
+      // which reads as a conductor, never as a lost mark.
+      const writes: [string, string[], string[]][] = [
+        [CONDUCTORS_KV_KEY, lists.conductors, next.conductors],
+        [ORCHESTRATORS_KV_KEY, lists.orchestrators, next.orchestrators],
+      ];
+      if (role === "orchestrator") writes.reverse();
+      for (const [key, before, after] of writes) await writeList(key, before, after);
+
+      const roles = roleMapFromLists(next.conductors, next.orchestrators);
+      // Publish idempotent writes too: each request's signal, in order, lets
+      // windows tell their own write from newer ones.
+      bb.realtime.publish(THREAD_ROLES_CHANGED_CHANNEL, {
+        roles: rolesRecord(roles),
+        origin,
+      });
+      bb.realtime.publish(CONDUCTORS_CHANGED_CHANNEL, {
+        threadIds: next.conductors,
+        origin,
+      });
+      return roles;
+    });
+  }
+
+  function setRole(
+    threadId: string,
+    role: ThreadRole,
+    origin: string | null,
+  ): Promise<ThreadRoleMap> {
+    return update(threadId, () => role, origin);
+  }
+
+  /**
+   * The 0.1.5 conductor switch: marking makes the thread a conductor;
+   * unmarking clears only a conductor role and leaves an orchestrator as is.
+   */
+  async function setConductor(
+    threadId: string,
+    conductor: boolean,
+    origin: string | null,
+  ): Promise<string[]> {
+    const roles = await update(
+      threadId,
+      (current) =>
+        conductor ? "conductor" : current === "conductor" ? "none" : current,
+      origin,
+    );
+    return threadIdsWithRole(roles, "conductor");
+  }
+
+  async function listConductors(): Promise<string[]> {
+    return readList(CONDUCTORS_KV_KEY, "conductor");
+  }
+
+  return { roles, setRole, setConductor, listConductors };
 }
 
 export class PreferenceValidationError extends Error {
@@ -214,6 +444,38 @@ function requireCliPreferenceKey(raw: string): PreferenceKey {
   });
 }
 
+function requireCliRole(raw: string): ThreadRole {
+  if (isThreadRole(raw)) return raw;
+  throw new PluginCliError(`Unknown role: ${JSON.stringify(raw)}`, {
+    code: "invalid_role",
+    hint: `Roles: ${THREAD_ROLES.join(", ")}.`,
+  });
+}
+
+function describeRole(threadId: string, role: ThreadRole): string {
+  if (role === "none") return `${threadId} has no role.`;
+  return `${threadId} is ${role === "orchestrator" ? "an" : "a"} ${role} thread.`;
+}
+
+function rethrowRoleLimit(error: unknown, code: string): never {
+  if (error instanceof ThreadRoleLimitError) {
+    throw new PluginCliError(error.message, {
+      code,
+      hint: `Unset ${error.role} threads you no longer need.`,
+    });
+  }
+  throw error;
+}
+
+function requireCliThreadId(raw: string): string {
+  const parsed = threadIdSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  throw new PluginCliError(`Invalid thread id: ${JSON.stringify(raw)}`, {
+    code: "invalid_thread_id",
+    hint: "Pass a thread id such as the one shown by `bb thread list`.",
+  });
+}
+
 const JSON_OPTION = {
   type: "boolean",
   description: "Emit machine-readable JSON",
@@ -222,6 +484,7 @@ const JSON_OPTION = {
 export default async function threadListPlugin(bb: BbPluginApi) {
   await importNativePreferences(bb);
   const store = createPreferenceStore(bb);
+  const roleStore = createThreadRoleStore(bb);
 
   bb.rpc.register(threadListRpcContract, {
     async listPreferences() {
@@ -233,16 +496,165 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     async resetPreference({ key }) {
       return { key, value: await store.reset(key) };
     },
+    async listConductors() {
+      return { threadIds: await roleStore.listConductors() };
+    },
+    async setConductor({ threadId, conductor, origin }) {
+      const threadIds = await roleStore.setConductor(
+        threadId,
+        conductor,
+        origin ?? null,
+      );
+      return { threadId, conductor, threadIds };
+    },
+    async listRoles(input) {
+      const role = input?.role;
+      const roles = await roleStore.roles();
+      return {
+        roles: rolesRecord(roles, role),
+        threadIds: threadIdsWithRole(roles, role),
+      };
+    },
+    async setRole({ threadId, role, origin }) {
+      const roles = await roleStore.setRole(threadId, role, origin ?? null);
+      return { threadId, role, roles: rolesRecord(roles) };
+    },
   });
+
+  function conductorCommand(conductor: boolean) {
+    return cliCommand({
+      summary: conductor
+        ? "Mark a thread as a conductor thread"
+        : "Remove a thread's conductor mark",
+      description: conductor
+        ? "Idempotent. The sidebar and thread header update in every open window."
+        : "Idempotent. Unmarking a thread that is not a conductor succeeds; an orchestrator keeps its role.",
+      positionals: [
+        { name: "threadId", description: "Thread id", required: true },
+      ],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const threadId = requireCliThreadId(input.positionals.threadId);
+        const threadIds = await roleStore
+          .setConductor(threadId, conductor, null)
+          .catch((error: unknown) => rethrowRoleLimit(error, "conductor_limit"));
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ threadId, conductor, threadIds })
+            : `${threadId} is ${conductor ? "a" : "not a"} conductor thread.`,
+        };
+      },
+    });
+  }
+
+  function roleSetCommand(fixedRole: "none" | null) {
+    return cliCommand({
+      summary:
+        fixedRole === null
+          ? "Give a thread a role: conductor, orchestrator or none"
+          : "Remove a thread's role",
+      description:
+        fixedRole === null
+          ? 'Idempotent. A thread has one role; setting another replaces it. --json prints {"threadId", "role", "roles"}.'
+          : 'Same as `role set <threadId> none`. --json prints {"threadId", "role", "roles"}.',
+      positionals:
+        fixedRole === null
+          ? [
+              { name: "threadId", description: "Thread id", required: true },
+              {
+                name: "role",
+                description: "conductor, orchestrator or none",
+                required: true,
+              },
+            ]
+          : [{ name: "threadId", description: "Thread id", required: true }],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const positionals = input.positionals as Record<string, string>;
+        const threadId = requireCliThreadId(positionals.threadId!);
+        const role = fixedRole ?? requireCliRole(positionals.role!);
+        const roles = await roleStore
+          .setRole(threadId, role, null)
+          .catch((error: unknown) => rethrowRoleLimit(error, "role_limit"));
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ threadId, role, roles: rolesRecord(roles) })
+            : describeRole(threadId, role),
+        };
+      },
+    });
+  }
 
   bb.cli.register(
     defineCli({
       name: bb.pluginId,
       summary:
-        "Inspect and change the sidebar thread list's layout preferences",
+        "Inspect and change the sidebar thread list's layout preferences and thread roles",
       description:
-        "Organization mode, sort, section order, hidden groups, and collapsed groups for bb's sidebar thread list. Values are JSON; a bare word is read as a string.",
+        "Organization mode, sort, section order, hidden groups, and collapsed groups for bb's sidebar thread list. Values are JSON; a bare word is read as a string. Thread roles (conductor, orchestrator) are chosen in the thread header and highlighted in the list.",
       commands: {
+        "conductor list": cliCommand({
+          summary: "List conductor thread ids",
+          description: 'Read-only. --json prints {"threadIds": [...]}.',
+          options: { json: JSON_OPTION },
+          async run(input) {
+            const threadIds = await roleStore.listConductors();
+            if (input.options.json) {
+              return { exitCode: 0, stdout: JSON.stringify({ threadIds }) };
+            }
+            return {
+              exitCode: 0,
+              stdout:
+                threadIds.length === 0
+                  ? "No conductor threads are marked."
+                  : threadIds.join("\n"),
+            };
+          },
+        }),
+        "conductor set": conductorCommand(true),
+        "conductor unset": conductorCommand(false),
+        "role list": cliCommand({
+          summary: "List threads with a role",
+          description:
+            'Read-only. --json prints {"roles": {"<threadId>": "conductor" | "orchestrator"}, "threadIds": [...]}, sorted by thread id.',
+          options: {
+            json: JSON_OPTION,
+            role: {
+              type: "enum",
+              values: ["conductor", "orchestrator"],
+              description: "Only threads with this role",
+            },
+          },
+          async run(input) {
+            const filter = input.options.role as AssignedThreadRole | undefined;
+            const roles = await roleStore.roles();
+            const threadIds = threadIdsWithRole(roles, filter);
+            if (input.options.json) {
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  roles: rolesRecord(roles, filter),
+                  threadIds,
+                }),
+              };
+            }
+            return {
+              exitCode: 0,
+              stdout:
+                threadIds.length === 0
+                  ? filter === undefined
+                    ? "No threads have a role."
+                    : `No ${filter} threads are marked.`
+                  : threadIds
+                      .map((threadId) => `${threadId}\t${roles.get(threadId)}`)
+                      .join("\n"),
+            };
+          },
+        }),
+        "role set": roleSetCommand(null),
+        "role unset": roleSetCommand("none"),
         "prefs list": cliCommand({
           summary: "List every preference and its current value",
           options: { json: JSON_OPTION },

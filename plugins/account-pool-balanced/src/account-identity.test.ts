@@ -95,6 +95,15 @@ it('keeps failover opt-in configurable through CLI without a UI setting',async()
  expect((await host.harness.behavior.runCli(['config'])).stdout).toContain('pinnedFailover: true');
 });
 
+it('does not offer disabled accounts in the thread account picker',async()=>{
+ const {host,account}=await setup('claude','claude-code');
+ const call=(method:string,input:unknown)=>host.harness.behavior.callRpc(method,input);
+ const off=await call('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-disabled'},label:'Disabled',priority:2}) as Account;
+ await call('account.disable',{id:off.id});
+ const choices=await call('thread.accountChoices',{threadId:'thread-one'}) as {accounts:Array<{id:string}>};
+ expect(choices.accounts.map(item=>item.id)).toEqual([account.id]);
+});
+
 it('reports account availability by the thread project role, not the global one',async()=>{
  const {host,account}=await setup('claude','claude-code');
  const call=(method:string,input:unknown)=>host.harness.behavior.callRpc(method,input);

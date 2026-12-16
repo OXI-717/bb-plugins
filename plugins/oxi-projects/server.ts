@@ -2,6 +2,8 @@ import {setupMachineMarks} from './machine-marks-server';
 import {setupIntegrations} from './integrations-server.js';
 import {taskLinkDirective, taskLinkInstructions} from './task-links.js';
 import {setupChatWatch} from './chat-watch-server.js';
+import {setupControl} from './control-server.js';
+import {controlSkills} from './control-contract.js';
 import {setupCatalog} from './catalog-server.js';
 import {render as renderCatalog} from './catalog-contract.js';
 import {readableWorkContext} from './work-context.js';
@@ -480,6 +482,7 @@ export default async function plugin(bb: BbPluginApi) {
   const workspace=await setupWorkspace(bb,integrations,extension.selected);
   const chatWatch=setupChatWatch(bb,()=>integrations.require('autopilot'));
   const catalog=setupCatalog(bb,workspace.read,()=>integrations.require('autopilot'));
+  setupControl(bb,assertProjectExists,catalog.rules,()=>integrations.require('memory'));
   const store = createWorkItemStore(bb);
   const credentials = createProjectCredentialVault(bb);
 
@@ -1857,6 +1860,7 @@ export default async function plugin(bb: BbPluginApi) {
   };
   registerWorkBindings(bb,async ref=>{
     await assertProjectExists(ref.projectId);
+    if(ref.source==='control')return {title:controlSkills.parse(ref.locator),context:''};
     if (ref.source.startsWith('autopilot')) {
       const pluginId = await extension.selected();
       if (pluginId) return extension.describe(pluginId, ref);
@@ -1937,6 +1941,10 @@ export default async function plugin(bb: BbPluginApi) {
   },async project=>[...new Map((await workspace.read()).filter(p=>p.autopilotProject===project&&p.bbProjectId).map(p=>[p.bbProjectId!,{id:p.bbProjectId!,name:p.name}])).values()],
     async()=>[...new Map((await workspace.read()).filter(p=>p.bbProjectId).map(p=>[p.bbProjectId!,{id:p.bbProjectId!,name:p.name}])).values()],
     async ref=>{
+      if(ref.source==='control'){
+        await assertProjectExists(ref.projectId);
+        if(controlSkills.parse(ref.locator)==='oxi-memory-review')await integrations.require('memory');
+      }
       if (ref.source === 'tasknotes') await integrations.require('tasknotes');
       if (ref.source === 'chat-watch' || ref.source.startsWith('autopilot')) await integrations.require('autopilot');
       if (!ref.source.startsWith('autopilot')) return;

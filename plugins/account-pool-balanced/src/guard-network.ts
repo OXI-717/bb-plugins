@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {PoolProvider} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
+import type {NativeGuardTimings} from './native-guard.js';
 
 export function requiresGuardCheck(provider:PoolProvider):boolean {return provider!=='kimi'&&provider!=='zai';}
 export const guardDecisionSchema=z.object({
@@ -20,12 +21,15 @@ export function bindGuardNetworkDecision(value:unknown,hostId:string) {
 const anyGuardDecisionSchema=z.union([guardDecisionSchema,hostGuardDecisionSchema]);
 export const guardStageSchema=z.enum(['permission','server-host','guard-rpc','server-host-recheck','validate-host']);
 export type GuardStage=z.infer<typeof guardStageSchema>;
-export interface GuardReadTrace {checkId:string;attempt:1|2;stage:(value:GuardStage)=>void;host:(value:string)=>void;}
+/** Diagnostics a read may attach. Never consulted for admission. */
+export interface GuardReadDetail {guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler'}
+export interface GuardReadTrace {checkId:string;attempt:1|2;stage:(value:GuardStage)=>void;host:(value:string)=>void;detail?:(value:GuardReadDetail)=>void;}
 export interface GuardDiagnostic {
   checkId:string;provider:PoolProvider;attempt:1|2;stage:GuardStage;hostId:string|null;
   outcome:'allowed'|'direct'|'blocked'|'timeout'|'invalid_decision'|'rpc_failed';
   durationMs:number;deadlineMs:number;deadlineOverrunMs:number;stageMs:Partial<Record<GuardStage,number>>;
   reason?:NonNullable<GuardRequiredError['nativeDenial']>['reason'];
+  guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler';
 }
 export type GuardRead=(provider:PoolProvider,signal:AbortSignal,trace:GuardReadTrace)=>Promise<unknown>;
 // Budget is per fresh read. A timeout permits one more read, never an upstream replay.
@@ -40,6 +44,7 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
       const stageMs:Partial<Record<GuardStage,number>>={};
       let outcome:GuardDiagnostic['outcome']='rpc_failed';
       let reason:GuardDiagnostic['reason'];
+      let detail:GuardReadDetail={};
       let timer:ReturnType<typeof setTimeout>|undefined;
       const controller=new AbortController();let timedOut=false,finished=false;
       const trace:GuardReadTrace={checkId,attempt,stage(value){
@@ -47,7 +52,8 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
         controller.signal.throwIfAborted();if(finished)return;
         const at=performance.now();stageMs[stage]=(stageMs[stage]??0)+Math.max(0,at-stageStarted);
         stage=value;stageStarted=at;
-      },host(value){if(!finished&&/^host_[a-z0-9]{6,32}$/.test(value))hostId=value;}};
+      },host(value){if(!finished&&/^host_[a-z0-9]{6,32}$/.test(value))hostId=value;},
+      detail(value){if(!finished)detail={...detail,...value};}};
       try {
         const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{
           timedOut=true;reject(new GuardRequiredError(provider,true,'timeout',mode?{checkId,reason:'timeout'}:undefined));controller.abort();
@@ -73,7 +79,7 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
         const durationMs=Math.max(0,performance.now()-started);
         stageMs[stage]=(stageMs[stage]??0)+Math.max(0,performance.now()-stageStarted);
         try{observe?.({checkId,provider,attempt,stage,hostId,outcome,durationMs,deadlineMs:timeoutMs,
-          deadlineOverrunMs:timedOut?Math.max(0,durationMs-timeoutMs):0,stageMs:{...stageMs},...(reason?{reason}:{})});}catch{/* Diagnostics cannot change admission. */}
+          deadlineOverrunMs:timedOut?Math.max(0,durationMs-timeoutMs):0,stageMs:{...stageMs},...(reason?{reason}:{}),...detail});}catch{/* Diagnostics cannot change admission. */}
       }
     };
     try{return await checkOnce(1);}

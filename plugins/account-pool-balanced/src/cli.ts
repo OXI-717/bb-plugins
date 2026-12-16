@@ -33,7 +33,7 @@ import {
   type ModelFamily,
   type PoolStatusReport,
   attestNativeLeaseCommand,
-  nativeCheckStoppedInputSchema, type NativeCheckStoppedResult,
+  nativeCheckStoppedInputSchema, NATIVE_KEPT_REASON_TEXT, type NativeCheckStoppedResult,
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
 import type {createBrowserRouter} from "./browser-host.js";
@@ -59,7 +59,7 @@ const HELP = [
   "  bb pool egress unbind <account-id>",
   "  bb pool account add --provider claude --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider codex --import [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider claude --draft --email <email> [--label <name>]",
+  "  bb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]",
   "  bb pool account add --provider claude --login",
   "  bb pool account add --provider codex --login [--account-id <id>]",
   "  bb pool account add --provider grok --login",
@@ -97,7 +97,7 @@ const HELP = [
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
   "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
-  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
   "  bb pool token rotate --machine <id-or-name>",
   "  bb pool client add <name> --output <new-private-file-on-server> [--project <project-id>] [--purpose autopilot] [--account-scope-json <json>]",
   "  bb pool client revoke <name>",
@@ -237,7 +237,7 @@ function formatStatus(status: PoolStatusReport): string {
     `Enabled accounts: ${status.enabledAccountCount}`,
     `In flight: ${status.inFlight}`,
     ...(status.uncertainNativeLeases ?? []).map(lease =>
-      `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s. Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
+      `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s.${lease.reason ? ` Kept: ${NATIVE_KEPT_REASON_TEXT[lease.reason]} (${lease.reason}).` : ''} Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
     ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes`]:[]),
     ...(status.historyCapacity?[`History: ${status.historyCapacity.rows}/${status.historyCapacity.maxRows} rows; byte limit ${status.historyCapacity.maxBytes}`]:[]),
     "",
@@ -278,6 +278,8 @@ function formatConfig(config: AccountPoolConfig): string {
     `vpnStatusFile: ${config.vpnStatusFile ?? "default local guard file"}`,
     `nativeQuotaRefreshSeconds: ${config.nativeQuotaRefreshSeconds}`,
     `browserHostId: ${config.browserHostId ?? "local"}`,
+    `codexScopedReplayProjectId: ${config.codexScopedReplayProjectId ?? "null"}`,
+    `codexScopedReplayWindowMs: ${config.codexScopedReplayWindowMs}`,
     `maxConcurrentRequestsPerAccount: ${config.maxConcurrentRequestsPerAccount}`,
     `claudeRequestStartIntervalMs: ${config.claudeRequestStartIntervalMs}`,
     `pinnedFailover: ${config.pinnedFailover}`,
@@ -349,6 +351,8 @@ function parseConfigUpdate(
     return accountPoolConfigSetInputSchema.parse({claudeRequestStartIntervalMs:Number(value)});
   }
   if (key === "nativeQuotaRefreshSeconds") return accountPoolConfigSetInputSchema.parse({nativeQuotaRefreshSeconds:Number(value)});
+  if (key === "codexScopedReplayProjectId") return accountPoolConfigSetInputSchema.parse({codexScopedReplayProjectId:value==="null"?null:value});
+  if (key === "codexScopedReplayWindowMs") return accountPoolConfigSetInputSchema.parse({codexScopedReplayWindowMs:Number(value)});
   if (key === "maxConcurrentRequestsPerAccount") return accountPoolConfigSetInputSchema.parse({maxConcurrentRequestsPerAccount:Number(value)});
   if (key === "switchThreshold") {
     return accountPoolConfigSetInputSchema.parse({
@@ -402,7 +406,7 @@ export function registerPoolCli(
   grokLogin?: GrokDeviceLogin,
   guardProbe?:(input:GuardProbeInput)=>ReturnType<typeof runGuardProbe>,
   streamProbe?:(threadId:string,requestId?:string)=>{streams:CursorStream[];interrupted?:boolean},
-  maintenance?: Pick<PoolMaintenance,'status'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {interrupt:(owner:string)=>Promise<ReturnType<PoolMaintenance['status']>>},
+  maintenance?: Pick<PoolMaintenance,'status'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {warmStatus?:(owner:string)=>Promise<object>;interrupt:(owner:string)=>Promise<ReturnType<PoolMaintenance['status']>>},
   nativePreflight?:(input:import('./native-probe-wire.js').NativeProbeInput)=>Promise<object>,
   updateStatus?:()=>Promise<import("zod").z.infer<typeof import("./pool-update.js").updateStatusSchema>>,
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
@@ -418,7 +422,7 @@ export function registerPoolCli(
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]\nUnsafe compatibility form: bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]\nUnsafe compatibility form: bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -501,7 +505,7 @@ export function registerPoolCli(
         name: "config-set",
         summary: "Update one Account Pooler routing configuration value",
         usage:
-          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
       },
       {
         name: "token-rotate",
@@ -564,6 +568,8 @@ export function registerPoolCli(
           // Ordinary read-only bounded lease view on the trusted CLI path: the
           // accounts summary (counts, capacity, lease phases and ages), never
           // executor configuration, credentials or stored event history.
+          else if(argv[1]==='warm-status'&&argv.length===4&&argv[3]==='--json'&&maintenance?.warmStatus)
+            result=await maintenance.warmStatus(z.uuid().parse(argv[2]));
           else if(argv[1]==='leases'&&argv.length===3&&argv[2]==='--json')result=await nativeSessions.accounts();
           else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!));
           else if(argv[1]==='prefer'&&argv.length===3){await nativeSessions.prefer(argv[2]!, (await nativeSessions.accounts()).selectionRevision);result={executorId:argv[2]!};}
@@ -759,10 +765,10 @@ export function registerPoolCli(
             );
           }
           if (
-            !imported &&
+            !imported && !draft &&
             flags.values.get("provider") === "codex"
           ) {
-            throw new Error("Codex accounts can only be added with --import.");
+            throw new Error("Codex accounts can only be added with --login, --import or --draft.");
           }
           const priorityText = flags.values.get("priority") ?? "100";
           const input = accountAddInputSchema.parse({

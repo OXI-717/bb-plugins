@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {AccountStore,QuotaStore,QUOTA_MIGRATIONS} from './store.js';
-import {providerEvidenceFromUsage as evidence,providerBudgetQuota as budget,ADDITIONAL_BUDGET_PROVIDERS,PROVIDER_BUDGET_MAX_AGE_MS} from './provider-budget.js';
+import {cursorUsageDetails,providerEvidenceFromUsage as evidence,providerBudgetQuota as budget,ADDITIONAL_BUDGET_PROVIDERS,PROVIDER_BUDGET_MAX_AGE_MS} from './provider-budget.js';
 import {quotaFromUsage} from './usage.js';
 import {kimiQuotaFromUsages} from './kimi-usage.js';
 import {opencodeGoQuotaFromUsages} from './openai-compatible-usage.js';
@@ -78,6 +78,7 @@ it('all cached endpoints enforce project/purpose and keep unknown eligible accou
  for(const p of ADDITIONAL_BUDGET_PROVIDERS){
   const add=()=>accounts.add({provider:p,kind:'api-key',label:'Private synthetic label',email:null,accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:true,autopilotAllowed:true,priority:100},{kind:'api-key',apiKey:'synthetic-private'});
   const first=await add(),unknown=await add(),foreign=await add(),notOpted=await add();
+  const disabled=await add();await accounts.setEnabled(disabled.id,false);
   await accounts.setProjects(foreign.id,{onlySelected:true,rules:[{projectId:'foreign',role:'inherit'}]});await accounts.setAutopilotAllowed(notOpted.id,false,true);
   quotas.put({...quotas.get(first.id),providerBudgetEvidence:evidence(p,payload(p),now)});
   const out=path.join(dataDir,p+'.token');expect((await host.harness.behavior.runCli(['client','add',p,'--project','project-one','--purpose','autopilot','--output',out])).exitCode).toBe(0);const token=(await fs.readFile(out,'utf8')).trim();
@@ -88,7 +89,7 @@ it('all cached endpoints enforce project/purpose and keep unknown eligible accou
   expect(body).toMatchObject({schema:'bb-account-pool/provider-budget/1',eligibilityScope:'shared-policy-superset',provider:p,projectId:'project-one',purpose:'autopilot',accounts:[{accountId:first.id,eligible:true},{accountId:unknown.id,eligible:true,budgetReady:false},{accountId:notOpted.id,eligible:false}]});
   expect(noSecret).not.toHaveBeenCalled();noSecret.mockRestore();
   expect(body.accounts[0].budgetReady).toBe(p!=='devin');
-  expect(body.accounts).toHaveLength(3);expect(JSON.stringify(body)).not.toContain(foreign.id);expect(JSON.stringify(body)).not.toMatch(/synthetic|Private|apiKey/);expect(JSON.stringify(body)).not.toContain(token);
+  expect(body.accounts).toHaveLength(3);expect(JSON.stringify(body)).not.toContain(foreign.id);expect(JSON.stringify(body)).not.toContain(disabled.id);expect(JSON.stringify(body)).not.toMatch(/synthetic|Private|apiKey/);expect(JSON.stringify(body)).not.toContain(token);
  }
  expect(fetch).not.toHaveBeenCalled();
 });
@@ -221,4 +222,28 @@ it('budget includes a Claude account selected by Sonnet despite a blocked other-
  const snapshot=await (await host.harness.behavior.fetchHttp('GET','/budget/claude',{headers})).json();
  expect(snapshot.eligibilityScope).toBe('shared-policy-superset');
  expect(snapshot.accounts).toEqual([expect.objectContaining({accountId:account.id,eligible:true,budgetReady:true})]);
+});
+
+it('keeps Cursor percentage buckets independent of the total and the admission contract',()=>{
+ for(const bad of ['',null,false,'0x10','1e2',-1,101,Infinity,NaN,{},'sample']){
+  expect(cursorUsageDetails({enabled:'true',planInfo:{planName:'arbitrary'},planUsage:{
+   totalPercentUsed:40,autoPercentUsed:bad,apiPercentUsed:0}})).toEqual({apiRemainingPercent:100});
+ }
+ const raw={billingCycleEnd:String(reset),enabled:false,planInfo:{planName:'Ultra'},
+  planUsage:{totalPercentUsed:40,autoPercentUsed:'2.5',apiPercentUsed:100}};
+ const proof=evidence('cursor',raw,now);
+ const details=cursorUsageDetails(raw);
+ expect(details).toEqual({apiRemainingPercent:0,autoComposerRemainingPercent:97.5,usageEnabled:false,planName:'Ultra'});
+ expect(cursorUsageDetails(payload('cursor'))).toEqual({});
+ expect(cursorUsageDetails({}, {planInfo:{includedUsagePeriod:'WEEKLY'}})).toEqual({});
+ expect(cursorUsageDetails({}, {error:{},planInfo:{planName:'Premium'}})).toEqual({});
+ expect(cursorUsageDetails({}, {planInfo:{includedUsagePeriod:'INCLUDED_USAGE_PERIOD_MONTHLY'}}))
+   .toEqual({includedUsagePeriod:'MONTHLY'});
+ const quotas=store(), quota=complete('cursor');
+ quotas.put({...quota,providerBudgetEvidence:proof},details);
+ expect(quotas.get(id)).toEqual(quota);
+ expect(quotas.cursorUsage(id,now)).toEqual(details);
+ expect(quotas.cursorUsage(id,now+1)).toBeUndefined();
+ quotas.put({...quota,providerBudgetEvidence:undefined});
+ expect(quotas.cursorUsage(id,now)).toBeUndefined();
 });

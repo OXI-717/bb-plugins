@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   screen,
@@ -14,7 +15,8 @@ import {
   renderSlot,
   type RenderSlotOptions,
 } from "@get-bb/plugin-sdk/testing/app";
-import { makePluginProject, makeSidebarThread } from "./app/model/fixtures.js";
+import { makePluginProject, listViewport, makeSidebarThread } from "./app/model/fixtures.js";
+import { resetRolesSyncForTest } from "./app/roles/roles-sync.js";
 import {
   resetPreferencesSyncForTest,
   setPreferencesMirrorStorageForTest,
@@ -109,7 +111,7 @@ function props(): PluginThreadListProps {
     activeProjectId: null,
     isCompactViewport: false,
     onNavigate: vi.fn(),
-    searchQuery: "",
+    ...listViewport(),
   };
 }
 
@@ -128,6 +130,10 @@ function renderList(
         preferences: { ...defaultPreferences(), ...preferences },
       }),
       setPreference: (input: unknown) => input,
+      listRoles: () => ({
+        roles: { thr_parent: "conductor", thr_later: "orchestrator" },
+        threadIds: ["thr_later", "thr_parent"],
+      }),
     },
     ...options,
   });
@@ -150,6 +156,7 @@ function threadIds(): string[] {
 afterEach(() => {
   cleanup();
   resetPreferencesSyncForTest();
+  resetRolesSyncForTest();
   setPreferencesMirrorStorageForTest(undefined);
 });
 
@@ -168,12 +175,47 @@ describe("thread-list plugin", () => {
     expect(threadIds()).toEqual([]);
   });
 
+  it("marks role rows from one list call and follows the realtime signal", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const slot = renderList({ organizationMode: "chronological" });
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll('[data-conductor="true"]'),
+      ).toHaveLength(1),
+    );
+    const row = (threadId: string) =>
+      document
+        .querySelector(`[data-sidebar-thread-id="${threadId}"]`)
+        ?.closest("[data-sidebar-rename-row]");
+    expect(row("thr_parent")?.querySelector('[data-thread-role="conductor"]')).not.toBeNull();
+    expect(row("thr_later")?.querySelector('[data-thread-role="orchestrator"]')).not.toBeNull();
+    await act(() =>
+      slot.behavior.emitRealtime("thread-roles", {
+        roles: { thr_later: "conductor", thr_pinned: "conductor", thr_parent: "orchestrator" },
+        origin: null,
+      }),
+    );
+    expect(document.querySelectorAll('[data-conductor="true"]')).toHaveLength(2);
+    expect(row("thr_parent")?.querySelector("[data-conductor]")).toBeNull();
+    expect(row("thr_parent")?.querySelector('[data-thread-role="orchestrator"]')).not.toBeNull();
+    expect(
+      slot.inspection.rpcCalls.filter((call) => call.method === "listRoles"),
+    ).toHaveLength(1);
+    // Rows never ask per thread.
+    expect(
+      slot.inspection.rpcCalls.filter((call) => call.method !== "listRoles" && call.method !== "listPreferences"),
+    ).toEqual([]);
+  });
+
   it("renders pinned, custom sections, and loose threads in chronological mode", async () => {
     setPreferencesMirrorStorageForTest(null);
     const { rpcCalls } = renderList({ organizationMode: "chronological" });
 
     await screen.findByText("Pinned thread");
-    expect(rpcCalls.map((call) => call.method)).toEqual(["listPreferences"]);
+    expect(rpcCalls.map((call) => call.method)).toEqual([
+      "listPreferences",
+      "listRoles",
+    ]);
     expect(sectionHeaders()).toEqual(["Pinned", "Later", "Review", "Threads"]);
     expect(threadIds()).toEqual([
       "thr_pinned",

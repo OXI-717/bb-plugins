@@ -230,3 +230,42 @@ must be replaced at the provider; signing in again does not renew them.
 
 Antigravity uses the native GenAI gateway protocol, not Chat Completions or Responses.
 See [central Antigravity login and client contract](antigravity.md).
+
+### Optional Codex Responses overload retry
+
+The default is off. An operator can select one authorized project with
+`bb pool config set codexScopedReplayProjectId <project-id>` and set
+`bb pool config set codexScopedReplayWindowMs 12000` to enable it (0 disables it).
+It applies to replayable streaming Codex Responses with an assigned egress and either
+an external client scope or an authenticated BB thread in the selected project.
+An external retry always uses the original account and egress profile version.
+Session identifiers, turn state, model pins and declared tools can accompany
+a same-route retry. Stored or background responses, previous responses and
+conversations cannot be retried. The gateway requires a terminal overload
+with empty output, no evidence of tool execution, and an unambiguous end of
+stream. It forwards unknown frames, timeouts and transport errors without replay.
+
+The wire prefix grows on demand up to four times the
+request size, with a 4 MiB minimum budget and a 16 MiB ceiling. There is no
+read-count limit. Content-Type is diagnostic only. At the maximum setting
+(12000) the gateway allows 15.5 seconds per attempt for delayed terminals.
+The overall pre-delivery deadline is 30 seconds. At most two same-route
+retries use jittered delays of 1–2 seconds and fresh admission.
+
+Only authenticated internal threads with portable text input and no bound
+state may move to an explicit project reserve. A reserve dispatch uses its
+own current credentials, egress, Guard and admission checks and keeps the
+home binding. Manual choices and model pins prevent this detour. The reserve
+attempt is final. No general cross-account fallback follows an SSE error.
+
+The in-memory circuit breaker tracks each opted-in project's accounts and
+account/model pairs (1024 entries total). Two consecutive early overloads
+or three late overloads open a circuit. Eligible portable turns bypass the
+open route before dispatch. One probe can try it after 30, 60, 120 or 300
+seconds plus up to 10% jitter. Only a completed response counts as success.
+Cancellation is neutral. Scoped clients remain on their assigned route.
+
+The stream-end journal records safe media types and charsets, failure
+events, allowlisted overload codes, output and failure timings and
+`retry_skip_reason`. Other content types are grouped as `other`. The journal
+does not store provider messages, frame data or request content.

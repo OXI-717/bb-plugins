@@ -11,6 +11,14 @@ No Google tokens, authorization codes, prompts, tools or raw provider errors are
 accepted by the admission endpoint. Native model selection and advertised editor
 identity are forwarded unchanged; there is no client impersonation.
 
+Remote launchers must send the scoped Pooler credential in
+`x-bb-account-pool-token` on every admission request, including polls and
+release. The machine proxy can replace `Authorization`. A legacy Pooler
+Bearer is accepted only when the dedicated header is absent. An empty,
+invalid or duplicated pool header fails authentication. Install the server
+update first and then update the separately installed launcher on each
+remote host. Keep redirects disabled on the admission connection.
+
 Official reference: [ACP](https://antigravity.google/docs/cli/acp/) and
 [headless execution](https://antigravity.google/docs/cli/headless/).
 These documented interfaces are not a guarantee against account restrictions.
@@ -111,7 +119,9 @@ accounts and reset their slot counts to 1. This removes the persisted override.
 Expiry or a plugin restart quarantines active leases. Queued leases expire
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
-`bb pool native attest-stopped <lease-id> --confirmed`.
+`bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
+the same single lease from the settings page; the conditions and the trust
+behind that button are in the [README](../README.md#recovering-a-native-lease).
 
 For local macOS tasks, the trusted scoped launcher creates an inert process
 group before the initial acquire. Every retry for that session must send the
@@ -141,6 +151,14 @@ requires the matching PID namespace, a gone controller, a stopped or missing
 systemd unit, and an empty or removed unit cgroup. A live controller, a populated
 cgroup, or an inaccessible check preserves the lease. The controller can still
 start a worker after admission, so an absent unit alone is insufficient.
+
+External launchers, which have no BB thread, send the same header under a
+separate contract: [external-task-leases.md](external-task-leases.md). There the
+header is only a claim. Pooler releases such a lease on the launcher's
+root-owned launch receipt plus the stopped controller, unit and cgroup, or a
+verified boot change, and acknowledges a repeated release from its owner. A
+kept lease reports its reason in the settings page, `bb pool status` and the
+`check-stopped` reply.
 
 Before rolling back to a Pooler version without support for the recorded binding type, drain
 bound task leases using the current version so its older storage reader sees
@@ -173,6 +191,17 @@ generates one, so every response and rejection stays attributable.
   receives a retryable 503 with its previous expiry intact. A definite denial
   still receives 403. Only a fresh permission from Guard may activate or renew a
   protected lease. Guard versions without V3 retain their V2 denial behavior.
+- Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
+  after Guard's own machine-list read in the same check, Pooler skips its own
+  enrollment lookup. Without that confirmation, including `outside_scope`,
+  `observe` and other decisions Guard makes before reading the list, Pooler checks
+  enrollment itself after the decision, and a missing host still wins over a Guard
+  denial. Guard versions without V4 use the original order: enrollment, then V3,
+  then V2. A missing V4 is remembered for 60 seconds; permissions are not.
+  Concurrent enrollment lookups share one in-flight machine-list read, and a
+  completed list is never reused. Guard stage timings (`guardTimings`) and the
+  lookup owner (`hostLookup`) join the debug diagnostic for failed checks and for
+  allowed checks slower than 1 second.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
 Metadata serialization is bounded independently of request history. No additional
@@ -233,3 +262,8 @@ legacy OAuth controls are hidden; routing and VPN controls remain available
 for native execution. Official clients retain
 ownership of authentication. With managed mode off, registered cards remain
 visible with that state, and legacy controls remain available.
+
+When a catalog launch supplies an explicit project without a thread,
+executor selection also checks that project against the configured
+allowlist. The launch still requires the separate catalog identity and
+receives no task token.

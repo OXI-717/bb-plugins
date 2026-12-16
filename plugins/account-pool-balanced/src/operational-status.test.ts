@@ -18,7 +18,7 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
       resetAt:now+1000,status:'arbitrary text',source:'usage'}]};
   const native:Awaited<ReturnType<NativeSessions['accounts']>>={managed:true,selectionRevision:'private-revision',accounts:[{
     accountId:'google-one',label:'private@example.invalid',projects:{onlySelected:true,rules:[]},
-    mixedProjects:false,projectsRevision:'configuration-fingerprint',executors:[],active:0,queued:0,uncertain:0,
+    mixedProjects:false,projectsRevision:'configuration-fingerprint',executors:[{id:'agy-one',enabled:true,autopilotAllowed:false,projectIds:[]}] as never,active:0,queued:0,uncertain:0,
   }]};
   const target={accountId:'google-one',executorId:'agy-one',hostId:'host-one'};
   const collect=vi.fn(async()=>({...target,schema:'oxi/native-account-quota/1',observedAt:now,
@@ -36,11 +36,11 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
   expect(collect).not.toHaveBeenCalled();
   await nativeQuota.refreshAccount([target]);
   const status=await read();
-  expect(status.accounts).toEqual([{accountId,provider:'opencode-go',enabled:true,windows:[
+  expect(status.accounts).toEqual([{accountId,provider:'opencode-go',enabled:true,role:'primary',windows:[
     {windowMinutes:300,remainingPercent:0,resetAt:now+1,observedAt:now},
     {windowMinutes:43_200,remainingPercent:75,resetAt:now+1000,observedAt:now},
   ]}]);
-  expect(status.native.accounts[0]).toEqual({accountId:'google-one',taskCapacity:1,catalogCapacity:1,
+  expect(status.native.accounts[0]).toEqual({accountId:'google-one',role:'primary',taskCapacity:1,catalogCapacity:1,
     active:0,queued:0,uncertain:0,leases:[],quotaStatus:{observedAt:now,stale:false,error:null},windows:[
       {windowMinutes:300,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:90,resetAt:now+500,observedAt:now,stale:false},
       {windowMinutes:10_080,groupId:expect.stringMatching(/^[a-f0-9]{16}$/),remainingPercent:70,resetAt:now+1000,observedAt:now,stale:false},
@@ -50,7 +50,18 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
   const kimi=await read('kimi',{...quota,limitWindows:[fiveHour]});
   expect(kimi.accounts[0].windows).toEqual([]);
   const cursor=await read('cursor',{...quota,fiveHourUtilization:null,sevenDayResetAt:now+4000,limitWindows:[]});
-  expect(cursor.accounts[0].windows).toEqual([]);
+  expect(cursor.accounts[0]).toMatchObject({windows:[],billingCycle:{
+    remainingPercent:80,resetAt:now+4000,observedAt:now,stale:true,
+  }});
+  const proof={provider:'cursor' as const,source:'usage' as const,observedAt:now,
+    windows:[{id:'billingCycle',durationMinutes:null,remainingPercent:35,resetAt:now+900_000}]};
+  const cycle=async(observedAt:number,resetAt=now+900_000)=> (await read('cursor',{...quota,error:null,
+    providerBudgetEvidence:{...proof,observedAt,windows:[{...proof.windows[0],resetAt}]}})).accounts[0];
+  expect(await cycle(now)).toMatchObject({billingCycle:{remainingPercent:35,observedAt:now,resetAt:now+900_000,stale:false}});
+  expect(await cycle(now-600_001)).toMatchObject({billingCycle:{stale:true}});
+  expect(await cycle(now-1,now)).toMatchObject({billingCycle:{stale:true}});
+  expect(await cycle(now+1)).not.toHaveProperty('billingCycle');
+  expect((await read('codex',{...quota,providerBudgetEvidence:proof})).accounts[0]).not.toHaveProperty('billingCycle');
   const globalWeek={id:'weekly',durationMinutes:10_080,remainingPercent:80,resetAt:now+4000};
   const claude=await read('claude',{...quota,limitWindows:[],providerBudgetEvidence:{
     provider:'claude',source:'usage',observedAt:now,
@@ -63,4 +74,41 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
     windows:[{remainingPercent:90,stale:true},{remainingPercent:70,stale:true}],
   });
   expect(collect).toHaveBeenCalledOnce();
+});
+
+it('reports global roles only for visible accounts and keeps credentials out of status',async()=>{
+  const now=1_800_000_000_000;
+  const base:Account={id:'11111111-1111-4111-8111-111111111111',provider:'codex',kind:'oauth',label:'a',email:null,accountUuid:null,
+    subscriptionType:null,rateLimitTier:null,enabled:true,autopilotAllowed:false,priority:1,createdAt:now,lastUsedAt:null,lastUsedHostId:null,role:'primary',cap:null};
+  const reserve={...base,id:'33333333-3333-4333-8333-333333333333',role:'reserve' as const,
+    projects:{onlySelected:false,rules:[{projectId:'project-one',role:'primary' as const}]},
+    email:'fixture@example.invalid',credentials:'synthetic-input'};
+  const draft={...base,id:'44444444-4444-4444-8444-444444444444',draft:true as const};
+  const off={...base,id:'22222222-2222-4222-8222-222222222222',enabled:false};
+  const empty:AccountQuota={accountId:base.id,observedAt:null,fiveHourUtilization:null,fiveHourResetAt:null,fiveHourStatus:null,
+    sevenDayUtilization:null,sevenDayResetAt:null,sevenDayStatus:null,representativeClaim:null,
+    familyWeekly:{fable:null,sonnet:null,opus:null,haiku:null,other:null},heldUntil:null,error:null,limitWindows:[]};
+  const executor=(id:string,enabled:boolean)=>({id,enabled,autopilotAllowed:false,projectIds:[],catalogCallerIds:[],callerIds:[]});
+  const nativeAccount=(accountId:string,enabled:boolean,leases:unknown[]=[])=>({accountId,projects:{onlySelected:false,rules:[]},
+    mixedProjects:false,projectsRevision:'r',executors:[executor('x-'+accountId,enabled)],active:0,queued:0,uncertain:0,leases});
+  const lease={leaseId:'lease-1',hostId:'h',executorId:'x-google-held',threadId:null,phase:'uncertain',kind:'task',ageMs:1};
+  const status=await readOperationalStatus({
+    accounts:{list:async()=>[base,reserve,off,draft]},quotas:{get:()=>empty},
+    nativeSessions:{accounts:async()=>({managed:true,selectionRevision:'r',accounts:[
+      {...nativeAccount('google-on',true),role:'primary'},
+      {...nativeAccount('google-reserve',true),role:'reserve',label:'fixture@example.invalid',credentials:'synthetic-input'},
+      nativeAccount('google-off',false),nativeAccount('google-held',false,[lease]),
+    ]}) as never,quotaTargets:async()=>[]},
+    nativeQuota:new NativeQuota(async()=>[],async()=>({})),
+    now:()=>now,httpInFlight:()=>0,nativeAdmission:()=>'open',
+  });
+  expect(JSON.stringify(status)).not.toMatch(/example\.invalid|synthetic-input|project-one|email|credentials/i);
+  expect(status.accounts.map(({accountId,role})=>({accountId,role}))).toEqual([
+    {accountId:base.id,role:'primary'},{accountId:reserve.id,role:'reserve'},
+  ]);
+  // A disabled native account stays visible only while it still holds a lease to recover.
+  expect(status.native.accounts.map(({accountId,role})=>({accountId,role}))).toEqual([
+    {accountId:'google-on',role:'primary'},{accountId:'google-reserve',role:'reserve'},
+    {accountId:'google-held',role:'primary'},
+  ]);
 });

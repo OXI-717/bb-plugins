@@ -7,7 +7,8 @@ import {guardEventSchema} from './event-journal.js';
 export const evidenceSchema=z.object({state:z.enum(['connected','disconnected','unknown']),assurance:z.enum(['verified_ipv4','system_ipv4','unverified','invalid']),source:z.enum(['incy','tailscale']).optional(),reason:z.string(),updatedAt:z.number().nullable(),probeAt:z.number().nullable(),failedProbeAt:z.number().int().nonnegative().optional()});
 export const hostContract = defineRpcContract({
   automation: {input:automationInputSchema,output:automationStatusSchema},
-  readState: { input: z.null(), output: z.object({ state: z.enum(['connected','disconnected','unknown']),evidence:evidenceSchema.optional() }) },
+  // `timing` is optional: older host workers omit it and older servers strip it.
+  readState: { input: z.null(), output: z.object({ state: z.enum(['connected','disconnected','unknown']),evidence:evidenceSchema.optional(),timing:z.object({executionMs:z.number().nonnegative().finite()}).optional() }) },
 });
 export const modeSchema = z.enum(['observe','enforce']);
 export const stopReasonSchema=z.enum(['manual_block','host_rpc_failed','host_catalog_unavailable','no_route','no_core','probe_failed','probe_stale','healing','invalid_evidence','file_stale_or_schema','probe_unverified','epoch_changed','sleep_gap','starting']);
@@ -59,6 +60,17 @@ export const admissionTemporaryDenial=z.enum([
   'invalid_evidence','file_stale_or_schema','probe_unverified','probe_stale',
   'healing','epoch_changed','sleep_gap','starting',
 ]);
+const timingMs=z.number().nonnegative().finite().nullable();
+/** Monotonic durations of one admission. Null means the stage did not run or the host did not report it. */
+export const admissionTimingsSchema=z.strictObject({
+  totalMs:z.number().nonnegative().finite(),poolPolicyMs:timingMs,hostsListMs:timingMs,
+  readStateRpcMs:timingMs,readStateHostMs:timingMs,hostsListJoined:z.boolean(),readStateJoined:z.boolean(),
+  // Set only when the budget or caller ended the check while a stage was still waiting.
+  stageAtTimeout:z.enum(['pool_policy','hosts_list','read_state']).nullable().optional(),stageElapsedMs:timingMs.optional(),
+});
+// `hostConfirmed` is present only when this check's own catalog read found the host connected.
+const decisionIdentityV4={schema:z.literal('bb-vpn-guard/network-decision/4'),hostId:z.string().min(1),checkId:z.uuid(),
+  hostConfirmed:z.literal(true).optional(),timings:admissionTimingsSchema.optional()};
 const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
@@ -74,6 +86,14 @@ export const rpcContract = defineRpcContract({
       z.strictObject({...decisionIdentity,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
       z.strictObject({...decisionIdentity,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
       z.strictObject({...decisionIdentity,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
+    ]),
+  },
+  networkDecisionV4:{
+    input:z.strictObject({hostId:z.string().min(1),provider:providerSchema,checkId:z.uuid()}),
+    output:z.union([
+      z.strictObject({...decisionIdentityV4,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
+      z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
+      z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
     ]),
   },
   resumeThread: {input:z.object({threadId:z.string().min(1).max(160),stoppedAt:z.number().int().nonnegative()}).strict(),output:z.object({accepted:z.literal(true)})},

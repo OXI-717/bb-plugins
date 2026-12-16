@@ -1,4 +1,6 @@
 import http from 'node:http';
+import {randomBytes} from 'node:crypto';
+import {deflateSync} from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
 import {AccountEgress,EgressUnavailable,egressProfileSchema} from './account-egress.js';
 import type {PoolKvStorage} from './core-storage.js';
@@ -23,10 +25,15 @@ it('pins account and version across edits and server restart without changing pr
  const kv=storage(),e=new AccountEgress(kv,async()=>'host-one',async()=>true);cleanup.push(()=>e.close());
  await e.configure(profile);await e.bind(a,{id:profile.id,version:1});
  const initial=await e.acquire(a,'trusted-session');
+ const transient=await e.acquire(a), ordinary=await e.acquire(b);
  await e.configure({...profile,version:2,endpoint:'http://127.0.0.1:19082'});await e.bind(a,{id:profile.id,version:2});
  expect((await e.acquire(a,'trusted-session')).profile?.version).toBe(1);
+ expect(()=>initial.assertCurrent!()).not.toThrow();
+ expect(()=>transient.assertCurrent!()).toThrow(EgressUnavailable);
  expect((await e.acquire(a,'new-session')).profile?.version).toBe(2);
  expect((await e.acquire(b,'trusted-session')).assigned).toBe(false);
+ await e.bind(b,{id:profile.id,version:1});
+ expect(()=>ordinary.assertCurrent!()).toThrow(EgressUnavailable);
  const restarted=new AccountEgress(kv,async()=>'host-one',async()=>true);cleanup.push(()=>restarted.close());await restarted.initialize();
  expect((await restarted.acquire(a,'trusted-session')).profile?.version).toBe(1);
  const observed=vi.fn(async(_input:unknown,init?:RequestInit)=>{expect((init as any).dispatcher).toBeDefined();expect(init?.redirect).toBe('error');return Response.json({ok:true});});
@@ -101,7 +108,7 @@ it('bounds real KV bytes without making unassigned traffic a storage quota or gi
  cleanup.push(()=>host.harness.lifecycle.dispose());
  const e=new AccountEgress(kv,async()=>'host-one',async()=>true);cleanup.push(()=>e.close());
  await e.configure(profile);await e.bind(b,{id:profile.id,version:1});await e.acquire(b,'warm-assigned');
- for(let i=0;i<130;i++)expect((await e.acquire(a,i.toString(36)+'x'.repeat(2040))).assigned).toBe(false);
+ for(let i=0;i<130;i++)expect((await e.acquire(a,randomBytes(1530).toString('base64'))).assigned).toBe(false);
  expect(Buffer.byteLength(JSON.stringify(await kv.get('account-egress-v1')))).toBeLessThan(256*1024);
  expect(e.snapshot().assignmentBlocked).toBe(true);
  expect((await e.acquire(a,'ordinary-after-byte-cap')).assigned).toBe(false);
@@ -151,20 +158,20 @@ it('reports which accounts keep a conversation on its recorded route decision',a
 });
 it('prunes expired and removed decisions without changing the persisted schema',async()=>{
  const kv=storage();const clock=40*86400000;const seen=new Map([['expired',1],['warm',clock]]);
- const e=new AccountEgress(kv,async()=>'host-one',async id=>id===a,undefined,()=>clock,undefined,key=>seen.get(key)??null);
+ const e=new AccountEgress(kv,async()=>'host-one',async id=>id===a,undefined,()=>clock,undefined,key=>seen.get(key)??null,async key=>key==='expired'?1:null);
  cleanup.push(()=>e.close());
  await kv.set('account-egress-v1',{schema:1,profiles:[profile],bindings:{},pins:{expired:{accountId:a,ref:{id:profile.id,version:1}},warm:{accountId:a,ref:{id:profile.id,version:1}}},unassigned:{removed:[b],unknown:[a]},assignmentBlocked:true});
  await e.initialize();
  expect(Object.keys(e.snapshot().pins)).toEqual(['warm']);expect(e.snapshot().unassigned).toEqual({unknown:[a]});expect(e.snapshot().assignmentBlocked).toBe(false);
  expect(e.capacity()).toMatchObject({decisions:2,maxDecisions:4096});
 });
-it('gives unknown-age records a grace period and retains recently used routes',async()=>{
+it('retains unknown-age and recently used routes without evidence of termination',async()=>{
  const kv=storage();let clock=40*86400000;
  await kv.set('account-egress-v1',{schema:1,profiles:[],bindings:{},pins:{},unassigned:{idle:[a],active:[a]},assignmentBlocked:false});
  const e=new AccountEgress(kv,async()=>'host-one',async()=>true,undefined,()=>clock);cleanup.push(()=>e.close());await e.initialize();
  clock+=29*86400000;await e.acquire(a,'active');
  clock+=2*86400000;await e.cleanup();
- expect(e.snapshot().unassigned).toEqual({active:[a]});
+ expect(e.snapshot().unassigned).toEqual({idle:[a],active:[a]});
 });
 
 it('releases memory bookkeeping after the last account decision disappears',async()=>{
@@ -175,4 +182,79 @@ it('releases memory bookkeeping after the last account decision disappears',asyn
  present=false;clock+=3600001;await e.cleanup();
  expect(e.capacity()).toMatchObject({decisions:0,trackedKeys:0,cachedRoutes:0});
  clock+=3600001;await e.cleanup();expect(e.capacity()).toMatchObject({trackedKeys:0,cachedRoutes:0});
+});
+
+it('recovers a byte-full legacy registry without losing route decisions across restart',async()=>{
+ const host=createFakePluginHost({pluginId:'account-pool-balanced'}),kv=host.bb.storage.kv;
+ cleanup.push(()=>host.harness.lifecycle.dispose());
+ const ref={id:profile.id,version:1};
+ const key=(i:number,thread:boolean)=>JSON.stringify(thread?['fixture','project','thread-'+i,'codex']:['codex','fixture','session-'+i]);
+ const pins=Object.fromEntries(Array.from({length:361},(_,i)=>[key(i,i<243),{accountId:a,ref}]));
+ const ids=[a,b,'33333333-3333-4333-8333-333333333333','44444444-4444-4444-8444-444444444444'];
+ const unassigned=Object.fromEntries(Array.from({length:1003},(_,i)=>
+   [key(400+i,i<983),ids.slice(0,i<529?1:i<852?2:i<977?3:4)]));
+ const state={schema:1,profiles:[profile],bindings:{[a]:ref},pins,unassigned,assignmentBlocked:true};
+ const size=()=>Buffer.byteLength(JSON.stringify(state));
+ function padKeys(map:Record<string,unknown>,target:number){
+   const keys=Object.keys(map);
+   let remaining=target-Buffer.byteLength(JSON.stringify(map));
+   for(const [i,k] of keys.entries()){
+     const pad=Math.floor(remaining/(keys.length-i));
+     remaining-=pad;
+     const parts=JSON.parse(k);
+     parts[1]+='x'.repeat(pad);
+     map[JSON.stringify(parts)]=map[k];
+     delete map[k];
+   }
+   expect(Buffer.byteLength(JSON.stringify(map))).toBe(target);
+ }
+ padKeys(pins,103413);
+ padKeys(unassigned,245757-size()+Buffer.byteLength(JSON.stringify(unassigned)));
+ expect(size()).toBe(245757);
+ await kv.set('account-egress-v1',state);
+ const load=async()=>{
+   const e=new AccountEgress(kv,async()=>'host-one',async()=>true);
+   cleanup.push(()=>e.close());await e.initialize();return e;
+ };
+ const e=await load();
+ expect(e.snapshot()).toEqual({...state,assignmentBlocked:false});
+ expect(e.capacity().decisions).toBe(2015);
+ expect(e.capacity().bytes).toBeLessThan(128*1024);
+ const saved=await kv.get('account-egress-v1');
+ expect(saved).toEqual({...state,assignmentBlocked:false,pins:expect.stringMatching(/^z1:/),unassigned:expect.stringMatching(/^z1:/)});
+ expect(e.pinnedAccount(Object.keys(pins)[0]!)).toBe(a);
+ await e.bind(b,ref);
+ await e.acquire(b,'fresh');
+ await e.acquire(b,Object.keys(unassigned)[0]);
+ const next=await load();
+ expect(next.snapshot()).toEqual({...state,assignmentBlocked:false,bindings:{[a]:ref,[b]:ref},
+   pins:{...pins,fresh:{accountId:b,ref}}});
+ expect(next.capacity().bytes).toBe(Buffer.byteLength(JSON.stringify(await kv.get('account-egress-v1'))));
+});
+
+it('retains old live routes, protective decisions and recent deletions',async()=>{
+ const kv=storage(),now=40*86400000;
+ const pin={accountId:a,ref:{id:profile.id,version:1}};
+ const state={schema:1,profiles:[profile],bindings:{[a]:pin.ref},pins:{archived:pin,manual:pin,recent:pin},
+   unassigned:{active:[a],unknown:[b]},assignmentBlocked:false};
+ await kv.set('account-egress-v1',state);
+ const e=new AccountEgress(kv,async()=>'host-one',async()=>true,undefined,()=>now,undefined,
+   key=>key==='unknown'?null:1,async key=>key==='recent'?now-1:null);
+ cleanup.push(()=>e.close());await e.initialize();
+ expect(e.snapshot()).toEqual(state);
+});
+
+it('fails closed without overwriting corrupt, oversized or mixed compact records',async()=>{
+ const kv=storage();
+ const pack=(json:string)=>'z1:'+deflateSync(json).toString('base64');
+ const empty=pack('{}');
+ for(const unassigned of [{},'z2:broken',empty+'!',pack('{"duplicate":[],"duplicate":[]}'),pack(' '.repeat(1024*1024)+'{}'),
+    pack(JSON.stringify(Object.fromEntries(Array.from({length:2049},(_,i)=>[i,[a,b]]))))]){
+   const stored={schema:1,profiles:[],bindings:{},pins:empty,unassigned,assignmentBlocked:true};
+   await kv.set('account-egress-v1',stored);
+   const e=new AccountEgress(kv,async()=>'host-one',async()=>true);
+   await expect(e.initialize()).rejects.toThrow('Invalid egress registry');
+   expect(await kv.get('account-egress-v1')).toEqual(stored);
+   await e.close();
+ }
 });

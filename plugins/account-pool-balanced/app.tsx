@@ -95,8 +95,8 @@ import {
   DEFAULT_ACCOUNT_POOL_CONFIG,
   modelFamilySchema,
   statusSchema,
-  attestNativeLeaseCommand,
 } from "./src/contracts.js";
+import { NATIVE_KEPT_REASON, NativeLeaseRelease, leaseAge } from "./native-lease-release";
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
@@ -112,14 +112,14 @@ type DialogState =
       accountId: string;
     }
   | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
-  | { kind: "draft-account" }
+  | { kind: "draft-account"; provider: "claude" | "codex" }
   | { kind: "api-key"; provider: PoolProvider }
   | null;
 
 const THREAD_ACCOUNT_STATE={ready:'готов',exhausted:'лимит исчерпан',held:'придержан провайдером',disabled:'выключен',error:'ошибка'} as const;
 type ConfigField = Exclude<
   keyof AccountPoolConfig,
-  "pinnedFailover" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
+  "pinnedFailover" | "codexScopedReplayProjectId" | "codexScopedReplayWindowMs" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
 >;
 
 const PROVIDERS: Array<{
@@ -841,7 +841,7 @@ function AddAccountMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
-        {provider==='claude'?<DropdownMenuItem onSelect={()=>onChoose('draft')}>
+        {provider==='claude'||provider==='codex'?<DropdownMenuItem onSelect={()=>onChoose('draft')}>
           <span><span className="block">Добавить без входа…</span><span className="block text-xs text-muted-foreground">Сначала имя, почта и прокси, затем авторизация</span></span>
         </DropdownMenuItem>:null}
         {(provider === "claude" || provider === "codex" || provider === "agy" || provider === "grok") ? <DropdownMenuItem
@@ -1151,10 +1151,6 @@ function ConfigFieldRow({
 }
 
 function AccountPoolSettings() {
-  return <UnlockedAccountPoolSettings />;
-}
-
-function UnlockedAccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
   const [status, setStatus] = useState<PoolStatus | null>(null);
@@ -1163,6 +1159,7 @@ function UnlockedAccountPoolSettings() {
   const [nativeError, setNativeError] = useState<string | null>(null);
   const [leaseCheck, setLeaseCheck] = useState<string | null>(null);
   const [leaseNotice, setLeaseNotice] = useState<string | null>(null);
+  const [leaseRelease, setLeaseRelease] = useState<string | null>(null);
   const [statusIsCached, setStatusIsCached] = useState(status !== null);
   const [config, setConfig] = useState<AccountPoolConfig | null>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
@@ -1210,6 +1207,8 @@ function UnlockedAccountPoolSettings() {
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
   const [reauthorizeAccountId, setReauthorizeAccountId] = useState<string | null>(null);
+  // Captured at start: the draft flag disappears once the first sign-in succeeds.
+  const [firstSignIn, setFirstSignIn] = useState(false);
   const [pastedCode, setPastedCode] = useState("");
   const [draftEmail,setDraftEmail]=useState("");
   const [draftLabel,setDraftLabel]=useState("");
@@ -1241,12 +1240,12 @@ function UnlockedAccountPoolSettings() {
     setLeaseCheck(leaseId);
     setLeaseNotice(null);
     try {
-      const { state } = await rpc.call("native.checkStopped", { leaseId });
+      const { state, reason } = await rpc.call("native.checkStopped", { leaseId });
       if (!mounted.current) return;
       setLeaseNotice({
         released: "Остановка подтверждена. Допуск освобождён.",
         absent: "Допуск уже освобождён.",
-        kept: "Остановка не подтверждена. Допуск сохранён.",
+        kept: `Остановка не подтверждена. Допуск сохранён.${reason ? ` Причина: ${NATIVE_KEPT_REASON[reason]}.` : ""}`,
       }[state]);
       await refresh();
     } catch {
@@ -1468,6 +1467,7 @@ function UnlockedAccountPoolSettings() {
   }
   async function startClaude(targetAccountId?: string): Promise<void> {
     setReauthorizeAccountId(targetAccountId??null);
+    setFirstSignIn(targetAccountId!==undefined&&status?.accounts.find(account=>account.id===targetAccountId)?.draft===true);
     setLoginStep(null);
     setDialog({ kind: "claude-login" });
     setLoginDone(null);
@@ -1482,6 +1482,7 @@ function UnlockedAccountPoolSettings() {
     setBrowserError(null);
     setBrowserNotice(null);
     setReauthorizeAccountId(targetAccountId ?? null);
+    setFirstSignIn(targetAccountId !== undefined && status?.accounts.find(account => account.id === targetAccountId)?.draft === true);
     setCodexStep(null);
     setDialog({ kind: "codex-login" });
     setLoginDone(null);
@@ -1507,7 +1508,7 @@ function UnlockedAccountPoolSettings() {
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
   ): Promise<void> {
-    if(choice==='draft'){setDraftEmail("");setDraftLabel("");setDialog({kind:"draft-account"});return;}
+    if(choice==='draft'){if(provider!=='claude'&&provider!=='codex')return;setDraftEmail("");setDraftLabel("");setDialog({kind:"draft-account",provider});return;}
     if (choice === "login") {
       if (provider === "agy") await startAgy();
       else if (provider === "grok") await startGrok();
@@ -1749,21 +1750,34 @@ function UnlockedAccountPoolSettings() {
           <p className="font-medium">Остановка исполнителя Antigravity не подтверждена</p>
           <ul className="mt-2 space-y-2">
             {status.uncertainNativeLeases.map(lease => (
-              <li key={lease.leaseId}>
-                <span>{lease.executorId} · {{task:"задача", catalog:"каталог", diagnostic:"диагностика"}[lease.kind]} · {lease.ageMs >= 60_000 ? `${Math.floor(lease.ageMs / 60_000)} мин` : `${Math.floor(lease.ageMs / 1000)} с`}</span>
-                <div className="mt-1">
+              <li key={lease.leaseId} className="[overflow-wrap:anywhere]">
+                <span>{lease.executorId} · {{task:"задача", catalog:"каталог", diagnostic:"диагностика"}[lease.kind]} · {leaseAge(lease.ageMs)}</span>
+                {lease.reason && <p className="text-muted-foreground">Причина: {NATIVE_KEPT_REASON[lease.reason]}</p>}
+                <div className="mt-1 flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" disabled={leaseCheck !== null} onClick={() => void checkNativeStopped(lease.leaseId)}>
                     {leaseCheck === lease.leaseId ? "Проверяю…" : "Проверить процесс и освободить"}
                   </Button>
+                  <Button size="sm" variant="ghost" disabled={leaseCheck !== null} aria-haspopup="dialog"
+                    aria-label={`Освободить без подтверждения остановки: ${lease.executorId}`}
+                    onClick={() => { setLeaseNotice(null); setLeaseRelease(lease.leaseId); }}>
+                    Освободить без подтверждения…
+                  </Button>
                 </div>
-                <details className="mt-1 text-muted-foreground">
-                  <summary className="cursor-pointer">Ручное подтверждение остановки</summary>
-                  <code className="block [overflow-wrap:anywhere]">{attestNativeLeaseCommand(lease.leaseId)}</code>
-                </details>
               </li>
             ))}
           </ul>
         </div>
+      )}
+      {leaseRelease !== null && (
+        <NativeLeaseRelease
+          key={leaseRelease}
+          leaseId={leaseRelease}
+          hosts={status?.hosts ?? []}
+          load={leaseId => rpc.call("native.leaseDetail", { leaseId })}
+          release={input => rpc.call("native.releaseUncertain", input)}
+          released={notice => { setLeaseRelease(null); setLeaseNotice(notice); void refresh(); void refreshNative(); }}
+          close={() => { setLeaseRelease(null); void refresh(); }}
+        />
       )}
       {status !== null && !statusIsCached && accounts.length === 0 && nativeAccounts?.accounts.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
@@ -1861,7 +1875,13 @@ function UnlockedAccountPoolSettings() {
                         <NativeAccountSettings account={account} revision={nativeAccounts.selectionRevision}
                           loadProjects={() => rpc.call("projects.list", null)}
                           save={async input => { await rpc.call("native.updateAccount", input); await refreshNative(); }}
-                          probe={input => rpc.call("native.probe", input)} />
+                          probe={input => rpc.call("native.probe", input)}
+                          callers={{
+                            hosts: status?.hosts ?? [],
+                            load: (accountId, executorId) => rpc.call("native.executorCallers", { accountId, executorId }),
+                            save: input => rpc.call("native.updateCallers", input),
+                            saved: refreshNative,
+                          }} />
                       </section>
                     )}
                   </div>
@@ -2455,8 +2475,8 @@ function UnlockedAccountPoolSettings() {
             </div>
           </DialogFrame>
         ) : null}
-        {dialog?.kind==='draft-account'?<DialogFrame title="Новый аккаунт Claude" footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
-          const added=await rpc.call('account.add',{provider:'claude',source:{kind:'draft',email:draftEmail.trim()},label:draftLabel.trim()||draftEmail.trim(),priority:100});
+        {dialog?.kind==='draft-account'?<DialogFrame title={`Новый аккаунт ${dialog.provider==='codex'?'Codex':'Claude'}`} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
+          const added=await rpc.call('account.add',{provider:dialog.provider,source:{kind:'draft',email:draftEmail.trim()},label:draftLabel.trim()||draftEmail.trim(),priority:100});
           setExpandedAccount(added.id);
           setDialog(null);
         })}>Создать и настроить</Button>}>
@@ -2554,6 +2574,7 @@ function UnlockedAccountPoolSettings() {
         {dialog?.kind === "claude-login" ? (
           <LoginDialog
             provider="claude"
+            firstSignIn={firstSignIn}
             grokStep={null}
             reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? "этого аккаунта"}
             loginStep={loginStep}
@@ -2585,8 +2606,9 @@ function UnlockedAccountPoolSettings() {
         {dialog?.kind === "codex-login" ? (
           <LoginDialog
             provider="codex"
+            firstSignIn={firstSignIn}
             loginStep={null}
-            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.label ?? "этого аккаунта"}
+            reauthorizing={reauthorizeAccountId === null ? null : (() => { const target = status?.accounts.find(account => account.id === reauthorizeAccountId); return (firstSignIn ? target?.email : null) ?? target?.label ?? "этого аккаунта"; })()}
             codexStep={codexStep}
             grokStep={null}
             loginDone={loginDone}
@@ -2937,6 +2959,7 @@ function AccountCard({
 function LoginDialog({
   provider,
   reauthorizing = null,
+  firstSignIn = false,
   loginStep,
   codexStep,
   grokStep,
@@ -2955,6 +2978,7 @@ function LoginDialog({
 }: {
   provider: PoolProvider;
   reauthorizing?: string | null;
+  firstSignIn?: boolean;
   loginStep: OAuthLoginStart | null;
   codexStep: CodexDeviceLoginStart | null;
   grokStep: GrokDeviceLoginStart | null;
@@ -2981,7 +3005,7 @@ function LoginDialog({
   const deviceStep = provider === "grok" ? grokStep : codexStep;
   return (
     <DialogFrame
-      title={reauthorizing === null ? `Вход в ${name}` : `Повторная авторизация ${name}`}
+      title={reauthorizing === null || firstSignIn ? `Вход в ${name}` : `Повторная авторизация ${name}`}
       className="sm:max-w-xl"
       footer={
         loginDone !== null ? (
@@ -3008,9 +3032,9 @@ function LoginDialog({
       <StepIndicator step={loginDone === null ? 2 : 3} />
       {loginDone !== null ? (
         <div>
-          <h3 className="text-base font-semibold">{reauthorizing === null ? "Подключён" : "Авторизация обновлена:"} {loginDone}</h3>
+          <h3 className="text-base font-semibold">{reauthorizing === null ? "Подключён" : firstSignIn ? "Вход выполнен:" : "Авторизация обновлена:"} {loginDone}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {reauthorizing === null ? `Аккаунт добавлен в пул ${name}. Квоты обновляются в фоне.` : "Настройки сохранены. Выключенный аккаунт остаётся выключенным; роль и проекты не меняются."}
+            {reauthorizing === null ? `Аккаунт добавлен в пул ${name}. Квоты обновляются в фоне.` : firstSignIn ? "Аккаунт пока выключен и не получает запросы. Проверьте настройки и включите его в карточке: «Ещё» → «Включить»." : "Настройки сохранены. Выключенный аккаунт остаётся выключенным; роль и проекты не меняются."}
           </p>
         </div>
       ) : url === undefined ? (

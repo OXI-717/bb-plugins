@@ -1,0 +1,85 @@
+# Changelog
+
+## 0.4.138
+
+- Remote Cursor usage checks now send the scoped pool token in the `x-bb-account-pool-token` header so they stay authenticated when the BB machine proxy replaces `Authorization` (#409).
+- The launcher distinguishes denied access from unavailable usage data and reports a model exclusion only after verifying the subscription. Model listing and startup with an explicit model fail closed if the check cannot confirm access.
+
+**Client update required.** Update the standalone `cursor-route.py` launcher separately on each client machine. Updating the plugin alone leaves existing launchers unchanged.
+
+## 0.4.137
+
+- Fix slow Cursor gateway startup on macOS by binding directly to IPv4 loopback without waiting for a reverse DNS lookup (#407). Routing and model selection policies are unchanged.
+- This release also includes the Cursor changes from #405 described in 0.4.136 below.
+
+**Client update required.** Update the standalone `cursor-route.py` separately on each client host, start fresh Cursor sessions and refresh the model catalog.
+
+## 0.4.136
+
+**Client update required.** Deploy the standalone `cursor-route.py` launcher separately to each client host, start fresh Cursor sessions and refresh the model catalog. Updating the plugin alone leaves existing launchers unchanged (#405).
+
+- Build the pooled Cursor catalog at launch from the models included in the current plan, as reported by `autoBucketModels` (#405). The picker and prompt handler check the same combination of model, Fast mode and reasoning effort. If a saved choice is no longer included, select an allowed variant before sending another prompt.
+- When Cursor replies only with “Add a payment method to continue”, report `CURSOR_PAYMENT_REQUIRED` instead of a successful turn (#405). Pooler does not retry the turn or place the account on hold.
+- Show Cursor usage in a separate `billingCycle` in read-only status (#405). When available, include the remaining percentages for API and Auto/Composer usage, the plan name and the included usage period. Read-only status uses cached data and makes no provider requests.
+
+## 0.4.135
+
+**Before rolling back**, drain every external task lease that carries a process claim. Older versions cannot start while the stored leases contain that field (#401).
+
+- Automatically recover expired external task leases when the executor host verifies a privileged launcher's receipt and confirms a reboot or that the controller, unit and cgroup have all stopped (#401). A client claim alone is insufficient. The owner's `release` is idempotent across restarts while the acknowledgement record is retained.
+- Use Settings buttons to release one uncertain lease or edit the task and catalog caller lists for one idle executor (#402). Both actions check revisions and record a bounded audit trail. Emergency release neither stops the process nor proves it has stopped.
+- Any program with BB client RPC access can perform both actions without a separate grant (#402). Pooler cannot distinguish the Settings page from another BB client. CLI grant requirements and plugin restrictions remain in place.
+- Show the global `role` (`primary` or `reserve`) for both regular and native accounts in read-only status (#403). Native accounts default to `primary`. Project overrides do not apply to this view.
+
+## 0.4.134
+
+- Ask VPN Guard `networkDecisionV4` first for native admissions (#399). Skip Pooler's own enrollment lookup only when V4 reports `hostConfirmed` for a decision made after Guard's machine-list read in the same check. Otherwise, including `outside_scope`, `observe` and other decisions made before that read, check enrollment after the decision; a missing host still wins over a Guard denial.
+- Keep compatibility with older VPN Guard versions (#399). Without V4 the original order applies: enrollment, then V3, then V2. A missing V4 is remembered for 60 seconds; permissions are never cached.
+- Share in-flight enrollment lookups between concurrent native checks (#399). A completed machine list is never reused.
+- Add Guard stage timings (`guardTimings`) and the lookup owner (`hostLookup`) with the check ID to the debug diagnostic for failed checks and for allowed checks slower than 1 second (#399).
+
+## 0.4.133
+
+- Prepare Codex accounts before sign-in, as Claude accounts already can (#394). A draft has no secret, never routes and cannot be enabled before sign-in. CLI: `bb pool account add --provider <claude|codex> --draft --email <email>`.
+- Sign a Codex draft in on the same account id through its own egress route (#394). The sign-in must return the draft email, and the account stays disabled until it is enabled explicitly. Name, priority, projects and proxy binding are kept.
+- Report the HTTP status when the Codex device login token exchange or user-code request fails (#394). Previously such a session could keep answering `pending`.
+
+## 0.4.132
+
+- Bound the Grok home lookup by host with a 3-second deadline and cache successful results for 10 minutes (#384). Concurrent lookups share one request and failures are not cached.
+- Prefer native AGY accounts below the quota pressure threshold (an active alert at 90% or more) when choosing an executor (#384). Fall back to the full candidate set when every candidate is under pressure.
+- Keep disabled accounts in Settings only (#386). Status, diagnostics, the thread picker and the Codex, Z.ai and provider budget lists show enabled accounts only.
+- Turn Grok routing off by default unless an enabled Grok account exists (#386). An explicit provider setting still takes precedence.
+
+## 0.4.131
+
+**Before upgrading**, make and verify a separate private backup of `account-egress-v1` from BB `plugin_kv`. Older readers cannot load `z1:` values. Reconcile later changes and restore compatible state before rolling back.
+
+- Recognize early Codex overloads in streams with service metadata and headers, even when Content-Type is missing (#382). Service headers are neither forwarded as HTTP headers nor logged.
+- Count each early overload once per upstream attempt for circuit breaker health, regardless of retry eligibility. Record circuit openings and the first reserve dispatch in the request journal.
+- Losslessly compress large egress decision maps in a single write. Expire routes by age only when both last use and confirmed thread deletion are more than 30 days old.
+
+## 0.4.130
+
+- Count each completed Codex response once, whether it arrives as SSE or JSON (#380). A stream ending without a completion event no longer counts as success.
+- Detect overloads across fragmented SSE frames regardless of the reported content type. Opt-in retries use a bounded buffer and deadline. Scoped clients keep their original account and egress profile version.
+- Use a circuit breaker to avoid overloaded routes. Only authenticated internal threads with portable, unbound text input can switch to an explicit project reserve.
+- Shorten the update pause by running preflight checks before `--pause-sessions` takes effect. Add `--pause-sessions --stop-warm-native` for verified idle shutdown and log phase timings, including the full pause.
+
+## 0.4.129
+
+- Buffer up to 512 KiB or 64 chunks before output for opt-in Codex overload retries (#378). Default limits are unchanged.
+- Record `retry_skip_reason` in the stream journal for each observed overload.
+- Allow eligible internal BB threads to retry once on a reserve account. Scoped external clients stay on their original account and egress profile.
+
+## 0.4.128
+
+- Allow local Claude catalog fallback during initial authenticated machine discovery when project rules exclude all enabled accounts (#375).
+- Isolate pooled OpenCode Go credentials from saved logins and report quota exhaustion to authenticated threads.
+- Support authenticated GET catalog requests for Go and Z.ai, honor project restrictions for AGY catalogs and keep Grok routing isolated.
+- Retain hourly Codex overload counts by account, model and error code. Diagnostics show totals and omitted counts.
+
+## 0.4.127
+
+- Preserve scoped Pooler credentials when the remote BB proxy replaces Authorization (#373). Native admission accepts the dedicated pool header and keeps legacy Bearer support for direct clients.
+- Pass the dedicated header to Claude Code and through the Cursor gateway. Add a loopback bridge for pooled Grok and OpenCode sessions. Follow the [remote launcher instructions](docs/remote-admission.md) after updating the server.

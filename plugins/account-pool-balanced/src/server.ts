@@ -3,6 +3,7 @@ import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
+import {GROK_HOME_TIMEOUT_MS,grokHomeCache} from './grok-home-cache.js';
 import {policyThresholds} from './account-policy.js';
 import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
@@ -22,7 +23,8 @@ import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-l
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
 import {GuardRequiredError} from "./network-errors.js";
-import {acceptNativeGuardDecision,nativeGuardDecisionSchema} from "./native-guard.js";
+import {NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import { registerNetworkRetry } from "./network-retry.js";
@@ -37,6 +39,7 @@ import { ExternalClients, combinedTokens } from "./external-clients.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
+  POOL_TOKEN_HEADER,
   type AccountPoolConfigController,
   type PoolProvider,
 } from "./contracts.js";
@@ -61,7 +64,7 @@ import {
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
-import { accountPoolRpcContract, createRpcHandlers } from "./rpc.js";
+import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions } from "./rpc.js";
 import { openAccountBrowser, listBrowserProfiles } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
@@ -119,6 +122,7 @@ interface ProviderEnvScope {
 }
 
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
+const SLOW_NATIVE_GUARD_LOG_MS = 1_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 function hubBasePath(pluginId: string): string {
   return `/api/v1/plugins/${pluginId}/http`;
@@ -181,34 +185,29 @@ export function createAccountPoolPlugin(
     // enrollment and RPC overhead while staying below the 5000 ms heartbeat.
     const nativeGuardTimeoutMs=4500;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
+    // In-flight sharing only. A finished host list is never reused.
+    const lifetime=new AbortController();
+    bb.onDispose(()=>lifetime.abort());
+    const hostCatalog=sharedFlight<'catalog',Awaited<ReturnType<typeof bb.sdk.hosts.list>>>((_key,signal)=>bb.sdk.hosts.list({signal}),
+      {lifetime:lifetime.signal,extendDeadline:true});
+    const listEnrolledHosts=async(signal?:AbortSignal)=>(await hostCatalog.run('catalog',{generation:0,signal})).value;
+    let guardV4MissingUntil=-Infinity;
+    const nativeGuardAccess:NativeGuardAccess={
+      listHosts:signal=>listEnrolledHosts(signal),
+      callGuard:async(method,input,signal)=>method==='networkDecisionV4'
+        ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionV4Schema,signal})
+        : method==='networkDecisionV3'
+          ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionSchema,signal})
+          : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
+      v4:{available:()=>performance.now()>=guardV4MissingUntil,markMissing:()=>{guardV4MissingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;}},
+    };
     const nativeGuardCheckFor=(hostId:string)=>{
       let check=nativeGuardChecks.get(hostId);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
-        check=createGuardNetworkCheck(async(provider,signal,trace)=>{
-          trace.host(hostId);
-          trace.stage('server-host');
-          if(!(await bb.sdk.hosts.list({signal})).some(host=>host.id===hostId))
-            throw new GuardRequiredError('agy',true,'rpc_failed',{checkId:trace.checkId,reason:'host_unavailable'});
-          trace.stage('guard-rpc');
-          let decision:unknown;
-          try {
-            decision=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV3',
-              input:{hostId,provider,checkId:trace.checkId},outputSchema:nativeGuardDecisionSchema,signal});
-          } catch(error) {
-            // Older Guard versions lack V3. Its explicit denials stay hard,
-            // and failures from a registered V3 never fall back.
-            const missing=z.object({status:z.literal(404),code:z.literal('unknown_method')}).safeParse(error);
-            if(!missing.success)throw error;
-            signal.throwIfAborted();
-            const legacy=await bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',
-              input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal});
-            decision={...legacy,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
-          }
-          trace.stage('validate-host');
-          return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-        },nativeGuardTimeoutMs,event=>{
-          if(event.outcome==='allowed'||event.outcome==='direct')return;
+        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),nativeGuardTimeoutMs,event=>{
+          // Successful checks stay quiet unless slow; stage timings explain the delay.
+          if((event.outcome==='allowed'||event.outcome==='direct')&&event.durationMs<SLOW_NATIVE_GUARD_LOG_MS)return;
           bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
         },'native');
         nativeGuardChecks.set(hostId,check);
@@ -224,7 +223,7 @@ export function createAccountPoolPlugin(
     };
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      if(!currentSettings.vpnGuardEnabled&&!(await bb.sdk.hosts.list()).some(host=>host.id===hostId))
+      if(!currentSettings.vpnGuardEnabled&&!(await listEnrolledHosts()).some(host=>host.id===hostId))
         throw new NativeSessionError(403,'native-host-not-enrolled');
       // Enrollment may have completed under different settings. Use the
       // current policy, then reject a permission made stale by a later edit.
@@ -254,8 +253,32 @@ export function createAccountPoolPlugin(
       ('unit' in binding
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
+    // External launch claims are checked on the executor host from the server
+    // record. An older host without this method fails the call and keeps the lease.
+    nativeSessions.verifyExternalTask=(hostId,check)=>browserHost.call('externalTaskStatus',check,{hostId,timeoutMs:5000});
+    nativeSessions.onExternalAudit=entry=>bb.log.info('Account Pooler external task lease '+JSON.stringify(entry));
     registerNativeThreadRecovery(bb,nativeSessions,verifyNativeStopped);
     const checkNativeStopped=(leaseId:string)=>nativeSessions.checkStopped(leaseId,verifyNativeStopped);
+    // Every outcome of an owner action leaves a line: success with its bounded
+    // metadata, refusal with its code. No credential or process detail is logged.
+    nativeSessions.onManagementAudit=entry=>bb.log.info('Account Pooler native owner action '+JSON.stringify(entry));
+    nativeSessions.onManagementAuditUnstored=()=>bb.log.warn('Account Pooler native owner action trail is not stored yet; it is retried with the next write.');
+    const nativeOwner:NativeOwnerActions={
+      leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
+      executorCallers:(accountId,executorId)=>nativeSessions.executorCallers(accountId,executorId),
+      releaseUncertain:async input=>{
+        const result=await nativeSessions.releaseUncertain(input,verifyNativeStopped);
+        if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
+          action:'lease-emergency-release',leaseId:input.leaseId,code:result.code,...(result.live?{live:result.live}:{})}));
+        return result;
+      },
+      updateCallers:async input=>{
+        const result=await nativeSessions.updateCallers(input);
+        if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
+          action:'executor-callers-update',accountId:input.accountId,executorId:input.executorId,code:result.code}));
+        return result;
+      },
+    };
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
     const readNativeQuota=db.prepare<[],{state_json:string}>(
@@ -302,6 +325,7 @@ export function createAccountPoolPlugin(
       },
     );
     await nativeQuota.initialize();
+    nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
@@ -356,6 +380,18 @@ export function createAccountPoolPlugin(
     const egress=new AccountEgress(bb.storage.kv,async()=>{const id=(await bb.sdk.system.config()).primaryHostId;if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
       let observationKey=key;try{const value=JSON.parse(key);if(Array.isArray(value)&&value.length===4)observationKey=JSON.stringify(["thread",value[3],value[0],value[1],value[2]]);}catch{}
       return new PoolAffinityStore(db).observation(observationKey)?.lastUsedAt??null;
+    },async key=>{
+      // Sessions have no authoritative end timestamp. A missing, archived
+      // or inaccessible thread is not evidence that its route can expire.
+      try {
+        const parts=JSON.parse(key);
+        if(!Array.isArray(parts)||parts.length!==4||typeof parts[2]!=='string')return null;
+        const [,projectId,threadId]=parts;
+        const thread=await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(250)});
+        if(thread.id!==threadId || thread.projectId!==projectId || !thread.deletedAt)return null;
+        await manualSelection.get(key);
+        return manualSelection.allowsReserve(key)?thread.deletedAt:null;
+      } catch {return null;}
     });
     await egress.initialize();
     bb.onDispose(()=>egress.close());
@@ -385,6 +421,7 @@ export function createAccountPoolPlugin(
       maintenance,
       accountRoute:(accountId,sessionKey)=>egress.acquire(accountId,sessionKey),
       manualRouteAccount:sessionKey=>manualSelection.get(sessionKey),
+      allowsReserve:sessionKey=>manualSelection.allowsReserve(sessionKey),
       pinnedRouteAccount:sessionKey=>egress.pinnedAccount(sessionKey),
       routeCompatible:(accountId,sessionKey)=>egress.compatible(accountId,sessionKey),
       nativeAgyManaged:()=>nativeSessions.managed(),
@@ -395,6 +432,7 @@ export function createAccountPoolPlugin(
       journal,
       affinity: new PoolAffinityStore(db),
       hubTokens: combinedTokens(hubTokens, externalClients.tokens),
+      isMachineToken: token => hubTokens.validatesCredential(token),
       getSettings: () => currentSettings,
       fetch: upstreamFetch,fetchIpv4:options.fetchIpv4??transport?.fetchIpv4,
       vpnPayload: options.vpnPayload,
@@ -518,7 +556,11 @@ export function createAccountPoolPlugin(
       },
       now,
       authBaseUrl: options.codexAuthBaseUrl,
-      addAccount: (authenticated, accountId) => operations.addCodexOAuth(authenticated, accountId),
+      draftEmail: async accountId => {
+        const account = await accounts.get(accountId);
+        return account?.provider === "codex" && account.draft ? account.email ?? undefined : undefined;
+      },
+      addAccount: (authenticated, accountId, draftEmail) => operations.addCodexOAuth(authenticated, accountId, draftEmail),
     });
     const grokLogin = new GrokDeviceLogin({
       beforeSpawn: () => hub.assertLoginAllowed("grok"),
@@ -529,7 +571,7 @@ export function createAccountPoolPlugin(
     });
     if ((await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
-        "Add and enable a Claude, Codex, or Grok account with `bb pool account add`.",
+        "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
       );
     }
     const browser=createBrowserRouter({
@@ -546,6 +588,24 @@ export function createAccountPoolPlugin(
     maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers();
     bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
+      warmStatus:async(owner:string)=>{
+        const assertOwner=()=>{
+          const lease=maintenance.status().lease;
+          if (lease?.owner!==owner || lease.upgrade!=='draining') throw Error('Upgrade hold changed');
+        };
+        assertOwner();
+        const status=await nativeSessions.warmStatus(owner,verifyNativeStopped);
+        const leases=await Promise.all(status.leases.map(async row=>{
+          const thread=await bb.sdk.threads.get({threadId:row.threadId,include:'environment'});
+          if (thread.id!==row.threadId || thread.projectId!==row.projectId || thread.providerId!=='acp-agy' ||
+              !('environment' in thread) || thread.environment?.hostId!==row.hostId ||
+              !thread.environmentId || thread.environment.id!==thread.environmentId)
+            throw Error('Native thread binding changed');
+          return {...row,environmentId:thread.environmentId};
+        }));
+        assertOwner();
+        return {...status,leases};
+      },
       status:()=>maintenance.status(),
       acquire:(owner:string)=>maintenance.acquire(owner),
       acquireGraceful:(owner:string)=>maintenance.acquireGraceful(owner),
@@ -564,7 +624,8 @@ export function createAccountPoolPlugin(
     };
     const choices=async(threadId:string)=>{
       const context=await selectionContext(threadId),manual=await manualSelection.get(context.key);
-      const rows=(await operations.list()).filter(a=>a.provider===context.provider && projectTier(a,context.projectId)!==null);
+      // Disabled accounts are managed only in settings; the thread picker never offers them.
+      const rows=(await operations.list()).filter(a=>a.provider===context.provider && a.enabled && projectTier(a,context.projectId)!==null);
       const routes=egress.snapshot();
       // Global status applies global roles; this thread is admitted by its project's rules.
       const available=await hub.projectAvailability(context.provider,context.projectId);
@@ -614,7 +675,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
@@ -652,6 +713,11 @@ export function createAccountPoolPlugin(
           name: "ANTHROPIC_AUTH_TOKEN",
           value: token,
           reason: "Account Pooler hub token for this machine",
+        },
+        {
+          name: "ANTHROPIC_CUSTOM_HEADERS",
+          value: `${POOL_TOKEN_HEADER}: ${token}`,
+          reason: "Preserve pool authentication through the machine proxy",
         },
         {
           name: "ENABLE_TOOL_SEARCH",
@@ -709,7 +775,7 @@ export function createAccountPoolPlugin(
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
         const executorId=!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context)?null:
-          catalog?await nativeSessions.catalogExecutorFor(context.hostId):await nativeSessions.executorFor(context);
+          catalog?await nativeSessions.catalogExecutorFor(context.hostId,context.projectId):await nativeSessions.executorFor(context);
         // Missing admission never restores local fallback or old gateway auth.
         return [{name:'OXI_AGY_NATIVE_REQUIRED',value:'1',reason:'Official native AGY managed by Pooler'},
           {name:'OXI_AGY_NATIVE_EXECUTOR',value:executorId??'',reason:'Explicit host and project executor'},
@@ -739,16 +805,18 @@ export function createAccountPoolPlugin(
         );
       }
     }
+    // Isolation still applies without a Grok account, so the path is cached
+    // per machine instead of being skipped.
+    const grokHomes = grokHomeCache((hostId, signal) =>
+      browserHost.call("grokHome", {}, { hostId, timeoutMs: GROK_HOME_TIMEOUT_MS, signal })
+        .then(value => browserHostContract.grokHome.output.parse(value).path));
     bb.providers.experimental_contributeEnv("acp-grok", async (context) => {
       if (
         !(await operations.isRoutingEnabled("grok")) ||
-        (await isThreadBypassed(context)) ||
-        !(await operations.hasUsableEnabledAccount("grok"))
+        (await isThreadBypassed(context))
       ) return [];
       const token = await scopedHubToken(context);
-      const grokHome = browserHostContract.grokHome.output.parse(
-        await browserHost.call("grokHome", {}, { hostId: context.hostId, timeoutMs: 10_000 }),
-      ).path;
+      const grokHome = await grokHomes.get(context.hostId);
       return [
         {
           name: "GROK_HOME",
@@ -895,11 +963,15 @@ export function createAccountPoolPlugin(
       );
     }
     for (const entry of openAiCompatibleRoutes) {
+      // Catalog clients use GET. Keep the existing POST aliases for older
+      // Go and Z.ai clients under the same token and project admission.
+      bb.http.route("GET", `/${entry.mountPrefix}v1/models`,
+        context => hub.handle(context.req.raw, entry.provider), { auth: "none" });
       // OpenCode Go multiplexes Anthropic Messages next to Chat Completions
       // and Responses on the same base URL — route all three wires through.
-      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions", "models"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
+      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
         bb.http.route(
-          entry.provider === "neuraldeep" && route === "models" ? "GET" : "POST",
+          "POST",
           `/${entry.mountPrefix}v1/${route}`,
           (context) => hub.handle(context.req.raw, entry.provider),
           { auth: "none" },

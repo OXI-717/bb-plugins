@@ -24,6 +24,7 @@
     "ui/**/*.tsx",
     "app.tsx",
     "app.test.tsx",
-    "management-ui.test.tsx"
+    "management-ui.test.tsx",
+    "native-owner-ui.test.tsx"
   ]
 }

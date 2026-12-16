@@ -7,7 +7,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeThreadResponse, makeTurnFailedEvent } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CURSOR_PROXIED_PATHS } from "./cursor-adapter.js";
 import { DEVIN_PROXIED_PATHS } from "./devin-adapter.js";
@@ -510,6 +510,8 @@ describe("Account Pool config schema", () => {
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
+      codexScopedReplayWindowMs: 0,
+      codexScopedReplayProjectId: null,
       claudeRequestStartIntervalMs: 0,
       nativeQuotaRefreshSeconds: 210,
       busyOverflow: true,
@@ -531,6 +533,7 @@ describe("Account Pool config schema", () => {
         anthropicUpstreamBaseUrl: "ftp://example.com",
       }).success,
     ).toBe(false);
+    expect(accountPoolConfigSetInputSchema.safeParse({ codexScopedReplayWindowMs: 12_001 }).success).toBe(false);
     expect(
       accountPoolConfigSetInputSchema.safeParse({ switchThreshold: 0 }).success,
     ).toBe(false);
@@ -542,6 +545,58 @@ describe("Account Pool config schema", () => {
 });
 
 describe("Account Pool plugin", () => {
+  it.each([
+    ["claude", "/v1/messages"],
+    ["codex", "/v1/responses"],
+    ["cursor", "/cursor/rpc"],
+    ["devin", "/devin/" + DEVIN_PROXIED_PATHS[0]],
+    ["grok", "/grok/v1/responses"],
+    ["kimi", "/kimi/v1/messages"],
+    ["zai", "/zai/v1/chat/completions"],
+    ["opencode-go", "/opencode-go/v1/messages"],
+    ["neuraldeep", "/neuraldeep/v1/chat/completions"],
+  ] as const)("authenticates %s independently of proxy Authorization", async (provider, route) => {
+    const forwarded: Headers[] = [];
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example",
+      provider,
+      source: provider === "codex" ? "import" : "api-key",
+      options: {
+        importCodexCredentials: async () => ({
+          accessToken: "synthetic-access", refreshToken: "synthetic-refresh", idToken: null,
+          accountId: "fixture", email: null, expiresAt: Date.now() + 3600000,
+        }),
+        fetch: async (url, init) => {
+          forwarded.push(new Request(url, init).headers);
+          return Response.json({accessToken: "synthetic-minted", refreshToken: "synthetic-refresh"});
+        },
+      },
+    });
+    const headers: Record<string, string> = authHeaders("machine");
+    let body: BodyInit = JSON.stringify({model: "synthetic", messages: [{role: "user", content: "hi"}]});
+    if (provider === "cursor") headers["x-bb-cursor-rpc-path"] = "agent.v1.AgentService/Run";
+    if (provider === "devin") {
+      headers["content-type"] = "application/proto";
+      headers["x-bb-devin-session"] = "synthetic-session";
+      body = Uint8Array.of(0x0a, 3, 0x1a, 1, 65);
+    }
+    forwarded.length = 0;
+    const post = () => fixture.host.harness.behavior.fetchHttp("POST", route, {headers, body});
+    expect((await post()).status).toBe(401);
+    headers["x-bb-account-pool-token"] = "invalid";
+    expect((await post()).status).toBe(401);
+    expect(forwarded).toHaveLength(0);
+    headers["x-bb-account-pool-token"] = fixture.key;
+    const accepted = await post();
+    expect(accepted.status).toBe(200);
+    await accepted.text();
+    expect(forwarded.length).toBeGreaterThan(0);
+    for (const upstream of forwarded) {
+      expect(upstream.has("x-bb-account-pool-token")).toBe(false);
+      expect(upstream.get("authorization")).not.toBe(headers.authorization);
+    }
+  });
+
   it("routes Grok ACP through the pool and isolates the CLI from machine login state", async () => {
     let upstreamAuthorization: string | undefined;
     const upstream = await startUpstream((request, response) => {
@@ -628,6 +683,8 @@ describe("Account Pool plugin", () => {
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
       maxConcurrentRequestsPerAccount: 2,
+      codexScopedReplayWindowMs: 0,
+      codexScopedReplayProjectId: null,
       claudeRequestStartIntervalMs: 0,
       nativeQuotaRefreshSeconds: 210,
       busyOverflow: true,
@@ -658,6 +715,15 @@ describe("Account Pool plugin", () => {
       "https://grok.example/v1",
     ]);
     expect(grokSet.exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli([
+      "config", "set", "codexScopedReplayProjectId", "proj_fixture",
+    ])).exitCode).toBe(0);
+    expect((await host.harness.behavior.runCli([
+      "config", "set", "codexScopedReplayWindowMs", "12000",
+    ])).exitCode).toBe(0);
+    expect(await host.harness.behavior.callRpc("config.get", null)).toMatchObject({
+      codexScopedReplayProjectId: "proj_fixture", codexScopedReplayWindowMs: 12_000,
+    });
     expect(grokSet.stdout).toContain("grokUpstreamBaseUrl: https://grok.example/v1");
   });
 
@@ -1134,6 +1200,18 @@ describe("Account Pool plugin", () => {
     expect(refreshed.account.fiveHourUtilization).toBe(0);
     expect(refreshed.account.sevenDayUtilization).toBe(0);
     expect(refreshed.account.limitWindows).toEqual(expect.arrayContaining([expect.objectContaining({windowMinutes:43200,utilization:1,status:'rejected'})]));
+    const api=fixture.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('POST','/opencode-go/v1/chat/completions',{
+      headers:authHeaders(token),body:JSON.stringify({model:'mimo-v2.6-pro',messages:[]}),
+    });
+    expect((await send('invalid')).status).toBe(401);
+    const response=await send(fixture.key);
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_EXHAUSTED');
+    expect(await response.json()).toMatchObject({error:{code:'POOL_QUOTA_EXHAUSTED'}});
+    const file=path.join(fixture.dataDir,'external.token');
+    expect((await api.runCli(['client','add','quota','--output',file])).exitCode).toBe(0);
+    expect((await send((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
   });
 
   it("refuses outright when the pooled subscription is spent for days", async () => {
@@ -1177,7 +1255,7 @@ describe("Account Pool plugin", () => {
     );
     // The symptom this replaces: a 429 with a multi-day `retry-after`, which coding
     // agents obey in silence — the thread hangs and reports nothing at all.
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(400);
     expect(response.headers.get("retry-after")).toBeNull();
     expect(await response.text()).toContain("exhausted");
     expect(requests).toHaveLength(0);
@@ -1542,6 +1620,7 @@ describe("Account Pool plugin", () => {
             });
           }
           if (request.url.startsWith("https://usage.example/")) {
+            if(request.url.endsWith('/GetPlanInfo'))return Response.json({});
             usageCalls += 1;
             expect(request.headers.get("authorization")).toBe(
               "Bearer minted-access-token",
@@ -2694,7 +2773,7 @@ describe("Account Pool plugin", () => {
       }),
     ).resolves.toBeNull();
     expect(host.harness.inspection.needsConfigurationMessages).toEqual([
-      "Add and enable a Claude, Codex, or Grok account with `bb pool account add`.",
+      "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
     ]);
     const hello = helloResponse();
     expect(hello.status).toBe(200);
@@ -3144,7 +3223,9 @@ describe("Account Pool plugin", () => {
   });
 
   it("resolves pooled env without a thread for bb model listing", async () => {
+    const forwarded = vi.fn();
     const upstream = await startUpstream(async (request, response) => {
+      forwarded(request.headers["x-bb-account-pool-token"]);
       await readRequestBody(request);
       response.writeHead(200, { "content-type": "application/json" });
       response.end("{}");
@@ -3170,13 +3251,16 @@ describe("Account Pool plugin", () => {
     if (typeof token !== "string") {
       throw new Error("Catalog env omitted the hub token.");
     }
+    const custom = entries.find(entry => entry.name === "ANTHROPIC_CUSTOM_HEADERS");
+    expect(custom?.value).toBe(`x-bb-account-pool-token: ${token}`);
     const response = await fixture.host.harness.behavior.fetchHttp(
       "POST",
       "/v1/messages",
-      { headers: authHeaders(token), body: "{}" },
+      { headers: { ...authHeaders("machine"), "x-bb-account-pool-token": token }, body: "{}" },
     );
     expect(response.status).toBe(200);
     await response.text();
+    expect(forwarded).toHaveBeenCalledWith(undefined);
     expect(await fixture.host.bb.storage.kv.list("routed:")).not.toContain(
       "routed:null",
     );
@@ -3208,6 +3292,11 @@ describe("Account Pool plugin", () => {
         name: "ANTHROPIC_AUTH_TOKEN",
         value: fixture.key,
         reason: "Account Pooler hub token for this machine",
+      },
+      {
+        name: "ANTHROPIC_CUSTOM_HEADERS",
+        value: `x-bb-account-pool-token: ${fixture.key}`,
+        reason: "Preserve pool authentication through the machine proxy",
       },
       {
         name: "ENABLE_TOOL_SEARCH",
@@ -7030,7 +7119,8 @@ describe("Account Pool plugin", () => {
       agy: true,
       cursor: true,
       devin: true,
-      grok: true,
+      // Grok routes by default only while the pool has an enabled Grok account.
+      grok: false,
     });
   });
 
@@ -8363,6 +8453,10 @@ describe('bounded request metadata observations',()=>{
     const event={...trace,at:now,event:'request',attempt:0,accountId:null,status:null,durationMs:null,inFlight:0,accountInFlight:0,retryAfterMs:null,retryAfterSupplied:null,quotaEvidence:null,holdSource:null,heldUntil:null,outcome:null,failover:null,errorClass:null};
     const accountId=(i:number)=>`00000000-0000-4000-8000-${i.toString().padStart(12,'0')}`;
     for(let i=0;i<HISTORY_MAX_ROWS-1;i++)journal.record({...event,accountId:accountId(i)});
+    for(let i=0;i<600;i++)for(let m=0;m<8;m++)journal.record({
+      ...event,event:'stream-end',accountId:accountId(i),status:200,model:'gpt-'+String(m).repeat(60),
+      codexSseOverload:'server_is_overloaded',
+    });
     journal.record({...event,accountId:accountId(HISTORY_MAX_ROWS-1),event:'upstream',status:429});
     // Evict even this last raw failure, while retaining its long-term bucket outside the first detail page.
     for(let i=0;i<2049;i++)journal.record({...event,accountId:accountId(0),event:'hold'});
@@ -8375,6 +8469,11 @@ describe('bounded request metadata observations',()=>{
       expect(bytes).toBeLessThanOrEqual(1048576);
       return JSON.parse(reply.stdout);
     };
+    const utc=(ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const hour=Math.floor(now/3600000)*3600000;
+    const diagnostics=await read(['diagnostics','--from',utc(hour),'--to',utc(hour+3600000),'--compare-previous','--json']);
+    expect(diagnostics.codexOverloads).toHaveLength(512);
+    expect(diagnostics.codexOverloadCoverage).toMatchObject({total:4800,omitted:4288});
     const observations=await read(['observations','--json']);
     expect(observations.providers[0].upstream429).toBe(0);
     expect(observations.history).not.toHaveProperty('rows');
@@ -9730,7 +9829,8 @@ it('proxies GET /claude/v1/models?limit=1000 for provider-claude-code BB_CLAUDE_
   seen.length = 0;
   const response = await f.host.harness.behavior.fetchHttp('GET', '/claude/v1/models?limit=1000', {
     headers: {
-      authorization: `Bearer ${f.key}`,
+      authorization: 'Bearer machine',
+      'x-bb-account-pool-token': f.key,
       'anthropic-version': '2023-06-01',
     },
   });
@@ -9810,21 +9910,26 @@ describe('Codex Responses early overload recovery', () => {
       setSource: (make: () => ReadableStream<Uint8Array>) => { sourceForFirst = make; } };
   }
 
-  it('switches once before output and retains the actual 200 plus the bounded overload code', async () => {
+  it('refuses an unscoped switch before output and retains the actual 200 plus the bounded overload code', async () => {
     const t = await setup();
     const response = await t.send();
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe(created + delta + complete);
-    expect(t.attempts).toEqual(['Bearer value-1', 'Bearer value-2']);
+    expect(await response.text()).toBe(created + failure);
+    expect(t.attempts).toEqual(['Bearer value-1']);
     const rows = await t.observations();
     expect(rows.filter(row => row.event === 'upstream')).toEqual(expect.arrayContaining([
       expect.objectContaining({ status: 200, attempt: 1 }),
-      expect.objectContaining({ status: 200, attempt: 2 }),
     ]));
     expect(rows.filter(row => row.codexSseOverload !== undefined)).toEqual([
       expect.objectContaining({ event:'stream-end',status:200,outcome:'error',attempt:1,codexSseOverload:'server_is_overloaded' }),
     ]);
     expect(JSON.stringify(rows)).not.toContain('synthetic details');
+    const hour = Math.floor(rows[0]!.at/3600000)*3600000;
+    const utc = (ms:number)=>new Date(ms).toISOString().replace('.000Z','Z');
+    const report = await t.fixture.host.harness.behavior.runCli(['diagnostics','--from',utc(hour),'--to',utc(hour+7200000),'--json']);
+    expect(JSON.parse(report.stdout).codexOverloads).toEqual([expect.objectContaining({
+      accountId:t.fixture.account.id,model:'gpt-5.3-codex',server_is_overloaded:1,service_unavailable_error:0,
+    })]);
   });
 
   it.each([true, false])("honors a model pin fallback of %s during replay-safe overload recovery", async fallback => {
@@ -9833,8 +9938,8 @@ describe('Codex Responses early overload recovery', () => {
       accountId: t.fixture.account.id,
       modelRules: [{ pattern: "gpt-5.3-codex", mode: "pin", fallback }],
     });
-    expect(await (await t.send()).text()).toBe(fallback ? created + delta + complete : created + failure);
-    expect(t.attempts).toEqual(fallback ? ["Bearer value-1", "Bearer value-2"] : ["Bearer value-1"]);
+    expect(await (await t.send()).text()).toBe(created + failure);
+    expect(t.attempts).toEqual(["Bearer value-1"]);
   });
 
   it.each([{ previous_response_id: 'resp_test' }, { tools: [{ type: 'web_search' }] }, { store: true }])(
@@ -9895,4 +10000,241 @@ describe('Codex Responses early overload recovery', () => {
     expect(await (await t.send()).text()).toBe(created + failure);
     expect(t.attempts).toEqual(['Bearer value-1']);
   });
+});
+
+it('offers only authenticated unbound BB Claude discovery a local catalog fallback', async () => {
+  const upstream = vi.fn(async () => Response.json({data:[],has_more:false,last_id:null}));
+  const f = await createFixture({upstreamUrl:'https://upstream.example', apiKey:'synthetic', options:{fetch:upstream}});
+  const api = f.host.harness.behavior;
+  await api.callRpc('account.setProjects', {accountId:f.account.id, projects:{
+    onlySelected:true, rules:[{projectId:'project-one',role:'inherit'}],
+  }});
+  const machine = async (threadId:string|null, projectId:string|null) => {
+    const entries = await api.resolveProviderEnv('claude-code',
+      {hostId:'host-one',threadId,projectId} as Parameters<typeof api.resolveProviderEnv>[1]);
+    return String(entries.find(entry=>entry.name==='ANTHROPIC_AUTH_TOKEN')!.value);
+  };
+  const key = await machine(null,null);
+  const headers = (token:string) => ({'x-bb-account-pool-token':token,authorization:'Bearer machine','anthropic-version':'2023-06-01'});
+  const catalog = (token:string,query='?limit=1000') => api.fetchHttp('GET','/claude/v1/models'+query,{headers:headers(token)});
+  upstream.mockClear();
+  expect((await catalog('invalid')).status).toBe(401);
+  expect((await catalog(await machine('thread-one',null))).status).toBe(403);
+  expect((await catalog(await machine(null,'other-project'))).status).toBe(403);
+  const file=path.join(f.dataDir,'external.token');
+  expect((await api.runCli(['client','add','catalog','--output',file])).exitCode).toBe(0);
+  expect((await catalog((await fs.readFile(file,'utf8')).trim())).status).toBe(403);
+  expect((await catalog(key,'?limit=1000&project=project-one')).status).toBe(403);
+  expect((await api.fetchHttp('GET','/claude/v1/models?limit=1000',{headers:authHeaders(key)})).status).toBe(403);
+  for(const route of ['/v1/messages','/v1/messages/count_tokens']){
+    expect((await api.fetchHttp('POST',route,{headers:headers(key),body:'{}'})).status).toBe(403);
+  }
+  const fallback=await catalog(key);
+  expect(fallback.status).toBe(404);
+  expect(await fallback.text()).toBe('');
+  expect(upstream).not.toHaveBeenCalled();
+  expect((await catalog(f.key)).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
+
+describe('catalog admission', () => {
+  async function statusOf(pending:Promise<Response>) {
+    const response=await pending;
+    await response.arrayBuffer();
+    return response.status;
+  }
+
+  async function catalogKey(f:Fixture, provider:string, name:string, projectId:string|null) {
+    const api=f.host.harness.behavior;
+    const context={hostId:'host-one',threadId:null,projectId} as unknown as Parameters<typeof api.resolveProviderEnv>[1];
+    const env=await api.resolveProviderEnv(provider,context);
+    const value=env.find(entry=>entry.name===name)?.value;
+    if(typeof value!=='string'||!value)throw Error('Missing catalog credential');
+    return value;
+  }
+
+  it.each([
+    ['codex','codex','CODEX_POOL_AUTH_TOKEN','/v1/models?client_version=1.2.3'],
+    ['opencode-go','acp-opencode-go','OPENCODE_API_KEY','/opencode-go/v1/models'],
+    ['zai','acp-opencode-zai','ZAI_API_KEY','/zai/v1/models'],
+    ['neuraldeep','acp-opencode-neuraldeep','NEURALDEEP_API_KEY','/neuraldeep/v1/models'],
+  ] as const)('scopes GET model listings for %s without granting a project implicitly',async(provider,id,name,route)=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider,source:provider==='codex'?'import':'api-key',
+      options:{importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'refresh',idToken:null,accountId:'fixture',email:null,expiresAt:null}),
+        fetch:async(input,init)=>{
+          const url=new URL(String(input));
+          if(url.pathname==='/models')calls.push((init?.method??'GET')+' '+url.pathname+url.search);
+          return Response.json({data:[]});
+        }}});
+    const api=f.host.harness.behavior;
+    const send=(token:string)=>api.fetchHttp('GET',route,{headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}});
+    const machine=await catalogKey(f,id,name,null);
+    expect(await statusOf(send('invalid'))).toBe(401);
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    const blocked=await send(machine);
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers.get('x-bb-pool-error')).toBe('POOL_PROJECT_RESTRICTED');
+    expect(await statusOf(send(await catalogKey(f,id,name,'project-one')))).toBe(200);
+    const expected=provider==='codex'?'GET /models?client_version=1.2.3':'GET /models';
+    expect(calls).toEqual([expected,expected]);
+  });
+
+  it('asks each machine for the isolated Grok home once',async()=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider:'grok',apiKey:'synthetic-xai-key',
+      callBrowserHost:async({hostId,method})=>{calls.push(`${hostId}:${method}`);return {path:`/synthetic/${hostId}/grok-acp-home`};}});
+    const env=(hostId:string)=>f.host.harness.behavior.resolveProviderEnv('acp-grok',{hostId,projectId:'project-one',threadId:'thread-one'});
+    await env('host-one');await env('host-one');await env('host-two');
+    expect(calls).toEqual(['host-one:grokHome','host-two:grokHome']);
+    expect((await env('host-two')).find(e=>e.name==='GROK_HOME')?.value).toBe('/synthetic/host-two/grok-acp-home');
+  });
+
+  it('turns Grok routing off by default while the pool has no enabled Grok account',async()=>{
+    const calls:string[]=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',callBrowserHost:async({method})=>{calls.push(method);return {path:'/synthetic/grok-acp-home'};}});
+    const api=f.host.harness.behavior;
+    const env=()=>api.resolveProviderEnv('acp-grok',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'});
+    expect(await env()).toEqual([]);
+    expect(calls).toEqual([]);
+    const added=await api.callRpc('account.add',{provider:'grok',source:{kind:'api-key',apiKey:'synthetic-xai-key'},label:'Grok',priority:1}) as {id:string};
+    expect((await env()).map(e=>e.name)).toContain('GROK_HOME');
+    await api.callRpc('account.disable',{id:added.id});
+    expect(await env()).toEqual([]);
+  });
+
+  it('keeps Grok discovery on the isolated managed route when routing is explicitly on without an account',async()=>{
+    const outbound=vi.fn(async()=>Response.json({}));
+    const f=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
+    const api=f.host.harness.behavior;
+    await api.callRpc('routing.set',{provider:'grok',enabled:true});
+    outbound.mockClear();
+    for(const project of [null,'project-one']){
+      const token=await catalogKey(f,'acp-grok','XAI_API_KEY',project);
+      const result=await api.fetchHttp('GET','/grok/v1/models',{headers:{'x-bb-account-pool-token':token}});
+      expect(result.status).toBe(503);
+      expect(result.headers.get('x-bb-pool-error')).toBe('POOL_NO_ACCOUNTS');
+    }
+    expect((await resolveGrokEnv(f.host)).grokHome).toBeTruthy();
+    expect(outbound).not.toHaveBeenCalled();
+    await api.callRpc('routing.set',{provider:'grok',enabled:false});
+    expect(await api.resolveProviderEnv('acp-grok',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'})).toEqual([]);
+  });
+
+  it('keeps Cursor catalog RPCs scoped on both generic and compatibility routes',async()=>{
+    const rpc='aiserver.v1.AiService/AvailableModels';
+    let calls=0;
+    const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',options:{
+      fetch:async input=>{
+        if(String(input).endsWith(rpc))calls++;
+        return Response.json({accessToken:'synthetic-access',planUsage:{totalPercentUsed:10}});
+      }}});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-cursor','CURSOR_API_KEY',project);
+    const machine=await key(null), project=await key('project-one');
+    const send=(path:string,token:string)=>api.fetchHttp('POST',path,{headers:{
+      'x-bb-account-pool-token':token,'x-bb-cursor-rpc-path':rpc,'content-type':'application/proto',
+    },body:'synthetic'});
+    const paths=['/cursor/rpc','/cursor/'+rpc];
+    for(const path of paths)expect(await statusOf(send(path,machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    for(const path of paths){
+      expect(await statusOf(send(path,machine))).toBe(403);
+      expect(await statusOf(send(path,project))).toBe(200);
+    }
+    expect(calls).toBe(4);
+  });
+
+  it('applies project policy to the Devin model config RPC behind the machine proxy',async()=>{
+    const route='exa.api_server_pb.ApiServerService/GetCliModelConfigs';
+    let calls=0;
+    const upstream=await startUpstream(async (request,response)=>{
+      await readRequestBody(request);
+      if(request.url==='/'+route)calls++;
+      response.writeHead(200,{'content-type':'application/proto'}).end();
+    });
+    cleanups.push(upstream.close);
+    const f=await createFixture({provider:'devin',upstreamUrl:upstream.url});
+    const api=f.host.harness.behavior;
+    const key=(project:string|null)=>catalogKey(f,'acp-oxi-devin-pool','OXI_DEVIN_POOL_TOKEN',project);
+    const machine=await key(null);
+    const send=(token:string)=>api.fetchHttp('POST','/devin/'+route,{headers:{
+      'x-bb-account-pool-token':token,authorization:'Bearer machine','content-type':'application/proto',
+    },body:Buffer.from([10,3,26,1,65])});
+    expect(await statusOf(send(machine))).toBe(200);
+    await api.callRpc('account.setProjects',{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]}});
+    expect(await statusOf(send(machine))).toBe(403);
+    expect(await statusOf(send(await key('project-one')))).toBe(200);
+    expect(calls).toBe(2);
+  });
+});
+
+it('reads cached Cursor billing percentages without disclosing extra fields or calling upstream',async()=>{
+ const now=1_900_000_000_000, resetAt=now+3_600_000;
+ let planAvailable=true;
+ const planCalls:Request[]=[];
+ const fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const request=new Request(input,init);
+  if(request.url==='https://usage.example/GetPlanInfo'){
+   planCalls.push(request);
+   if(!planAvailable)throw Error('unavailable');
+   return Response.json({planInfo:{planName:'Premium',includedUsagePeriod:'INCLUDED_USAGE_PERIOD_WEEKLY',billingCycleEnd:resetAt+86_400_000,label:'arbitrary'}});
+  }
+  const url=input instanceof Request?input.url:String(input);
+  if(url.startsWith('https://exchange.example/'))return Response.json({accessToken:'synthetic-access'});
+  return Response.json({billingCycleEnd:String(resetAt),enabled:true,planName:'arbitrary',accountId:'untrusted',
+   planUsage:{totalPercentUsed:40,apiPercentUsed:99.5,autoPercentUsed:0,label:'arbitrary'}});
+ });
+ const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',
+  options:{now:()=>now,cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/GetCurrentPeriodUsage',fetch}});
+ await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ expect(planCalls.length).toBeGreaterThan(0);
+ const plan=planCalls.at(-1)!;
+ expect([plan.method,plan.redirect,plan.headers.get('connect-protocol-version'),await plan.text()]).toEqual(['POST','error','1','{}']);
+ expect(plan.headers.get('authorization')==='Bearer synthetic-access').toBe(true);
+ fetch.mockClear();
+ const read=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ expect(read.exitCode).toBe(0);
+ expect(JSON.parse(read.stdout).accounts).toEqual([{accountId:f.account.id,enabled:true,provider:'cursor',role:'primary',
+  windows:[],billingCycle:{remainingPercent:60,observedAt:now,resetAt,stale:false,planName:'Premium',includedUsagePeriod:'WEEKLY',usageEnabled:true,apiRemainingPercent:0.5,autoComposerRemainingPercent:100}}]);
+ expect(fetch).not.toHaveBeenCalled();
+ planAvailable=false;
+ await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
+ const after=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ const cycle=JSON.parse(after.stdout).accounts[0].billingCycle;
+ expect(cycle).toMatchObject({remainingPercent:60,stale:false});
+ expect(cycle).not.toHaveProperty('planName');
+});
+
+it('logs one routed Cursor payment failure without a retry, account hold or quota change',async()=>{
+ const f=await createFixture({provider:'cursor',upstreamUrl:'https://upstream.example',options:{
+  cursorExchangeUrl:'https://exchange.example/token',cursorUsageUrl:'https://usage.example/usage',
+  fetch:async()=>Response.json({accessToken:'synthetic-access',planUsage:{totalPercentUsed:10}}),
+ }});
+ const {sdk,behavior,inspection}=f.host.harness;
+ const threadId='thread-acp-oxi-cursor';
+ const snapshot=async()=>JSON.parse((await behavior.runCli(['status','--read-only','--json'])).stdout).accounts;
+ const before=await snapshot();
+ const holds=async()=>statusSchema.parse(await behavior.callRpc('status.get',null)).accounts.map(a=>a.heldUntil);
+ const initialHolds=await holds();
+ sdk.stub('threads.get',async()=>makeThreadResponse({id:threadId,providerId:'acp-oxi-cursor',status:'error'}));
+ const fail=async(requestId:string)=>{
+  sdk.stub('threads.events.list',async()=>[
+   {threadId,type:'provider/error',data:{message:'Provider error',detail:'Internal error: [CURSOR_PAYMENT_REQUIRED] Cursor payment required.'}},
+   {threadId,type:'client/turn/requested',data:{requestId}},
+  ] as never);
+  await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId,requestId,errorInfo:null}));
+ };
+ const warnings=()=>inspection.logEntries.filter(e=>e.message.includes('CURSOR_PAYMENT_REQUIRED'));
+ await fail('first');
+ expect(warnings().map(e=>e.message)).toEqual(['Account Pooler cursor transport failed: CURSOR_PAYMENT_REQUIRED.']);
+ expect(await holds()).toEqual(initialHolds);
+ expect(await snapshot()).toEqual(before);
+ const env=await behavior.resolveProviderEnv('acp-oxi-cursor',{threadId,projectId:'project-one',hostId:'host-one'});
+ expect(env.some(entry=>entry.name==='CURSOR_POOL_RPC_GATEWAY')).toBe(true);
+ await behavior.callRpc('bypass.set',{threadId,bypassed:true});
+ await fail('second');
+ expect(warnings()).toHaveLength(1);
+ expect(inspection.sdk.callsTo('threads.retry')).toHaveLength(0);
 });

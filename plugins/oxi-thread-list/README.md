@@ -51,11 +51,67 @@ Pooler checks the specific lease and can release it after verifying the stop.
 An absent admission leaves process status unknown. The action reports the
 result even when the sidebar is closed.
 
+When a session hangs in Thinking or Working, choose **Перезапустить сессию** in
+its actions menu: the sidebar row menu, its right-click menu, the compact
+long-press drawer, or the open thread's header menu at any width. After a short
+confirmation, Session Tree stops the thread and releases its runtime. It waits
+up to 12 seconds for the thread to become idle or failed, then clears the model
+context of the same thread. It never clears context on a thread that did not
+settle. Child threads, history and bindings are kept. The optional
+**Сразу попросить восстановить контекст** checkbox is off by default; when
+checked, Session Tree sends one short recovery prompt after the context is
+cleared, which starts a new model turn. A second restart of the same thread is
+ignored while one runs.
+
 Machine assignments are read from the existing `machineMarksRead` settings
 provider. The tree does not rewrite `threadMachineMarks`. When upgrading both
 plugins, keep the settings service and editor available. Disable the previous
 sidebar content script and its overlay controller when switching to native
 rows. Restore the previous renderer together with the old tree on rollback.
+
+## Thread roles
+
+A thread has one of three roles: **Обычная** (none, the default),
+**Оркестратор** (orchestrator) or **Дирижёр** (conductor). The open thread's
+header has a compact role menu that shows the current role and changes it;
+choosing a role only saves the mark and never sends anything into the thread.
+The title is never changed.
+
+In the list a conductor's machine mark turns calm blue,
+`light-dark(#2563eb, #60a5fa)`, and an orchestrator's turns calm teal,
+`light-dark(#0d9488, #2dd4bf)`; the header label uses a darker teal in light
+mode so its text keeps a 4.5:1 contrast. Without a machine mark a conductor
+shows a blue crown and an orchestrator a teal hub-and-nodes glyph in the same
+place. A failed or stopped thread keeps the destructive red, with a small dot
+in its role colour, so a failure is never masked. Provider icons stay as they
+are.
+
+Below the roles, the same menu sends the role's short starting prompt into the
+thread as a new turn: **Отправить промпт роли** for a thread that has a role, or
+**Назначить … и отправить промпт** to assign a role and send its prompt in one
+click. The prompt is never sent to an archived, deleted or running thread or
+while its machine is offline; each call is bounded to 15 seconds, a second click
+is ignored while one is in flight, and a toast reports the result. While a
+prompt is being sent the roles in the menu are locked, so reopening the menu
+cannot change the role in parallel. Both prompts are generic and contain no
+project, repository or personal names. The orchestrator prompt covers both ways
+of working: under a parent conductor, reporting back to it, or on its own,
+working directly with the owner.
+
+Conductors stay in the `conductors:v1` key exactly as 0.1.4 and 0.1.5 wrote it,
+so existing marks need no migration and a rollback still sees every conductor.
+Orchestrators are stored in `orchestrators:v1` in the same shape. A move between
+roles writes the new list first, so an interrupted write can only leave a
+thread in both lists, which reads as a conductor and is cleaned up by the next
+write for that thread. Invalid stored values are ignored without failing.
+
+Each window loads every role with one `listRoles` call. Every write, including
+an idempotent one, publishes the whole role map and its request origin on the
+`thread-roles` realtime channel (and the conductor list on the older
+`conductors` channel), so the sidebar, headers and other windows update without
+reloading or per-row requests. Writes are serialized on the server, and a
+window never lets its own slower response override a newer change from
+elsewhere.
 
 ## CLI
 
@@ -65,6 +121,32 @@ rows. Restore the previous renderer together with the old tree on rollback.
 - `projectMachineOverrides`: object mapping project IDs to `machines` or `plain`;
   absence means inherit. Example: `{"proj_demo":"plain"}`.
 - `collapsedProjectMachines`: internal list of structured project/host keys.
+
+Thread roles:
+
+- `bb oxi-thread-list role list [--role conductor|orchestrator] --json` prints
+  `{"roles": {"<threadId>": "conductor"|"orchestrator"}, "threadIds": [...]}`,
+  sorted by thread id and filtered by `--role` when given. It is read-only;
+  without `--json` it prints one `threadId<TAB>role` line per thread.
+- `bb oxi-thread-list role set <threadId> <conductor|orchestrator|none> --json`
+  and `... role unset <threadId> --json` (the same as `set … none`) are
+  idempotent and print `{"threadId": "...", "role": "...", "roles": {...}}`.
+
+The `listRoles` (input `null` or `{"role": ...}`) and `setRole` RPC methods
+return the same shapes.
+
+The conductor commands from 0.1.4 keep working unchanged:
+
+- `bb oxi-thread-list conductor list --json` prints `{"threadIds": [...]}` with
+  the conductors only. It is read-only; without `--json` it prints one id per
+  line.
+- `bb oxi-thread-list conductor set <threadId> --json` and
+  `... conductor unset <threadId> --json` are idempotent and print
+  `{"threadId": "...", "conductor": true|false, "threadIds": [...]}`. `set`
+  makes the thread a conductor, replacing an orchestrator role; `unset` clears
+  only a conductor role and leaves an orchestrator as it is.
+
+The `listConductors` and `setConductor` RPC methods return the same shapes.
 
 Other preference keys follow the bundled list contract. Resetting the new keys
 does not change native settings or thread data. The plugin does not create,
@@ -96,3 +178,16 @@ The preview selects its light or dark palette from `?theme=light` or
 `uv run --with playwright python preview/check-admission.py <output-directory>`
 checks the dialog in Chromium, saves both screenshots, and tests for pixels
 showing through the panel. Use `--chromium <executable>` for an existing browser.
+`preview/check-restart.py <output-directory>` does the same for the restart
+confirmation in light, dark and phone widths, and checks that recovery starts
+unchecked.
+
+### Failure isolation
+
+BB owns recovery for the thread-list slot. If the root renderer or a host hook
+throws, BB can switch to its built-in list and offer Reload. Sections have
+their own React error boundary so a single broken project or group can be
+retried while the other sections remain usable. The diagnostic records the
+surface and error category without including row contents. Use this same
+boundary placement around independent panels and cards. Async actions still
+need their own failure handling.

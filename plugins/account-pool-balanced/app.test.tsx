@@ -150,6 +150,8 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     devinUpstreamBaseUrl: "https://server.codeium.com",
     grokUpstreamBaseUrl: "https://api.x.ai/v1",
     maxConcurrentRequestsPerAccount: 2,
+    codexScopedReplayProjectId: null,
+    codexScopedReplayWindowMs: 0,
     claudeRequestStartIntervalMs: 0,
     nativeQuotaRefreshSeconds: 210,
     switchThreshold: 0.98,
@@ -430,11 +432,27 @@ describe("Account Pool settings", () => {
       "native.checkStopped": () => { released = true; return {state:"released"}; },
     });
     expect(await slot.findByText("example-executor · каталог · 2 мин")).toBeTruthy();
-    expect(slot.getByText(`bb pool native attest-stopped ${leaseId} --confirmed`)).toBeTruthy();
+    expect(slot.queryByText(/attest-stopped/)).toBeNull();
+    expect(slot.getByRole("button", {name:"Освободить без подтверждения остановки: example-executor"})).toBeTruthy();
     fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
     await slot.findByText("Остановка подтверждена. Допуск освобождён.");
     await waitFor(() => expect(slot.queryByText("example-executor · каталог · 2 мин")).toBeNull());
     expect(slot.rpcCalls).toContainEqual({method:"native.checkStopped", input:{leaseId}});
+  });
+
+  it("explains why an unconfirmed lease keeps its slot", async () => {
+    const leaseId = "22222222-2222-4222-8222-222222222222";
+    const slot = render([], {
+      "status.get": () => ({
+        ...status([]),
+        uncertainNativeLeases: [{leaseId, executorId:"example-executor", kind:"task", ageMs:45_000, reason:"receipt-missing"}],
+      }),
+      "native.checkStopped": () => ({state:"kept", reason:"unit-active"}),
+    });
+    expect(await slot.findByText("Причина: на машине нет квитанции запуска для этого допуска")).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
+    await slot.findByText("Остановка не подтверждена. Допуск сохранён. Причина: задача ещё работает.");
+    expect(slot.getByText("example-executor · задача · 45 с")).toBeTruthy();
   });
 
   it("sorts managed priorities without presenting an active admission as usage or copying OAuth quota", async () => {
@@ -2073,6 +2091,92 @@ it('keeps a saved account awaiting login with a dedicated sign-in action',async(
  fireEvent.click(await slot.findByRole('button',{name:'Войти в аккаунт'}));
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'login.reauthorize',input:{accountId:a.id}}));
  expect(slot.rpcCalls.some(c=>c.method==='account.enable')).toBe(false);
+});
+
+it('adds a Codex account without signing in from the Codex card',async()=>{
+ const created=account({id:'66666666-6666-4666-8666-666666666666',provider:'codex',draft:true,enabled:false,status:'disabled',label:'Prepared Codex',email:'prepared@example.test'});
+ const slot=render([],{'account.add':()=>created});
+ await slot.findByRole('switch',{name:'Направлять треды Codex'});
+ const addButtons=await slot.findAllByRole('button',{name:'Добавить аккаунт'});
+ fireEvent.pointerDown(addButtons[1]!);
+ fireEvent.click(await slot.findByText('Добавить без входа…'));
+ const dialog=await slot.findByRole('dialog',{name:'Новый аккаунт Codex'});
+ fireEvent.change(within(dialog).getByLabelText('Почта нового аккаунта'),{target:{value:' prepared@example.test '}});
+ fireEvent.change(within(dialog).getByLabelText('Имя нового аккаунта'),{target:{value:'Prepared Codex'}});
+ fireEvent.click(within(dialog).getByRole('button',{name:'Создать и настроить'}));
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.add',input:{provider:'codex',source:{kind:'draft',email:'prepared@example.test'},label:'Prepared Codex',priority:100}}));
+ expect(slot.rpcCalls.some(c=>c.method==='codexLogin.start'||c.method==='login.start'||c.method==='browser.open')).toBe(false);
+});
+
+it('keeps the Claude add-without-sign-in dialog on Claude',async()=>{
+ const slot=render([],{'account.add':()=>account({draft:true,enabled:false})});
+ await slot.findByRole('switch',{name:'Направлять треды Claude'});
+ const addButtons=await slot.findAllByRole('button',{name:'Добавить аккаунт'});
+ fireEvent.pointerDown(addButtons[0]!);
+ fireEvent.click(await slot.findByText('Добавить без входа…'));
+ const dialog=await slot.findByRole('dialog',{name:'Новый аккаунт Claude'});
+ fireEvent.change(within(dialog).getByLabelText('Почта нового аккаунта'),{target:{value:'person@example.test'}});
+ fireEvent.click(within(dialog).getByRole('button',{name:'Создать и настроить'}));
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.add',input:{provider:'claude',source:{kind:'draft',email:'person@example.test'},label:'person@example.test',priority:100}}));
+});
+
+it('does not offer add-without-sign-in for providers without a draft lifecycle',async()=>{
+ const slot=render([]);
+ await slot.findByRole('switch',{name:'Направлять треды Antigravity'});
+ const addButtons=await slot.findAllByRole('button',{name:'Добавить аккаунт'});
+ for(const index of [2,4,8]){
+  fireEvent.pointerDown(addButtons[index]!);
+  await waitFor(()=>expect(slot.queryAllByRole('menu').length).toBeGreaterThan(0));
+  expect(slot.queryByText('Добавить без входа…')).toBeNull();
+  fireEvent.keyDown(document.activeElement??document.body,{key:'Escape'});
+  await waitFor(()=>expect(slot.queryAllByRole('menu')).toHaveLength(0));
+ }
+});
+
+it.each([true,false])('explains the manual enable after a Codex sign-in; first sign-in=%s',async first=>{
+ const done=account({id:'66666666-6666-4666-8666-666666666666',provider:'codex',enabled:false,status:'disabled',label:'Prepared Codex',email:'prepared@example.test'});
+ const a=first?{...done,draft:true as const}:done;
+ const slot=render([a],{
+  'codexLogin.start':()=>({sessionId:'77777777-7777-4777-8777-777777777777',verificationUri:'https://login.example/codex/device',userCode:'TEST-0000',expiresAt:Date.now()+600000,intervalMs:5}),
+  'codexLogin.poll':()=>({status:'complete',account:done}),
+ });
+ fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: prepared@example.test'}));
+ const card=within(slot.getByRole('region',{name:/prepared@example.test/}));
+ if(!first)fireEvent.click(card.getByText('Аккаунт и действия',{selector:'summary'}));
+ fireEvent.pointerDown(card.getByRole('button',{name:'Другие действия аккаунта'}),{button:0,ctrlKey:false});
+ fireEvent.click(await slot.findByRole('menuitem',{name:first?'Войти в аккаунт':'Авторизоваться заново'}));
+ const dialog=await slot.findByRole('dialog');
+ if(first){
+  expect(within(dialog).getByRole('heading',{name:'Вход в Codex'})).toBeTruthy();
+  expect(within(dialog).getByText(/Войдите именно в prepared@example.test/)).toBeTruthy();
+  expect(await within(dialog).findByText(/Вход выполнен:/)).toBeTruthy();
+  expect(within(dialog).getByText(/Аккаунт пока выключен и не получает запросы/)).toBeTruthy();
+ }else{
+  expect(within(dialog).getByRole('heading',{name:'Повторная авторизация Codex'})).toBeTruthy();
+  expect(await within(dialog).findByText(/Авторизация обновлена:/)).toBeTruthy();
+  expect(within(dialog).queryByText(/Вход выполнен:/)).toBeNull();
+ }
+ expect(slot.rpcCalls.some(c=>c.method==='account.enable')).toBe(false);
+});
+
+it('opens the Codex draft browser and its own device sign-in without enabling it',async()=>{
+ const a=account({id:'66666666-6666-4666-8666-666666666666',provider:'codex',draft:true,enabled:false,status:'disabled',label:'Prepared Codex',email:'prepared@example.test'});
+ const slot=render([a],{
+  'browser.open':()=>({opened:true}),
+  'codexLogin.start':()=>({sessionId:'77777777-7777-4777-8777-777777777777',verificationUri:'https://login.example/codex/device',userCode:'TEST-0000',expiresAt:Date.now()+600000,intervalMs:60000}),
+ });
+ await waitFor(()=>expect(slot.getByText('Ожидает входа')).toBeTruthy());
+ fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: prepared@example.test'}));
+ const card=within(slot.getByRole('region',{name:/prepared@example.test/}));
+ fireEvent.click(card.getByRole('button',{name:'Открыть в браузере'}));
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'browser.open',input:{accountId:a.id}}));
+ expect(card.getByRole('button',{name:'Обновить квоты'}).hasAttribute('disabled')).toBe(true);
+ fireEvent.click(card.getByRole('button',{name:'Войти в аккаунт'}));
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'codexLogin.start',input:{accountId:a.id}}));
+ expect((await slot.findByLabelText('Код устройства Codex')).textContent).toContain('TEST-0000');
+ fireEvent.click(await slot.findByRole('button',{name:'Открыть в профиле аккаунта'}));
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'browser.open',input:{accountId:a.id,url:'https://login.example/codex/device'}}));
+ expect(slot.rpcCalls.some(c=>c.method==='account.enable'||c.method==='login.reauthorize'||c.method==='account.add')).toBe(false);
 });
 
 it.each([false,true])('switches subscription inside the existing dialog; RPC error=%s',async fails=>{

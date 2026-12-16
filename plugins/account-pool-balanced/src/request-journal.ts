@@ -1,3 +1,4 @@
+import { publicModelSchema } from './public-model.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,18 +12,6 @@ export const MAX_ROWS=2048, TTL_MS=86400000, MAX_BYTES=2*1024*1024;
 export const SNAPSHOT_INTERVAL_MS=15_000, HISTORY_SNAPSHOT_INTERVAL_MS=60_000;
 const number=z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable();
 const binding=(prefix:string)=>z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{6,32}$`)).nullable();
-const PUBLIC_MODEL_PATTERNS = [
-  /^gpt-\d+(?:\.\d+)?(?:-(?:codex|mini|nano|pro|turbo|astra|sol|spark|preview|max|fast|high|low|\d{4}-\d{2}-\d{2}))*$/,
-  /^o[1-9](?:-(?:mini|pro|preview|\d{4}-\d{2}-\d{2}))*$/,
-  /^claude-(?:opus|sonnet|haiku|fable)-\d+(?:[.-]\d+)*(?:-(?:\d{8}|fast|preview|thinking|1m))?$/,
-  /^gemini-\d+(?:\.\d+)?-(?:pro|flash|ultra)(?:-(?:lite|preview|exp|thinking|high|low|\d{3,8}))*$/,
-  /^glm-\d+(?:\.\d+)?(?:-(?:air|flash|plus|pro|max|turbo|code|coding|thinking|x|v|preview))*$/,
-  /^kimi-(?:k\d+(?:\.\d+)?|for-coding)(?:-(?:thinking|turbo|preview|fast|instruct|\d{4}))*$/,
-  /^grok-(?:\d+(?:\.\d+)?|code)(?:-(?:mini|fast|code|beta|vision|reasoning|preview|\d+))*$/,
-  /^(?:deepseek|qwen\d*|minimax|mimo)-(?:r\d+|v\d+|m\d+(?:\.\d+)?|\d+(?:\.\d+)?|chat|coder|reasoner)(?:-(?:r\d+|v\d+|m\d+|chat|coder|reasoner|pro|plus|max|turbo|flash|mini|fast|thinking|instruct|preview|\d+))*$/,
-  /^swe-\d+(?:\.\d+)?(?:-(?:mini|pro|fast|preview))*$/,
-] as const;
-const publicModelSchema = z.string().max(64).refine(value => PUBLIC_MODEL_PATTERNS.some(pattern => pattern.test(value))).nullable();
 export const observationSchema=z.object({
  at:z.number().int().nonnegative(),requestId:z.string().uuid(),attempt:z.number().int().min(0).max(100000),
  event:z.enum(['request','attempt','upstream','local-held','hold','result','stream-end','queue-wait','account-switch','auth-refresh','guard-check']),provider:providerSchema,
@@ -41,6 +30,16 @@ export const observationSchema=z.object({
  oauthCode:z.enum(['invalid_grant','invalid_request','invalid_client','unauthorized_client','unsupported_grant_type','invalid_scope']).nullable().optional(),
  clientVersion:z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/).nullable().optional(),
  codexQuota:codexQuotaObservationSchema.optional(),
+ retry_skip_reason:z.enum([
+   'disabled','project','attempt_limit','route','identity','affinity','turn_state','model_pin','unsafe_request',
+   'mime','chunk_limit','byte_limit','deadline','output','unknown_frame','missing_terminal',
+   'no_alternative','retry_scheduled','canceled',
+ ]).optional(),
+ upstream_content_type:z.string().regex(/^(?:missing|other|(?:application\/(?:octet-stream|json)|text\/(?:plain|html|event-stream))(?:; charset=(?:UTF-8|US-ASCII|ISO-8859-1))?)$/).optional(),
+ breaker:z.enum(['open','reserve']).optional(),
+ codexErrorType:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
+ codexFailureEvent:z.enum(['error','response.failed']).optional(),
+ firstOutputMs:number.optional(), firstFailureMs:number.optional(),
  codexSseOverload:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
 }).strip();
 export type Observation=z.infer<typeof observationSchema>;
@@ -148,4 +147,13 @@ export class RequestJournal {
   try{await this.writing;}finally{this.writing=null;}
  }
  async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();}
+}
+
+// Never copy arbitrary MIME tokens, boundaries or parameters to diagnostics.
+export function upstreamContentType(raw:string|null) {
+  if (raw===null) return 'missing';
+  const base=raw.split(';',1)[0]!.trim().toLowerCase();
+  const charset=/;\s*charset\s*=\s*"?([a-z0-9-]+)"?\s*(?:;|$)/i.exec(raw)?.[1]?.toUpperCase();
+  const type=charset && ['UTF-8','US-ASCII','ISO-8859-1'].includes(charset) ? base+'; charset='+charset : base;
+  return observationSchema.shape.upstream_content_type.safeParse(type).success && base!=='missing' ? type : 'other';
 }

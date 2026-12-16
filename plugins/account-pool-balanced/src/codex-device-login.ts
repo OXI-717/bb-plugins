@@ -82,6 +82,7 @@ interface DeviceLoginSession {
   polling: boolean;
   fetch: typeof fetch;
   targetAccountId?: string;
+  draftEmail?: string;
 }
 
 export interface CodexDeviceAccount {
@@ -97,9 +98,11 @@ export interface CodexDeviceAccount {
 export interface CodexDeviceLoginOptions {
   fetch?: typeof fetch;
   accountFetch?: (accountId: string) => Promise<typeof fetch>;
+  /** Email of a target that is still awaiting its first sign-in, read when the sign-in starts. */
+  draftEmail?: (accountId: string) => Promise<string | undefined>;
   now?: () => number;
   authBaseUrl?: string;
-  addAccount: (authenticated: CodexDeviceAccount, targetAccountId?: string) => Promise<AccountSummary>;
+  addAccount: (authenticated: CodexDeviceAccount, targetAccountId?: string, draftEmail?: string) => Promise<AccountSummary>;
 }
 
 export interface CodexDeviceLoginStart {
@@ -183,6 +186,9 @@ export class CodexDeviceLogin {
     for (const [sessionId, session] of this.sessions) {
       if (pruneBefore >= session.expiresAt) this.deleteSession(sessionId);
     }
+    const draftEmail = targetAccountId === undefined
+      ? undefined
+      : await this.options.draftEmail?.(targetAccountId);
     const send = targetAccountId === undefined
       ? this.fetch
       : await this.options.accountFetch?.(targetAccountId);
@@ -199,7 +205,7 @@ export class CodexDeviceLogin {
       },
     );
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(
         `Codex device login could not start (HTTP ${response.status}). Try again.`,
       );
@@ -221,6 +227,7 @@ export class CodexDeviceLogin {
       polling: false,
       fetch: send,
       targetAccountId,
+      ...(draftEmail === undefined ? {} : { draftEmail }),
     };
     this.sessions.set(session.sessionId, session);
     this.scheduleExpiry(session);
@@ -388,7 +395,8 @@ export class CodexDeviceLogin {
       }).toString(),
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      // Discarding the error body must not hide the exchange failure itself.
+      await response.body?.cancel().catch(() => undefined);
       return {
         status: "error",
         message: `Codex token exchange failed (HTTP ${response.status}). Start again.`,
@@ -405,7 +413,7 @@ export class CodexDeviceLogin {
     }
     try {
       const claims = idTokenClaims(parsed.data.id_token);
-      const account = await this.options.addAccount({
+      const authenticated: CodexDeviceAccount = {
         label: claims.email ?? "Codex account",
         email: claims.email,
         accountId: claims.accountId,
@@ -413,7 +421,10 @@ export class CodexDeviceLogin {
         refreshToken: parsed.data.refresh_token,
         idToken: parsed.data.id_token,
         expiresAt: codexAccessTokenExpiresAt(parsed.data.access_token),
-      }, session.targetAccountId);
+      };
+      const account = session.draftEmail === undefined
+        ? await this.options.addAccount(authenticated, session.targetAccountId)
+        : await this.options.addAccount(authenticated, session.targetAccountId, session.draftEmail);
       return { status: "complete", account };
     } catch (error) {
       return {

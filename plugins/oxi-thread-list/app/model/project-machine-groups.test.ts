@@ -16,7 +16,7 @@ describe("machines inside projects", () => {
       [laptop.id, ["root", "child"]], [server.id, ["other"]],
     ]);
     expect(groups[0]!.items[0]).toMatchObject({ kind: "thread", node: { thread: root, children: [{ kind: "thread", node: { thread: child } }] } });
-    expect(child.host).toEqual(server);
+    expect(child.host).toMatchObject(server);
   });
   it("splits a worktree group by root host while preserving its descendants", () => {
     const environment = makeSidebarEnvironment({ id: "env_shared", isWorktree: true });

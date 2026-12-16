@@ -56,17 +56,45 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
+    for(const projectId of ['project-one','other-project']){
+      const context={...discoveryContext,projectId} as unknown as Parameters<typeof host.harness.behavior.resolveProviderEnv>[1];
+      const scoped=await host.harness.behavior.resolveProviderEnv('acp-agy',context);
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe(projectId==='project-one'?'native-one':'');
+    }
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('0');
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
-    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'acquire',executorId:'native-one',sessionId:randomUUID()})});
+    const acquire = {action:'acquire',executorId:'native-one',sessionId:randomUUID()};
+    const machineAuth = {authorization:'Bearer synthetic-bb-machine-credential'};
+    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':token},body:JSON.stringify(acquire),
+    });
     expect(response.status).toBe(200);const lease=await response.json();expect(lease.state).toBe('active');
+    for (const headers of [
+      machineAuth,
+      {...machineAuth,'x-bb-account-pool-token':'synthetic-invalid-pool-token'},
+      {authorization:`Bearer ${token}`,'x-bb-account-pool-token':''},
+      {authorization:`Bearer ${token}`,'x-bb-account-pool-token':`${token}, ${token}`},
+    ]) {
+      const refused=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers,body:JSON.stringify(acquire)});
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({error:'native-unauthorized'});
+    }
+    const poll=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':token},body:JSON.stringify({action:'poll',leaseId:lease.leaseId}),
+    });
+    expect(poll.status).toBe(200);
     expect((await host.harness.behavior.runCli(['bypass','thread-one'])).exitCode).toBe(0);
     for(const input of [{action:'poll',leaseId:lease.leaseId},{action:'acquire',executorId:'native-one',sessionId:randomUUID()}]){
       const bypassed=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify(input)});
       expect(bypassed.status).toBe(403);expect(await bypassed.json()).toEqual({error:'native-thread-bypassed'});
     }
     const foreign=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'foreign',threadId:'thread-foreign'});
-    const denied=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${foreign.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value}`},body:JSON.stringify({action:'poll',leaseId:lease.leaseId})});
+    const foreignToken=foreign.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
+    const denied=await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{...machineAuth,'x-bb-account-pool-token':foreignToken},body:JSON.stringify({action:'poll',leaseId:lease.leaseId}),
+    });
     expect(denied.status).toBe(403);
     expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
     const old=await host.harness.behavior.fetchHttp('GET','/agy/v1beta/models',{headers:{authorization:`Bearer ${token}`}});expect(old.status).toBe(410);
@@ -185,7 +213,7 @@ it('reports expired native leases through pool status until the operator confirm
     const status=async()=>JSON.parse((await cli('status','--json')).stdout);
     expect((await status()).uncertainNativeLeases).toEqual([]);
     now+=125_000;
-    const expected=[{leaseId,executorId:executor.id,kind:'task',ageMs:125_000}];
+    const expected=[{leaseId,executorId:executor.id,kind:'task',ageMs:125_000,reason:'no-binding'}];
     expect((await status()).uncertainNativeLeases).toEqual(expected);
     expect(await host.harness.behavior.callRpc('status.get',null)).toMatchObject({uncertainNativeLeases:expected});
     expect((await cli('status')).stdout).toContain(`bb pool native attest-stopped ${leaseId} --confirmed`);
@@ -208,6 +236,8 @@ it('shares in-flight native Guard checks per host without caching completed deci
       hosts:{list:async()=>[{id:'host-one',name:'One'}]},
       plugins:{
         callRpc:async(request)=>{
+          // This Guard predates V4; Pooler keeps its V3 and V2 paths for it.
+          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
           if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV3'){
             const input=request.input as {hostId:string;provider:string;checkId:string};
             rpcCalls+=1;
@@ -315,6 +345,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
 });
 
 const upgradeOwner = '11111111-1111-4111-8111-111111111111';
+const olderGuard = () => Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
 
 async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBlocked = false) {
   const host = createFakePluginHost({pluginId:'account-pool',sdk:{
@@ -323,6 +354,7 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBloc
       return [{id:'host-one',name:'One'}];
     }},
     ...(guardBlocked?{plugins:{callRpc:async request=>{
+      if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
       if(request.pluginId!=='vpn-guard'||request.method!=='networkDecisionV3')throw Error('Unexpected RPC');
       const {hostId,checkId}=request.input as {hostId:string;checkId:string};
       return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:false,temporary:false,reason:'manual_block'};
@@ -357,6 +389,7 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
   const f=await upgradeFixture(()=>now,async()=>{monotonicNow+=enrollmentMs;});
   const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
   const guard=vi.fn(async(request:{method:string;input:unknown})=>{
+    if(request.method==='networkDecisionV4')throw olderGuard();
     expect(request.method).toBe('networkDecisionV3');
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     monotonicNow+=guardMs;
@@ -416,7 +449,8 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
 
 it('requires Pooler enrollment even when the native Guard policy allows outside scope',async()=>{
   const f=await upgradeFixture();
-  const guard=vi.fn(async(request:{input:unknown})=>{
+  const guard=vi.fn(async(request:{method:string;input:unknown})=>{
+    if(request.method==='networkDecisionV4')throw olderGuard();
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:true,temporary:false,reason:'outside_scope'};
   });
@@ -565,7 +599,10 @@ it('rechecks admission after host verification for acquire, queued poll and unlo
       f.post({action:'poll',leaseId:queued.leaseId}),
       f.post({action:'unlock-start',leaseId:active.leaseId}),
     ];
-    await vi.waitFor(()=>expect(checks).toBe(3));
+    // The three concurrent enrollment checks share one in-flight host list.
+    await vi.waitFor(()=>expect(checks).toBe(1));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    expect(checks).toBe(1);
     expect((await f.maintenance('acquire-upgrade')).exitCode).toBe(0);
     expect((await f.post({action:'release',leaseId:active.leaseId,completed:true})).status).toBe(200);
     resume();
@@ -734,8 +771,9 @@ it('collects quota on its background service, publishes read-only windows and co
         expect.objectContaining({remainingPercent:9,stale:false}),
         expect.objectContaining({remainingPercent:64,stale:false}),
       ]}),
-      expect.objectContaining({accountId:disabled.accountId,windows:[]}),
     ]));
+    // Outside settings an account without an enabled executor or lease is not shown.
+    expect(native.accounts.map((account:{accountId:string})=>account.accountId)).not.toContain(disabled.accountId);
     expect(native.quotaAlerts.map((event:{threshold:number})=>event.threshold)).toEqual([70,85,90]);
     expect(JSON.stringify(native.quotaAlerts)).not.toContain('fixture models');
   } finally {

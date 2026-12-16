@@ -169,3 +169,15 @@ Administrators can configure an absolute GitHub account credential directory
 as an alternative to CLI account storage. It must be an owner-only directory
 containing owner-only regular files named for the selected logins. The server
 checks each selected identity with GitHub before accessing the repository.
+
+### Контроль проекта
+
+Вкладка «Контроль» доступна в выбранном проекте. Открытие читает сохранённые
+срезы. Кнопка проверки запускает только диагностику, а отправка из редактора
+создаёт видимый тред с выбранным навыком.
+
+Для проверки правил задайте настройку `catalogHost` и переменную окружения
+`OXI_CTX_LIB_DIR` у процесса хоста: абсолютный каталог доверенной установки
+oxi-ctx с `ctx-lint.py` и `ctx-audit-rules.py`. Требуются Python 3 с
+зависимостями oxi-ctx и Git. На выбранном хосте у проекта должен быть один
+источник. Для проверки памяти включите интеграцию памяти и привяжите проект.

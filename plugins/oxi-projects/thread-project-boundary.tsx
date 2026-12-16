@@ -4,9 +4,9 @@ import {toast} from 'sonner';
 import type {TaskboardRpcContract} from './contract';
 
 function isFederationRefusal(error: unknown): boolean {
-  return typeof error === 'object' && error !== null &&
-    'serverCode' in error &&
-    error.serverCode === 'federation_plugin_not_federated';
+  if (typeof error !== 'object' || error === null) return false;
+  const code = 'serverCode' in error ? error.serverCode : 'code' in error ? error.code : null;
+  return code === 'federation_plugin_not_federated';
 }
 
 export function ThreadProjectBoundary({threadId, fallbackProjectId, children}: {
