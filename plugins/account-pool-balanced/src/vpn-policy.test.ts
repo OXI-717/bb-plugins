@@ -27,6 +27,8 @@ it('refuses legacy permission for all protected providers even after a saved opt
 describe("VPN permission", () => {
   it.each([
     [payload, now, "connected"],
+    [{...payload,tunnel:{iface:'utun15',core_pid:123}}, now, "connected"],
+    [{...payload,tunnel:{iface:'utun15x',core_pid:123}}, now, "unknown"],
     [payload, now + 90_000, "connected"],
     [payload, now + 90_001, "unknown"],
     [payload, now - 1, "unknown"],
