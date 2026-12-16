@@ -80,6 +80,16 @@ export const accountSettingsCss = `
  .pool-settings-interval .pool-settings-remove { width:28px!important; }
 }
 @media(pointer:coarse) { .pool-settings { --pool-control:40px; } .pool-settings-control, .pool-settings-interval .pool-settings-control { font-size:16px; } }
+.pool-overview-root { container-type:inline-size; }
+.pool-kpi-strip { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+@container (min-width:520px) { .pool-kpi-strip { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+.pool-kpi-card { background:var(--card,var(--muted,#f8f9fb)); border:1px solid var(--border,#e3e6ec); border-radius:10px; padding:10px 12px; display:grid; gap:2px; min-width:0; }
+.pool-kpi-card-button { appearance:none; font:inherit; color:inherit; cursor:pointer; transition:background-color 140ms ease,border-color 140ms ease; }
+.pool-kpi-card-button:hover { background:var(--accent,color-mix(in srgb,var(--foreground,#111) 6%,transparent)); border-color:var(--destructive,#dc2626); }
+.pool-kpi-card-button:focus-visible { outline:2px solid var(--ring,#888); outline-offset:2px; }
+.pool-kpi-label { font-size:11px; line-height:15px; color:var(--muted-foreground,#666); }
+.pool-kpi-val { font-size:18px; line-height:22px; font-weight:650; letter-spacing:-0.02em; font-variant-numeric:tabular-nums; display:flex; align-items:baseline; gap:6px; min-width:0; }
+.pool-kpi-sub { font-size:11px; font-weight:450; color:var(--muted-foreground,#666); min-width:0; }
 `;
 
 export function AccountSettingsStyle() {
