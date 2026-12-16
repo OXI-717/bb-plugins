@@ -8,6 +8,12 @@ import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
 import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
+import {
+  PoolOverviewStrip,
+  providerNeedsAttention,
+  summarizePoolOverview,
+  summarizeProviderKpis,
+} from "./pool-overview-strip";
 import type { AccountProjects } from "./src/contracts.js";
 import { AccountProjectsForm } from "./account-projects-form";
 import { AccountModelRulesForm } from "./account-model-rules-form";
@@ -616,11 +622,11 @@ function ManagedNativeQuota({quota, status, compact = false}: {
       : status?.error === 'storage-unavailable' ? 'Хранилище квот недоступно' : null;
   return <div className="mt-1">
     <div className="flex flex-wrap gap-1">{visible.map(row => {
-      const key = JSON.stringify([row.group, row.window]);
+      const slotId = JSON.stringify([row.group, row.window]);
       const window = row.window === 'fiveHour' ? '5 часов' : '7 дней';
       const historic = (expiry !== null && now >= expiry) || row.resetAt<=now;
-      return <QuotaValue key={key} refreshing={false} slot={{
-        key, label: `${compact ? window : `${window} · ${row.group}`}${historic ? ' · устарело' : ''}`,
+      return <QuotaValue key={slotId} refreshing={false} slot={{
+        key: slotId, label: `${compact ? window : `${window} · ${row.group}`}${historic ? ' · устарело' : ''}`,
         utilization: 1 - row.remainingPercent / 100, resetAt: row.resetAt, limit: 1, status: null,
       }} />;
     })}</div>
@@ -1665,9 +1671,42 @@ function AccountPoolSettings() {
         (left.drainOpensAt ?? Number.POSITIVE_INFINITY) -
         (right.drainOpensAt ?? Number.POSITIVE_INFINITY),
     );
+  const overviewThreshold = config ?? DEFAULT_ACCOUNT_POOL_CONFIG;
+  const overviewEntries = PROVIDERS.map((provider) => {
+    const managedAgy = provider.id === "agy" && nativeAccounts?.managed !== false;
+    const nativeRows = managedAgy ? (nativeAccounts?.accounts ?? []) : [];
+    const providerAccounts = managedAgy
+      ? []
+      : accounts.filter((account) => account.provider === provider.id);
+    const kpi = summarizeProviderKpis({
+      provider: provider.id,
+      accounts: providerAccounts,
+      nativeRows,
+      managedAgy,
+      nativeError: provider.id === "agy" ? nativeError : null,
+      routingEnabled: status?.routing[provider.id] ?? true,
+      threshold: overviewThreshold,
+    });
+    return { id: provider.id, title: provider.title, kpi };
+  });
+  const poolOverview = summarizePoolOverview(overviewEntries);
+  const firstAttentionProviderId =
+    overviewEntries.find(({ kpi }) => providerNeedsAttention(kpi))?.id ?? null;
+  const focusAttentionProvider = () => {
+    if (firstAttentionProviderId === null || typeof document === "undefined") return;
+    const target = document.getElementById(`pool-provider-${firstAttentionProviderId}`);
+    target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  };
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-6 pool-overview-root">
       <PoolUpdatePanel />
+      <PoolOverviewStrip
+        overview={poolOverview}
+        loading={status === null}
+        onFocusAttention={
+          firstAttentionProviderId === null ? undefined : focusAttentionProvider
+        }
+      />
       <div className="space-y-2">
       <label className="flex min-h-9 items-center gap-2 text-sm">
         <input type="checkbox" className="h-4 w-4 shrink-0" checked={config?.vpnGuardEnabled??false} disabled={config===null||pending!==null} onChange={e=>void saveRouting({vpnGuardEnabled:e.target.checked})}/>
@@ -1779,8 +1818,8 @@ function AccountPoolSettings() {
               )
             : serverAccounts;
         return (
+          <div key={provider.id} id={`pool-provider-${provider.id}`}>
           <SettingsSection
-            key={provider.id}
             title={provider.title}
             description={managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
@@ -1945,6 +1984,7 @@ function AccountPoolSettings() {
               </DndContext>
             )}
           </SettingsSection>
+          </div>
         );
       })}
       <div className="rounded-lg border border-border px-4">

@@ -19,7 +19,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-const STATUS_CACHE_KEY = "account-pool:status";
+const LEGACY_STATUS_CACHE_ENTRY = "account-pool:status";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -188,6 +188,10 @@ function render(
       openUrl: () => true,
     },
   );
+}
+
+function providerSection(provider: AccountSummary["provider"]) {
+  return within(document.getElementById(`pool-provider-${provider}`)!);
 }
 
 function egressSnapshot(accountId: string) {
@@ -852,7 +856,7 @@ describe("Account Pool settings", () => {
 
   it("does not load or overwrite a persisted account inventory cache", async () => {
     window.localStorage.setItem(
-      STATUS_CACHE_KEY,
+      LEGACY_STATUS_CACHE_ENTRY,
       JSON.stringify(status([account({ fiveHourUtilization: 0.21 })])),
     );
     const live = deferred<PoolStatus>();
@@ -866,13 +870,13 @@ describe("Account Pool settings", () => {
     expect(slot.queryByText("обновляю квоты…")).toBeNull();
     expect(slot.queryByText(/· обновляю…$/)).toBeNull();
     const cached = JSON.parse(
-      window.localStorage.getItem(STATUS_CACHE_KEY) ?? "null",
+      window.localStorage.getItem(LEGACY_STATUS_CACHE_ENTRY) ?? "null",
     ) as PoolStatus;
     expect(cached.accounts[0]?.fiveHourUtilization).toBe(0.21);
   });
 
   it("ignores a malformed status cache and shows the loading state", async () => {
-    window.localStorage.setItem(STATUS_CACHE_KEY, '{"accounts":"nope"}');
+    window.localStorage.setItem(LEGACY_STATUS_CACHE_ENTRY, '{"accounts":"nope"}');
     const live = deferred<PoolStatus>();
     const slot = render([], { "status.get": () => live.promise });
     const providerLoaders = slot.getAllByText("Загрузка…").filter(element => !element.closest("details"));
@@ -1312,14 +1316,22 @@ describe("Account Pool settings", () => {
     expect(slot.queryByText("Hidden Name")).toBeNull();
   });
 
+  async function savePrimaryRole(slot: ReturnType<typeof render>) {
+    const provider = providerSection("claude");
+    fireEvent.click(await provider.findByRole("button", { name: "Открыть person@example.com" }));
+    const access = provider.getByText(/Доступ и маршрут/, { selector: "summary" });
+    fireEvent.click(access);
+    fireEvent.click(within(access.closest("details")!).getByRole("button", { name: "Изменить роль" }));
+    const role = within(await slot.findByRole("dialog", { name: "Роль" }));
+    fireEvent.click(role.getByRole("button", { name: "Основной" }));
+    fireEvent.click(role.getByRole("button", { name: "Сохранить" }));
+    return role;
+  }
+
   it("changes a reserve account to primary from inside its detail dialog", async () => {
     const reserved = account({ role: "reserve" });
     const slot = render([reserved], { "account.setRole": () => ({ account: reserved }) });
-    fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
-    fireEvent.click(await slot.findByRole("button", { name: "Изменить роль" }));
-    fireEvent.click(await slot.findByRole("button", { name: "Основной" }));
-    fireEvent.click(slot.getByRole("button", { name: "Сохранить" }));
+    await savePrimaryRole(slot);
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "account.setRole", input: { accountId: reserved.id, role: "primary" } }));
   });
 
@@ -1337,13 +1349,10 @@ describe("Account Pool settings", () => {
     const slot = render([account({ role: "reserve" })], {
       "account.setRole": () => { throw new Error("Role update failed"); },
     });
-    fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
-    fireEvent.click(await slot.findByRole("button", { name: "Изменить роль" }));
-    fireEvent.click(await slot.findByRole("button", { name: "Основной" }));
-    fireEvent.click(slot.getByRole("button", { name: "Сохранить" }));
-    expect(await within(slot.getByRole("dialog", { name: "Роль" })).findByRole("alert")).toHaveProperty("textContent", "Role update failed");
-    expect(slot.getByRole("button", { name: "Основной" }).getAttribute("aria-pressed")).toBe("true");
+    const role = await savePrimaryRole(slot);
+    expect(await role.findByRole("alert")).toHaveProperty("textContent", "Role update failed");
+    const openRole = within(slot.getByRole("dialog", { name: "Роль" }));
+    expect(openRole.getByRole("button", { name: "Основной" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("saves a role and a weekly cap from the row actions", async () => {
@@ -2165,16 +2174,19 @@ it('opens the Codex draft browser and its own device sign-in without enabling it
   'browser.open':()=>({opened:true}),
   'codexLogin.start':()=>({sessionId:'77777777-7777-4777-8777-777777777777',verificationUri:'https://login.example/codex/device',userCode:'TEST-0000',expiresAt:Date.now()+600000,intervalMs:60000}),
  });
- await waitFor(()=>expect(slot.getByText('Ожидает входа')).toBeTruthy());
- fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: prepared@example.test'}));
- const card=within(slot.getByRole('region',{name:/prepared@example.test/}));
- fireEvent.click(card.getByRole('button',{name:'Открыть в браузере'}));
+ const provider=providerSection('codex');
+ expect(await provider.findByText('Ожидает входа')).toBeTruthy();
+ fireEvent.click(provider.getByRole('button',{name:'Открыть карточку: prepared@example.test'}));
+ const card=within(provider.getByRole('region',{name:/prepared@example\.test/}));
+ const actions=within(card.getByText('Аккаунт и действия',{selector:'summary'}).closest('details')!);
+ fireEvent.click(actions.getByRole('button',{name:'Открыть в браузере'}));
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'browser.open',input:{accountId:a.id}}));
- expect(card.getByRole('button',{name:'Обновить квоты'}).hasAttribute('disabled')).toBe(true);
- fireEvent.click(card.getByRole('button',{name:'Войти в аккаунт'}));
+ expect(actions.getByRole('button',{name:'Обновить квоты'}).hasAttribute('disabled')).toBe(true);
+ fireEvent.click(actions.getByRole('button',{name:'Войти в аккаунт'}));
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'codexLogin.start',input:{accountId:a.id}}));
- expect((await slot.findByLabelText('Код устройства Codex')).textContent).toContain('TEST-0000');
- fireEvent.click(await slot.findByRole('button',{name:'Открыть в профиле аккаунта'}));
+ const login=within(await slot.findByRole('dialog',{name:'Вход в Codex'}));
+ expect((await login.findByLabelText('Код устройства Codex')).textContent).toContain('TEST-0000');
+ fireEvent.click(login.getByRole('button',{name:'Открыть в профиле аккаунта'}));
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'browser.open',input:{accountId:a.id,url:'https://login.example/codex/device'}}));
  expect(slot.rpcCalls.some(c=>c.method==='account.enable'||c.method==='login.reauthorize'||c.method==='account.add')).toBe(false);
 });
@@ -2233,9 +2245,65 @@ it("shows the model rules editor only for providers whose HTTP adapter sees the 
   const claude = account({ id: "11111111-1111-4111-8111-111111111111", provider: "claude", label: "Synthetic Claude", email: "claude@example.test" });
   const devin = account({ id: "22222222-2222-4222-8222-222222222222", provider: "devin", label: "Synthetic Devin", email: "devin@example.test" });
   const slot = render([claude, devin]);
-  fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: claude@example\.test/ }));
-  expect(slot.getByRole("region", { name: "Правила моделей" })).toBeTruthy();
-  fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
-  fireEvent.click(await slot.findByRole("button", { name: /Открыть карточку: devin@example\.test/ }));
+  const provider = providerSection(claude.provider);
+  fireEvent.click(await provider.findByRole("button", { name: /Открыть карточку: claude@example\.test/ }));
+  const card = within(provider.getByRole("region", { name: "claude@example.test" }));
+  expect(card.getByRole("region", { name: "Правила моделей" })).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "Свернуть" }));
+  fireEvent.click(await providerSection(devin.provider).findByRole("button", { name: /Открыть карточку: devin@example\.test/ }));
+  expect(slot.getByRole("region", { name: "devin@example.test" })).toBeTruthy();
   expect(slot.queryByRole("region", { name: "Правила моделей" })).toBeNull();
+});
+
+it("navigates from the pool overview to Antigravity after a native account load failure", async () => {
+  const slot = render([account()], {
+    "native.accounts": () => Promise.reject(new Error("registry unavailable")),
+  });
+  const overview = within(await slot.findByRole("region", { name: "Обзор пула" }));
+  await overview.findByText("из 1 настр.");
+  const target = document.getElementById("pool-provider-agy")!;
+  expect(await within(target).findByRole("alert")).toHaveProperty(
+    "textContent", "Не удалось загрузить исполнителей: registry unavailable",
+  );
+  const scrollIntoView = vi.fn();
+  target.scrollIntoView = scrollIntoView;
+  fireEvent.click(overview.getByRole("button", { name: /Внимание \(перейти\).*Antigravity/ }));
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+});
+
+it("renders the pool KPI overview strip and focuses the provider that needs attention", async () => {
+  const reserveClaude = account({
+    eligible: false,
+    id: "11111111-1111-4111-8111-111111111111",
+    provider: "claude",
+    email: "claude@example.test",
+    inFlight: 1,
+    queuedRequests: 2,
+  });
+  const erroredCodex = account({
+    id: "22222222-2222-4222-8222-222222222222",
+    provider: "codex",
+    email: "codex@example.test",
+    status: "error",
+    eligible: false,
+    error: "Synthetic token failure",
+  });
+  const slot = render([reserveClaude, erroredCodex]);
+  const overview = await slot.findByRole("region", { name: "Обзор пула" });
+  await within(overview).findByText("/ 2 вкл.");
+  expect(overview.textContent).toContain("Готово аккаунтов0");
+  expect(overview.textContent).toContain("Активных провайдеров0");
+  expect(within(overview).getByRole("button").textContent).toContain("1Codex");
+  const styles = [...document.querySelectorAll("style")].filter((style) =>
+    style.textContent?.includes(".pool-kpi-strip"),
+  );
+  expect(styles).toHaveLength(1);
+  expect(overview.textContent).toContain("из 2 настр.");
+  expect(overview.textContent).toContain("/ 2 в оч.");
+  const target = document.getElementById("pool-provider-codex");
+  expect(target).not.toBeNull();
+  const scrollIntoView = vi.fn();
+  target!.scrollIntoView = scrollIntoView;
+  fireEvent.click(within(overview).getByRole("button", { name: /Внимание \(перейти\)/ }));
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });
