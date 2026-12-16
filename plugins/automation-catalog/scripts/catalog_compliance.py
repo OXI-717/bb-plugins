@@ -299,5 +299,8 @@ def snapshot(config, findings, previous, now):
                              startedAt=now, finishedAt=now, exitCode=1, summary=item['summary'], evidence='execution'))
             state[key] = dict(state.get(key, {}), active=True, lastEvent=now, finding=item)
             budget -= 1
-    return dict(source=dict(id=config['sourceId'], name=config['name'], staleAfterMs=config['staleAfterMs']),
-                observedAt=now, error=None, tasks=tasks, runs=runs), state
+    # The audit snapshot carries its own retained and resolved cards. Hide omitted
+    # cards from catalog listings while preserving their published history.
+    source = dict(id=config['sourceId'], name=config['name'], staleAfterMs=config['staleAfterMs'],
+                  taskIds=[task['id'] for task in tasks])
+    return dict(source=source, observedAt=now, error=None, tasks=tasks, runs=runs), state

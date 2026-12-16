@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { attentionFingerprint, health } from "../lib/operations";
 import { afterEach, describe, expect, it } from "vitest";
@@ -138,6 +140,45 @@ describe("external catalog", () => {
     catalog.publish({ ...snapshot(4000), source: { ...snapshot().source, taskIds: ["daily"] } });
     expect(catalog.list().tasks[0].key).toBe(key);
     expect(catalog.detail({ key }).total).toBe(1);
+  });
+  it("hides excluded inventory executions after publishing the next audit snapshot", () => {
+    const { catalog } = setup();
+    const [before, after] = JSON.parse(execFileSync("python3", ["-c", `
+import json
+from catalog_compliance import evaluate, snapshot
+from test_catalog_transient import metadata
+
+config = dict(host='worker-example', hosts=['worker-example'], registry=[], exclusions=[],
+              staleAfterMs=60000, sourceId='inventory-audit', name='Inventory', owner='operator')
+observations = [
+    dict(scheduler='systemd', scope='system', unit='sample.service', systemd=metadata()),
+    dict(scheduler='systemd', scope='system', unit='recurring.service'),
+]
+inventory = dict(observedAt=1000, observations=observations,
+                 coverage=[dict(scheduler='systemd', scope='system', ok=True)])
+inventories = {'worker-example': inventory}
+before, state = snapshot(config, evaluate(config, inventories, {}, 1000), {}, 1000)
+config['exclusions'] = [dict(host='worker-example', scheduler='systemd', scope='system',
+                             prefixes=['sample.'], reason='Ephemeral test jobs', transientOnly=True)]
+after, _ = snapshot(config, evaluate(config, inventories, {}, 1001), state, 1001)
+print(json.dumps([before, after]))
+`], { cwd: fileURLToPath(new URL("../scripts/", import.meta.url)), encoding: "utf8" }));
+    // Start with a snapshot published before the audit source used task selection.
+    delete before.source.taskIds;
+    catalog.publish(before);
+    const tasks = catalog.list().tasks;
+    const excluded = tasks.find((task) => task.executor === "sample.service")!;
+    expect(excluded.lastRun?.exitCode).toBe(70);
+    expect(tasks).toHaveLength(2);
+
+    catalog.publish(after);
+
+    expect(catalog.list().tasks).toEqual([
+      expect.objectContaining({ scheduler: "inventory-audit", missing: false }),
+    ]);
+    expect(catalog.detail({ key: excluded.key }).runs).toEqual([
+      expect.objectContaining({ status: "failed", exitCode: 70 }),
+    ]);
   });
   it("keeps lifecycle events separate from execution outcomes", () => {
     const { catalog } = setup();
