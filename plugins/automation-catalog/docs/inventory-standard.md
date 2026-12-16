@@ -25,6 +25,15 @@ OS entries; never exclude an entire scheduler or arbitrary application jobs.
 Review the exclusion counts with the inventory. Configuration and real host
 inventories belong outside the public source repository.
 
+Set `transientOnly: true` on a scoped `systemd` exclusion for one-off services.
+A matching service must have positive systemd evidence of a loaded transient
+invocation with no restart policy or trigger and a valid invocation ID.
+Persistent, restarting, timer-triggered and metadata-missing services remain
+subject to registry checks. Registry entries take precedence. The exclusion
+also drops matching saved execution cards and their pending run evidence without
+emitting a recovery event. Cards with execution evidence overflow remain visible
+for operator reconciliation.
+
 The comparison publishes blocked cards through existing `catalog_publish`.
 Stable finding IDs allow the owner to revisit the same card. No raw commands,
 environment, journal messages or credentials are published. The initial event
