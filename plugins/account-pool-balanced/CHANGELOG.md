@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.139
+
+- Accept complete, fresh VPN Guard evidence for INCY Network Extension's dynamic `utun` interfaces instead of requiring only the legacy `utun244`. Probe freshness, epoch identity, core PID and all other fail-closed checks are unchanged.
+
 ## 0.4.138
 
 - Remote Cursor usage checks now send the scoped pool token in the `x-bb-account-pool-token` header so they stay authenticated when the BB machine proxy replaces `Authorization` (#409).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.33
+
+- Accept complete, fresh VPN Guard evidence for INCY Network Extension's dynamic `utun` interfaces instead of requiring only the legacy `utun244`. Probe freshness, epoch identity, core PID and all other fail-closed checks are unchanged.
+
 ## 0.1.32
 
 - Share one in-progress machine-list read and one `readState` per host between concurrent admissions: native V3/V4, `message.dispatch`, V2 and status (#399). A check joins only a read of the same policy generation that started at most 250 ms earlier and runs at least as long as its own budget.
