@@ -1942,6 +1942,53 @@ describe("native machine and health marks", () => {
     );
   });
 
+  it.each(["reject", "abort", "late"])("keeps machine marks after %s until Projects explicitly clears them", async failure => {
+    vi.useFakeTimers();
+    try {
+      let pending: AbortSignal | undefined;
+      let finish: ((result: { config: null }) => void) | undefined;
+      const callRpc = vi.fn()
+        .mockResolvedValueOnce({ config: { enabled: true, hosts: { [host.id]: { kind: "primary", icon: "terminal" } } } })
+        .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+          if (failure === "reject") return Promise.reject(new Error("Unavailable"));
+          pending = signal;
+          return new Promise((resolve, reject) => {
+            finish = resolve;
+            if (failure === "abort") signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        })
+        .mockResolvedValueOnce({ config: { enabled: true, hosts: { [host.id]: { kind: "primary", icon: "chip" } } } })
+        .mockResolvedValueOnce({ config: null });
+      renderThreadRow({ thread: createThread({ host }), sdk: { plugins: { callRpc } } });
+      const tick = async (ms: number) => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      };
+      const glyph = () => screen.queryByRole("img", { name: "Основной сервер · Example" })
+        ?.querySelector("svg")?.getAttribute("data-machine-glyph");
+      await tick(0);
+      expect(glyph()).toBe("terminal");
+      await tick(60_000);
+      expect(callRpc).toHaveBeenCalledTimes(2);
+      await tick(7999);
+      if (failure !== "reject") expect(pending?.aborted).toBe(false);
+      await tick(1);
+      if (failure !== "reject") expect(pending?.aborted).toBe(true);
+      expect(glyph()).toBe("terminal");
+      await tick(52_000);
+      expect(glyph()).toBe("chip");
+      if (failure === "late") {
+        await act(async () => { finish!({ config: null }); });
+        expect(glyph()).toBe("chip");
+      }
+      await tick(60_000);
+      expect(callRpc).toHaveBeenCalledTimes(4);
+      expect(glyph()).toBeUndefined();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it("shows own and descendant conditions even when Projects is unavailable, without reading collapsed idle children", () => {
     const list = vi.fn().mockResolvedValue([]);
     const idle = createThread({ id: "thr_idle" });

@@ -47,8 +47,12 @@ function createConfigStore(sdk: PluginBrowserBbSdk) {
     if (controller) return;
     const request = new AbortController();
     controller = request;
-    const timeout = setTimeout(() => request.abort(), 8000);
-    let next: Config | null = null;
+    const timeout = setTimeout(() => {
+      // Allow the next tick even if the transport ignores cancellation.
+      if (controller === request) controller = null;
+      request.abort();
+    }, 8000);
+    let next: Config | null;
     try {
       const result = await sdk.plugins.callRpc({
         pluginId: "oxi-projects",
@@ -57,18 +61,18 @@ function createConfigStore(sdk: PluginBrowserBbSdk) {
         outputSchema: responseSchema,
         signal: request.signal,
       });
+      if (controller !== request) return;
       next = result.config;
     } catch {
-      // Projects is optional. Retry while the sidebar is mounted.
+      // Only a successful response can clear the last known configuration.
+      return;
     } finally {
       clearTimeout(timeout);
-      if (controller === request) {
-        controller = null;
-        if (JSON.stringify(config) !== JSON.stringify(next)) {
-          config = next;
-          for (const listener of listeners) listener();
-        }
-      }
+      if (controller === request) controller = null;
+    }
+    if (JSON.stringify(config) !== JSON.stringify(next)) {
+      config = next;
+      for (const listener of listeners) listener();
     }
   }
   return {
