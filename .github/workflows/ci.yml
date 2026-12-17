@@ -26,7 +26,6 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix }}
       check: ${{ steps.select.outputs.check }}
       upgrade: ${{ steps.select.outputs.upgrade }}
-      upgrade_mac: ${{ steps.select.outputs.upgrade_mac }}
       op: ${{ steps.select.outputs.op }}
       archive: ${{ steps.select.outputs.archive }}
     steps:
@@ -86,12 +85,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    # Keep the protected check name, but only assign a Mac when its tests run.
+    # Transitional branch protection: both required Mac names are inactive
+    # rows on Linux. Real Mac suites run only in macos-post-merge.yml.
     runs-on: ${{ matrix.run && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       OXI_TEST_REMOTE_EXECUTION: '1'
     steps:
+      - name: Explain inactive context
+        if: matrix.run == false
+        run: echo "No tests in this row. Mac checks run separately after merge." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: matrix.run
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -184,11 +187,7 @@ jobs:
   upgrade-script:
     needs: plan
     if: needs.plan.outputs.upgrade == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.upgrade_mac == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -265,11 +264,7 @@ jobs:
   oxi-op:
     needs: plan
     if: needs.plan.outputs.op == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
