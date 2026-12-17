@@ -5,7 +5,7 @@ import { createConnection } from 'node:net';
 import { CodedError, errorCode, OpError, opJson } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash } from 'node:crypto';
-import { realpath, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile } from 'node:fs/promises';
+import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { existsSync, constants as fsConstants } from 'node:fs';
 import {fillTemplate, loginPlan, matchesItem, type Plan} from './intake.js';
@@ -117,20 +117,30 @@ async function templateRoot(platform: NodeJS.Platform) {
     let root = (platform === 'linux' && process.env.XDG_RUNTIME_DIR) || tmpdir();
     const invalid = () => new CodedError('template-directory','Unsafe template directory');
     if (!isAbsolute(root) || resolve(root)!==root) throw invalid();
-    // macOS redirects the system temporary tree through a root-owned link.
-    if (platform==='darwin') {
-        const first=join('/',root.split('/')[1]);
-        const stat=await lstat(first);
-        if (stat.isSymbolicLink() && stat.uid===0)
-            root=join(await realpath(first),relative(first,root));
+    // Resolve only the first macOS system alias. A recursive realpath would
+    // also hide a redirect further down the tree from the directory checks.
+    const components = root.split('/').slice(1);
+    const first = components[0];
+    if (platform === 'darwin' && (first === 'var' || first === 'tmp')) {
+        const alias = join('/', first);
+        const stat = await lstat(alias);
+        if (stat.isSymbolicLink()) {
+            if (stat.uid !== 0) throw invalid();
+            const target = await readlink(alias);
+            const expected = join('private', first);
+            if (target !== expected && target !== '/' + expected) throw invalid();
+            components.unshift('private');
+            root = join('/', ...components);
+        }
     }
     const uid = process.getuid?.();
-    const systemOwner=(await lstat('/')).uid; // Also works in a mapped user namespace.
-    for (let path=root; ; path=dirname(path)) {
-        const stat=await lstat(path);
-        if (!stat.isDirectory() || (stat.uid!==uid && stat.uid!==systemOwner) ||
+    const systemOwner = (await lstat('/')).uid; // Also works in a mapped user namespace.
+    let path = '/';
+    for (const component of components) {
+        path = join(path, component);
+        const stat = await lstat(path);
+        if (!stat.isDirectory() || (stat.uid !== uid && stat.uid !== systemOwner) ||
             ((stat.mode & 0o022) && !(stat.mode & 0o1000))) throw invalid();
-        if (dirname(path)===path) break;
     }
     return root;
 }

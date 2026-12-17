@@ -905,3 +905,68 @@ test('host service check uses the scoped token and fixed command set',async t=>{
  assert.equal(report.calls,2);assert(!JSON.stringify(report).includes('synthetic-canary'));
  await assert.rejects(h.experimental_call('serviceHealth',{...request,budget:3}));
 });
+test('Darwin accepts only standard root aliases and validates the target before template creation',async t=>{
+ const fs=(await import('node:fs/promises')).default;
+ const {syncBuiltinESMExports}=await import('node:module');
+ const {statSync,existsSync}=await import('node:fs');
+ const {dirname}=await import('node:path');
+ const original=process.env.TMPDIR,local=tmpdir(),make=fs.mkdtemp;
+ const directory=(uid=0,mode=0o755)=>({uid,mode,isDirectory:()=>true,isSymbolicLink:()=>false});
+ const link=uid=>({uid,mode:0o777,isDirectory:()=>false,isSymbolicLink:()=>true});
+ let tree,target,prefix,seen;
+ t.after(()=>{
+  if(original===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=original;
+  t.mock.restoreAll();syncBuiltinESMExports();
+ });
+ t.mock.method(fs,'lstat',async path=>{
+  seen.push(path);
+  const entry=tree.get(path);
+  assert(entry,'unexpected path during validation');
+  return entry;
+ });
+ t.mock.method(fs,'readlink',async()=>target);
+ t.mock.method(fs,'realpath',async()=>join('/',target));
+ // Redirect the final allocation only. Permissions, contents and cleanup use a real private directory.
+ t.mock.method(fs,'mkdtemp',async requested=>{prefix=requested;return make(join(local,'example-darwin-'));});
+ syncBuiltinESMExports();
+ for(const alias of ['var','tmp','example']){
+  const source=join('/',alias),base=join('/','private',alias);
+  const root=join(base,'folders','example');
+  process.env.TMPDIR=join(source,'folders','example');
+  const cases=alias==='example'?['unknown-alias']:['relative','absolute','wrong-target','user-alias',
+   'private-link','intermediate-link','leaf-link','regular-file','other-owner','writable'];
+  for(const scenario of cases){
+   seen=[];prefix=undefined;
+   tree=new Map([['/',directory()],[source,link(0)],[dirname(base),directory()],[base,directory(0,alias==='tmp'?0o1777:0o755)],
+    [dirname(root),directory()],[root,directory(process.getuid(),0o700)]]);
+   target=scenario==='absolute'?base:base.slice(1);
+   if(scenario==='user-alias')tree.set(source,link(501));
+   if(scenario==='wrong-target'){
+    target='other';
+    for(const suffix of ['','folders','folders/example'])tree.set(join('/',target,suffix),directory());
+   }
+   if(scenario==='private-link')tree.set(dirname(base),link(0));
+   if(scenario==='intermediate-link')tree.set(dirname(root),link(0));
+   if(scenario==='leaf-link')tree.set(root,link(501));
+   if(scenario==='regular-file')tree.set(dirname(root),{...directory(0,0o644),isDirectory:()=>false});
+   if(scenario==='other-owner')tree.set(dirname(root),directory(process.getuid()+1));
+   if(scenario==='writable')tree.set(dirname(root),directory(0,0o777));
+   let file;
+   const pending=withTemplateFile('{}','darwin',async path=>{
+    file=path;
+    assert.equal(statSync(path).mode&0o777,0o600);
+    assert.equal(statSync(dirname(path)).mode&0o777,0o700);
+   });
+   if(['relative','absolute'].includes(scenario)){
+    await pending;
+    assert.equal(dirname(prefix),root);
+    assert(!existsSync(dirname(file)));
+    for(const path of tree.keys())assert(seen.includes(path));
+   }else{
+    await assert.rejects(pending,e=>e.code==='template-directory',scenario);
+    assert.equal(prefix,undefined);
+    if(['private-link','intermediate-link'].includes(scenario))assert(!seen.includes(root));
+   }
+  }
+ }
+});
