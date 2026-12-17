@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.35
+
+- Concurrent checks can share a pending machine list lookup started up to one second earlier. Guard skips redundant target lookups when the timer runs late or too little time remains. Completed reads and decisions are never cached (#420).
+- Only V4 checks on explicitly direct machines can wait up to four seconds for a connected catalog entry. VPN-required checks, dispatch and V3 retain the 2.5-second deadline. Evidence freshness and policy checks are unchanged (#420).
+
 ## 0.1.34
 
 - Skip status RPCs to disconnected machines and show them as unavailable.
