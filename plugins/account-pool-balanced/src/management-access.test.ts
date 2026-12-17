@@ -230,3 +230,42 @@ it('issues CLI grants only into new private server files and never into command 
   expect((await run(argv, {})).exitCode).toBe(1);
   expect(await fs.readFile(output, 'utf8')).toBe(text);
 });
+
+it('rotates a private read grant before expiry without interrupting monitor reads', async () => {
+  const { access, directory, key, advance } = await setup();
+  let run!: (argv: string[], context: object) => Promise<{ exitCode: number; stdout?: string }>;
+  const bb = { cli: { register: (registration: { run: typeof run }) => { run = registration.run; } } };
+  const sample = {schemaVersion:1,sampledAt:1,httpInFlight:0,accounts:[],native:{managed:false,admission:'open' as const,accounts:[],quotaAlerts:[]}};
+  managementCli(bb as never,access,{threadProject:vi.fn(),snapshot:async()=>sample,readiness:vi.fn()})
+    .cli.register({name:'pool',summary:'test',run:vi.fn()});
+  const file=path.join(directory,'monitor.json');
+  const command=(action:string,data:object)=>run(['management',action,'--request',JSON.stringify(data)],{});
+  const rotate=async()=>{
+    const output=path.join(directory,'pending.json');
+    const issued=await command('unlock',{key,scope:'read',ttlSeconds:900,output});
+    expect(issued.exitCode).toBe(0);
+    const stat=await fs.stat(output);
+    expect(stat.mode&0o777).toBe(0o600);
+    expect(stat.size).toBeLessThanOrEqual(4096);
+    await fs.rename(output,file);
+    const grant=JSON.parse(await fs.readFile(file,'utf8'));
+    expect(Object.keys(grant).sort()).toEqual(['expiresAt','scope','token']);
+    expect(grant.scope).toBe('read');
+    expect(Number.isSafeInteger(grant.expiresAt)).toBe(true);
+    expect(/^[A-Za-z0-9_-]{1,256}$/.test(grant.token)).toBe(true);
+    expect(()=>access.assert(grant.token,'manage')).toThrow(PoolManagementLocked);
+    return grant.token as string;
+  };
+  const read=(token:string)=>command('execute',{token,argv:['status','--read-only','--monitor','--json']});
+  const first=await rotate();
+  expect(JSON.parse((await read(first)).stdout!)).toEqual(sample);
+  advance(600_000);
+  const second=await rotate();
+  expect((await read(first)).exitCode).toBe(0);
+  expect((await read(second)).exitCode).toBe(0);
+  advance(300_000);
+  expect((await read(first)).exitCode).toBe(1);
+  expect(JSON.parse((await read(second)).stdout!)).toEqual(sample);
+  expect((await command('lock',{token:second})).exitCode).toBe(0);
+  expect((await read(second)).exitCode).toBe(1);
+});
