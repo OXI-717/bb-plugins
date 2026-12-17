@@ -172,6 +172,10 @@ it('closes CLI inventory and mutation paths including forged identities and help
   expect(JSON.parse(status.stdout!)).toEqual({ management: 'locked' });
   const read = access.unlock(key, 'read'), manage = access.unlock(key);
   const execute = (token: string, argv: string[]) => run(['management', 'execute', '--request', JSON.stringify({ token, argv })], {});
+  const quota = ['client', 'codex-quota', 'example'];
+  expect((await run(quota, {})).exitCode).toBe(1);
+  expect((await execute(read.token, quota)).exitCode).toBe(1);
+  expect((await execute(read.token, [...quota, '--change-json', '{}'])).exitCode).toBe(1);
   expect((await execute(read.token, ['account', 'disable', 'target'])).exitCode).toBe(1);
   expect((await execute(manage.token, ['account', 'disable', 'target'])).exitCode).toBe(0);
   expect(actual).toHaveBeenCalledOnce();

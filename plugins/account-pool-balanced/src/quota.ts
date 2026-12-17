@@ -1,3 +1,4 @@
+import { freshCodexDenial } from "./codex-budget.js";
 import type { QuotaThresholds } from "./account-policy.js";
 import type {
   Account,
@@ -170,6 +171,8 @@ export function blockingResetAt(
   threshold: number | QuotaThresholds,
   now: number,
 ): number | null {
+  // A provider-wide denial does not identify a reset window.
+  if (freshCodexDenial(quota, now)) return null;
   let latest: number | null = null;
   let unknown = false;
   const include = (
@@ -212,6 +215,7 @@ export function isSharedQuotaExhausted(
   now: number,
 ): boolean {
   return (
+    freshCodexDenial(quota, now) ||
     activeWindow(
       quota.fiveHourUtilization,
       quota.fiveHourStatus,

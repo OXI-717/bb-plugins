@@ -101,6 +101,7 @@ const HELP = [
   "  bb pool token rotate --machine <id-or-name>",
   "  bb pool client add <name> --output <new-private-file-on-server> [--project <project-id>] [--purpose autopilot] [--account-scope-json <json>]",
   "  bb pool client revoke <name>",
+  "  bb pool client codex-quota <name> [--change-json <json>]",
   "  bb pool bypass <thread-id> [--off]",
   "  bb pool browser open <id|email|label> [--url <url>]",
   "  bb pool browser list [--json]",
@@ -287,6 +288,7 @@ function formatConfig(config: AccountPoolConfig): string {
     `switchThreshold: ${config.switchThreshold}`,
     `fiveHourSwitchThreshold: ${config.fiveHourSwitchThreshold ?? "inherit"}`,
     `weeklySwitchThreshold: ${config.weeklySwitchThreshold ?? "inherit"}`,
+    ...(config.weeklyRules ? [`weeklyRules: ${JSON.stringify(config.weeklyRules)}`] : []),
     `routingStrategy: ${config.routingStrategy}`,
     `reserveDrainHours: ${config.reserveDrainHours}`,
     `restDays: ${config.restDays.length === 0 ? "none" : config.restDays.join(",")}`,
@@ -1043,6 +1045,12 @@ export function registerPoolCli(
           };
         }
         if (argv[0] === "client" && externalClients) {
+          if (argv[1] === "codex-quota" && argv[2] &&
+              (argv.length === 3 || (argv.length === 5 && argv[3] === "--change-json"))) {
+            const change = argv.length === 5 ? JSON.parse(argv[4]!) : undefined;
+            const result = await externalClients.quotaPolicy(argv[2], change);
+            return { exitCode: 0, stdout: JSON.stringify(result) + "\n" };
+          }
           if (argv[1] === "add" && argv[2]) {
             const flags = parseFlags(argv.slice(3), [], ["output", "project", "purpose", "account-scope-json"]);
             const output = flags.values.get("output");

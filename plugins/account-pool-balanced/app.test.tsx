@@ -1118,6 +1118,44 @@ describe("Account Pool settings", () => {
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:"config.set",input:{maxConcurrentRequestsPerAccount:1}}));
   });
 
+  it("edits and removes only the chosen provider rule and detects another panel", async () => {
+    let persisted = config();
+    const resetAt = Date.now() + 72 * 3600000;
+    const slot = render([account({ provider: "codex", weeklySpending: { inherited: true, mode: "scheduled",
+      ceiling: .5, utilization: .3, resetAt, nextChangeAt: resetAt - 48 * 3600000 } })], {
+      "config.get": () => persisted,
+      "config.set": ({ weeklyRuleChange }) => persisted = config({ weeklyRules: weeklyRuleChange.rule
+        ? { codex: weeklyRuleChange.rule } : {} }),
+    });
+    expect(await slot.findByText(/Codex · общий потолок на неделю 50% · ближайшая ступень/)).toBeTruthy();
+    fireEvent.click(await slot.findByRole("button", { name: "Общие недельные правила" }));
+    const panel = within(slot.getByRole("region", { name: "Общее правило Codex" }));
+    const edit = async () => fireEvent.click(await panel.findByText("Изменить общее правило"));
+    const mode = (value: string) => fireEvent.change(panel.getByLabelText("Режим"), { target: { value } });
+    const save = () => fireEvent.click(panel.getByText("Сохранить общее правило"));
+    await edit();
+    mode("scheduled");
+    save();
+    const rule = { mode: "scheduled", ceiling: 50, steps: [
+      { hoursBeforeReset: 48, ceiling: 80 }, { hoursBeforeReset: 24, ceiling: 95 },
+    ] };
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "config.set",
+      input: { weeklyRuleChange: { provider: "codex", expected: null, rule } } }));
+    await edit();
+    const changed = { mode: "fixed" as const, ceiling: 72 };
+    persisted = config({ weeklyRules: { codex: changed } });
+    await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
+    expect(await panel.findByRole("alert")).toBeTruthy();
+    save();
+    expect(slot.rpcCalls.filter(c => c.method === "config.set")).toHaveLength(1);
+    fireEvent.click(panel.getByText("Закрыть редактор"));
+    await edit();
+    mode("pool");
+    save();
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "config.set",
+      input: { weeklyRuleChange: { provider: "codex", expected: changed, rule: null } } }));
+  });
+
   it("writes independent fixed ceilings and restores both after reopening settings", async () => {
     let persisted = config({ switchThreshold: .85 });
     const rpc = {

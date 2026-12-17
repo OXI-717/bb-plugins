@@ -103,3 +103,27 @@ it('links the real Guard to the registered narrow policy RPC while preserving co
   expect(await pool.harness.behavior.callRpc('config.get', null)).toMatchObject(policy as object);
   expect(() => registrations['vpnPolicy.get']!(null, { experimental_caller: { kind: 'plugin', pluginId: 'untrusted' } })).toThrow();
 });
+
+it('compares provider rules inside the write queue and preserves other settings', async () => {
+  const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'weekly-'));
+  cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: { hosts: { list: async () => [] } } });
+  cleanups.push(() => host.harness.lifecycle.dispose());
+  await createAccountPoolPlugin()(host.bb);
+  const call = host.harness.behavior.callRpc;
+  const rule = { mode: 'fixed', ceiling: 50 };
+  const set = (provider: string, expected: unknown, next: unknown) =>
+    call('config.set', { weeklyRuleChange: { provider, expected, rule: next } });
+  const writes = await Promise.allSettled([set('codex', null, rule), set('codex', null, rule)]);
+  expect(writes.map(r => r.status)).toEqual(['fulfilled', 'rejected']);
+  await set('claude', null, rule);
+  await call('config.set', { switchThreshold: .75 });
+  expect(await call('config.get', null)).toMatchObject({ weeklyRules: { codex: rule, claude: rule } });
+  await expect(set('cursor', null, rule)).rejects.toThrow();
+  await expect(set('codex', null, null)).rejects.toThrow();
+  await set('codex', rule, null);
+  const config = await call('config.get', null);
+  expect(config).toMatchObject({ switchThreshold: .75, weeklyRules: { claude: rule } });
+  expect(config).not.toHaveProperty('weeklyRules.codex');
+  expect(await host.bb.storage.kv.get('config')).not.toHaveProperty('weeklyRules');
+});

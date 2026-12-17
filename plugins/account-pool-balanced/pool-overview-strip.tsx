@@ -20,6 +20,7 @@ export interface ProviderKpiSummary {
   bestWeeklyPct: number | null;
   peakUsedPct: number | null;
   soonestResetAt: number | null;
+  inheritedWeekly?: { low: number; high: number; nextStep: number | null };
   hasQuotaData: boolean;
   routingEnabled: boolean;
 }
@@ -148,6 +149,10 @@ export function summarizeProviderKpis(input: {
   const inFlight = accounts.reduce((sum, a) => sum + a.inFlight, 0);
   const queued = accounts.reduce((sum, a) => sum + a.queuedRequests, 0);
 
+  const inherited = enabledAccounts.flatMap(a => a.weeklySpending?.inherited ? [a.weeklySpending] : []);
+  const ceilings = inherited.map(w => w.ceiling);
+  const nextStep = minNullable(inherited.map(w =>
+    w.mode === "scheduled" && w.nextChangeAt !== w.resetAt && (w.nextChangeAt ?? 0) > now ? w.nextChangeAt : null));
   const sample = readyAccounts.length > 0 ? readyAccounts : enabledAccounts;
   const bestFiveHourPct = minNullable(sample.map((a) => accountFiveHourPct(a, now)));
   const bestWeeklyPct = minNullable(sample.map((a) => accountWeeklyPct(a, now)));
@@ -189,6 +194,7 @@ export function summarizeProviderKpis(input: {
   return {
     tone,
     total: accounts.length,
+    ...(ceilings.length ? { inheritedWeekly: { low: Math.min(...ceilings), high: Math.max(...ceilings), nextStep } } : {}),
     enabled: enabledAccounts.length,
     ready: readyAccounts.length,
     exhausted: exhaustedAccounts.length,
@@ -247,10 +253,12 @@ export function summarizePoolOverview(
 
 export function PoolOverviewStrip({
   overview,
+  weekly,
   loading,
   onFocusAttention,
 }: {
   overview: PoolOverviewKpis;
+  weekly?: readonly string[];
   loading: boolean;
   onFocusAttention?: () => void;
 }) {
@@ -320,6 +328,7 @@ export function PoolOverviewStrip({
           </span>
         </div>
       )}
+      {!loading && weekly?.map(line => <div key={line} className="pool-kpi-label" style={{ gridColumn: "1 / -1" }}>{line}</div>)}
     </section>
   );
 }

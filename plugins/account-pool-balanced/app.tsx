@@ -18,7 +18,7 @@ import type { AccountProjects } from "./src/contracts.js";
 import { AccountProjectsForm } from "./account-projects-form";
 import { AccountModelRulesForm } from "./account-model-rules-form";
 import { modelRulesApply, type ModelRules } from "./src/model-rules.js";
-import { WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
+import { ProviderWeeklyForm, WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
 import { policyThresholds, poolThresholds, reserveHours, scheduleAllows, type PoolThresholdConfig } from "./src/account-policy.js";
@@ -120,7 +120,7 @@ type DialogState =
 const THREAD_ACCOUNT_STATE={ready:'готов',exhausted:'лимит исчерпан',held:'придержан провайдером',disabled:'выключен',error:'ошибка'} as const;
 type ConfigField = Exclude<
   keyof AccountPoolConfig,
-  "pinnedFailover" | "codexScopedReplayProjectId" | "codexScopedReplayWindowMs" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
+  "weeklyRules" | "pinnedFailover" | "codexScopedReplayProjectId" | "codexScopedReplayWindowMs" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
 >;
 
 const PROVIDERS: Array<{
@@ -738,6 +738,9 @@ function AccountRow({
           <>
             <SettingsBadge>{tier(account)}</SettingsBadge>
             <SettingsBadge>{weeklyModeLabel(account)}</SettingsBadge>
+            {account.weeklySpending?.mode === "scheduled" && account.weeklySpending.nextChangeAt !== null &&
+              account.weeklySpending.nextChangeAt !== account.weeklySpending.resetAt &&
+              <SettingsBadge>Ступень · {moment(account.weeklySpending.nextChangeAt)} МСК</SettingsBadge>}
             {account.policy?.enabled ? <SettingsBadge>Свои настройки</SettingsBadge> : null}
             {account.projects?.rules.length ? <SettingsBadge>{account.projects.onlySelected ? "Только проекты" : "Роли проектов"} · {account.projects.rules.length}</SettingsBadge> : null}
             {account.role === "reserve" ? <SettingsBadge>Резерв</SettingsBadge> : null}
@@ -797,7 +800,7 @@ function AccountRow({
                 <Icon name="ListView" />
                 Задать роль…
               </DropdownMenuItem>
-              {!account.weeklyBudget && <DropdownMenuItem disabled={pending} onSelect={() => onAction("cap")}>
+              {!account.weeklyBudget && !account.weeklySpending?.inherited && <DropdownMenuItem disabled={pending} onSelect={() => onAction("cap")}>
                 <Icon name="ListView" />
                 Задать плавный недельный потолок…
               </DropdownMenuItem>}
@@ -1702,6 +1705,13 @@ function AccountPoolSettings() {
       <PoolUpdatePanel />
       <PoolOverviewStrip
         overview={poolOverview}
+        weekly={overviewEntries.flatMap(({ title, kpi }) => {
+          if (!kpi.inheritedWeekly) return [];
+          const { low, high, nextStep } = kpi.inheritedWeekly;
+          const range = low === high ? percent(low) : percent(low) + "–" + percent(high);
+          return [title + " · общий потолок на неделю " + range +
+            (nextStep === null ? "" : " · ближайшая ступень " + moment(nextStep) + " МСК")];
+        })}
         loading={status === null}
         onFocusAttention={
           firstAttentionProviderId === null ? undefined : focusAttentionProvider
@@ -2144,6 +2154,24 @@ function AccountPoolSettings() {
           </ConfigFieldRow>
         </div>
       </div>
+      {config && <Collapsible className="pool-settings rounded-lg border border-border px-4">
+        <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium">
+          <Icon name="ChevronRight" className="size-4 transition-transform [[data-state=open]>&]:rotate-90" />
+          Общие недельные правила
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-4 pb-4">
+          <p className="pool-settings-help">Для аккаунтов без личного недельного правила. Ступени отсчитываются от сброса каждого аккаунта. Чтобы вернуть прежние пороги, выберите «Снять общее правило» и сохраните.</p>
+          {(["codex", "claude"] as const).map(provider => <ProviderWeeklyForm key={provider}
+            title={provider === "codex" ? "Codex" : "Claude"} rule={config.weeklyRules?.[provider]}
+            save={async (expected, rule) => {
+              try {
+                await rpc.call("config.set", { weeklyRuleChange: { provider, expected, rule } });
+              } finally {
+                await Promise.all([refreshConfig(), refresh()]);
+              }
+            }} />)}
+        </CollapsibleContent>
+      </Collapsible>}
       <Collapsible className="rounded-lg border border-border px-4">
         <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium text-foreground">
           <Icon
@@ -2822,7 +2850,7 @@ function AccountCard({
               {`Используется, только когда ни один основной аккаунт не подходит, или за ${drainHours} рабочих часов до его недельного сброса.`}
             </p>
           ) : null}
-          {cap === null || account.weeklyBudget ? null : (
+          {cap === null || account.weeklyBudget || account.weeklySpending?.inherited ? null : (
             <div className="grid grid-cols-[7rem_1fr] items-center gap-3 text-sm">
               <div className="text-muted-foreground">Недельный потолок</div>
               <div className="min-w-0">{cap}</div>

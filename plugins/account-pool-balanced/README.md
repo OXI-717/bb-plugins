@@ -14,6 +14,50 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+## Provider weekly defaults
+
+In **Общие недельные правила** choose Codex or Claude, then edit the shared
+rule. Both start off. Each account uses its own reported seven-day reset,
+including a Codex window of 10,080 minutes in either slot. Without a known
+reset, the initial ceiling applies. A personal weekly rule (including its
+active temporary override) takes precedence. Remove the personal rule to
+inherit again. Select **Снять общее правило** and save to restore the previous
+fixed thresholds, account reserves and progressive caps for inheriting accounts.
+Short windows, model quotas, other periods and actual provider limits remain
+independent. The overview shows the range of inherited ceilings on enabled
+accounts and the nearest scheduled step. Account details show the current
+ceiling and source.
+
+Read `config.get` and use the exact current `weeklyRules[provider]` or
+`null` as `expected` in a separate `config.set` request. For example, to
+start at 50%, then allow 80% and 95% of the same weekly allowance, send
+
+```json
+{
+  "weeklyRuleChange": {
+    "provider": "codex",
+    "expected": null,
+    "rule": {
+      "mode": "scheduled",
+      "ceiling": 50,
+      "steps": [
+        { "hoursBeforeReset": 48, "ceiling": 80 },
+        { "hoursBeforeReset": 24, "ceiling": 95 }
+      ]
+    }
+  }
+}
+```
+
+Set `rule` to `null` to remove it. Conflicting edits fail. Reopen the editor
+and check the latest value before retrying. Other configuration writes
+preserve the rules. Provider rules live in a separate storage entry so older
+servers can still read and save their settings. Older servers ignore these
+rules and scoped exceptions. Reload open panels after a version change and
+review saved policies when upgrading again.
+
+See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions).
+
 ## Included Cursor models
 
 For pooled `acp-oxi-cursor`, the standalone launcher limits model discovery and

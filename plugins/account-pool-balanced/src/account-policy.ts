@@ -1,9 +1,9 @@
 import type { Account, AccountQuota, AccountPolicy, AccountPoolConfig, PoolProvider } from './contracts.js';
-import { currentWeeklyBudget } from './weekly-budget.js';
+import { budgetAccount, currentWeeklyBudget } from './weekly-budget.js';
 
 export interface QuotaThresholds { other: number; fiveHour: number; weekly: number; familyWeekly?: number }
 export type PoolThresholdConfig = Pick<AccountPoolConfig,
-  "switchThreshold" | "fiveHourSwitchThreshold" | "weeklySwitchThreshold">;
+  "switchThreshold" | "fiveHourSwitchThreshold" | "weeklySwitchThreshold" | "weeklyRules">;
 
 export function poolThresholds(config: PoolThresholdConfig, provider: PoolProvider): QuotaThresholds {
   return {
@@ -24,7 +24,7 @@ export function policyThresholds(
   const fallback = poolThresholds(config, account.provider);
   const p = account.policy?.enabled ? account.policy : undefined;
   const weekly = p?.weeklyKeep == null ? fallback.weekly : (100 - p.weeklyKeep) / 100;
-  const budget = quota && currentWeeklyBudget(account, quota, now);
+  const budget = quota && currentWeeklyBudget(budgetAccount(account, config), quota, now);
   return {
     other: fallback.other,
     fiveHour: p?.fiveHourKeep == null ? fallback.fiveHour : (100 - p.fiveHourKeep) / 100,
