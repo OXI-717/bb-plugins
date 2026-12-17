@@ -80,7 +80,8 @@ const HELP = [
   "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
-  "  bb pool status --read-only --json",
+  "  bb pool status --read-only [--project <id>] --json",
+  "  bb pool readiness --read-only [--project <id>] --json",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
   '  bb pool native leases --json',
@@ -482,7 +483,7 @@ export function registerPoolCli(
         summary: "Refresh one account's observed usage",
         usage: "bb pool account refresh <id>",
       },
-      { name:"readiness", summary:"Inspect cached project-scoped pool admission without a model request", usage:"bb pool readiness [--project <id>] [--json]" },
+      { name:"readiness", summary:"Inspect project-scoped pool admission without a model request", usage:"bb pool readiness --read-only [--project <id>] [--json]" },
       {name:"stream-probe",summary:"Inspect one thread or interrupt one exact observed Cursor body",usage:"bb pool stream-probe --thread <id> [--interrupt-request <uuid> --confirm] [--json]"},
       { name:"guard-probe", summary:"Rehearse read-only Guard admission, optionally delaying only this probe", usage:"bb pool guard-probe --provider cursor [--delay-stage server-host|guard-rpc|server-host-recheck] [--delay-ms 0..4500] [--delay-attempts first|all] [--json]" },
       { name:"diagnostics", summary:"Read bounded before/after queue and account diagnostics", usage:"bb pool diagnostics --from <UTC-hour> --to <UTC-hour> [--compare-previous] [--json]" },
@@ -491,7 +492,7 @@ export function registerPoolCli(
       {
         name: "status",
         summary: "Show hub, machine token, routing, and account status",
-        usage: "bb pool status [--read-only] [--json]",
+        usage: "bb pool status --read-only [--project <id>] [--json]",
       },
       {
         name: "routing",
