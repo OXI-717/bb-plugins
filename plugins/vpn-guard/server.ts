@@ -114,7 +114,10 @@ export default async function plugin(bb: BbPluginApi) {
   // In-flight sharing only: concurrent checks share one catalog read and one
   // evidence read per host. Completed results and decisions are never kept.
   type HostList=Awaited<ReturnType<typeof bb.sdk.hosts.list>>;
-  const catalogFlight=sharedFlight<'catalog',HostList>((_key,signal)=>bb.sdk.hosts.list({signal}),{lifetime:lifetime.signal,extendDeadline:true});
+  // Only metadata can join across staggered heartbeats. Never extend the
+  // evidence window or reuse a settled catalog (including for direct hosts).
+  const catalogFlight=sharedFlight<'catalog',HostList>((_key,signal)=>bb.sdk.hosts.list({signal}),
+    {lifetime:lifetime.signal,extendDeadline:true,joinWindowMs:1000});
   const stateFlight=sharedFlight<string,HostState>((hostId,signal,timeoutMs)=>host.call('readState',null,{hostId,signal,timeoutMs:timeoutMs??10_000}),{lifetime:lifetime.signal});
   const listHosts=async(generation=policyVersion)=>(await catalogFlight.run('catalog',{generation})).value;
   const rawConfig=await bb.storage.kv.get<unknown>(CONFIG);
@@ -584,16 +587,19 @@ export default async function plugin(bb: BbPluginApi) {
     {hostId,provider,checkId}:z.infer<typeof rpcContract.networkDecisionV4.input>,
     context:AdmissionContext,
   ):Promise<z.infer<typeof rpcContract.networkDecisionV4.output>> {
-    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context?.experimental_signal,checkId);
+    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context?.experimental_signal,checkId,true);
     return {schema:'bb-vpn-guard/network-decision/4',hostId,checkId,...decision,...(hostConfirmed?{hostConfirmed:true as const}:{}),timings};
   }
   const roundMs=(value:number)=>Math.round(Math.max(0,value)*10)/10;
-  async function freshAdmission(hostId:string|undefined,provider:string,source:'dispatch'|'native',callerSignal?:AbortSignal,checkId?:string) {
+  async function freshAdmission(hostId:string|undefined,provider:string,source:'dispatch'|'native',callerSignal?:AbortSignal,checkId?:string,v4=false) {
     const allow=(reason:z.infer<typeof admissionAllowed>)=>({allowed:true as const,temporary:false as const,reason});
     const deny=(reason:z.infer<typeof admissionHardDenial>)=>({allowed:false as const,temporary:false as const,reason});
     const temporary=(reason:z.infer<typeof admissionTemporaryDenial>)=>({allowed:false as const,temporary:true as const,reason});
 
-    const budgetMs=2500;
+    // V4 skips Pooler's enrollment read on confirmation. Direct machines
+    // can spend that headroom on the live catalog (500 ms left for RPC).
+    const directBudget=v4&&!!hostId&&directHost(hostId);
+    const budgetMs=directBudget?4000:2500;
     const started=performance.now();
     const deadline=started+budgetMs;
     const deadlineAbort=new AbortController();
@@ -628,6 +634,8 @@ export default async function plugin(bb: BbPluginApi) {
         if(!hostId||!config.hostIds.includes(hostId))return allow('outside_scope');
         if(manuallyBlocked(hostId))return deny('manual_block');
         const direct=directHost(hostId);
+        // Never carry the direct-only allowance into a new VPN policy.
+        if(directBudget&&!direct)return temporary('epoch_changed');
         if(config.mode==='observe'&&(source==='dispatch'||!direct))return allow('observe');
         if(!direct&&source==='native') {
           enter(iteration,'pool_policy');

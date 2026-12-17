@@ -49,6 +49,101 @@ const dispose=(s:Awaited<ReturnType<typeof setup>>)=>s.fake.harness.lifecycle.di
 
 afterEach(()=>vi.useRealTimers());
 
+it('coalesces staggered catalog pressure for one second without retaining a completed result',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const gate=deferred<void>();
+    s.catalog.mockImplementation(async()=>{await gate.promise;return hosts.map(id=>makeHostResponse({id}));});
+    const a=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(1000);
+    const b=s.nativeV4(hosts[1],checkIds[1]!);
+    await vi.advanceTimersByTimeAsync(1);
+    const c=s.nativeV4(hosts[0],checkIds[2]!);
+    await vi.advanceTimersByTimeAsync(0);
+    gate.resolve();
+    expect((await Promise.all([a,b,c])).map(r=>r.timings)).toMatchObject([
+      {hostsListJoined:false},{hostsListJoined:true},{hostsListJoined:false},
+    ]);
+    expect(s.catalog).toHaveBeenCalledTimes(2);
+    s.catalog.mockResolvedValueOnce([]);
+    expect(await s.nativeV4(hosts[0],checkIds[3]!)).toMatchObject({allowed:false,reason:'host_unavailable'});
+  } finally {await dispose(s);}
+});
+
+it('never widens the evidence join window or accepts a disconnected tunnel under catalog pressure',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const gate=deferred<void>();
+    s.read.mockImplementationOnce(async()=>{await gate.promise;return verifiedHostResult('connected');});
+    const a=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(300);
+    s.read.mockResolvedValueOnce(verifiedHostResult('disconnected','no_route'));
+    const b=s.nativeV4(hosts[0],checkIds[1]!);
+    await vi.advanceTimersByTimeAsync(0);
+    gate.resolve();
+    await a;
+    expect(await b).toMatchObject({allowed:false,reason:'no_route'});
+  } finally {await dispose(s);}
+});
+
+it('fits a delayed connected direct catalog read into the V4 budget only',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.read.mockClear();
+    s.catalog.mockImplementation(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,3400));
+      return hosts.map(id=>makeHostResponse({id}));
+    });
+    const direct=s.nativeV4(hosts[1],checkIds[0]!);
+    const protectedCheck=s.nativeV4(hosts[0],checkIds[1]!);
+    const dispatch=s.dispatch(hosts[1]);
+    await vi.advanceTimersByTimeAsync(3400);
+    expect(await protectedCheck).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2500}});
+    expect(await dispatch).toMatchObject({action:'wait'});
+    expect(await direct).toMatchObject({allowed:true,hostConfirmed:true,reason:'direct',timings:{totalMs:3400}});
+    expect(s.read).not.toHaveBeenCalled();
+    s.catalog.mockResolvedValueOnce([]);
+    expect(await s.nativeV4(hosts[1],checkIds[2]!)).toMatchObject({allowed:false,reason:'host_unavailable'});
+  } finally {await dispose(s);}
+});
+
+it('does not continue on a direct budget when the machine becomes VPN-required',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const gate=deferred<void>();
+    s.catalog.mockImplementationOnce(async()=>{await gate.promise;return hosts.map(id=>makeHostResponse({id}));});
+    const direct=s.nativeV4(hosts[1],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(3000);
+    await s.rpc('setDirectHosts',{hostIds:[]});
+    gate.resolve();
+    const result=await direct;
+    expect(result).toMatchObject({allowed:false,temporary:true,reason:'epoch_changed'});
+    expect(result).not.toHaveProperty('hostConfirmed');
+  } finally {await dispose(s);}
+});
+
+it('bounds direct V4 even when the SDK ignores abort and never confirms a late result',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const gate=deferred<void>();
+    s.catalog.mockImplementationOnce(async()=>{await gate.promise;return hosts.map(id=>makeHostResponse({id}));});
+    const check=s.nativeV4(hosts[1],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(4000);
+    gate.resolve();
+    const result=await check;
+    expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:4000}});
+    expect(result).not.toHaveProperty('hostConfirmed');
+  } finally {await dispose(s);}
+});
+
 it('keeps one catalog and one evidence read for an isolated native check',async()=>{
   const s=await setup();
   try {

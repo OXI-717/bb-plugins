@@ -74,6 +74,11 @@ The first check resolves the primary host before asking Guard. Subsequent checks
 may use the last observed host ID to address the RPC, but every decision must
 still match a fresh primary-host read after Guard replies. A missing or changed
 host denies traffic; the host hint cannot authorize a request.
+Across providers, lookups queued in the same event-loop turn can share a
+single `system.config` read. The batch closes before the SDK call: a Guard
+reply arriving later must use a new read. Elapsed time is checked against
+the monotonic clock before acting on an allow, even if a timeout callback
+was delayed.
 
 
 ## Guard refusal diagnostics and rehearsal
