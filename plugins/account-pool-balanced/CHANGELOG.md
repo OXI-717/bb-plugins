@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.140
+
+- Set optional weekly limits for Codex and Claude in settings or through the configuration API (#414). Both provider rules default to off. Accounts inherit their provider's rule unless an account rule or temporary override takes precedence. The overview shows inherited limits and the next scheduled change. Account details show the current limit and its source.
+- Only operators with a `manage` grant can enable or withdraw an exception to internal quota limits for a scoped Codex client without reissuing its key (#414). Exceptions are off by default, including for previously issued clients. Other sessions keep their limits. Provider refusals, holds, access controls, network checks and shared quota accounting remain in force.
+- Account Pooler 0.4.139 already included the overview KPIs for pool readiness, queued requests and providers needing attention (#412), along with support for dynamic VPN interfaces (#413).
+
 ## 0.4.139
 
 - Accept complete, fresh VPN Guard evidence for INCY Network Extension's dynamic `utun` interfaces instead of requiring only the legacy `utun244`. Probe freshness, epoch identity, core PID and all other fail-closed checks are unchanged.
