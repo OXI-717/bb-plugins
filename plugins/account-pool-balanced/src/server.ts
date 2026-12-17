@@ -351,7 +351,7 @@ export function createAccountPoolPlugin(
       ),
     });
     const nativeAccountsWithQuota=async()=>{
-      const accounts=await nativeSessions.accounts();
+      const accounts=await nativeSessions.accounts(true);
       const targets=await nativeQuota.inventory();
       return {...accounts,accounts:accounts.accounts.map(account=>{
         const candidates=targets.filter(candidate=>candidate.accountId===account.accountId);

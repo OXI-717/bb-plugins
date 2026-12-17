@@ -3,7 +3,9 @@ import type { NativeAccounts } from "./src/native-accounts.js";
 import type { PoolThresholdConfig } from "./src/account-policy.js";
 import { policyThresholds } from "./src/account-policy.js";
 import { blockingResetAt } from "./src/quota.js";
-import { cn } from "./ui/lib/utils";
+import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
+
+type LeaseCounts = Pick<NativeAccounts["accounts"][number], "active" | "queued" | "uncertain">;
 
 export type ProviderHealthTone = "ok" | "warn" | "err" | "idle";
 
@@ -16,6 +18,7 @@ export interface ProviderKpiSummary {
   errored: number;
   inFlight: number;
   queued: number;
+  leases?: LeaseCounts;
   bestFiveHourPct: number | null;
   bestWeeklyPct: number | null;
   peakUsedPct: number | null;
@@ -33,6 +36,7 @@ export interface PoolOverviewKpis {
   configuredProviders: number;
   inFlight: number;
   queued: number;
+  leases?: LeaseCounts;
   attentionProviders: string[];
 }
 
@@ -84,21 +88,40 @@ export function summarizeProviderKpis(input: {
   managedAgy: boolean;
   nativeError: string | null;
   routingEnabled: boolean;
+  blocked?: boolean;
   threshold: PoolThresholdConfig;
   now?: number;
 }): ProviderKpiSummary {
   const now = input.now ?? Date.now();
   if (input.managedAgy) {
     const rows = input.nativeRows;
-    const enabled = rows.filter((r) => r.executors.some((e) => e.enabled)).length;
-    const ready = rows.filter(
-      (r) => r.executors.some((e) => e.enabled) && r.uncertain === 0,
+    const enabledRows = rows.filter(r => r.executors.some(e => e.enabled));
+    const enabled = enabledRows.length;
+    const stale = (r: typeof rows[number]) => r.quotaStatus?.stale || (r.quota && (
+      r.quota.observedAt > now || r.quota.observedAt + nativeQuotaMaxAgeMs <= now ||
+      r.quota.rows.some(item => item.resetAt <= now)));
+    const unavailable = new Set(enabledRows.filter(r => r.quotaStatus?.error || stale(r)));
+    const exhausted = new Set(enabledRows.filter(r => {
+      if (unavailable.has(r) || !r.quota?.rows.length) return false;
+      const groups = new Set(r.quota.rows.map(item => item.group));
+      for (const item of r.quota.rows) {
+        if (item.remainingPercent === 0) groups.delete(item.group);
+      }
+      return groups.size === 0;
+    }));
+    const ready = input.blocked || input.nativeError !== null ? 0 : enabledRows.filter(r =>
+      r.uncertain === 0 && !unavailable.has(r) && !exhausted.has(r) &&
+      !r.leases?.some(l => l.phase === "queued" && l.waitReason === "guard-unavailable"),
     ).length;
-    const inFlight = rows.reduce((sum, r) => sum + r.active, 0);
-    const queued = rows.reduce((sum, r) => sum + r.queued, 0);
+    // A native session can stay warm across turns. Neither the lease phase
+    // nor its age tells us whether a request is running.
+    const leases = rows.reduce<LeaseCounts>((sum, r) => ({
+      active: sum.active + r.active, queued: sum.queued + r.queued, uncertain: sum.uncertain + r.uncertain,
+    }), { active: 0, queued: 0, uncertain: 0 });
     const fiveHours: Array<number | null> = [];
     const weeklies: Array<number | null> = [];
-    for (const row of rows) {
+    for (const row of enabledRows) {
+      if (unavailable.has(row)) continue;
       const q = row.quota?.rows ?? [];
       const fh = q.filter((item) => item.window === "fiveHour" && item.resetAt > now);
       const wk = q.filter((item) => item.window === "weekly" && item.resetAt > now);
@@ -116,8 +139,9 @@ export function summarizeProviderKpis(input: {
         ? null
         : Math.max(bestFiveHourPct ?? 0, bestWeeklyPct ?? 0);
     let tone: ProviderHealthTone = "idle";
-    if (input.nativeError !== null) tone = "err";
-    else if (!input.routingEnabled || rows.length === 0 || enabled === 0) tone = "idle";
+    if (!input.routingEnabled) tone = "idle";
+    else if (input.nativeError !== null) tone = "err";
+    else if (rows.length === 0 || enabled === 0) tone = "idle";
     else if (ready === 0) tone = "err";
     else if (ready < enabled || (peakUsedPct !== null && peakUsedPct >= 75)) tone = "warn";
     else tone = "ok";
@@ -126,10 +150,11 @@ export function summarizeProviderKpis(input: {
       total: rows.length,
       enabled,
       ready,
-      exhausted: 0,
-      errored: input.nativeError !== null ? 1 : 0,
-      inFlight,
-      queued,
+      exhausted: exhausted.size,
+      errored: input.nativeError !== null ? 1 : unavailable.size,
+      inFlight: 0,
+      queued: 0,
+      ...(input.nativeError === null ? { leases } : {}),
       bestFiveHourPct,
       bestWeeklyPct,
       peakUsedPct,
@@ -142,10 +167,11 @@ export function summarizeProviderKpis(input: {
   const accounts = input.accounts;
   const enabledAccounts = accounts.filter((a) => a.enabled);
   const readyAccounts = enabledAccounts.filter(
-    (a) => a.status === "ready" && a.eligible && !a.capReached,
+    (a) => !input.blocked && a.status === "ready" && a.eligible && !a.capReached &&
+      a.error === null && (a.heldUntil === null || a.heldUntil <= now),
   );
   const exhaustedAccounts = enabledAccounts.filter((a) => a.status === "exhausted" || a.capReached);
-  const erroredAccounts = enabledAccounts.filter((a) => a.status === "error");
+  const erroredAccounts = enabledAccounts.filter((a) => a.status === "error" || a.error !== null || a.quotaCollection === "error");
   const inFlight = accounts.reduce((sum, a) => sum + a.inFlight, 0);
   const queued = accounts.reduce((sum, a) => sum + a.queuedRequests, 0);
 
@@ -175,13 +201,9 @@ export function summarizeProviderKpis(input: {
   let tone: ProviderHealthTone = "idle";
   if (!input.routingEnabled || accounts.length === 0 || enabledAccounts.length === 0) {
     tone = "idle";
-  } else if (
-    readyAccounts.length === 0 &&
-    (exhaustedAccounts.length > 0 || erroredAccounts.length > 0)
-  ) {
+  } else if (readyAccounts.length === 0) {
     tone = "err";
   } else if (
-    readyAccounts.length === 0 ||
     erroredAccounts.length > 0 ||
     readyAccounts.length < enabledAccounts.length ||
     (peakUsedPct !== null && peakUsedPct >= 75)
@@ -211,7 +233,7 @@ export function summarizeProviderKpis(input: {
 }
 
 export function providerNeedsAttention(kpi: ProviderKpiSummary): boolean {
-  return kpi.tone === "err" || (kpi.routingEnabled && kpi.errored > 0);
+  return kpi.routingEnabled && (kpi.tone === "err" || kpi.errored > 0 || (kpi.leases?.uncertain ?? 0) > 0);
 }
 
 export function summarizePoolOverview(
@@ -224,11 +246,16 @@ export function summarizePoolOverview(
   let configuredProviders = 0;
   let inFlight = 0;
   let queued = 0;
+  let leases: LeaseCounts | undefined;
   const attentionProviders: string[] = [];
+  const blockedProviders: string[] = [];
 
   for (const { title, kpi } of entries) {
-    readyAccounts += kpi.ready;
-    enabledAccounts += kpi.enabled;
+    if (kpi.routingEnabled) {
+      readyAccounts += kpi.ready;
+      enabledAccounts += kpi.enabled;
+    }
+    if (kpi.leases) leases = kpi.leases;
     totalAccounts += kpi.total;
     inFlight += kpi.inFlight;
     queued += kpi.queued;
@@ -236,7 +263,9 @@ export function summarizePoolOverview(
       configuredProviders += 1;
       if (kpi.routingEnabled && kpi.ready > 0) readyProviders += 1;
     }
-    if (providerNeedsAttention(kpi)) attentionProviders.push(title);
+    if (providerNeedsAttention(kpi)) {
+      (kpi.errored ? attentionProviders : blockedProviders).push(title);
+    }
   }
 
   return {
@@ -247,88 +276,105 @@ export function summarizePoolOverview(
     configuredProviders,
     inFlight,
     queued,
-    attentionProviders,
+    ...(leases ? { leases } : {}),
+    attentionProviders: [...attentionProviders, ...blockedProviders],
   };
 }
 
+const labels = {
+  ru: {
+    title: "Обзор пула", ready: "Готово аккаунтов", enabled: "вкл.", providers: "Активных провайдеров",
+    of: "из", configured: "настр.", http: "HTTP-запросы", queue: "в оч.", attention: "Внимание",
+    go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
+    loading: "загрузка", failed: "Статус пула недоступен",
+    stale: "Данные устарели · показан последний снимок в карточках",
+    offline: "Хаб не принимает запросы", partial: "Неполные данные",
+    nativeError: "Antigravity · данные недоступны", nativeLoading: "Antigravity · загрузка",
+    leases: "Аренды Antigravity", active: "активных", queued: "в очереди", uncertain: "неопределённых",
+    warm: "Активная аренда может сохраняться между запросами. Занятость сеанса неизвестна.",
+  },
+  en: {
+    title: "Pool overview", ready: "Ready accounts", enabled: "enabled", providers: "Active providers",
+    of: "of", configured: "configured", http: "HTTP requests", queue: "queued", attention: "Attention",
+    go: "go to provider", healthy: "all clear", inactive: "No active routes",
+    loading: "loading", failed: "Pool status unavailable",
+    stale: "Stale data · account cards show the last snapshot",
+    offline: "Hub is not accepting requests", partial: "Incomplete data",
+    nativeError: "Antigravity · data unavailable", nativeLoading: "Antigravity · loading",
+    leases: "Antigravity leases", active: "active", queued: "queued", uncertain: "uncertain",
+    warm: "An active lease may stay warm between requests. Session activity is unknown.",
+  },
+};
+
 export function PoolOverviewStrip({
-  overview,
-  weekly,
-  loading,
-  onFocusAttention,
+  overview, weekly, loading, failure, offline, nativeState, onFocusAttention, onFocusNative,
+  locale = "ru",
 }: {
   overview: PoolOverviewKpis;
   weekly?: readonly string[];
   loading: boolean;
-  onFocusAttention?: () => void;
+  failure?: "failed" | "stale";
+  offline?: boolean;
+  nativeState?: "loading" | "failed";
+  onFocusAttention?: (title: string) => void;
+  onFocusNative?: () => void;
+  locale?: keyof typeof labels;
 }) {
-  const attentionCount = overview.attentionProviders.length;
-  const attentionInteractive =
-    !loading && attentionCount > 0 && onFocusAttention !== undefined;
+  const t = labels[locale];
+  const { leases, attentionProviders: attention } = overview;
+  const summary = nativeState || offline || leases?.uncertain ? t.partial :
+    overview.readyProviders > 0 && overview.readyAccounts > 0 ? t.healthy : t.inactive;
+  const stats = [
+    [t.ready, overview.readyAccounts, `/ ${overview.enabledAccounts} ${t.enabled}`],
+    [t.providers, overview.readyProviders, `${t.of} ${overview.configuredProviders} ${t.configured}`],
+    [t.http, overview.inFlight, `/ ${overview.queued} ${t.queue}`],
+  ] as const;
+  const interactive = !loading && attention.length > 0 && onFocusAttention;
+  const attentionCard = <>
+    <span className="pool-kpi-label">{t.attention}{interactive ? ` (${t.go})` : ""}</span>
+    <span className={attention.length && !loading ? "pool-kpi-val text-destructive-text" : "pool-kpi-val"}>
+      {loading ? "—" : attention.length}
+      <span className="pool-kpi-sub">
+        {loading ? "" : attention.length ? attention.slice(0, 2).join(", ") : summary}
+      </span>
+    </span>
+  </>;
   return (
-    <section aria-label="Обзор пула" className="pool-kpi-strip">
-      <div className="pool-kpi-card">
-        <span className="pool-kpi-label">Готово аккаунтов</span>
-        <span className="pool-kpi-val">
-          {loading ? "—" : overview.readyAccounts}
-          <span className="pool-kpi-sub">
-            {loading ? "загрузка" : `/ ${overview.enabledAccounts} вкл.`}
-          </span>
-        </span>
-      </div>
-      <div className="pool-kpi-card">
-        <span className="pool-kpi-label">Активных провайдеров</span>
-        <span className="pool-kpi-val">
-          {loading ? "—" : overview.readyProviders}
-          <span className="pool-kpi-sub">
-            {loading ? "" : `из ${overview.configuredProviders} настр.`}
-          </span>
-        </span>
-      </div>
-      <div className="pool-kpi-card">
-        <span className="pool-kpi-label">В работе / очередь</span>
-        <span className="pool-kpi-val">
-          {loading ? "—" : overview.inFlight}
-          <span className="pool-kpi-sub">
-            {loading ? "" : `/ ${overview.queued} в оч.`}
-          </span>
-        </span>
-      </div>
-      {attentionInteractive ? (
-        <button
-          type="button"
-          className="pool-kpi-card pool-kpi-card-button text-left"
-          onClick={onFocusAttention}
-        >
-          <span className="pool-kpi-label">Внимание (перейти)</span>
-          <span className="pool-kpi-val text-destructive-text">
-            {attentionCount}
-            <span className="pool-kpi-sub truncate">
-              {overview.attentionProviders.slice(0, 2).join(", ")}
+    <section aria-label={t.title} className="pool-kpi-strip">
+      {failure ? <div role="alert" className="pool-kpi-card pool-kpi-wide">{t[failure]}</div> : <>
+        {stats.map(([label, count, sub], index) => (
+          <div className="pool-kpi-card" key={label}>
+            <span className="pool-kpi-label">{label}</span>
+            <span className="pool-kpi-val">
+              {loading ? "—" : count}
+              <span className="pool-kpi-sub">{loading ? index === 0 ? t.loading : "" : sub}</span>
             </span>
-          </span>
-        </button>
-      ) : (
-        <div className="pool-kpi-card">
-          <span className="pool-kpi-label">Внимание</span>
-          <span
-            className={cn(
-              "pool-kpi-val",
-              !loading && attentionCount > 0 && "text-destructive-text",
-            )}
-          >
-            {loading ? "—" : attentionCount}
-            <span className="pool-kpi-sub truncate">
-              {loading
-                ? ""
-                : attentionCount === 0
-                  ? "всё в норме"
-                  : overview.attentionProviders.slice(0, 2).join(", ")}
-            </span>
-          </span>
-        </div>
+          </div>
+        ))}
+        {interactive ? (
+          <button type="button" className="pool-kpi-card pool-kpi-card-button text-left"
+            onClick={() => onFocusAttention(attention[0])}>{attentionCard}</button>
+        ) : <div className="pool-kpi-card">{attentionCard}</div>}
+        {!loading && onFocusAttention && attention.length > 1 && (
+          <div className="pool-kpi-wide flex flex-wrap gap-2">
+            {attention.slice(1).map(title => <button key={title} type="button" className="text-xs underline"
+              onClick={() => onFocusAttention(title)}>{t.go} · {title}</button>)}
+          </div>
+        )}
+        {!loading && offline && <div role="status" className="pool-kpi-wide">{t.offline}</div>}
+        {!loading && !nativeState && leases && (
+          <div className="pool-kpi-card pool-kpi-wide">
+            <span>{t.leases} · {t.active} {leases.active} · {t.queued} {leases.queued} · {t.uncertain} {leases.uncertain}</span>
+            <span className="pool-kpi-label">{t.warm}</span>
+          </div>
+        )}
+        {!loading && weekly?.map(line => <div key={line} className="pool-kpi-label pool-kpi-wide">{line}</div>)}
+      </>}
+      {nativeState === "loading" && <div className="pool-kpi-label pool-kpi-wide">{t.nativeLoading}</div>}
+      {nativeState === "failed" && (
+        <button type="button" className="pool-kpi-card pool-kpi-card-button pool-kpi-wide text-left"
+          onClick={onFocusNative}>{t.nativeError} · {t.go}</button>
       )}
-      {!loading && weekly?.map(line => <div key={line} className="pool-kpi-label" style={{ gridColumn: "1 / -1" }}>{line}</div>)}
     </section>
   );
 }
