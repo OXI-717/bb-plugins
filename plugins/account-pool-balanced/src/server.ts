@@ -39,6 +39,7 @@ import { ExternalClients, combinedTokens } from "./external-clients.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
+  weeklyRulesSchema,
   POOL_TOKEN_HEADER,
   type AccountPoolConfigController,
   type PoolProvider,
@@ -140,7 +141,12 @@ export function createAccountPoolPlugin(
       (await bb.storage.kv.get("config")) ?? {},
     );
     // Persist the sanitized configuration so retired switches are not retained.
-    await bb.storage.kv.set("config",currentSettings);
+    // Older versions sanitize config on startup. Keep provider rules in their own key.
+    const rulesKey = "weekly-rules:v1";
+    const { weeklyRules: _ignored, ...baseSettings } = currentSettings;
+    await bb.storage.kv.set("config", baseSettings);
+    const rules = weeklyRulesSchema.parse(await bb.storage.kv.get(rulesKey) ?? {});
+    currentSettings = Object.keys(rules).length ? { ...baseSettings, weeklyRules: rules } : baseSettings;
     let onAdmissionLimitsChanged = () => {};
     let configWrite = Promise.resolve();
     const config: AccountPoolConfigController = {
@@ -149,11 +155,21 @@ export function createAccountPoolPlugin(
         const update = accountPoolConfigSetInputSchema.parse(input);
         if(update.browserHostId && !(await bb.sdk.hosts.list()).some(h=>h.id===update.browserHostId))throw Error('Account browser host must be enrolled.');
         const write = configWrite.then(async () => {
-          const next = accountPoolConfigSchema.parse({
-            ...currentSettings,
-            ...update,
-          });
-          await bb.storage.kv.set("config", next);
+          const { weeklyRules, ...base } = currentSettings;
+          const { weeklyRuleChange: change, ...patch } = update;
+          const next = accountPoolConfigSchema.parse({ ...base, ...patch });
+          const updated = { ...weeklyRules };
+          if (change) {
+            if (Object.keys(patch).length) throw Error("Save provider rules separately.");
+            if (JSON.stringify(updated[change.provider] ?? null) !== JSON.stringify(change.expected))
+              throw Error("Общее правило изменилось. Обновите настройки и повторите.");
+            if (change.rule) updated[change.provider] = change.rule;
+            else delete updated[change.provider];
+            await bb.storage.kv.set(rulesKey, updated);
+          } else {
+            await bb.storage.kv.set("config", next);
+          }
+          if (Object.keys(updated).length) next.weeklyRules = updated;
           const limitChanged = next.maxConcurrentRequestsPerAccount !== currentSettings.maxConcurrentRequestsPerAccount || next.claudeRequestStartIntervalMs !== currentSettings.claudeRequestStartIntervalMs;
           currentSettings = next;
           if (limitChanged) onAdmissionLimitsChanged();

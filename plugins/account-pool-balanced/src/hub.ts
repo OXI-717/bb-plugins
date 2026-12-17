@@ -20,7 +20,7 @@ import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule } from "./project-policy.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
-import { currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
+import { budgetAccount, currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
   Account,
@@ -143,7 +143,7 @@ interface HubOptions {
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
   isMachineToken?: (token: string | null) => boolean;
-  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope">>;
+  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;
@@ -210,7 +210,9 @@ interface FailureSummary {
 
 class UpstreamConnectionError extends Error {}
 
-class ClientPolicyDenied extends Error {}
+class ClientPolicyDenied extends Error {
+  constructor(readonly quotaAccount?: Account) { super(); }
+}
 
 class ModelRulesChanged extends Error {}
 
@@ -712,7 +714,7 @@ export class AccountPoolHub {
     for (const provider of providerSchema.options) {
       const entries = accounts
         .filter(
-          (account) => account.provider === provider && account.enabled && (account.drainOnce || scheduleAllows(account.policy, now)),
+          (account) => account.provider === provider && account.enabled && !account.draft && (account.drainOnce || scheduleAllows(account.policy, now)),
         )
         .map((account) => ({
           account,
@@ -723,7 +725,8 @@ export class AccountPoolHub {
           ({ account, quota }) =>
             !isSharedQuotaExhausted(quota, policyThresholds(account, settings, quota, now), now),
         );
-      for (const entry of gateMembership(entries, now, drainMs, workWeek))
+      const members = entries.map(entry => ({ ...entry, account: budgetAccount(entry.account, settings) }));
+      for (const entry of gateMembership(members, now, drainMs, workWeek))
         eligibleIds.add(entry.account.id);
     }
     const activeFor = (provider: PoolProvider) => this.activeAccounts.get(provider)?.accountId ??
@@ -752,9 +755,10 @@ export class AccountPoolHub {
         const quota = this.options.quotas.get(account.id);
         const { accountId: _accountId, ...quotaFields } = quota;
         const quotaCollection = this.quotaCollection.get(account.id);
-        const budget = currentWeeklyBudget(account, quota, now);
+        const member = budgetAccount(account, settings);
+        const budget = currentWeeklyBudget(member, quota, now);
         const limits = policyThresholds(account, settings, quota, now);
-        const limit = capLimit(account, quota, now, workWeek);
+        const limit = capLimit(member, quota, now, workWeek);
         const weekly = observedWeek(quota, now);
         const ceiling = budget?.ceiling ?? Math.min(limits.weekly, limit ?? 1);
         return {
@@ -769,6 +773,7 @@ export class AccountPoolHub {
           concurrencyLimit: settings.maxConcurrentRequestsPerAccount,
           capLimit: limit,
           weeklySpending: {
+            ...(budget && !account.weeklyBudget ? { inherited: true as const } : {}),
             mode: account.drainOnce ? "drain" : budget?.mode ?? (account.policy?.enabled && account.policy.weeklyKeep != null && (limit === null || limits.weekly <= limit) ? "fixed" : "pool"),
             ceiling,
             utilization: weekly?.utilization ?? null,
@@ -778,7 +783,7 @@ export class AccountPoolHub {
           eligible: eligibleIds.has(account.id),
           drainOpensAt: drainOpensAt(quota, now, reserveHours(account, settings.reserveDrainHours) * 3600000, workWeek),
           capReached:
-            limit !== null && (weeklyUtilization(quota, now, account) ?? 0) >= limit,
+            limit !== null && (weeklyUtilization(quota, now, member) ?? 0) >= limit,
           status: accountStatus(account, quota, limits, now),
         };
       }),
@@ -848,6 +853,9 @@ export class AccountPoolHub {
     const affinityHost = accountScope ? JSON.stringify([purposeHost,"account-scope",accountScope]) : purposeHost;
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
+    // Never cache this decision across selection, OAuth refresh or transport retries.
+    const quotaException = () => adapter.provider === "codex" && accountScope !== undefined &&
+      this.options.hubTokens.allowsQuotaException?.(credential ?? null, accountScope) === true;
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
@@ -919,7 +927,7 @@ export class AccountPoolHub {
       const persistedConflict=this.options.getSettings().pinnedFailover?null:ruleConflict(persistedRouteAccountId);
       if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
       const pinnedRouteAccountId=effectiveManualId??persistedRouteAccountId;
-      if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose));
+      if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose,quotaException()));
       const trustedThread = () => accountScope === undefined && projectId !== null && threadId !== null &&
         this.options.hubTokens.validatesThread?.(credential ?? null, hostId, projectId, threadId) === true;
       // Project replay is a single dispatch outside ordinary placement. It never
@@ -1004,6 +1012,7 @@ export class AccountPoolHub {
           accountScope ? affinityHost : undefined,
           detour ? null : routeSessionKey,
           deferredByRule,
+          quotaException,
         );
         if (selected === null && replayTarget === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
@@ -1069,8 +1078,9 @@ export class AccountPoolHub {
             assertScope();
             if (replayTarget !== null) assertModelRule?.(accounts);
             const current=this.eligibleEntries(adapter.provider,projectId,
-              accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier).eligible;
-            if(!current.some(entry=>entry.account.id===selected.account.id))throw new ClientPolicyDenied();
+              accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
+            if (!current.some(entry => entry.account.id === selected.account.id))
+              throw new ClientPolicyDenied(accountScope ? accounts.find(a => a.id === selected.account.id && a.provider === "codex") : undefined);
             if(this.options.now()>=startedAt+ACCOUNT_QUEUE_MAX_WAIT_MS)throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
             return {response:send()};
           });
@@ -1130,7 +1140,7 @@ export class AccountPoolHub {
           signal.throwIfAborted();
           if (purpose === "autopilot") {
             const current = this.eligibleEntries(adapter.provider, projectId,
-              await this.options.accounts.list(), family, this.options.now(), purpose, freeTier).eligible;
+              (await this.options.accounts.list()).filter(a => inClientScope(a.id, accountScope)), family, this.options.now(), purpose, freeTier, quotaException()).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id)) { selected.placed(); break; }
           }
           let upstream: UpstreamResult;
@@ -1167,7 +1177,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {purpose,projectId,family,freeTier,accountScope,credential,egressRetry,assertModelRule,retry,
+              {purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -1189,6 +1199,7 @@ export class AccountPoolHub {
             }
             signal.throwIfAborted();
             if (error instanceof ClientPolicyDenied) {
+              if (error.quotaAccount) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
             }
@@ -1387,11 +1398,11 @@ export class AccountPoolHub {
       }
       signal.throwIfAborted();
       if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
-        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family));
+        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException()));
       }
       const refused = !this.options.getSettings().pinnedFailover && pinnedRouteAccountId ? accounts.filter(a=>a.id===pinnedRouteAccountId) : accounts;
       return result(failure === null
-        ? this.noEligibleResponse(ruleExcluded === null ? refused : refused.filter(a => candidateIds.has(a.id)), family, adapter, projectId, request, threadId, purpose)
+        ? this.noEligibleResponse(ruleExcluded === null ? refused : refused.filter(a => candidateIds.has(a.id)), family, adapter, projectId, request, threadId, purpose, quotaException())
         : this.errorResponse(adapter, request,
             failure.status,
             failure.message,
@@ -1409,6 +1420,13 @@ export class AccountPoolHub {
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
       }
       if (error instanceof EgressUnavailable)return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code}));
+      if (error instanceof ClientPolicyDenied && error.quotaAccount && accountScope &&
+          this.options.hubTokens.validatesAccountScope?.(credential ?? null, accountScope) &&
+          inClientScope(error.quotaAccount.id, accountScope) && error.quotaAccount.enabled &&
+          !error.quotaAccount.draft && projectTier(error.quotaAccount, projectId) !== null &&
+          (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
+        return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
+      }
       if (error instanceof ClientPolicyDenied)return result(this.errorResponse(adapter,request,403,"No enabled account is allowed for this client purpose.",{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}));
       if (error instanceof AdmissionUnavailable) {
         this.observe(trace,{event:'queue-wait',attempt,accountId:lastAccount,status:503,errorClass:error.code==='POOL_QUEUE_FULL'?'queue-full':'queue-timeout',durationMs:Math.max(0,this.options.now()-startedAt)});
@@ -1528,7 +1546,7 @@ export class AccountPoolHub {
     }
   }
 
-  private eligibleEntries(provider: PoolProvider, projectId: string | null, accounts: Account[], family: ModelFamily, now: number, purpose?: "autopilot", freeTier?: boolean) {
+  private eligibleEntries(provider: PoolProvider, projectId: string | null, accounts: Account[], family: ModelFamily, now: number, purpose?: "autopilot", freeTier?: boolean, exempt = false) {
     const settings = this.options.getSettings();
     const workWeek = { restDays: settings.restDays, offsetMinutes: -new Date(now).getTimezoneOffset() };
     const scopedEntries = (
@@ -1536,19 +1554,22 @@ export class AccountPoolHub {
         .filter(account => purpose !== "autopilot" || account.autopilotAllowed)
         .filter(account => projectTier(account, projectId) !== null)
         .map(account => ({ ...account, role: projectRole(account, projectId) }))
-        .filter((account) => account.provider === provider && account.enabled && (account.drainOnce || scheduleAllows(account.policy, now)))
+        .filter((account) => account.provider === provider && account.enabled && !account.draft && (account.drainOnce || scheduleAllows(account.policy, now)))
         .map((account) => ({
           account,
           quota: this.options.quotas.get(account.id),
         }))
         .filter(({ quota }) => quota.error === null)
-        .filter(({ account, quota }) => freeTier || !isSharedQuotaExhausted(quota, policyThresholds(account, settings, quota, now), now))
+        .filter(({ account, quota }) => freeTier || !isSharedQuotaExhausted(quota, exempt ? 1 : policyThresholds(account, settings, quota, now), now))
     );
-    const available = scopedEntries.flatMap(entry => gateMembership(
-      [entry], now, settings.reserveDrainHours * 3600000, workWeek,
-    ));
+    // Schedule and project admission still apply. Only the progressive cap is
+    // optional here (each project candidate is assessed individually).
+    const available = scopedEntries.filter(entry => exempt || gateMembership(
+      [{ ...entry, account: budgetAccount(entry.account, settings) }],
+      now, settings.reserveDrainHours * 3600000, workWeek,
+    ).length > 0);
     const eligible = available.filter(
-      ({ account, quota }) => freeTier || !isQuotaExhausted(quota, family, policyThresholds(account, settings, quota, now), now),
+      ({ account, quota }) => freeTier || !isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now),
     );
     return { available, eligible };
   }
@@ -1656,6 +1677,7 @@ export class AccountPoolHub {
     scopeNamespace?: string,
     routeSessionKey: string | null = null,
     deferredByRule: readonly string[] = [],
+    quotaException: () => boolean = () => false,
   ): Promise<SelectedAccount | null> {
     const accounts = (await this.routingAccounts()).filter(account =>
       scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
@@ -1669,7 +1691,7 @@ export class AccountPoolHub {
       restDays: settings.restDays,
       offsetMinutes: -new Date(now).getTimezoneOffset(),
     };
-    const { available, eligible } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier);
+    const { available, eligible } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier, quotaException());
     const unattempted = eligible.filter(
       ({ account }) =>
         candidateIds.has(account.id) && !attempted.has(account.id) && (settings.pinnedFailover || pinnedRouteAccountId===null || account.id===pinnedRouteAccountId),
@@ -2041,7 +2063,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2154,8 +2176,9 @@ export class AccountPoolHub {
                 if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable();
               }
               const current = this.eligibleEntries(adapter.provider, admission.projectId,
-                accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier).eligible;
-              if (!current.some(entry => entry.account.id === account.id)) throw new ClientPolicyDenied();
+                accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier, admission.quotaException()).eligible;
+              if (!current.some(entry => entry.account.id === account.id))
+                throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && a.provider === "codex") : undefined);
               admission.assertModelRule?.(accounts);
               // Metadata serialization can outlast admission: never start new work after its deadline.
               if (this.options.now() >= deadline) throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
@@ -2349,12 +2372,12 @@ export class AccountPoolHub {
   /** The model is pinned by a rule and no pinned account can serve now: say so, with the reason and when it
    * clears, so the caller knows it was the pinned account's quota and can start something else. It describes
    * the caller's own pinned accounts only, and names the model only when it has the shape of a model id. */
-  private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily): Response {
+  private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily, exempt: boolean): Response {
     const now = this.options.now();
     const settings = this.options.getSettings();
     const details = pinned.map(account => {
       const quota = this.options.quotas.get(account.id);
-      const reset = quota.error !== null ? null : blockingResetAt(quota, family, policyThresholds(account, settings, quota, now), now);
+      const reset = quota.error !== null ? null : blockingResetAt(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now);
       const held = quota.heldUntil !== null && quota.heldUntil > now ? quota.heldUntil : null;
       const reason = !account.enabled ? "отключён / disabled" : quota.error !== null ? "ошибка аккаунта / account error" : held !== null ? "временно удерживается / temporarily held" : "нет квоты / no quota";
       const until = reset ?? held;
@@ -2376,7 +2399,8 @@ export class AccountPoolHub {
     projectId: string | null,
     request: Request,
     threadId: string | null,
-    purpose?: "autopilot",
+    purpose: "autopilot" | undefined,
+    exempt: boolean,
   ): Response {
     accounts = accounts.filter(account => purpose !== "autopilot" || account.autopilotAllowed);
     if (purpose === "autopilot" && !accounts.some(account => account.enabled)) {
@@ -2410,7 +2434,7 @@ export class AccountPoolHub {
       .flatMap((account) => {
         const quota = this.options.quotas.get(account.id);
         if (quota.error !== null) return [];
-        const effectiveThreshold = policyThresholds(account, settings, quota, now);
+        const effectiveThreshold = exempt ? 1 : policyThresholds(account, settings, quota, now);
         const quotaResetAt = blockingResetAt(quota, family, effectiveThreshold, now);
         if (
           quotaResetAt === null &&
@@ -2429,7 +2453,7 @@ export class AccountPoolHub {
     const usable = accounts.filter(account => this.options.quotas.get(account.id).error === null);
     const quotaBlocked = usable.every(account => {
       const quota = this.options.quotas.get(account.id);
-      return isQuotaExhausted(quota, family, policyThresholds(account, settings, quota, now), now);
+      return isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now);
     });
     const providerSpent = quotaBlocked && usable.every(account => isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
     const upstreamHeld = !quotaBlocked && usable.length>0 && usable.every(account => (this.options.quotas.get(account.id).heldUntil??0)>now);
@@ -2445,14 +2469,21 @@ export class AccountPoolHub {
       if (account) {
         const q = this.options.quotas.get(account.id);
         const limits = policyThresholds(account, settings, q, now);
+        const member = budgetAccount(account, settings);
+        const budget = currentWeeklyBudget(member, q, now);
         const windows = [
           {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:limits.fiveHour},
-          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:limits.weekly},
+          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:limits.weekly,weekly:true},
           {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:limits.familyWeekly??limits.weekly},
-          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:thresholdFor(limits, w.windowMinutes)})),
+          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:thresholdFor(limits, w.windowMinutes),weekly:w.windowMinutes===10080})),
         ];
         const window = windows.find(w=>w.used!==null&&w.used>=w.limit&&(w.reset===null||w.reset>now));
         if (window) message += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit*100).toFixed(2))}%.`;
+        if (window?.weekly && budget) {
+          if (!account.weeklyBudget) message += " Общее правило / Provider weekly rule.";
+          if (budget.mode === "scheduled" && budget.nextChangeAt !== null && budget.nextChangeAt !== window.reset)
+            message += ` Следующая ступень / Next step: ${new Date(budget.nextChangeAt).toISOString()}.`;
+        }
       }
     }
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
@@ -2525,7 +2556,7 @@ export function createHub(options: {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   isMachineToken?: (token: string | null) => boolean;
-  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope">>;
+  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;

@@ -60,11 +60,11 @@ export function AccountPolicyForm({ account, thresholds, drainHours, save, onUns
   };
   return <section className="pool-settings-section">
     <label className="pool-settings-toggle"><input type="checkbox" checked={draft.enabled} disabled={pending} onChange={e => change({ enabled: e.target.checked })} />Индивидуальные настройки</label>
-    <p className="pool-settings-help">{draft.enabled ? policySummary(draft, account.weeklyBudget !== undefined, account.provider) : 'Действуют общие правила. Личные значения сохраняются.'}</p>
+    <p className="pool-settings-help">{draft.enabled ? policySummary(draft, account.weeklyBudget !== undefined || !!account.weeklySpending?.inherited, account.provider) : 'Действуют общие правила. Личные значения сохраняются.'}</p>
     <fieldset disabled={!draft.enabled || pending} className="pool-settings-fields">
       {numberField('fiveHourKeep', 'Фиксированный потолок 5 ч, %', percent(thresholds.fiveHour * 100))}
       {numberField('weeklyKeep', isBillingCycle ? 'Фиксированный потолок на расчётный цикл, %' : 'Фиксированный потолок 7 д, %', percent(thresholds.weekly * 100))}
-      {account.weeklyBudget && <p className="pool-settings-help">{isBillingCycle
+      {(account.weeklyBudget || account.weeklySpending?.inherited) && <p className="pool-settings-help">{isBillingCycle
         ? 'Правило расхода на цикл и временный потолок имеют приоритет.'
         : 'Недельное правило и временный потолок имеют приоритет для общего окна 7 д. Фиксированный недельный потолок применяется к квотам семейств моделей.'}</p>}
       {account.role === 'reserve' && numberField('reserveDrainHours', 'Подключать резерв за рабочих часов до сброса', drainHours)}

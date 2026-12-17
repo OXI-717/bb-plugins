@@ -466,7 +466,29 @@ export class AccountStore {
   }
 }
 
+// Keep the strict token format readable on downgrade. The binding stays
+// local. Only a random revision is returned for compare-and-swap.
+const quotaRecordSchema = z.object({
+  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: z.uuid(),
+  enabled: z.boolean(),
+}).strict();
+const quotaChangeSchema = z.object({
+  expected: z.object({
+    hostId: z.string(), projectId: z.string(), purpose: z.literal("autopilot").nullable(),
+    accountScope: clientAccountScopeSchema, revision: z.uuid(), enabled: z.boolean(),
+  }).strict(),
+  enabled: z.boolean(),
+}).strict();
+
+function quotaBinding(token: StoredHubToken) {
+  return createHash("sha256").update(JSON.stringify([
+    token.hostId, token.projectId, token.purpose, token.accountScope, token.mintedAt, token.value,
+  ])).digest("hex");
+}
+
 export class HubTokenStore {
+  private readonly quotaRecords = new Map<string, z.infer<typeof quotaRecordSchema>>();
   private readonly hostLocks = new Map<string, Promise<void>>();
   private readonly groupLocks = new Map<string, Promise<void>>();
   private readonly tokens = new Map<string, StoredHubToken>();
@@ -496,6 +518,13 @@ export class HubTokenStore {
         JSON.parse(await fs.readFile(path.join(this.secretsDir, name), "utf8")),
       );
       this.cacheToken(token);
+      if (token.accountScope) {
+        const file = this.quotaPath(token.hostId);
+        if (names.includes(path.basename(file))) {
+          const record = quotaRecordSchema.parse(JSON.parse(await fs.readFile(file, "utf8")));
+          if (record.binding === quotaBinding(token)) this.quotaRecords.set(token.hostId, record);
+        }
+      }
       this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
     }
   }
@@ -554,6 +583,46 @@ export class HubTokenStore {
       await this.write(hostId, value);
       return value.value;
     }), this.groupLocks);
+  }
+
+  private quotaPath(hostId: string) {
+    return path.join(this.secretsDir, "quota-" + this.tokenDigest(hostId) + ".json");
+  }
+
+  async clientQuotaPolicy(hostId: string, input?: unknown) {
+    await this.initialize();
+    return this.serialized(hostId, async () => {
+      const token = this.read(hostId);
+      if (!token?.accountScope || !token.projectId || token.threadId || !token.accountScope.accountIds.length)
+        throw Error("A scoped external client is required.");
+      const binding = quotaBinding(token);
+      const record = this.quotaRecords.get(hostId) ?? { binding, enabled: false, revision: randomUUID() };
+      const snapshot = {
+        hostId, projectId: token.projectId, purpose: token.purpose ?? null,
+        accountScope: structuredClone(token.accountScope), revision: record.revision, enabled: record.enabled,
+      };
+      if (input === undefined) {
+        this.quotaRecords.set(hostId, record);
+        return snapshot;
+      }
+      const { expected, enabled } = quotaChangeSchema.parse(input);
+      if (JSON.stringify(expected) !== JSON.stringify(snapshot)) throw Error("Client policy changed. Read it again.");
+      const next = { binding, enabled, revision: randomUUID() };
+      const destination = this.quotaPath(hostId);
+      const temporary = destination + "." + randomUUID() + ".tmp";
+      await fs.writeFile(temporary, JSON.stringify(next), { mode: 0o600, flag: "wx" });
+      await fs.rename(temporary, destination);
+      this.quotaRecords.set(hostId, next);
+      return { ...snapshot, enabled, revision: next.revision };
+    });
+  }
+
+  allowsQuotaException(presented: string | null, scope: ClientAccountScope): boolean {
+    const token = this.dispatchCredential(presented);
+    if (!token?.accountScope || token.threadId || presented !== token.value) return false;
+    const record = this.quotaRecords.get(token.hostId);
+    return record?.enabled === true && record.binding === quotaBinding(token) &&
+      JSON.stringify(token.accountScope) === JSON.stringify(scope);
   }
 
   async forThread(hostId: string, projectId: string | null, threadId: string): Promise<string> {
@@ -704,7 +773,9 @@ export class HubTokenStore {
       const old=this.tokens.get(hostId);
       if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
       this.tokens.delete(hostId);
+      this.quotaRecords.delete(hostId);
       this.persistedLastUsedAt.delete(hostId);
+      if (old?.accountScope) await fs.rm(this.quotaPath(hostId), { force: true });
     });
   }
 
@@ -754,6 +825,7 @@ export class HubTokenStore {
   private cacheToken(token:StoredHubToken):void{
     const old=this.tokens.get(token.hostId);
     if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
+    if (old?.value !== token.value) this.quotaRecords.delete(token.hostId);
     this.tokens.set(token.hostId,token);
     for(const value of [token.value,...token.previous.map(item=>item.value)])this.tokenIndex.set(this.tokenDigest(value),token.hostId);
   }

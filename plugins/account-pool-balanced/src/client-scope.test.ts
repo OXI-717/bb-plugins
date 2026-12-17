@@ -11,6 +11,8 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import { clientAccountScopeSchema, clientRouteAllowed, type ClientAccountScope } from './client-scope.js';
+import { codexQuotaFromUsage } from './codex-adapter.js';
+import { CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { createHub } from './hub.js';
 import { RequestJournal } from './request-journal.js';
 import { createAccountPoolPlugin } from './management-test-fixture.js';
@@ -456,6 +458,14 @@ it('CLI issues private project-bound proxy authority and revokes its credential'
   expect(issued.exitCode).toBe(0);
   const token=(await fs.readFile(file,'utf8')).trim();
   expect(issued.stdout).not.toContain(token);expect((await fs.stat(file)).mode&0o777).toBe(0o600);
+  const command = ['client', 'codex-quota', 'proxy'];
+  const snapshot = await host.harness.behavior.runCli(command);
+  expect(snapshot.stdout).not.toContain(token);
+  const expected = JSON.parse(snapshot.stdout);
+  expect(expected).toMatchObject({ accountScope: authority, projectId: 'project', enabled: false });
+  const enable = () => host.harness.behavior.runCli([...command, '--change-json', JSON.stringify({ expected, enabled: true })]);
+  expect(JSON.parse((await enable()).stdout)).toMatchObject({ enabled: true });
+  expect((await enable()).exitCode).toBe(1);
   const headers={authorization:`Bearer ${token}`,'content-type':'application/json'};
   const exchange=()=>host.harness.behavior.fetchHttp('POST',`/${CURSOR_MOUNT_PREFIX}${CURSOR_EXCHANGE_PATH}`,{headers,body:'{}'});
   expect((await exchange()).status).toBe(200);
@@ -725,9 +735,14 @@ async function settleUntil(check: () => boolean) {
   throw new Error('Expected request phase did not start');
 }
 
-it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 'revoked', 'disabled'] as const)(
+it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 'revoked', 'disabled', 'exception withdrawn'] as const)(
   'scoped replay re-enters admission once, then handles %s', async mode => {
     const f = await scopedReplayFixture();
+    if (mode === 'exception withdrawn') {
+      await enableException(f.tokens);
+      f.settings.fiveHourSwitchThreshold = .4;
+      f.quotas.put({ ...f.quotas.get(f.allowed.id), limitWindows: [shortWindow(.5)] });
+    }
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
     try {
@@ -753,6 +768,10 @@ it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 
       ]));
       deny = mode === 'guard denial';
       if (mode === 'caller cancel') cancel.abort();
+      if (mode === 'exception withdrawn') {
+        const expected = await f.tokens.clientQuotaPolicy('external_fixture');
+        await f.tokens.clientQuotaPolicy('external_fixture', { expected, enabled: false });
+      }
       if (mode === 'revoked') await f.tokens.remove('external_fixture');
       if (mode === 'disabled') f.settings.codexScopedReplayWindowMs = 0;
       await vi.advanceTimersByTimeAsync(1_499);
@@ -766,7 +785,7 @@ it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 
       if (mode === 'deadline') await vi.advanceTimersByTimeAsync(20_499);
       if (mode==='overload again') await vi.advanceTimersByTimeAsync(2100);
       const response = await result;
-      expect(response.status).toBe(mode === 'deadline' ? 504 : mode === 'guard denial' ? 503 : mode === 'caller cancel' ? 499 : mode === 'revoked' || mode === 'disabled' ? 403 : 200);
+      expect(response.status).toBe(mode === 'deadline' ? 504 : mode === 'guard denial' || mode === 'exception withdrawn' ? 503 : mode === 'caller cancel' ? 499 : mode === 'revoked' || mode === 'disabled' ? 403 : 200);
       const body = await response.text();
       if (mode === 'pass') {
         expect(body).toBe(replayComplete);
@@ -779,7 +798,7 @@ it.each(['pass', 'overload again', 'guard denial', 'deadline', 'caller cancel', 
         expect(body).toBe(replayMetadata + replayFailed);
         expect(f.journal.snapshot().rows.filter(row => row.codexSseOverload !== undefined)).toHaveLength(3);
       }
-      if (mode === 'guard denial' || mode === 'caller cancel' || mode === 'revoked' || mode === 'disabled') expect(f.transport).toHaveBeenCalledTimes(1);
+      if (mode === 'guard denial' || mode === 'caller cancel' || mode === 'revoked' || mode === 'disabled' || mode === 'exception withdrawn') expect(f.transport).toHaveBeenCalledTimes(1);
       expect(f.fallback).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   },
@@ -1329,4 +1348,226 @@ it.each(['unsafe_request','unknown_frame'])('counts skipped early overloads once
   expect(f.transport).toHaveBeenCalledTimes(3);
   expect(reserve).toHaveBeenCalledOnce();
   expect(JSON.stringify(rows())).not.toMatch(/private-marker|x-fixture|synthetic detail/);
+});
+
+it.each([false, true])('isolates an operator exception on a shared Codex account (proxy %s)', async proxy => {
+  const f = await fixture('codex', undefined, proxy);
+  const peer = await f.tokens.forIssuedClient('external_peer', 'project', undefined, f.authority);
+  const host = 'external_fixture';
+  const id = f.allowed.id;
+  const reset = 1900000000000 + 49 * 3600000;
+  f.settings.weeklyRules = { codex: { mode: 'scheduled', ceiling: 50, steps: [
+    { hoursBeforeReset: 48, ceiling: 80 }, { hoursBeforeReset: 24, ceiling: 95 },
+  ] } };
+  await f.accounts.setCap(id, { early: .1, late: .2 });
+  const put = (utilization: number) => f.quotas.put({ ...f.quotas.get(id), limitWindows: [
+    { slot: 'primary', windowMinutes: 10080, utilization, resetAt: reset, status: 'allowed', observedAt: 1900000000000, source: 'usage' },
+  ] });
+  put(.6);
+  const row = async () => (await f.hub.status()).accounts.find(a => a.id === id);
+  expect(await row()).toMatchObject({ eligible: false, capLimit: null,
+    weeklySpending: { inherited: true, ceiling: .5, nextChangeAt: reset - 48 * 3600000 } });
+  expect((await f.request()).text).toMatch(/50%.*Provider weekly rule.*Next step/);
+  const off = await f.tokens.clientQuotaPolicy(host);
+  expect(off.enabled).toBe(false);
+  const on = await f.tokens.clientQuotaPolicy(host, { expected: off, enabled: true });
+  expect((await f.request()).status).toBe(200);
+  expect((await f.request(peer)).status).toBe(403);
+  expect(await row()).toMatchObject({ eligible: false });
+  f.advance(3600000);
+  expect(await row()).toMatchObject({ eligible: true, weeklySpending: { ceiling: .8 } });
+  expect((await f.request(peer)).status).toBe(200);
+  await f.accounts.updateWeeklyBudget(id, () => ({ rule: { mode: 'fixed', ceiling: 30 }, override: null }));
+  expect(await row()).toMatchObject({ eligible: false, weeklySpending: { ceiling: .3 } });
+  expect((await f.request()).status).toBe(200);
+  put(1);
+  expect((await f.request()).text).toContain('Provider quota exhausted');
+  put(.7);
+  await f.tokens.clientQuotaPolicy(host, { expected: on, enabled: false });
+  expect((await f.request()).status).toBe(403);
+  expect(f.seen).toEqual(Array(3).fill('Bearer fixture-permitted'));
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it('binds persisted policy to one issuance and exact scope, excluding grace credentials', async () => {
+  const dir = await directory();
+  const tokens = new HubTokenStore(dir);
+  const id = 'external_example';
+  const issue = () => tokens.forIssuedClient(id, 'project', undefined, scope());
+  const first = await issue();
+  const off = await tokens.clientQuotaPolicy(id);
+  await expect(tokens.clientQuotaPolicy(id, { expected: { ...off, accountScope: scope([]) }, enabled: true })).rejects.toThrow();
+  const on = await tokens.clientQuotaPolicy(id, { expected: off, enabled: true });
+  await expect(tokens.clientQuotaPolicy(id, { expected: off, enabled: true })).rejects.toThrow();
+  const restored = new HubTokenStore(dir);
+  await restored.initialize();
+  expect(combinedTokens(tokens, restored).allowsQuotaException(first, scope())).toBe(true);
+  await tokens.rotate(id);
+  const second = await issue();
+  expect(tokens.allowsQuotaException(second, scope())).toBe(false);
+  await expect(tokens.clientQuotaPolicy(id, { expected: on, enabled: false })).rejects.toThrow();
+  await tokens.clientQuotaPolicy(id, { expected: await tokens.clientQuotaPolicy(id), enabled: true });
+  expect(tokens.allowsQuotaException(first, scope())).toBe(false);
+  expect(tokens.allowsQuotaException(second, scope())).toBe(true);
+  await tokens.remove(id);
+  expect(tokens.allowsQuotaException(await issue(), scope())).toBe(false);
+});
+
+async function enableException(tokens: HubTokenStore, id = 'external_fixture') {
+  return tokens.clientQuotaPolicy(id, { expected: await tokens.clientQuotaPolicy(id), enabled: true });
+}
+
+function shortWindow(utilization: number) {
+  return { slot: 'primary' as const, windowMinutes: 300, utilization, resetAt: 1900001000000,
+    status: null, observedAt: 1900000000000, source: 'usage' as const };
+}
+
+it.each(['cap', 'short', 'keep', 'other'] as const)('skips only the operator-selected internal %s limit', async gate => {
+  const f = await fixture('codex');
+  const id = f.allowed.id;
+  const minutes = { cap: 10080, short: 300, keep: 10080, other: 1440 }[gate];
+  if (gate === 'cap') await f.accounts.setCap(id, { early: .1, late: .2 });
+  if (gate === 'short') f.settings.fiveHourSwitchThreshold = .4;
+  if (gate === 'other') f.settings.switchThreshold = .4;
+  if (gate === 'keep') await f.accounts.setPolicy(id, {
+    enabled: true, weeklyKeep: 60, fiveHourKeep: null, schedule: null, reserveDrainHours: null,
+  });
+  const window = { ...shortWindow(.6), windowMinutes: minutes };
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [window] });
+  expect((await f.request()).status).toBe(403);
+  await enableException(f.tokens);
+  expect((await f.request()).status).toBe(200);
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [{ ...window, status: 'rejected' }] });
+  expect((await f.request()).text).toContain('Provider quota exhausted');
+  expect(f.seen).toEqual(['Bearer fixture-permitted']);
+});
+
+it.each(['guard', 'refresh', '429', 'schedule', 'project', 'purpose', 'disabled', 'egress', 'auth'] as const)(
+  'preserves %s admission and rechecks exceptions before sending', async gate => {
+    const f = await fixture('codex');
+    const id = f.allowed.id;
+    f.settings.fiveHourSwitchThreshold = .4;
+    f.quotas.put({ ...f.quotas.get(id), limitWindows: [shortWindow(.6)] });
+    const auto = gate === 'purpose';
+    const key = auto ? await f.tokens.forIssuedClient('external_auto', 'project', 'autopilot', f.authority) : f.token;
+    const expected = await enableException(f.tokens, auto ? 'external_auto' : 'external_fixture');
+    const revoke = async () => { await f.tokens.clientQuotaPolicy('external_fixture', { expected, enabled: false }); };
+    if (gate === 'guard') f.onGuard(revoke);
+    if (gate === 'refresh') f.transport.mockImplementationOnce(async () => { await revoke(); return new Response(null, { status: 401 }); });
+    if (gate === '429') f.status(429);
+    if (gate === 'disabled') await f.accounts.setEnabled(id, false);
+    if (gate === 'egress') f.route({ assigned: false, profile: null, fetch: () => undefined });
+    if (gate === 'auth') f.quotas.put({ ...f.quotas.get(id), error: 'unavailable' });
+    if (gate === 'project') await f.accounts.setProjects(id, { onlySelected: true, rules: [{ projectId: 'other', role: 'inherit' }] });
+    if (gate === 'schedule') await f.accounts.setPolicy(id, {
+      enabled: true, weeklyKeep: null, fiveHourKeep: null, schedule: { timeZone: 'UTC', intervals: [] }, reserveDrainHours: null,
+    });
+    const response = await f.request(key);
+    expect(response.status).not.toBe(200);
+    if (gate === '429') {
+      expect(response.status).toBe(429);
+      expect(f.quotas.get(id).heldUntil).toBeGreaterThan(1900000000000);
+    }
+    expect(f.transport).toHaveBeenCalledTimes(['refresh', '429'].includes(gate) ? 1 : 0);
+    expect(f.fallback).not.toHaveBeenCalled();
+  });
+
+it('ignores client-supplied policy fields and never exempts a different provider', async () => {
+  const f = await scopedReplayFixture();
+  f.settings.fiveHourSwitchThreshold = .4;
+  f.quotas.put({ ...f.quotas.get(f.allowed.id), limitWindows: [shortWindow(.6)] });
+  const denial = await f.send({ quotaException: true, purpose: 'autopilot' }, { 'x-bb-pool-quota-exempt': 'true' });
+  expect(denial.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_THRESHOLD');
+  expect(f.transport).not.toHaveBeenCalled();
+  const other = await fixture('claude');
+  await enableException(other.tokens);
+  other.settings.fiveHourSwitchThreshold = .4;
+  other.quotas.put({ ...other.quotas.get(other.allowed.id), fiveHourUtilization: .6 });
+  expect((await other.request()).status).toBe(403);
+});
+
+it.each([{ allowed: false }, { limit_reached: true }])('honors fresh Codex refusal %j until evidence expires', async refusal => {
+  const f = await fixture('codex');
+  const id = f.allowed.id;
+  await enableException(f.tokens);
+  f.settings.fiveHourSwitchThreshold = .4;
+  f.quotas.put(codexQuotaFromUsage(id, { rate_limit: {
+    ...refusal, primary_window: { used_percent: 60, limit_window_seconds: 18000, reset_after_seconds: 3600 },
+  } }, f.quotas.get(id), 1900000000000)!);
+  expect((await f.request()).text).toContain('Provider quota exhausted');
+  expect(f.seen).toEqual([]);
+  f.advance(CODEX_BUDGET_MAX_AGE_MS + 1);
+  expect((await f.request()).status).toBe(200);
+});
+
+it.each(['withdraw', 'exhaust'] as const)('checks current quota policy on queue release (%s)', async mode => {
+  const f = await scopedReplayFixture();
+  const id = f.allowed.id;
+  const expected = await enableException(f.tokens);
+  f.settings.fiveHourSwitchThreshold = .4;
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [shortWindow(.5)] });
+  let release!: () => void;
+  f.transport.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(Response.json({}));
+  }));
+  const first = f.request();
+  await settleUntil(() => !!release);
+  const second = f.request();
+  try {
+    await vi.waitFor(async () => {
+      const row = (await f.hub.status()).accounts.find(a => a.id === id);
+      expect(row?.queuedRequests).toBe(1);
+    });
+    if (mode === 'withdraw') await f.tokens.clientQuotaPolicy('external_fixture', { expected, enabled: false });
+    else f.quotas.put({ ...f.quotas.get(id), limitWindows: [shortWindow(1)] });
+  } finally { release(); }
+  expect((await first).status).toBe(200);
+  const denied = await second;
+  expect(denied.status).toBe(403);
+  expect(denied.text).toContain(mode === 'withdraw' ? 'Pool quota threshold reached' : 'Provider quota exhausted');
+  expect(f.transport).toHaveBeenCalledTimes(1);
+});
+
+it('keeps ordinary thread traffic and purpose-bound clients on the shared account limited', async () => {
+  const f = await fixture('codex');
+  const id = f.allowed.id;
+  await f.accounts.setEnabled(f.personal.id, false);
+  await f.accounts.setAutopilotAllowed(id, true, false);
+  await enableException(f.tokens);
+  f.settings.weeklyRules = { codex: { mode: 'fixed', ceiling: 50 } };
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [{ ...shortWindow(.6), windowMinutes: 10080 }] });
+  const thread = await f.tokens.forThread('host', 'project', 'session');
+  const auto = await f.tokens.forIssuedClient('external_autopilot', 'project', 'autopilot', f.authority);
+  expect((await f.request()).status).toBe(200);
+  for (const key of [thread, auto, f.legacy]) expect((await f.request(key)).text).toContain('Pool quota threshold reached');
+  await expect(enableException(f.tokens, 'external_fixture_legacy')).rejects.toThrow();
+  expect(f.seen).toEqual(['Bearer fixture-permitted']);
+});
+
+it('preserves mixed nonweekly progressive caps when the provider supplies a weekly rule', async () => {
+  const f = await fixture('codex');
+  const id = f.allowed.id;
+  await f.accounts.setCap(id, { early: .1, late: .2 });
+  f.settings.weeklyRules = { codex: { mode: 'fixed', ceiling: 80 } };
+  const week = { ...shortWindow(.7), windowMinutes: 10080 };
+  const daily = { ...shortWindow(.3), slot: 'secondary' as const, windowMinutes: 1440 };
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [week, daily] });
+  expect((await f.request()).status).toBe(403);
+  expect((await f.hub.status()).accounts.find(a => a.id === id)).toMatchObject({
+    capReached: true, eligible: false, weeklySpending: { inherited: true, ceiling: .8 },
+  });
+  f.quotas.put({ ...f.quotas.get(id), limitWindows: [week, { ...daily, utilization: .05 }] });
+  expect((await f.request()).status).toBe(200);
+});
+
+it('keeps model and network denials in force with an exception', async () => {
+  const f = await scopedReplayFixture();
+  await enableException(f.tokens);
+  await f.accounts.setModelRules(f.allowed.id, [{ pattern: 'gpt-5.3-codex', mode: 'deny' }]);
+  expect((await f.send()).status).not.toBe(200);
+  await f.accounts.setModelRules(f.allowed.id, []);
+  f.onGuard(async () => { throw new GuardRequiredError('codex'); });
+  expect((await f.send()).status).toBe(503);
+  expect(f.transport).not.toHaveBeenCalled();
+  expect(f.fallback).not.toHaveBeenCalled();
 });

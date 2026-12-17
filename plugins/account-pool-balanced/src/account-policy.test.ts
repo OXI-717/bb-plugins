@@ -79,3 +79,28 @@ it('uses Codex window durations rather than primary/secondary position', () => {
   expect(isQuotaExhausted(q, 'other', { other:.98, fiveHour:.9, weekly:.5 }, 1000)).toBe(true);
   expect(blockingResetAt(q, 'other', { other:.98, fiveHour:.9, weekly:.5 }, 1000)).toBe(8000);
 });
+
+it('uses only true weeks, follows live resets and preserves family and session ceilings', () => {
+  const hour = 3600000;
+  const reset = 100 * hour;
+  const rule = { mode: 'scheduled', ceiling: 50, steps: [
+    { hoursBeforeReset: 48, ceiling: 80 }, { hoursBeforeReset: 24, ceiling: 95 },
+  ] };
+  const config = accountPoolConfigSchema.parse({ weeklyRules: { codex: rule }, switchThreshold: .9 });
+  const account = { provider: 'codex' as const, policy: accountPolicySchema.parse({
+    enabled: true, weeklyKeep: 60, fiveHourKeep: 70,
+  }) };
+  const sample = { ...quota, sevenDayResetAt: reset };
+  const limits = (at: number) => policyThresholds(account, config, sample, at);
+  expect(limits(52 * hour - 1)).toMatchObject({ weekly: .5, fiveHour: .3, other: .9, familyWeekly: .4 });
+  expect(limits(52 * hour).weekly).toBe(.8);
+  expect(limits(76 * hour).weekly).toBe(.95);
+  expect(limits(reset).weekly).toBe(.5);
+  expect(policyThresholds(account, config, { ...sample, sevenDayResetAt: null }, 76 * hour).weekly).toBe(.5);
+  expect(policyThresholds({ ...account, provider: 'cursor' }, config, sample, 76 * hour).weekly).toBe(.4);
+  const individual = { ...account, weeklyBudget: {
+    rule: { mode: 'fixed' as const, ceiling: 33 }, override: { resetAt: reset, until: 60 * hour, ceiling: 77 },
+  } };
+  expect(policyThresholds(individual, config, sample, 52 * hour).weekly).toBe(.77);
+  expect(policyThresholds(individual, config, sample, 60 * hour).weekly).toBe(.33);
+});

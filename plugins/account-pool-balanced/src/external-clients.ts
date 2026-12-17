@@ -12,14 +12,18 @@ export class ExternalClients {
     try { await file.writeFile(`${await this.tokens.forIssuedClient(id, projectId, purpose, accountScope)}\n`); }
     finally { await file.close(); }
   }
+  quotaPolicy(name: string, change?: unknown) {
+    return this.tokens.clientQuotaPolicy(this.id(name), change);
+  }
   async revoke(name: string) {
     await this.tokens.remove(this.id(name));
   }
   private id(name: string) { return `external_${z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).parse(name)}`; }
 }
 
-export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "list" | "projectForToken"> {
+export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "list" | "projectForToken"> {
   return {
+    allowsQuotaException(token, scope) { return clients.allowsQuotaException(token, scope); },
     validatesThread(token, host, project, thread) { return hosts.validatesThread(token, host, project, thread); },
     validatesCredential(token) { return hosts.validatesCredential(token) || clients.validatesCredential(token); },
     validatesAccountScope(token, scope) { return hosts.validatesAccountScope(token, scope) || clients.validatesAccountScope(token, scope); },

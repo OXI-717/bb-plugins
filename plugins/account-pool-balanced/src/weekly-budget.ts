@@ -1,4 +1,4 @@
-import type { Account, AccountQuota, WeeklyBudgetChange } from "./contracts.js";
+import type { Account, AccountQuota, AccountPoolConfig, WeeklyBudgetChange } from "./contracts.js";
 
 const HOUR_MS = 3_600_000;
 // Some quota headers report seconds remaining and the estimate moves between reads.
@@ -21,6 +21,16 @@ export function observedWeek(quota: Quota, now: number) {
     if (window.utilization === busiest.utilization && busiest.resetAt === null && window.resetAt !== null) return window;
     return busiest;
   }, null);
+}
+
+// Project the effective rule for quota calculations only. Never persist it as a personal rule.
+export function budgetAccount<T extends Budget & Pick<Account, "provider">>(
+  account: T, config: Pick<AccountPoolConfig, "weeklyRules">,
+): T {
+  if (account.weeklyBudget || account.drainOnce) return account;
+  const provider = account.provider;
+  const rule = (provider === "codex" || provider === "claude") && config.weeklyRules?.[provider];
+  return rule ? { ...account, weeklyBudget: { rule, override: null } } : account;
 }
 
 export function currentWeeklyBudget(account: Budget, quota: Quota, now: number) {

@@ -78,6 +78,30 @@ const restDaysSchema = z
 
 const nativeQuotaRefreshSecondsSchema = z.number().int().min(180).max(240);
 
+const spendPercent = z.number().min(0).max(100);
+const weeklyStep = z.object({
+  hoursBeforeReset: z.number().int().min(1).max(167),
+  ceiling: spendPercent,
+}).strict();
+export const weeklyRuleSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("fixed"), ceiling: spendPercent }).strict(),
+  z.object({ mode: z.literal("scheduled"), ceiling: spendPercent, steps: z.array(weeklyStep).min(1).max(14) })
+    .strict().refine(({ ceiling, steps }) => steps.every((step, index) => {
+      const previous = steps[index - 1];
+      return step.ceiling >= (previous?.ceiling ?? ceiling) &&
+        (previous === undefined || step.hoursBeforeReset < previous.hoursBeforeReset);
+    }), "Steps must be ordered by decreasing hours and nondecreasing ceilings"),
+]);
+export type WeeklyRule = z.infer<typeof weeklyRuleSchema>;
+
+const weeklyProvider = z.enum(["codex", "claude"]);
+export const weeklyRulesSchema = z.partialRecord(weeklyProvider, weeklyRuleSchema);
+const weeklyRuleChangeSchema = z.object({
+  provider: weeklyProvider,
+  expected: weeklyRuleSchema.nullable(),
+  rule: weeklyRuleSchema.nullable(),
+}).strict();
+
 export const accountPoolConfigSchema = z
   .object({
     anthropicUpstreamBaseUrl: httpUrlSchema.default(
@@ -120,6 +144,7 @@ export const accountPoolConfigSchema = z
     ),
     fiveHourSwitchThreshold: switchThresholdSchema.nullable().default(null),
     weeklySwitchThreshold: switchThresholdSchema.nullable().default(null),
+    weeklyRules: weeklyRulesSchema.optional(),
     routingStrategy: routingStrategySchema.default(
       DEFAULT_ACCOUNT_POOL_CONFIG.routingStrategy,
     ),
@@ -159,6 +184,7 @@ export const accountPoolConfigSetInputSchema = z
     switchThreshold: switchThresholdSchema.optional(),
     fiveHourSwitchThreshold: switchThresholdSchema.nullable().optional(),
     weeklySwitchThreshold: switchThresholdSchema.nullable().optional(),
+    weeklyRuleChange: weeklyRuleChangeSchema.optional(),
     routingStrategy: routingStrategySchema.optional(),
     reserveDrainHours: reserveDrainHoursSchema.optional(),
     restDays: restDaysSchema.optional(),
@@ -289,22 +315,6 @@ export const accountPolicySchema = z.object({
   }).strict().nullable().default(null),
 }).strict();
 export type AccountPolicy = z.infer<typeof accountPolicySchema>;
-
-const spendPercent = z.number().min(0).max(100);
-const weeklyStep = z.object({
-  hoursBeforeReset: z.number().int().min(1).max(167),
-  ceiling: spendPercent,
-}).strict();
-export const weeklyRuleSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("fixed"), ceiling: spendPercent }).strict(),
-  z.object({ mode: z.literal("scheduled"), ceiling: spendPercent, steps: z.array(weeklyStep).min(1).max(14) })
-    .strict().refine(({ ceiling, steps }) => steps.every((step, index) => {
-      const previous = steps[index - 1];
-      return step.ceiling >= (previous?.ceiling ?? ceiling) &&
-        (previous === undefined || step.hoursBeforeReset < previous.hoursBeforeReset);
-    }), "Steps must be ordered by decreasing hours and nondecreasing ceilings"),
-]);
-export type WeeklyRule = z.infer<typeof weeklyRuleSchema>;
 
 export const weeklyBudgetSchema = z.object({
   rule: weeklyRuleSchema,
@@ -502,6 +512,7 @@ export const accountSummarySchema = accountSchema.extend({
   concurrencyLimit: z.number().int().positive().default(2),
   capLimit: z.number().nullable(),
   weeklySpending: z.object({
+    inherited: z.literal(true).optional(),
     mode: z.enum(["pool", "fixed", "scheduled", "override", "drain"]),
     ceiling: z.number(),
     utilization: z.number().nullable(),

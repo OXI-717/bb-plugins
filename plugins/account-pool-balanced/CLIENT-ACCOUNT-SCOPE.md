@@ -18,6 +18,42 @@ never widen the scope. Existing project, purpose, schedule, quota, routing,
 network and maintenance restrictions still apply. Legacy credentials without a
 scope retain their existing behavior.
 
+## Codex quota exceptions
+
+Only the protected management CLI can inspect or change this policy. Use
+`bb pool management execute --request-stdin` with a short-lived **manage**
+grant. Keep the grant in the private request stream. The examples below
+show the inner `argv` arrays. Never supply the client credential.
+
+1. Read `["client","codex-quota","example"]`. Check the returned identity,
+   project, purpose, account set and exact egress ID and version against the
+   intended assignment. Both account and proxy scopes are supported. An
+   empty scope cannot be enabled. Existing assignments start off. No egress
+   binding or acceptance is created, reactivated or updated.
+2. To enable, use `["client","codex-quota","example","--change-json",change]`
+   where `change` is the JSON string encoding
+   `{ "expected": snapshot, "enabled": true }`. Use the complete reviewed
+   response as `snapshot`, including its revision. Verify the response and
+   read back. On mismatch, inspect a fresh snapshot before deciding again.
+3. To withdraw only the exception, repeat with the current snapshot and
+   `enabled: false`. The client keeps its key and existing access. To revoke
+   the credential itself, use `["client","revoke","example"]`. Rotation,
+   grace credentials and reissuing the same name do not carry the exception.
+
+The server stores the decision separately for each credential issuance and
+checks it again at dispatch, including after waits and on retries. Requests
+already sent cannot be recalled. No request field, client name, project,
+purpose or egress assignment grants an exception. Other sessions sharing
+the account still use the standard limits. An enabled Codex client can
+consume the remaining real quota beyond internal switch thresholds,
+reserves, weekly rules and progressive caps. Consumption is still shared.
+Provider refusals, holds, authorization, project and model rules, schedules,
+purpose restrictions and network checks still apply. An explicit usage
+denial stays authoritative for up to five minutes from observation or until
+replaced. Actual window exhaustion and holds have independent lifetimes.
+
+## Scope enforcement
+
 Only operator issuance supplies this authority. Request bodies, headers, model
 names, client names and affinity cannot grant it. The namespace includes the
 server-owned client identity, project, purpose and scope. Scoped clients never

@@ -8,6 +8,15 @@ interface BudgetWindow {
 }
 const unknown = (): BudgetWindow => ({ state: 'unknown', remainingPercent: null, resetAt: null, observedAt: null, source: null });
 
+/** An explicit usage denial can precede a window reaching 100%.
+ * Partial inference headers must not extend the lifetime of this observation. */
+export function freshCodexDenial(quota: Pick<AccountQuota, "codexUsageEvidence">, now: number): boolean {
+  const evidence = quota.codexUsageEvidence;
+  return evidence !== undefined && evidence.observedAt <= now &&
+    now - evidence.observedAt <= CODEX_BUDGET_MAX_AGE_MS &&
+    (evidence.allowed === false || evidence.limitReached === true);
+}
+
 /** Partial headers can describe a window, but cannot prove another window absent. */
 export function codexBudgetQuota(quota: AccountQuota, now: number) {
   const fresh = (at: number | null) => at !== null && at <= now && now - at <= CODEX_BUDGET_MAX_AGE_MS;
