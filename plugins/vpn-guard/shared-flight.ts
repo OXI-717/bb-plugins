@@ -15,6 +15,8 @@ export interface SharedReadRequest {
   /** Caller's own remaining limit. Undefined means bounded only by its signal. */
   timeoutMs?:number;
   signal?:AbortSignal;
+  /** Report joining immediately, even when the caller later times out. */
+  onJoin?:()=>void;
 }
 export interface SharedReadResult<T> {value:T;joined:boolean;elapsedMs:number}
 type Flight<T>={
@@ -81,6 +83,7 @@ export function sharedFlight<K,T>(
     const joinable=!!current&&!current.settled&&!current.controller.signal.aborted&&
       current.generation===request.generation&&began-current.startedAt<=joinWindowMs&&
       (options.extendDeadline||current.deadline>=callerDeadline);
+    if(joinable)request.onJoin?.();
     const flight=joinable?current:start(key,request,began);
     // Never shorten a joiner's limit: a read without its own timeout runs until its latest caller's limit.
     if(joinable&&options.extendDeadline&&callerDeadline>flight.deadline)flight.arm(callerDeadline);
