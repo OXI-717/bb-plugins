@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from ci_versions import coherent_version_paths, git, metadata_paths, version_only
+from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release
 
 PLUGINS = ['account-pool-balanced', 'automation-catalog', 'vpn-guard', 'oxi-projects',
            'model-connections', 'federation-pilot', 'pool-maintenance']
@@ -80,7 +80,7 @@ def mac_required(path):
     return True
 
 
-def plan(paths, full=False, version_plugin=None, version_paths=()):
+def plan(paths, full=False, version_paths=()):
     cursor = full or cursor_required(paths, version_paths)
     selected = set()
     mac = set()
@@ -90,9 +90,9 @@ def plan(paths, full=False, version_plugin=None, version_paths=()):
     for path in paths:
         if path == CURSOR_TEST:
             continue
-        if path in version_paths:
-            selected.add(version_plugin)
-            upgrade |= version_plugin == 'account-pool-balanced'
+        # A proven range-only catalog edit is covered by its package files.
+        # Route each package normally, including plugins outside the matrix.
+        if path == 'marketplace.json' and path in version_paths:
             continue
         parts = path.split('/')
         if path.endswith('.md') and not path.startswith('.github/'):
@@ -121,17 +121,18 @@ def plan(paths, full=False, version_plugin=None, version_paths=()):
     if full:
         selected, mac = set(PLUGINS), set(PLUGINS)
         upgrade = upgrade_mac = op = archive = session_tree = provider_icons = True
-    # Required branch-protection contexts must exist even for docs-only PRs.
-    # Keep selection separate so these placeholder rows do no expensive work.
-    matrix = [{'os': osname, 'plugin': plugin,
-               'run': plugin in selected and (osname == 'ubuntu-latest' or plugin in mac)}
-              for plugin in PLUGINS
-              for osname in ['ubuntu-latest', 'macos-latest']
-              if plugin in REQUIRED_CHECK_PLUGINS or
-              (plugin in selected and (osname == 'ubuntu-latest' or plugin in mac))]
+    # Only Linux runs in CI. Keep the two legacy Mac context names as
+    # inactive rows until branch protection no longer requires them.
+    matrix = [{'os': 'ubuntu-latest', 'plugin': plugin, 'run': plugin in selected}
+              for plugin in PLUGINS if plugin in selected or plugin in REQUIRED_CHECK_PLUGINS]
+    matrix.extend({'os': 'macos-latest', 'plugin': plugin, 'run': False}
+                  for plugin in PLUGINS if plugin in REQUIRED_CHECK_PLUGINS)
+    mac_matrix = [{'os': 'macos-latest', 'plugin': plugin} for plugin in PLUGINS if plugin in mac]
     return {'matrix': {'include': matrix}, 'check': bool(matrix),
-            'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'archive': archive,
-            'cursor': cursor, 'session_tree': session_tree, 'provider_icons': provider_icons}
+            'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
+            'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'op_mac': op,
+            'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
+            'provider_icons': provider_icons}
 
 
 def changed_paths(base, head):
@@ -179,8 +180,14 @@ def tag_baseline(ref, head):
     return None
 
 
-def event_plan(event, ref, head, pr_base, push_before):
-    if event == 'push' and ref == 'refs/heads/main':
+def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
+    if event == 'workflow_dispatch' and not dispatch_full:
+        # Manual partial run: the selected commit vs its first parent.
+        base = head + '^1'
+        paths = linear_diff(base, head)
+        if paths is None:
+            return plan([], full=True)
+    elif event == 'push' and ref == 'refs/heads/main':
         base = push_before
         paths = linear_diff(base, head)
         if paths is None:
@@ -198,18 +205,19 @@ def event_plan(event, ref, head, pr_base, push_before):
     else:
         return plan([], full=True)
 
-    plugin, versions, full = version_only(paths, base, head, PLUGINS)
-    result = plan(paths, full, plugin, versions)
-    # Other checks retain the full metadata fallback.
-    result['cursor'] = cursor_required(
-        paths, versions or coherent_version_paths(paths, base, head, KNOWN_PLUGINS))
+    versions = coherent_version_paths(paths, base, head, KNOWN_PLUGINS)
+    full = bool(metadata_paths(paths)) and not scoped_release(paths, versions)
+    result = plan(paths, full=full, version_paths=versions)
+    # Cursor only depends on the gateway inputs and unverified metadata.
+    result['cursor'] = cursor_required(paths, versions)
     return result
 
 
 if __name__ == '__main__':
     result = event_plan(os.environ.get('EVENT_NAME', ''), os.environ.get('GIT_REF', ''),
                         os.environ.get('DIFF_HEAD', 'HEAD'), os.environ.get('DIFF_BASE', ''),
-                        os.environ.get('PUSH_BEFORE', ''))
+                        os.environ.get('PUSH_BEFORE', ''),
+                        dispatch_full=os.environ.get('DISPATCH_FULL') != 'false')
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for key, value in result.items():
             output.write(f'{key}={json.dumps(value, separators=(",", ":"))}\n')

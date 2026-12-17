@@ -4,11 +4,14 @@ import os
 
 
 def validate(needs):
-    for name in ('plan', 'public-hygiene', 'secrets', 'session-tree'):
+    # The protected matrix always runs, including its compatibility rows.
+    for name in ('plan', 'public-hygiene', 'secrets', 'session-tree', 'check'):
         if needs.get(name, {}).get('result') != 'success':
             raise ValueError(f'Required check did not succeed: {name}')
     selected = needs['plan']['outputs']
-    for name, output in [('check', 'check'), ('upgrade-script', 'upgrade'),
+    if selected.get('check') != 'true':
+        raise ValueError('Missing required Linux matrix')
+    for name, output in [('upgrade-script', 'upgrade'),
                          ('auto-archive', 'archive'), ('oxi-op', 'op'),
                          ('cursor-gateway', 'cursor'),
                          ('provider-icons', 'provider_icons')]:

@@ -5,15 +5,29 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from ci_plan import PLUGINS
 
 
 class ReleaseVectorTests(unittest.TestCase):
+    def test_release_scope_excludes_unrelated_changes(self):
+        from ci_versions import scoped_release
+        packages = ('vpn-guard', 'oxi-thread-list')
+        versions = {'marketplace.json'} | {
+            f'plugins/{name}/{file}' for name in packages
+            for file in ('package.json', 'package-lock.json')}
+        paths = versions | {'plugins/vpn-guard/CHANGELOG.md'}
+        self.assertTrue(scoped_release(paths, versions))
+        self.assertFalse(scoped_release(paths, set()))
+        for extra in ('plugins/vpn-guard/server.ts', 'plugins/oxi-op/CHANGELOG.md', 'shared/code.ts'):
+            self.assertFalse(scoped_release(paths | {extra}, versions))
+
     def test_actual_release_vector_and_fail_closed_variants(self):
         source = Path(__file__).resolve().parent.parent
         relative = ['plugins/account-pool-balanced/package.json',
                     'plugins/account-pool-balanced/package-lock.json', 'marketplace.json']
         vpn_files = ['plugins/vpn-guard/package.json', 'plugins/vpn-guard/package-lock.json']
-        originals = {p: json.loads((source / p).read_text()) for p in relative + vpn_files}
+        tree_files = ['plugins/oxi-thread-list/package.json', 'plugins/oxi-thread-list/package-lock.json']
+        originals = {p: json.loads((source / p).read_text()) for p in relative + vpn_files + tree_files}
         # Fixture release vector is 0.4.87 -> 0.4.88 regardless of the checked-out version.
         package, lock, market = (originals[p] for p in relative)
         package['version'] = lock['version'] = lock['packages']['']['version'] = '0.4.87'
@@ -44,7 +58,8 @@ class ReleaseVectorTests(unittest.TestCase):
             base = commit()
             git('tag', 'account-pool-balanced/v0.4.87')
             git('tag', 'vpn-guard/v0.0.98')
-            for case in ['version', 'dependency', 'lock', 'inventory', 'unknown', 'deleted', 'malformed', 'duplicate', 'wrong-path', 'other-plugin', 'schema-type', 'field-type', 'other-metadata-only', 'accumulated-release']:
+            git('tag', 'oxi-thread-list/v0.0.76')
+            for case in ['multi', 'multi-lock', 'version', 'dependency', 'lock', 'inventory', 'unknown', 'deleted', 'malformed', 'duplicate', 'wrong-path', 'other-plugin', 'schema-type', 'field-type', 'other-metadata-only', 'accumulated-release']:
                 with self.subTest(case=case):
                     docs = copy.deepcopy(originals)
                     package, lock, market = (docs[p] for p in relative)
@@ -62,7 +77,16 @@ class ReleaseVectorTests(unittest.TestCase):
                         market['plugins'].pop()
                     if case == 'unknown':
                         package['newField'] = True
-                    if case in ('other-metadata-only', 'accumulated-release'):
+                    if case.startswith('multi'):
+                        docs[tree_files[0]]['version'] = '0.0.77'
+                        docs[tree_files[1]]['version'] = '0.0.77'
+                        docs[tree_files[1]]['packages']['']['version'] = '0.0.77'
+                        next(p for p in market['plugins'] if p['id'] == 'oxi-thread-list')['source']['git']['range'] = '^0.0.77'
+                        if case == 'multi-lock':
+                            docs[tree_files[1]]['packages']['']['version'] = '0.0.76'
+                        for plugin in ('account-pool-balanced', 'vpn-guard', 'oxi-thread-list'):
+                            (root / 'plugins' / plugin / 'CHANGELOG.md').write_text('Release notes')
+                    if case in ('other-metadata-only', 'accumulated-release', 'multi', 'multi-lock'):
                         if case == 'other-metadata-only':
                             docs = copy.deepcopy(originals)
                         docs[vpn_files[0]]['version'] = '0.0.99'
@@ -70,7 +94,7 @@ class ReleaseVectorTests(unittest.TestCase):
                         docs[vpn_files[1]]['packages']['']['version'] = '0.0.99'
                         next(p for p in docs['marketplace.json']['plugins'] if p['id'] == 'vpn-guard')['source']['git']['range'] = '^0.0.99'
                     write(docs)
-                    ui.write_text('// initial fixture\n' if case == 'other-metadata-only' else '// changed ' + case + '\n')
+                    ui.write_text('// initial fixture\n' if case in ('other-metadata-only', 'multi', 'multi-lock') else '// changed ' + case + '\n')
                     package_file = root / relative[0]
                     if case == 'deleted':
                         package_file.unlink()
@@ -88,28 +112,33 @@ class ReleaseVectorTests(unittest.TestCase):
                         other.write_text('// fixture')
                     head = commit()
                     output = root / 'output'
-                    tag = {'version': 'account-pool-balanced/v0.4.88',
+                    tag = {'multi': 'oxi-thread-list/v0.0.77', 'version': 'account-pool-balanced/v0.4.88',
                            'accumulated-release': 'vpn-guard/v0.0.99'}.get(case)
-                    for event in (['pull_request', 'push'] if tag else ['pull_request']):
+                    for event in (['pull_request', 'main', 'push'] if tag else ['pull_request']):
                         if event == 'push':
                             git('tag', tag)
                         output.write_text('')
                         subprocess.run(['python3', str(source / 'scripts/ci_plan.py')], cwd=root,
-                                       env={**os.environ, 'EVENT_NAME': event, 'DIFF_BASE': base,
+                                       env={**os.environ, 'EVENT_NAME': 'push' if event == 'main' else event,
+                                            'PUSH_BEFORE': base, 'DIFF_BASE': base,
                                             'DIFF_HEAD': head, 'GITHUB_OUTPUT': str(output),
-                                            'GIT_REF': 'refs/tags/' + (tag or '')},
+                                            'GIT_REF': 'refs/heads/main' if event == 'main' else 'refs/tags/' + (tag or '')},
                                        check=True, capture_output=True, timeout=30)
                         plan = {k: json.loads(v) for k, v in (line.split('=', 1) for line in output.read_text().splitlines())}
-                        expected = 1 if case == 'version' else 14
-                        self.assertEqual(len([row for row in plan['matrix']['include'] if row['run']]), expected)
-                        self.assertEqual(plan['upgrade_mac'], case != 'version')
+                        expected = {'version': ['account-pool-balanced'], 'other-metadata-only': ['vpn-guard'],
+                                    'multi': ['account-pool-balanced', 'vpn-guard']}.get(case, PLUGINS)
+                        rows = [row for row in plan['matrix']['include'] if row['run']]
+                        self.assertEqual([row['plugin'] for row in rows], expected)
+                        self.assertTrue(all(row['os'] == 'ubuntu-latest' for row in rows))
+                        self.assertEqual([row['plugin'] for row in plan['mac_matrix']['include']], expected)
+                        self.assertEqual(plan['upgrade_mac'], case != 'other-metadata-only')
+                        self.assertEqual(plan['upgrade'], case != 'other-metadata-only')
                         self.assertEqual(plan['cursor'], case not in
-                                         {'version', 'other-plugin', 'other-metadata-only', 'accumulated-release'})
-                        if case == 'version':
-                            self.assertEqual(len(plan['matrix']['include']), 4)
-                            self.assertEqual(plan['matrix']['include'][0]['os'], 'ubuntu-latest')
-                            self.assertFalse(plan['op'])
-                            self.assertFalse(plan['archive'])
+                                         {'version', 'other-plugin', 'other-metadata-only', 'accumulated-release', 'multi'})
+                        if expected != PLUGINS:
+                            self.assertEqual(plan['session_tree'], case == 'multi')
+                            for flag in ('op', 'op_mac', 'archive', 'provider_icons'):
+                                self.assertFalse(plan[flag])
                     if case == 'version':
                         # The PR base may advance independently. Compare JSON at the
                         # actual merge-base, never at the current base branch tip.
