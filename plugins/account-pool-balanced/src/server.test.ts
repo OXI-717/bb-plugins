@@ -8361,15 +8361,15 @@ describe('VPN Guard linked network policy',()=>{
     expect(status.vpn?.blockedProviders).toEqual(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
     expect(outbound).not.toHaveBeenCalled();
   });
-  it('shares one deadline across server lookup and a slow successful Guard RPC',async()=>{
+  it('rechecks the server binding after every slow successful Guard RPC',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));
     const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}});
-    const calls=new Map<AbortSignal,string[]>();
+    // The host lookup can be shared, so its signal belongs to the batch.
+    const calls:string[]=[];
     const record=(signal:AbortSignal|undefined,stage:string)=>{
       expect(signal).toBeInstanceOf(AbortSignal);
-      const stages=calls.get(signal!)??[];
-      stages.push(stage);
-      calls.set(signal!,stages);
+      expect(signal?.aborted).toBe(false);
+      calls.push(stage);
     };
     fixture.host.harness.sdk.stub('system.config',async(args:{signal?:AbortSignal})=>{
       record(args.signal,'host');
@@ -8386,10 +8386,7 @@ describe('VPN Guard linked network policy',()=>{
     expect(allowed.status).toBe(200);
     await allowed.text();
     expect(outbound).toHaveBeenCalledTimes(1);
-    const guarded=[...calls.values()].filter(stages=>stages.includes('guard'));
-    expect(guarded).toContainEqual(['host','guard','host']);
-    expect(guarded).toContainEqual(['guard','host']);
-    expect(guarded.every(stages=>stages.slice(-2).join(',')==='guard,host')).toBe(true);
+    expect(calls).toEqual(['host','guard','host','guard','host','guard','host']);
   });
   it('blocks model, quota, login and status refresh before any upstream when Guard denies',async()=>{
     const outbound=vi.fn(async()=>Response.json({}));

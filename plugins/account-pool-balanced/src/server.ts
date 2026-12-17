@@ -198,8 +198,8 @@ export function createAccountPoolPlugin(
     const maintenance = new PoolMaintenance(value=>bb.storage.kv.set('model-maintenance-v1',value),now,()=>maintenanceActivity());
     await maintenance.initialize(await bb.storage.kv.get('model-maintenance-v1'));
     const update = new PoolUpdate(bb,now);
-    // Guard V3 has a 2500 ms budget of its own. Leave 2000 ms for Pooler
-    // enrollment and RPC overhead while staying below the 5000 ms heartbeat.
+    // Below the 5000 ms heartbeat. Guard uses 2500 ms for VPN evidence;
+    // V4 direct hosts can spend 4000 ms on enrollment including a slow catalog.
     const nativeGuardTimeoutMs=4500;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
     // In-flight sharing only. A finished host list is never reused.

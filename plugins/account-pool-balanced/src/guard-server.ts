@@ -1,7 +1,8 @@
-import {setTimeout as wait} from 'node:timers/promises';
+import {setImmediate as endOfTurn,setTimeout as wait} from 'node:timers/promises';
 import {z} from 'zod';
 import {providerSchema} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
+import {sharedFlight} from './shared-flight.js';
 import {bindGuardNetworkDecision,createGuardNetworkCheck,guardStageSchema,type GuardRead,type GuardDiagnostic} from './guard-network.js';
 
 export interface GuardServerAccess {
@@ -15,9 +16,18 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
   // decision, even on a direct host, and no permission is cached here.
   let hint:string|null=null;
   let nextLookup=0,lastObserved=0;
+  // Close the batch BEFORE issuing system.config. In particular a decision
+  // arriving during an older lookup needs a new, post-decision observation.
+  let batch=0;
+  const bindings=sharedFlight<'primary',string|null>(async(_key,signal)=>{
+    await endOfTurn(undefined,{signal});
+    batch++;
+    signal.throwIfAborted();
+    return access.serverHost(signal);
+  });
   async function lookup(signal:AbortSignal) {
     const sequence=++nextLookup;
-    const hostId=await access.serverHost(signal);
+    const {value:hostId}=await bindings.run('primary',{generation:batch,signal});
     signal.throwIfAborted();
     if(sequence>lastObserved){
       hint=hostId;
@@ -52,13 +62,15 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
     }finally{
       signal.removeEventListener('abort',forgetHint);
     }
+    const bound=bindGuardNetworkDecision(decision,hostId);
+    if(bound.allowed)trace.checkDeadline?.();
     trace.stage('server-host-recheck');
     if(beforeStage)await beforeStage('server-host-recheck',signal,trace.attempt);
     signal.throwIfAborted();
     const current=await lookup(signal);
     trace.stage('validate-host');
     if(current!==hostId)throw Error('Pool server machine changed');
-    return bindGuardNetworkDecision(decision,hostId);
+    return bound;
   };
 }
 export const guardProbeSchema=z.object({

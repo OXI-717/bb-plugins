@@ -7,6 +7,31 @@ const hostId='host_example';
 const checkId=randomUUID();
 const decision={schema:'bb-vpn-guard/network-decision/3',hostId,checkId};
 
+it('gives arrivals after a stall one new native check before the expired timer runs',async()=>{
+  let now=0;
+  const clock=vi.spyOn(performance,'now').mockImplementation(()=>now);
+  try {
+    const releases:Array<()=>void>=[];
+    const read=vi.fn<GuardRead>(()=>new Promise(resolve=>releases.push(()=>resolve({
+      schema:'bb-vpn-guard/network-decision/2',hostId,allowed:true,reason:'direct',
+    }))));
+    const check=createGuardNetworkCheck(read,4500,undefined,'native');
+    const old=check('agy').catch(error=>error);
+    await Promise.resolve();
+    now=4500;
+    const fresh=check('agy').catch(error=>error);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    releases[0]!();
+    expect(await old).toMatchObject({failureReason:'timeout'});
+    const other=check('agy').catch(error=>error);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    releases[1]!();
+    expect(await Promise.all([fresh,other])).toEqual(['direct','direct']);
+  } finally {clock.mockRestore();}
+});
+
 it('binds Guard outcomes to the current host and check and rejects contradictory decisions',()=>{
   expect(acceptNativeGuardDecision({...decision,allowed:true,temporary:false,reason:'connected'},hostId,checkId))
     .toMatchObject({allowed:true,reason:'connected'});

@@ -193,13 +193,17 @@ generates one, so every response and rejection stays attributable.
   protected lease. Guard versions without V3 retain their V2 denial behavior.
 - Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
   after Guard's own machine-list read in the same check, Pooler skips its own
-  enrollment lookup. Without that confirmation, including `outside_scope`,
+  enrollment lookup. A validated V4 timeout already refuses admission with
+  a retryable 503; Pooler does not repeat the catalog read for that timeout.
+  For other replies without confirmation, including `outside_scope`,
   `observe` and other decisions Guard makes before reading the list, Pooler checks
   enrollment itself after the decision, and a missing host still wins over a Guard
   denial. Guard versions without V4 use the original order: enrollment, then V3,
   then V2. A missing V4 is remembered for 60 seconds; permissions are not.
   Concurrent enrollment lookups share one in-flight machine-list read, and a
-  completed list is never reused. Guard stage timings (`guardTimings`) and the
+  completed list is never reused. After a server stall, new native requests
+  do not join a check past its 4.5-second limit, even if its timer has not run.
+  Guard stage timings (`guardTimings`) and the
   lookup owner (`hostLookup`) join the debug diagnostic for failed checks and for
   allowed checks slower than 1 second.
 
