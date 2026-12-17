@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.34
+
+- Skip status RPCs to disconnected machines and show them as unavailable.
+- Allow one shared target lookup when the machine list stalls inside the admission deadline. Retain the VPN evidence and policy checks.
+- Record timer delay, deadline overrun, target role and shared lookups in slow admission logs without changing the V4 response.
+
 ## 0.1.33
 
 - Accept complete, fresh VPN Guard evidence for INCY Network Extension's dynamic `utun` interfaces instead of requiring only the legacy `utun244`. Probe freshness, epoch identity, core PID and all other fail-closed checks are unchanged.

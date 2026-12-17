@@ -1,4 +1,5 @@
 import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence,type HostState} from './remote-evidence.js';
+import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
 import {sharedFlight} from './shared-flight.js';
 import {randomUUID} from 'node:crypto';
 import {AUTOMATION_FAILURE_CONFIRM_MS,automationStatusSchema,type AutomationStatus} from './automation-contract.js';
@@ -113,13 +114,9 @@ export default async function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({contract:hostContract});
   // In-flight sharing only: concurrent checks share one catalog read and one
   // evidence read per host. Completed results and decisions are never kept.
-  type HostList=Awaited<ReturnType<typeof bb.sdk.hosts.list>>;
-  // Only metadata can join across staggered heartbeats. Never extend the
-  // evidence window or reuse a settled catalog (including for direct hosts).
-  const catalogFlight=sharedFlight<'catalog',HostList>((_key,signal)=>bb.sdk.hosts.list({signal}),
-    {lifetime:lifetime.signal,extendDeadline:true,joinWindowMs:1000});
+  const catalog=admissionCatalog({list:args=>bb.sdk.hosts.list(args),get:args=>bb.sdk.hosts.get(args)},lifetime.signal);
   const stateFlight=sharedFlight<string,HostState>((hostId,signal,timeoutMs)=>host.call('readState',null,{hostId,signal,timeoutMs:timeoutMs??10_000}),{lifetime:lifetime.signal});
-  const listHosts=async(generation=policyVersion)=>(await catalogFlight.run('catalog',{generation})).value;
+  const listHosts=(generation=policyVersion)=>catalog.list(generation);
   const rawConfig=await bb.storage.kv.get<unknown>(CONFIG);
   const loaded=configurationSchema.safeParse(rawConfig);
   if(!loaded.success&&rawConfig&&typeof rawConfig==='object'&&Object.hasOwn(rawConfig,'manualBlockHostIds'))
@@ -196,7 +193,7 @@ export default async function plugin(bb: BbPluginApi) {
     const readAt=Date.now();
     let serverHostId:string|null=null;
     try {serverHostId=(await bb.sdk.system.config()).primaryHostId;} catch {}
-    let listed:HostList;
+    let listed:Awaited<ReturnType<typeof listHosts>>;
     try {listed=await listHosts();}
     catch {listed=[];}
     const selected=new Set(config.hostIds);
@@ -205,8 +202,9 @@ export default async function plugin(bb: BbPluginApi) {
     const hosts=await Promise.all(listed.map(async h=>{
       const direct=directHost(h.id);
       let result:Awaited<ReturnType<typeof readHost>>|undefined;
-      if(selected.has(h.id)&&!direct)result=await readHost(h.id);
-      const available=!direct||h.status==='connected';
+      const connected=h.status==='connected';
+      if(selected.has(h.id)&&!direct&&connected)result=await readHost(h.id);
+      const available=connected&&result?.rpc.category!=='host_unavailable';
       const observed=!selected.has(h.id)?{}:observe(h.id,direct?'direct':'vpn-required',result?readingOf(result):available?{kind:'evidence',state:'connected',reason:undefined}:{kind:'unobservable',reason:'host_catalog_unavailable'});
       return {id:h.id,name:h.name,selected:selected.has(h.id),available,networkMode:direct?'direct' as const:'vpn-required' as const,evidence:result?.evidence??null,rpc:result?.rpc??null,
         vpn:selected.has(h.id)&&!direct?(!result?'unknown':trustedState(result)):null,...observed};
@@ -608,6 +606,15 @@ export default async function plugin(bb: BbPluginApi) {
     const interrupted=()=>expired()?'timeout' as const:signal.aborted?'cancelled' as const:null;
     const assertActive=()=>{if(interrupted())throw new Error('Admission check ended');};
     const timer=setTimeout(()=>deadlineAbort.abort(),budgetMs);
+    // Compare the actual progress of this plugin's timers with the monotonic
+    // clock. This is diagnostic only and never extends an admission.
+    const tickMs=250;
+    let lastTick=started,maxLag=0,lookupAttempted=false;
+    const lagTimer=setInterval(()=>{
+      const now=performance.now();
+      maxLag=Math.max(maxLag,now-lastTick-tickMs);
+      lastTick=now;
+    },tickMs);
     let resolveAbort:()=>void=()=>{};
     const aborted=new Promise<ReturnType<typeof temporary>>(resolve=>{
       resolveAbort=()=>resolve(temporary(expired()?'timeout':'cancelled'));
@@ -616,11 +623,16 @@ export default async function plugin(bb: BbPluginApi) {
 
     // Per-iteration facts. They describe only the iteration whose result is returned.
     type Stage='pool_policy'|'hosts_list'|'read_state';
-    type Stages={hostConfirmed:boolean;poolPolicyMs:number|null;hostsListMs:number|null;readStateRpcMs:number|null;readStateHostMs:number|null;hostsListJoined:boolean;readStateJoined:boolean;
+    type Stages={hostConfirmed:boolean;poolPolicyMs:number|null;hostsListMs:number|null;readStateRpcMs:number|null;readStateHostMs:number|null;catalog:ReturnType<typeof catalogMetrics>;readStateJoined:boolean;
       stage:Stage|null;stageStartedAt:number};
-    const fresh=():Stages=>({hostConfirmed:false,poolPolicyMs:null,hostsListMs:null,readStateRpcMs:null,readStateHostMs:null,hostsListJoined:false,readStateJoined:false,stage:null,stageStartedAt:0});
+    const fresh=():Stages=>({hostConfirmed:false,poolPolicyMs:null,hostsListMs:null,readStateRpcMs:null,readStateHostMs:null,catalog:catalogMetrics(),readStateJoined:false,stage:null,stageStartedAt:0});
     const enter=(iteration:Stages,stage:Stage)=>{iteration.stage=stage;iteration.stageStartedAt=performance.now();return iteration.stageStartedAt;};
-    const leave=(iteration:Stages)=>{const elapsed=performance.now()-iteration.stageStartedAt;iteration.stage=null;return elapsed;};
+    const leave=(iteration:Stages)=>{
+      const elapsed=performance.now()-iteration.stageStartedAt;
+      // A late promise may resume before the expired timer gets a turn.
+      if(!interrupted())iteration.stage=null;
+      return elapsed;
+    };
     let stages=fresh();
     let evaluatedVersion=policyVersion;
     async function check() {
@@ -649,14 +661,19 @@ export default async function plugin(bb: BbPluginApi) {
         }
         const readAt=Date.now();
         enter(iteration,'hosts_list');
-        const hosts=await catalogFlight.run('catalog',{generation:version,signal,timeoutMs:remaining()})
-          .then(result=>{iteration.hostsListJoined=result.joined;return result.value;}).catch(()=>null);
+        const connected=await catalog.connected({
+          hostId,generation:version,signal,deadline,metrics:iteration.catalog,
+          canLookup:()=>{
+            if(lookupAttempted||version!==policyVersion||interrupted())return false;
+            lookupAttempted=true;
+            return true;
+          },
+        });
         iteration.hostsListMs=leave(iteration);
         assertActive();
         if(version!==policyVersion)continue;
-        const selectedHost=hosts?.find(h=>h.id===hostId);
         const networkMode=direct?'direct':'vpn-required';
-        if(selectedHost?.status!=='connected') {
+        if(!connected) {
           observations.record(hostId,networkMode,{kind:'unobservable',reason:'host_catalog_unavailable'},readAt,Date.now());
           return temporary('host_unavailable');
         }
@@ -668,8 +685,9 @@ export default async function plugin(bb: BbPluginApi) {
         }
         let invalidOutput=false;
         enter(iteration,'read_state');
-        const result=await readRemoteEvidence(()=>stateFlight.run(hostId,{generation:version,signal,timeoutMs:remaining()})
-          .then(shared=>{iteration.readStateJoined=shared.joined;return shared.value;})
+        const result=await readRemoteEvidence(()=>stateFlight.run(hostId,{generation:version,signal,timeoutMs:remaining(),
+          onJoin:()=>{iteration.readStateJoined=true;}})
+          .then(shared=>shared.value)
           .catch(error=>{
             invalidOutput=invalidRpcOutput(error);
             throw error;
@@ -711,7 +729,7 @@ export default async function plugin(bb: BbPluginApi) {
       // An interrupted check keeps the stages it measured and the one it was waiting on,
       // but never claims a host confirmation.
       const now=performance.now();
-      const facts={...stages};
+      const facts={...stages,catalog:{...stages.catalog}};
       const waiting=completed?null:facts.stage;
       const timings=admissionTimingsSchema.parse({
         totalMs:roundMs(now-started),
@@ -719,11 +737,20 @@ export default async function plugin(bb: BbPluginApi) {
         hostsListMs:facts.hostsListMs===null?null:roundMs(facts.hostsListMs),
         readStateRpcMs:facts.readStateRpcMs===null?null:roundMs(facts.readStateRpcMs),
         readStateHostMs:facts.readStateHostMs===null?null:roundMs(facts.readStateHostMs),
-        hostsListJoined:facts.hostsListJoined,readStateJoined:facts.readStateJoined,
+        hostsListJoined:facts.catalog.hostsListJoined,readStateJoined:facts.readStateJoined,
         ...(completed?{}:{stageAtTimeout:waiting,stageElapsedMs:waiting===null?null:roundMs(now-facts.stageStartedAt)}),
       });
-      if(timings.totalMs>=SLOW_ADMISSION_LOG_MS&&!disposed)
-        bb.log.debug(`VPN Guard admission timing ${JSON.stringify({source,...(checkId?{checkId}:{}),allowed:decision.allowed,reason:decision.reason,...timings})}`);
+      if(timings.totalMs>=SLOW_ADMISSION_LOG_MS&&!disposed){
+        // Keep the strict V4 response compatible. Only the local debug log
+        // receives scheduling counters and a role, never machine identifiers.
+        const {catalogSource,lookupAfterMs,lookupJoined}=facts.catalog;
+        const targetRole=hostId&&hostId===config.automationHostId?'controller':
+          hostId&&directHost(hostId)?'direct':'other';
+        const diagnostic={targetRole,budgetMs,deadlineOverrunMs:roundMs(now-deadline),
+          maxTimerLagMs:roundMs(Math.max(maxLag,now-lastTick-tickMs)),catalogSource,
+          lookupAfterMs:lookupAfterMs===null?null:roundMs(lookupAfterMs),lookupJoined};
+        bb.log.debug(`VPN Guard admission timing ${JSON.stringify({source,...(checkId?{checkId}:{}),allowed:decision.allowed,reason:decision.reason,...timings,...diagnostic})}`);
+      }
       return {decision,hostConfirmed:completed&&facts.hostConfirmed,timings};
     };
     try {
@@ -737,6 +764,7 @@ export default async function plugin(bb: BbPluginApi) {
       return settle(temporary(interrupted()??(errorCategory(error)==='cancelled'?'cancelled':'invalid_evidence')),false);
     } finally {
       clearTimeout(timer);
+      clearInterval(lagTimer);
       signal.removeEventListener('abort',resolveAbort);
     }
   }

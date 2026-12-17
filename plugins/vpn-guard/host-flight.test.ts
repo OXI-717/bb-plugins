@@ -94,6 +94,7 @@ it('fits a delayed connected direct catalog read into the V4 budget only',async(
   try {
     await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
     s.read.mockClear();
+    s.fake.harness.sdk.stub('hosts.get',async()=>{throw Error('Transport unavailable');});
     s.catalog.mockImplementation(async()=>{
       await new Promise(resolve=>setTimeout(resolve,3400));
       return hosts.map(id=>makeHostResponse({id}));
@@ -111,11 +112,33 @@ it('fits a delayed connected direct catalog read into the V4 budget only',async(
   } finally {await dispose(s);}
 });
 
+it('honors a definitive point denial during the extra direct V4 time even if the list later connects',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.fake.harness.sdk.stub('hosts.get',async()=>{
+      await new Promise(resolve=>setTimeout(resolve,1100));
+      throw {status:403};
+    });
+    s.catalog.mockImplementationOnce(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,3400));
+      return hosts.map(id=>makeHostResponse({id}));
+    });
+    const pending=s.nativeV4(hosts[1],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(3400);
+    const denied=await pending;
+    expect(denied).toMatchObject({allowed:false,reason:'host_unavailable'});
+    expect(denied).not.toHaveProperty('hostConfirmed');
+  } finally {await dispose(s);}
+});
+
 it('does not continue on a direct budget when the machine becomes VPN-required',async()=>{
   vi.useFakeTimers();
   const s=await setup();
   try {
     await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.fake.harness.sdk.stub('hosts.get',async()=>new Promise<never>(()=>{}));
     const gate=deferred<void>();
     s.catalog.mockImplementationOnce(async()=>{await gate.promise;return hosts.map(id=>makeHostResponse({id}));});
     const direct=s.nativeV4(hosts[1],checkIds[0]!);
@@ -133,6 +156,7 @@ it('bounds direct V4 even when the SDK ignores abort and never confirms a late r
   const s=await setup();
   try {
     await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.fake.harness.sdk.stub('hosts.get',async()=>new Promise<never>(()=>{}));
     const gate=deferred<void>();
     s.catalog.mockImplementationOnce(async()=>{await gate.promise;return hosts.map(id=>makeHostResponse({id}));});
     const check=s.nativeV4(hosts[1],checkIds[0]!);
@@ -426,5 +450,222 @@ it.each([
     late.resolve();
     await vi.advanceTimersByTimeAsync(100);
     expect(result).toEqual(snapshot);
+  } finally {await dispose(s);}
+});
+
+it('skips disconnected machines during status and keeps admission local to the requested machine',async()=>{
+  const s=await setup();
+  try {
+    s.catalog.mockResolvedValue([makeHostResponse({id:hosts[0]}),makeHostResponse({id:hosts[1],status:'disconnected'})]);
+    const snapshot=await s.rpc('status',null);
+    expect(snapshot).toMatchObject({hosts:[
+      {id:hosts[0],available:true,vpn:'connected'},
+      {id:hosts[1],available:false,vpn:'unknown',rpc:null,evidence:null},
+    ]});
+    expect(await s.dispatch(hosts[0])).toEqual({action:'proceed'});
+    expect(await s.nativeV4(hosts[1],checkIds[0]!)).toMatchObject({allowed:false,temporary:true,reason:'host_unavailable'});
+    expect(s.readsFor(hosts[1])).toBe(0);
+    s.read.mockRejectedValueOnce(Object.assign(Error('offline'),{code:'host_unavailable'}));
+    expect(await s.rpc('status',null)).toMatchObject({hosts:[
+      {id:hosts[0],available:false,vpn:'unknown',rpc:{category:'host_unavailable'}},
+      {id:hosts[1],available:false},
+    ]});
+    s.catalog.mockResolvedValue([makeHostResponse({id:hosts[0]})]);
+    expect(await s.nativeV4(hosts[0],checkIds[1]!)).toMatchObject({allowed:true});
+  } finally {await dispose(s);}
+});
+
+it('bounds a slow catalog with a shared live single-machine lookup and still checks VPN',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const lookup=vi.fn(async({hostId}:{hostId:string})=>makeHostResponse({id:hostId}));
+    s.fake.harness.sdk.stub('hosts.get',lookup as never);
+    s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
+    s.read.mockResolvedValue(verifiedHostResult('disconnected','no_route'));
+    const group=Promise.all(checkIds.map(id=>s.nativeV4(hosts[0],id)));
+    await vi.advanceTimersByTimeAsync(1799);
+    expect(lookup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(701);
+    const results=await group;
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(s.catalog).toHaveBeenCalledTimes(1);
+    expect(s.readsFor(hosts[0])).toBe(1);
+    for(const result of results)expect(result).toMatchObject({allowed:false,temporary:false,reason:'no_route',hostConfirmed:true});
+    expect(s.catalog.mock.calls[0]?.[0]?.signal?.aborted).toBe(true);
+    const logs=s.fake.harness.logEntries.map(e=>e.message).filter(m=>m.startsWith('VPN Guard admission timing '));
+    expect(logs).toHaveLength(checkIds.length);
+    expect(logs.join('')).not.toContain(hosts[0]);
+    const details=logs.map(m=>JSON.parse(m.slice(m.indexOf('{'))));
+    expect(details.filter(d=>d.hostsListJoined)).toHaveLength(7);
+    expect(details.filter(d=>d.lookupJoined)).toHaveLength(7);
+    expect(details[0]).toMatchObject({budgetMs:2500,deadlineOverrunMs:0,maxTimerLagMs:0,catalogSource:'get'});
+  } finally {await dispose(s);}
+});
+
+it.each(['wrong','offline','creating'])('rejects a %s single-machine response without reading VPN',async kind=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const machine=makeHostResponse({id:kind==='wrong'?hosts[1]:hosts[0],status:kind==='offline'?'disconnected':'connected'});
+    if(kind==='creating')machine.lifecycle.phase='creating';
+    s.fake.harness.sdk.stub('hosts.get',async()=>machine as never);
+    s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(2500);
+    const result=await pending;
+    expect(result).toMatchObject({allowed:false,reason:'host_unavailable'});
+    expect(result).not.toHaveProperty('hostConfirmed');
+    expect(s.read).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('uses no retry on definitive list results and does not keep a successful fallback',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const lookup=vi.fn(async()=>makeHostResponse({id:hosts[0]}));
+    s.fake.harness.sdk.stub('hosts.get',lookup as never);
+    s.catalog.mockImplementationOnce(()=>new Promise<never>(()=>{})).mockResolvedValue([]);
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await pending).toMatchObject({allowed:true,hostConfirmed:true});
+    expect(await s.nativeV4(hosts[0],checkIds[1]!)).toMatchObject({allowed:false,reason:'host_unavailable'});
+    expect(lookup).toHaveBeenCalledTimes(1);
+  } finally {await dispose(s);}
+});
+
+it('cancels the point lookup when the original list reports a disconnect',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    let signal:AbortSignal|undefined;
+    s.fake.harness.sdk.stub('hosts.get',async(args:{signal:AbortSignal})=>{
+      signal=args.signal;return new Promise<never>(()=>{});
+    });
+    const slow=deferred<void>();
+    s.catalog.mockImplementationOnce(async()=>{
+      await slow.promise;
+      return [makeHostResponse({id:hosts[0],status:'disconnected'})];
+    });
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(1850);
+    expect(signal?.aborted).toBe(false);
+    slow.resolve();
+    expect(await pending).toMatchObject({allowed:false,reason:'host_unavailable'});
+    expect(signal?.aborted).toBe(true);
+    expect(s.read).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('does not use a stale list response after an authoritative missing-host error',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    s.fake.harness.sdk.stub('hosts.get',async()=>{throw {status:404,body:{code:'host_not_found'}};});
+    s.catalog.mockImplementationOnce(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,2000));
+      return [makeHostResponse({id:hosts[0]})];
+    });
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await pending).toMatchObject({allowed:false,reason:'host_unavailable'});
+    expect(s.read).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('does not start a second lookup when policy has used up the time reserve',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const lookup=vi.fn(async()=>makeHostResponse({id:hosts[0]}));
+    s.fake.harness.sdk.stub('hosts.get',lookup as never);
+    s.fake.harness.sdk.stub('plugins.callRpc',async()=>{await new Promise(resolve=>setTimeout(resolve,600));return pool as never;});
+    s.catalog.mockImplementationOnce(()=>new Promise<never>(()=>{}));
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await pending).toMatchObject({allowed:false,reason:'timeout',timings:{stageAtTimeout:'hosts_list'}});
+    expect(lookup).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('keeps the original deadline and records both joins on a stalled shared lookup',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const lookup=vi.fn(async()=>new Promise<never>(()=>{}));
+    s.fake.harness.sdk.stub('hosts.get',lookup);
+    s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
+    const group=Promise.all(checkIds.slice(0,2).map(id=>s.nativeV4(hosts[0],id)));
+    await vi.advanceTimersByTimeAsync(2500);
+    const results=await group;
+    for(const result of results){
+      expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2500,stageAtTimeout:'hosts_list'}});
+      expect(result).not.toHaveProperty('hostConfirmed');
+    }
+    const logs=s.fake.harness.logEntries.map(e=>e.message).filter(m=>m.startsWith('VPN Guard admission timing '));
+    expect(logs.some(m=>m.includes('"hostsListJoined":true')&&m.includes('"lookupJoined":true'))).toBe(true);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(s.read).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('preserves the timeout stage when execution resumes after the deadline before the timer callback',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+  try {
+    s.catalog.mockImplementationOnce(async()=>{
+      clock.mockReturnValue(2800);
+      return [makeHostResponse({id:hosts[0]})];
+    });
+    const result=await s.nativeV4(hosts[0],checkIds[0]!);
+    expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2800,stageAtTimeout:'hosts_list'}});
+    const line=s.fake.harness.logEntries.map(e=>e.message).find(m=>m.startsWith('VPN Guard admission timing '))!;
+    expect(JSON.parse(line.slice(line.indexOf('{')))).toMatchObject({deadlineOverrunMs:300,maxTimerLagMs:2550});
+  } finally {clock.mockRestore();await dispose(s);}
+});
+
+it('cancelling one wait during the extra lookup does not cancel its peer',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const caller=new AbortController();
+    const gate=deferred<void>();
+    let target:AbortSignal|undefined;
+    s.fake.harness.sdk.stub('hosts.get',async(args:{signal:AbortSignal})=>{
+      target=args.signal;
+      await gate.promise;
+      return makeHostResponse({id:hosts[0]}) as never;
+    });
+    s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
+    const context={experimental_caller:{kind:'client' as const},experimental_signal:caller.signal};
+    const cancelled=s.handlers.networkDecisionV4({hostId:hosts[0],provider:'agy',checkId:checkIds[0]},context);
+    const kept=s.nativeV4(hosts[0],checkIds[1]!);
+    await vi.advanceTimersByTimeAsync(1900);
+    caller.abort();
+    expect(await cancelled).toMatchObject({allowed:false,reason:'cancelled'});
+    expect(target?.aborted).toBe(false);
+    gate.resolve();
+    expect(await kept).toMatchObject({allowed:true,hostConfirmed:true});
+    expect(s.read).toHaveBeenCalledTimes(1);
+  } finally {await dispose(s);}
+});
+
+it('stops an in-flight lookup from granting access after a manual block',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    const gate=deferred<void>();
+    s.fake.harness.sdk.stub('hosts.get',async()=>{
+      await gate.promise;
+      return makeHostResponse({id:hosts[0]}) as never;
+    });
+    s.catalog.mockImplementationOnce(()=>new Promise<never>(()=>{}));
+    const pending=s.nativeV4(hosts[0],checkIds[1]!);
+    await vi.advanceTimersByTimeAsync(1900);
+    await s.rpc('setHostManualBlock',{hostId:hosts[0],blocked:true});
+    gate.resolve();
+    expect(await pending).toMatchObject({allowed:false,temporary:false,reason:'manual_block'});
   } finally {await dispose(s);}
 });
