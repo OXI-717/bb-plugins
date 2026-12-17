@@ -1,3 +1,4 @@
+import {OpError} from './dist/test/errors.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {provisionProjectVault,storeCredential,serviceEnvironment,runProcess,readOperationBindings,executeOperationBindings,issueServiceAccounts,probeServiceScope,listVaultKeys,execWithKeys,keyReader,runCommand,withTemplateFile,concealOutput,overviewVaults,runOwnedProcess,execResolved,runTidy,brokerRunner,commandPath,programAvailable,parseEnv,importFiles,replaceWithReferences,archiveTarget,moveNoClobber} from './dist/test/core.js';
@@ -8,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {experimental_createHostEntryHarness} from '@get-bb/plugin-sdk/testing/host';
 import hostEntry from './dist/test/host.js';
-// Item templates arrive on stdin on macOS and through a private file on Linux.
+// Both platforms pass a private template file.
 const templateOf=(args,input)=>{const path=args[args.indexOf('--template')+1];return JSON.parse(path==='/dev/stdin'?input:readFileSync(path,'utf8'));};
 const route={projectId:'example-project',hostId:'example-host',vaultId:'example-vault',tokenEnvironment:'EXAMPLE_TOKEN'};
 test('unknown and duplicate projects fail closed',()=>{
@@ -22,14 +23,14 @@ test('missing profile explains same-project configuration without leaking other 
  assert.throws(()=>resolveRoute(routes,route.projectId),e=>e.message.includes('"admin"') && !e.message.includes('other-private-profile') && e.message.includes('Do not use macOS Keychain'));
  assert.throws(()=>resolveRoute(routes,'unknown'),e=>e.message.includes('Configured profiles for this project: []') && !e.message.includes('"admin"'));
 });
-test('password is stdin only and separate get verifies it',async()=>{
+test('password stays out of argv and separate get verifies it',async()=>{
  let stored;const calls=[];
- const runner=async(bin,args,env,input)=>{calls.push({args,input});if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username',type:'STRING',purpose:'USERNAME'},{id:'password',label:'password',type:'CONCEALED',purpose:'PASSWORD'}]});if(args[1]==='create'){stored=templateOf(args,input);assert.equal(stored.fields[1].purpose,'PASSWORD');return JSON.stringify({id:'example-item'});}return JSON.stringify(stored);};
+ const runner=async(bin,args,env,input)=>{calls.push({args,input});if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username',type:'STRING',purpose:'USERNAME'},{id:'password',label:'password',type:'CONCEALED',purpose:'PASSWORD'}]});if(args[1]==='create'){stored=templateOf(args,input);assert.equal(stored.fields[1].purpose,'PASSWORD');return JSON.stringify({id:'example-item'});}return JSON.stringify({...stored,id:'example-item',vault:{id:'example-vault'}});};
  assert.equal((await storeCredential(runner,{},'example-vault','Example','user','synthetic-value')).verified,true);
  assert.equal(calls.length,4);assert(!JSON.stringify(calls.map(x=>x.args)).includes('synthetic-value'));assert(calls[3].args.includes('--reveal'));
 });
 test('retry recovers matching item without duplicate write',async()=>{
- const runner=async(_b,args)=>args[1]==='list'?JSON.stringify([{id:'example-item',title:'Example'}]):JSON.stringify({fields:[{label:'username',value:'user'},{label:'password',value:'synthetic'}]});
+ const runner=async(_b,args)=>args[1]==='list'?JSON.stringify([{id:'example-item',title:'Example'}]):JSON.stringify({id:'example-item',vault:{id:'vault'},title:'Example',category:'LOGIN',fields:[{id:'username',value:'user'},{id:'password',value:'synthetic'}]});
  assert.equal((await storeCredential(runner,{},'vault','Example','user','synthetic')).itemId,'example-item');
  await assert.rejects(storeCredential(runner,{},'vault','Example','user','different'),/differs/);
 });
@@ -45,17 +46,17 @@ test('host store transports known failure stages as safe data and verifies succe
  const args=process.argv.slice(2), title=args[args.indexOf('--vault')+1];
  let input='';for await(const chunk of process.stdin)input+=chunk;
  if(args[1]==='list') console.log('[]');
- else if(args[1]==='template') console.log(JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]}));
+ else if(args[1]==='template') console.log(JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]}));
  else if(args[1]==='create') {
    if(title==='fail-create'){console.error('synthetic-sensitive-output');process.exit(1);}
    console.log(JSON.stringify({id:'example-item'}));
- } else console.log(JSON.stringify({fields:[{label:'username',value:'example'},{label:'password',value:title==='wrong-value'?'different':'synthetic-value'}]}));
+ } else console.log(JSON.stringify({id:'example-item',vault:{id:title},title:'Example',category:'LOGIN',fields:[{id:'username',value:'example'},{id:'password',value:title==='wrong-value'?'different':'synthetic-value'}]}));
  })().catch(()=>process.exit(2));
  `,{mode:0o700});
  const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
  for(const vaultId of ['fail-create','wrong-value','success']) {
   const result=await h.experimental_call('store',{route:{...route,vaultId,opBinary:binary,tokenEnvironment:undefined,tokenSetting:'projectServiceAccounts'},serviceAccountToken:'synthetic-service-token',title:'Example',username:'example',password:'synthetic-value'});
-  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true}:{failed:true,code:vaultId==='fail-create'?'op-item-create':'item-differs'});
+  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true}:{failed:true,...(vaultId==='fail-create'?{reason:'exit'}:{}),code:vaultId==='fail-create'?'op-item-create':'item-differs'});
   assert(!JSON.stringify(result).includes('synthetic-sensitive-output'));
   assert(!JSON.stringify(result).includes('synthetic-value'));
  }
@@ -166,8 +167,8 @@ function fakeAccount(options={}){
   if(group==='vault')return JSON.stringify(action==='list'?[]:vault);
   if(group==='service-account'){if(options.failCreate)throw new Error('synthetic provider failure');return 'synthetic-token-'+(++next)+'\n';}
   if(action==='list')return JSON.stringify([...items].map(([id,x])=>({id,title:x.title})));
-  if(action==='template')return JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});
-  if(action==='create'){if(options.failBackup)throw new Error('synthetic backup failure');const t=templateOf(args,input);const id='item-'+items.size;items.set(id,{title:t.title,created_at:options.createdAt??new Date().toISOString(),fields:t.fields.map(f=>({label:f.label,value:f.value}))});return JSON.stringify({id});}
+  if(action==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});
+  if(action==='create'){if(options.failBackup)throw new Error('synthetic backup failure');const t=templateOf(args,input);const id='item-'+items.size;items.set(id,{...t,id,vault:{id:'backup-vault'},created_at:options.createdAt??new Date().toISOString(),fields:t.fields});return JSON.stringify({id});}
   if(action==='edit'){const it=items.get(args[2]);it.title=args[args.indexOf('--title')+1];return '{}';}
   if(action==='get')return JSON.stringify(items.get(args[2]));
   throw new Error('unexpected');
@@ -175,7 +176,7 @@ function fakeAccount(options={}){
  return {run,calls,items};
 }
 const accounts=[{profile:'routine',name:'Example pipeline reader',permissions:['read_items']},{profile:'intake',name:'Example secret intake',permissions:['read_items','write_items']}];
-test('service accounts are issued once, scoped to one vault, backed up through stdin before use',async()=>{
+test('service accounts are issued once, scoped to one vault, backed up privately before use',async()=>{
  const f=fakeAccount();
  const result=await issueServiceAccounts(f.run,{},{projectId:'target',vaultName:'Example — Automation',backupVaultId:'backup-vault',expiresIn:'90d',accounts});
  assert.equal(result.vaultId,'automation-vault');
@@ -204,12 +205,12 @@ test('issue failures never disclose provider output or tokens',async()=>{
 });
 test('scope probe requires exactly one visible vault and reports a refused write',async()=>{
  const calls=[];
- const reader=async(_b,args)=>{calls.push(args);if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});throw new Error('denied');};
- assert.deepEqual(await probeServiceScope(reader,{},'automation-vault'),{vaultIds:['automation-vault'],writable:false,writeFailure:'create'});
+ const reader=async(_b,args)=>{calls.push(args);if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});throw new OpError('write-denied',1);};
+ assert.deepEqual(await probeServiceScope(reader,{},'automation-vault'),{vaultIds:['automation-vault'],writable:false,writeFailure:'permission-denied'});
  await assert.rejects(probeServiceScope(async()=>JSON.stringify([{id:'automation-vault'},{id:'other-vault'}]),{},'automation-vault'),/scope/);
  await assert.rejects(probeServiceScope(async(_b,args)=>{if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);throw new Error('offline');},{},'automation-vault'),/read/);
  const items=new Map();
- const writer=async(_b,args,_e,input)=>{if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return JSON.stringify([...items].map(([id,x])=>({id,title:x.title})));if(args[1]==='template')return JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create'){const t=templateOf(args,input);items.set('probe',{title:t.title,fields:t.fields.map(f=>({label:f.label,value:f.value}))});return JSON.stringify({id:'probe'});}if(args[1]==='get')return JSON.stringify(items.get('probe'));if(args[1]==='delete'){items.delete(args[2]);return '';}throw new Error('unexpected');};
+ const writer=async(_b,args,_e,input)=>{if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return JSON.stringify([...items].map(([id,x])=>({id,title:x.title})));if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create'){const t=templateOf(args,input);items.set('probe',{...t,id:'probe',vault:{id:'automation-vault'}});return JSON.stringify({id:'probe'});}if(args[1]==='get')return JSON.stringify(items.get('probe'));if(args[1]==='delete'){items.delete(args[2]);return '';}throw new Error('unexpected');};
  assert.deepEqual(await probeServiceScope(writer,{},'automation-vault'),{vaultIds:['automation-vault'],writable:true});
  assert.equal(items.size,0);
 });
@@ -265,11 +266,11 @@ test('on Linux the item template goes through a private file that is removed aft
  assert.equal(result,'created');assert(!existsSync(seen));
  await assert.rejects(withTemplateFile('{}','linux',async path=>{seen=path;throw new Error('synthetic failure');}));
  assert(!existsSync(seen));
- assert.deepEqual(await withTemplateFile('{"a":1}','darwin',async(path,input)=>[path,input]),['/dev/stdin',{a:1}]);
+ await withTemplateFile('{}','darwin',async(path,input)=>{assert.equal(input,undefined);assert.equal(statSync(path).mode&0o777,0o600);});
 });
 test('a Linux store never passes the password in arguments',async()=>{
  const calls=[];let stored;
- const runner=async(_b,args,_e,input)=>{calls.push(args);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create'){assert.equal(input,undefined);const {readFileSync}=await import('node:fs');stored=JSON.parse(readFileSync(args[args.indexOf('--template')+1],'utf8'));return JSON.stringify({id:'item'});}return JSON.stringify({fields:stored.fields.map(f=>({label:f.label,value:f.value}))});};
+ const runner=async(_b,args,_e,input)=>{calls.push(args);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create'){assert.equal(input,undefined);const {readFileSync}=await import('node:fs');stored=JSON.parse(readFileSync(args[args.indexOf('--template')+1],'utf8'));return JSON.stringify({id:'item'});}return JSON.stringify({...stored,id:'item',vault:{id:'vault'}});};
  assert.equal((await storeCredential(runner,{},'vault','Example','user','synthetic-linux-value',undefined,'linux')).verified,true);
  assert(!JSON.stringify(calls).includes('synthetic-linux-value'));
 });
@@ -340,14 +341,14 @@ test('codes survive a wrapping transport message',async()=>{
  assert.equal(errorCode(new Error('plain')),undefined);
 });
 test('a write probe whose create succeeded but read-back failed is inconclusive, not a denial',async()=>{
- const run=async(_b,args,_e,input)=>{if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create')return JSON.stringify({id:'probe'});throw new Error('transient read failure');};
+ const run=async(_b,args,_e,input)=>{if(args[0]==='vault')return JSON.stringify([{id:'automation-vault'}]);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create')return JSON.stringify({id:'probe'});throw new Error('transient read failure');};
  await assert.rejects(probeServiceScope(run,{},'automation-vault'),e=>e.message.includes('[probe-inconclusive]'));
 });
 test('the overview never lists items of vaults that are neither routed nor marked',async()=>{
  const listed=[];
  const run=async(_b,args)=>{
   if(args[0]==='vault'&&args[1]==='list')return JSON.stringify([{id:'routed',name:'Routed'},{id:'marked',name:'Marked'},{id:'private',name:'Private'}]);
-  if(args[0]==='vault'&&args[1]==='get')return JSON.stringify({description:args[2]==='marked'?'Managed by Oxi Op for BB project p-x':'Personal things'});
+  if(args[0]==='vault'&&args[1]==='get')return JSON.stringify({id:args[2],description:args[2]==='marked'?'Managed by Oxi Op for BB project p-x':'Personal things'});
   if(args[0]==='item'&&args[1]==='list'){listed.push(args[3]);return JSON.stringify([{title:'T',category:'LOGIN',created_at:'c',updated_at:'u'}]);}
   if(args.includes('--reveal'))throw new Error('values must never be read');
   throw new Error('unexpected '+args.join(' '));
@@ -358,14 +359,14 @@ test('the overview never lists items of vaults that are neither routed nor marke
 });
 test('an overview of a large vault keeps the full count and marks the cut',async()=>{
  const items=Array.from({length:501},(_,i)=>({title:'t'+i,category:'LOGIN',created_at:'c',updated_at:'u'}));
- const run=async(_b,args)=>args[1]==='list'&&args[0]==='vault'?JSON.stringify([{id:'routed',name:'Routed'}]):args[1]==='get'?JSON.stringify({description:''}):JSON.stringify(items);
+ const run=async(_b,args)=>args[1]==='list'&&args[0]==='vault'?JSON.stringify([{id:'routed',name:'Routed'}]):args[1]==='get'?JSON.stringify({id:args[2],description:''}):JSON.stringify(items);
  const result=await overviewVaults(run,{},new Set(['routed']));
  assert.deepEqual([result.vaults[0].itemTotal,result.vaults[0].itemsTruncated,result.vaults[0].items.length,result.vaultsTruncated],[501,true,500,false]);
 });
 test('one unreadable vault or an empty listing does not stop the overview',async()=>{
  const run=async(_b,args)=>{
   if(args[0]==='vault'&&args[1]==='list')return JSON.stringify([{id:'a',name:'A'},{id:'b',name:'B'},{id:'c',name:'C'}]);
-  if(args[0]==='vault'&&args[1]==='get'){if(args[2]==='b')throw new Error('process exit 1; output suppressed');return JSON.stringify({description:''});}
+  if(args[0]==='vault'&&args[1]==='get'){if(args[2]==='b')throw new Error('process exit 1; output suppressed');return JSON.stringify({id:args[2],description:''});}
   if(args[1]==='list')return args[3]==='a'?'':JSON.stringify([{title:'T'}]);
   throw new Error('unexpected');
  };
@@ -443,6 +444,16 @@ test('the broker service runs allowed op calls, refuses others and passes input'
   await writeFile(fake,'#!/bin/sh\nif [ -c /dev/stdin ]; then echo null; elif [ -p /dev/stdin ]; then echo fifo; elif [ -S /dev/stdin ]; then echo socket; else echo other; fi\n');
   assert.equal(await run('op',['--account','A','item','edit','x'],{}),'null\n');
   assert.equal(await run('op',['--account','A','item','create','--template','/dev/stdin'],{},'{}'),'socket\n');
+  await writeFile(fake,'#!'+process.execPath+'\n'+`
+   const args=process.argv.slice(2);
+   if(args[3]!=='create'||args[4]!=='--template'||args.some(x=>x.includes('synthetic-canary')))process.exit(2);
+   const item=JSON.parse(require('node:fs').readFileSync(args[5]));
+   if(item.value!=='synthetic-canary')process.exit(3);
+   process.stdout.write('created');
+  `);
+  const result=await withTemplateFile(JSON.stringify({value:'synthetic-canary'}),'darwin',
+    path=>run('op',['--account','A','item','create','--template',path],{}));
+  assert.equal(result,'created');
   await writeFile(fake,original);
   await assert.rejects(run('op',['--account','A','run','--','sh'],{}),e=>e.message.includes('[broker-refused]'));
   await assert.rejects(run('op',['item','list'],{}),e=>e.message.includes('[broker-refused]'));
@@ -539,16 +550,29 @@ test('files are imported once, compared by value, and replaced by references onl
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('a service note replaces its previous version, which goes to the archive',async()=>{
- const items=new Map([['old',{id:'old',title:'Registry',category:'SECURE_NOTE'}],['cred',{id:'cred',title:'Server',category:'LOGIN'}]]);const archived=[];let n=0;
- const run=async(_b,args,_e,input)=>{
-  if(args[0]==='item'&&args[1]==='list')return JSON.stringify([...items.values()]);
-  if(args[0]==='item'&&args[1]==='create'){const p=args[args.indexOf('--template')+1];const t=JSON.parse(p==='/dev/stdin'?input:(await import('node:fs')).readFileSync(p,'utf8'));const id='n'+(++n);items.set(id,{id,title:t.title,text:t.fields[0].value});return JSON.stringify({id});}
-  if(args[0]==='item'&&args[1]==='delete'){archived.push(args[2]);items.delete(args[2]);return '';}
-  throw new Error('unexpected '+args.join(' '));};
- const r=await runTidy(run,{},[{kind:'note',vaultId:'v'.padEnd(26,'a'),item:'Registry',text:'Scheme v2'}]);
- assert.deepEqual(r.results,[{kind:'note',ok:true}]);assert.deepEqual(archived,['old']);
- assert.deepEqual([...items.values()].filter(x=>x.title==='Registry').map(x=>x.text),['Scheme v2']);
- const refused=await runTidy(run,{},[{kind:'note',vaultId:'v'.padEnd(26,'a'),item:'Server',text:'x'}]);
+ const {registryInventory}=await import('./dist/test/registry.js');
+ const vault='v'.repeat(26),old='a'.repeat(26),fresh='b'.repeat(26);
+ const previous={id:old,vault:{id:vault},title:'Registry',version:1,category:'SECURE_NOTE',notesPlain:vault};
+ const items=new Map([[old,previous]]);const archived=[];
+ const run=async(_b,args)=>{
+  if(args[0]==='vault')return JSON.stringify([{id:vault,name:'Example'}]);
+  if(args[1]==='list')return JSON.stringify([...items.values()]);
+  if(args[1]==='get')return JSON.stringify(items.get(args[2]));
+  if(args[1]==='create'){items.set(fresh,{...templateOf(args),id:fresh,version:1,vault:{id:vault}});return JSON.stringify({id:fresh});}
+  if(args[1]==='delete'){archived.push(args[2]);items.delete(args[2]);return '';}
+  throw new Error('unexpected');};
+ const inventory=await registryInventory(args=>run('op',args),vault,'Registry');
+ assert.deepEqual(inventory,{expectedId:old,expectedVersion:1,vaults:[{id:vault,name:'Example'}]});
+ const step={kind:'note',vaultId:vault,item:'Registry',text:'New '+vault,expectedId:old,expectedVersion:1};
+ for(const change of [{expectedVersion:2},{text:'incomplete'},{text:vault+' '+'c'.repeat(26)}]){
+  const refused=await runTidy(run,{},[{...step,...change}]);
+  assert.equal(refused.results[0].ok,false);assert.equal(items.size,1);assert.deepEqual(archived,[]);
+ }
+ const r=await runTidy(run,{},[step]);
+ assert.deepEqual(r.results,[{kind:'note',ok:true}]);assert.deepEqual(archived,[old]);
+ assert.equal(items.get(fresh).fields[0].value,step.text);
+ items.get(fresh).category='LOGIN';
+ const refused=await runTidy(run,{},[step]);
  assert.deepEqual(refused.results[0],{kind:'note',ok:false,code:'not-a-note'});
 });
 test('the env reader refuses what a loader could read differently',()=>{
@@ -704,4 +728,180 @@ test('a source replaced during a same-device archive move is kept',async()=>{
   assert.equal(await readFile(source,'utf8'),'synthetic-replacement');
   await assert.rejects(access(target));
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('write proof fails closed on arbitrary create failures and malformed responses',async()=>{
+ for(const failure of [Error('denied'),Error('[op-item-create] permission denied'),'not-json','{}']){
+  const run=async(_b,args)=>{
+   if(args[0]==='vault')return '[{"id":"v"}]';
+   if(args[1]==='list')return '[]';
+   if(args[1]==='template')return '{"category":"LOGIN","fields":[{"id":"username"},{"id":"password"}]}';
+   if(failure instanceof Error)throw failure;
+   return failure;
+  };
+  await assert.rejects(probeServiceScope(run,{},'v'),e=>e.code==='probe-inconclusive');
+ }
+});
+test('op failures have safe distinct types',async()=>{
+ for(const [command,args,kind] of [
+  ['synthetic-missing-program',[],'spawn'],
+  [process.execPath,['-e','process.kill(process.pid)'],'signal'],
+  [process.execPath,['-e',"process.stdout.write('x'.repeat(1100000))"],'overflow'],
+  [process.execPath,['-e',"console.error('synthetic-canary');process.exit(1)"],'exit']
+ ])await assert.rejects(runProcess(command,args,{}),e=>e.kind===kind&&!e.message.includes('synthetic-canary'));
+});
+test('service budget bounds provider calls and preserves only known quota fields',async()=>{
+ const {serviceHealth}=await import('./dist/test/core.js');
+ const calls=[];
+ const run=async(_b,args)=>{
+  calls.push(args.slice(0,2).join(' '));
+  if(args[0]==='vault')return '{"id":"v"}';
+  return 'TYPE ACTION LIMIT USED REMAINING RESET\ntoken read 100 8 92 44 minutes from now\ntoken write 10 0 10 N/A\naccount read_write 100 100 0 6 hours from now';
+ };
+ const first=await serviceHealth(run,{},'v',1);
+ assert.equal(first.limits,'unknown');assert.deepEqual(calls,['vault get']);
+ const report=await serviceHealth(run,{},'v',2);
+ assert.equal(report.limits[2].remaining,0);assert.equal(report.limits[2].reset,'6 hours from now');
+ assert.equal(report.limits[1].reset,'unknown');
+ assert.deepEqual(calls,['vault get','vault get','service-account ratelimit']);
+ const invalid=await serviceHealth(async(_b,args)=>args[0]==='vault'?'{"id":"v"}':'synthetic-canary',{},'v',2);
+ assert.equal(invalid.limits,'unknown');
+});
+test('a partial registry must never replace a note',async()=>{
+ const calls=[];
+ const run=async(_b,args)=>{
+  calls.push(args[1]);
+  if(args[1]==='list')return '[{"id":"old","category":"SECURE_NOTE","title":"Registry"}]';
+  if(args[1]==='get')return JSON.stringify({id:'old',category:'SECURE_NOTE',title:'Registry',version:1,notesPlain:'a'.repeat(26)});
+  return '{}';
+ };
+ const r=await runTidy(run,{},[{kind:'note',vaultId:'v'.repeat(26),item:'Registry',text:'partial',expectedId:'old',expectedVersion:1}]);
+ assert.equal(r.results[0].ok,false);assert(!calls.includes('create'));assert(!calls.includes('delete'));
+});
+
+test('uncertain create is reconciled once and cleanup never deletes a near match',async()=>{
+ for(const mode of ['lost','duplicate','changed','cleanup-error','residue']){
+  let item,deleted=0,creates=0;
+  const run=async(_b,args)=>{
+   if(args[0]==='vault')return '[{"id":"v"}]';
+   if(args[1]==='template')return '{"category":"LOGIN","fields":[{"id":"username"},{"id":"password"}]}';
+   if(args[1]==='list')return JSON.stringify(!item?[]:mode==='duplicate'?[item,{...item,id:'second'}]:[item]);
+   if(args[1]==='create'){
+    creates++;
+    item={...templateOf(args),id:'first',vault:{id:'v'}};
+    if(mode==='changed')item.fields[1].value='different';
+    if(['lost','duplicate','changed'].includes(mode))throw new Error('synthetic-canary');
+    return '{"id":"first"}';
+   }
+   if(args[1]==='get')return JSON.stringify(item);
+   if(args[1]==='delete'){
+    deleted++;
+    if(mode==='cleanup-error')throw Error('synthetic-canary');
+    if(mode!=='residue')item=undefined;
+    return '';
+   }
+  };
+  await assert.rejects(probeServiceScope(run,{},'v'),e=>e.code==='probe-inconclusive'&&!e.message.includes('synthetic-canary'));
+  assert.equal(creates,1);assert.equal(deleted,['duplicate','changed'].includes(mode)?0:1);
+ }
+});
+test('op diagnostics are bounded, typed and never echoed',async t=>{
+ const {opJson}=await import('./dist/test/errors.js');
+ assert.throws(()=>opJson('synthetic-canary'),e=>e.kind==='invalid-json'&&!e.message.includes('synthetic-canary'));
+ await assert.rejects(runProcess('unused',[],{},undefined,AbortSignal.abort()),e=>e.kind==='cancelled');
+ const dir=await mkdtemp(join(tmpdir(),'example-op-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'example-cli');
+ await writeFile(file,'#!'+process.execPath+'\nconsole.error(process.env.DIAGNOSTIC);process.exit(1)',{mode:0o700});
+ const message='You do not have permission to perform this action';
+ for(const [text,kind] of [[message,'write-denied'],['synthetic-canary '+message,'exit'],[message+'\nsynthetic-canary','exit']])
+  await assert.rejects(runProcess(file,['item','create'],{DIAGNOSTIC:text}),e=>e.kind===kind&&!e.message.includes('synthetic-canary'));
+ const {createServer}=await import('node:net');
+ const socket=join(dir,'s');
+ let reply;
+ const server=createServer(client=>client.once('data',()=>client.end(JSON.stringify(reply))));
+ await new Promise(resolve=>server.listen(socket,resolve));
+ t.after(()=>server.close());
+ for(const [data,kind] of [[{code:124,error:'timeout'},'timeout'],[{code:2,error:'output-too-large'},'overflow'],
+  [{code:127,error:'spawn-failed'},'spawn'],[{code:-9},'signal'],[null,'broker-protocol'],
+  [{code:0,stdout:'synthetic-canary'},'broker-protocol'],[{code:1,error:'synthetic-canary'},'broker-protocol']]){
+  reply=data;
+  await assert.rejects(brokerRunner(socket)('op',[],{}),e=>e.kind===kind&&!e.message.includes('synthetic-canary'));
+ }
+});
+test('private templates reject redirected and writable runtime directories',async t=>{
+ const {symlink,chmod}=await import('node:fs/promises');
+ const dir=await mkdtemp(join(tmpdir(),'example-runtime-')),original=process.env.XDG_RUNTIME_DIR;
+ t.after(async()=>{if(original===undefined)delete process.env.XDG_RUNTIME_DIR;else process.env.XDG_RUNTIME_DIR=original;await rm(dir,{recursive:true,force:true});});
+ await symlink(dir,join(dir,'redirect'));
+ for(const path of [join(dir,'redirect'),dir,'relative']){
+  if(path===dir)await chmod(dir,0o777);
+  process.env.XDG_RUNTIME_DIR=path;
+  await assert.rejects(withTemplateFile('{}','linux',async()=>{}),e=>e.code==='template-directory');
+ }
+});
+test('read-back rejects duplicate IDs, wrong sections and incorrect values',async()=>{
+ const {storeFields}=await import('./dist/test/core.js');
+ const plan={category:'PASSWORD',fields:[{id:'password'},{id:'second',section:'custom'}]};
+ const values=['synthetic-first','synthetic-second'];
+ const base={id:'item',title:'Example',category:'PASSWORD',vault:{id:'v'},sections:[{id:'custom'}],fields:[{id:'password',value:values[0]},{id:'second',section:{id:'custom'},value:values[1]}]};
+ for(const mutate of [x=>x.fields.push(x.fields[1]),x=>x.fields[1].section.id='other',x=>x.fields[1].value='wrong',
+  x=>x.fields[0].id='other',x=>x.id='other',x=>x.vault.id='wrong',x=>x.category='LOGIN',x=>x.title='wrong']){
+  const item=structuredClone(base);mutate(item);
+  const run=async(_b,args)=>JSON.stringify(args[1]==='list'?[base]:item);
+  await assert.rejects(storeFields(run,{},'v','Example',plan,values),e=>e.code==='item-differs');
+ }
+});
+
+test('invalid or oversized provider inventories are incomplete',async()=>{
+ for(const data of ['synthetic-invalid','null','[null]',JSON.stringify(Array.from({length:201},(_,i)=>({id:'id'+i,name:'Example'})))]){
+  const run=async(_b,args)=>args[1]==='list'?data:JSON.stringify({id:args[2]});
+  const result=await overviewVaults(run,{},new Set());
+  assert.equal(result.vaultsTruncated,true);assert(result.vaults.length<=200);
+ }
+});
+test('registry archive waits for read-back and a fresh previous revision',async()=>{
+ const vault='v'.repeat(26),old='a'.repeat(26),fresh='b'.repeat(26);
+ const step={kind:'note',vaultId:vault,item:'Registry',text:'New '+vault,expectedId:old,expectedVersion:1};
+ for(const race of ['new','old']){
+  const items=[{id:old,vault:{id:vault},title:'Registry',version:1,category:'SECURE_NOTE',notesPlain:vault}];
+  let deleted=false;
+  const run=async(_b,args)=>{
+   if(args[0]==='vault')return JSON.stringify([{id:vault,name:'Example'}]);
+   if(args[1]==='list')return JSON.stringify(items);
+   if(args[1]==='get')return JSON.stringify(items.find(x=>x.id===args[2]));
+   if(args[1]==='create'){
+    items.push({...items[0],id:fresh,notesPlain:race==='new'?'wrong':step.text});
+    if(race==='old')items[0].version++;
+    return JSON.stringify({id:fresh});
+   }
+   if(args[1]==='delete')deleted=true;
+   return '';
+  };
+  const report=await runTidy(run,{},[step]);
+  assert.equal(items.length,2);assert.equal(report.results[0].ok,false);assert.equal(deleted,false);
+ }
+});
+
+test('host service check uses the scoped token and fixed command set',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'example-health-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const binary=join(directory,'synthetic-cli');
+ await writeFile(binary,'#!'+process.execPath+'\n'+`
+ const args=process.argv.slice(2);
+ if(process.env.OP_SERVICE_ACCOUNT_TOKEN!=='synthetic-canary'||process.env.OP_BIOMETRIC_UNLOCK_ENABLED!=='false')process.exit(1);
+ if(args.join(' ')==='vault get example-vault --format=json --cache=false')console.log('{"id":"example-vault"}');
+ else if(args.join(' ')==='service-account ratelimit --format=human-readable'){
+   console.log('TYPE ACTION LIMIT USED REMAINING RESET');
+   console.log('token read 20 1 19 10 minutes from now');
+   console.log('token write 10 0 10 N/A');
+   console.log('account read_write 100 1 99 5 hours from now');
+ }else process.exit(2);
+ `,{mode:0o700});
+ const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
+ const request={route:{...route,opBinary:binary,tokenEnvironment:undefined,tokenSetting:'projectServiceAccounts'},serviceAccountToken:'synthetic-canary'};
+ const report=await h.experimental_call('serviceHealth',{...request,budget:2});
+ assert.equal(report.available,true);assert.equal(report.limits[0].remaining,19);
+ assert.equal(report.calls,2);assert(!JSON.stringify(report).includes('synthetic-canary'));
+ await assert.rejects(h.experimental_call('serviceHealth',{...request,budget:3}));
 });

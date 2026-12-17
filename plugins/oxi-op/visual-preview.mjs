@@ -8,7 +8,7 @@ import {loadPluginApp} from '@get-bb/plugin-sdk/testing/app';
 const {CredentialForm: component} = await import('./dist/test/app.js');
 const output = process.argv[2] ?? 'dist/form-preview';
 mkdirSync(output, {recursive: true});
-for (const mode of ['store', 'approve']) {
+for (const mode of ['store','multiple','note','approve']) {
   const payload = {
     mode, title: 'Example server access', username: 'example-user',
     profile: 'admin', projectId: 'example-project', threadId: 'example-thread',
@@ -18,6 +18,10 @@ for (const mode of ['store', 'approve']) {
     purpose: mode === 'store' ? 'Сохранить доступ к серверу' : 'Настроить сервер',
     secrets: mode === 'store' ? [{item: 'Example server access', field: 'Пароль'}] : [{variable: 'EXAMPLE_PASSWORD', item: 'Example server access', field: 'Пароль', reference: 'op://example-vault/example-server/password'}],
   };
+  if(mode==='multiple'||mode==='note')Object.assign(payload,{
+    mode:'store',category:mode==='note'?'SECURE_NOTE':'API_CREDENTIAL',secrets:[],
+    fields:mode==='note'?[{id:'notesPlain'}]:[{id:'credential'},{id:'secondKey',section:'Recovery'}],
+  });
   const body = renderToStaticMarkup(React.createElement(component, {
     interaction: {payload}, submit: async () => {}, cancel: () => {},
   }));

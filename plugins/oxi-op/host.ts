@@ -1,9 +1,11 @@
+import {registryInventory} from './registry.js';
+import {matchesItem,loginPlan} from './intake.js';
 import {runTaskProcess} from './task-process.js';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { randomUUID } from 'node:crypto';
 import { contract, storeFailureCode, type Route } from './contract.js';
-import { CodedError, errorCode } from './errors.js';
-import { runProcess, runOwnedProcess, brokerRunner, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences } from './core.js';
+import { CodedError, errorCode, opJson } from './errors.js';
+import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences } from './core.js';
 const pending = new Set<string>();
 // Owner-approved (desktop) op calls go through the OXI Op broker service when the route names
 // one, so macOS and 1Password authorise one long-lived service instead of each call.
@@ -53,7 +55,7 @@ export default experimental_defineHostEntry({ contract, handlers: {
         },
         describeScope: async ({opBinary, serviceAccountToken}, ctx) => {
             if (ctx.signal.aborted) throw new Error('Operation cancelled');
-            const vaults = JSON.parse(await runProcess(opBinary, ['vault', 'list', '--format=json'], serviceEnvironment(serviceAccountToken), undefined, ctx.signal));
+            const vaults = opJson(await runProcess(opBinary, ['vault', 'list', '--format=json'], serviceEnvironment(serviceAccountToken), undefined, ctx.signal));
             if (!Array.isArray(vaults) || vaults.length > 20) throw new CodedError('scope-differs', 'Service account scope differs from the automation vault');
             return {vaults: vaults.map((v: {id: unknown; name: unknown}) => ({id: String(v.id), name: String(v.name)}))};
         },
@@ -61,10 +63,15 @@ export default experimental_defineHostEntry({ contract, handlers: {
             if (route.authentication !== 'service-account') throw new Error('Self-test cleanup requires a service account');
             const env = await environment(route, ctx.signal, serviceAccountToken);
             const op = async (args: string[]) => runOp(route)(route.opBinary, args, env, undefined, ctx.signal);
-            const items = JSON.parse(await op(['item', 'list', '--vault', route.vaultId, '--format=json'])).filter((x: {title: string}) => x.title === title);
+            const items = opJson(await op(['item', 'list', '--vault', route.vaultId, '--format=json'])).filter((x: {title: string}) => x.title === title);
             for (const item of items) await op(['item', 'delete', item.id, '--vault', route.vaultId]);
-            if (JSON.parse(await op(['item', 'list', '--vault', route.vaultId, '--format=json'])).some((x: {title: string}) => x.title === title)) throw new Error('Self-test cleanup could not be confirmed');
+            if (opJson(await op(['item', 'list', '--vault', route.vaultId, '--format=json'])).some((x: {title: string}) => x.title === title)) throw new Error('Self-test cleanup could not be confirmed');
             return {deleted: items.length};
+        },
+        serviceHealth: async ({route,serviceAccountToken,budget},ctx)=>{
+            if (route.authentication!=='service-account') throw new CodedError('invalid-profile','Service account required');
+            const runner:typeof runProcess=(_,args,env,input,signal)=>runProcess(route.opBinary,args,env,input,signal);
+            return serviceHealth(runner,await environment(route,ctx.signal,serviceAccountToken),route.vaultId,budget,ctx.signal);
         },
         probeScope: async ({route, serviceAccountToken}, ctx) => {
             if (route.authentication !== 'service-account') throw new Error('Scope probes require a service account');
@@ -76,10 +83,10 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
             const env = await environment(route, ctx.signal);
             // The card names the vault; it must really be that vault.
-            const vault = JSON.parse(await runner('op', ['vault', 'get', route.vaultId, '--format=json'], env, undefined, ctx.signal));
+            const vault = opJson(await runner('op', ['vault', 'get', route.vaultId, '--format=json'], env, undefined, ctx.signal));
             if (vault.id !== route.vaultId || vault.name !== route.vaultLabel) throw new CodedError('vault-identity', 'The target vault name differs from the one shown on the card');
             if (mode === 'import') return importFiles(runner, env, route.vaultId, entries, ctx.signal);
-            const items = JSON.parse((await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env, undefined, ctx.signal)).trim() || '[]') as {id: string; title: string}[];
+            const items = opJson((await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env, undefined, ctx.signal)).trim() || '[]') as {id: string; title: string}[];
             const resolved = entries.map(e => ({...e, itemId: items.filter(x => x.title === e.title).length === 1 ? items.find(x => x.title === e.title)!.id : ''}));
             const missing = resolved.filter(e => !e.itemId).map(e => ({file: e.file, state: 'failed', code: 'item-not-found'}));
             const done = await replaceWithReferences(runner, env, route.vaultId, resolved.filter(e => e.itemId), ctx.signal, archiveDir);
@@ -113,9 +120,8 @@ export default experimental_defineHostEntry({ contract, handlers: {
             let registryRead = !registryTitle;
             if (registryTitle) {
                 try {
-                    const registry = JSON.parse(await runner('op', ['item', 'get', registryTitle, '--vault', route.vaultId, '--format=json', '--reveal'], env, undefined, ctx.signal));
-                    const notes = String(registry.notesPlain ?? '') + '\n' + (registry.fields ?? []).filter((x: {id: string}) => x.id === 'notesPlain').map((x: {value: string}) => x.value).join('\n');
-                    for (const id of notes.match(/\b[a-z2-7]{26}\b/g) ?? []) ids.add(id);
+                    const inventory=await registryInventory(args=>runner('op',args,env,undefined,ctx.signal),route.vaultId,registryTitle);
+                    for (const vault of inventory.vaults) ids.add(vault.id);
                     registryRead = true;
                 } catch {}
             }
@@ -125,11 +131,7 @@ export default experimental_defineHostEntry({ contract, handlers: {
             if (route.authentication !== 'desktop') throw new Error('Registry inventory requires explicit owner desktop access');
             const env = await environment(route, ctx.signal);
             const args = ['--account', route.accountId!];
-            const registry = JSON.parse(await runOp(route)(route.opBinary, [...args, 'item', 'get', registryTitle, '--vault', route.vaultId, '--format=json', '--reveal'], env, undefined, ctx.signal));
-            const notes = String(registry.notesPlain ?? '') + '\n' + (registry.fields ?? []).filter((x: {id: string}) => x.id === 'notesPlain').map((x: {value: string}) => x.value).join('\n');
-            const ids = new Set(notes.match(/\b[a-z2-7]{26}\b/g) ?? []);
-            const vaults = JSON.parse(await runOp(route)(route.opBinary, [...args, 'vault', 'list', '--format=json'], env, undefined, ctx.signal));
-            return {vaults: vaults.filter((x: {id: string}) => ids.has(x.id)).map((x: {id: string; name: string}) => ({id: x.id, name: x.name}))};
+            return registryInventory(command=>runOp(route)(route.opBinary,[...args,...command],env,undefined,ctx.signal),route.vaultId,registryTitle);
         },
         verify: async ({route, serviceAccountToken}, ctx) => {
             const env = await environment(route, ctx.signal, serviceAccountToken);
@@ -147,16 +149,15 @@ export default experimental_defineHostEntry({ contract, handlers: {
                 throw error;
             } finally {
                 // Recover an uncertain create, but remove only our exact synthetic item.
-                const items = JSON.parse(await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env));
+                const items = opJson(await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env));
                 const matches = items.filter((item: {title: string}) => item.title === title);
                 if (matches.length === 0 && !itemId) throw failure ?? new CodedError('verify-not-created', 'Verification did not create an item; no cleanup needed');
                 if (matches.length !== 1) throw new CodedError('verify-cleanup-review', 'Verification cleanup needs owner review: ' + title);
                 const candidate = matches[0].id;
-                const stored = JSON.parse(await runner('op', ['item', 'get', candidate, '--vault', route.vaultId, '--format=json', '--reveal'], env));
-                const fields = new Map(stored.fields.map((field: {label: string; value: string}) => [field.label, field.value]));
-                if (stored.title !== title || fields.get('username') !== username || fields.get('password') !== password || (itemId && itemId !== candidate)) throw new CodedError('verify-differs', 'Verification item differs; cleanup declined: ' + title);
+                const stored = opJson(await runner('op', ['item', 'get', candidate, '--vault', route.vaultId, '--format=json', '--reveal'], env));
+                if (!matchesItem(stored,route.vaultId,candidate,title,loginPlan,[username,password]) || (itemId && itemId!==candidate)) throw new CodedError('verify-differs', 'Verification item differs; cleanup declined: ' + title);
                 await runner('op', ['item', 'delete', candidate, '--vault', route.vaultId], env);
-                const remaining = JSON.parse(await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env));
+                const remaining = opJson(await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env));
                 if (remaining.some((item: {id: string}) => item.id === candidate)) throw new CodedError('verify-cleanup-unconfirmed', 'Verification cleanup could not be confirmed');
             }
             return {verified: true as const, cleaned: true as const};
@@ -165,7 +166,7 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const env = await environment(route, ctx.signal, serviceAccountToken);
             const result = await runOp(route)(route.opBinary, [...(route.authentication === 'desktop' ? ['--account', route.accountId!] : []), 'vault', 'get', route.vaultId, '--format=json'], env, undefined, ctx.signal);
             try {
-                if (JSON.parse(result).id !== route.vaultId)
+                if (opJson(result).id !== route.vaultId)
                     throw new Error();
             }
             catch {
@@ -173,18 +174,23 @@ export default experimental_defineHostEntry({ contract, handlers: {
             }
             return { authorized: true as const };
         },
-        store: async ({ route, title, username, password, serviceAccountToken }, ctx) => {
+        store: async (request, ctx) => {
+            const {route,title,serviceAccountToken}=request;
             const key = route.vaultId + '\0' + title;
             if (pending.has(key))
                 return {failed:true as const,code:'store-in-progress' as const};
             pending.add(key);
             const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, route.authentication === 'desktop' ? ['--account', route.accountId!, ...args] : args, env, input, signal);
             try {
-                return await storeCredential(runner, await environment(route, ctx.signal, serviceAccountToken), route.vaultId, title, username, password, ctx.signal);
+                const env=await environment(route,ctx.signal,serviceAccountToken);
+                return 'values' in request
+                    ? await storeFields(runner,env,route.vaultId,title,request,request.values,ctx.signal)
+                    : await storeCredential(runner,env,route.vaultId,title,request.username,request.password,ctx.signal);
             }
             catch(error) {
                 const parsed=storeFailureCode.safeParse(errorCode(error));
-                return {failed:true as const,code:ctx.signal.aborted?'store-cancelled' as const:parsed.success?parsed.data:'store-host-failed' as const};
+                const reason=error instanceof CodedError ? error.reason : undefined;
+                return {failed:true as const,...(reason ? {reason}:{}),code:ctx.signal.aborted?'store-cancelled' as const:parsed.success?parsed.data:'store-host-failed' as const};
             }
             finally {
                 pending.delete(key);

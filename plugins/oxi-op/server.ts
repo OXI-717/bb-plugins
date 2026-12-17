@@ -1,8 +1,9 @@
+import {formSubmission,planShape,privateValue,validPlan,type Plan} from './intake.js';
 import { defineCli, cliCommand, defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import {taskContract,assignmentSchema} from './task-contract.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { CodedError, errorCode } from './errors.js';
+import { CodedError, errorCode, opReason } from './errors.js';
 import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, type Route } from './contract.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
@@ -84,7 +85,7 @@ export default function plugin(bb: BbPluginApi) {
     // BB resumes an idle agent for a fulfilled tool result, including a reported failure.
     const toolOutcome = async (work: () => Promise<string>) => {
         try {return await work();}
-        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
+        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
     };
     const accessFor = async (projectId: string, profile: string) => {
         const values = await settings.get();
@@ -167,7 +168,7 @@ export default function plugin(bb: BbPluginApi) {
             hostLabel: machine.status === 'fulfilled' && machine.value.id === route.hostId ? machine.value.name : route.hostLabel ?? 'Название машины недоступно',
         };
     }
-    async function store(title: string, username: string, profile: string, ctx: OperationContext) {
+    async function store(title: string, username: string, profile: string, ctx: OperationContext, plan?:Plan) {
         const configured = await accessFor(ctx.projectId, profile);
         return journal.run('store', profile, ctx, async progress => {
         const route = await target(configured.route, ctx);
@@ -175,20 +176,40 @@ export default function plugin(bb: BbPluginApi) {
         await requireCredentialHost(route,ctx);
         const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
         await progress('awaiting-approval');
-        const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: intakeTimeoutMs, title: 'Сохранить пароль: ' + title, payload: { mode: 'store', title, username, profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', purpose: 'Создать запись и проверить сохранённый пароль', secrets: [{field: 'password', item: title}] }, describeSubmission: () => ({ title: 'Credential submitted (value omitted)' }) }, { signal: ctx.signal }, progress);
+        const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: intakeTimeoutMs, title: (plan?'Сохранить запись: ':'Сохранить пароль: ') + title, payload: { mode: 'store', title, ...(plan ? structuredClone(plan) : {username}), profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', purpose: plan?'Создать запись и проверить все поля':'Создать запись и проверить сохранённый пароль', secrets: plan?[]:[{field: 'password', item: title}] }, describeSubmission: () => ({ title: 'Credential submitted (value omitted)' }) }, { signal: ctx.signal }, progress);
         if (result.outcome !== 'submitted')
             return cancelledOutcome(result);
         await progress('awaiting-approval',true);
-        const parsedValue = z.object({ password: z.string().min(1).max(16000) }).strict().safeParse(result.value);
-        if(!parsedValue.success)throw new CodedError('store-invalid-submission','Submitted credential form is invalid');
-        const value=parsedValue.data;
+        const invalid = new CodedError('store-invalid-submission','Submitted credential form is invalid');
+        const submission = () => {
+            if (plan) {
+                const parsed=formSubmission.safeParse(result.value);
+                if (!parsed.success || parsed.data.values.length!==plan.fields.length || parsed.data.category!==plan.category ||
+                    JSON.stringify(parsed.data.fields)!==JSON.stringify(plan.fields)) throw invalid;
+                return {...plan,values:parsed.data.values};
+            }
+            const parsed=z.object({password:privateValue}).strict().safeParse(result.value);
+            if (!parsed.success) throw invalid;
+            return {username,password:parsed.data.password};
+        };
+        const value=submission();
         await requireCredentialHost(route,ctx);
         await progress('running', true);
         let stored;
-        try {stored=await host.call('store', { ...access, title, username, password: value.password }, { hostId: credentialHost(route), signal: ctx.signal });}
+        try {
+            const current=await accessFor(ctx.projectId,profile);
+            if (JSON.stringify(current)!==JSON.stringify(configured)) throw new Error();
+            stored=await host.call('store',{...access,title,...value},{hostId:credentialHost(route),signal:ctx.signal});
+        }
         catch(error) {const parsed=storeFailureCode.safeParse(errorCode(error));throw new CodedError(parsed.success?parsed.data:'store-host-failed','Credential storage did not complete; inspect history before retrying');}
-        if ('failed' in stored) throw new CodedError(stored.code,'Credential storage did not complete; inspect history before retrying');
-        return JSON.stringify(stored);
+        if ('failed' in stored) {
+            const code=storeFailureCode.safeParse(stored.code);
+            throw new CodedError(code.success?code.data:'store-host-failed','Credential storage did not complete',stored.reason);
+        }
+        const values='values' in value ? value.values : [value.password];
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(stored.itemId) || values.includes(stored.itemId) || stored.verified!==true)
+            throw new CodedError('store-invalid-response','Invalid receipt');
+        return JSON.stringify({itemId:stored.itemId,verified:true});
         }, title);
     }
     let connecting = false;
@@ -324,10 +345,14 @@ export default function plugin(bb: BbPluginApi) {
                 }
                 setStage('probe-reader');
                 const readerScope = await host.call('probeScope', {route: reader, serviceAccountToken: tokens.get('routine')!}, {hostId: executionHostId, signal: ctx.signal});
+                if (readerScope.vaultIds.length!==1 || readerScope.vaultIds[0]!==reader.vaultId ||
+                    (!readerScope.writable && readerScope.writeFailure!=='permission-denied'))
+                    throw new ProbeFailure('probe-inconclusive');
+                if (readerScope.writable) throw new CodedError('reader-can-write','Reader can write');
                 setStage('probe-intake');
                 const intakeScope = await host.call('probeScope', {route: intake, serviceAccountToken: tokens.get('intake')!}, {hostId: executionHostId, signal: ctx.signal});
-                if (readerScope.writable) throw new CodedError('reader-can-write', 'Issued permissions differ from the approved scope: reader can write');
-                if (!intakeScope.writable) throw new ProbeFailure('intake-' + (intakeScope.writeFailure ?? 'unknown'));
+                if (intakeScope.vaultIds.length!==1 || intakeScope.vaultIds[0]!==intake.vaultId) throw new ProbeFailure('probe-inconclusive');
+                if (!intakeScope.writable) throw new ProbeFailure(intakeScope.writeFailure==='permission-denied'?'intake-permission-denied':'probe-inconclusive');
                 setStage('verify-intake');
                 await host.call('verify', {route: intake, serviceAccountToken: tokens.get('intake')!}, {hostId: executionHostId, signal: ctx.signal});
                 setStage('save-routes');
@@ -410,7 +435,11 @@ export default function plugin(bb: BbPluginApi) {
     async function overview(profile: string, registryTitle: string | undefined, ctx: OperationContext) {
         const {route: configured} = await accessFor(ctx.projectId, profile);
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Vault overview requires approved owner desktop access');
-        const routes = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+        const revision=(await settings.get()).routes;
+        const routes=z.array(routeSchema).parse(JSON.parse(revision));
+        const sameAccount=(r:Route)=>r.authentication==='desktop' && r.accountId===configured.accountId;
+        const current=async()=>revision===(await settings.get()).routes &&
+            JSON.stringify(resolveRoute(routes,ctx.projectId,profile))===JSON.stringify(configured);
         const names = new Map<string, string>();
         for (const projectId of new Set(routes.map(r => r.projectId))) {
             try {names.set(projectId, (await bb.sdk.projects.get({projectId, signal: ctx.signal})).name);} catch {names.set(projectId, projectId);}
@@ -426,14 +455,27 @@ export default function plugin(bb: BbPluginApi) {
             await requireCredentialHost(route, ctx);
             await progress('running', true);
             const usedBy = new Map<string, string[]>();
+            // Count all configured references when deciding whether a vault is unused.
+            // Only account-bound desktop routes may authorize additional metadata reads.
+            const scopedIds=new Set(routes.filter(sameAccount).map(r=>r.vaultId));
             for (const r of routes) usedBy.set(r.vaultId, [...(usedBy.get(r.vaultId) ?? []), (names.get(r.projectId) ?? r.projectId) + ' / ' + r.profile]);
-            const map = await host.call('overview', {route, serviceVaultIds: [...usedBy.keys()], ...(registryTitle ? {registryTitle} : {})}, {hostId: credentialHost(route), signal: ctx.signal});
+            const unknown={vaults:[],vaultTotal:0,vaultsTruncated:true,registryRead:false};
+            const map = !await current() ? unknown :
+                await host.call('overview', {route, serviceVaultIds: [...scopedIds].slice(0,200), ...(registryTitle ? {registryTitle} : {})}, {hostId: credentialHost(route), signal: ctx.signal})
+                    .catch(error=>{if(ctx.signal?.aborted) throw error;return unknown;});
             const titles = new Map<string, string[]>();
             for (const vault of map.vaults) for (const item of vault.items ?? []) titles.set(item.title, [...(titles.get(item.title) ?? []), vault.name]);
             const vaults = map.vaults.map(v => ({...v, markerProject: v.marker ? names.get(v.marker) ?? v.marker : undefined, usedBy: usedBy.get(v.id) ?? [], itemCount: v.itemTotal}));
             // Repeats are found among listed items only; a truncated vault says so explicitly.
-            const findings = doctorFindings(routes, vaults, names);
-            const report = {findings, complete: map.registryRead && !map.vaultsTruncated && !vaults.some(v => v.itemsTruncated || v.error), registryRead: map.registryRead, vaultTotal: map.vaultTotal, vaultsTruncated: map.vaultsTruncated, unreadableVaults: vaults.filter(v => v.error).map(v => ({name: v.name, error: v.error})), vaults, repeatedTitles: [...titles].filter(([, where]) => where.length > 1).map(([title, where]) => ({title, vaults: where})), emptyServiceVaults: vaults.filter(v => v.service && v.itemCount === 0).map(v => v.name), unusedServiceVaults: vaults.filter(v => v.service && v.usedBy.length === 0).map(v => v.name)};
+            // A desktop list only proves visibility. It cannot certify deletion.
+            const fresh=await current();
+            const valid=fresh && !map.vaultsTruncated && map.vaultTotal===vaults.length && vaults.length<=200 &&
+                scopedIds.size<=200 && new Set(vaults.map(v=>v.id)).size===vaults.length &&
+                vaults.every(v=>v.id.trim() && v.name.trim());
+            const verified=routes.filter(r=>valid && sameAccount(r) && vaults.some(v=>v.id===r.vaultId && v.service && !v.error));
+            const findings=doctorFindings(verified, valid?vaults:[], names);
+            for (const r of routes) if (!verified.includes(r)) findings.push({code:'route-unverified',route:(names.get(r.projectId)??r.projectId)+' / '+r.profile});
+            const report = {findings, complete: valid && verified.length===routes.length && map.registryRead && !vaults.some(v => v.itemsTruncated || v.error), registryRead: map.registryRead, vaultTotal: map.vaultTotal, vaultsTruncated: map.vaultsTruncated, unreadableVaults: vaults.filter(v => v.error).map(v => ({name: v.name, error: v.error})), vaults, repeatedTitles: [...titles].filter(([, where]) => where.length > 1).map(([title, where]) => ({title, vaults: where})), emptyServiceVaults: vaults.filter(v => v.service && v.itemCount === 0).map(v => v.name), unusedServiceVaults: vaults.filter(v => valid && v.service && v.usedBy.length === 0).map(v => v.name)};
             return JSON.stringify({at: new Date().toISOString(), ...report});
         }, 'Обзор сейфов');
     }
@@ -464,6 +506,8 @@ export default function plugin(bb: BbPluginApi) {
             await progress('awaiting-approval', true);
             // Routes may have changed while the card waited; check again right before acting.
             const current = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+            if (steps.some(step=>step.kind==='note') && JSON.stringify(routes)!==JSON.stringify(current))
+                throw new CodedError('registry-unverified','Routes changed during approval');
             for (const step of steps) if (step.kind === 'delete-vault' && current.some(r => r.vaultId === step.vaultId)) throw new CodedError('vault-in-use', 'A route now uses this vault; nothing was changed');
             await requireCredentialHost(route, ctx);
             await progress('running', true);
@@ -475,10 +519,8 @@ export default function plugin(bb: BbPluginApi) {
     // '<Project> — Automation' vault per project, plus the service registry vault.
     function doctorFindings(routes: Route[], vaults: {id: string; name: string; service: boolean; itemCount?: number; usedBy: string[]; markerProject?: string}[], names: Map<string, string>) {
         const findings: {code: string; vault?: string; route?: string}[] = [];
-        const ids = new Set(vaults.map(v => v.id));
         const routeName = (r: Route) => (names.get(r.projectId) ?? r.projectId) + ' / ' + r.profile;
         for (const r of routes) {
-            if (!ids.has(r.vaultId)) findings.push({code: 'route-missing-vault', route: routeName(r)});
             if (r.authentication === 'desktop' && r.credentialHostId && !r.desktopHosts) findings.push({code: 'route-single-owner-machine', route: routeName(r)});
             const owner = routes.find(o => o.vaultId === r.vaultId && o.profile === 'default');
             if (owner && owner.projectId !== r.projectId) findings.push({code: 'route-uses-other-project-vault', route: routeName(r), vault: r.vaultLabel ?? r.vaultId});
@@ -542,7 +584,14 @@ export default function plugin(bb: BbPluginApi) {
         }, mode === 'import' ? 'Перенос ключей в 1Password' : 'Очистка после переноса');
     }
     const profileParameter = z.string().min(1).max(80).default('default');
-    bb.agents.registerTool({ name: 'oxi_op_store', description: 'Request a credential in a private BB form and save it to the current project vault and configured access profile. Passwords must never be supplied in tool arguments. Missing routing requires project setup; never fall back to Keychain, chat or shell password commands.', parameters: z.object({ title: z.string().min(1).max(160), username: z.string().max(200).default(''), profile: profileParameter }).strict(), execute: ({ title, username, profile }, ctx) => toolOutcome(() => store(title, username, profile, ctx)) });
+    bb.agents.registerTool({
+        name:'oxi_op_store',
+        description:'Save through a private BB form. Never supply values in tool arguments. Use public title and field IDs only. For LOGIN use password and optional username, API_CREDENTIAL credential, PASSWORD password, SECURE_NOTE notesPlain. Additional fields need a section ID. Omit category and fields for legacy Login with optional public username.',
+        parameters:z.object({title:z.string().min(1).max(160), username:z.string().max(200).optional(), profile:profileParameter,
+            category:z.union([planShape.category,z.literal('Login').transform(()=>'LOGIN' as const)]).optional(), fields:planShape.fields.optional()}).strict()
+            .refine(x=>x.category && x.fields ? x.username===undefined && validPlan({category:x.category,fields:x.fields}) : !x.category && !x.fields),
+        execute:({title,username,profile,category,fields},ctx)=>toolOutcome(()=>store(title,username??'',profile,ctx,category&&fields?{category,fields}:undefined)),
+    });
     async function runConfigured(operation: string, profile: string, ctx: OperationContext) {
             const configuredAccess = await accessFor(ctx.projectId, profile);
             const route = await target(configuredAccess.route, ctx);
@@ -719,6 +768,35 @@ export default function plugin(bb: BbPluginApi) {
     }
     bb.cli.register(defineCli({ name: 'oxi-op', summary: 'Project-scoped 1Password operations', commands: {
             'approval-test':cliCommand({summary:'Diagnose two sequential approval cards without credentials or commands',options:{profile:{type:'string',description:'Configured same-project profile for labels only',default:'default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await approvalTest(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
+            'service-health':cliCommand({
+                summary:'Check one service profile with a fixed CLI call budget',
+                options:{profile:{type:'string',description:'Service profile',default:'routine'},
+                    budget:{type:'string',description:'1 for vault access, 2 to include rate limits',required:true}},
+                async run(input,ctx){
+                    if (!ctx.projectId || !ctx.threadId) throw new Error('Run from a BB thread');
+                    const budget=z.enum(['1','2']).parse(input.options.budget)==='1'?1:2;
+                    const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};
+                    const configured=await accessFor(ctx.projectId,input.options.profile);
+                    if (configured.route.authentication!=='service-account') throw new Error('Service account required');
+                    const route=await target(configured.route,context);
+                    await requireCredentialHost(route,context);
+                    if (route.requireApproval) {
+                        const decision=await bb.ui.requestInput({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,
+                            title:'Проверить служебный аккаунт',payload:{mode:'approve',title:'Проверка доступа',projectId:ctx.projectId,threadId:ctx.threadId,
+                            ...await displayContext(route,context),hostId:route.hostId,profile:route.profile,label:route.label??route.profile,
+                            vaultId:route.vaultId,vaultLabel:route.vaultLabel??route.vaultId,secrets:[],
+                            purpose:budget===1?'Проверить доступ к сейфу одним вызовом CLI':'Проверить доступ и лимиты двумя вызовами CLI'},
+                            describeSubmission:()=>({title:'Service check approved'})},{signal:ctx.signal});
+                        if (decision.outcome!=='submitted' || !z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success)
+                            return {exitCode:1,stdout:cancelledOutcome(decision)};
+                    }
+                    if (JSON.stringify(await accessFor(ctx.projectId,input.options.profile))!==JSON.stringify(configured))
+                        throw new CodedError('routes-changed','Service profile changed');
+                    const report=await host.call('serviceHealth',{...configured,route,budget},{hostId:route.hostId,signal:ctx.signal})
+                        .catch(()=>{throw new CodedError('health-unverified','Service check unavailable');});
+                    return {exitCode:0,stdout:JSON.stringify({at:new Date().toISOString(),budget,...report})};
+                },
+            }),
             diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile))};}}),
             automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=sessionHostsSchema.parse(JSON.parse(input.options['session-hosts']));const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/).parse(input.options['expires-in'])}));}}),
             keys:cliCommand({summary:'List agent key titles and field names for this project; never values',options:{profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await listAgentKeys(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
