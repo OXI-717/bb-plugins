@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.142
+
+- **Migration required for monitors:** before upgrading, switch to `management execute --request-stdin` with a renewed `read` grant and `status --read-only --monitor --json` to keep the five-field v1 response. See [management access](docs/management-access.md) for grant rotation and restart handling (#421).
+- Read-only status and readiness now require a verified thread project by default. They report the project scope and restrict accounts and quota data to that project. Status includes effective roles and only the project's native leases. Use an operator grant for cross-project reads, including `--all-projects` (#421).
+- Native requests no longer join expired Guard checks after a delay. A validated V4 timeout returns a retryable 503 without another enrollment lookup. Other unconfirmed responses still require verification (#420).
+
 ## 0.4.141
 
 - Cursor keeps the last confirmed quota during refresh without extending its expiry or billing cycle. A failed usage check invalidates the corresponding evidence, and a late response cannot overwrite a newer observation (#416).

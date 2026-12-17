@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-oxi-thread-list",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "license": "MIT",
