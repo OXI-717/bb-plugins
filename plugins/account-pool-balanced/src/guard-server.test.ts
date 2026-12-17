@@ -82,6 +82,39 @@ it('does not advance a late aborted host lookup into a Guard RPC',async()=>{
   expect(a.decision).toHaveBeenCalledTimes(1);expect(JSON.stringify(events)).toBe(recorded);
  }finally{vi.useRealTimers();}
 });
+it('aborts a shared host recheck at the original deadline, not a new stage deadline',async()=>{
+ vi.useFakeTimers();
+ try {
+  const a=access(),signals:AbortSignal[]=[];
+  let deciding!:()=>void,release!:()=>void,started!:()=>void;
+  const rpc=new Promise<void>(resolve=>{deciding=resolve;});
+  const rechecking=new Promise<void>(resolve=>{started=resolve;});
+  vi.mocked(a.serverHost).mockResolvedValueOnce(host).mockImplementationOnce(signal=>{
+   signals.push(signal);
+   return new Promise(resolve=>{release=()=>resolve(host);started();});
+  });
+  vi.mocked(a.decision).mockImplementationOnce(async(_host,_provider,signal)=>{
+   signals.push(signal);
+   deciding();
+   return new Promise(resolve=>setTimeout(()=>resolve(direct),3000));
+  });
+  const events:GuardDiagnostic[]=[];
+  const check=createGuardNetworkCheck(serverGuardRead(a),4000,e=>events.push(e));
+  const result=check('cursor');
+  await rpc;
+  await vi.advanceTimersByTimeAsync(3000);
+  await rechecking;
+  expect(signals).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(signals.every(signal=>!signal.aborted)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(signals.every(signal=>signal.aborted)).toBe(true);
+  release();
+  expect(await result).toBe('direct');
+  expect(events).toMatchObject([{attempt:1,stage:'server-host-recheck',outcome:'timeout',durationMs:4000},{attempt:2,outcome:'direct'}]);
+ } finally {vi.useRealTimers();}
+});
+
 it('denies migration during the RPC and never logs arbitrary error data',async()=>{
  const a=access();vi.mocked(a.serverHost).mockResolvedValueOnce(host).mockResolvedValueOnce('host_different');
  const events:GuardDiagnostic[]=[];
