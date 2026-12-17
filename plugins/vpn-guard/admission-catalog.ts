@@ -41,7 +41,9 @@ type Request={
 // It has to prove the same active, enrolled host within the original deadline.
 export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
   const options={lifetime,extendDeadline:true};
-  const lists=sharedFlight<'catalog',Machine[]>((_key,signal)=>api.list({signal}),options);
+  // Only staggered list reads get the longer join window. Point lookups
+  // and VPN evidence keep the narrower default. No settled value is reused.
+  const lists=sharedFlight<'catalog',Machine[]>((_key,signal)=>api.list({signal}),{...options,joinWindowMs:1000});
   const lookups=sharedFlight<string,Machine>(async(hostId,signal)=>{
     // Coalesce callers whose delay timers fired together, even for an SDK
     // implementation that resolves get() during the very next microtask.

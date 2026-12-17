@@ -23,7 +23,7 @@ export const guardStageSchema=z.enum(['permission','server-host','guard-rpc','se
 export type GuardStage=z.infer<typeof guardStageSchema>;
 /** Diagnostics a read may attach. Never consulted for admission. */
 export interface GuardReadDetail {guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler'}
-export interface GuardReadTrace {checkId:string;attempt:1|2;stage:(value:GuardStage)=>void;host:(value:string)=>void;detail?:(value:GuardReadDetail)=>void;}
+export interface GuardReadTrace {checkId:string;attempt:1|2;stage:(value:GuardStage)=>void;host:(value:string)=>void;detail?:(value:GuardReadDetail)=>void;checkDeadline?:()=>void;}
 export interface GuardDiagnostic {
   checkId:string;provider:PoolProvider;attempt:1|2;stage:GuardStage;hostId:string|null;
   outcome:'allowed'|'direct'|'blocked'|'timeout'|'invalid_decision'|'rpc_failed';
@@ -35,7 +35,7 @@ export type GuardRead=(provider:PoolProvider,signal:AbortSignal,trace:GuardReadT
 // Budget is per fresh read. A timeout permits one more read, never an upstream replay.
 export const GUARD_CHECK_TIMEOUT_MS=4000;
 export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIMEOUT_MS,observe?:(event:GuardDiagnostic)=>void,mode?:'native') {
-  const pending=new Map<PoolProvider,Promise<void|'direct'>>();
+  const pending=new Map<PoolProvider,{result:Promise<void|'direct'>;joinUntil:number}>();
   const check=async(provider:PoolProvider)=>{
     const checkId=randomUUID();
     const checkOnce=async(attempt:1|2)=>{
@@ -47,7 +47,14 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
       let detail:GuardReadDetail={};
       let timer:ReturnType<typeof setTimeout>|undefined;
       const controller=new AbortController();let timedOut=false,finished=false;
-      const trace:GuardReadTrace={checkId,attempt,stage(value){
+      // A stalled event loop can resume a promise before its timeout callback.
+      const checkDeadline=()=>{
+        if(performance.now()-started<timeoutMs)return;
+        timedOut=true;
+        controller.abort();
+        throw new GuardRequiredError(provider,true,'timeout',mode?{checkId,reason:'timeout'}:undefined);
+      };
+      const trace:GuardReadTrace={checkId,attempt,checkDeadline,stage(value){
         // A late operation must not advance to another SDK call after cancellation.
         controller.signal.throwIfAborted();if(finished)return;
         const at=performance.now();stageMs[stage]=(stageMs[stage]??0)+Math.max(0,at-stageStarted);
@@ -59,14 +66,10 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
           timedOut=true;reject(new GuardRequiredError(provider,true,'timeout',mode?{checkId,reason:'timeout'}:undefined));controller.abort();
         },timeoutMs);});
         const value=await Promise.race([Promise.resolve().then(()=>read(provider,controller.signal,trace)),timeout]);
-        if(mode&&performance.now()-started>=timeoutMs){
-          timedOut=true;
-          controller.abort();
-          throw new GuardRequiredError(provider,true,'timeout',{checkId,reason:'timeout'});
-        }
         const parsed=anyGuardDecisionSchema.safeParse(value);
         if(!parsed.success)throw new GuardRequiredError(provider,true,'invalid_decision');
         if(!parsed.data.allowed)throw new GuardRequiredError(provider);
+        checkDeadline();
         outcome=parsed.data.reason==='direct'?'direct':'allowed';
         return outcome==='direct'?'direct' as const:undefined;
       }catch(error){
@@ -90,10 +93,16 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
   };
   return (provider:PoolProvider):Promise<void|'direct'>=>{
     if(!requiresGuardCheck(provider))return Promise.resolve();
-    const current=pending.get(provider);if(current)return current;
+    const current=pending.get(provider);
+    if(current&&performance.now()<current.joinUntil)return current.result;
     // Share only work still in progress. No completed permission is retained,
     // and new waiters cannot extend the original two-attempt deadline.
-    const result=check(provider).finally(()=>{pending.delete(provider);});
-    pending.set(provider,result);return result;
+    // After an event-loop stall, an expired native flight may still await its
+    // timer. Its late completion must neither admit nor evict the next wave.
+    const joinUntil=mode==='native'?performance.now()+timeoutMs:Infinity;
+    const result=check(provider).finally(()=>{
+      if(pending.get(provider)?.result===result)pending.delete(provider);
+    });
+    pending.set(provider,{result,joinUntil});return result;
   };
 }

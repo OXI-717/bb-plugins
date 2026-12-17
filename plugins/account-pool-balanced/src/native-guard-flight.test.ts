@@ -156,6 +156,8 @@ it('logs separate Guard stage timings with the check ID for a slow or failed nat
     expect(response.status).toBe(503);
     // Accepted as a valid V4 timeout, not rejected as an invalid decision.
     expect(response.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.calls).toEqual(['networkDecisionV4']);
     const line=f.host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).find(entry=>entry.includes('native Guard permission'));
     expect(line).toBeDefined();
     expect(line).toContain('stageAtTimeout');
