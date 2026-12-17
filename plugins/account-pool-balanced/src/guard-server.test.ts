@@ -6,6 +6,53 @@ const host='host_poolserver';
 const direct={schema:'bb-vpn-guard/network-decision/2',hostId:host,allowed:true,reason:'direct'};
 function access():GuardServerAccess{return {serverHost:vi.fn(async()=>host),decision:vi.fn(async()=>direct)};}
 
+it('batches concurrent cross-provider lookups but always checks again after the decisions',async()=>{
+ const a=access(),check=createGuardNetworkCheck(serverGuardRead(a));
+ vi.mocked(a.decision).mockImplementation(async(_host,provider)=>{
+  if(provider==='claude'){await Promise.resolve();await Promise.resolve();}
+  return direct;
+ });
+ const burst=()=>Promise.all([check('cursor'),check('codex'),check('claude')]);
+ await expect(burst()).resolves.toEqual(['direct','direct','direct']);
+ expect(a.serverHost).toHaveBeenCalledTimes(2);
+ expect(a.decision).toHaveBeenCalledTimes(3);
+ vi.mocked(a.serverHost).mockResolvedValue('host_moved');
+ const results=await Promise.allSettled([check('cursor'),check('codex'),check('claude')]);
+ expect(results.map(r=>r.status)).toEqual(['rejected','rejected','rejected']);
+ expect(a.serverHost).toHaveBeenCalledTimes(3);
+ expect(a.decision).toHaveBeenCalledTimes(6);
+});
+
+it('never joins a host check started before the decision, even within the same millisecond',async()=>{
+ vi.useFakeTimers();
+ try {
+  const a=access(),check=createGuardNetworkCheck(serverGuardRead(a));
+  await check('cursor');
+  let release!:()=>void,start!:()=>void;
+  const started=new Promise<void>(resolve=>{start=resolve;});
+  vi.mocked(a.serverHost).mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve(host);start();}))
+    .mockResolvedValue('host_moved');
+  const earlier=check('cursor').catch(e=>e);
+  await started;
+  const later=check('codex').catch(e=>e);
+  expect(await later).toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+  release();
+  expect(await earlier).toMatchObject({code:'VPN_GUARD_UNAVAILABLE'});
+ } finally {vi.useRealTimers();}
+});
+
+it('rejects late HTTP allows when a blocked event loop postpones timeout callbacks',async()=>{
+ let clock=0;
+ const time=vi.spyOn(performance,'now').mockImplementation(()=>clock);
+ try {
+  const a=access();
+  vi.mocked(a.decision).mockImplementation(async()=>{clock+=4001;return direct;});
+  await expect(createGuardNetworkCheck(serverGuardRead(a))('cursor')).rejects.toMatchObject({failureReason:'timeout'});
+  expect(a.decision).toHaveBeenCalledTimes(2);
+  expect(a.serverHost).toHaveBeenCalledTimes(1);
+ } finally {time.mockRestore();}
+});
+
 for(const stage of ['server-host','guard-rpc','server-host-recheck'] as const){
  it(`rehearses a timeout at ${stage}, then obtains fresh permission`,async()=>{
   const a=access();const result=await runGuardProbe(a,{provider:'cursor',delayStage:stage,delayMs:30,delayAttempts:'first'},10);
@@ -23,16 +70,51 @@ it('does not advance a late aborted host lookup into a Guard RPC',async()=>{
  vi.useFakeTimers();
  try{
   let finish:(s:string)=>void=()=>{};
-  const a=access();vi.mocked(a.serverHost).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  let start!:()=>void;
+  const started=new Promise<void>(resolve=>{start=resolve;});
+  const a=access();vi.mocked(a.serverHost).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;start();}));
   const events:GuardDiagnostic[]=[];
   const check=createGuardNetworkCheck(serverGuardRead(a),10,e=>events.push(e));
-  const result=check('cursor');await vi.advanceTimersByTimeAsync(10);
+  const result=check('cursor');await started;await vi.advanceTimersByTimeAsync(10);
   expect(await result).toBe('direct');expect(a.decision).toHaveBeenCalledTimes(1);
   const recorded=JSON.stringify(events);
   finish(host);await vi.advanceTimersByTimeAsync(1);
   expect(a.decision).toHaveBeenCalledTimes(1);expect(JSON.stringify(events)).toBe(recorded);
  }finally{vi.useRealTimers();}
 });
+it('aborts a shared host recheck at the original deadline, not a new stage deadline',async()=>{
+ vi.useFakeTimers();
+ try {
+  const a=access(),signals:AbortSignal[]=[];
+  let deciding!:()=>void,release!:()=>void,started!:()=>void;
+  const rpc=new Promise<void>(resolve=>{deciding=resolve;});
+  const rechecking=new Promise<void>(resolve=>{started=resolve;});
+  vi.mocked(a.serverHost).mockResolvedValueOnce(host).mockImplementationOnce(signal=>{
+   signals.push(signal);
+   return new Promise(resolve=>{release=()=>resolve(host);started();});
+  });
+  vi.mocked(a.decision).mockImplementationOnce(async(_host,_provider,signal)=>{
+   signals.push(signal);
+   deciding();
+   return new Promise(resolve=>setTimeout(()=>resolve(direct),3000));
+  });
+  const events:GuardDiagnostic[]=[];
+  const check=createGuardNetworkCheck(serverGuardRead(a),4000,e=>events.push(e));
+  const result=check('cursor');
+  await rpc;
+  await vi.advanceTimersByTimeAsync(3000);
+  await rechecking;
+  expect(signals).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(signals.every(signal=>!signal.aborted)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(signals.every(signal=>signal.aborted)).toBe(true);
+  release();
+  expect(await result).toBe('direct');
+  expect(events).toMatchObject([{attempt:1,stage:'server-host-recheck',outcome:'timeout',durationMs:4000},{attempt:2,outcome:'direct'}]);
+ } finally {vi.useRealTimers();}
+});
+
 it('denies migration during the RPC and never logs arbitrary error data',async()=>{
  const a=access();vi.mocked(a.serverHost).mockResolvedValueOnce(host).mockResolvedValueOnce('host_different');
  const events:GuardDiagnostic[]=[];
@@ -48,11 +130,15 @@ it('fits a fresh direct check into the deadline with only one authoritative look
  try{
   const a=access(),check=createGuardNetworkCheck(serverGuardRead(a),4000);
   expect(await check('cursor')).toBe('direct');
-  vi.mocked(a.serverHost).mockClear().mockImplementation(()=>new Promise(resolve=>setTimeout(()=>resolve(host),1500)));
+  let start!:()=>void;
+  const started=new Promise<void>(resolve=>{start=resolve;});
+  vi.mocked(a.serverHost).mockClear().mockImplementation(()=>new Promise(resolve=>{start();setTimeout(()=>resolve(host),1500);}));
   vi.mocked(a.decision).mockClear().mockImplementation(()=>new Promise(resolve=>setTimeout(()=>resolve(direct),1600)));
   const result=check('cursor');
   const assertion=expect(result).resolves.toBe('direct');
-  await vi.advanceTimersByTimeAsync(8000);
+  await vi.advanceTimersByTimeAsync(1600);
+  await started;
+  await vi.advanceTimersByTimeAsync(6400);
   await assertion;
   expect(a.serverHost).toHaveBeenCalledTimes(1);
   expect(a.decision).toHaveBeenCalledTimes(1);

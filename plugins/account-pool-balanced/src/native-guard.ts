@@ -72,9 +72,9 @@ export interface NativeGuardAccess {
 }
 /**
  * Native Guard read. A current Guard (V4) confirms the host from its own fresh
- * catalog read in the same check, so Pooler skips its duplicate lookup. Any
- * reply without that confirmation, and every older Guard, keeps Pooler's own
- * enrollment check, which still decides first when the host is missing.
+ * catalog read in the same check, so Pooler skips its duplicate lookup.
+ * A V4 timeout is already a refusal. Every unconfirmed allow, other denial
+ * or older Guard still requires Pooler's own enrollment check.
  */
 export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRead {
   return async(provider,signal,trace)=>{
@@ -97,6 +97,12 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       if(current) {
         trace.stage('validate-host');
         const {decision,hostConfirmed,timings}=readNativeGuardDecisionV4(reply,hostId,trace.checkId);
+        // Enrollment cannot turn a timed-out decision into a permission.
+        // Preserve the retryable failure without queuing a second catalog RPC.
+        if(!decision.allowed&&decision.reason==='timeout'){
+          trace.detail?.({guardTimings:timings,hostLookup:'guard'});
+          return acceptNativeGuardDecision(decision,hostId,trace.checkId);
+        }
         trace.detail?.({guardTimings:timings,hostLookup:hostConfirmed?'guard':'pooler'});
         if(!hostConfirmed) {
           trace.stage('server-host-recheck');
