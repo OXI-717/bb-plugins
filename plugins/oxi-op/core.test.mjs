@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {provisionProjectVault,storeCredential,serviceEnvironment,runProcess,readOperationBindings,executeOperationBindings,issueServiceAccounts,probeServiceScope,listVaultKeys,execWithKeys,keyReader,runCommand,withTemplateFile,concealOutput,overviewVaults,runOwnedProcess,execResolved,runTidy,brokerRunner,commandPath,programAvailable,parseEnv,importFiles,replaceWithReferences,archiveTarget,moveNoClobber} from './dist/test/core.js';
 import {resolveRoute} from './dist/test/contract.js';
 import {readFileSync} from 'node:fs';
-import {mkdtemp, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, realpath, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {experimental_createHostEntryHarness} from '@get-bb/plugin-sdk/testing/host';
@@ -255,7 +255,20 @@ test('key listing returns titles and field labels only',async()=>{
  assert.deepEqual(result,{items:[{item:'Example API',fields:['credential','notesPlain']}]});
  assert(!JSON.stringify(result).includes('synthetic-hidden'));
 });
-test('on Linux the item template goes through a private file that is removed afterwards',async()=>{
+// A simulated Linux host needs a physical runtime directory even when the
+// test runner's temporary path goes through a macOS system alias.
+async function linuxTemplateRuntime(t){
+ const previous=process.env.XDG_RUNTIME_DIR;
+ const directory=await mkdtemp(join(await realpath(tmpdir()),'example-linux-'));
+ t.after(async()=>{
+  if(previous===undefined)delete process.env.XDG_RUNTIME_DIR;
+  else process.env.XDG_RUNTIME_DIR=previous;
+  await rm(directory,{recursive:true,force:true});
+ });
+ process.env.XDG_RUNTIME_DIR=directory;
+}
+test('on Linux the item template goes through a private file that is removed afterwards',async t=>{
+ await linuxTemplateRuntime(t);
  const {statSync,existsSync,readFileSync}=await import('node:fs');
  let seen;
  const result=await withTemplateFile('{"title":"synthetic"}','linux',async(path,input)=>{
@@ -266,9 +279,13 @@ test('on Linux the item template goes through a private file that is removed aft
  assert.equal(result,'created');assert(!existsSync(seen));
  await assert.rejects(withTemplateFile('{}','linux',async path=>{seen=path;throw new Error('synthetic failure');}));
  assert(!existsSync(seen));
+});
+test('Darwin templates use a private file without stdin',async()=>{
+ const {statSync}=await import('node:fs');
  await withTemplateFile('{}','darwin',async(path,input)=>{assert.equal(input,undefined);assert.equal(statSync(path).mode&0o777,0o600);});
 });
-test('a Linux store never passes the password in arguments',async()=>{
+test('a Linux store never passes the password in arguments',async t=>{
+ await linuxTemplateRuntime(t);
  const calls=[];let stored;
  const runner=async(_b,args,_e,input)=>{calls.push(args);if(args[1]==='list')return '[]';if(args[1]==='template')return JSON.stringify({category:'LOGIN',fields:[{id:'username',label:'username'},{id:'password',label:'password'}]});if(args[1]==='create'){assert.equal(input,undefined);const {readFileSync}=await import('node:fs');stored=JSON.parse(readFileSync(args[args.indexOf('--template')+1],'utf8'));return JSON.stringify({id:'item'});}return JSON.stringify({...stored,id:'item',vault:{id:'vault'}});};
  assert.equal((await storeCredential(runner,{},'vault','Example','user','synthetic-linux-value',undefined,'linux')).verified,true);
