@@ -763,7 +763,7 @@ it('collects quota on its background service, publishes read-only windows and co
       input:{title:'Antigravity quota threshold',body:expect.stringMatching(/90% used/)},
     }));
     expect(inspection.experimental_hostRpcCalls).toHaveLength(1);
-    const status=await behavior.runCli(['status','--read-only','--json']);
+    const status=await behavior.runCli(['status','--read-only','--all-projects','--json']);
     expect(status.exitCode).toBe(0);
     const native=JSON.parse(status.stdout).native;
     expect(native.accounts).toEqual(expect.arrayContaining([
@@ -807,7 +807,7 @@ it('retains quota reports for a valid inventory larger than a plugin KV value',a
   let reloaded:ReturnType<typeof createFakePluginHost>|undefined;
   const plugin=createAccountPoolPlugin({now:()=>now,fetch:vi.fn(async()=>new Response('{}'))});
   const windowCount=async(driver:typeof behavior)=>{
-    const result=await driver.runCli(['status','--read-only','--json']);
+    const result=await driver.runCli(['status','--read-only','--all-projects','--json']);
     expect(result.exitCode).toBe(0);
     const telemetry=JSON.parse(result.stdout).native.accounts as {windows:unknown[]}[];
     return telemetry.reduce((total,account)=>total+account.windows.length,0);

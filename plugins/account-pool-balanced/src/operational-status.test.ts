@@ -76,6 +76,29 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
   expect(collect).toHaveBeenCalledOnce();
 });
 
+it('projects only admitted native reports, roles and quota alerts',async()=>{
+  const now=1_800_000_000_000;
+  const target=(id:string)=>({accountId:id,executorId:id+'-worker',hostId:'one'});
+  const targets=['visible','hidden'].map(target);
+  const quota=new NativeQuota(async()=>targets,async t=>({...t,schema:'oxi/native-account-quota/1',observedAt:now,
+    rows:[{group:'private',window:'weekly',remainingPercent:t.accountId==='visible'?9:7,resetAt:now+60000},
+      {group:'private',window:'fiveHour',remainingPercent:50,resetAt:now+60000}]}),()=>now);
+  for(const t of targets)await quota.refreshAccount([t]);
+  expect(quota.recentAlerts(targets).some(a=>a.accountId==='hidden')).toBe(true);
+  const snapshot=await readOperationalStatus({
+    accounts:{list:async()=>[]},quotas:{get:vi.fn()},
+    nativeSessions:{accounts:async()=>({managed:true,selectionRevision:'revision',accounts:[{
+      accountId:'visible',role:'primary',active:0,queued:0,uncertain:0,projectsRevision:'r',mixedProjects:false,
+      projects:{onlySelected:true,rules:[{projectId:'alpha',role:'reserve'}]},
+      executors:[{id:'visible-worker',enabled:true,autopilotAllowed:false}],
+    }]}),quotaTargets:async()=>targets.map(t=>({...t,label:undefined}))},
+    nativeQuota:quota,now:()=>now,httpInFlight:()=>1,nativeAdmission:()=>'open',
+  },{id:'alpha',enabled:async()=>true});
+  expect(snapshot.native.accounts).toMatchObject([{accountId:'visible',role:'reserve',windows:[{remainingPercent:9},{remainingPercent:50}]}]);
+  expect(snapshot.native.quotaAlerts.length).toBeGreaterThan(0);
+  expect(JSON.stringify(snapshot)).not.toContain('hidden');
+});
+
 it('reports global roles only for visible accounts and keeps credentials out of status',async()=>{
   const now=1_800_000_000_000;
   const base:Account={id:'11111111-1111-4111-8111-111111111111',provider:'codex',kind:'oauth',label:'a',email:null,accountUuid:null,

@@ -11,6 +11,27 @@ const acquire=(executorId='mac-official',sessionId=randomUUID())=>({action:'acqu
 const poll=(leaseId:string)=>({action:'poll',leaseId});
 const release=(leaseId:string)=>({action:'release',leaseId,stopped:true});
 
+it('projects only the current project leases and counters on a shared subscription',async()=>{
+  const {sessions,clock,kv}=await fixture();
+  await sessions.configure({...executor,projectIds:['project-one','other']});
+  const hidden=await sessions.request({...caller,projectId:'other',threadId:'hidden-thread'},acquire());
+  clock(2000);
+  const own=await sessions.request(caller,acquire());
+  const writes=vi.spyOn(kv,'set');
+  const check=async(waitReason:string)=>{
+    const account=(await sessions.accounts(true,'project-one')).accounts[0];
+    expect(account).toMatchObject({active:0,queued:1,uncertain:0,leases:[{leaseId:own.leaseId,waitReason}]});
+    expect(JSON.stringify(account.leases)).not.toContain(hidden.leaseId!);
+    expect(JSON.stringify(account.leases)).not.toContain('hidden-thread');
+  };
+  await check('account-capacity');
+  expect((await sessions.accounts(true)).accounts[0].active).toBe(1);
+  clock(1000+NATIVE_LEASE_MS);
+  await check('uncertain');
+  expect((await sessions.accounts(true)).accounts[0].uncertain).toBe(1);
+  expect(writes).not.toHaveBeenCalled();
+});
+
 it('classifies queued and expired leases in the operational snapshot without writing',async()=>{
   const {sessions,kv,clock}=await fixture();
   const active=await sessions.request(caller,acquire());

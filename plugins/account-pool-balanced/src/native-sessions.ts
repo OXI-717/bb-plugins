@@ -516,23 +516,31 @@ export class NativeSessions {
       active>=capacity?'account-capacity':'queued-ahead';
     return {reason,active,capacity,uncertain,diagnostic};
   }
-  async accounts(includeWaitReasons=false){
+  async accounts(includeWaitReasons=false,projectId?:string){
     // Read-only: wait for pending writes, then project the post-sweep view
     // without sweeping or persisting. An expired active lease is already a
     // blocker (uncertain), an expired waiter is already gone.
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
       const now=this.now();
-      const leases=this.state.leases
+      // Check each executor before grouping: one account may have several
+      // machines with different legacy project lists or project rules.
+      const executors=projectId===undefined?this.state.executors:this.state.executors.filter(e=>
+        this.state.managed&&e.enabled&&this.permitsProject(e,projectId));
+      const projected=this.state.leases
         .filter(lease=>lease.state!=='queued'||lease.deadline>now)
         .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
           state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
           createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller}));
+      // Only a reason may reflect shared blockers. Never count or serialize
+      // the other projects' leases, even when they occupy the same account.
+      const leases=projectId===undefined?projected:projected.filter(l=>
+        l.caller.projectId===projectId&&executors.some(e=>e.id===l.executor.id&&e.accountId===l.executor.accountId));
       return {...summarizeNativeAccounts({
         managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
         ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
-        executors:this.state.executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
-          ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,leases).reason} : lease):leases,
+        executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
+          ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
       },()=>now),selectionRevision:this.selectionRevision()};
     });
   }

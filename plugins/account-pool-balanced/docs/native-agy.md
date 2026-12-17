@@ -224,17 +224,13 @@ the current version. Earlier versions reject persisted values above four.
 
 ## Read-only lease status
 
-`bb pool native leases --json` is an ordinary read-only view on the trusted CLI
-path: the same bounded subscription summary the settings UI reads, extended with
-per-account lease entries (`leaseId`, `sessionId`, `executorId`, `kind`,
-`phase`, `ageMs`, `hostId`, and `threadId`/`purpose` when recorded). It
-requires no management grant, never returns credentials, executor
-configuration or event history, and never mutates state: an expired active
-lease is projected as `uncertain` and an expired waiter is omitted, exactly as
-the next sweep would see them, without sweeping or persisting. The same
-bounded lease entries are available to management read callers and the
-settings UI through `native.accounts`. The deep `bb pool native status
---json` snapshot remains a management-gated operator view.
+In a BB thread, `bb pool native leases --json` returns the project binding
+and a bounded view of its own lease phases, ages, task capacity and counts.
+An expired active lease is projected as uncertain and expired waiters are
+omitted, without persisting a sweep. A missing binding fails closed.
+Operators can request the complete previous lease summary through
+`management execute` with a read grant. The settings UI uses `native.accounts`.
+See [management access](management-access.md).
 
 ## Readiness and acceptance limits
 

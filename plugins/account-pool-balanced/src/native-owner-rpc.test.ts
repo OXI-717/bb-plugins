@@ -175,11 +175,16 @@ describe('owner actions on the real plugin',()=>{
       expect(result.stderr).toContain('operator-issued access grant');
     }
     expect(JSON.parse((await run(['status','--json'])).stdout)).toEqual({management:'locked'});
-    // The ungated lease summary still carries no caller list.
-    const leases=await run(['native','leases','--json']);
+    const argv=['native','leases','--json'];
+    expect((await run(argv)).exitCode).toBe(1);
+    const context={threadId:'thread-one',projectId:'project-one'};
+    target.host.harness.sdk.stub('threads.get',async()=>({id:context.threadId,projectId:context.projectId}) as never);
+    const leases=await run(argv,context);
     expect(leases.exitCode).toBe(0);
     expect(leases.stdout).not.toContain('callerIds');
+    expect(JSON.parse(leases.stdout)).toMatchObject({scope:'project',projectId:context.projectId});
     expect(JSON.parse(leases.stdout).accounts[0].uncertain).toBe(1);
+    expect(JSON.parse((await target.operator(argv)).stdout).accounts[0].uncertain).toBe(1);
     // The operator's own attestation still works under a grant.
     expect(JSON.parse((await target.operator(['native','attest-stopped',leaseId,'--confirmed'])).stdout)).toEqual({released:true});
   });
