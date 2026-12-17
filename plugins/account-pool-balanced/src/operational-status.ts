@@ -1,4 +1,5 @@
-import {PROVIDER_BUDGET_MAX_AGE_MS, type AccountQuota, type PoolProvider} from './contracts.js';
+import {PROVIDER_BUDGET_MAX_AGE_MS, providerSchema, type AccountQuota, type PoolProvider, type ProviderReadiness} from './contracts.js';
+import {projectRole,projectTier} from './project-policy.js';
 import {quotaGroupId, type NativeQuota} from './native-quota.js';
 import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
 import type {NativeSessions} from './native-sessions.js';
@@ -61,25 +62,30 @@ export async function readOperationalStatus(input: {
   now: () => number;
   httpInFlight: () => number;
   nativeAdmission: () => 'open'|'paused'|'draining'|'sealed';
-}) {
-  const [accounts,native,targets] = await Promise.all([
-    input.accounts.list(),input.nativeSessions.accounts(true),input.nativeSessions.quotaTargets(),
+}, project?:{id:string;enabled:(provider:PoolProvider)=>Promise<boolean>}) {
+  const [accounts,native,inventory,providers] = await Promise.all([
+    input.accounts.list(),input.nativeSessions.accounts(true,project?.id),input.nativeSessions.quotaTargets(),
+    project?Promise.all(providerSchema.options.map(async p=>await project.enabled(p)?p:null)):null,
   ]);
+  const targets=project?inventory.filter(t=>providers?.includes('agy')&&native.accounts.some(a=>
+    a.accountId===t.accountId&&a.executors.some(e=>e.enabled&&e.id===t.executorId))):inventory;
   const sampledAt=input.now();
   return {
     schemaVersion:1,
     sampledAt,
-    httpInFlight:input.httpInFlight(),
+    ...(project?{}:{httpInFlight:input.httpInFlight()}),
     native:{
       managed:native.managed,
       admission:input.nativeAdmission(),
       quotaAlerts:input.nativeQuota.recentAlerts(targets),
       // Outside settings a disabled account is not shown, unless it still holds a lease to recover.
-      accounts:native.accounts.filter(account=>account.executors.some(executor=>executor.enabled)||(account.leases?.length??0)>0).map(account=>{
+      accounts:native.accounts.filter(account=>project
+        ? native.managed&&providers?.includes('agy')&&account.executors.some(e=>e.enabled)
+        : account.executors.some(executor=>executor.enabled)||(account.leases?.length??0)>0).map(account=>{
         const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
-          role:account.role??'primary',
+          role:project?projectRole({role:account.role??'primary',projects:account.projects},project.id):account.role??'primary',
           taskCapacity:account.maxConcurrentSessions??1,
           catalogCapacity:1,
           active:account.active,
@@ -100,14 +106,24 @@ export async function readOperationalStatus(input: {
         };
       }),
     },
-    accounts:accounts.filter(account=>!account.draft&&account.enabled).map(account=>{
+    accounts:accounts.filter(account=>!account.draft&&account.enabled&&(!project||
+      providers?.includes(account.provider)&&!(native.managed&&account.provider==='agy')&&projectTier(account,project.id)!==null)).map(account=>{
       const quota=input.quotas.get(account.id);
       const billingCycle=account.provider==='cursor' ? cursorCycle(quota,sampledAt,input.quotas) : undefined;
       return {
-        accountId:account.id,provider:account.provider,enabled:account.enabled,role:account.role,
+        accountId:account.id,provider:account.provider,enabled:account.enabled,role:project?projectRole(account,project.id):account.role,
         windows:standardWindows(account.provider,quota,sampledAt),
         ...(billingCycle ? {billingCycle} : {}),
       };
     }),
   };
+}
+
+export type OperationalSnapshot=Awaited<ReturnType<typeof readOperationalStatus>>;
+export function scopedReadiness(rows:ProviderReadiness[],snapshot:OperationalSnapshot) {
+  return rows.map(row=>{
+    const accountIds=snapshot.accounts.filter(a=>a.provider===row.provider).map(a=>a.accountId);
+    if(row.provider==='agy')accountIds.push(...snapshot.native.accounts.map(a=>a.accountId));
+    return {...row,scope:row.projectId===null?'all' as const:'project' as const,accountIds};
+  });
 }

@@ -89,7 +89,7 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
   registerManagementRpc(bb, access, handlers);
   const legacy = registrations[0]!.handlers;
   for (const [method, handler] of Object.entries(legacy)) {
-    if(['egress.scopeAccept','egress.scopeRevoke','egress.registerProxy'].includes(method)){
+    if(['readiness.get','status.readOnly','egress.scopeAccept','egress.scopeRevoke','egress.registerProxy'].includes(method)){
       expect(()=>handler(null)).toThrow(PoolManagementLocked);
       continue;
     }
@@ -154,10 +154,8 @@ it('closes CLI inventory and mutation paths including forged identities and help
   expect((await run(['native', 'check-stopped', leaseId], {})).exitCode).toBe(0);
   expect(actual).toHaveBeenCalledExactlyOnceWith(['native', 'check-stopped', leaseId], {});
   actual.mockClear();
-  // The bounded ordinary lease view stays on the trusted CLI path; the legacy
-  // snapshot command and every other native surface remain grant-gated.
-  expect((await run(['native', 'leases', '--json'], {})).exitCode).toBe(0);
-  expect(actual).toHaveBeenCalledExactlyOnceWith(['native', 'leases', '--json'], {});
+  expect((await run(['native', 'leases', '--json'], {})).exitCode).toBe(1);
+  expect(actual).not.toHaveBeenCalled();
   actual.mockClear();
   for (const argv of [
     ['native', 'status', '--json'],
@@ -186,6 +184,21 @@ it('closes CLI inventory and mutation paths including forged identities and help
   actual.mockClear();
   expect((await execute(read.token, ['config', 'set', 'vpnGuardEnabled', 'false'])).exitCode).toBe(1);
   expect(actual).not.toHaveBeenCalled();
+});
+
+it('discards a monitor snapshot if its grant expires during the read',async()=>{
+  const {access,key,advance}=await setup();
+  const grant=access.unlock(key,'read',60);
+  let run!:(argv:string[],context:object)=>Promise<{exitCode:number;stdout?:string}>;
+  const bb={cli:{register:(registration:{run:typeof run})=>{run=registration.run;}}};
+  const snapshot=vi.fn(async()=>{advance(61000);return {} as never;});
+  managementCli(bb as never,access,{threadProject:vi.fn(),snapshot,readiness:vi.fn()}).cli.register({
+    name:'pool',summary:'test',run:vi.fn(),
+  });
+  const result=await run(['management','execute','--request',JSON.stringify({token:grant.token,argv:['status','--read-only','--monitor','--json']})],{});
+  expect(snapshot).toHaveBeenCalledOnce();
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toBeUndefined();
 });
 
 it('does not leak resource names through the separate quota RPC registration', async () => {

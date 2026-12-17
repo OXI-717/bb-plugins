@@ -10235,14 +10235,14 @@ it('reads cached Cursor billing percentages without disclosing extra fields or c
  expect([plan.method,plan.redirect,plan.headers.get('connect-protocol-version'),await plan.text()]).toEqual(['POST','error','1','{}']);
  expect(plan.headers.get('authorization')==='Bearer synthetic-access').toBe(true);
  fetch.mockClear();
- const read=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ const read=await f.host.harness.behavior.runCli(['status','--read-only','--all-projects','--json']);
  expect(read.exitCode).toBe(0);
  expect(JSON.parse(read.stdout).accounts).toEqual([{accountId:f.account.id,enabled:true,provider:'cursor',role:'primary',
   windows:[],billingCycle:{remainingPercent:60,observedAt:now,resetAt,stale:false,planName:'Premium',includedUsagePeriod:'WEEKLY',usageEnabled:true,apiRemainingPercent:0.5,autoComposerRemainingPercent:100}}]);
  expect(fetch).not.toHaveBeenCalled();
  planAvailable=false;
  await f.host.harness.behavior.callRpc('account.refreshUsage',{accountId:f.account.id});
- const after=await f.host.harness.behavior.runCli(['status','--read-only','--json']);
+ const after=await f.host.harness.behavior.runCli(['status','--read-only','--all-projects','--json']);
  const cycle=JSON.parse(after.stdout).accounts[0].billingCycle;
  expect(cycle).toMatchObject({remainingPercent:60,stale:false});
  expect(cycle).not.toHaveProperty('planName');
@@ -10255,7 +10255,7 @@ it('logs one routed Cursor payment failure without a retry, account hold or quot
  }});
  const {sdk,behavior,inspection}=f.host.harness;
  const threadId='thread-acp-oxi-cursor';
- const snapshot=async()=>JSON.parse((await behavior.runCli(['status','--read-only','--json'])).stdout).accounts;
+ const snapshot=async()=>JSON.parse((await behavior.runCli(['status','--read-only','--all-projects','--json'])).stdout).accounts;
  const before=await snapshot();
  const holds=async()=>statusSchema.parse(await behavior.callRpc('status.get',null)).accounts.map(a=>a.heldUntil);
  const initialHolds=await holds();

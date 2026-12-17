@@ -45,6 +45,7 @@ import {
   type AccountPoolConfigController,
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
+import type {Telemetry} from './telemetry-cli.js';
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
@@ -93,7 +94,14 @@ export const accountPoolRpcContract = defineRpcContract({
   "egress.configure":{input:egressProfileSchema,output:z.null()},
   "egress.scopeAccept":{input:httpScopeAcceptInputSchema,output:z.object({acceptanceId:z.string().uuid(),active:z.boolean()}).strict()},
   "egress.scopeRevoke":{input:httpScopeRevokeInputSchema,output:z.null()},
-  "readiness.get": {input: z.object({projectId:z.string().min(1).max(200).nullable()}).strict(), output:z.array(providerReadinessSchema).length(providerSchema.options.length)},
+  "readiness.get": {input: z.object({projectId:z.string().min(1).max(200).nullable()}).strict(), output:z.array(providerReadinessSchema.extend({
+    scope:z.enum(['project','all']),accountIds:z.array(z.string()),
+  })).length(providerSchema.options.length)},
+  "status.readOnly": {input:z.object({projectId:z.string().min(1).max(200).nullable()}).strict(),
+    output:z.object({scope:z.enum(['project','all']),projectId:z.string().nullable(),schemaVersion:z.literal(1),
+      sampledAt:z.number(),httpInFlight:z.number().optional(),accounts:z.array(z.unknown()),native:z.object({
+        managed:z.boolean(),admission:z.string(),quotaAlerts:z.array(z.unknown()),accounts:z.array(z.unknown()),
+      }).strict()}).strict()},
   "browser.open": { input: browserOpenInputSchema, output: z.object({ opened: z.literal(true) }).strict() },
   "thread.accountChoices": {input:z.object({threadId:z.string().min(1)}).strict(),output:threadAccountChoicesSchema},
   "thread.switchAccount": {input:z.object({threadId:z.string().min(1),accountId:z.string().uuid().nullable()}).strict(),output:threadAccountChoicesSchema},
@@ -272,6 +280,7 @@ export function createRpcHandlers(
   selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<ThreadAccountChoices>},
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
   nativeOwner?: NativeOwnerActions,
+  telemetry?:Telemetry,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
@@ -298,7 +307,14 @@ export function createRpcHandlers(
     "egress.scopeAccept":async input=>{if(!egress)throw Error('Egress unavailable');return egress.acceptScope(input);},
     "egress.scopeRevoke":async input=>{if(!egress)throw Error('Egress unavailable');await egress.revokeScope(input);return null;},
     "egress.bind":async({accountId,ref})=>{if(!egress)throw Error("Egress unavailable");await egress.bind(accountId,ref);return null;},
-    "readiness.get": ({projectId}) => operations.readiness(projectId),
+    "readiness.get": ({projectId}) => {
+      if(!telemetry)throw Error('Telemetry unavailable');
+      return telemetry.readiness(projectId);
+    },
+    "status.readOnly": async ({projectId}) => {
+      if(!telemetry)throw Error('Telemetry unavailable');
+      return {...await telemetry.snapshot(projectId),schemaVersion:1 as const,scope:projectId===null?'all' as const:'project' as const,projectId};
+    },
     "browser.open": input => openBrowser(input),
     "projects.list": () => projectsList(),
     "account.setModelRules": async ({ accountId, modelRules, expectedModelRules }) => ({ account: await operations.setModelRules(accountId, modelRules, expectedModelRules) }),

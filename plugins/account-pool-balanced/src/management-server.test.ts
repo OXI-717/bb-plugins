@@ -37,7 +37,11 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   expect(list.ok).toBe(true); expect(list.result).toHaveLength(1);
   await call('management.lock', { token: grant.token });
   await expect(call('management.call', { token: grant.token, method: 'account.list', input: null })).resolves.toEqual({ ok: false, code: 'pool-management-locked' });
-  const snapshot = await host.harness.behavior.runCli(['status', '--read-only', '--json']);
+  expect((await host.harness.behavior.runCli(['status','--read-only','--json'])).exitCode).toBe(1);
+  const read = await call('management.unlock',{key,scope:'read',ttlSeconds:60}) as {token:string};
+  const snapshot = await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({
+    token:read.token,argv:['status','--read-only','--monitor','--json'],
+  })]);
   expect(snapshot.exitCode).toBe(0);
   expect(JSON.parse(snapshot.stdout)).toEqual({
     schemaVersion: 1, sampledAt: expect.any(Number), httpInFlight: 0,

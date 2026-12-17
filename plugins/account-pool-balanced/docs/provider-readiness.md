@@ -1,9 +1,14 @@
 # Pooled provider readiness
 
-`bb pool readiness --project <project-id> --json` reports one fixed-size entry
-per pooled provider, with project ID, observation time, readiness and a fixed
-reason. Omit `--project` to inspect unbound routing. The administrative
-`readiness.get` RPC exposes the same bounded snapshot.
+`bb pool readiness --read-only --json` returns `scope: "project"`, `projectId`
+and an `entries` array with one record per provider. An optional `--project <id>`
+must match the BB CLI context and the server's thread record. Each record
+includes `accountIds` visible in that scope (including managed native accounts
+under `agy`), not a promise that an account has capacity or supports a model.
+Do not consume results from a different or missing project binding.
+The operator-only `readiness.get` RPC through `management.call` returns the
+array directly. The original administrative CLI without `--read-only`
+still inspects unbound routing when no project is specified.
 
 The snapshot uses existing project access, roles, schedules, quota thresholds,
 reserve rules and cooldowns. Inspection does not finish a drain, change flags,
@@ -14,7 +19,7 @@ check produces a fixed reason rather than propagating diagnostic contents.
 Readiness is advisory and provider-level, not a model catalog or a guarantee
 that a request will succeed. Dispatch still enforces its current model-family
 quota, capacity, purpose and project rules. Native BB separately checks launcher
-installation on the selected machine. No account identifiers, request contents
+installation on the selected machine. No request contents
 or credentials are included in this readiness response.
 
 When routing is enabled, managed launch environments keep the pool endpoint and

@@ -516,14 +516,19 @@ export class NativeSessions {
       active>=capacity?'account-capacity':'queued-ahead';
     return {reason,active,capacity,uncertain,diagnostic};
   }
-  async accounts(includeWaitReasons=false){
+  async accounts(includeWaitReasons=false,projectId?:string){
     // Read-only: wait for pending writes, then project the post-sweep view
     // without sweeping or persisting. An expired active lease is already a
     // blocker (uncertain), an expired waiter is already gone.
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
       const now=this.now();
+      // Check each executor before grouping: one account may have several
+      // machines with different legacy project lists or project rules.
+      const executors=projectId===undefined?this.state.executors:this.state.executors.filter(e=>
+        this.state.managed&&e.enabled&&this.permitsProject(e,projectId));
       const leases=this.state.leases
+        .filter(l=>projectId===undefined||l.caller.projectId===projectId&&executors.some(e=>e.id===l.executor.id&&e.accountId===l.executor.accountId))
         .filter(lease=>lease.state!=='queued'||lease.deadline>now)
         .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
           state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
@@ -531,7 +536,7 @@ export class NativeSessions {
       return {...summarizeNativeAccounts({
         managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
         ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
-        executors:this.state.executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
+        executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
           ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,leases).reason} : lease):leases,
       },()=>now),selectionRevision:this.selectionRevision()};
     });
