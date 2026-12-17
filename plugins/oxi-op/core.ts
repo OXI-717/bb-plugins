@@ -1,17 +1,18 @@
+import {publishNote} from './registry.js';
+export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { CodedError, errorCode } from './errors.js';
+import { CodedError, errorCode, OpError, opJson } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile } from 'node:fs/promises';
+import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { existsSync, constants as fsConstants } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import {fillTemplate, loginPlan, matchesItem, type Plan} from './intake.js';
+import { join, dirname, relative, isAbsolute, resolve } from 'node:path';
 import type {Route} from './contract.js';
-class CredentialProcessError extends CodedError {constructor(message: string) {super('op-exit', message);}}
-
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv, input?: string, signal?: AbortSignal) => Promise<string>;
-export type GroupResult = {code: number | null; output: Buffer; truncated: boolean; expired: boolean; escaped: boolean};
+export type GroupResult = {code: number | null; output: Buffer; truncated: boolean; expired: boolean; escaped: boolean; denied?: boolean};
 // One process group per operation: the command and every ordinary descendant end together.
 // Killing only the leader could leave descendants holding credentials and inherited pipes.
 // Output is kept as bytes so multibyte characters split across pipe chunks stay intact.
@@ -56,6 +57,7 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
         const timer = setTimeout(() => {expired = true; kill();}, options.timeoutMs);
         options.signal?.addEventListener('abort', kill, {once: true});
         const collect = (chunk: Buffer) => {
+            if (exceeded) return;
             chunks.push(chunk); bytes += chunk.length;
             if (bytes <= options.maxBytes) return;
             if (options.overflow === 'fail') {exceeded = true; kill(); return;}
@@ -63,17 +65,25 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
             while (chunks.length > 1 && bytes - chunks[0].length >= options.maxBytes) bytes -= chunks.shift()!.length;
         };
         child.stdout!.on('data', collect);
-        if (options.includeStderr) child.stderr!.on('data', collect); else child.stderr!.resume();
+        // Only a single, explicit CLI denial during create can be evidence for the probe.
+        let diagnostic = '';
+        if (options.includeStderr) child.stderr!.on('data', collect);
+        else if (args[0] === 'item' && args[1] === 'create') child.stderr!.on('data', chunk => {
+            if (diagnostic.length <= 512) diagnostic += chunk.toString('utf8', 0, 513);
+        });
+        else child.stderr!.resume();
         child.on('exit', code => {leaderCode = code; leaderExited = true; kill();}); // the leader's exit ends its group
         child.on('error', error => {kill(); finish(); reject((error as NodeJS.ErrnoException).code === 'ENOENT' ? new CodedError('command-not-found', 'The program was not found on this machine') : new CodedError('command-not-started', 'The process could not start'));});
         child.on('close', code => {
             if (finished) return;
             finish();
-            if (options.signal?.aborted) {reject(new Error('Operation cancelled')); return;}
-            if (exceeded || cleanupFailed) {reject(new CredentialProcessError('process exit ' + code + '; output suppressed')); return;}
+            if (options.signal?.aborted) {reject(new CodedError('cancelled','Operation cancelled')); return;}
+            if (exceeded || cleanupFailed) {reject(new OpError(exceeded ? 'overflow' : 'cleanup')); return;}
             let output = Buffer.concat(chunks);
             if (output.length > options.maxBytes) output = output.subarray(output.length - options.maxBytes);
-            resolve({code, output, truncated, expired, escaped: false});
+            const denied = code === 1 && !output.length && diagnostic.length <= 512 &&
+                /^(?:\[ERROR\] (?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?)?(?:\(403\) Forbidden: )?You do not have permission to perform this action\.?$/.test(diagnostic.trim());
+            resolve({code, output, truncated, expired, escaped: false, denied});
         });
         child.stdin?.on('error', () => {});
         child.stdin?.end(options.input);
@@ -86,64 +96,96 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
 // A command launched through `op run` holds resolved credentials and always gets its own group.
 const runWith = (ownSession: (env: NodeJS.ProcessEnv) => boolean): Runner => async (binary, args, env, input, signal) => {
     // No input means no pipe: op reads a piped stdin as an item template.
-    const result = await spawnGroup(binary, args, {env, input, timeoutMs: 90000, maxBytes: 1048576, overflow: 'fail', includeStderr: false, ownSession: ownSession(env), signal});
-    if (result.code !== 0 || result.expired) throw new CredentialProcessError('process exit ' + result.code + '; output suppressed');
+    let result: GroupResult;
+    try {
+        result = await spawnGroup(binary, args, {env, input, timeoutMs: 90000, maxBytes: 1048576, overflow: 'fail', includeStderr: false, ownSession: ownSession(env), signal});
+    } catch (error) {
+        if (error instanceof OpError) throw error;
+        if (signal?.aborted) throw new OpError('cancelled', undefined, 'cancelled');
+        if (error instanceof CodedError && error.code === 'cleanup-unconfirmed') throw new OpError('cleanup', undefined, error.code);
+        throw new OpError('spawn', undefined, error instanceof CodedError ? error.code : 'command-not-started');
+    }
+    if (result.expired) throw new OpError('timeout');
+    if (result.code === null) throw new OpError('signal');
+    if (result.code !== 0) throw new OpError(result.denied ? 'write-denied' : 'exit', result.code);
     return result.output.toString('utf8');
 };
 export const runProcess: Runner = runWith(env => env.OP_BIOMETRIC_UNLOCK_ENABLED !== 'true');
 export const runOwnedProcess: Runner = runWith(() => true);
-// op on Linux rejects a template read from /dev/stdin (exit 9); macOS accepts it. On Linux the
-// template goes to a 0600 file in a private 0700 directory, memory-backed (XDG_RUNTIME_DIR or /dev/shm)
-// when available, removed immediately after the call.
-export async function withTemplateFile<T>(json: string, platform: NodeJS.Platform, use: (path: string, input?: unknown) => Promise<T>) {
-    if (platform !== 'linux') return use('/dev/stdin', JSON.parse(json));
-    const directory = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || (existsSync('/dev/shm') ? '/dev/shm' : tmpdir()), 'oxi-op-'));
-    try {
-        await chmod(directory, 0o700);
-        const path = join(directory, 'item.json');
-        await writeFile(path, json, {mode: 0o600, flag: 'wx'});
-        return await use(path);
-    } finally {await rm(directory, {recursive: true, force: true});}
-}
-export async function storeCredential(run: Runner, env: NodeJS.ProcessEnv, vault: string, title: string, username: string, password: string, signal?: AbortSignal, platform: NodeJS.Platform = process.platform) {
-    const op = async (args: string[], input?: unknown) => { try {
-        return JSON.parse(await run('op', args, env, input === undefined ? undefined : JSON.stringify(input), signal));
-    }
-    catch (error) {
-            throw new CodedError('op-' + args.slice(0, 2).join('-'), '1Password ' + args.slice(0, 2).join(' ') + ' failed' + (error instanceof CredentialProcessError ? ': ' + error.message : '') + '; retry the same title to recover an uncertain write');
-    } };
-    const items = await op(['item', 'list', '--vault', vault, '--format=json']);
-    if (!Array.isArray(items))
-        throw new CodedError('store-invalid-response','Invalid item list');
-    const matches = items.filter((x: {
-        title: string;
-    }) => x.title === title);
-    if (matches.length > 1)
-        throw new CodedError('duplicate-items', 'Duplicate titles need owner review');
-    let itemId = matches[0]?.id;
-    if (!itemId) {
-        const template = await op(['item', 'template', 'get', 'Login', '--format=json']);
-        template.title = title;
-        for (const [id, value] of [['username', username], ['password', password]]) {
-            const field = template.fields?.find((field: {id: string}) => field.id === id);
-            if (!field) throw new CodedError('template-fields', 'Login template is missing a required field');
-            field.value = value;
+// Both the broker and direct CLI consume the same private path.
+async function templateRoot(platform: NodeJS.Platform) {
+    let root = (platform === 'linux' && process.env.XDG_RUNTIME_DIR) || tmpdir();
+    const invalid = () => new CodedError('template-directory','Unsafe template directory');
+    if (!isAbsolute(root) || resolve(root)!==root) throw invalid();
+    // Resolve only the first macOS system alias. A recursive realpath would
+    // also hide a redirect further down the tree from the directory checks.
+    const components = root.split('/').slice(1);
+    const first = components[0];
+    if (platform === 'darwin' && (first === 'var' || first === 'tmp')) {
+        const alias = join('/', first);
+        const stat = await lstat(alias);
+        if (stat.isSymbolicLink()) {
+            if (stat.uid !== 0) throw invalid();
+            const target = await readlink(alias);
+            const expected = join('private', first);
+            if (target !== expected && target !== '/' + expected) throw invalid();
+            components.unshift('private');
+            root = join('/', ...components);
         }
-        const item = await withTemplateFile(JSON.stringify(template), platform, (path, input) => op(['item', 'create', '--template', path, '--vault', vault, '--format=json'], input));
-        itemId = item.id;
     }
-    if (typeof itemId !== 'string' || !itemId)
-        throw new CodedError('store-invalid-response','No item identifier returned');
-    const stored = await op(['item', 'get', itemId, '--vault', vault, '--reveal', '--format=json']);
-    if (!Array.isArray(stored.fields))
-        throw new CodedError('store-invalid-response','Invalid read-back response');
-    const fields = new Map(stored.fields.map((x: {
-        label: string;
-        value: string;
-    }) => [x.label, x.value]));
-    if (fields.get('password') !== password || fields.get('username') !== username)
-        throw new CodedError('item-differs', 'Existing or created item differs; no overwrite performed');
-    return { itemId, verified: true as const };
+    const uid = process.getuid?.();
+    const systemOwner = (await lstat('/')).uid; // Also works in a mapped user namespace.
+    let path = '/';
+    for (const component of components) {
+        path = join(path, component);
+        const stat = await lstat(path);
+        if (!stat.isDirectory() || (stat.uid !== uid && stat.uid !== systemOwner) ||
+            ((stat.mode & 0o022) && !(stat.mode & 0o1000))) throw invalid();
+    }
+    return root;
+}
+export async function withTemplateFile<T>(json:string, platform:NodeJS.Platform, use:(path:string)=>Promise<T>) {
+    const directory=await mkdtemp(join(await templateRoot(platform),'oxi-op-'));
+    try {
+        await chmod(directory,0o700);
+        const path=join(directory,'item.json');
+        await writeFile(path,json,{mode:0o600,flag:'wx'});
+        return await use(path);
+    } finally {await rm(directory,{recursive:true,force:true});}
+}
+
+export class StoreFailure extends CodedError {
+    constructor(stage:string, reason?:OpError['kind']) {
+        super('op-item-'+stage,'Credential operation failed; check for an uncertain write before retrying',reason);
+    }
+}
+function itemList(items:unknown): {id:string;title:string;category?:string}[] {
+    if (!Array.isArray(items) || items.some(x=>typeof x?.title!=='string' || typeof x.id!=='string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(x.id)) ||
+        new Set(items.map(x=>x.id)).size!==items.length) throw new CodedError('store-invalid-response','Invalid item list');
+    return items;
+}
+export async function storeFields(run:Runner, env:NodeJS.ProcessEnv, vault:string, title:string, plan:Plan, values:string[], signal?:AbortSignal, platform:NodeJS.Platform=process.platform) {
+    const op = async (args:string[]) => {
+        try {return opJson(await run('op',args,env,undefined,signal));}
+        catch(error) {throw new StoreFailure(args[1],error instanceof OpError ? error.kind : undefined);}
+    };
+    const matches=itemList(await op(['item','list','--vault',vault,'--format=json','--cache=false'])).filter(x=>x.title===title);
+    if (matches.length>1) throw new CodedError('duplicate-items','Duplicate titles need owner review');
+    let itemId=matches[0]?.id;
+    if (!itemId) {
+        const names={LOGIN:'Login',API_CREDENTIAL:'API Credential',PASSWORD:'Password',SECURE_NOTE:'Secure Note'};
+        const template=fillTemplate(await op(['item','template','get',names[plan.category],'--format=json']),title,plan,values);
+        const item=await withTemplateFile(JSON.stringify(template),platform,path=>op(['item','create','--template',path,'--vault',vault,'--format=json']));
+        itemId=item?.id;
+    }
+    if (typeof itemId!=='string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(itemId) || values.includes(itemId))
+        throw new CodedError('store-invalid-response','Invalid item identifier');
+    const stored=await op(['item','get',itemId,'--vault',vault,'--reveal','--format=json','--cache=false']);
+    if (!matchesItem(stored,vault,itemId,title,plan,values)) throw new CodedError('item-differs','Item differs; no overwrite performed');
+    return {itemId,verified:true as const};
+}
+export function storeCredential(run: Runner, env: NodeJS.ProcessEnv, vault:string, title:string, username:string, password:string, signal?:AbortSignal, platform:NodeJS.Platform=process.platform) {
+    return storeFields(run,env,vault,title,loginPlan,[username,password],signal,platform);
 }
 export function serviceEnvironment(token: string) {
     if (!token.trim())
@@ -186,7 +228,7 @@ export async function executeOperationBindings(run: Runner, env: NodeJS.ProcessE
 // Recover only vaults carrying this exact project marker; never adopt a namesake.
 export async function provisionProjectVault(run: Runner, env: NodeJS.ProcessEnv, projectId: string, name: string, signal?: AbortSignal, existingVaultId?: string) {
     const description = oxiOpMarker + projectId;
-    const op = async (args: string[]) => JSON.parse(await run('op', args, env, undefined, signal));
+    const op = async (args: string[]) => opJson(await run('op', args, env, undefined, signal));
     if (existingVaultId) {
         const verified = await op(['vault', 'get', existingVaultId, '--format=json']);
         const normalized = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '');
@@ -218,14 +260,14 @@ export async function issueServiceAccounts(run: Runner, env: NodeJS.ProcessEnv, 
     for (const account of request.accounts) {
         const title = serviceAccountBackupTitle(account.name);
         let items: {id: string; title: string}[];
-        try {items = JSON.parse(await run('op', ['item', 'list', '--vault', request.backupVaultId, '--format=json'], env, undefined, signal));}
+        try {items = opJson(await run('op', ['item', 'list', '--vault', request.backupVaultId, '--format=json'], env, undefined, signal));}
         catch {throw new CodedError('backup-list-failed', 'The token backup vault could not be listed; no service account was issued');}
         const matches = items.filter(item => item.title === title);
         if (matches.length > 1) throw new CodedError('duplicate-backups', 'Duplicate token backups need owner review');
         if (matches.length === 1) {
             if (!request.replaceExisting) {
                 let stored: {fields?: {label: string; value: string}[]};
-                try {stored = JSON.parse(await run('op', ['item', 'get', matches[0].id, '--vault', request.backupVaultId, '--reveal', '--format=json'], env, undefined, signal));}
+                try {stored = opJson(await run('op', ['item', 'get', matches[0].id, '--vault', request.backupVaultId, '--reveal', '--format=json'], env, undefined, signal));}
                 catch {throw new CodedError('backup-read-failed', 'An existing token backup could not be read; owner review is required');}
                 const token = stored.fields?.find(field => field.label === 'password')?.value;
                 if (!token) throw new CodedError('backup-incomplete', 'An existing token backup is incomplete; owner review is required');
@@ -247,36 +289,47 @@ export async function issueServiceAccounts(run: Runner, env: NodeJS.ProcessEnv, 
     }
     return {vaultId, vaultName, accounts};
 }
-// Fixed codes only: our storeCredential messages carry no provider output, but keep to a whitelist.
-function writeFailureCode(error: unknown) {
-    const code = errorCode(error);
-    const step = code?.startsWith('op-item-') ? code.slice('op-item-'.length) : code === 'item-differs' ? 'readback-differs' : code ?? 'unknown';
-    const exit = /process exit (\d{1,3})/.exec(error instanceof Error ? error.message : '')?.[1];
-    return step + (exit ? '-exit-' + exit : '');
-}
-// Prove what a service account can actually do: it must see exactly one vault, read it,
-// and report whether 1Password accepts a write there.
+// Reconcile even after a lost create response. Only delete an exact, unique
+// synthetic item and never upgrade an ambiguous outcome to a denial.
 export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
-    const vaults = JSON.parse(await run('op', ['vault', 'list', '--format=json'], env, undefined, signal));
-    if (!Array.isArray(vaults) || vaults.length !== 1 || vaults[0]?.id !== vaultId) throw new CodedError('scope-differs', 'Service account scope differs from the automation vault');
-    try {JSON.parse(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));}
-    catch {throw new CodedError('scope-unreadable', 'Service account could not read the automation vault');}
-    let itemId: string;
-    try {itemId = (await storeCredential(run, env, vaultId, 'OXI OP write probe ' + randomUUID(), 'synthetic-probe', randomUUID(), signal)).itemId;}
+    const vaults=opJson(await run('op',['vault','list','--format=json','--cache=false'],env,undefined,signal));
+    if (!Array.isArray(vaults) || vaults.length!==1 || vaults[0]?.id!==vaultId)
+        throw new CodedError('scope-differs','Service account scope differs from the automation vault');
+    const title='OXI OP write probe '+randomUUID(), username='synthetic-probe', password=randomUUID();
+    const list=async (abort?:AbortSignal)=>itemList(opJson(await run('op',['item','list','--vault',vaultId,'--format=json','--cache=false'],env,undefined,abort)));
+    try {await list(signal);}
+    catch {throw new CodedError('scope-unreadable','Service account could not read the automation vault');}
+    let id:string|undefined, denied=false, attempted=false;
+    const probe:Runner=(binary,args,...rest)=>{
+        if (args[1]==='create') attempted=true;
+        return run(binary,args,...rest);
+    };
+    try {id=(await storeCredential(probe,env,vaultId,title,username,password,signal)).itemId;}
     catch (error) {
-        // Only a refused create proves the account cannot write. Any later failure (for example a
-        // read-back error after a successful create) is inconclusive and must not pass as denial.
-        if (errorCode(error) !== 'op-item-create') throw new CodedError('probe-inconclusive', 'The write probe was inconclusive; no access was activated');
-        return {vaultIds: [vaultId], writable: false, writeFailure: writeFailureCode(error)};
+        denied=error instanceof StoreFailure && error.code==='op-item-create' && error.reason==='write-denied';
     }
-    await run('op', ['item', 'delete', itemId, '--vault', vaultId], env, undefined, signal);
-    return {vaultIds: [vaultId], writable: true};
+    const inconclusive=new CodedError('probe-inconclusive','Write unconfirmed; review possible probe residue');
+    if (!attempted) throw inconclusive;
+    try {
+        const matches=(await list()).filter(x=>x.title===title);
+        if (!matches.length && !id && denied && !signal?.aborted)
+            return {vaultIds:[vaultId],writable:false,writeFailure:'permission-denied'};
+        if (matches.length!==1 || (id && matches[0].id!==id)) throw inconclusive;
+        const candidate=matches[0].id;
+        if (candidate===password) throw inconclusive;
+        const stored=opJson(await run('op',['item','get',candidate,'--vault',vaultId,'--reveal','--format=json','--cache=false'],env));
+        if (!matchesItem(stored,vaultId,candidate,title,loginPlan,[username,password])) throw inconclusive;
+        await run('op',['item','delete',candidate,'--vault',vaultId],env);
+        if ((await list()).some(x=>x.id===candidate || x.title===title)) throw inconclusive;
+    } catch {throw inconclusive;}
+    if (!id || signal?.aborted) throw inconclusive;
+    return {vaultIds:[vaultId],writable:true};
 }
 
 export type KeyReference = {item: string; field: string};
 // Titles and field labels only; values are never returned by this listing.
 export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
-    const items = JSON.parse(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
+    const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
     if (!Array.isArray(items)) throw new Error('Invalid item list');
     const entries = items.slice(0, 200).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
     const result: {item: string; fields: string[]}[] = new Array(entries.length);
@@ -288,7 +341,7 @@ export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId
         while (next < entries.length && !failed && !signal?.aborted) {
             const index = next++;
             let item;
-            try {item = JSON.parse(await run('op', ['item', 'get', entries[index].id, '--vault', vaultId, '--format=json'], env, undefined, signal));}
+            try {item = opJson(await run('op', ['item', 'get', entries[index].id, '--vault', vaultId, '--format=json'], env, undefined, signal));}
             catch (error) {failed = true; throw error;}
             const fields = Array.isArray(item.fields) ? item.fields.map((field: {label?: unknown}) => field.label).filter((label: unknown): label is string => typeof label === 'string' && label.length > 0 && !label.includes('/')) : [];
             result[index] = {item: entries[index].title, fields: [...new Set(fields as string[])]};
@@ -354,7 +407,7 @@ export type FieldValue = {id?: string; label?: string; value?: unknown};
 export function keyReader(run: Runner, binary: string, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
     const items = new Map<string, Promise<{fields?: FieldValue[]}>>();
     return async (key: KeyReference) => {
-        if (!items.has(key.item)) items.set(key.item, run(binary, ['item', 'get', key.item, '--vault', vaultId, '--reveal', '--format=json'], env, undefined, signal).then(out => JSON.parse(out)));
+        if (!items.has(key.item)) items.set(key.item, run(binary, ['item', 'get', key.item, '--vault', vaultId, '--reveal', '--format=json'], env, undefined, signal).then(out => opJson(out)));
         const fields = (await items.get(key.item)!).fields ?? [];
         const byLabel = fields.filter(f => f.label === key.field);
         const matches = byLabel.length ? byLabel : fields.filter(f => f.id === key.field);
@@ -389,30 +442,46 @@ const overviewItemLimit = 500;
 // those named by routes, the service registry or the Oxi Op marker. Any other vault the owner
 // account can see is reported by name alone and never opened.
 // op prints nothing for some empty results; treat that as an empty list rather than a failure.
-const parseJsonOutput = (output: string) => output.trim() ? JSON.parse(output) : [];
+const parseJsonOutput = (output: string) => output.trim() ? opJson(output) : [];
 const failureTail = (error: unknown) => {
     const exit = /process exit (\d{1,3}|null)/.exec(error instanceof Error ? error.message : '')?.[1];
-    return error instanceof SyntaxError ? 'invalid-json' : exit ? 'exit-' + exit : 'failed';
+    return error instanceof OpError && error.kind !== 'exit' ? error.kind : exit ? 'exit-' + exit : 'failed';
 };
 export async function overviewVaults(run: Runner, env: NodeJS.ProcessEnv, serviceIds: Set<string>, signal?: AbortSignal) {
-    const vaults = JSON.parse(await run('op', ['vault', 'list', '--format=json'], env, undefined, signal));
-    if (!Array.isArray(vaults)) throw new CodedError('overview-invalid', 'Invalid vault list');
+    let vaults;
+    try {vaults=opJson(await run('op',['vault','list','--format=json','--cache=false'],env,undefined,signal));}
+    catch (error) {
+        if (signal?.aborted) throw error;
+        return {vaults:[],vaultTotal:0,vaultsTruncated:true};
+    }
+    if (!Array.isArray(vaults)) return {vaults:[],vaultTotal:0,vaultsTruncated:true};
+    const seen=new Set<string>();
     const result: VaultOverview[] = [];
     for (const vault of vaults.slice(0, overviewVaultLimit)) {
-        if (typeof vault?.id !== 'string' || typeof vault?.name !== 'string') continue;
+        if (typeof vault?.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(vault.id) || seen.has(vault.id) ||
+            typeof vault.name !== 'string' || !vault.name.trim()) continue;
+        seen.add(vault.id);
         // One unreadable vault is reported with a fixed code; it must not hide the rest of the map.
         let description = '';
-        try {const details = parseJsonOutput(await run('op', ['vault', 'get', vault.id, '--format=json'], env, undefined, signal)); description = typeof details?.description === 'string' ? details.description : '';}
+        try {
+            const details=opJson(await run('op',['vault','get',vault.id,'--format=json'],env,undefined,signal));
+            if (details?.id!==vault.id || (details.description!==undefined && typeof details.description!=='string')) throw new Error();
+            description=details.description??'';
+        }
         catch (error) {result.push({id: vault.id, name: vault.name, service: serviceIds.has(vault.id), error: 'vault-get-' + failureTail(error)}); continue;}
         const marker = description.startsWith(oxiOpMarker) ? description.slice(oxiOpMarker.length).trim() : undefined;
         if (!serviceIds.has(vault.id) && !marker) {result.push({id: vault.id, name: vault.name, service: false}); continue;}
         let items: unknown;
         try {items = parseJsonOutput(await run('op', ['item', 'list', '--vault', vault.id, '--format=json'], env, undefined, signal));}
         catch (error) {result.push({id: vault.id, name: vault.name, service: true, ...(marker ? {marker} : {}), error: 'item-list-' + failureTail(error)}); continue;}
-        const all = Array.isArray(items) ? items : [];
+        if (!Array.isArray(items) || items.some(x=>typeof x?.title!=='string')) {
+            result.push({id:vault.id,name:vault.name,service:true,error:'item-list-invalid'});
+            continue;
+        }
+        const all = items;
         result.push({id: vault.id, name: vault.name, service: true, ...(marker ? {marker} : {}), itemTotal: all.length, itemsTruncated: all.length > overviewItemLimit, items: all.slice(0, overviewItemLimit).map((item: {title?: unknown; category?: unknown; created_at?: unknown; updated_at?: unknown}) => ({title: String(item.title ?? ''), category: String(item.category ?? ''), createdAt: String(item.created_at ?? ''), updatedAt: String(item.updated_at ?? '')}))});
     }
-    return {vaults: result, vaultTotal: vaults.length, vaultsTruncated: vaults.length > overviewVaultLimit};
+    return {vaults: result, vaultTotal: vaults.length, vaultsTruncated: vaults.length !== result.length};
 }
 
 // Run a command with values that were resolved elsewhere (owner-approved desktop read). The child
@@ -431,21 +500,21 @@ export type TidyStep =
     | {kind: 'move'; vaultId: string; item: string; toVaultId: string}
     | {kind: 'archive'; vaultId: string; item: string}
     | {kind: 'delete-vault'; vaultId: string}
-    | {kind: 'note'; vaultId: string; item: string; text: string};
+    | {kind: 'note'; vaultId: string; item: string; text: string; expectedId?:string; expectedVersion?:number};
 const digest = async (value: string) => (await import('node:crypto')).createHash('sha256').update(value).digest('hex');
 // Owner-approved structural clean-up. Steps run in order and stop at the first failure or at a
 // comparison that differs; values are compared by hash inside this process and never returned.
 export async function runTidy(run: Runner, env: NodeJS.ProcessEnv, steps: TidyStep[], signal?: AbortSignal) {
     const op = async (args: string[]) => run('op', args, env, undefined, signal);
     const findOne = async (vaultId: string, item: string) => {
-        const items = JSON.parse((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]');
+        const items = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]');
         const matches = items.filter((x: {id: string; title: string}) => x.id === item || x.title === item);
         if (matches.length !== 1) throw new CodedError(matches.length ? 'ambiguous-item' : 'item-not-found', 'Item must match exactly one entry');
         return matches[0] as {id: string; title: string};
     };
     const fingerprint = async (vaultId: string, item: string) => {
         const found = await findOne(vaultId, item);
-        const full = JSON.parse(await op(['item', 'get', found.id, '--vault', vaultId, '--reveal', '--format=json']));
+        const full = opJson(await op(['item', 'get', found.id, '--vault', vaultId, '--reveal', '--format=json']));
         const fields = Array.isArray(full.fields) ? full.fields : [];
         const pick = (purpose: string, label: string) => String(fields.find((f: {purpose?: string; label?: string}) => f.purpose === purpose || f.label === label)?.value ?? '');
         return {password: await digest(pick('PASSWORD', 'password')), username: await digest(pick('USERNAME', 'username')), hasPassword: pick('PASSWORD', 'password').length > 0};
@@ -468,19 +537,15 @@ export async function runTidy(run: Runner, env: NodeJS.ProcessEnv, steps: TidySt
                 await op(['item', 'delete', found.id, '--vault', step.vaultId, '--archive']);
                 results.push({kind: step.kind, ok: true});
             } else if (step.kind === 'note') {
-                // A non-secret service note: archive the previous version (recoverable), then create it anew.
-                const items = JSON.parse((await op(['item', 'list', '--vault', step.vaultId, '--format=json'])).trim() || '[]').filter((x: {title: string}) => x.title === step.item);
-                if (items.length > 1) throw new CodedError('ambiguous-item', 'Item must match at most one entry');
-                if (items.length === 1 && items[0].category !== 'SECURE_NOTE') throw new CodedError('not-a-note', 'Only a service note can be replaced');
                 const template = {title: step.item, category: 'SECURE_NOTE', fields: [{id: 'notesPlain', type: 'STRING', purpose: 'NOTES', label: 'notesPlain', value: step.text}]};
-                await withTemplateFile(JSON.stringify(template), process.platform, (path, input) => run('op', ['item', 'create', '--template', path, '--vault', step.vaultId, '--format=json'], env, input === undefined ? undefined : JSON.stringify(input), signal));
-                if (items.length === 1) await op(['item', 'delete', items[0].id, '--vault', step.vaultId, '--archive']);
+                await publishNote(op,step,()=>withTemplateFile(JSON.stringify(template),process.platform,
+                    path=>op(['item','create','--template',path,'--vault',step.vaultId,'--format=json'])));
                 results.push({kind: step.kind, ok: true});
             } else {
-                const left = JSON.parse((await op(['item', 'list', '--vault', step.vaultId, '--include-archive', '--format=json'])).trim() || '[]');
+                const left = opJson((await op(['item', 'list', '--vault', step.vaultId, '--include-archive', '--format=json'])).trim() || '[]');
                 if (left.length) throw new CodedError('vault-not-empty', 'Vault still holds items, including archived ones');
                 await op(['vault', 'delete', step.vaultId]);
-                const vaults = JSON.parse(await op(['vault', 'list', '--format=json']));
+                const vaults = opJson(await op(['vault', 'list', '--format=json']));
                 if (vaults.some((v: {id: string}) => v.id === step.vaultId)) throw new CodedError('vault-still-present', 'Vault deletion could not be confirmed');
                 results.push({kind: step.kind, ok: true});
             }
@@ -492,8 +557,10 @@ export async function runTidy(run: Runner, env: NodeJS.ProcessEnv, steps: TidySt
 // Desktop op calls through the OXI Op broker service (see broker/op_broker.py): one long-lived
 // service owns the 1Password and macOS authorisation instead of a new process per call.
 export const brokerRunner = (socketPath: string): Runner => (_binary, args, _env, input, signal) => new Promise((resolve, reject) => {
-    if (signal?.aborted) {reject(new CodedError('cancelled', 'Operation cancelled')); return;}
-    const socket = createConnection(socketPath);
+    if (signal?.aborted) {reject(new OpError('cancelled', undefined, 'cancelled')); return;}
+    let socket:ReturnType<typeof createConnection>;
+    try {socket=createConnection(socketPath);}
+    catch {reject(new OpError('broker-unavailable',undefined,'broker-unavailable'));return;}
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
@@ -505,18 +572,31 @@ export const brokerRunner = (socketPath: string): Runner => (_binary, args, _env
         socket.destroy();
         if (error) reject(error); else resolve(value!);
     };
-    const abort = () => done(new CodedError('cancelled', 'Operation cancelled'));
-    const timer = setTimeout(() => done(new CredentialProcessError('process exit timeout; output suppressed')), 100_000);
+    const abort = () => done(new OpError('cancelled', undefined, 'cancelled'));
+    const timer = setTimeout(() => done(new OpError('timeout')), 100_000);
+    socket.on('close',()=>done(new OpError('broker-protocol',undefined,'broker-protocol')));
     signal?.addEventListener('abort', abort, {once: true});
-    socket.on('error', () => done(new CodedError('broker-unavailable', 'The OXI Op broker service is not reachable')));
-    socket.on('data', chunk => {size += chunk.length; if (size > 8 * 1024 * 1024) done(new CodedError('broker-output', 'Broker response too large')); else chunks.push(chunk);});
+    socket.on('error', () => done(new OpError('broker-unavailable', undefined, 'broker-unavailable')));
+    socket.on('data', chunk => {size += chunk.length; if (size > 8 * 1024 * 1024) done(new OpError('overflow', undefined, 'broker-output')); else chunks.push(chunk);});
     socket.on('end', () => {
-        let reply: {code?: unknown; stdout?: unknown; error?: unknown};
-        try {reply = JSON.parse(Buffer.concat(chunks).toString('utf8'));}
-        catch {done(new CodedError('broker-protocol', 'Invalid broker response')); return;}
-        if (reply.error === 'not-allowed') {done(new CodedError('broker-refused', 'The broker refused this command')); return;}
-        if (reply.code !== 0 || typeof reply.stdout !== 'string') {done(new CredentialProcessError('process exit ' + (typeof reply.code === 'number' ? reply.code : 'null') + '; output suppressed')); return;}
-        done(undefined, Buffer.from(reply.stdout, 'base64').toString('utf8'));
+        const invalid = () => done(new OpError('broker-protocol', undefined, 'broker-protocol'));
+        let reply;
+        try {reply = opJson(Buffer.concat(chunks).toString('utf8'));}
+        catch {return invalid();}
+        if (!reply || !Number.isSafeInteger(reply.code) || Math.abs(reply.code) > 255) return invalid();
+        switch (reply.error) {
+            case 'not-allowed': return done(new OpError('broker-refused', undefined, 'broker-refused'));
+            case 'spawn-failed': return done(new OpError('spawn'));
+            case 'timeout': return done(new OpError('timeout'));
+            case 'output-too-large': return done(new OpError('overflow'));
+            case undefined: break;
+            default: return invalid();
+        }
+        if (reply.code !== 0) return done(new OpError(reply.code < 0 ? 'signal' : 'exit', reply.code));
+        if (typeof reply.stdout !== 'string') return invalid();
+        const bytes = Buffer.from(reply.stdout, 'base64');
+        if (bytes.toString('base64') !== reply.stdout) return invalid();
+        done(undefined, bytes.toString('utf8'));
     });
     // Keep our side open: closing it is how the broker learns a call was cancelled.
     socket.write(JSON.stringify({args, stdin: Buffer.from(input ?? '', 'utf8').toString('base64')}) + '\n');
@@ -581,9 +661,9 @@ async function documentMatches(op: (args: string[]) => Promise<string>, vaultId:
 // anything else (or an env file the reader cannot parse unambiguously) a document. An existing
 // item with the same title is reused only if every value matches.
 export async function importFiles(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, entries: ImportEntry[], signal?: AbortSignal, platform: NodeJS.Platform = process.platform) {
-    const op = async (args: string[], input?: string) => run('op', args, env, input, signal);
+    const op = async (args: string[]) => run('op', args, env, undefined, signal);
     const results: ImportResult[] = [];
-    const existing = JSON.parse((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]') as {id: string; title: string}[];
+    const existing = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]') as {id: string; title: string}[];
     for (const entry of entries) {
         try {
             const bytes = await readFile(entry.file);
@@ -601,18 +681,18 @@ export async function importFiles(run: Runner, env: NodeJS.ProcessEnv, vaultId: 
                         {id: 'notesPlain', type: 'STRING', purpose: 'NOTES', label: 'notesPlain', value: 'Imported by Oxi Op from a local environment file.'},
                         ...values.map(v => ({id: 'env-' + v.key, label: v.key, type: 'CONCEALED', value: v.value, section: {id: 'env', label: envSectionLabel}})),
                     ]};
-                    const created = await withTemplateFile(JSON.stringify(template), platform, (path, input) => op(['item', 'create', '--template', path, '--vault', vaultId, '--format=json'], input === undefined ? undefined : JSON.stringify(input)));
-                    itemId = JSON.parse(created).id;
+                    const created = await withTemplateFile(JSON.stringify(template), platform, path => op(['item', 'create', '--template', path, '--vault', vaultId, '--format=json']));
+                    itemId = opJson(created).id;
                     existing.push({id: itemId!, title: entry.title});
                 }
-                const fields = envFields(JSON.parse(await op(['item', 'get', itemId!, '--vault', vaultId, '--reveal', '--format=json'])));
+                const fields = envFields(opJson(await op(['item', 'get', itemId!, '--vault', vaultId, '--reveal', '--format=json'])));
                 const same = fields.size === values.length && values.every(v => fields.has(v.key) && sha(fields.get(v.key)!) === sha(v.value));
                 results.push({file: entry.file, title: entry.title, kind, state: same ? (reused ? 'already-imported' : 'imported') : 'differs', itemId, keys: values.map(v => v.key)});
             } else {
                 if (!itemId) {
-                    itemId = JSON.parse(await op(['document', 'create', entry.file, '--vault', vaultId, '--title', entry.title, '--format=json'])).uuid ?? undefined;
+                    itemId = opJson(await op(['document', 'create', entry.file, '--vault', vaultId, '--title', entry.title, '--format=json'])).uuid ?? undefined;
                     if (!itemId) {
-                        const again = JSON.parse((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]').filter((x: {title: string}) => x.title === entry.title);
+                        const again = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]').filter((x: {title: string}) => x.title === entry.title);
                         itemId = again.length === 1 ? again[0].id : undefined;
                     }
                     if (!itemId) throw new CodedError('document-unconfirmed', 'Document creation could not be confirmed');
@@ -705,7 +785,7 @@ export async function replaceWithReferences(run: Runner, env: NodeJS.ProcessEnv,
                 if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || sha(await readFile(entry.file)) !== sha(bytes))
                     throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
             };
-            const stored = JSON.parse(await op(['item', 'get', entry.itemId, '--vault', vaultId, '--reveal', '--format=json']));
+            const stored = opJson(await op(['item', 'get', entry.itemId, '--vault', vaultId, '--reveal', '--format=json']));
             if (stored.category === 'DOCUMENT') {
                 if (entry.kind !== 'document') {results.push({file: entry.file, state: 'skipped', code: 'kept-as-document'}); continue;}
                 if (!archiveDir) {results.push({file: entry.file, state: 'skipped', code: 'no-archive-dir'}); continue;}

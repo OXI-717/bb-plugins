@@ -1,12 +1,12 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {CodedError, errorCode} from './errors.js';
+import {CodedError, errorCode, opReason, type OpFailure} from './errors.js';
 
 type Storage = {get<T>(key: string): Promise<T | undefined>; set(key: string, value: unknown): Promise<void>; list(prefix?: string): Promise<string[]>};
 type Context = {projectId: string; threadId: string; signal?: AbortSignal; notifyCompletion?: boolean};
 type Kind = 'approval-test' | 'automate' | 'exec' | 'overview' | 'tidy' | 'migrate' | 'connect-many' | 'connect' | 'store' | 'run' | 'inventory' | 'check' | 'verify';
 type State = 'preparing' | 'awaiting-approval' | 'running' | 'completed' | 'cancelled' | 'failed' | 'needs-review' | 'interrupted';
-export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
+export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; opFailure?:OpFailure; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
 export type Progress = (state?: 'awaiting-approval' | 'running', approved?: boolean, formState?: ActionRecord['formState'], submissionState?: ActionRecord['submissionState']) => Promise<void>;
 
 // Persist only these metadata shapes; never persist form input or raw errors.
@@ -22,7 +22,7 @@ const results = {
     connect: z.object({configured: z.literal(true), projectId: z.string(), vaultId: z.string()}).strict(),
     store: z.object({itemId: z.string(), verified: z.literal(true)}).strict(),
     run: z.object({completed: z.literal(true)}).strict(),
-    inventory: z.object({vaults: z.array(z.object({id: z.string(), name: z.string()}).strict())}).strict(),
+    inventory: z.object({vaults: z.array(z.object({id: z.string(), name: z.string()}).strict())}),
     check: z.object({authorized: z.literal(true)}).strict(),
     verify: z.object({verified: z.literal(true), cleaned: z.literal(true), at: z.string().optional()}).strict(),
 };
@@ -128,10 +128,12 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
             } catch (error) {
                 const code = error instanceof OperationFailure ? error.code : errorCode(error);
                 if (code) row.failureCode = code;
+                const reason=opReason(error);
+                if (reason) row.opFailure=reason;
                 row.state = row.state === 'running' ? 'needs-review' : 'failed';
                 await finish();
                 if (error instanceof OperationFailure) throw error;
-                if (code) throw new CodedError(code, '1Password operation did not complete (' + code + '). Inspect oxi-op history before retrying.');
+                if (code) throw new CodedError(code, '1Password operation did not complete (' + code + '). Inspect oxi-op history before retrying.',reason);
                 throw new Error('1Password operation did not complete. Inspect oxi-op history before retrying; an interrupted write may need recovery.');
             }
         },

@@ -701,7 +701,7 @@ test('agent keys refuse unlisted machines, critical vaults and reserved variable
 function issuing({readerWritable=false,failProject}={}){
  return ({method,input})=>{
   if(method==='issueServiceAccounts'){if(input.projectId===failProject)throw new Error('synthetic provider detail');return {vaultId:'vault-'+input.projectId,vaultName:input.vaultName,accounts:input.accounts.map(a=>({profile:a.profile,token:'synthetic-'+input.projectId+'-'+a.profile,recovered:false}))};}
-  if(method==='probeScope')return {vaultIds:[input.route.vaultId],writable:input.route.profile==='intake'||readerWritable};
+  if(method==='probeScope')return {vaultIds:[input.route.vaultId],writable:input.route.profile==='intake'||readerWritable,writeFailure:'permission-denied'};
   if(method==='verify')return {verified:true,cleaned:true};
   throw new Error('unexpected '+method);
  };
@@ -741,7 +741,7 @@ test('a reader that can write is never activated',async t=>{
  const h=fleet(t,{routes:projectRoutes,callHost:issuing({readerWritable:true})});
  const work=h.behavior.runCli(automateArgs,context);await setImmediate();
  h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
- const rows=JSON.parse((await work).stdout).projects;assert(rows.every(x=>x.state==='needs-review'&&x.stage==='probe-intake'&&x.reason==='reader-can-write'));
+ const rows=JSON.parse((await work).stdout).projects;assert(rows.every(x=>x.state==='needs-review'&&x.stage==='probe-reader'&&x.reason==='reader-can-write'));
  assert.equal((await h.behavior.runCli(['status','--profile','routine'],{...context,projectId:'p-one'})).exitCode,1);
 });
 test('automatic access setup needs an online execution machine, desktop setup and project vaults',async t=>{
@@ -907,9 +907,9 @@ test('vault overview lists items only in service vaults and maps routes, repeats
  assert.deepEqual(report.unusedServiceVaults.sort(),['Example p-one Admin','Leftover']);
  assert.equal(report.vaults.find(v=>v.id==='private').items,undefined);
  assert.deepEqual(report.vaults.find(v=>v.id==='v-one').usedBy,['Example p-one / default']);
- assert.equal(report.complete,true);
+ assert.equal(report.complete,false);
  const row=await h.behavior.runCli(['history'],context).then(r=>JSON.parse(r.stdout)[0]);
- assert.equal(row.kind,'overview');assert.deepEqual(row.result,{vaultTotal:4,complete:true},'the journal keeps only the summary');
+ assert.equal(row.kind,'overview');assert.deepEqual(row.result,{vaultTotal:4,complete:false},'the journal keeps only the summary');
 });
 test('a one-off critical command needs the owner card, reads on the owner Mac and runs on the session machine',async t=>{
  const calls=[];
@@ -1089,4 +1089,197 @@ test('stopping after a failed send prevents background delivery after reload', a
  await journal.run('verify','default',{...context,signal:controller.signal},async progress=>{await progress('awaiting-approval');return JSON.stringify({verified:true,cleaned:true});});
  controller.abort();await setImmediate();
  const reloaded=createJournal(storage,async()=>{sends++;return true;});await reloaded.flush();assert.equal(sends,0);
+});
+
+test('doctor cannot infer absence from a visible subset',async t=>{
+ for(const truncated of [true,false]){
+  const h=fleet(t,{routes:[{...route,...owner}],callHost:()=>({vaultTotal:truncated?201:0,vaultsTruncated:truncated,registryRead:true,vaults:[]})});
+  const work=h.behavior.runCli(['doctor','--profile','default'],context);await setImmediate();await setImmediate();
+  h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
+  const report=JSON.parse((await work).stdout);
+  assert.deepEqual(report.findings.map(x=>x.code),['route-unverified']);assert.equal(report.complete,false);
+ }
+});
+test('private fields are bound to the approved plan and never journaled',async t=>{
+ const fields=[{id:'credential'},{id:'extra',section:'secondary'}];
+ const values=['synthetic-canary','synthetic-canary-two'];
+ for(const tamper of [false,true]){
+  const h=setup(t);
+  const pending=h.behavior.callAgentTool('oxi_op_store',{title:'Example',category:'API_CREDENTIAL',fields},context);
+  await setImmediate();
+  const form=h.inspection.pendingInteractions[0];
+  const {CredentialForm}=await import('./dist/test/app.js');
+  const html=renderToStaticMarkup(React.createElement(CredentialForm,{interaction:form}));
+  assert.equal(html.match(/type="password"/g)?.length,2);
+  assert(!JSON.stringify(form).includes(values[0]));
+  h.behavior.submitInteraction(form.id,{values,category:'API_CREDENTIAL',fields:tamper?[...fields].reverse():fields});
+  const result=await pending;
+  const calls=h.inspection.experimental_hostRpcCalls;
+  if(tamper){assert.equal(calls.length,0);assert.equal(JSON.parse(result).code,'store-invalid-submission');}
+  else {assert.deepEqual(calls[0].input.values,values);assert.deepEqual(calls[0].input.fields,fields);}
+  assert(!(result+(await h.behavior.runCli(['history'],context)).stdout).includes(values[0]));
+ }
+});
+
+test('service health is manual, scoped and budgeted',async t=>{
+ const calls=[];
+ const h=fleet(t,{routes:[agentRoute],tokens:{[route.projectId]:{routine:'synthetic'}},callHost:call=>{
+  calls.push(call);return {available:true,calls:1,limits:'unknown'};
+ }});
+ for(const budget of ['0','3','2.1']){
+  assert.equal((await h.behavior.runCli(['service-health','--budget',budget],context)).exitCode,1);
+ }
+ assert.equal(calls.length,0);
+ const result=await h.behavior.runCli(['service-health','--budget','1'],context);
+ assert.equal(JSON.parse(result.stdout).available,true);
+ assert.deepEqual(calls.map(x=>[x.method,x.input.budget]),[['serviceHealth',1]]);
+ assert.equal(h.inspection.pendingInteractions.length,0);
+});
+test('old reader replies never activate a profile',async t=>{
+ const h=fleet(t,{routes:projectRoutes,callHost:x=>x.method==='probeScope'&&x.input.route.profile==='routine'?{vaultIds:[x.input.route.vaultId],writable:false,writeFailure:'create'}:issuing()(x)});
+ const work=h.behavior.runCli(automateArgs,context);await setImmediate();
+ h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
+ assert(JSON.parse((await work).stdout).projects.every(x=>x.stage==='probe-reader'&&x.reason==='probe-inconclusive'&&x.state==='needs-review'));
+});
+test('a changed revision or another account cannot establish vault absence',async t=>{
+ for(const stale of [false,true]){
+  const routes=[{...route,...owner},{...route,...owner,projectId:'other',accountId:'other-account',vaultId:'other-vault'}];
+  const calls=[];
+  const h=fleet(t,{routes,callHost:x=>{
+   calls.push(x.input.serviceVaultIds);
+   return {vaultTotal:1,vaultsTruncated:false,registryRead:true,vaults:[{id:route.vaultId,name:'Example example-project',service:true}]};
+  }});
+  const work=h.behavior.runCli(['doctor','--profile','default'],context);await setImmediate();await setImmediate();
+  if(stale)await h.behavior.setSettings({routes:JSON.stringify(routes.slice(0,1))});
+  h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
+  const report=JSON.parse((await work).stdout);
+  assert.deepEqual(calls,stale?[]:[[route.vaultId]]);
+  assert.equal(report.complete,false);
+  assert.deepEqual(report.findings.map(x=>x.code),Array(stale?2:1).fill('route-unverified'));
+ }
+});
+test('store rejects value-bearing arguments, duplicate and oversized field plans',async t=>{
+ const h=setup(t);
+ const field={id:'password'};
+ const extra=Array.from({length:12},(_,i)=>({id:'extra'+i,section:'custom'}));
+ for(const args of [{values:['synthetic']},{username:'synthetic'},{fields:[{...field,value:'synthetic'}]},
+   {fields:[field,field]},{fields:[field,...extra]},{category:'OTHER'},{fields:[]},{fields:[field,{id:'password',section:'other'}]}]){
+  const pending=h.behavior.callAgentTool('oxi_op_store',{title:'Example',category:'LOGIN',fields:[field],...args},context);
+  const rejected=assert.rejects(pending);
+  await setImmediate();
+  for(const form of h.inspection.pendingInteractions)h.behavior.cancelInteraction(form.id);
+  await rejected;
+ }
+ assert.equal(h.inspection.pendingInteractions.length,0);
+});
+test('four private categories traverse tool, renderer, host, file create and independent read',async t=>{
+ const {experimental_createHostEntryHarness}=await import('@get-bb/plugin-sdk/testing/host');
+ const {default:entry}=await import('./dist/test/host.js');
+ const {CredentialForm}=await import('./dist/test/app.js');
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises');
+ const {join}=await import('node:path');
+ const {tmpdir}=await import('node:os');
+ const dir=await mkdtemp(join(tmpdir(),'example-intake-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const binary=join(dir,'synthetic-cli');
+ await writeFile(binary,'#!'+process.execPath+'\n'+`
+ const fs=require('node:fs'),path=require('node:path');
+ const args=process.argv.slice(2);
+ if(args.some(x=>x.includes('synthetic-canary')))process.exit(2);
+ const state=path.join(__dirname,'item');
+ const print=x=>console.log(JSON.stringify(x));
+ const id='a'.repeat(26);
+ const vault={id:args[args.indexOf('--vault')+1]};
+ if(args[1]==='list')print([]);
+ else if(args[1]==='template'){
+  const category=args[3].replace(' ','_').toUpperCase();
+  const ids={LOGIN:['password','username'],API_CREDENTIAL:['credential'],SECURE_NOTE:['notesPlain'],PASSWORD:['password']};
+  print({category,fields:ids[category].map(id=>({id}))});
+ }else if(args[1]==='create'){
+  const file=args[args.indexOf('--template')+1];
+  if((fs.statSync(file).mode&511)!==384||(fs.statSync(path.dirname(file)).mode&511)!==448)process.exit(3);
+  const item=JSON.parse(fs.readFileSync(file));
+  if(!item.fields.every(f=>f.value.startsWith('synthetic-canary')))process.exit(4);
+  fs.writeFileSync(state,JSON.stringify({file,item}),{mode:384});
+  print({id});
+ }else if(args[1]==='get' && args[2]===id){
+  const {file,item}=JSON.parse(fs.readFileSync(state));
+  if(fs.existsSync(path.dirname(file)))process.exit(5);
+  item.fields.reverse();
+  print({...item,id,vault});
+ }else process.exit(6);
+ `,{mode:0o700});
+ const host=experimental_createHostEntryHarness(entry);
+ t.after(()=>host.experimental_dispose());
+ const notices=[];
+ const h=setup(t,{opBinary:binary,tokenEnvironment:undefined,tokenSetting:'serviceAccountToken'},
+   ({method,input})=>host.experimental_call(method,{...input,serviceAccountToken:'synthetic'}),async x=>{notices.push(x);return {delivery:'sent'};});
+ for(const [category,primary] of Object.entries({LOGIN:'password',PASSWORD:'password',API_CREDENTIAL:'credential',SECURE_NOTE:'notesPlain'})){
+  const fields=[{id:primary},...(category==='LOGIN'?[{id:'username'}]:[]),...Array.from({length:category==='PASSWORD'?11:1},(_,i)=>({id:'extra'+i,section:'custom'}))];
+  const pending=h.behavior.callAgentTool('oxi_op_store',{title:'Example',category,fields},context);
+  await setImmediate();
+  const form=h.inspection.pendingInteractions[0];
+  const html=renderToStaticMarkup(React.createElement(CredentialForm,{interaction:form}));
+  assert.equal(html.match(/<input|<textarea/g)?.length,fields.length);
+  const values=fields.map(f=>'synthetic-canary-'+f.id);
+  h.behavior.submitInteraction(form.id,{values,category,fields});
+  const result=await pending;
+  assert.equal(JSON.parse(result).verified,true);
+  const history=await h.behavior.runCli(['history'],context);
+  assert(!JSON.stringify([html,form.describeSubmission({values}),result,history,notices]).includes('synthetic-canary'));
+ }
+});
+
+test('safe failure reason survives the receipt without provider text',async t=>{
+ const h=setup(t,{},()=>({failed:true,code:'op-item-create',reason:'invalid-json'}));
+ const pending=h.behavior.callAgentTool('oxi_op_store',{title:'Example'},context);
+ await setImmediate();
+ h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{password:'synthetic-canary'});
+ const result=JSON.parse(await pending);
+ const row=JSON.parse((await h.behavior.runCli(['history'],context)).stdout)[0];
+ assert.equal(row.opFailure,'invalid-json');assert.equal(result.opFailure,'invalid-json');
+ assert(!JSON.stringify([row,result]).includes('synthetic-canary'));
+});
+test('store refuses route substitution and a value returned as an identifier',async t=>{
+ for(const switchRoute of [false,true]){
+  const h=setup(t,{},()=>({itemId:'synthetic-canary',verified:true}));
+  const pending=h.behavior.callAgentTool('oxi_op_store',{title:'Example'},context);
+  await setImmediate();
+  if(switchRoute)await h.behavior.setSettings({routes:JSON.stringify([{...route,vaultId:'other'}])});
+  h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{password:'synthetic-canary'});
+  const result=await pending;
+  assert.equal(JSON.parse(result).completed,false);
+  assert.equal(h.inspection.experimental_hostRpcCalls.length,switchRoute?0:1);
+  assert(!(result+(await h.behavior.runCli(['history'],context)).stdout).includes('synthetic-canary'));
+ }
+});
+test('service routes cannot appear unused or expand desktop reads',async t=>{
+ let sent;
+ const h=fleet(t,{routes:[{...route,...owner},agentRoute],callHost:x=>{
+  sent=x.input.serviceVaultIds;
+  return {vaultTotal:2,vaultsTruncated:false,registryRead:true,vaults:[{id:route.vaultId,name:'Example',service:true},{id:agentRoute.vaultId,name:'Automation',service:true}]};
+ }});
+ const work=h.behavior.runCli(['overview','--profile','default'],context);await setImmediate();await setImmediate();
+ h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
+ const report=JSON.parse((await work).stdout);
+ assert.deepEqual(sent,[route.vaultId]);
+ assert.deepEqual(report.unusedServiceVaults,[]);
+ assert(!report.findings.some(x=>x.code==='vault-not-routed'));
+ assert(report.findings.some(x=>x.code==='route-unverified'));
+});
+test('private service health respects approval without notifications',async t=>{
+ let sent=0;
+ const h=fleet(t,{routes:[{...agentRoute,allowAgentCommands:false,requireApproval:true}],tokens:{[route.projectId]:{routine:'synthetic'}},
+  notify:async()=>{sent++},callHost:()=>({available:true,calls:1,limits:'unknown'})});
+ for (const approve of [false,true]){
+  const work=h.behavior.runCli(['service-health','--budget','1'],context);
+  await setImmediate();
+  const form=h.inspection.pendingInteractions[0];
+  assert.equal(h.inspection.experimental_hostRpcCalls.length,0);
+  if(approve)h.behavior.submitInteraction(form.id,{approved:true});else h.behavior.cancelInteraction(form.id);
+  const result=await work;
+  assert.equal(result.exitCode,approve?0:1);
+  assert.equal(h.inspection.experimental_hostRpcCalls.length,approve?1:0);
+  assert.equal(sent,0);
+ }
 });

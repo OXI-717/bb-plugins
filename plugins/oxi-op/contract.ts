@@ -1,6 +1,8 @@
+import {healthReport} from './health.js';
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import { CodedError } from './errors.js';
+import { CodedError, opFailureKinds } from './errors.js';
+import {planShape, privateValue, validPlan} from './intake.js';
 import {assignmentSchema} from './task-contract.js';
 export const operationSchema = z.object({ name: z.string().min(1), label: z.string().min(1).max(160).optional(), purpose: z.string().min(1).max(500).optional(), argv: z.array(z.string()).min(1).max(100), references: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().startsWith('op://')), referenceLabels: z.record(z.string(), z.object({item: z.string().min(1).max(160), field: z.string().min(1).max(160)}).strict()).optional() }).strict();
 const absolutePath = z.string().regex(/^\/[^\0]*$/);
@@ -12,7 +14,7 @@ export const tidyStepSchema = z.discriminatedUnion('kind', [
     z.object({kind: z.literal('move'), vaultId: vaultRef, item: itemRef, toVaultId: vaultRef}).strict(),
     z.object({kind: z.literal('archive'), vaultId: vaultRef, item: itemRef}).strict(),
     z.object({kind: z.literal('delete-vault'), vaultId: vaultRef}).strict(),
-    z.object({kind: z.literal('note'), vaultId: vaultRef, item: itemRef, text: z.string().min(1).max(20000)}).strict(),
+    z.object({kind: z.literal('note'), vaultId: vaultRef, item: itemRef, text: z.string().trim().min(1).max(20000), expectedId:vaultRef.optional(), expectedVersion:z.number().int().positive().optional()}).strict(),
 ]);
 export const routeSchema = z.object({
     projectId: z.string().min(1),
@@ -53,12 +55,19 @@ export function resolveRoute(routes: unknown, projectId: string, profile = 'defa
     }
     return matches[0];
 }
+const storeBase = {route:routeSchema, serviceAccountToken:z.string().optional(), title:z.string().min(1).max(160)};
+const storeInput = z.union([
+    z.object({...storeBase,username:z.string().max(200),password:privateValue}).strict(),
+    z.object({...storeBase,...planShape,values:z.array(privateValue).min(1).max(12)}).strict()
+        .refine(x=>validPlan(x) && x.fields.length===x.values.length),
+]);
 export const contract = defineRpcContract({
     runPrepared: {input:z.object({route:routeSchema,serviceAccountToken:z.string(),assignment:assignmentSchema}).strict(),output:z.object({completed:z.literal(true)}).strict()},
     provisionVault: {input: z.object({route: routeSchema, projectId: z.string().min(1), name: z.string().min(1).max(160), existingVaultId: z.string().min(1).optional()}).strict(), output: z.object({vaultId: z.string(), name: z.string()}).strict()},
     issueServiceAccounts: {input: z.object({route: routeSchema, projectId: z.string().min(1), vaultName: z.string().min(1).max(160), backupVaultId: z.string().min(1), expiresIn: z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/).optional(), replaceExisting: z.boolean().optional(), accounts: z.array(z.object({profile: z.string().min(1).max(80), name: z.string().min(1).max(160), permissions: z.union([z.tuple([z.literal('read_items')]), z.tuple([z.literal('read_items'), z.literal('write_items')])])}).strict()).min(1).max(4)}).strict(), output: z.object({vaultId: z.string(), vaultName: z.string(), accounts: z.array(z.object({profile: z.string(), token: z.string().min(1), recovered: z.boolean()}).strict())}).strict()},
     describeScope: {input: z.object({opBinary: absolutePath, serviceAccountToken: z.string().min(1)}).strict(), output: z.object({vaults: z.array(z.object({id: z.string(), name: z.string()}).strict()).max(20)}).strict()},
     deleteSelftest: {input: z.object({route: routeSchema, serviceAccountToken: z.string().min(1), title: z.string().regex(/^OXI OP selftest [0-9a-f-]{36}$/)}).strict(), output: z.object({deleted: z.number().int()}).strict()},
+    serviceHealth:{input:z.object({route:routeSchema,serviceAccountToken:z.string().optional(),budget:z.union([z.literal(1),z.literal(2)])}).strict(),output:healthReport},
     probeScope: {input: z.object({route: routeSchema, serviceAccountToken: z.string().min(1)}).strict(), output: z.object({vaultIds: z.array(z.string()), writable: z.boolean(), writeFailure: z.string().regex(/^[a-z0-9-]{1,40}$/).optional()}).strict()},
     listKeys: {input: z.object({route: routeSchema, serviceAccountToken: z.string().min(1)}).strict(), output: z.object({items: z.array(z.object({item: z.string(), fields: z.array(z.string())}).strict())}).strict()},
     exec: {input: z.object({route: routeSchema, serviceAccountToken: z.string().min(1), argv: z.array(z.string()).min(1).max(200), keys: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), keyReferenceSchema), cwd: absolutePath.optional(), timeoutSeconds: z.number().int().min(1).max(600)}).strict(), output: z.object({exitCode: z.number().int(), output: z.string(), truncated: z.boolean(), timedOut: z.boolean(), escapedProcess: z.boolean()}).strict()},
@@ -70,9 +79,9 @@ export const contract = defineRpcContract({
     resolveKeys: {input: z.object({route: routeSchema, keys: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), keyReferenceSchema)}).strict(), output: z.object({bindings: z.record(z.string(), z.string())}).strict()},
     execResolved: {input: z.object({argv: z.array(z.string()).min(1).max(200), bindings: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()), cwd: absolutePath.optional(), timeoutSeconds: z.number().int().min(1).max(600)}).strict(), output: z.object({exitCode: z.number().int(), output: z.string(), truncated: z.boolean(), timedOut: z.boolean(), escapedProcess: z.boolean()}).strict()},
     tidy: {input: z.object({route: routeSchema, steps: z.array(tidyStepSchema).min(1).max(20)}).strict(), output: z.object({results: z.array(z.object({kind: z.string(), ok: z.boolean(), code: z.string().optional(), same: z.boolean().optional(), sameUsername: z.boolean().optional()}).strict())}).strict()},
-    inventory: { input: z.object({route: routeSchema, registryTitle: z.string().min(1)}).strict(), output: z.object({vaults: z.array(z.object({id: z.string(), name: z.string()}))}) },
+    inventory: { input: z.object({route: routeSchema, registryTitle: z.string().min(1)}).strict(), output: z.object({expectedId:vaultRef,expectedVersion:z.number().int().positive(),vaults:z.array(z.object({id:vaultRef,name:z.string()}))}) },
     verify: { input: z.object({ route: routeSchema, serviceAccountToken: z.string().optional() }).strict(), output: z.object({ verified: z.literal(true), cleaned: z.literal(true) }) },
     check: { input: z.object({ route: routeSchema, serviceAccountToken: z.string().optional() }).strict(), output: z.object({ authorized: z.literal(true) }) },
-    store: { input: z.object({ route: routeSchema, serviceAccountToken: z.string().optional(), title: z.string().min(1).max(160), username: z.string().max(200), password: z.string().min(1).max(16000) }).strict(), output: z.union([z.object({ itemId: z.string(), verified: z.literal(true) }).strict(), z.object({failed:z.literal(true),code:storeFailureCode}).strict()]) },
+    store: { input: storeInput, output: z.union([z.object({ itemId: z.string(), verified: z.literal(true) }).strict(), z.object({failed:z.literal(true),code:storeFailureCode,reason:z.enum(opFailureKinds).optional()}).strict()]) },
     run: { input: z.object({ route: routeSchema, serviceAccountToken: z.string().optional(), operation: z.string() }).strict(), output: z.object({ completed: z.literal(true) }) },
 });
