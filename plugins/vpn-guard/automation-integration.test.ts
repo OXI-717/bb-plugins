@@ -110,3 +110,49 @@ it('only coordinates a machine block on the pinned controller host',async()=>{
   await expect(fake.harness.behavior.callRpc('automationAction',{action:'resume'})).rejects.toThrow('blocks');
  } finally {await fake.harness.lifecycle.dispose();}
 });
+
+it('keeps the pinned controller available after the observation grace expires for two offline peers',async()=>{
+  const actions:string[]=[];
+  const reads:string[]=[];
+  const ids=['scheduler','controller','offline','missing'];
+  let enrolled=true;
+  const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{
+    system:{config:async()=>({primaryHostId:'scheduler'}) as never},
+    hosts:{list:async()=>ids.filter(id=>enrolled||id!=='missing').map(id=>
+      makeHostResponse({id,status:!enrolled&&id==='offline'?'disconnected':'connected'}))},
+    threads:{listRunning:async()=>[]},
+  },experimental_callHostRpc:async({hostId,method,input})=>{
+    if(method==='readState'){
+      reads.push(hostId);
+      return verifiedHostResult('connected');
+    }
+    const {action}=input as {action:string};
+    actions.push(hostId+':'+action);
+    return {schema:'oxi-auto/protection-status/1',blocked:false,holds:[],recoveryPending:false,
+      pausedCount:0,activeRuns:[],errors:[],legacyBlocked:false};
+  }});
+  await plugin(fake.bb);
+  const rpc=fake.harness.behavior.callRpc;
+  const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now());
+  try {
+    await rpc('setHosts',{hostIds:ids});
+    await rpc('setDirectHosts',{hostIds:['scheduler']});
+    await rpc('setAutomationHost',{hostId:'controller'});
+    enrolled=false;
+    reads.length=0;
+    await rpc('setMode',{mode:'enforce'});
+    clock.mockReturnValue(Date.now()+95_000);
+    await rpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});
+    await vi.waitFor(async()=>{
+      const snapshot=statusSchema.parse(await rpc('status',null));
+      expect(snapshot.automations.busy).toBe(false);
+      expect(snapshot.automations.held).toBe(false);
+      expect(snapshot.automations.error).toBeNull();
+      expect(actions).toContain('controller:status');
+      expect(snapshot.hosts.filter(h=>!h.available).map(h=>h.id)).toEqual(['offline','missing']);
+      expect(snapshot.hosts.find(h=>h.id==='controller')?.vpn).toBe('connected');
+    });
+    expect(actions).not.toContain('controller:hold');
+    expect(new Set(reads)).toEqual(new Set(['controller']));
+  } finally {clock.mockRestore();await fake.harness.lifecycle.dispose();}
+});
