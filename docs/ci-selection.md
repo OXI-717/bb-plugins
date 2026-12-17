@@ -2,7 +2,8 @@
 
 Each selected plugin job runs its package's full typecheck, test command and
 build with the published BB CLI. Linux means `ubuntu-latest`. Mac means
-`macos-latest`. The table describes actual runner coverage.
+`macos-latest`. Only Linux jobs block pull requests and releases. Mac coverage
+in the table runs independently after merge or on a release tag.
 
 | Plugin | Job | Platforms | Change triggers and additional coverage |
 |---|---|---|---|
@@ -14,14 +15,18 @@ build with the published BB CLI. Linux means `ubuntu-latest`. Mac means
 | `federation-pilot` | `check` | Linux and Mac | Federation files select the policy and Node integration tests in the package suite. |
 | `pool-maintenance` | `check` | Linux and Mac | Pool Maintenance files select the package suite. |
 | `auto-archive` | `auto-archive` | Linux | Auto Archive files select the package suite. No hosted Mac job. |
-| `oxi-op` | `oxi-op` | Linux and Mac | OP files and the six Pool modules loaded by its native-task fixture select the package suite. |
+| `oxi-op` | `oxi-op` | Linux and Mac | OP files and the Pool modules loaded by its native-task fixture select the package suite. |
 | `oxi-thread-list` | `session-tree` | Linux | Runs for Session Tree changes and full plans. Otherwise its job reports an unchanged plugin. No hosted Mac job or Session Tree job in Extended compatibility. |
 | `oxi-provider-icons` | `provider-icons` | Linux | Provider Icons files select the package suite. No hosted Mac job. |
 
 `plan`, `public-hygiene`, `secrets`, `session-tree` and `release-gate` always
 run in CI. Linux and Mac `check` contexts for Pool and Catalog always exist
-for branch protection. Unselected contexts report success on Linux without
-checkout or build steps. A Mac runner is assigned only when the job runs tests.
+for branch protection. As a transition, the two required Mac names are
+compatibility rows on Linux with `run: false`. Their summaries explain that
+no tests ran. They do not prove Mac compatibility. Unselected Linux rows
+also skip checkout and builds. The [macOS post-merge workflow](../.github/workflows/macos-post-merge.yml)
+has distinct check names and reports failures independently of the release gate.
+
 Publication hygiene
 checks tracked files, manifest identity, the VPN contract, release contracts and
 doc links once per workflow. Secrets scans all fetched history. The separate `Plugin tracking migration`
@@ -36,6 +41,7 @@ manual request.
 | Push to `main` | Select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
 | Plugin release tag | Compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
 | Manual `CI` | Run all CI jobs, including Cursor and Session Tree on Linux. |
+| `macOS post-merge` | On main pushes and plugin tags, reuse the corresponding Git range for Mac package, upgrade and OP checks. No PR trigger. Manual dispatch runs all Mac suites in this workflow by default; deselect `full` to compare the chosen commit with its first parent. |
 | `Cursor gateway on macOS` | On pushes to `main`, a Linux job uses the same CI planner and push range to select the Mac gateway suite. Manual dispatch always selects it. No PR or tag triggers. |
 | `Extended compatibility` | Run the cross-platform matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets on manual request and pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
 
@@ -69,8 +75,7 @@ Python helper tests have no hosted job.
 The [Mac gateway workflow](../.github/workflows/cursor-macos.yml) runs the
 same Python 3.12 suite with the same 12-minute limit. A test failure fails
 that workflow independently. The release gate and updater only wait for the
-Linux gateway within CI. Other Mac package and upgrade checks keep their
-existing selection rules. Extended compatibility still runs both gateway platforms.
+Linux gateway within CI. Extended compatibility still runs both gateway platforms.
 
 Cursor can skip a release range containing unrelated plugin changes and
 coherent version bumps. A real Cursor input, relevant CI file, shared or
@@ -78,9 +83,14 @@ unknown path in that range selects Cursor. A coherent bump changes only the
 package version, lockfile and lock root version, and the matching marketplace
 range for each affected plugin. Other fields, schemas and the inventory must
 match structurally. Duplicate keys, missing records, dependency changes and
-unknown layouts retain full coverage. This Cursor rule does not alter the
-existing metadata fallback for other jobs, which recognizes only the strict
-single-Pool version vector.
+unknown layouts retain full coverage.
+
+A release changing only coherent metadata for one or more known plugins and
+their optional changelogs selects those plugins and their associated checks.
+For example, a Pool, Guard and Session Tree release runs their Linux suites
+and the Pool upgrade rehearsal, with Pool, Guard and upgrade coverage on Mac
+after merge. Mixed release and code changes keep the conservative fallback,
+except for the existing path selection for Pool-only changes.
 
 The stable `release-gate` requires every selected job to succeed, including
 the Linux Cursor gateway when selected. Skipped, cancelled, failed or missing

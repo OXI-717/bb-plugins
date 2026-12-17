@@ -1,0 +1,137 @@
+name: macOS post-merge
+
+on:
+  push:
+    branches: [main]
+    tags: ['*/v*']
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run all Mac suites instead of just changes in the selected commit
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      mac_matrix: ${{ steps.select.outputs.mac_matrix }}
+      mac_check: ${{ steps.select.outputs.mac_check }}
+      upgrade_mac: ${{ steps.select.outputs.upgrade_mac }}
+      op_mac: ${{ steps.select.outputs.op_mac }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: select
+        run: python3 scripts/ci_plan.py
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          DIFF_HEAD: ${{ github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DISPATCH_FULL: ${{ inputs.full }}
+
+  mac-packages:
+    name: macOS package (${{ matrix.plugin }})
+    needs: select
+    if: needs.select.outputs.mac_check == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.mac_matrix) }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      OXI_TEST_REMOTE_EXECUTION: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ (matrix.plugin == 'oxi-projects' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance') && '24' || '22' }}
+          cache: npm
+          cache-dependency-path: plugins/${{ matrix.plugin }}/package-lock.json
+      - name: Install dependencies
+        working-directory: plugins/${{ matrix.plugin }}
+        run: npm ci ${{ matrix.plugin == 'pool-maintenance' && '--legacy-peer-deps' || '' }}
+      - name: Typecheck
+        working-directory: plugins/${{ matrix.plugin }}
+        run: npm run typecheck
+      - name: Test
+        working-directory: plugins/${{ matrix.plugin }}
+        run: npm test
+      - name: Project UI and integration tests
+        if: (matrix.plugin == 'oxi-projects')
+        working-directory: plugins/oxi-projects
+        run: npx vitest run
+      - name: Collector tests
+        if: (matrix.plugin == 'automation-catalog')
+        working-directory: plugins/automation-catalog/scripts
+        run: python3 -m unittest discover -p 'test_catalog*.py'
+      - name: Build with the published BB CLI
+        if: (matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance')
+        working-directory: plugins/${{ matrix.plugin }}
+        run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-balanced' && '0.46.1' || '0.43.3' }} -- bb plugin build .
+      - name: Build plugins with their supported BB CLI
+        if: (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance')
+        working-directory: plugins/${{ matrix.plugin }}
+        run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'federation-pilot' && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+      - name: Ensure checks leave tracked files clean
+        run: git diff --exit-code
+
+  mac-upgrade-script:
+    needs: select
+    if: needs.select.outputs.upgrade_mac == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check system Bash entrypoint
+        run: |
+          /bin/bash --version
+          /bin/bash -n scripts/upgrade-pool.sh
+          /bin/bash scripts/upgrade-pool.sh --help
+      - name: Rehearse the full upgrade in sandbox
+        run: /bin/bash scripts/upgrade-pool.sh --sandbox
+      - name: Test upgrade without a live BB server
+        run: python3 -m unittest discover -s scripts -p 'test_upgrade_*.py' -v
+      - name: Test read-only Claude host diagnostics
+        run: python3 -m unittest discover -s plugins/account-pool-balanced/scripts -p test_claude_host_doctor.py -v
+
+  mac-oxi-op:
+    needs: select
+    if: needs.select.outputs.op_mac == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: plugins/oxi-op/package-lock.json
+      - run: npm ci
+        working-directory: plugins/oxi-op
+      - run: npm run typecheck
+        working-directory: plugins/oxi-op
+      - run: npm test
+        working-directory: plugins/oxi-op
+      - run: npm exec --yes --package=bb-app@0.48.1 -- bb plugin build .
+        working-directory: plugins/oxi-op
+      - run: git diff --exit-code

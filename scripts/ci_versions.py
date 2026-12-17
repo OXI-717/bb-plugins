@@ -88,22 +88,23 @@ def metadata_paths(paths):
             re.fullmatch(r'plugins/[^/]+/package(?:-lock)?\.json', p)}
 
 
-def version_only(paths, base, head, plugins):
-    candidates = metadata_paths(paths)
-    if not candidates:
-        return None, set(), False
-    pool = 'account-pool-balanced'
-    code_plugins = {p.split('/')[1] for p in paths if p.startswith('plugins/')}
-    if pool not in plugins or code_plugins != {pool}:
-        return None, set(), True
-    try:
-        return pool, release_versions(candidates, {pool}, base, head), False
-    except (ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return None, set(), True
+def scoped_release(paths, versions):
+    """Narrow a validated release to its packages and their changelogs."""
+    if not versions:
+        return False
+    plugins = {path.split('/')[1] for path in versions if path.startswith('plugins/')}
+    notes = {f'plugins/{plugin}/CHANGELOG.md' for plugin in plugins}
+    if set(paths) <= versions | notes:
+        return True
+    # Preserve the existing single-Pool fast path for mixed code + release
+    # ranges. Other shared inputs still go through normal path selection.
+    return plugins == {'account-pool-balanced'} and all(
+        not path.startswith('plugins/') or path.startswith('plugins/account-pool-balanced/')
+        for path in paths)
 
 
 def coherent_version_paths(paths, base, head, plugins):
-    """Recognize independent version bumps without changing other job selection."""
+    """Return the complete validated metadata set or nothing."""
     candidates = metadata_paths(paths)
     identities = {p.split('/')[1] for p in candidates if p.startswith('plugins/')}
     if not identities or not identities <= set(plugins):
