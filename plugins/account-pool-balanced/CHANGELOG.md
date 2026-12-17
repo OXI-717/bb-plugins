@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.141
+
+- Cursor keeps the last confirmed quota during refresh without extending its expiry or billing cycle. A failed usage check invalidates the corresponding evidence, and a late response cannot overwrite a newer observation (#416).
+- The overview marks stale data, hides unreliable totals and flags providers with no eligible accounts. HTTP requests and Antigravity leases have separate counters because a lease can stay active between turns (#416).
+
 ## 0.4.140
 
 - Set optional weekly limits for Codex and Claude in settings or through the configuration API (#414). Both provider rules default to off. Accounts inherit their provider's rule unless an account rule or temporary override takes precedence. The overview shows inherited limits and the next scheduled change. Account details show the current limit and its source.
