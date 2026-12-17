@@ -10,7 +10,6 @@ import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
 import {
   PoolOverviewStrip,
-  providerNeedsAttention,
   summarizePoolOverview,
   summarizeProviderKpis,
 } from "./pool-overview-strip";
@@ -1164,7 +1163,10 @@ function AccountPoolSettings() {
   const [leaseCheck, setLeaseCheck] = useState<string | null>(null);
   const [leaseNotice, setLeaseNotice] = useState<string | null>(null);
   const [leaseRelease, setLeaseRelease] = useState<string | null>(null);
-  const [statusIsCached, setStatusIsCached] = useState(status !== null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const statusIsCached = status !== null && statusError !== null;
+  const statusRequest = useRef(0);
+  const providerSections = useRef(new Map<PoolProvider, HTMLDivElement>());
   const [config, setConfig] = useState<AccountPoolConfig | null>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
   const [configErrors, setConfigErrors] = useState<
@@ -1231,13 +1233,14 @@ function AccountPoolSettings() {
     setDrainDraft(String(next.reserveDrainHours));
   }, []);
   const refresh = useCallback(async () => {
+    const request = ++statusRequest.current;
     try {
       const next = await rpc.call("status.get", null);
-      if (!mounted.current) return;
+      if (!mounted.current || request !== statusRequest.current) return;
       setStatus(next);
-      setStatusIsCached(false);
+      setStatusError(null);
     } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
+      if (mounted.current && request === statusRequest.current) setStatusError(errorText(loadError));
     }
   }, [rpc]);
   async function checkNativeStopped(leaseId: string) {
@@ -1660,7 +1663,7 @@ function AccountPoolSettings() {
       if (nativeAccounts === null) return nativeError === null ? "Загрузка…" : "Данные недоступны";
       if (nativeAccounts.managed) return "Выбирается для сеанса";
     }
-    if (status === null) return "Загрузка…";
+    if (status === null) return statusError === null ? "Загрузка…" : "Данные недоступны";
     const id = status?.activeAccounts[provider] ?? null;
     const selected = accounts.find((account) => account.id === id);
     return selected ? accountFullName(selected) : "Не выбран";
@@ -1687,35 +1690,43 @@ function AccountPoolSettings() {
       nativeRows,
       managedAgy,
       nativeError: provider.id === "agy" ? nativeError : null,
-      routingEnabled: status?.routing[provider.id] ?? true,
+      routingEnabled: status?.routing[provider.id] === true,
+      blocked: status?.accepting === false || status?.vpn?.blockedProviders.includes(provider.id),
       threshold: overviewThreshold,
     });
     return { id: provider.id, title: provider.title, kpi };
   });
   const poolOverview = summarizePoolOverview(overviewEntries);
-  const firstAttentionProviderId =
-    overviewEntries.find(({ kpi }) => providerNeedsAttention(kpi))?.id ?? null;
-  const focusAttentionProvider = () => {
-    if (firstAttentionProviderId === null || typeof document === "undefined") return;
-    const target = document.getElementById(`pool-provider-${firstAttentionProviderId}`);
+  const focusProvider = (id: PoolProvider) => {
+    const target = providerSections.current.get(id);
+    target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
+  const english = typeof document !== "undefined" && /^en(?:-|$)/i.test(document.documentElement.lang);
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <PoolUpdatePanel />
       <PoolOverviewStrip
-        overview={poolOverview}
+        locale={english ? "en" : "ru"}
+        overview={{ ...poolOverview, inFlight: status?.inFlight ?? poolOverview.inFlight }}
+        failure={statusError === null ? undefined : statusIsCached ? "stale" : "failed"}
+        offline={status?.accepting === false}
+        nativeState={nativeError !== null ? "failed" : nativeAccounts === null ? "loading" : undefined}
+        onFocusNative={() => focusProvider("agy")}
         weekly={overviewEntries.flatMap(({ title, kpi }) => {
           if (!kpi.inheritedWeekly) return [];
           const { low, high, nextStep } = kpi.inheritedWeekly;
           const range = low === high ? percent(low) : percent(low) + "–" + percent(high);
+          if (english) return [title + " · shared weekly ceiling " + range +
+            (nextStep === null ? "" : " · next step " + new Date(nextStep).toLocaleString("en", { timeZone: POOL_TIME_ZONE }) + " MSK")];
           return [title + " · общий потолок на неделю " + range +
             (nextStep === null ? "" : " · ближайшая ступень " + moment(nextStep) + " МСК")];
         })}
         loading={status === null}
-        onFocusAttention={
-          firstAttentionProviderId === null ? undefined : focusAttentionProvider
-        }
+        onFocusAttention={title => {
+          const entry = overviewEntries.find(item => item.title === title);
+          if (entry) focusProvider(entry.id);
+        }}
       />
       <div className="space-y-2">
       <label className="flex min-h-9 items-center gap-2 text-sm">
@@ -1742,6 +1753,7 @@ function AccountPoolSettings() {
       </p>
       {browserNotice !== null && dialog === null ? <p role="status" className="text-sm text-muted-foreground">{browserNotice.text}</p> : null}
       {browserError !== null && dialog === null ? <p role="alert" className="text-sm text-destructive-text">{browserError.text}</p> : null}
+      {statusError !== null && <p role="alert" className="text-sm text-destructive-text">{statusError}</p>}
       {error === null ? null : (
         <div
           role="alert"
@@ -1828,7 +1840,11 @@ function AccountPoolSettings() {
               )
             : serverAccounts;
         return (
-          <div key={provider.id} id={`pool-provider-${provider.id}`}>
+          <div key={provider.id} id={`pool-provider-${provider.id}`} tabIndex={-1}
+            ref={node => {
+              if (node) providerSections.current.set(provider.id, node);
+              else providerSections.current.delete(provider.id);
+            }}>
           <SettingsSection
             title={provider.title}
             description={managedAgy ? nativeAccounts === null
@@ -1920,7 +1936,7 @@ function AccountPoolSettings() {
                         current={account.id === currentId(provider.id)}
                         pending={pending !== null}
                         refreshing={
-                          statusIsCached || pending === `refresh-${account.id}`
+                          pending === `refresh-${account.id}`
                         }
                         reorderDisabled={providerAccounts.length < 2}
                         onAction={(action) =>
@@ -2312,7 +2328,7 @@ function AccountPoolSettings() {
       <PoolTechnicalDetails>
         Хаб {status?.accepting ? "принимает" : "не принимает"} ·{" "}
         {status?.inFlight ?? 0} в работе · используют {hubHosts}
-        {statusIsCached ? " · обновляю…" : null}
+        {statusIsCached ? " · устаревшие данные" : null}
         {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
       </PoolTechnicalDetails>
       <Dialog

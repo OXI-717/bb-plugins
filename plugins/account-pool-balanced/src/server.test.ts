@@ -1320,6 +1320,47 @@ describe("Account Pool plugin", () => {
     expect(modelFetch).not.toHaveBeenCalled();
   });
 
+  it("keeps live Cursor proof visible through usage and optional plan fetches", async () => {
+    const usage = deferred(), plan = deferred(), resumeUsage = deferred(), resumePlan = deferred();
+    let paused = false;
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example", provider: "cursor", apiKey: "synthetic",
+      options: {
+        cursorExchangeUrl: "https://exchange.example/token",
+        cursorUsageUrl: "https://usage.example/GetCurrentPeriodUsage",
+        fetch: async input => {
+          if (String(input).endsWith("/token")) return Response.json({ accessToken: "synthetic" });
+          if (String(input).endsWith("/GetPlanInfo")) {
+            if (paused) { plan.resolve(); await resumePlan.promise; }
+            return new Response(null, { status: 503 });
+          }
+          if (paused) { usage.resolve(); await resumeUsage.promise; }
+          return Response.json({ billingCycleEnd: Date.now() + 86400000, planUsage: { totalPercentUsed: paused ? 65 : 25 } });
+        },
+      },
+    });
+    const { callRpc } = fixture.host.harness.behavior;
+    const refresh = () => callRpc("account.refreshUsage", { accountId: fixture.account.id });
+    const read = async () => statusSchema.parse(await callRpc("status.get", null)).accounts[0].providerBudgetEvidence;
+    await refresh();
+    const before = await read();
+    expect(before?.windows[0].remainingPercent).toBe(75);
+    paused = true;
+    const running = refresh();
+    try {
+      await usage.promise;
+      expect(await read()).toEqual(before);
+      resumeUsage.resolve();
+      await plan.promise;
+      expect(await read()).toEqual(before);
+    } finally {
+      resumeUsage.resolve();
+      resumePlan.resolve();
+      await running;
+    }
+    expect((await read())?.windows[0].remainingPercent).toBe(35);
+  });
+
   it("routes Cursor billing-cycle usage under the legacy ceiling and preserves its personal override", async () => {
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",

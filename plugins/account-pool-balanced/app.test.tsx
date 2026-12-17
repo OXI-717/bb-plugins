@@ -2331,7 +2331,7 @@ it("renders the pool KPI overview strip and focuses the provider that needs atte
   await within(overview).findByText("/ 2 вкл.");
   expect(overview.textContent).toContain("Готово аккаунтов0");
   expect(overview.textContent).toContain("Активных провайдеров0");
-  expect(within(overview).getByRole("button").textContent).toContain("1Codex");
+  expect(within(overview).getByRole("button", { name: /Внимание/ }).textContent).toContain("2Codex, Claude");
   const styles = [...document.querySelectorAll("style")].filter((style) =>
     style.textContent?.includes(".pool-kpi-strip"),
   );
@@ -2344,4 +2344,91 @@ it("renders the pool KPI overview strip and focuses the provider that needs atte
   target!.scrollIntoView = scrollIntoView;
   fireEvent.click(within(overview).getByRole("button", { name: /Внимание \(перейти\)/ }));
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(target);
+  fireEvent.click(within(overview).getByRole("button", { name: "перейти · Claude" }));
+  expect(document.activeElement).toBe(document.getElementById("pool-provider-claude"));
+});
+
+it("pool overview distinguishes first failure, recovery and stale status without showing cached totals", async () => {
+  let failed = true;
+  const slot = render([], { "status.get": () => {
+    if (failed) throw Error("synthetic outage");
+    return { ...status(), inFlight: 17 };
+  } });
+  const region = await slot.findByRole("region", { name: "Обзор пула" });
+  await within(region).findByText("Статус пула недоступен");
+  expect(region.textContent).not.toMatch(/загрузка|всё в норме/);
+  failed = false;
+  await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
+  await within(region).findByText("всё в норме");
+  expect(region.textContent).toContain("HTTP-запросы17");
+  expect(slot.queryByText("synthetic outage")).toBeNull();
+  failed = true;
+  await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
+  await within(region).findByText("Данные устарели · показан последний снимок в карточках");
+  expect(region.textContent).not.toMatch(/17|загрузка|всё в норме/);
+  failed = false;
+  await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
+  await within(region).findByText("всё в норме");
+});
+
+it("pool overview ignores a late status success after a newer error", async () => {
+  const first = deferred<PoolStatus>();
+  let count = 0;
+  const slot = render([], { "status.get": () => {
+    if (++count === 1) return first.promise;
+    throw Error("synthetic outage");
+  } });
+  const region = await slot.findByRole("region", { name: "Обзор пула" });
+  await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
+  await within(region).findByText("Статус пула недоступен");
+  await act(async () => first.resolve(status()));
+  expect(region.textContent).toContain("Статус пула недоступен");
+});
+
+it("pool overview keeps native diagnostics reachable with routing off without a capacity alarm", async () => {
+  const slot = render([], {
+    "status.get": () => ({ ...status(), routing: { ...status().routing, agy: false } }),
+    "native.accounts": () => { throw Error("registry unavailable"); },
+  });
+  const region = await slot.findByRole("region", { name: "Обзор пула" });
+  const diagnostic = await within(region).findByRole("button", { name: /Antigravity · данные недоступны/ });
+  expect(region.textContent).not.toContain("всё в норме");
+  expect(within(region).queryByRole("button", { name: /Внимание/ })).toBeNull();
+  fireEvent.click(diagnostic);
+  expect(document.activeElement).toBe(document.getElementById("pool-provider-agy"));
+});
+
+it.each(["offline", "blocked"])("pool overview never claims healthy capacity while %s", async reason => {
+  const slot = render([], { "status.get": () => ({ ...status(), accepting: reason !== "offline",
+    vpn: { state: "unknown", guardEnabled: true, blockedProviders: reason === "blocked" ? ["claude"] : [] },
+  }) });
+  const region = await slot.findByRole("region", { name: "Обзор пула" });
+  await within(region).findByText("из 1 настр.");
+  expect(region.textContent).toContain("Готово аккаунтов0");
+  expect(region.textContent).not.toContain("всё в норме");
+});
+
+it("pool overview marks pending native data and uses the hub request count in English", async () => {
+  const native = deferred<object>();
+  document.documentElement.lang = "en-GB";
+  try {
+    const slot = render([], {
+      "status.get": () => ({ ...status(), inFlight: 7 }),
+      "native.accounts": () => native.promise,
+    });
+    const region = await slot.findByRole("region", { name: "Pool overview" });
+    await within(region).findByText("Incomplete data");
+    expect(region.textContent).not.toContain("all clear");
+    await act(async () => native.resolve({ managed: true, accounts: [{
+      accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
+      projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
+      active: 3, queued: 4, uncertain: 0,
+    }] }));
+    expect(region.textContent).toContain("HTTP requests7");
+    expect(region.textContent).toContain("Antigravity leases · active 3 · queued 4 · uncertain 0");
+    expect(region.textContent).toContain("warm between requests");
+  } finally {
+    document.documentElement.removeAttribute("lang");
+  }
 });

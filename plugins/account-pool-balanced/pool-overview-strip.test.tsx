@@ -74,13 +74,85 @@ describe("pool-overview-strip", () => {
     return { kpi, overview: summarizePoolOverview([{ title: "Claude", kpi }]) };
   }
 
-  it("does not count a ready but ineligible account or flag it for attention", () => {
+  it("flags a routed pool with only ineligible accounts", () => {
     const { kpi, overview } = summarize([makeAccount({ eligible: false })]);
     expect(kpi).toMatchObject({ ready: 0, errored: 0, exhausted: 0 });
     expect(overview).toMatchObject({
       readyAccounts: 0, enabledAccounts: 1, readyProviders: 0,
-      configuredProviders: 1, attentionProviders: [],
+      configuredProviders: 1, attentionProviders: ["Claude"],
     });
+  });
+
+  it.each([{ status: "held" as const }, { heldUntil: NOW + 100 }, { capReached: true }])(
+    "reports a completely blocked provider %o", fields => {
+      const { overview } = summarize([makeAccount(fields)]);
+      expect(overview.readyAccounts).toBe(0);
+      expect(overview.attentionProviders).toEqual(["Claude"]);
+    },
+  );
+
+  it("avoids a healthy verdict for an empty or unrouted pool", () => {
+    const { overview } = summarize([makeAccount()], false);
+    const view = render(<PoolOverviewStrip overview={overview} loading={false} />);
+    expect(view.queryByText("всё в норме")).toBeNull();
+    expect(view.getByText("Нет активных маршрутов")).toBeTruthy();
+  });
+
+  it("keeps native leases distinct from HTTP requests in both languages without lease details", () => {
+    const kpi = summarizeProviderKpis({
+      provider: "agy", accounts: [], managedAgy: true, nativeError: null,
+      routingEnabled: true, threshold: DEFAULT_THRESHOLD,
+      nativeRows: [{
+        accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
+        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
+        active: 3, queued: 4, uncertain: 2,
+      }],
+    });
+    const overview = summarizePoolOverview([{ title: "Antigravity", kpi }]);
+    expect(overview).toMatchObject({ inFlight: 0, queued: 0, readyAccounts: 0,
+      leases: { active: 3, queued: 4, uncertain: 2 }, attentionProviders: ["Antigravity"] });
+    const view = render(<PoolOverviewStrip overview={overview} loading={false} />);
+    expect(view.container.textContent).toContain("HTTP-запросы0");
+    expect(view.container.textContent).toContain("Аренды Antigravity · активных 3 · в очереди 4 · неопределённых 2");
+    view.rerender(<PoolOverviewStrip overview={overview} loading={false} locale="en" />);
+    expect(view.container.textContent).toContain("HTTP requests0");
+    expect(view.container.textContent).toContain("Antigravity leases · active 3 · queued 4 · uncertain 2");
+    expect(view.container.textContent).not.toMatch(/idle/i);
+  });
+
+  it.each(["expired", "stale", "error", "exhausted"])("does not claim native capacity on %s quota", reason => {
+    const kpi = summarizeProviderKpis({
+      provider: "agy", accounts: [], managedAgy: true, nativeError: null,
+      routingEnabled: true, threshold: DEFAULT_THRESHOLD, now: NOW,
+      nativeRows: [{
+        accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
+        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
+        active: 0, queued: 0, uncertain: 0,
+        quotaStatus: { observedAt: NOW, stale: reason === "stale", error: reason === "error" ? "collection-failed" : null },
+        quota: { observedAt: NOW, rows: [{ group: "group", window: "weekly",
+          resetAt: reason === "expired" ? NOW : NOW + 100, remainingPercent: reason === "exhausted" ? 0 : 80 },
+          { group: "group", window: "fiveHour", resetAt: NOW + 100, remainingPercent: 60 }] },
+      }],
+    });
+    expect(kpi.ready).toBe(0);
+    expect(kpi.hasQuotaData).toBe(reason === "exhausted");
+    expect(summarizePoolOverview([{ title: "Antigravity", kpi }]).attentionProviders).toEqual(["Antigravity"]);
+  });
+
+  it("excludes a native account waiting for network admission without counting its lease as HTTP", () => {
+    const kpi = summarizeProviderKpis({
+      provider: "agy", accounts: [], managedAgy: true, nativeError: null,
+      routingEnabled: true, threshold: DEFAULT_THRESHOLD,
+      nativeRows: [{
+        accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
+        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
+        active: 0, queued: 1, uncertain: 0,
+        leases: [{ phase: "queued", waitReason: "guard-unavailable", kind: "task", ageMs: 200,
+          executorId: "worker", hostId: "fixture", leaseId: "11111111-1111-4111-8111-111111111111",
+          sessionId: "22222222-2222-4222-8222-222222222222" }],
+      }],
+    });
+    expect(kpi).toMatchObject({ ready: 0, queued: 0, leases: { queued: 1 }, tone: "err" });
   });
 
   it("counts only selectable rows in a mixed pool and keeps work totals", () => {
@@ -108,10 +180,10 @@ describe("pool-overview-strip", () => {
     });
   });
 
-  it("keeps ready accounts but excludes an unrouted provider from active and attention", () => {
+  it("excludes unrouted capacity and errors from the routed totals", () => {
     const { overview } = summarize([makeAccount(), makeAccount({ status: "error" })], false);
     expect(overview).toMatchObject({
-      readyAccounts: 1, enabledAccounts: 2, readyProviders: 0,
+      readyAccounts: 0, enabledAccounts: 0, readyProviders: 0,
       configuredProviders: 1, attentionProviders: [],
     });
   });
@@ -214,8 +286,9 @@ describe("pool-overview-strip", () => {
       total: 1,
       enabled: 1,
       ready: 1,
-      inFlight: 1,
-      queued: 2,
+      inFlight: 0,
+      queued: 0,
+      leases: { active: 1, queued: 2, uncertain: 0 },
     });
 
     const overview = summarizePoolOverview([
@@ -229,8 +302,9 @@ describe("pool-overview-strip", () => {
       totalAccounts: 4,
       readyProviders: 2,
       configuredProviders: 3,
-      inFlight: 3,
-      queued: 3,
+      inFlight: 2,
+      queued: 1,
+      leases: { active: 1, queued: 2, uncertain: 0 },
       attentionProviders: ["Codex"],
     });
   });

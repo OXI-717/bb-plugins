@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { cursorUsageDetails, providerEvidenceFromUsage } from './provider-budget.js';
 import { poolErrorResponse } from "./pool-errors.js";
 import { z } from "zod";
-import type { AccountSecret } from "./contracts.js";
+import { PROVIDER_BUDGET_MAX_AGE_MS, type Account, type AccountQuota, type AccountSecret } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
 import { isQuotaRejection, modelFamily, parseReset, quotaFromHeaders } from "./quota.js";
@@ -68,7 +70,14 @@ const exchangeResponseSchema = z
   })
   .passthrough();
 
+function credentialBinding(account: Account, apiKey: string) {
+  return createHash("sha256").update(JSON.stringify([
+    account.id, account.createdAt, account.accountUuid, account.provider, account.kind, apiKey,
+  ])).digest("hex");
+}
+
 interface MintedToken {
+  binding: string;
   accessToken: string;
   expiresAt: number | null;
 }
@@ -111,15 +120,19 @@ export function createCursorAdapter(options: {
 }): ProviderAdapter {
   const minted = new Map<string, MintedToken>();
 
+  // Only the latest attempt may publish or revoke its own starting proof.
+  const pending = new Map<string, { expected: AccountQuota }>();
+
   async function mint(
     accountId: string,
+    binding: string,
     apiKey: string,
     fetchImpl: typeof fetch,
     now: number,
   ): Promise<string> {
     const cached = minted.get(accountId);
     if (
-      cached !== undefined &&
+      cached?.binding === binding &&
       (cached.expiresAt === null || cached.expiresAt - TOKEN_EXPIRY_SAFETY_MS > now)
     ) {
       return cached.accessToken;
@@ -144,9 +157,11 @@ export function createCursorAdapter(options: {
     // The refresh token stays here deliberately: the API key can mint a new access token
     // at any time, so the hub never has to hand a renewable credential to a machine.
     const token: MintedToken = {
+      binding,
       accessToken: parsed.accessToken,
       expiresAt: tokenExpiry(parsed.accessToken),
     };
+    if (minted.get(accountId) !== cached) throw Error("Cursor authorization changed during exchange.");
     minted.set(accountId, token);
     return token.accessToken;
   }
@@ -204,8 +219,23 @@ export function createCursorAdapter(options: {
       if (context.secret.kind !== "api-key") {
         return { secret: context.secret, refreshed: false };
       }
+      const { id } = context.account;
+      const binding = credentialBinding(context.account, context.secret.apiKey);
+      const cached = minted.get(id);
+      if (cached && cached.binding !== binding) {
+        minted.delete(id);
+        const quota = context.quotas.get(id);
+        if (quota.providerBudgetEvidence) {
+          context.quotas.put({ ...quota, providerBudgetEvidence: undefined });
+          const attempt = pending.get(id);
+          if (attempt && isDeepStrictEqual(attempt.expected, quota)) {
+            attempt.expected = context.quotas.get(id);
+          }
+        }
+      }
       const accessToken = await mint(
-        context.account.id,
+        id,
+        binding,
         context.secret.apiKey,
         context.fetch,
         context.now(),
@@ -222,63 +252,94 @@ export function createCursorAdapter(options: {
     },
     refreshesApiKeyUsage: true,
     async refreshUsage(context) {
-      context.quotas.put({...context.quotas.get(context.account.id),providerBudgetEvidence:undefined});
-      // `freshSecret` already hands back a token minted from the pooled API key.
-      const secret = await context.freshSecret();
-      if (secret.kind !== "oauth") return;
-      const usageRequest: RequestInit = {
-        redirect: "error",
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${secret.accessToken}`,
-          "content-type": "application/json",
-          "connect-protocol-version": "1",
-          accept: "application/json",
-        },
-        body: "{}",
-        signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
-      };
-      const response = await context.fetch(options.usageUrl, usageRequest);
-      if (!response.ok) {
-        await response.body?.cancel();
-        return "error";
+      const { id } = context.account;
+      const startedAt = context.now();
+      const attempt = { expected: context.quotas.get(id) };
+      pending.set(id, attempt);
+      let committed = false;
+      try {
+        const secret = await context.freshSecret();
+        const token = minted.get(id);
+        if (secret.kind !== "oauth" || !token || token.accessToken !== secret.accessToken) return "error";
+        const usageRequest: RequestInit = {
+          redirect: "error",
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${secret.accessToken}`,
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+            accept: "application/json",
+          },
+          body: "{}",
+          signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+        };
+        const response = await context.fetch(options.usageUrl, usageRequest);
+        if (!response.ok) {
+          await response.body?.cancel();
+          return "error";
+        }
+        const parsed = usageResponseSchema.safeParse(
+          await response.json().catch(() => null),
+        );
+        if (!parsed.success || parsed.data.error != null || parsed.data.success === false) return "error";
+        const rawUsed = parsed.data.planUsage?.totalPercentUsed;
+        if (rawUsed == null) return "no-data";
+        const used = Number(rawUsed);
+        if (String(rawUsed).trim() === "" || !Number.isFinite(used) || used < 0) return "error";
+        const cycleEnd = parseReset(parsed.data.billingCycleEnd ?? null);
+        const observedAt = context.now();
+        const proof = providerEvidenceFromUsage('cursor', parsed.data, observedAt);
+        let plan: unknown;
+        // Best effort, on the same account route and origin as the usage refresh.
+        if (proof && options.usageUrl.endsWith('/GetCurrentPeriodUsage')) {
+          try {
+            const info = await context.fetch(new URL('GetPlanInfo', options.usageUrl).href, {
+              ...usageRequest, signal: AbortSignal.timeout(3000),
+            });
+            if (info.ok) plan = await info.json();
+            else await info.body?.cancel();
+          } catch { /* Missing plan metadata must not invalidate usage. */ }
+        }
+        // The account or its key can change during either fetch. Never publish
+        // a result for a different identity or overwrite a concurrent rejection.
+        const account = await context.accounts.get(id);
+        if (!account || account.provider !== "cursor" || account.enabled !== context.account.enabled) return "error";
+        const key = await context.accounts.readSecret(id);
+        const now = context.now();
+        if (key.kind !== "api-key" || credentialBinding(account, key.apiKey) !== token.binding ||
+            minted.get(id) !== token || pending.get(id) !== attempt ||
+            (token.expiresAt !== null && token.expiresAt <= now) ||
+            observedAt < startedAt || now < observedAt || now - startedAt > PROVIDER_BUDGET_MAX_AGE_MS ||
+            (proof && cycleEnd !== null && cycleEnd <= now)) return "error";
+
+        const previous = context.quotas.get(id);
+        if (!isDeepStrictEqual(previous, attempt.expected)) return "error";
+        context.quotas.put({
+          ...previous,
+          providerBudgetEvidence: proof,
+          // Cursor meters one billing cycle rather than a rolling week; it lands in the
+          // long-window slot because that is the one the gate paces against.
+          // Over-plan usage saturates pacing even when it cannot produce strict budget evidence.
+          sevenDayUtilization: Math.min(used / 100, 1),
+          sevenDayResetAt: cycleEnd !== null && cycleEnd > 0 && cycleEnd <= 8.64e15 ? cycleEnd : null,
+          sevenDayStatus: null,
+          observedAt,
+          error: null,
+        }, cursorUsageDetails(parsed.data, plan));
+        committed = true;
+        return "observed";
+      } finally {
+        if (pending.get(id) === attempt) {
+          pending.delete(id);
+          if (!committed) {
+            const current = context.quotas.get(id);
+            if (current.providerBudgetEvidence &&
+                isDeepStrictEqual(current.providerBudgetEvidence, attempt.expected.providerBudgetEvidence)) {
+              context.quotas.put({ ...current, providerBudgetEvidence: undefined });
+            }
+          }
+        }
       }
-      const parsed = usageResponseSchema.safeParse(
-        await response.json().catch(() => null),
-      );
-      if (!parsed.success) return "error";
-      const rawUsed = parsed.data.planUsage?.totalPercentUsed;
-      if (rawUsed == null) return "no-data";
-      const used = Number(rawUsed);
-      if (String(rawUsed).trim() === "" || !Number.isFinite(used) || used < 0) return "error";
-      const cycleEnd = parseReset(parsed.data.billingCycleEnd ?? null);
-      const observedAt = context.now();
-      const proof = providerEvidenceFromUsage('cursor', parsed.data, observedAt);
-      let plan: unknown;
-      // Best effort, on the same account route and origin as the usage refresh.
-      if (proof && options.usageUrl.endsWith('/GetCurrentPeriodUsage')) {
-        try {
-          const info = await context.fetch(new URL('GetPlanInfo', options.usageUrl).href, {
-            ...usageRequest, signal: AbortSignal.timeout(3000),
-          });
-          if (info.ok) plan = await info.json();
-          else await info.body?.cancel();
-        } catch { /* Missing plan metadata must not invalidate usage. */ }
-      }
-      const previous = context.quotas.get(context.account.id);
-      context.quotas.put({
-        ...previous,
-        providerBudgetEvidence: proof,
-        // Cursor meters one billing cycle rather than a rolling week; it lands in the
-        // long-window slot because that is the one the gate paces against.
-        // Over-plan usage saturates pacing even when it cannot produce strict budget evidence.
-        sevenDayUtilization: Math.min(used / 100, 1),
-        sevenDayResetAt: cycleEnd !== null && cycleEnd > 0 && cycleEnd <= 8.64e15 ? cycleEnd : null,
-        sevenDayStatus: null,
-        observedAt,
-        error: null,
-      }, cursorUsageDetails(parsed.data, plan));
-      return "observed";
     },
     errorResponse(status, message, headers, request) {
       return poolErrorResponse("cursor", status, message, headers, request);

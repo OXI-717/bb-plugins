@@ -14,6 +14,24 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+## Reading the overview
+
+The HTTP count comes from the hub’s `status.get.inFlight`. It includes
+auxiliary HTTP requests. The queue sums per-account HTTP wait counts.
+Antigravity reports active, queued and uncertain leases separately through
+`native.accounts`. An active lease can keep a session warm between turns.
+The lease counters alone cannot distinguish a running request from a warm
+session, even when individual lease details are available.
+
+Ready and enabled totals cover routed providers. Configured providers
+include those with routing switched off. If the status refresh fails, the
+overview hides its totals and marks any retained account cards as stale.
+Native inventory errors remain visible even with routing switched off.
+
+Cursor keeps its last quota observation during a refresh without extending
+its lifetime or billing cycle. A failed usage check revokes the proof.
+Optional plan metadata is independent of the usage result.
+
 ## Provider weekly defaults
 
 In **Общие недельные правила** choose Codex or Claude, then edit the shared
