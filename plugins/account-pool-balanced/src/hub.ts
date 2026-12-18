@@ -4,7 +4,7 @@ import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccoun
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
 import {CURSOR_RPC_PATH_HEADER} from './cursor-rpc.js';
-import { EgressUnavailable, type AccountRoute } from "./account-egress.js";
+import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./account-egress.js";
 import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
 import {AccountStartPacing, RECOVERY_WINDOW_MS} from "./account-start-pacing.js";
 import { AccountAdmission, AdmissionUnavailable, ACCOUNT_QUEUE_MAX_WAIT_MS } from "./account-admission.js";
@@ -103,6 +103,7 @@ const DEFAULT_USAGE_REFRESH_INTERVAL_MS = 5 * 60 * 1_000;
 const USAGE_SCHEDULER_TICK_MS = 60 * 1_000;
 const ZAI_USAGE_REFRESH_INTERVAL_MS = 2 * 60 * 1_000;
 const MAX_INLINE_HOLD_MS = 20_000;
+const ASSIGNED_RATE_LIMIT_MS = 30_000;
 const MAX_REFRESH_BACKOFF_MS = 60_000;
 const MAX_REFRESH_BACKOFFS = 1_024;
 const MAX_FAILURE_DETAIL_BYTES = 1_024;
@@ -130,6 +131,7 @@ interface HubOptions {
   maintenance?: PoolMaintenance;
   accountRoute?: (accountId:string,sessionKey?:string|null)=>Promise<AccountRoute>;
   allowsReserve?: (sessionKey:string)=>boolean;
+  quotaRouteMatches?: AccountEgress["quotaRouteMatches"];
   manualRouteAccount?: (sessionKey:string)=>Promise<string|null>;
   pinnedRouteAccount?: (sessionKey:string)=>string|null;
   /** Placement preference only: load must not move an eligible home account. */
@@ -157,6 +159,7 @@ interface HubOptions {
 }
 
 interface SelectedAccount {
+  checkQuotaRoute?: (route: AccountRoute) => void;
   account: Account;
   quota: AccountQuota;
   keepAffinity: boolean;
@@ -237,6 +240,8 @@ export class AccountPoolHub {
   private readonly refreshBackoffs = new Map<string, RefreshBackoff>();
   private readonly pacingByAccount = new Map<string, PacingFlight>();
   private affinityBindings = new Map<string, AccountBinding>();
+  // A generic hold (e.g. 403) alone cannot authorize a switch.
+  private readonly rateLimitedUntil = new Map<string, number>();
   private activeAccounts = new Map<string, ActiveAccount>();
   private stopping: Promise<void> | null = null;
   private readonly usageRefreshes = new Map<string, Promise<void>>();
@@ -1013,6 +1018,7 @@ export class AccountPoolHub {
           detour ? null : routeSessionKey,
           deferredByRule,
           quotaException,
+          effectiveManualId !== null,
         );
         if (selected === null && replayTarget === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
@@ -1029,7 +1035,8 @@ export class AccountPoolHub {
             assertReserve();
             if (!projectReserve(selected.account) || acquired.assigned !== (acquired.profile !== null)) throw new EgressUnavailable();
           }
-          if (replayTarget !== null && acquired.assigned && acquired.fetch(this.requiresIpv4(adapter.provider)) === undefined)
+          selected.checkQuotaRoute?.(acquired);
+          if ((replayTarget !== null || selected.checkQuotaRoute) && acquired.assigned && acquired.fetch(this.requiresIpv4(adapter.provider)) === undefined)
             throw new EgressUnavailable();
           if (replayTarget?.profile && (!acquired.assigned || acquired.profile?.id !== replayTarget.profile.id ||
               acquired.profile.version !== replayTarget.profile.version)) throw new EgressUnavailable();
@@ -1060,7 +1067,8 @@ export class AccountPoolHub {
             if (!target || !projectReserve(target) || blocked(target.id)) throw new ClientPolicyDenied();
           }
         };
-        const assertModelRule = model === null && replayTarget === null ? undefined : (current: readonly Account[]) => {
+        const assertModelRule = model === null && replayTarget === null && !selected.checkQuotaRoute ? undefined : (current: readonly Account[]) => {
+          selected.checkQuotaRoute?.(acquired);
           assertReplayPolicy(current);
           if (model === null) return;
           const rules = resolveModelRules(model, ruleAccounts(current));
@@ -1076,7 +1084,7 @@ export class AccountPoolHub {
             this.options.maintenance?.assertAllowed();
             this.assertClientCredential(credential ?? null, accountScope);
             assertScope();
-            if (replayTarget !== null) assertModelRule?.(accounts);
+            if (replayTarget !== null || selected.checkQuotaRoute) assertModelRule?.(accounts);
             const current=this.eligibleEntries(adapter.provider,projectId,
               accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id))
@@ -1088,7 +1096,7 @@ export class AccountPoolHub {
         };
         const recheckCredential = async (send: () => Promise<Response>) => {
           this.assertClientCredential(credential ?? null, accountScope);
-          return replayTarget === null ? send() : admitCredential(send);
+          return replayTarget === null && !selected.checkQuotaRoute ? send() : admitCredential(send);
         };
         const route:AccountRoute=accountScope?{...acquired,prepareScope:requiresClientVpn(accountScope)?acquired.prepareScope:undefined,assertScope,fetch:(ipv4,beforeSend,scoped)=>{
           const send=acquired.fetch(ipv4,beforeSend??admitCredential,scoped);
@@ -1181,7 +1189,7 @@ export class AccountPoolHub {
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
-                requireAssignedRoute:replayTarget !== null && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
+                requireAssignedRoute:(replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
@@ -1257,6 +1265,18 @@ export class AccountPoolHub {
             // The normal route loop reacquires the route, current credential and admission.
             continue routeLoop;
           }
+          // Never replay an assigned 429. If the headers do not already
+          // exhaust a window, retain the refusal for the next selection.
+          if (route.assigned && response.status === 429 && !isQuotaExhausted(observed, family, 1, quotaObservedAt)) {
+            const retryAfter = response.headers.get('retry-after');
+            const delay = retryAfter === null ? ASSIGNED_RATE_LIMIT_MS : retryAfterMilliseconds(retryAfter, quotaObservedAt);
+            const heldUntil = Math.max(observed.heldUntil ?? 0, quotaObservedAt + delay);
+            this.options.quotas.put({ ...observed, heldUntil });
+            for (const [id, until] of this.rateLimitedUntil) if (until <= quotaObservedAt) this.rateLimitedUntil.delete(id);
+            this.rateLimitedUntil.set(selected.account.id, quotaObservedAt + delay);
+            this.observe(trace,{event:'hold',attempt,accountId:selected.account.id,status:429,holdSource:'upstream429',
+              heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:adapter.isQuotaRejection(response.headers)});
+          }
           if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true));
           if (overload !== null) return result(this.clientResponse(upstream, true));
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
@@ -1270,10 +1290,6 @@ export class AccountPoolHub {
           if (route.assigned && !response.ok && !retryAssignedCodex) {
             if (adapter.provider === "codex" && response.status === 401 && authRetried) {
               await this.markAuthError(selected.account, secret, "OpenAI returned HTTP 401 after OAuth refresh.", signal);
-            }
-            if(response.status===429 && !adapter.isQuotaRejection(response.headers)){
-              const heldUntil=this.options.now()+retryAfterMilliseconds(response.headers.get('retry-after'),this.options.now());
-              this.options.quotas.put({...observed,heldUntil});
             }
             return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
           }
@@ -1549,7 +1565,7 @@ export class AccountPoolHub {
   private eligibleEntries(provider: PoolProvider, projectId: string | null, accounts: Account[], family: ModelFamily, now: number, purpose?: "autopilot", freeTier?: boolean, exempt = false) {
     const settings = this.options.getSettings();
     const workWeek = { restDays: settings.restDays, offsetMinutes: -new Date(now).getTimezoneOffset() };
-    const scopedEntries = (
+    const admitted = (
       accounts
         .filter(account => purpose !== "autopilot" || account.autopilotAllowed)
         .filter(account => projectTier(account, projectId) !== null)
@@ -1560,8 +1576,9 @@ export class AccountPoolHub {
           quota: this.options.quotas.get(account.id),
         }))
         .filter(({ quota }) => quota.error === null)
-        .filter(({ account, quota }) => freeTier || !isSharedQuotaExhausted(quota, exempt ? 1 : policyThresholds(account, settings, quota, now), now))
     );
+    const scopedEntries = admitted.filter(({ account, quota }) =>
+      freeTier || !isSharedQuotaExhausted(quota, exempt ? 1 : policyThresholds(account, settings, quota, now), now));
     // Schedule and project admission still apply. Only the progressive cap is
     // optional here (each project candidate is assessed individually).
     const available = scopedEntries.filter(entry => exempt || gateMembership(
@@ -1571,7 +1588,7 @@ export class AccountPoolHub {
     const eligible = available.filter(
       ({ account, quota }) => freeTier || !isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now),
     );
-    return { available, eligible };
+    return { admitted, available, eligible };
   }
 
   /** Read-only, project-bound evidence. No selection, quota refresh, credential read or model request. */
@@ -1678,6 +1695,7 @@ export class AccountPoolHub {
     routeSessionKey: string | null = null,
     deferredByRule: readonly string[] = [],
     quotaException: () => boolean = () => false,
+    manual = false,
   ): Promise<SelectedAccount | null> {
     const accounts = (await this.routingAccounts()).filter(account =>
       scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
@@ -1691,23 +1709,49 @@ export class AccountPoolHub {
       restDays: settings.restDays,
       offsetMinutes: -new Date(now).getTimezoneOffset(),
     };
-    const { available, eligible } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier, quotaException());
-    const unattempted = eligible.filter(
-      ({ account }) =>
-        candidateIds.has(account.id) && !attempted.has(account.id) && (settings.pinnedFailover || pinnedRouteAccountId===null || account.id===pinnedRouteAccountId),
-    );
-    // The persisted route pin outlives ordinary affinity. Reuse the same policy
-    // predicate, never an arbitrary account lookup or a different candidate.
-    const pinned=pinnedRouteAccountId===null?undefined:unattempted.find(({account})=>account.id===pinnedRouteAccountId);
-    const requestHold = (accountId: string) => freeTier ? null : unattempted.find(e => e.account.id === accountId)?.quota.heldUntil ?? null;
-    const ready = unattempted.filter(({ account }) => { const hold = requestHold(account.id); return hold === null || hold <= now; });
-    const candidates = ready.length ? ready : [...unattempted].sort((a,b) => (requestHold(a.account.id) ?? 0) - (requestHold(b.account.id) ?? 0)).slice(0,1);
+    const exempt = quotaException();
+    const { admitted, available, eligible } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier, exempt);
     let binding =
       affinityKey === null ? undefined : this.affinityBindings.get(affinityKey);
     const boundAccountId =
       binding !== undefined && now - binding.lastUsedAt < AFFINITY_IDLE_TTL_MS
         ? binding.accountId
         : null;
+    const home = pinnedRouteAccountId ?? boundAccountId;
+    const availableTargets = eligible.filter(({account}) => candidateIds.has(account.id) && !attempted.has(account.id));
+    let unattempted = availableTargets.filter(({account}) =>
+      (!manual && settings.pinnedFailover) || pinnedRouteAccountId === null || account.id === pinnedRouteAccountId);
+    let quotaRoute: ((target: string, route?: AccountRoute) => boolean) | undefined;
+    const source = home && candidateIds.has(home) && admitted.find(entry => entry.account.id === home);
+    if (source && !manual && !freeTier && routeSessionKey !== null &&
+        this.options.quotaRouteMatches && (provider === "claude" || provider === "codex")) {
+      const { account, quota } = source;
+      const limited = quota.heldUntil !== null && quota.heldUntil > now && this.rateLimitedUntil.get(account.id) === quota.heldUntil;
+      const broad = settings.pinnedFailover;
+      // The broad opt-in already handles exhausted windows, but a temporary
+      // 429 hold otherwise makes even that selector wait on the pinned lane.
+      if (limited || (!broad && isQuotaExhausted(quota, family,
+          exempt ? 1 : policyThresholds(account, settings, quota, now), now))) {
+        const matches = (id: string, route?: AccountRoute) =>
+          this.options.allowsReserve?.(routeSessionKey) === true &&
+          ((broad && this.options.getSettings().pinnedFailover) ||
+            this.options.quotaRouteMatches?.(routeSessionKey, account.id, id, route) === true);
+        const alternatives = availableTargets.filter(({account, quota}) =>
+          account.id !== home && (quota.heldUntil ?? 0) <= now && matches(account.id));
+        if (alternatives.length) {
+          unattempted = alternatives;
+          quotaRoute = matches;
+        } else {
+          unattempted = unattempted.filter(({account}) => account.id === home);
+        }
+      }
+    }
+    // The persisted route pin outlives ordinary affinity. Reuse the same policy
+    // predicate, never an arbitrary account lookup or a different candidate.
+    const pinned=pinnedRouteAccountId===null?undefined:unattempted.find(({account})=>account.id===pinnedRouteAccountId);
+    const requestHold = (accountId: string) => freeTier ? null : unattempted.find(e => e.account.id === accountId)?.quota.heldUntil ?? null;
+    const ready = unattempted.filter(({ account }) => { const hold = requestHold(account.id); return hold === null || hold <= now; });
+    const candidates = ready.length ? ready : [...unattempted].sort((a,b) => (requestHold(a.account.id) ?? 0) - (requestHold(b.account.id) ?? 0)).slice(0,1);
     const bound =
       boundAccountId !== null
         ? eligible.find(({ account }) => account.id === boundAccountId)
@@ -1857,6 +1901,10 @@ export class AccountPoolHub {
         (active === routing.active && attempted.has(active.accountId)));
     return {
       ...selected,
+      checkQuotaRoute: quotaRoute && (route => {
+        route.assertCurrent?.();
+        if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable();
+      }),
       keepAffinity: selected.account.id === routing.pinnedAccountId,
       placed: this.place(selected.account.id),
       accept: () => {
@@ -2546,6 +2594,7 @@ export function createHub(options: {
   maintenance?: PoolMaintenance;
   accountRoute?: (accountId:string,sessionKey?:string|null)=>Promise<AccountRoute>;
   allowsReserve?: (sessionKey:string)=>boolean;
+  quotaRouteMatches?: AccountEgress["quotaRouteMatches"];
   manualRouteAccount?: (sessionKey:string)=>Promise<string|null>;
   pinnedRouteAccount?: (sessionKey:string)=>string|null;
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
@@ -2677,6 +2726,7 @@ export function createHub(options: {
     vpnPayload: options.vpnPayload,
     guardCheck: options.guardCheck,
     adapters,
+    quotaRouteMatches:options.quotaRouteMatches,
     fetch: options.fetch ?? fetch,fetchIpv4:options.fetchIpv4,accountRoute:options.accountRoute,manualRouteAccount:options.manualRouteAccount,allowsReserve:options.allowsReserve,pinnedRouteAccount:options.pinnedRouteAccount,routeCompatible:options.routeCompatible,
     now: options.now ?? Date.now,
     drainTimeoutMs: options.drainTimeoutMs ?? 3_000,

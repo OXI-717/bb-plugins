@@ -53,13 +53,16 @@ async function fixture(provider: PoolProvider = 'claude', threadBound = true) {
   let guardAction = async () => {};
   const sends: Array<{ key: string | null; assigned: boolean; model: string }> = [];
   const versions: Array<number | null> = [];
+  let responseHeaders: Record<string, string> = {};
+  let stream: string | null = null;
   let status: number | ((key: string | null) => number) = 200;
   const transport = (assigned: boolean): typeof fetch => async (_input, init) => {
     const headers = new Headers(init?.headers);
     const key = headers.get('x-api-key') ?? headers.get('authorization')?.replace(/^Bearer /, '') ?? null;
     sends.push({ key, assigned,
       model: JSON.parse(Buffer.from(init?.body as ArrayBuffer).toString()).model });
-    return Response.json({ id: 'fixture-response' }, { status: typeof status === 'number' ? status : status(key) });
+    if (stream) return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    return Response.json({ id: 'fixture-response' }, { headers: responseHeaders, status: typeof status === 'number' ? status : status(key) });
   };
   vi.stubGlobal('fetch', transport(true));
   const hubs: Array<{ controller: AbortController; done: Promise<void> }> = [];
@@ -72,6 +75,8 @@ async function fixture(provider: PoolProvider = 'claude', threadBound = true) {
           ...(token!.startsWith('auto:') ? { purpose: 'autopilot' as const } : {}) }) },
       accountRoute: async (id, key) => { const route = await egress.acquire(id, key); if (key) versions.push(route.profile?.version ?? null); return route; },
       manualRouteAccount:key=>manual.get(key),
+      allowsReserve:key=>manual.allowsReserve(key),
+      quotaRouteMatches:(key,home,target,route)=>egress.quotaRouteMatches(key,home,target,route),
       pinnedRouteAccount: key => egress.pinnedAccount(key),
       guardCheck: async () => { await guardAction(); if (!guardAllowed) throw Error('fixture guard refusal'); return 'direct'; },
       fetch: transport(false), fetchIpv4: transport(false), now: () => now });
@@ -87,6 +92,8 @@ async function fixture(provider: PoolProvider = 'claude', threadBound = true) {
     guard: (allowed: boolean) => { guardAllowed = allowed; },
     onGuard: (action: () => Promise<void>) => { guardAction = action; },
     status: (value: typeof status) => { status = value; },
+    headers: (value: Record<string, string>) => { responseHeaders = value; },
+    stream: (value: string) => { stream = value; },
     async seedAssigned() {
       await egress.configure(profile); await egress.bind(a.id, { id: profile.id, version: 1 });
       await egress.acquire(a.id, sessionKey);
@@ -233,4 +240,196 @@ it.each([true,false])('applies manual account immediately with own route assigne
  await f.restart();expect((await f.request()).status).toBe(200);expect(f.sends.at(-1)?.key).toBe('fixture-b');
  await f.manual.set(f.sessionKey,null);expect((await f.request()).status).toBe(200);
  expect(f.sends.at(-1)).toMatchObject({key:'fixture-a',assigned:true});
+});
+
+// The saved route is version 1 even though the home account now uses version 2.
+async function quotaPair(provider: PoolProvider = 'claude') {
+  const f = await fixture(provider);
+  await f.seedAssigned();
+  f.settings.pinnedFailover = false;
+  await f.egress().bind(f.b.id, { id: profile.id, version: 1 });
+  return f;
+}
+function weekly(f: Awaited<ReturnType<typeof fixture>>, used = 0.9) {
+  f.quotas.put({ ...f.quotas.get(f.a.id), sevenDayUtilization: used, sevenDayResetAt: 2000000000000 });
+}
+
+it('moves only an automatic quota pin to the same exit and returns home after recovery', async () => {
+  const f = await quotaPair();
+  f.settings.switchThreshold = 0.9;
+  weekly(f, 0.89);
+  expect((await f.request()).status).toBe(200);
+  weekly(f);
+  await f.restart();
+  expect((await f.request()).status).toBe(200);
+  expect(f.egress().pinnedAccount(f.sessionKey)).toBe(f.a.id);
+  weekly(f, 0);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-b', 'fixture-a']);
+  expect(f.versions).toEqual([1, 1, 1]);
+});
+
+it('admits a new conversation and a continuing one without assigned routes', async () => {
+  const f = await fixture();
+  f.settings.pinnedFailover = false;
+  await f.request();
+  weekly(f, 1);
+  expect((await f.request()).status).toBe(200);
+  expect((await f.request('new')).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-b', 'fixture-b']);
+  expect(f.sends.every(s => !s.assigned)).toBe(true);
+});
+
+it('does not turn a direct quota fallback into an assigned request', async () => {
+  const f = await fixture();
+  f.settings.pinnedFailover = false;
+  await f.request();
+  await f.egress().configure(profile);
+  await f.egress().bind(f.b.id, { id: profile.id, version: 1 });
+  weekly(f, 1);
+  expect((await f.request()).status).toBe(403);
+  expect(f.sends).toHaveLength(1);
+});
+
+it.each(['manual', 'direct', 'id', 'version', 'error', 'project', 'model', 'held', 'disabled-home', 'foreign-home'] as const)(
+  'rejects an unsafe quota fallback before forwarding (%s)', async reason => {
+    const f = await quotaPair();
+    const acquire = vi.spyOn(f.egress(), 'acquire');
+    weekly(f, 1);
+    if (reason === 'manual') await f.manual.set(f.sessionKey, f.a.id);
+    if (reason === 'disabled-home') await f.accounts.setEnabled(f.a.id, false);
+    if (reason === 'foreign-home') await f.accounts.setProjects(f.a.id, { onlySelected: true, rules: [{ projectId: 'other', role: 'inherit' }] });
+    if (reason === 'direct') await f.egress().bind(f.b.id, null);
+    if (reason === 'id') {
+      await f.egress().configure({ ...profile, id: 'alternate' });
+      await f.egress().bind(f.b.id, { id: 'alternate', version: 1 });
+    }
+    if (reason === 'version') await f.egress().bind(f.b.id, { id: profile.id, version: 2 });
+    if (reason === 'error') f.quotas.put({ ...f.quotas.get(f.a.id), sevenDayUtilization: null, error: 'unknown' });
+    if (reason === 'project') await f.accounts.setProjects(f.b.id, { onlySelected: true, rules: [{ projectId: 'other', role: 'inherit' }] });
+    if (reason === 'model') await f.accounts.setModelRules(f.b.id, [{ pattern: 'claude-sonnet-fixture', mode: 'deny' }]);
+    if (reason === 'held') f.quotas.put({ ...f.quotas.get(f.b.id), heldUntil: 2000000000000 });
+    expect((await f.request()).status).not.toBe(200);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(f.sends).toHaveLength(0);
+  });
+
+it.each(['route', 'manual', 'quota', 'project', 'model'] as const)(
+  'revalidates quota fallback at dispatch after Guard (%s)', async reason => {
+    const f = await quotaPair();
+    weekly(f, 1);
+    let checks = 0;
+    f.onGuard(async () => {
+      if (++checks !== 2) return;
+      if (reason === 'route') await f.egress().bind(f.b.id, null);
+      if (reason === 'manual') await f.manual.set(f.sessionKey, f.a.id);
+      if (reason === 'quota') f.quotas.put({ ...f.quotas.get(f.b.id), fiveHourUtilization: 1 });
+      if (reason === 'project') await f.accounts.setProjects(f.b.id, { onlySelected: true, rules: [{ projectId: 'other', role: 'inherit' }] });
+      if (reason === 'model') await f.accounts.setModelRules(f.b.id, [{ pattern: 'claude-sonnet-fixture', mode: 'deny' }]);
+    });
+    expect((await f.request()).status).not.toBe(200);
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(f.sends).toHaveLength(0);
+  });
+
+it.each(['claude', 'codex', 'retry-after', 'no-headers'] as const)(
+  'returns assigned 429 once and reselects on the next request (%s)', async kind => {
+    const f = await quotaPair(kind === 'codex' ? 'codex' : 'claude');
+    f.status(429);
+    f.headers(kind === 'claude' ? { 'anthropic-ratelimit-unified-7d-status': 'rejected' } :
+      kind === 'codex' ? { 'x-codex-primary-used-percent': '100', 'x-codex-primary-reset-after-seconds': '60' } :
+        kind === 'retry-after' ? { 'retry-after': '60' } : {});
+    expect((await f.request()).status).toBe(429);
+    expect(f.sends.map(s => s.key)).toEqual(['fixture-a']);
+    f.status(200);
+    f.headers({});
+    expect((await f.request()).status).toBe(200);
+    expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-b']);
+    if (kind === 'retry-after' || kind === 'no-headers') {
+      f.advance(60_000);
+      expect((await f.request()).status).toBe(200);
+      expect(f.sends.at(-1)?.key).toBe('fixture-a');
+    }
+  });
+
+it('never replays a partially emitted response after switching accounts', async () => {
+  const f = await quotaPair();
+  weekly(f, 1);
+  const event = 'event: content_block_delta\ndata: {"type":"content_block_delta"}\n\n' +
+    'event: error\ndata: {"error":{"type":"rate_limit_error"}}\n\n';
+  f.stream(event);
+  const response = await f.request();
+  expect(await response.text()).toBe(event);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-b']);
+});
+
+it('keeps Guard mandatory when a quota alternative exists', async () => {
+  const f = await quotaPair();
+  weekly(f, 1);
+  f.guard(false);
+  await expect(f.request()).rejects.toThrow('fixture guard refusal');
+  expect(f.sends).toHaveLength(0);
+});
+
+it('preserves a non-quota refusal even with an otherwise usable alternative', async () => {
+  const f = await quotaPair();
+  f.status(503);
+  expect((await f.request()).status).toBe(503);
+  f.status(200);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-a']);
+});
+
+it('keeps an explicit choice strict even with broad automatic failover enabled', async () => {
+  const f = await quotaPair();
+  f.settings.pinnedFailover = true;
+  await f.manual.set(f.sessionKey, f.a.id);
+  weekly(f, 1);
+  expect((await f.request()).status).toBe(403);
+  expect(f.sends).toHaveLength(0);
+});
+
+it('does not send if the alternate loses its assigned transport', async () => {
+  const f = await quotaPair();
+  const read = vi.spyOn(f.accounts, 'readSecret');
+  weekly(f, 1);
+  const acquire = f.egress().acquire.bind(f.egress());
+  vi.spyOn(f.egress(), 'acquire').mockImplementation(async (id, key) => {
+    const route = await acquire(id, key);
+    return id === f.b.id ? { ...route, fetch: () => undefined } : route;
+  });
+  expect((await f.request()).status).not.toBe(200);
+  expect(read).not.toHaveBeenCalled();
+  expect(f.sends).toHaveLength(0);
+});
+
+it('treats a new provider rejection below 100 percent as evidence, never a stale denial', async () => {
+  const f = await quotaPair('codex');
+  const { codexQuotaFromUsage } = await import('./codex-adapter.js');
+  const q = codexQuotaFromUsage(f.a.id, { rate_limit: {
+    allowed: false, limit_reached: true,
+    primary_window: { used_percent: 36, limit_window_seconds: 604800, reset_at: 2000000000 },
+    secondary_window: null,
+  } }, f.quotas.get(f.a.id), 1900000000000)!;
+  f.quotas.put(q);
+  expect((await f.request()).status).toBe(200);
+  f.advance(86400000);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-b', 'fixture-a']);
+});
+
+it.each([true, false])('keeps broad automatic failover across exits on 429 with threshold evidence=%s', async threshold => {
+  const f = await quotaPair();
+  f.settings.switchThreshold = 0.9;
+  f.settings.pinnedFailover = true;
+  await f.egress().bind(f.b.id, { id: profile.id, version: 2 });
+  f.status(429);
+  f.headers({ 'retry-after': '60', ...(threshold ? { 'anthropic-ratelimit-unified-7d-utilization': '0.9' } : {}) });
+  expect((await f.request()).status).toBe(429);
+  f.status(200);
+  f.headers({});
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-b']);
+  expect(f.versions).toEqual([1, 2]);
+  expect(f.egress().pinnedAccount(f.sessionKey)).toBe(f.a.id);
 });
