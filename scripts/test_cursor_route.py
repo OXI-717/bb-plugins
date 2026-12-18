@@ -1,4 +1,5 @@
 """Cursor launcher checks with a synthetic CLI and local HTTP hub only."""
+import errno
 import http.client
 import http.server
 import importlib.util
@@ -6,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -99,6 +101,118 @@ class SplitModelSelectionTest(unittest.TestCase):
         self.assertIsNone(self.call(4,'session/prompt'))
 
 
+class UsageRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.target = mock.Mock(scheme='https', hostname='synthetic', port=None, path='')
+        self.env = dict(CURSOR_API_KEY='synthetic', CURSOR_POOL_INCLUDED_MODELS='example')
+        self.now = 0.0
+        self.clock = self.patch(route, 'time')
+        self.clock.monotonic.side_effect = lambda: self.now
+        self.clock.time.return_value = 0
+        self.clock.sleep.side_effect = self.advance
+        self.transport = self.patch(http.client, 'HTTPSConnection')
+        self.events = []
+        self.connections = []
+        self.transport.side_effect = self.connect
+
+    def patch(self, obj, name):
+        patcher = mock.patch.object(obj, name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def connect(self, host, port, timeout):
+        connection = mock.Mock()
+        self.connections.append(connection)
+        event = self.events.pop(0)
+        if isinstance(event, Exception):
+            connection.request.side_effect = event
+        else:
+            status, retry_after = event if isinstance(event, tuple) else (200, None)
+            response = mock.MagicMock(status=status, length=0)
+            response.__enter__.return_value = response
+            response.getheader.side_effect = lambda key: retry_after if key.lower() == 'retry-after' else None
+            response.read.return_value = event if isinstance(event, bytes) else b''
+            connection.getresponse.return_value = response
+        return connection
+
+    def check(self, events, expected, delays):
+        self.events = list(events)
+        self.connections.clear()
+        self.clock.sleep.reset_mock()
+        try:
+            actual = route.included_ids(self.target, self.env)
+        except SystemExit as error:
+            actual = error.code
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(self.connections), 1 + len(delays))
+        self.assertEqual(self.clock.sleep.call_args_list, [mock.call(d) for d in delays])
+        for connection in self.connections:
+            connection.close.assert_called_once()
+
+    def test_transient_recovery(self):
+        for event in (TimeoutError(), ConnectionResetError(), http.client.RemoteDisconnected(),
+                      OSError(errno.ENETUNREACH, 'offline'), socket.gaierror(socket.EAI_AGAIN, 'temporary'),
+                      (502, None), (503, None), (504, None), (429, 'invalid')):
+            with self.subTest(event=event):
+                self.check([event, (503, None), b'{"autoBucketModels":["example","other"]}'],
+                           {'example'}, [0.25, 0.5])
+        self.assertTrue(all(10 <= call.kwargs['timeout'] <= 12 for call in self.transport.call_args_list))
+
+    def test_retry_after(self):
+        for hint in ('2', 'Thu, 01 Jan 1970 00:00:02 GMT'):
+            self.check([(429, hint), b'{}'], {'example'}, [2])
+        self.check([(503, '0'), b'{}'], {'example'}, [0.25])
+        for hint in ('60', '9' * 5000):
+            self.check([(429, hint), b'{}'], route.USAGE_UNAVAILABLE, [])
+
+    def test_terminal_responses(self):
+        for event in ((500, None), (408, None), (307, None), (400, None), b'', b'{',
+                      b'{"autoBucketModels":[]}', b'{"success":false}', PermissionError(),
+                      socket.gaierror(socket.EAI_NONAME, 'unknown'), ssl.SSLCertVerificationError(),
+                      http.client.IncompleteRead(b''), http.client.BadStatusLine('bad')):
+            with self.subTest(event=event):
+                self.check([event, b'{}'], route.USAGE_UNAVAILABLE, [])
+        for status in (401, 403):
+            self.check([(502, None), (status, None), b'{}'], route.USAGE_AUTH_DENIED, [0.25])
+        self.check([b'{"autoBucketModels":["other"]}', b'{}'], set(), [])
+        self.check([(504, None)] * 4, route.USAGE_UNAVAILABLE, [0.25, 0.5])
+
+    def test_backoff_cannot_exceed_budget(self):
+        with mock.patch.object(route, 'USAGE_BUDGET', 1):
+            self.check([(429, '1'), b'{}'], route.USAGE_UNAVAILABLE, [])
+
+    def test_expired_connection_cannot_send(self):
+        def slow(host, port, timeout):
+            connection = self.connect(host, port, timeout)
+            connection.connect.side_effect = lambda: self.advance(timeout)
+            return connection
+
+        self.transport.side_effect = slow
+        self.check([b'{}'] * 3, route.USAGE_UNAVAILABLE, [0.25, 0.5])
+        for connection in self.connections:
+            connection.request.assert_not_called()
+
+    def test_static_without_key(self):
+        self.env.pop('CURSOR_API_KEY')
+        self.assertEqual(route.included_ids(self.target, self.env), {'example'})
+        self.transport.assert_not_called()
+
+    def test_startup_budget(self):
+        def slow(host, port, timeout):
+            connection = self.connect(host, port, timeout)
+            connection.request.side_effect = lambda *args, **kwargs: self.advance(timeout)
+            return connection
+
+        self.transport.side_effect = slow
+        self.check([(504, None), (503, None), b'{}'], route.USAGE_UNAVAILABLE, [0.25, 0.5])
+        self.assertEqual(self.now, 25)
+        self.assertEqual([call.kwargs['timeout'] for call in self.transport.call_args_list],
+                         [10, 10, 4.25])
+
+
 class PooledCatalogTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -139,6 +253,7 @@ else:
         self.payload = {'autoBucketModels':['default','example-medium','example-high-fast'],
                         'displayMessage':'synthetic-private'}
         self.status = 200
+        self.drip = False
         fixture = self
 
         class Hub(http.server.BaseHTTPRequestHandler):
@@ -153,9 +268,18 @@ else:
                                       self.headers.get('content-type'),
                                       valid and auth == (['Bearer machine'] if fixture.remote else []),
                                       self.rfile.read(int(self.headers['content-length']))))
-                self.send_response(fixture.status if valid else 401)
+                status = fixture.status.pop(0) if isinstance(fixture.status, list) else fixture.status
+                self.send_response(status if valid else 401)
                 self.send_header('Location', '/elsewhere')
                 self.end_headers()
+                if fixture.drip:
+                    try:
+                        for _ in range(75):
+                            self.wfile.write(b' ')
+                            time.sleep(0.02)
+                    except OSError:
+                        fixture.disconnected.set()
+                        return
                 self.wfile.write(fixture.payload if isinstance(fixture.payload, bytes)
                                  else json.dumps(fixture.payload).encode())
 
@@ -211,6 +335,36 @@ else:
         self.addCleanup(proxy.shutdown)
         self.env['CURSOR_API_ENDPOINT'] = f'http://127.0.0.1:{proxy.server_port}/cursor'
 
+    def test_usage_deadline_interrupts_drip(self):
+        # Each byte arrives well inside the socket timeout, even on a closing connection.
+        self.drip = True
+        self.disconnected = threading.Event()
+        target = route.urlsplit(self.env['CURSOR_API_ENDPOINT'])
+        with mock.patch.object(route, 'USAGE_BUDGET', 0.4):
+            started = time.monotonic()
+            with self.assertRaises(SystemExit) as failure:
+                route.included_ids(target, self.env)
+            self.assertEqual(failure.exception.code, route.USAGE_UNAVAILABLE)
+            self.assertLess(time.monotonic() - started, 1.2)
+            self.assertTrue(self.disconnected.wait(0.5))
+            self.assertEqual(len(self.calls), 1)
+
+    def test_remote_usage_retries(self):
+        self.through_machine_proxy()
+        self.status = [503, 502, 200]
+        result = self.launch('--model', 'example-medium', 'acp')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertTrue(self.started.exists())
+        self.assertEqual(self.calls, [('/cursor/rpc', route.USAGE_RPC, '1', 'application/json', True, b'{}')] * 3)
+        self.started.unlink()
+        self.status = [504, 403, 200]
+        self.check_refusal(['--list-models'], route.USAGE_AUTH_DENIED)
+        self.assertEqual(self.status, [200])
+        self.status = [503, 503, 503, 200]
+        self.check_refusal(['--model', 'example-medium', 'acp'], route.USAGE_UNAVAILABLE,
+                           CURSOR_POOL_INCLUDED_MODELS='example-medium')
+        self.assertEqual(self.status, [200])
+
     def test_remote_usage_selection(self):
         self.through_machine_proxy()
         models = ['composer-2.5', 'cursor-grok-4.6-medium']
@@ -242,7 +396,7 @@ else:
         model = 'composer-2.5'
         valid = {'autoBucketModels': [model], 'displayMessage': 'synthetic-private'}
         cases = [
-            (401, valid, denied), (403, valid, denied), (503, valid, unavailable),
+            (401, valid, denied), (403, valid, denied), (500, valid, unavailable),
             (307, valid, unavailable), (302, valid, unavailable),
             (200, b'synthetic-private', unavailable), (200, {'success': False}, unavailable),
             (200, {**valid, 'error': 'synthetic-private'}, unavailable),
@@ -272,6 +426,7 @@ else:
         self.check_refusal(['--model', 'cursor-grok-4.6-medium', 'acp'], excluded)
         for args in (['--list-models'], ['--model', 'composer-2.5', 'acp']):
             self.check_refusal(args, excluded, CURSOR_POOL_INCLUDED_MODELS='outside')
+        self.assertEqual(len(self.calls), 3)
         self.payload = {}
         for args in (['--list-models'], ['--model', 'composer-2.5', 'acp']):
             self.check_refusal(args, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.')

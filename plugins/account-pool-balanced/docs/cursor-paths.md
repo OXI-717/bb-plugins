@@ -192,7 +192,16 @@ the current or default markers cannot grant access.
 The usage request carries the scoped pool key in
 [`x-bb-account-pool-token`](remote-admission.md). The BB machine proxy can
 replace `Authorization` on the way to Pooler. This lookup uses the same
-endpoint and scope as the session.
+endpoint and scope as the session. The launcher checks each launch afresh.
+A cached list could outlive a permission change or a switch of pool account.
+
+The lookup has a 25-second monotonic budget including backoff. Each attempt
+gets up to 10 seconds for the entire exchange. Only transient network errors,
+timeouts and HTTP 429, 502, 503 or 504 can trigger another attempt. The two
+retry delays start at 250 and 500 milliseconds. A longer `Retry-After` takes
+precedence (seconds or HTTP date). If it exceeds two seconds or leaves no
+time for the next attempt, the check fails immediately. Authorization denials
+and invalid usage data stop the check without a retry.
 
 Both `--list-models` and `--model <id> acp` stop before starting the CLI
 when the subscription check fails. The launcher reports a fixed reason
