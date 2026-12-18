@@ -81,6 +81,16 @@ export const accountSettingsCss = `
 }
 @media(pointer:coarse) { .pool-settings { --pool-control:40px; } .pool-settings-control, .pool-settings-interval .pool-settings-control { font-size:16px; } }
 .pool-overview-root { container-type:inline-size; }
+.pool-reset-badge { display:inline-block; max-width:100%; padding:2px 6px; border-radius:5px; font-size:12px; line-height:16px; font-weight:550; font-variant-numeric:tabular-nums; background:var(--muted); color:var(--muted-foreground); }
+.pool-reset-badge[data-tone="soon"] { --reset-accent:#d99a08; }
+.pool-reset-badge[data-tone="urgent"] { --reset-accent:#f87812; font-weight:650; }
+.pool-reset-badge:not([data-tone="neutral"]) {
+  color:color-mix(in srgb,var(--foreground) 70%,var(--reset-accent));
+  background:color-mix(in srgb,var(--reset-accent) 18%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--reset-accent) 42%,transparent);
+}
+.pool-overview-root [data-reset-tone="soon"] { box-shadow:inset 3px 0 #e5ab37; }
+.pool-overview-root [data-reset-tone="urgent"] { box-shadow:inset 4px 0 #f87812; background-image:linear-gradient(#f8781214,#f8781214); }
 .pool-kpi-strip { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 @container (min-width:520px) { .pool-kpi-strip { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 .pool-kpi-wide { grid-column:1/-1; font-size:12px; }

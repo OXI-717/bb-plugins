@@ -1,0 +1,55 @@
+import type { AccountSummary } from "./src/contracts.js";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+type ResetAccount = Pick<AccountSummary, "provider" | "enabled" | "resetCredits">;
+export type ResetBadge = { tone: "neutral" | "soon" | "urgent"; label: string };
+type ResetStatus = ResetBadge & { enabled: boolean; count: number; expiring: number };
+
+export function resetCreditStatus(account: ResetAccount, now: number): ResetStatus | null {
+  const { provider, enabled, resetCredits } = account;
+  if (provider !== "claude" || !resetCredits?.availableCount) return null;
+
+  // A cached grant can expire between observations. Count only live units,
+  // never more than the reported total, and keep undated units out of urgency.
+  const { availableCount, credits } = resetCredits;
+  let count = credits === null ? availableCount : 0;
+  let expiring = 0;
+  let nearest = Infinity;
+  for (const { remaining = 0, expiresAt } of credits ?? []) {
+    if (remaining <= 0 || (expiresAt !== null && expiresAt <= now)) continue;
+    count += remaining;
+    if (expiresAt === null) continue;
+    const left = expiresAt - now;
+    nearest = Math.min(nearest, left);
+    if (left <= 14 * DAY) expiring += remaining;
+  }
+  count = Math.min(count, availableCount);
+  if (!count) return null;
+  if (!enabled || !expiring) {
+    return { enabled, count, expiring: 0, tone: "neutral", label: `↻ Сброс ×${count}` };
+  }
+  const time = nearest >= DAY ? `${Math.ceil(nearest / DAY)} д`
+    : nearest < HOUR ? "< 1 ч" : `${Math.ceil(nearest / HOUR)} ч`;
+  const urgent = nearest <= 7 * DAY;
+  return {
+    enabled, count, expiring: Math.min(count, expiring),
+    tone: urgent ? "urgent" : "soon",
+    label: urgent ? `🔥 Сброс сгорит · ${time}` : `⏳ Сброс · ${time}`,
+  };
+}
+
+export function resetCreditSummary(rows: Iterable<ResetStatus | null>): ResetBadge | null {
+  let total = 0;
+  let expiring = 0;
+  let urgent = false;
+  for (const row of rows) {
+    if (!row?.enabled) continue;
+    total += row.count;
+    expiring += row.expiring;
+    urgent ||= row.tone === "urgent";
+  }
+  if (!total) return null;
+  if (!expiring) return { tone: "neutral", label: `↻ Сбросы: ${total}` };
+  return { tone: urgent ? "urgent" : "soon", label: `${urgent ? "🔥" : "⏳"} Сброс скоро: ${expiring}` };
+}
