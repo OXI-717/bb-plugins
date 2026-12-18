@@ -72,7 +72,15 @@ const browserOpenInputSchema = z.object({
 }).strict();
 export type BrowserOpenInput = z.infer<typeof browserOpenInputSchema>;
 
+const remotePin = z.object({ url: z.string(), projectId: z.string(), hostId: z.string() }).strict();
+const remoteInput = remotePin.extend({ token: z.string().max(256) });
+const remoteStatus = z.object({ pin: remotePin.nullable(), configured: z.boolean() }).strict();
+export type RemoteCodexPin = z.infer<typeof remotePin>;
+export type RemoteCodexInput = z.infer<typeof remoteInput>;
+export type RemoteCodexStatus = z.infer<typeof remoteStatus>;
+
 export const accountPoolRpcContract = defineRpcContract({
+  "remoteCodex.set": { input: remoteInput, output: z.null() },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
   "update.status": {input:z.null(), output:updateStatusSchema},
   "update.start": {input:z.null(), output:updateStartSchema},
@@ -235,7 +243,7 @@ export const accountPoolRpcContract = defineRpcContract({
   },
   "status.get": {
     input: z.null(),
-    output: statusSchema,
+    output: statusSchema.extend({ remoteCodex: remoteStatus.optional() }),
   },
   "status.routedThreads": {
     input: z.null(),
@@ -281,9 +289,14 @@ export function createRpcHandlers(
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
   nativeOwner?: NativeOwnerActions,
   telemetry?:Telemetry,
+  remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
+    "remoteCodex.set": input => {
+      if (!remote) throw Error("Remote mode disabled.");
+      return remote.save(input);
+    },
     "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
     "update.status":()=>update?.status()??null,
     "update.start":()=>{if(!update)throw Error('Updater unavailable');return update.start();},
@@ -394,7 +407,10 @@ export function createRpcHandlers(
     "grokLogin.cancel": (input) => ({
       cancelled: grokLogin === undefined ? false : grokLogin.cancel(input),
     }),
-    "status.get": () => operations.status(),
+    "status.get": async () => {
+      const status = await operations.status();
+      return remote ? { ...status, remoteCodex: remote.status() } : status;
+    },
     "status.routedThreads": () => operations.routedThreadsWithoutLocalLogin(),
     "token.rotate": ({ machine }) => operations.rotateToken(machine),
     "bypass.set": ({ threadId, bypassed }) =>

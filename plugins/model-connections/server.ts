@@ -6,6 +6,10 @@ import { contract, catalogInput } from "./contract";
 import { knownSpawnRejection } from "./spawn-rejection";
 
 const poolOutput = z.object({
+  remoteCodex: z.object({
+    pin: z.object({ hostId: z.string(), projectId: z.string() }).nullable(),
+    configured: z.boolean(),
+  }).optional(),
   routing: z.object({
     codex: z.boolean(),
     claude: z.boolean(),
@@ -39,7 +43,7 @@ export default function plugin(bb: BbPluginApi) {
     );
     return result;
   }
-  async function catalog(input: z.infer<typeof catalogInput>) {
+  async function catalog(input: z.infer<typeof catalogInput>, targetProject?: string) {
     const signal = AbortSignal.timeout(6000);
     const thread = input.threadId
       ? await bb.sdk.threads.get({ threadId: input.threadId, signal })
@@ -119,6 +123,17 @@ export default function plugin(bb: BbPluginApi) {
       hidden.success ? hidden.data : [],
       bypassedProvider,
     );
+    // The remote client does not use any of the local pool's accounts or bypasses.
+    const remote = poolResult?.remoteCodex;
+    const codex = connections.find(row => row.id === "codex");
+    if (remote && codex) {
+      const projectId = thread?.projectId ?? targetProject;
+      codex.group = "pool";
+      codex.selectable = codex.available && remote.configured && remote.pin?.hostId === hostId &&
+        (!projectId || remote.pin.projectId === projectId) &&
+        states.providers.some(state => state.providerId === "codex" && state.status === "ready");
+      codex.detail = codex.selectable ? "Внешний пул Codex" : "Внешний пул Codex недоступен";
+    }
     if (threadRouteUnknown)
       for (const row of connections)
         if (row.id === thread?.providerId) {
@@ -150,7 +165,7 @@ export default function plugin(bb: BbPluginApi) {
     return { ok: true as const };
   }
   bb.rpc.register(contract, {
-    catalog,
+    catalog: input => catalog(input),
     apply,
     visibility: async ({ hostId, providerId, hidden }) => {
       const snapshot = await catalog({ hostId });
@@ -222,7 +237,7 @@ export default function plugin(bb: BbPluginApi) {
       else if (request.environment && "hostId" in request.environment)
         hostId = request.environment.hostId;
       if (!hostId) throw Error("Выберите рабочую среду на конкретной машине");
-      const snapshot = await catalog({ hostId });
+      const snapshot = await catalog({ hostId }, request.projectId);
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
       if (!row?.selectable || row.group !== expectedGroup)
         throw Error("Подключение изменилось. Обновите список");

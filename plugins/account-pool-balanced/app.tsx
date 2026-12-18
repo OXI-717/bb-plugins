@@ -89,7 +89,8 @@ import type {
   PoolProvider,
   PoolStatus,
 } from "./src/contracts.js";
-import type { ThreadAccountStatus, accountPoolRpcContract } from "./src/rpc.js";
+import type { RemoteCodexStatus, ThreadAccountStatus, accountPoolRpcContract } from "./src/rpc.js";
+import { RemoteCodexForm } from "./remote-codex-form";
 import type { OAuthLoginStart } from "./src/oauth-login.js";
 import type { CodexDeviceLoginStart } from "./src/codex-device-login.js";
 import {
@@ -1165,7 +1166,8 @@ function ConfigFieldRow({
 function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
-  const [status, setStatus] = useState<PoolStatus | null>(null);
+  const [status, setStatus] = useState<(PoolStatus & { remoteCodex?: RemoteCodexStatus }) | null>(null);
+  const remoteCodex = status?.remoteCodex;
   const [nativeAccounts, setNativeAccounts] = useState<NativeAccounts | null>(null);
   const [nativeSettings, setNativeSettings] = useState<string | null>(null);
   const [nativeError, setNativeError] = useState<string | null>(null);
@@ -1806,7 +1808,7 @@ function AccountPoolSettings() {
           close={() => { setLeaseRelease(null); void refresh(); }}
         />
       )}
-      {status !== null && !statusIsCached && accounts.length === 0 && nativeAccounts?.accounts.length === 0 ? (
+      {status !== null && !remoteCodex && !statusIsCached && accounts.length === 0 && nativeAccounts?.accounts.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
           <h2 className="text-sm font-semibold text-foreground">
             В пуле нет аккаунтов
@@ -1829,6 +1831,7 @@ function AccountPoolSettings() {
         </div>
       ) : null}
       {PROVIDERS.map((provider) => {
+        const remote = provider.id === "codex" ? remoteCodex : null;
         const managedAgy = provider.id === "agy" && nativeAccounts?.managed !== false;
         const nativeRows = managedAgy ? [...(nativeAccounts?.accounts ?? [])].sort((left, right) =>
           Number(left.role === "reserve") - Number(right.role === "reserve") || nativePriority(left) - nativePriority(right)
@@ -1859,13 +1862,13 @@ function AccountPoolSettings() {
           <SettingsSection
             title={provider.title}
             resetSummary={resetCreditSummary(resets)}
-            description={managedAgy ? nativeAccounts === null
+            description={remote ? "Подключение через внешний пул." : managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
               : `Активные допуски: ${nativeRows.reduce((sum, account) => sum + account.active, 0)}; в очереди: ${nativeRows.reduce((sum, account) => sum + account.queued, 0)}. Предел сеансов общий для каждой подписки.`
               : `${provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. Предел на аккаунт: ${config?.maxConcurrentRequestsPerAccount ?? 2}.`}
             action={
               <div className="flex flex-wrap items-center gap-2">
-                <Switch
+                {!remote && <Switch
                   checked={status?.routing[provider.id] ?? true}
                   disabled={pending !== null}
                   aria-label={`Направлять треды ${provider.title}`}
@@ -1877,14 +1880,14 @@ function AccountPoolSettings() {
                       });
                     })
                   }
-                />
+                />}
                 {["codex", "claude", "cursor", "devin", "neuraldeep", "agy"].includes(provider.id) && <label className="flex items-center gap-1 text-xs">
                   <input type="checkbox" aria-label={`Только через VPN ${provider.title}`} checked={config?.vpnOnlyProviders?.some(value => value === provider.id) ?? true} disabled={config === null || pending !== null}
                     onChange={e => void saveRouting({ vpnOnlyProviders: e.target.checked
                       ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as "codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy"]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
                 </label>}
-                {provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu
+                {remote ? null : provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu
                   provider={provider.id}
                   onChoose={(choice) => void chooseAdd(provider.id, choice)}
                 />}
@@ -1892,7 +1895,7 @@ function AccountPoolSettings() {
             }
           >
             {provider.id === "agy" && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить исполнителей: {nativeError}</p> : null}
-            {nativeRows.length > 0 ? (
+            {remote ? <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} /> : nativeRows.length > 0 ? (
               <div className="divide-y divide-border">
                 {nativeRows.map((account) => (
                   <div key={account.accountId}>
@@ -1922,7 +1925,7 @@ function AccountPoolSettings() {
                 ))}
               </div>
             ) : null}
-            {status === null ? (
+            {remote ? null : status === null ? (
               <p className="py-2.5 text-sm text-muted-foreground">Загрузка…</p>
             ) : providerAccounts.length === 0 ? (
               managedAgy && (nativeRows.length || nativeError || nativeAccounts === null) ? null : <p className="py-2.5 text-sm text-subtle-foreground">

@@ -19,6 +19,50 @@ For an external pilot restricted to specific accounts and a dedicated exit, see
 accepts `--account-scope-json`; scope requires a project and survives rotation.
 This is an account allowlist, not a per-client spending budget.
 
+## Use an external Codex pool from a dedicated BB client
+
+Use the Codex bridge in BB 0.52 with a Codex CLI that supports a custom model catalog.
+The client BB server needs a trusted HTTPS endpoint that accepts a pool bearer directly.
+It must serve a native Codex model catalog on `GET /models` with or without a
+`client_version` query, streaming `POST /responses` and `POST /responses/compact`.
+Browser login pages and redirects fail the check. The client does not publish an endpoint.
+
+1. On the **client BB server**, set these three non-secret startup variables. The URL
+   must use a DNS name, end in `/v1` and contain no credentials, query or fragment.
+   The project and machine IDs belong to the client BB installation.
+
+   ```text
+   BB_POOL_REMOTE_CODEX_URL=https://pool.example/v1
+   BB_POOL_REMOTE_CODEX_PROJECT=project-one
+   BB_POOL_REMOTE_CODEX_HOST=host-one
+   ```
+
+2. Start the client server. Check the destination in the Codex section of Pooler
+   settings. Enter the independently issued, account-scoped pool credential in the
+   masked field. Only trusted BB clients should have access to this server.
+   The server stores the credential with its private account files. Restrict that
+   directory to the server user, including via Windows ACLs.
+3. Check discovery and start a fresh thread in the designated project on that machine.
+   Local VPN and maintenance checks still apply. The external pool enforces its own
+   account and route restrictions. Confirm those restrictions before distributing access.
+
+While this mode is active, other projects and machines cannot launch Codex through
+this plugin. Host-only discovery receives catalog access only. The BB bridge receives
+a server-relative relay URL and a temporary bearer valid for five minutes. Expiry
+blocks new requests on the old handle. An accepted stream can continue. If a long
+turn needs another request after expiry, start a fresh turn to resolve the environment
+again. Treat handles as sensitive until they expire.
+
+During upgrades, authenticated relay requests wait outside the transport queue.
+The relay checks access again on release. Health probes and new launches fail
+closed while admission is paused. Replacing the credential invalidates handles
+and interrupts open relay requests.
+To move pools, change the client server URL, restart it and enter a new credential.
+A missing or changed pin with a stored credential blocks Codex. Removing the plugin
+itself removes its controls. Use a dedicated client without local Codex logins or
+competing environment contributions. BB may show an existing local login as ready
+independently of plugin health.
+
 ## Standalone setup
 
 Requirements: Node 22+, npm, and a compiler toolchain if the SQLite native prebuild is unavailable. No BB installation is needed for this mode:

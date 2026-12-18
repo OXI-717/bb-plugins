@@ -29,6 +29,7 @@ import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import { registerNetworkRetry } from "./network-retry.js";
+import { remoteCodexClient, remotePinFromEnv } from "./remote-codex.js";
 import {
   createUpstreamTransport,
   transportErrorCode,
@@ -87,6 +88,7 @@ import {
 } from "./store.js";
 
 export interface AccountPoolPluginOptions {
+  remoteCodex?: unknown;
   // Internal override; production uses the root-owned host-side observer by default.
   // Never substitute Guard readiness, a receipt file or caller-supplied metadata.
   httpScopeEnforcement?:HttpScopeEnforcementSource;
@@ -519,6 +521,15 @@ export function createAccountPoolPlugin(
       () => bb.realtime.publish(ACCOUNT_POOL_ACCOUNTS_CHANGED, {}),
       (accountId) => hub.refreshUsage(accountId, true),
     );
+    const remote = await remoteCodexClient(options.remoteCodex ?? remotePinFromEnv(), secretDir,
+      hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now, maintenance);
+    if (remote) {
+      bb.onDispose(() => remote.dispose());
+      for (const route of ["/models", "/responses", "/responses/compact"] as const) {
+        bb.http.route(route === "/models" ? "GET" : "POST", "/remote-codex/v1" + route,
+          context => remote.relay(context.req.raw, route), { auth: "none" });
+      }
+    }
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
@@ -528,9 +539,10 @@ export function createAccountPoolPlugin(
     };
     await registerNetworkRetry(bb,async(threadId,providerId)=>{
       const provider=retryProviders[providerId];
+      if (remote && provider === "codex") return false;
       return !!provider && !await routing.isBypassed(threadId) &&
         await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
-    },now);
+    },now, Math.random, remote?.ready);
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -603,7 +615,7 @@ export function createAccountPoolPlugin(
       localOpen:async(query,url)=>openAccountBrowser({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),query,url,proxyUrl:await egress.browserProxy(query),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId,vpnStatusFile:config.get().vpnStatusFile}),
       localList:async()=>listBrowserProfiles({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId}),
     });
-    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers();
+    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers()+(remote?.admitting() ?? 0);
     bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
       warmStatus:async(owner:string)=>{
@@ -707,7 +719,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
@@ -772,6 +784,7 @@ export function createAccountPoolPlugin(
       proxiedHealth("claude", context),
     );
     bb.providers.experimental_contributeEnv("codex", async (context) => {
+      if (remote) return remote.env(context);
       if (
         !(await operations.isRoutingEnabled("codex")) ||
         (await isThreadBypassed(context))
@@ -792,9 +805,12 @@ export function createAccountPoolPlugin(
         },
       ];
     });
-    bb.providers.experimental_contributeEnvHealth("codex", context =>
-      proxiedHealth("codex", context),
-    );
+    bb.providers.experimental_contributeEnvHealth("codex", async context => {
+      if (!remote) return proxiedHealth("codex", context);
+      return await remote.ready(context)
+        ? { label: "Ready", statusMessage: "Remote Codex catalog available." }
+        : null; // BB treats any non-null health contribution as ready.
+    });
     bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
       async token=>{const caller=await combinedTokens(hubTokens,externalClients.tokens).authenticateContext(token);return caller?.accountScope?null:caller;},

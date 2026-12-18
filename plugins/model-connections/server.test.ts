@@ -13,7 +13,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const dispose of cleanups.splice(0)) await dispose();
 });
-async function setup() {
+async function setup(remoteCodex?: { pin: { hostId: string; projectId: string }; configured: boolean }) {
   const fake = createFakePluginHost({ pluginId: "model-connections" });
   cleanups.push(() => fake.harness.lifecycle.dispose());
   const { harness } = fake;
@@ -76,7 +76,8 @@ async function setup() {
         zai: true,
         "opencode-go": true,
       },
-      accounts: [{ provider: "codex", enabled: true }],
+      accounts: remoteCodex ? [] : [{ provider: "codex", enabled: true }],
+      remoteCodex,
     };
   });
   harness.sdk.stub("threads.update", async () => ({ ok: true }));
@@ -122,6 +123,28 @@ const create = () => ({
   },
 });
 describe("model connections RPC", () => {
+  it("recognizes an external Codex route without a local account and checks the project again on create", async () => {
+    const pin = { hostId: "host-one", projectId: "project-one" };
+    const f = await setup({ pin, configured: true });
+    f.setBypassed(true);
+    f.setPooled(false);
+    const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
+    expect(result.connections.find(row => row.id === "codex")).toMatchObject({
+      group: "pool", selectable: true, detail: "Внешний пул Codex",
+    });
+    const input = create();
+    input.request.projectId = "other";
+    await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow("Подключение изменилось");
+    expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+  });
+  it("marks the external route unavailable for another machine or a missing credential", async () => {
+    for (const [hostId, configured] of [["other", true], ["host-one", false]] as const) {
+      const f = await setup({ pin: { hostId, projectId: "project-one" }, configured });
+      f.setPooled(false);
+      const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
+      expect(result.connections.find(row => row.id === "codex")).toMatchObject({ group: "pool", selectable: false });
+    }
+  });
   it("routes discovery by the thread environment and reports confirmed missing CLI", async () => {
     const f = await setup();
     const data = catalogOutput.parse(

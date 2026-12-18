@@ -194,6 +194,18 @@ function providerSection(provider: AccountSummary["provider"]) {
   return within(document.getElementById(`pool-provider-${provider}`)!);
 }
 
+it("shows only the remote credential panel for a pinned Codex client", async () => {
+  const pin = { url: "https://pool.example/v1", projectId: "project-one", hostId: "host-one" };
+  const view = render([], { "status.get": () => ({ ...status([]), remoteCodex: { pin, configured: false } }) });
+  await view.findByLabelText("Клиентский токен");
+  expect(providerSection("codex").getByText(pin.url)).toBeTruthy();
+  expect(providerSection("codex").queryByLabelText(/Направлять треды/)).toBeNull();
+  expect(providerSection("codex").queryByText("Аккаунтов пока нет.")).toBeNull();
+  expect(view.queryByText("Войти в Codex")).toBeNull();
+  expect(view.queryByText("В пуле нет аккаунтов")).toBeNull();
+  expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
+});
+
 function egressSnapshot(accountId: string) {
   return egressStateSchema.parse({
     schema: 1,

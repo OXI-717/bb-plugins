@@ -26,6 +26,7 @@ const pluginReads = new Map<string, ReadonlySet<string>>([
 // and the grant path are all refused. A client is any program that talks to the
 // BB server without a plugin identity; this does not tell a settings page from the rest.
 export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
+  'remoteCodex.set',
   'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
 ]);
 const readCli = (argv: string[]) =>
