@@ -205,7 +205,7 @@ class RequiredContextTests(unittest.TestCase):
                          [{'os': 'macos-latest', 'plugin': p} for p in PLUGINS])
         self.assertTrue(full['upgrade_mac'] and full['op_mac'])
 
-    def test_post_merge_selects_only_affected_suites(self):
+    def test_partial_mac_dispatch_selects_only_affected_suites(self):
         for path, plugins, upgrade, op in [
             ('README.md', [], False, False),
             ('plugins/vpn-guard/host.ts', ['vpn-guard'], False, False),
@@ -288,6 +288,25 @@ class ReleaseGateTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
+    def test_mac_runners_require_manual_dispatch(self):
+        workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
+        for path in workflows.glob('*.y*ml'):
+            workflow = path.read_text()
+            if 'macos-latest' not in workflow:
+                continue
+            with self.subTest(workflow=path.name):
+                triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+                self.assertEqual(re.findall(r'^  (\S+):', triggers, re.MULTILINE), ['workflow_dispatch'])
+
+    def test_extended_matrices_are_linux_only(self):
+        path = Path(__file__).resolve().parent.parent / '.github/workflows/ci-extended.yml'
+        extended = path.read_text()
+        self.assertNotIn('macos-latest', extended)
+        for name in ('check', 'upgrade-script', 'cursor-gateway', 'oxi-op'):
+            with self.subTest(job=name):
+                job = extended.split(f'\n  {name}:\n')[1].split('\n\n')[0]
+                self.assertIn('        os: [ubuntu-latest]\n', job)
+
     def test_real_mac_jobs_are_separate_from_required_contexts(self):
         workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
         critical = (workflows / 'ci.yml').read_text()
@@ -300,7 +319,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn('release-gate', post)
         self.assertNotIn('continue-on-error', post)
         self.assertNotIn('name: check (', post)
-        for line in ('branches: [main]', "tags: ['*/v*']", 'workflow_dispatch:',
+        for line in ('workflow_dispatch:', 'default: true',
                      'inputs.full', 'fetch-depth: 0', 'python3 scripts/ci_plan.py',
                      'needs.select.outputs.mac_matrix', 'needs.select.outputs.mac_check',
                      'needs.select.outputs.upgrade_mac', 'needs.select.outputs.op_mac',
@@ -310,7 +329,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(line, post)
         self.assertEqual(post.count('runs-on: macos-latest'), 3)
 
-    def test_post_merge_retains_package_and_auxiliary_commands(self):
+    def test_manual_mac_retains_package_and_auxiliary_commands(self):
         workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
         critical = (workflows / 'ci.yml').read_text()
         post = (workflows / 'macos-post-merge.yml').read_text()
@@ -354,15 +373,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('    timeout-minutes: 12\n', job)
         self.assertIn('        run: python3 -m unittest discover -s scripts -p test_cursor_route.py -v\n', job)
 
-    def test_cursor_gate_keeps_linux_and_extended_keeps_both_platforms(self):
+    def test_cursor_gate_and_extended_keep_linux(self):
         workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
-        for filename, platforms in [('ci.yml', 'ubuntu-latest'),
-                                    ('ci-extended.yml', 'ubuntu-latest, macos-latest')]:
+        for filename in ('ci.yml', 'ci-extended.yml'):
             with self.subTest(filename=filename):
                 workflow = (workflows / filename).read_text()
                 job = workflow.split('\n  cursor-gateway:\n')[1].split('\n  secrets:')[0]
                 self.assert_gateway_suite(workflow, job)
-                self.assertIn(f'        os: [{platforms}]\n', job)
+                self.assertIn('        os: [ubuntu-latest]\n', job)
                 self.assertIn('    runs-on: ${{ matrix.os }}\n', job)
                 if filename == 'ci.yml':
                     self.assertNotIn('macos-latest', job)
@@ -370,19 +388,14 @@ class WorkflowContractTests(unittest.TestCase):
                 else:
                     self.assertNotIn('    if:', job)
 
-    def test_cursor_mac_runs_independently_on_main_and_dispatch(self):
+    def test_cursor_mac_runs_on_manual_dispatch(self):
         path = Path(__file__).resolve().parent.parent / '.github/workflows/cursor-macos.yml'
         self.assertTrue(path.is_file())
         workflow = path.read_text()
         triggers = workflow.split('\non:\n')[1].split('\n\n')[0]
-        self.assertEqual(triggers, '  push:\n    branches: [main]\n  workflow_dispatch:')
-        selection, job = workflow.split('\n  cursor-gateway-macos:\n')
-        for line in ('runs-on: ubuntu-latest', 'fetch-depth: 0', 'run: python3 scripts/ci_plan.py',
-                     'cursor: ${{ steps.select.outputs.cursor }}', 'EVENT_NAME: ${{ github.event_name }}',
-                     'GIT_REF: ${{ github.ref }}', 'DIFF_HEAD: ${{ github.sha }}',
-                     'PUSH_BEFORE: ${{ github.event.before }}'):
-            self.assertIn(line + '\n', selection)
-        self.assertIn("    needs: select\n    if: needs.select.outputs.cursor == 'true'\n", job)
+        self.assertEqual(triggers, '  workflow_dispatch:')
+        job = workflow.split('\n  cursor-gateway-macos:\n')[1]
+        self.assertNotIn('    if:', job)
         self.assertIn('    runs-on: macos-latest\n', job)
         self.assert_gateway_suite(workflow, job)
 

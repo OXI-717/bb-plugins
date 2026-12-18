@@ -1,9 +1,6 @@
-name: macOS post-merge
+name: macOS compatibility (manual)
 
 on:
-  push:
-    branches: [main]
-    tags: ['*/v*']
   workflow_dispatch:
     inputs:
       full:
@@ -37,7 +34,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           GIT_REF: ${{ github.ref }}
           DIFF_HEAD: ${{ github.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
           DISPATCH_FULL: ${{ inputs.full }}
 
   mac-packages:

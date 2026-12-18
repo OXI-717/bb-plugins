@@ -86,7 +86,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     # Transitional branch protection: both required Mac names are inactive
-    # rows on Linux. Real Mac suites run only in macos-post-merge.yml.
+    # rows on Linux. Real Mac suites require manual dispatch.
     runs-on: ${{ matrix.run && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
@@ -94,7 +94,7 @@ jobs:
     steps:
       - name: Explain inactive context
         if: matrix.run == false
-        run: echo "No tests in this row. Mac checks run separately after merge." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "No tests in this row. Mac checks require manual dispatch." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: matrix.run
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
