@@ -16,6 +16,11 @@ export function EgressControl({accountId,provider,state,pending,error,save}:{
  const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
  const latestProfiles = new Map<string, Snapshot['profiles'][number]>();
  for (const profile of state?.profiles ?? []) {
+   // Match saveProxy's generated identity, not just the prefix or hostname.
+   // Conversation pins keep their route but do not make it a shared choice.
+   if (profile.id !== ref?.id && profile.transport === 'http-connect' &&
+       profile.version === 1 && profile.id === 'proxy-' + profile.secretRef &&
+       profile.label === ('Прокси ' + new URL(profile.endpoint).hostname).slice(0, 120)) continue;
    const latest = latestProfiles.get(profile.id);
    if (!latest || profile.version > latest.version) latestProfiles.set(profile.id, profile);
  }
