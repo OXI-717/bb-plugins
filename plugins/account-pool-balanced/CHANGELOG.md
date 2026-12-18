@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.143
+
+- The account list shows available Claude reset credits and highlights those nearing expiry. The shared route picker hides generated account proxies while keeping the current selection visible (#425, #426).
+- When an account reaches its quota threshold, automatic routing for Claude and Codex can temporarily switch to another eligible account on the same saved route and profile version. Manual selections stay pinned. Broader automatic failover requires `pinnedFailover=true` (#427).
+- A dedicated BB client can connect to a trusted external Codex pool for a configured project and machine. The BB server keeps the pool credential and gives the Codex bridge a five-minute relay credential (#429).
+- Cursor now retries transient usage lookup failures at startup within a 25-second budget. Background quota checks get one retry across Guard, token exchange and usage without extending the lifetime of quota evidence (#430, #433).
+- Native AGY polls have 4.5 seconds from HTTP entry through authentication, network checks and lease updates. Disconnected or expired polls cannot activate or renew a lease (#432).
+- Codex model discovery uses a separate queue so inference traffic cannot occupy its slots. Matching requests can reuse a valid catalog for five seconds. Each reader still needs current authorization and network approval (#433).
+- CI runs automatically on Ubuntu. macOS checks remain available on demand (#428).
+
 ## 0.4.142
 
 - **Migration required for monitors:** before upgrading, switch to `management execute --request-stdin` with a renewed `read` grant and `status --read-only --monitor --json` to keep the five-field v1 response. See [management access](docs/management-access.md) for grant rotation and restart handling (#421).

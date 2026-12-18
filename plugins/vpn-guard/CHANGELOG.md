@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.36
+
+- Native AGY V4 checks now look up the executor directly with `hosts.get`. Concurrent checks for the same machine and policy can share a pending lookup. Only a recognized transport failure without a server response allows a fallback to `hosts.list` within the original deadline (#432).
+- Guard requires an active, connected executor and still checks fresh VPN evidence where required. A cancelled check leaves the shared lookup running only while other callers need it (#432).
+
 ## 0.1.35
 
 - Concurrent checks can share a pending machine list lookup started up to one second earlier. Guard skips redundant target lookups when the timer runs late or too little time remains. Completed reads and decisions are never cached (#420).
