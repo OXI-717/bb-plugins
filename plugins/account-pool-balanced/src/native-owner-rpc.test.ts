@@ -13,7 +13,7 @@ import {CLIENT,EXECUTOR,startNativeOwnerPool,type NativeOwnerPool} from './nativ
 
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
-const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers'];
+const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers','remoteCodex.set'];
 
 describe('who may call the owner actions',()=>{
   async function boundary(){
@@ -28,7 +28,7 @@ describe('who may call the owner actions',()=>{
     return {access,key,handlers,registered};
   }
 
-  it('names exactly the four owner actions',()=>{
+  it('names exactly the client-only owner actions',()=>{
     expect([...clientOnlyRpcMethods].sort()).toEqual([...OWNER_METHODS].sort());
     for(const method of OWNER_METHODS)expect(Object.hasOwn(accountPoolRpcContract,method)).toBe(true);
   });
