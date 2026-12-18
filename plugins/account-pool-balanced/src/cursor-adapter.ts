@@ -122,7 +122,7 @@ export function createCursorAdapter(options: {
   const minted = new Map<string, MintedToken>();
 
   // Only the latest attempt may publish or revoke its own starting proof.
-  const pending = new Map<string, { expected: AccountQuota }>();
+  const pending = new Map<string, { expected: AccountQuota; expectedToken: MintedToken | undefined }>();
 
   async function mint(
     accountId: string,
@@ -225,10 +225,13 @@ export function createCursorAdapter(options: {
       const cached = minted.get(id);
       if (cached && cached.binding !== binding) {
         minted.delete(id);
+        // A rotation between cycles retires the captured token before exchange.
+        // Match only that eviction. Retry still revalidates the cycle's API key.
+        const attempt = pending.get(id);
+        if (attempt?.expectedToken === cached) attempt.expectedToken = undefined;
         const quota = context.quotas.get(id);
         if (quota.providerBudgetEvidence) {
           context.quotas.put({ ...quota, providerBudgetEvidence: undefined });
-          const attempt = pending.get(id);
           if (attempt && isDeepStrictEqual(attempt.expected, quota)) {
             attempt.expected = context.quotas.get(id);
           }
@@ -255,17 +258,16 @@ export function createCursorAdapter(options: {
     async refreshUsage(context) {
       const { id } = context.account;
       const startedAt = context.now();
-      const attempt = { expected: context.quotas.get(id) };
+      const attempt = { expected: context.quotas.get(id), expectedToken: minted.get(id) };
       pending.set(id, attempt);
       let committed = false;
       let committing = false;
-      const initialToken = minted.get(id);
       let token: MintedToken | undefined;
       const background = context.cursorBackground;
       const retry = background && cursorQuotaRetry(context, background, retried =>
         pending.get(id) === attempt && isDeepStrictEqual(context.quotas.get(id), attempt.expected) &&
         (token ? minted.get(id) === token && (token.expiresAt === null || token.expiresAt > context.now())
-          : !retried || minted.get(id) === initialToken));
+          : !retried || minted.get(id) === attempt.expectedToken));
       try {
         const secret = await (retry ? retry.run("exchange", context.freshSecret) : context.freshSecret());
         token = minted.get(id);

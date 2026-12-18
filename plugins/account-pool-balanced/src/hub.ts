@@ -387,8 +387,11 @@ export class AccountPoolHub {
   }
 
   private accountFetch(account: Account, route: AccountRoute, beforeSend?: (send: () => Promise<Response>) => Promise<Response>): typeof fetch {
+    const admit = route.assigned ? undefined : beforeSend;
+    const observe = (send: () => Promise<Response>) =>
+      this.catalogs.observe(account.id, admit ? admit(send) : send());
     return (input, init) => this.networkFlights.fetch(account.provider, input, init, false,
-      route.assigned ? undefined : beforeSend, undefined, route.fetch(this.requiresIpv4(account.provider), beforeSend));
+      account.provider === 'codex' ? observe : admit, undefined, route.fetch(this.requiresIpv4(account.provider), beforeSend));
   }
 
   private assertClientCredential(credential: string | null, scope?: ClientAccountScope): void {
@@ -2310,12 +2313,6 @@ export class AccountPoolHub {
           admission.accountScope, admission.purpose, admission.quotaException(), route.profile,
           this.requiresIpv4('codex'), String(url), [...headers], request.headers.get('version')]);
       };
-      const dispatch = async (send: () => Promise<Response>) => {
-        const response = await send();
-        if (account.provider === 'codex' && (response.status === 401 || response.status === 403))
-          this.catalogs.invalidate(account.id);
-        return response;
-      };
       // Scoped requests and assigned routes with model rules admit after host
       // preparation, immediately before starting the transport.
       const admit= async (send:()=>Promise<Response>, delivery = false) => {
@@ -2366,10 +2363,10 @@ export class AccountPoolHub {
                   return {response: send()};
                 }
                 catalogRead = this.catalogs.read(account.id, key, lifetime, transport,
-                  () => abortable(dispatch(send), transport.signal));
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal));
                 return {response: catalogRead.response};
               }
-              return {response: account.provider === 'codex' ? dispatch(send) : send()};
+              return {response: account.provider === 'codex' ? this.catalogs.observe(account.id, send()) : send()};
             });
             if (started.value !== null) return started.value.response;
           }
@@ -2424,7 +2421,7 @@ export class AccountPoolHub {
         let delivered = false;
         try {
           const response = await abortable(opening, lifetime);
-          if (response.ok) await abortable(admit(() => Promise.resolve(response), true), lifetime);
+          await abortable(admit(() => Promise.resolve(response), true), lifetime);
           lifetime.throwIfAborted();
           delivered = true;
           return response;

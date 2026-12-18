@@ -250,3 +250,22 @@ it("does not retry or publish an unconfirmed billing cycle", async () => {
   expect(f.read().providerBudgetEvidence).toBeUndefined();
   expect(f.diagnostics()).toEqual([{ stage: "commit", reason: "invalid", retry: false }]);
 });
+
+it.each([false, true])("retries exchange for a rotated Cursor key unless it changes again (changed=%s)", async changed => {
+  const f = fixture();
+  await f.finish();
+  f.state.key = "second";
+  f.state.now += 300_001;
+  f.exchange.mockRejectedValueOnce(network());
+  const running = f.hub.refreshUsage();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.exchange).toHaveBeenCalledTimes(2);
+  expect(f.read().providerBudgetEvidence).toBeUndefined();
+  if (changed) f.state.key = "third";
+  await f.finish(running);
+  expect(f.exchange).toHaveBeenCalledTimes(changed ? 2 : 3);
+  expect(f.collect).toHaveBeenCalledTimes(changed ? 1 : 2);
+  expect(f.read().providerBudgetEvidence?.observedAt).toBe(changed ? undefined : f.state.now);
+  expect(f.diagnostics()[0]).toEqual({stage: "exchange", reason: "network", retry: true});
+  if (changed) expect(f.diagnostics().at(-1)?.reason).toBe("changed");
+});

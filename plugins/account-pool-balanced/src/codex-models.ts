@@ -21,6 +21,13 @@ interface Snapshot {
 }
 
 async function snapshot(response: Response, signal: AbortSignal): Promise<Snapshot> {
+  if (!response.ok) {
+    // Never buffer or share upstream error details, including on OAuth retry.
+    void response.body?.cancel().catch(() => undefined);
+    const retry = response.status === 429 ? response.headers.get('retry-after') : null;
+    return {status: response.status, body: null, json: false, cacheable: false,
+      retryAfter: retry && /^\d{1,8}$/.test(retry) ? retry : null};
+  }
   const reader = response.body?.getReader();
   const buffer = new Uint8Array(MAX_BYTES);
   let size = 0;
@@ -55,8 +62,11 @@ async function snapshot(response: Response, signal: AbortSignal): Promise<Snapsh
         rows.every(row => typeof row?.[field] === 'string' && row[field].trim());
     } catch { /* Forward unexpected payloads once. */ }
   }
-  const retry = response.status === 429 ? response.headers.get('retry-after') : null;
-  return {status: response.status, body, json, cacheable, retryAfter: retry && /^\d{1,8}$/.test(retry) ? retry : null};
+  return {status: response.status, body, json, cacheable, retryAfter: null};
+}
+
+function authDenied(status: number): boolean {
+  return status === 401 || status === 403;
 }
 
 interface Entry {
@@ -81,7 +91,14 @@ export class CodexModels {
   private readonly entries = new Map<string, Entry>();
   constructor(private readonly now: () => number) {}
 
-  invalidate(accountId: string) {
+  // Observe headers before a subsequent Guard read or adapter retry can mask a denial.
+  async observe(accountId: string, operation: Promise<Response>): Promise<Response> {
+    const response = await operation;
+    if (authDenied(response.status)) this.invalidate(accountId);
+    return response;
+  }
+
+  private invalidate(accountId: string) {
     for (const [key, entry] of this.entries) {
       if (entry.accountId !== accountId) continue;
       entry.invalid = true;
@@ -129,7 +146,9 @@ export class CodexModels {
       }
     };
     signal.addEventListener('abort', close, {once: true});
+    let denial = false;
     const response = entry.result.then(value => {
+      denial = authDenied(value.status);
       const headers = new Headers({'cache-control': 'no-store'});
       if (value.json) headers.set('content-type', 'application/json');
       if (value.retryAfter) headers.set('retry-after', value.retryAfter);
@@ -139,7 +158,9 @@ export class CodexModels {
       response,
       // Publish only after a live reader passes postflight Guard and policy.
       accept: other => {
-        if (closed || key !== other || entry.invalid) return false;
+        // A denial invalidates its own entry too. Its status must still reach
+        // the authorized caller's OAuth handling, without any upstream body.
+        if (closed || key !== other || (entry.invalid && !denial)) return false;
         if (entry.expires !== null) {
           const now = this.now();
           if (now >= entry.expires || now < entry.expires - TTL_MS) return false;

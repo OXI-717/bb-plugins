@@ -1959,3 +1959,79 @@ it('Codex catalog stays independent of a long unassigned inference retry delay',
   expect((await f.get('1', AbortSignal.timeout(1500))).status).toBe(200);
   expect(f.fallback).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ['quota', 401], ['quota', 403], ['OAuth', 401], ['OAuth', 403],
+] as const)('Codex catalog invalidates during %s HTTP %i before the next Guard read', async (stage, status) => {
+  const f = await catalogFixture();
+  vi.mocked(f.hub.refreshUsage).mockRestore();
+  // Warm the cache one millisecond before a proactive OAuth refresh becomes due.
+  if (stage === 'OAuth') f.advance(86_400_000 - 300_001);
+  expect((await f.get()).status).toBe(200);
+  const hold = pendingCatalog();
+  f.send.mockImplementationOnce(() => hold.result);
+  const pending = f.get('pending');
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2));
+  if (stage === 'OAuth') f.advance(1);
+  let checked = false;
+  f.send.mockImplementationOnce(async () => {
+    f.onGuard(async () => {
+      f.onGuard(async () => {});
+      checked = true;
+      // The response must invalidate the cache even when Guard prevents the
+      // adapter from seeing the status or replacing the upstream credential.
+      throw new GuardRequiredError('codex');
+    });
+    return new Response(null, {status});
+  });
+  await f.hub.refreshUsage(f.id, true);
+  hold.finish(catalog('obsolete'));
+  const late = await pending;
+  expect(checked).toBe(true);
+  expect(String(f.send.mock.calls[2]![0])).toMatch(stage === 'OAuth' ? /oauth\/token$/ : /usage$/);
+  expect(late.text).not.toContain('obsolete');
+  if (stage === 'OAuth') f.send.mockImplementationOnce(async () => new Response(null, {status: 503}));
+  expect((await f.get()).status).toBe(200);
+  expect(f.send).toHaveBeenCalledTimes(stage === 'OAuth' ? 5 : 4);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it.each([302, 403, 429, 503])('Codex catalog discards error bodies for HTTP %i and preserves status', async status => {
+  const f = await catalogFixture(true);
+  f.send.mockImplementationOnce(async () => Response.json({detail: 'private-upstream-detail'}, {status}));
+  const result = await f.get();
+  expect(result.status).toBe(status);
+  expect(result.text).not.toContain('private-upstream-detail');
+  expect((await f.get()).status).toBe(200);
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it.each([401, 403, 429, 503])('Codex catalog rechecks revoked readers on HTTP %i', async status => {
+  const f = await catalogFixture(true);
+  const hold = pendingCatalog();
+  f.send.mockImplementationOnce(() => hold.result);
+  const read = f.get();
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(1));
+  await f.tokens.remove('external_fixture');
+  hold.finish(Response.json({detail: 'private-upstream-detail'}, {status, headers: {'retry-after': '123'}}));
+  const result = await read;
+  expect(result.text).not.toContain('private-upstream-detail');
+  expect(result.headers.has('retry-after')).toBe(false);
+  expect(result.status).toBe(403);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it('Codex catalog evicts the warm default-route entry after a quota refusal', async () => {
+  const f = await catalogFixture();
+  vi.mocked(f.hub.refreshUsage).mockRestore();
+  f.acquire.mockResolvedValue({assigned: false, profile: null, fetch: () => undefined});
+  f.fallback.mockImplementationOnce(async () => catalog('before'))
+    .mockImplementationOnce(async () => new Response(null, {status: 403}))
+    .mockImplementationOnce(async () => catalog('after'));
+  expect((await f.get()).text).toContain('before');
+  await f.hub.refreshUsage(f.id, true);
+  expect((await f.get()).text).toContain('after');
+  expect(f.fallback).toHaveBeenCalledTimes(3);
+  expect(f.send).not.toHaveBeenCalled();
+});
