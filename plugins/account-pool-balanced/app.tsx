@@ -1,7 +1,8 @@
 import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {NativeAccountRow, NativeAccountSettings, nativePriority} from './native-account-settings';
-import {AccountListRow, AccountRowStatus, QuotaEmpty, SettingsBadge} from './account-list-row';
+import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
+import {AccountListRow, AccountRowStatus, QuotaEmpty, ResetCreditBadge, SettingsBadge} from './account-list-row';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './pool-update-panel';
 import type { NativeAccounts } from "./src/native-accounts.js";
 import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
@@ -425,11 +426,13 @@ function tier(account: AccountSummary): string {
 }
 function SettingsSection({
   title,
+  resetSummary,
   description,
   action,
   children,
 }: {
   title: string;
+  resetSummary: ResetBadge | null;
   description: string;
   action: ReactNode;
   children: ReactNode;
@@ -438,7 +441,10 @@ function SettingsSection({
     <section className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+            {resetSummary && <ResetCreditBadge badge={resetSummary} />}
+          </div>
           <p className="mt-0.5 text-xs leading-snug text-subtle-foreground/75">
             {description}
           </p>
@@ -668,6 +674,7 @@ function capText(account: AccountSummary): string | null {
 
 function AccountRow({
   account,
+  resetBadge,
   threshold,
   current,
   pending,
@@ -679,6 +686,7 @@ function AccountRow({
   reorderDisabled,
 }: {
   account: AccountSummary;
+  resetBadge: ResetBadge | null;
   threshold: PoolThresholdConfig;
   current: boolean;
   pending: boolean;
@@ -714,6 +722,7 @@ function AccountRow({
     >
       <AccountListRow
         name={name}
+        resetBadge={resetBadge}
         enabled={account.enabled}
         onOpen={onOpen}
         expanded={expanded}
@@ -1839,6 +1848,8 @@ function AccountPoolSettings() {
                 serverAccounts.filter((account) => account.id === id),
               )
             : serverAccounts;
+        const now = Date.now();
+        const resets = providerAccounts.map(account => resetCreditStatus(account, now));
         return (
           <div key={provider.id} id={`pool-provider-${provider.id}`} tabIndex={-1}
             ref={node => {
@@ -1847,6 +1858,7 @@ function AccountPoolSettings() {
             }}>
           <SettingsSection
             title={provider.title}
+            resetSummary={resetCreditSummary(resets)}
             description={managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
               : `Активные допуски: ${nativeRows.reduce((sum, account) => sum + account.active, 0)}; в очереди: ${nativeRows.reduce((sum, account) => sum + account.queued, 0)}. Предел сеансов общий для каждой подписки.`
@@ -1928,8 +1940,9 @@ function AccountPoolSettings() {
                   strategy={verticalListSortingStrategy}
                 >
                   <div className="divide-y divide-border">
-                    {providerAccounts.map((account) => (
+                    {providerAccounts.map((account, index) => (
                       <AccountRow
+                        resetBadge={resets[index]}
                         key={account.id}
                         account={account}
                         threshold={threshold}

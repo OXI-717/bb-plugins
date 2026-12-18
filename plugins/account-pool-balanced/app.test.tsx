@@ -1607,6 +1607,39 @@ describe("Account Pool settings", () => {
     ).toBeTruthy();
   });
 
+  it("shows saved resets on collapsed Claude rows and in the provider header", async () => {
+    const now = Date.now();
+    const row = (id: string, hours: number, enabled = true) => account({
+      id, email: id + "@example.com", enabled,
+      resetCredits: { availableCount: 2, observedAt: now,
+        credits: [{ title: null, remaining: 2, expiresAt: now + hours * 3_600_000 }] },
+    });
+    const slot = render([row("early", 4), row("later", 240), row("off", 2, false), row("past", -1)]);
+    await slot.findByText("early@example.com");
+    const section = providerSection("claude");
+    const button = (id: string) => section.getByText(id + "@example.com").closest("button")!;
+    expect(section.getByText("🔥 Сброс скоро: 4")).toBeTruthy();
+    expect(within(button("early")).getByText("🔥 Сброс сгорит · 4 ч")).toBeTruthy();
+    expect(button("early").parentElement?.dataset.resetTone).toBe("urgent");
+    expect(within(button("later")).getByText("⏳ Сброс · 10 д")).toBeTruthy();
+    expect(button("later").parentElement?.dataset.resetTone).toBe("soon");
+    expect(within(button("off")).getByText("↻ Сброс ×2")).toBeTruthy();
+    expect(button("off").parentElement?.dataset.resetTone).toBe("neutral");
+    expect(button("past").querySelector(".pool-reset-badge")).toBeNull();
+    expect(button("past").parentElement?.dataset.resetTone).toBeUndefined();
+    const description = button("early").getAttribute("aria-describedby");
+    expect(document.getElementById(description!)?.textContent).toBe("🔥 Сброс сгорит · 4 ч");
+    expect(section.queryByText(/Сохранённые сбросы/)).toBeNull();
+    expect(providerSection("codex").queryByText(/Сброс скоро/)).toBeNull();
+  });
+
+  it("shows a neutral provider count when only distant resets are available", async () => {
+    const slot = render([account({ resetCredits: { availableCount: 3, observedAt: Date.now(),
+      credits: [{ title: null, remaining: 3, expiresAt: null }] } })]);
+    expect(await slot.findByText("↻ Сброс ×3")).toBeTruthy();
+    expect(providerSection("claude").getByText("↻ Сбросы: 3")).toBeTruthy();
+  });
+
   it("shows saved Codex resets separately from automatic usage windows", async () => {
     const slot = render([account({
       provider: "codex",

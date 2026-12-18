@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import type { ResetBadge } from "./reset-credit-status";
 import { ResourceRowDetailChevron } from "./ui/components/ui/resource/row";
 import { cn } from "./ui/lib/utils";
 
@@ -10,11 +11,16 @@ export function SettingsBadge({ children }: { children: ReactNode }) {
   );
 }
 
+export function ResetCreditBadge({ badge, id }: { badge: ResetBadge; id?: string }) {
+  return <span id={id} className="pool-reset-badge" data-tone={badge.tone}>{badge.label}</span>;
+}
+
 export function AccountListRow({
   name,
   enabled,
   leading,
   badges,
+  resetBadge,
   description,
   status,
   metrics,
@@ -27,6 +33,7 @@ export function AccountListRow({
   enabled: boolean;
   leading?: ReactNode;
   badges: ReactNode;
+  resetBadge?: ResetBadge | null;
   description?: ReactNode;
   status: ReactNode;
   metrics: ReactNode;
@@ -35,10 +42,11 @@ export function AccountListRow({
   expanded?: boolean;
   controls?: string;
 }) {
+  const resetId = useId();
   return (
     <div className="flex items-start gap-2 text-sm">
       {leading ?? <span aria-hidden="true" className="w-8 shrink-0" />}
-      <div className={cn(
+      <div data-reset-tone={resetBadge?.tone} className={cn(
         "group -mx-2 flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
         !enabled && "opacity-55",
       )}>
@@ -46,6 +54,7 @@ export function AccountListRow({
           type="button"
           className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Открыть ${name}`}
+          aria-describedby={resetBadge ? resetId : undefined}
           aria-expanded={expanded}
           aria-controls={controls}
           onClick={onOpen}
@@ -56,6 +65,7 @@ export function AccountListRow({
                 {name}
               </span>
               {badges}
+              {resetBadge && <ResetCreditBadge id={resetId} badge={resetBadge} />}
             </div>
             {description}
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-subtle-foreground/75">
