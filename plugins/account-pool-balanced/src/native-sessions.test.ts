@@ -1105,3 +1105,83 @@ it('falls back to the usual choice when quota pressure leaves only tied executor
   sessions.setQuotaPressure(accountId=>accountId==='subscription-one');
   expect(await sessions.executorFor(caller)).toBe('mac-official');
 });
+
+it.each(['active','queued'])('charges authentication to the poll budget and leaves the %s lease intact',async state=>{
+  vi.useFakeTimers();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  try {
+    let now=1000;
+    let pending=false;
+    let signal:AbortSignal|undefined;
+    const sessions=new NativeSessions(storage(),()=>now,async(_host,_caller,scope?:{signal:AbortSignal})=>{
+      if(pending){signal=scope?.signal;await gate;}
+    });
+    await sessions.initialize();
+    await sessions.configure(executor);
+    await sessions.setManaged(true);
+    if(state==='queued')await sessions.request({...caller,threadId:'other'},acquire());
+    const lease=await sessions.request(caller,acquire());
+    expect(lease.state).toBe(state);
+    const before=await sessions.snapshot();
+    pending=true;
+    now+=5000;
+    const result=nativeHttp(new Request('https://example.invalid/native/agy',{
+      method:'POST',body:JSON.stringify(poll(lease.leaseId!)),
+    }),sessions,async()=>{await new Promise(resolve=>setTimeout(resolve,1000));return caller;});
+    await vi.advanceTimersByTimeAsync(4499);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    const response=await result;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await sessions.snapshot()).toEqual(before);
+  } finally {release();vi.useRealTimers();}
+});
+
+it('cannot commit a poll after a stall in the serialized lease lane',async()=>{
+  const {sessions,clock}=await fixture();
+  const lease=await sessions.request(caller,acquire());
+  const before=await sessions.snapshot();
+  clock(6000);
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const timer=vi.spyOn(performance,'now').mockReturnValue(0);
+  try {
+    const busy=sessions.withUpgradeSeal(()=>gate);
+    const pending=sessions.request(caller,poll(lease.leaseId!));
+    await new Promise(resolve=>setImmediate(resolve));
+    timer.mockReturnValue(4500);
+    release();
+    await busy;
+    await expect(pending).rejects.toMatchObject({failureReason:'timeout'});
+    expect(await sessions.snapshot()).toEqual(before);
+  } finally {release();timer.mockRestore();}
+});
+
+it('restores a queued lease if the client leaves while activation is being stored',async()=>{
+  const {sessions,clock,kv}=await fixture();
+  const other={...caller,threadId:'other'};
+  const active=await sessions.request(other,acquire());
+  const queued=await sessions.request(caller,acquire());
+  await sessions.request(other,release(active.leaseId!));
+  const before=await sessions.snapshot();
+  clock(6000);
+  const controller=new AbortController();
+  const write=kv.set;
+  vi.spyOn(kv,'set').mockImplementationOnce(async(key,value)=>{
+    await write(key,value);
+    controller.abort();
+  });
+  const reply=await nativeHttp(new Request('https://example.invalid/native/agy',{
+    method:'POST',signal:controller.signal,body:JSON.stringify(poll(queued.leaseId!)),
+  }),sessions,async()=>caller);
+  expect(reply.status).toBe(503);
+  await sessions.accounts();
+  expect(await kv.get()).toMatchObject({leases:[expect.objectContaining({state:'queued',deadline:before.leases[0].deadline})]});
+  expect(await sessions.snapshot()).toEqual(before);
+  expect(await sessions.request(caller,poll(queued.leaseId!))).toMatchObject({state:'active'});
+});

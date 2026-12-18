@@ -30,7 +30,7 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
   expect((await cli('native','mode','managed')).exitCode).toBe(0);
   const token=(await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId,projectId:'project-one',threadId:'thread-one'}))
     .find(entry=>entry.name==='OXI_AGY_NATIVE_TOKEN')!.value;
-  const post=(input:object)=>host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify(input)});
+  const post=(input:object,signal?:AbortSignal)=>host.harness.behavior.fetchHttp('POST','/native/agy',{signal,headers:{authorization:`Bearer ${token}`},body:JSON.stringify(input)});
   expect((await cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
   const acquired=await post({action:'acquire',executorId:executor.id,sessionId:randomUUID()});
   expect(acquired.status).toBe(200);
@@ -38,7 +38,7 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
   expect(state).toBe('active');
   answer=guard;
   catalog.mockClear();calls.length=0;
-  return {host,catalog,calls,post,cli,poll:()=>post({action:'poll',leaseId})};
+  return {host,catalog,calls,post,cli,poll:(signal?:AbortSignal)=>post({action:'poll',leaseId},signal)};
 }
 const v4=(request:GuardRequest,decision:Record<string,unknown>)=>{
   const {hostId:target,checkId}=request.input as {hostId:string;checkId:string};
@@ -165,4 +165,81 @@ it('logs separate Guard stage timings with the check ID for a slow or failed nat
     expect(line).toContain('checkId');
     expect(line).toContain('hostLookup');
   } finally {await f.host.harness.lifecycle.dispose();}
+});
+
+it('detaches an aborted HTTP poll without cancelling a live peer',async()=>{
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  let signal:AbortSignal|undefined;
+  const f=await fixture(async request=>{
+    signal=request.signal;
+    await gate;
+    return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
+  });
+  try {
+    const caller=new AbortController();
+    const first=f.poll(caller.signal);
+    const peer=f.poll();
+    await vi.waitFor(()=>expect(signal).toBeDefined());
+    caller.abort();
+    expect(signal?.aborted).toBe(false);
+    release();
+    expect((await first).status).toBe(503);
+    expect((await peer).status).toBe(200);
+    expect(f.calls).toEqual(['networkDecisionV4']);
+  } finally {release();await f.host.harness.lifecycle.dispose();}
+});
+
+it('aborts the last poll RPC, ignores its late answer and starts a fresh flight',async()=>{
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const signals:AbortSignal[]=[];
+  const f=await fixture(async request=>{
+    signals.push(request.signal!);
+    if(signals.length===1)await gate;
+    return v4(request,{allowed:true,reason:'outside_scope'});
+  });
+  try {
+    const caller=new AbortController();
+    const pending=f.poll(caller.signal);
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    caller.abort();
+    await vi.waitFor(()=>expect(signals[0].aborted).toBe(true));
+    expect((await pending).status).toBe(503);
+    expect((await f.poll()).status).toBe(200);
+    release();
+    await new Promise(resolve=>setImmediate(resolve));
+    expect(f.catalog).toHaveBeenCalledTimes(1);
+    expect(signals).toHaveLength(2);
+  } finally {release();await f.host.harness.lifecycle.dispose();}
+});
+
+it('never starts enrollment after a stalled Guard RPC exhausts the monotonic budget',async()=>{
+  const f=await fixture(async request=>{
+    clock.mockReturnValue(4500);
+    return v4(request,{allowed:true,reason:'outside_scope'});
+  });
+  const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+  try {
+    const reply=await f.poll();
+    expect(reply.headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    expect(f.catalog).not.toHaveBeenCalled();
+  } finally {clock.mockRestore();await f.host.harness.lifecycle.dispose();}
+});
+
+it('aborts an unfinished enrollment read at the poll deadline and admits a fresh poll',async()=>{
+  const f=await fixture(async request=>v4(request,{allowed:true,reason:'outside_scope'}));
+  vi.useFakeTimers();
+  try {
+    f.catalog.mockImplementationOnce(()=>new Promise(()=>{}));
+    const pending=f.poll();
+    await vi.advanceTimersByTimeAsync(4499);
+    const signal=f.catalog.mock.calls[0]?.[0]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    expect((await pending).headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    expect((await f.poll()).status).toBe(200);
+    expect(f.catalog).toHaveBeenCalledTimes(2);
+  } finally {vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
 });

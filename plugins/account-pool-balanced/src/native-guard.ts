@@ -91,8 +91,8 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
         reply=await access.callGuard('networkDecisionV4',{hostId,provider,checkId:trace.checkId},signal);
       } catch(error) {
         if(!unknownMethodSchema.safeParse(error).success)throw error;
+        signal.throwIfAborted();trace.checkDeadline?.();
         access.v4.markMissing();current=false;
-        signal.throwIfAborted();
       }
       if(current) {
         trace.stage('validate-host');
@@ -123,7 +123,7 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       // Older Guard versions lack V3. Its explicit denials stay hard,
       // and failures from a registered V3 never fall back.
       if(!unknownMethodSchema.safeParse(error).success)throw error;
-      signal.throwIfAborted();
+      signal.throwIfAborted();trace.checkDeadline?.();
       const legacy=await access.callGuard('networkDecisionV2',{hostId,provider},signal) as Record<string,unknown>;
       decision={...legacy,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
     }
