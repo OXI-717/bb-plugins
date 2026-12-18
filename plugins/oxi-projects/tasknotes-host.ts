@@ -51,6 +51,7 @@ const cliList = z.union([
 ]);
 function inScope(connection: Connection, row: z.infer<typeof cliNote>) {
   const {path, tags, archived, projects} = row;
+  if (row.status.trim().toLowerCase() === 'archived') return false;
   const parts = path.split('/');
   if (!safeNotePath(path) || archived || parts.some((part) => /^_?archive(d)?$/i.test(part))) return false;
   if (parts[0] === '_PROJECTS' && parts[1] !== connection.projectName) return false;

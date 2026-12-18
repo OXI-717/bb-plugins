@@ -36,6 +36,15 @@ function respond(list: unknown, show: unknown = row) {
       callback: (error: null, data: string, stderr: string) => void,
     ) => callback(null, JSON.stringify(args[0] === 'list' ? list : show), '')) as any);
 }
+it('filters archived status from a legacy list even with a false archive flag', async () => {
+  respond([{...row, status: '  ArChIvEd  ', archived: false}]);
+  expect(await listNotes(c, new AbortController().signal)).toEqual([]);
+});
+it('rejects archived status on show after an active list result', async () => {
+  respond([row], {...row, status: ' ARCHIVED ', archived: false});
+  await expect(readNote(c, row.path, new AbortController().signal)).rejects.toThrow('не относится');
+  expect(execFile).toHaveBeenCalledTimes(2);
+});
 it('projects only a count across both RPC boundaries in one call', async () => {
   respond({
     tasks: [
