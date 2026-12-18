@@ -138,6 +138,7 @@ interface HubOptions {
   /** Placement preference only: load must not move an eligible home account. */
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
   nativeAgyManaged?:()=>boolean;
+  onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
   agyModels?:(ids:string[])=>Promise<void>;
@@ -531,8 +532,10 @@ export class AccountPoolHub {
           this.adapter(account.provider).refreshesApiKeyUsage === true) &&
         (accountId === undefined || account.id === accountId),
     );
+    const background = accountId === undefined && !force && !reportErrors;
     await Promise.all(
-      accounts.map((account) => this.refreshAccountUsage(account, force).catch((error: unknown) => { if (reportErrors) throw error; })),
+      accounts.map((account) => this.refreshAccountUsage(account, force, background && account.provider === "cursor")
+        .catch((error: unknown) => { if (reportErrors) throw error; })),
     );
   }
 
@@ -578,9 +581,11 @@ export class AccountPoolHub {
   private async refreshAccountUsage(
     account: Account,
     force: boolean,
+    backgroundCursor: boolean,
   ): Promise<void> {
     const adapter = this.adapter(account.provider);
     const interval = account.provider === "zai" ? ZAI_USAGE_REFRESH_INTERVAL_MS : DEFAULT_USAGE_REFRESH_INTERVAL_MS;
+    if (backgroundCursor && this.stopped.signal.aborted) return;
     if (!force) {
       if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) return;
       const last = this.lastUsageRefreshAt.get(account.id);
@@ -588,8 +593,19 @@ export class AccountPoolHub {
       const running = this.usageRefreshes.get(account.id);
       if (running !== undefined) return running;
     }
-    await this.assertNetworkAllowed(account.provider);
-    const route = await this.acquireRoute(account);
+    // Register the background flight before its first Guard read, including the retry delay.
+    let route: AccountRoute;
+    let beforeSend: Parameters<AccountRoute["fetch"]>[1];
+    const stop = this.stopped.signal;
+    const cursorPolicy = () => {
+      const settings = this.options.getSettings();
+      return JSON.stringify([settings.vpnGuardEnabled, settings.vpnOnlyProviders.includes("cursor"), settings.vpnStatusFile]);
+    };
+    const policy = backgroundCursor ? cursorPolicy() : undefined;
+    if (!backgroundCursor) {
+      await this.assertNetworkAllowed(account.provider);
+      route = await this.acquireRoute(account);
+    }
     if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) {
       if (force) throw new Error("Аккаунт занят запросом. Повторите обновление квот после его завершения.");
       return;
@@ -602,29 +618,54 @@ export class AccountPoolHub {
     this.lastUsageRefreshAt.set(account.id, now);
     let usageSecret: AccountSecret | undefined;
     const previousObservation = this.options.quotas.get(account.id).observedAt;
+    const superseded = () => {
+      if (!backgroundCursor) return false;
+      const quota = this.options.quotas.get(account.id);
+      return quota.providerBudgetEvidence !== undefined && quota.observedAt !== previousObservation;
+    };
     const refresh = adapter
       .refreshUsage({
+        ...(backgroundCursor && { cursorBackground: {
+          signal: stop,
+          check: () => stop.aborted || this.options.maintenance?.status().lease ? "stopped"
+            : cursorPolicy() !== policy ? "policy"
+            : (this.inFlightByAccount.get(account.id) ?? 0) > 0 ? "busy" : undefined,
+          guard: () => this.assertNetworkAllowed("cursor"),
+          route: async admit => {
+            const next = await this.acquireRoute(account);
+            route?.assertCurrent?.();
+            if (route && (route.assigned !== next.assigned || route.profile?.id !== next.profile?.id ||
+                route.profile?.version !== next.profile?.version)) throw new EgressUnavailable();
+            route = next;
+            beforeSend = send => admit(() => {
+              route.assertCurrent?.();
+              return send();
+            });
+          },
+          wait: () => waitForDelay(250, stop),
+          report: event => this.options.onCursorQuota?.(event),
+        } }),
         account,
         freshSecret: async (rejectedAccessToken) => {
           const secret = await this.freshSecret(account, adapter, rejectedAccessToken === undefined
             ? { kind: "normal" }
-            : { kind: "rejected", accessToken: rejectedAccessToken },route);
+            : { kind: "rejected", accessToken: rejectedAccessToken }, route, beforeSend);
           usageSecret = secret;
           return secret;
         },
         accounts: this.options.accounts,
         quotas: this.options.quotas,
-        fetch: (input, init) => this.accountFetch(account,route)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) }),
+        fetch: (input, init) => this.accountFetch(account, route, beforeSend)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) }),
         now: this.options.now,
       })
       .then(result => {
         const quota = this.options.quotas.get(account.id);
         const state = result ?? (quota.providerBudgetEvidence || quota.observedAt !== previousObservation ? "observed" : "no-data");
         if (state === "observed") this.quotaCollection.delete(account.id);
-        else this.quotaCollection.set(account.id, state);
+        else if (!superseded()) this.quotaCollection.set(account.id, state);
       })
       .catch(async error => {
-        this.quotaCollection.set(account.id, "error");
+        if (!superseded()) this.quotaCollection.set(account.id, "error");
         if (error instanceof AccountAuthorizationRequiredError) {
           const rejected = this.authorizationFailures.get(error) ?? usageSecret;
           const marked = rejected === undefined ? false : await this.markAuthError(account, rejected, error.accountMessage, this.stopped.signal);
@@ -2727,6 +2768,7 @@ export function createHub(options: {
   maxAffinityBindings?: number;
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
+  onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
   const adapters: ReadonlyMap<PoolProvider, ProviderAdapter> = new Map([
@@ -2817,6 +2859,7 @@ export function createHub(options: {
     accounts: options.accounts,
     quotas: options.quotas,
     journal:options.journal,
+    onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,
     hubTokens: options.hubTokens,

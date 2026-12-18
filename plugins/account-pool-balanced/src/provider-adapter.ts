@@ -76,6 +76,7 @@ export interface AdapterSecretContext {
 }
 
 export interface AdapterUsageContext {
+  cursorBackground?: import("./cursor-quota-retry.js").CursorBackground;
   account: Account;
   freshSecret: (rejectedAccessToken?: string) => Promise<AccountSecret>;
   accounts: AccountStore;
