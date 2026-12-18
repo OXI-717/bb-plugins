@@ -77,7 +77,7 @@ With the `balanced` strategy the pool no longer queues a request behind a full a
 - When every preferred account is busy, the nearest less preferred tier that can start the request now is used (for example a reserve account of the same project). Project access, purpose opt-in, schedules, quota thresholds and reserve caps are evaluated exactly as before: only accounts that were already eligible for this request are considered.
 - A warm conversation keeps its account. It is moved for a single request only when that account is full and another one can start now; the binding is kept, so later requests return to it. A detour costs the prompt cache of that request on the other account.
 - Load alone never moves a pinned conversation away from its eligible home account. When home is ineligible, ordinary selection may use another eligible account with that account's own route. Unassigned conversations retain load-aware placement and always use the selected account's current binding.
-- A waiting request is not re-placed when another account frees up later. A provider hold on the home account still waits in place: a held account is never treated as busy, however many requests are already waiting behind that hold.
+- A waiting request stays in its queue when another account frees up. A hold alone cannot trigger busy overflow. On a subsequent request, a confirmed assigned-route 429 can allow automatic placement on another eligible account using the same exit. See [account egress](account-egress.md).
 
 ### Token counting lane (0.4.90)
 

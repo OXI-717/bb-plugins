@@ -280,6 +280,18 @@ export class AccountEgress {
   revokeScope(value:unknown){return this.scopeAcceptances.revoke(value);}
   /** Saved home preference; eligibility is checked by the selector. */
   pinnedAccount(sessionKey:string):string|null{return this.state.pins[sessionKey]?.accountId??null;}
+  /** Follow the conversation's saved exit, even after a home rebind. */
+  quotaRouteMatches(key:string, home:string, target:string, acquired?:AccountRoute):boolean {
+    const pin = this.state.pins[key];
+    const binding = this.state.bindings[target];
+    if (!pin) {
+      return !!this.state.unassigned[key]?.includes(home) && !this.state.bindings[home] && !binding &&
+        (!acquired || (!acquired.assigned && acquired.profile === null));
+    }
+    return pin.accountId === home && binding?.id === pin.ref.id && binding.version === pin.ref.version &&
+      (!acquired || (acquired.assigned && acquired.profile?.id === pin.ref.id &&
+        acquired.profile.version === pin.ref.version && acquired.profile.failure === 'closed'));
+  }
   /** Placement preference only: keep eligible home accounts despite load. */
   compatible(accountId:string,sessionKey:string|null):boolean{
     if(!sessionKey)return true;

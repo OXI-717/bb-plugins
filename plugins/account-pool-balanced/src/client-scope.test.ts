@@ -106,6 +106,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   await journal.initialize();
   cleanups.push(()=>journal.close());
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,
+    quotaRouteMatches:()=>true,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
@@ -115,6 +116,15 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   return {hub,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
+
+it('cannot widen an exhausted scoped pin even when another account uses the same exit',async()=>{
+  const f=await fixture();
+  f.pin(f.allowed.id);
+  f.quotas.put({...f.quotas.get(f.allowed.id),fiveHourUtilization:1,fiveHourResetAt:2000000000000});
+  expect((await f.request()).status).toBe(403);
+  expect(f.seen).toEqual([]);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
 
 it('ignores client claims and personal active/parent affinity; leaves legacy active persistence untouched',async()=>{
   const f=await fixture();

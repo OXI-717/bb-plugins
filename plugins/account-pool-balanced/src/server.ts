@@ -440,6 +440,7 @@ export function createAccountPoolPlugin(
       manualRouteAccount:sessionKey=>manualSelection.get(sessionKey),
       allowsReserve:sessionKey=>manualSelection.allowsReserve(sessionKey),
       pinnedRouteAccount:sessionKey=>egress.pinnedAccount(sessionKey),
+      quotaRouteMatches:(key,home,target,route)=>egress.quotaRouteMatches(key,home,target,route),
       routeCompatible:(accountId,sessionKey)=>egress.compatible(accountId,sessionKey),
       nativeAgyManaged:()=>nativeSessions.managed(),
       agyModels:registerAgyModels,
