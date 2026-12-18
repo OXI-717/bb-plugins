@@ -417,3 +417,19 @@ it('treats a new provider rejection below 100 percent as evidence, never a stale
   expect((await f.request()).status).toBe(200);
   expect(f.sends.map(s => s.key)).toEqual(['fixture-b', 'fixture-a']);
 });
+
+it.each([true, false])('keeps broad automatic failover across exits on 429 with threshold evidence=%s', async threshold => {
+  const f = await quotaPair();
+  f.settings.switchThreshold = 0.9;
+  f.settings.pinnedFailover = true;
+  await f.egress().bind(f.b.id, { id: profile.id, version: 2 });
+  f.status(429);
+  f.headers({ 'retry-after': '60', ...(threshold ? { 'anthropic-ratelimit-unified-7d-utilization': '0.9' } : {}) });
+  expect((await f.request()).status).toBe(429);
+  f.status(200);
+  f.headers({});
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.map(s => s.key)).toEqual(['fixture-a', 'fixture-b']);
+  expect(f.versions).toEqual([1, 2]);
+  expect(f.egress().pinnedAccount(f.sessionKey)).toBe(f.a.id);
+});

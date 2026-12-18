@@ -1721,24 +1721,26 @@ export class AccountPoolHub {
     const availableTargets = eligible.filter(({account}) => candidateIds.has(account.id) && !attempted.has(account.id));
     let unattempted = availableTargets.filter(({account}) =>
       (!manual && settings.pinnedFailover) || pinnedRouteAccountId === null || account.id === pinnedRouteAccountId);
-    let sameExit: ((target: string, route?: AccountRoute) => boolean) | undefined;
+    let quotaRoute: ((target: string, route?: AccountRoute) => boolean) | undefined;
     const source = home && candidateIds.has(home) && admitted.find(entry => entry.account.id === home);
     if (source && !manual && !freeTier && routeSessionKey !== null &&
         this.options.quotaRouteMatches && (provider === "claude" || provider === "codex")) {
       const { account, quota } = source;
       const limited = quota.heldUntil !== null && quota.heldUntil > now && this.rateLimitedUntil.get(account.id) === quota.heldUntil;
+      const broad = settings.pinnedFailover;
       // The broad opt-in already handles exhausted windows, but a temporary
       // 429 hold otherwise makes even that selector wait on the pinned lane.
-      if (limited || (!settings.pinnedFailover && isQuotaExhausted(quota, family,
+      if (limited || (!broad && isQuotaExhausted(quota, family,
           exempt ? 1 : policyThresholds(account, settings, quota, now), now))) {
         const matches = (id: string, route?: AccountRoute) =>
           this.options.allowsReserve?.(routeSessionKey) === true &&
-          this.options.quotaRouteMatches?.(routeSessionKey, account.id, id, route) === true;
+          ((broad && this.options.getSettings().pinnedFailover) ||
+            this.options.quotaRouteMatches?.(routeSessionKey, account.id, id, route) === true);
         const alternatives = availableTargets.filter(({account, quota}) =>
           account.id !== home && (quota.heldUntil ?? 0) <= now && matches(account.id));
         if (alternatives.length) {
           unattempted = alternatives;
-          sameExit = matches;
+          quotaRoute = matches;
         } else {
           unattempted = unattempted.filter(({account}) => account.id === home);
         }
@@ -1899,8 +1901,9 @@ export class AccountPoolHub {
         (active === routing.active && attempted.has(active.accountId)));
     return {
       ...selected,
-      checkQuotaRoute: sameExit && (route => {
-        if (!sameExit(selected.account.id, route)) throw new EgressUnavailable();
+      checkQuotaRoute: quotaRoute && (route => {
+        route.assertCurrent?.();
+        if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable();
       }),
       keepAffinity: selected.account.id === routing.pinnedAccountId,
       placed: this.place(selected.account.id),
