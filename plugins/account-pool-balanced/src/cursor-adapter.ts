@@ -1,3 +1,4 @@
+import { CursorExchangeRejected, cursorQuotaRetry } from "./cursor-quota-retry.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { cursorUsageDetails, providerEvidenceFromUsage } from './provider-budget.js';
@@ -121,7 +122,7 @@ export function createCursorAdapter(options: {
   const minted = new Map<string, MintedToken>();
 
   // Only the latest attempt may publish or revoke its own starting proof.
-  const pending = new Map<string, { expected: AccountQuota }>();
+  const pending = new Map<string, { expected: AccountQuota; expectedToken: MintedToken | undefined }>();
 
   async function mint(
     accountId: string,
@@ -148,8 +149,8 @@ export function createCursorAdapter(options: {
       signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(
+      await response.body?.cancel().catch(() => undefined);
+      throw new CursorExchangeRejected(
         `Cursor rejected the pooled API key while minting an access token (http ${response.status}).`,
       );
     }
@@ -224,10 +225,13 @@ export function createCursorAdapter(options: {
       const cached = minted.get(id);
       if (cached && cached.binding !== binding) {
         minted.delete(id);
+        // A rotation between cycles retires the captured token before exchange.
+        // Match only that eviction. Retry still revalidates the cycle's API key.
+        const attempt = pending.get(id);
+        if (attempt?.expectedToken === cached) attempt.expectedToken = undefined;
         const quota = context.quotas.get(id);
         if (quota.providerBudgetEvidence) {
           context.quotas.put({ ...quota, providerBudgetEvidence: undefined });
-          const attempt = pending.get(id);
           if (attempt && isDeepStrictEqual(attempt.expected, quota)) {
             attempt.expected = context.quotas.get(id);
           }
@@ -254,13 +258,23 @@ export function createCursorAdapter(options: {
     async refreshUsage(context) {
       const { id } = context.account;
       const startedAt = context.now();
-      const attempt = { expected: context.quotas.get(id) };
+      const attempt = { expected: context.quotas.get(id), expectedToken: minted.get(id) };
       pending.set(id, attempt);
       let committed = false;
+      let committing = false;
+      let token: MintedToken | undefined;
+      const background = context.cursorBackground;
+      const retry = background && cursorQuotaRetry(context, background, retried =>
+        pending.get(id) === attempt && isDeepStrictEqual(context.quotas.get(id), attempt.expected) &&
+        (token ? minted.get(id) === token && (token.expiresAt === null || token.expiresAt > context.now())
+          : !retried || minted.get(id) === attempt.expectedToken));
       try {
-        const secret = await context.freshSecret();
-        const token = minted.get(id);
-        if (secret.kind !== "oauth" || !token || token.accessToken !== secret.accessToken) return "error";
+        const secret = await (retry ? retry.run("exchange", context.freshSecret) : context.freshSecret());
+        token = minted.get(id);
+        if (secret.kind !== "oauth" || !token || token.accessToken !== secret.accessToken) {
+          retry?.report("exchange", "changed");
+          return "error";
+        }
         const usageRequest: RequestInit = {
           redirect: "error",
           method: "POST",
@@ -271,21 +285,28 @@ export function createCursorAdapter(options: {
             accept: "application/json",
           },
           body: "{}",
-          signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
         };
-        const response = await context.fetch(options.usageUrl, usageRequest);
-        if (!response.ok) {
-          await response.body?.cancel();
+        const read = async () => {
+          const response = await context.fetch(options.usageUrl, {
+            ...usageRequest, signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+          });
+          if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
+            retry?.report("usage", "http");
+            return null;
+          }
+          return usageResponseSchema.safeParse(await (retry ? response.json() : response.json().catch(() => null)));
+        };
+        const parsed = await (retry ? retry.run("usage", read) : read());
+        if (!parsed) return "error";
+        if (!parsed.success || parsed.data.error != null || parsed.data.success === false) {
+          retry?.report("usage", parsed.success ? "refused" : "invalid");
           return "error";
         }
-        const parsed = usageResponseSchema.safeParse(
-          await response.json().catch(() => null),
-        );
-        if (!parsed.success || parsed.data.error != null || parsed.data.success === false) return "error";
         const rawUsed = parsed.data.planUsage?.totalPercentUsed;
-        if (rawUsed == null) return "no-data";
+        if (rawUsed == null) { retry?.report("usage", "missing"); return "no-data"; }
         const used = Number(rawUsed);
-        if (String(rawUsed).trim() === "" || !Number.isFinite(used) || used < 0) return "error";
+        if (String(rawUsed).trim() === "" || !Number.isFinite(used) || used < 0) { retry?.report("usage", "invalid"); return "error"; }
         const cycleEnd = parseReset(parsed.data.billingCycleEnd ?? null);
         const observedAt = context.now();
         const proof = providerEvidenceFromUsage('cursor', parsed.data, observedAt);
@@ -302,18 +323,32 @@ export function createCursorAdapter(options: {
         }
         // The account or its key can change during either fetch. Never publish
         // a result for a different identity or overwrite a concurrent rejection.
+        committing = true;
         const account = await context.accounts.get(id);
-        if (!account || account.provider !== "cursor" || account.enabled !== context.account.enabled) return "error";
+        if (!account || account.provider !== "cursor" || account.enabled !== context.account.enabled) {
+          retry?.report("commit", "changed");
+          return "error";
+        }
         const key = await context.accounts.readSecret(id);
         const now = context.now();
         if (key.kind !== "api-key" || credentialBinding(account, key.apiKey) !== token.binding ||
-            minted.get(id) !== token || pending.get(id) !== attempt ||
-            (token.expiresAt !== null && token.expiresAt <= now) ||
+            minted.get(id) !== token || pending.get(id) !== attempt) {
+          retry?.report("commit", "changed");
+          return "error";
+        }
+        if ((token.expiresAt !== null && token.expiresAt <= now) ||
             observedAt < startedAt || now < observedAt || now - startedAt > PROVIDER_BUDGET_MAX_AGE_MS ||
-            (proof && cycleEnd !== null && cycleEnd <= now)) return "error";
+            (proof && cycleEnd !== null && cycleEnd <= now)) {
+          retry?.report("commit", "expired");
+          return "error";
+        }
 
         const previous = context.quotas.get(id);
-        if (!isDeepStrictEqual(previous, attempt.expected)) return "error";
+        if (background?.signal.aborted || !isDeepStrictEqual(previous, attempt.expected)) {
+          retry?.report("commit", background?.signal.aborted ? "stopped" : "superseded");
+          return "error";
+        }
+        if (!proof) retry?.report("commit", "invalid");
         context.quotas.put({
           ...previous,
           providerBudgetEvidence: proof,
@@ -328,6 +363,9 @@ export function createCursorAdapter(options: {
         }, cursorUsageDetails(parsed.data, plan));
         committed = true;
         return "observed";
+      } catch (error) {
+        if (committing) retry?.report("commit", "unknown");
+        throw error;
       } finally {
         if (pending.get(id) === attempt) {
           pending.delete(id);

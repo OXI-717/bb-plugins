@@ -480,6 +480,7 @@ export function createAccountPoolPlugin(
       importCodexCredentials: options.importCodexCredentials,
       drainTimeoutMs: options.drainTimeoutMs,
       maxAffinityBindings: options.maxAffinityBindings,
+      onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
         const code = context.egressAttempt || diagnostic.category === 'policy' ? diagnostic.code : transportErrorCode(error);

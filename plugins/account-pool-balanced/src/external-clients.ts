@@ -21,8 +21,9 @@ export class ExternalClients {
   private id(name: string) { return `external_${z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).parse(name)}`; }
 }
 
-export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "list" | "projectForToken"> {
+export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pick<HubTokenStore, "authenticate" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "list" | "projectForToken"> {
   return {
+    catalogRevision(token) { return hosts.catalogRevision(token) ?? clients.catalogRevision(token); },
     allowsQuotaException(token, scope) { return clients.allowsQuotaException(token, scope); },
     validatesThread(token, host, project, thread) { return hosts.validatesThread(token, host, project, thread); },
     validatesCredential(token) { return hosts.validatesCredential(token) || clients.validatesCredential(token); },

@@ -71,6 +71,11 @@ export type RoutedThread = z.infer<typeof routedThreadSchema> & {
 };
 
 export class AccountStore {
+  // Process-local fences include disable/re-enable and same-value credential replacement.
+  private readonly revisions = new Map<string, number>();
+  catalogRevision(id: string): number { return this.revisions.get(id) ?? 0; }
+  private changed(id: string) { this.revisions.set(id, this.catalogRevision(id) + 1); }
+
   private mutationLock: Promise<void> | null = null;
 
   constructor(
@@ -149,6 +154,7 @@ export class AccountStore {
       const next = accounts.filter((account) => account.id !== id);
       if (next.length === accounts.length) return false;
       await this.kv.set(ACCOUNTS_KEY, next);
+      this.revisions.delete(id);
       await fs.rm(this.accountSecretPath(id), { force: true });
       const budgets = await this.weeklyBudgets();
       if (budgets[id] !== undefined) {
@@ -205,6 +211,7 @@ export class AccountStore {
       if (weeklyBudget === undefined) delete budgets[id];
       else budgets[id] = weeklyBudget;
       await this.kv.set(WEEKLY_BUDGETS_KEY, budgets);
+      this.changed(id);
       return weeklyBudget === undefined ? account : { ...account, weeklyBudget };
     });
   }
@@ -335,6 +342,7 @@ export class AccountStore {
       const updated = accountMetadataSchema.parse(change(current));
       accounts[index] = updated;
       await this.kv.set(ACCOUNTS_KEY, accounts);
+      this.changed(id);
       return weeklyBudget === undefined ? updated : { ...updated, weeklyBudget };
     });
   }
@@ -440,6 +448,7 @@ export class AccountStore {
     const temporary = `${destination}.${randomUUID()}.tmp`;
     await fs.writeFile(temporary, value, { encoding: "utf8", mode: 0o600 });
     await fs.rename(temporary, destination);
+    this.changed(id);
     await fs.chmod(destination, 0o600);
   }
 
@@ -676,6 +685,13 @@ export class HubTokenStore {
 
   async authenticate(presented: string | null): Promise<string | null> {
     return (await this.authenticateContext(presented))?.hostId ?? null;
+  }
+
+  /** Bind grace credentials to the current issuance and quota authority. */
+  catalogRevision(presented: string | null): string | undefined {
+    const token = this.dispatchCredential(presented);
+    if (!token) return undefined;
+    return this.tokenDigest(JSON.stringify([token.value, this.quotaRecords.get(token.hostId)?.revision]));
   }
 
   /** Synchronous dispatch fence, with no await between validation and transport. */

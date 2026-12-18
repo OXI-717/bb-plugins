@@ -1,3 +1,4 @@
+import { CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -32,7 +33,7 @@ import type {
   PoolStatus,
   ProviderReadiness,
 } from "./contracts.js";
-import { POOL_TOKEN_HEADER, providerSchema } from "./contracts.js";
+import { accountSecretSchema, POOL_TOKEN_HEADER, providerSchema } from "./contracts.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
 import {
   createCodexAdapter,
@@ -137,6 +138,7 @@ interface HubOptions {
   /** Placement preference only: load must not move an eligible home account. */
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
   nativeAgyManaged?:()=>boolean;
+  onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
   agyModels?:(ids:string[])=>Promise<void>;
@@ -145,7 +147,7 @@ interface HubOptions {
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
   isMachineToken?: (token: string | null) => boolean;
-  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
+  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;
@@ -242,6 +244,8 @@ export class AccountPoolHub {
   private affinityBindings = new Map<string, AccountBinding>();
   // A generic hold (e.g. 403) alone cannot authorize a switch.
   private readonly rateLimitedUntil = new Map<string, number>();
+  // Direct 429s also pace inference when their retry delay exceeds the inline window.
+  private readonly directCodexPacing = new Map<string, number>();
   private activeAccounts = new Map<string, ActiveAccount>();
   private stopping: Promise<void> | null = null;
   private readonly usageRefreshes = new Map<string, Promise<void>>();
@@ -252,6 +256,8 @@ export class AccountPoolHub {
   private readonly vpn;
   private readonly networkFlights:NetworkFlights;
   private readonly admission: AccountAdmission;
+  private readonly catalogAdmission: AccountAdmission;
+  private readonly catalogs: CodexModels;
   private readonly cursorControlAdmission: AccountAdmission;
   private readonly claudeStarts: AccountStartPacing;
   private recoveryWake: ReturnType<typeof setTimeout> | null = null;
@@ -264,6 +270,8 @@ export class AccountPoolHub {
     // interval then bounds the sustained start rate.
     this.claudeStarts = new AccountStartPacing(() => options.getSettings().claudeRequestStartIntervalMs, options.now,
       () => options.getSettings().maxConcurrentRequestsPerAccount);
+    this.catalogAdmission = new AccountAdmission(() => CATALOG_CONCURRENCY, options.now, CATALOG_TIMEOUT_MS, 8, 64);
+    this.catalogs = new CodexModels(options.now);
     this.admission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.cursorControlAdmission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.vpn = createVpnPolicy(options.getSettings, options.now, options.vpnPayload,options.guardCheck);
@@ -379,8 +387,11 @@ export class AccountPoolHub {
   }
 
   private accountFetch(account: Account, route: AccountRoute, beforeSend?: (send: () => Promise<Response>) => Promise<Response>): typeof fetch {
+    const admit = route.assigned ? undefined : beforeSend;
+    const observe = (send: () => Promise<Response>) =>
+      this.catalogs.observe(account.id, admit ? admit(send) : send());
     return (input, init) => this.networkFlights.fetch(account.provider, input, init, false,
-      route.assigned ? undefined : beforeSend, undefined, route.fetch(this.requiresIpv4(account.provider), beforeSend));
+      account.provider === 'codex' ? observe : admit, undefined, route.fetch(this.requiresIpv4(account.provider), beforeSend));
   }
 
   private assertClientCredential(credential: string | null, scope?: ClientAccountScope): void {
@@ -394,7 +405,7 @@ export class AccountPoolHub {
     return (input,init)=>this.networkFlights.fetch(provider,input,init,false,undefined,undefined,accountFetch);
   }
 
-  admissionLimitsChanged(): void { this.admission.limitsChanged(); this.cursorControlAdmission.limitsChanged(); }
+  admissionLimitsChanged(): void { this.admission.limitsChanged(); this.cursorControlAdmission.limitsChanged(); this.catalogAdmission.limitsChanged(); }
   async enforceNetworkPolicy():Promise<void>{await this.networkFlights.enforce();}
   cursorStreamProbe(threadId:string,requestId?:string){
     const interrupted=requestId===undefined?undefined:this.networkFlights.interruptCursorStream(requestId,threadId);
@@ -524,8 +535,10 @@ export class AccountPoolHub {
           this.adapter(account.provider).refreshesApiKeyUsage === true) &&
         (accountId === undefined || account.id === accountId),
     );
+    const background = accountId === undefined && !force && !reportErrors;
     await Promise.all(
-      accounts.map((account) => this.refreshAccountUsage(account, force).catch((error: unknown) => { if (reportErrors) throw error; })),
+      accounts.map((account) => this.refreshAccountUsage(account, force, background && account.provider === "cursor")
+        .catch((error: unknown) => { if (reportErrors) throw error; })),
     );
   }
 
@@ -571,9 +584,11 @@ export class AccountPoolHub {
   private async refreshAccountUsage(
     account: Account,
     force: boolean,
+    backgroundCursor: boolean,
   ): Promise<void> {
     const adapter = this.adapter(account.provider);
     const interval = account.provider === "zai" ? ZAI_USAGE_REFRESH_INTERVAL_MS : DEFAULT_USAGE_REFRESH_INTERVAL_MS;
+    if (backgroundCursor && this.stopped.signal.aborted) return;
     if (!force) {
       if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) return;
       const last = this.lastUsageRefreshAt.get(account.id);
@@ -581,8 +596,19 @@ export class AccountPoolHub {
       const running = this.usageRefreshes.get(account.id);
       if (running !== undefined) return running;
     }
-    await this.assertNetworkAllowed(account.provider);
-    const route = await this.acquireRoute(account);
+    // Register the background flight before its first Guard read, including the retry delay.
+    let route: AccountRoute;
+    let beforeSend: Parameters<AccountRoute["fetch"]>[1];
+    const stop = this.stopped.signal;
+    const cursorPolicy = () => {
+      const settings = this.options.getSettings();
+      return JSON.stringify([settings.vpnGuardEnabled, settings.vpnOnlyProviders.includes("cursor"), settings.vpnStatusFile]);
+    };
+    const policy = backgroundCursor ? cursorPolicy() : undefined;
+    if (!backgroundCursor) {
+      await this.assertNetworkAllowed(account.provider);
+      route = await this.acquireRoute(account);
+    }
     if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) {
       if (force) throw new Error("Аккаунт занят запросом. Повторите обновление квот после его завершения.");
       return;
@@ -595,29 +621,54 @@ export class AccountPoolHub {
     this.lastUsageRefreshAt.set(account.id, now);
     let usageSecret: AccountSecret | undefined;
     const previousObservation = this.options.quotas.get(account.id).observedAt;
+    const superseded = () => {
+      if (!backgroundCursor) return false;
+      const quota = this.options.quotas.get(account.id);
+      return quota.providerBudgetEvidence !== undefined && quota.observedAt !== previousObservation;
+    };
     const refresh = adapter
       .refreshUsage({
+        ...(backgroundCursor && { cursorBackground: {
+          signal: stop,
+          check: () => stop.aborted || this.options.maintenance?.status().lease ? "stopped"
+            : cursorPolicy() !== policy ? "policy"
+            : (this.inFlightByAccount.get(account.id) ?? 0) > 0 ? "busy" : undefined,
+          guard: () => this.assertNetworkAllowed("cursor"),
+          route: async admit => {
+            const next = await this.acquireRoute(account);
+            route?.assertCurrent?.();
+            if (route && (route.assigned !== next.assigned || route.profile?.id !== next.profile?.id ||
+                route.profile?.version !== next.profile?.version)) throw new EgressUnavailable();
+            route = next;
+            beforeSend = send => admit(() => {
+              route.assertCurrent?.();
+              return send();
+            });
+          },
+          wait: () => waitForDelay(250, stop),
+          report: event => this.options.onCursorQuota?.(event),
+        } }),
         account,
         freshSecret: async (rejectedAccessToken) => {
           const secret = await this.freshSecret(account, adapter, rejectedAccessToken === undefined
             ? { kind: "normal" }
-            : { kind: "rejected", accessToken: rejectedAccessToken },route);
+            : { kind: "rejected", accessToken: rejectedAccessToken }, route, beforeSend);
           usageSecret = secret;
           return secret;
         },
         accounts: this.options.accounts,
         quotas: this.options.quotas,
-        fetch: (input, init) => this.accountFetch(account,route)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) }),
+        fetch: (input, init) => this.accountFetch(account, route, beforeSend)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) }),
         now: this.options.now,
       })
       .then(result => {
         const quota = this.options.quotas.get(account.id);
         const state = result ?? (quota.providerBudgetEvidence || quota.observedAt !== previousObservation ? "observed" : "no-data");
         if (state === "observed") this.quotaCollection.delete(account.id);
-        else this.quotaCollection.set(account.id, state);
+        else if (!superseded()) this.quotaCollection.set(account.id, state);
       })
       .catch(async error => {
-        this.quotaCollection.set(account.id, "error");
+        if (!superseded()) this.quotaCollection.set(account.id, "error");
         if (error instanceof AccountAuthorizationRequiredError) {
           const rejected = this.authorizationFailures.get(error) ?? usageSecret;
           const marked = rejected === undefined ? false : await this.markAuthError(account, rejected, error.accountMessage, this.stopped.signal);
@@ -774,7 +825,10 @@ export class AccountPoolHub {
           successfulRequests: this.options.quotas.successfulRequests(account.id),
           resetCredits: account.provider === "codex" || account.provider === "claude" ? this.options.quotas.resetCredits(account.id) : null,
           inFlight: this.inFlightByAccount.get(account.id) ?? 0,
-          queuedRequests: this.admission.waiting(account.id) + this.cursorControlAdmission.waiting(account.id) + Math.max(0, this.admission.reserved(account.id) + this.cursorControlAdmission.reserved(account.id) - (this.inFlightByAccount.get(account.id) ?? 0)),
+          queuedRequests: this.admission.waiting(account.id) + this.cursorControlAdmission.waiting(account.id) +
+            this.catalogAdmission.waiting(account.id) + Math.max(0, this.admission.reserved(account.id) +
+              this.cursorControlAdmission.reserved(account.id) + this.catalogAdmission.reserved(account.id) -
+              (this.inFlightByAccount.get(account.id) ?? 0)),
           concurrencyLimit: settings.maxConcurrentRequestsPerAccount,
           capLimit: limit,
           weeklySpending: {
@@ -827,6 +881,8 @@ export class AccountPoolHub {
     credential?:string|null,
     ruleRetry = false,
   ): Promise<Response> {
+    const catalog = adapter.provider === 'codex' && request.method === 'GET' &&
+      ['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname);
     const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
     let requestLifetime = parentLifetime;
     let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
@@ -864,6 +920,7 @@ export class AccountPoolHub {
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
+    const admissionDeadline = startedAt + (catalog ? CATALOG_TIMEOUT_MS : ACCOUNT_QUEUE_MAX_WAIT_MS);
     let attempt = 0;
 
     const egressRetry = { used: false };
@@ -1018,7 +1075,7 @@ export class AccountPoolHub {
           detour ? null : routeSessionKey,
           deferredByRule,
           quotaException,
-          effectiveManualId !== null,
+          effectiveManualId !== null, catalog,
         );
         if (selected === null && replayTarget === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
@@ -1036,7 +1093,9 @@ export class AccountPoolHub {
             if (!projectReserve(selected.account) || acquired.assigned !== (acquired.profile !== null)) throw new EgressUnavailable();
           }
           selected.checkQuotaRoute?.(acquired);
-          if ((replayTarget !== null || selected.checkQuotaRoute) && acquired.assigned && acquired.fetch(this.requiresIpv4(adapter.provider)) === undefined)
+          if (catalog && (acquired.assigned !== (acquired.profile !== null) ||
+              (acquired.assigned && !acquired.assertCurrent))) throw new EgressUnavailable();
+          if ((catalog || replayTarget !== null || selected.checkQuotaRoute) && acquired.assigned && acquired.fetch(this.requiresIpv4(adapter.provider)) === undefined)
             throw new EgressUnavailable();
           if (replayTarget?.profile && (!acquired.assigned || acquired.profile?.id !== replayTarget.profile.id ||
               acquired.profile.version !== replayTarget.profile.version)) throw new EgressUnavailable();
@@ -1084,27 +1143,32 @@ export class AccountPoolHub {
             this.options.maintenance?.assertAllowed();
             this.assertClientCredential(credential ?? null, accountScope);
             assertScope();
+            if (catalog) acquired.assertCurrent?.();
             if (replayTarget !== null || selected.checkQuotaRoute) assertModelRule?.(accounts);
             const current=this.eligibleEntries(adapter.provider,projectId,
               accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id))
               throw new ClientPolicyDenied(accountScope ? accounts.find(a => a.id === selected.account.id && a.provider === "codex") : undefined);
-            if(this.options.now()>=startedAt+ACCOUNT_QUEUE_MAX_WAIT_MS)throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
+            if(this.options.now()>=admissionDeadline)throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
             return {response:send()};
           });
           return started.value.response;
         };
         const recheckCredential = async (send: () => Promise<Response>) => {
           this.assertClientCredential(credential ?? null, accountScope);
-          return replayTarget === null && !selected.checkQuotaRoute ? send() : admitCredential(send);
+          return !catalog && replayTarget === null && !selected.checkQuotaRoute ? send() : admitCredential(send);
         };
-        const route:AccountRoute=accountScope?{...acquired,prepareScope:requiresClientVpn(accountScope)?acquired.prepareScope:undefined,assertScope,fetch:(ipv4,beforeSend,scoped)=>{
-          const send=acquired.fetch(ipv4,beforeSend??admitCredential,scoped);
-          return send===undefined?undefined:async(...args)=>{
-            if(requiresClientVpn(accountScope))await acquired.prepareScope?.();
-            return send(...args);
-          };
-        }}:acquired;
+        const route:AccountRoute = accountScope || catalog ? {
+          ...acquired, prepareScope:requiresClientVpn(accountScope) ? acquired.prepareScope : undefined,
+          assertScope, fetch:(ipv4,beforeSend,scoped)=>{
+            const send = acquired.fetch(ipv4, beforeSend ?? admitCredential, scoped);
+            if (catalog && acquired.assigned && !send) throw new EgressUnavailable();
+            return send === undefined ? undefined : async (...args) => {
+              if (requiresClientVpn(accountScope)) await acquired.prepareScope?.();
+              return send(...args);
+            };
+          },
+        } : acquired;
         lastAccount=selected.account.id;
         let pacing: PacingFlight | null = null;
         previousAccountId = selected.account.id;
@@ -1185,11 +1249,12 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
-                requireAssignedRoute:(replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,deadline:startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS,onQueued:selected.placed,onDispatch:()=>{
+                requireAssignedRoute:(catalog || replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,
+                deadline:admissionDeadline,onQueued:selected.placed,onDispatch:()=>{
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
@@ -1231,6 +1296,9 @@ export class AccountPoolHub {
             requestLifetime.throwIfAborted();
           }
           const { response } = upstream;
+          // A catalog carries no inference usage. Never replay quota observations or
+          // pace generations on a catalog 429. Keep normal OAuth rejection handling.
+          if (catalog && response.status !== 401) return result(this.clientResponse(upstream, false));
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
           const observed = adapter.quotaFromHeaders(
@@ -1308,6 +1376,10 @@ export class AccountPoolHub {
               ...observed,
               heldUntil,
             });
+            if (adapter.provider === 'codex') {
+              for (const [id, until] of this.directCodexPacing) if (until <= quotaObservedAt) this.directCodexPacing.delete(id);
+              this.directCodexPacing.set(selected.account.id, heldUntil);
+            }
             if (!freeTier && !paced && waitMs <= MAX_INLINE_HOLD_MS) {
               paced = true;
               pacing = {
@@ -1696,6 +1768,7 @@ export class AccountPoolHub {
     deferredByRule: readonly string[] = [],
     quotaException: () => boolean = () => false,
     manual = false,
+    catalog = false,
   ): Promise<SelectedAccount | null> {
     const accounts = (await this.routingAccounts()).filter(account =>
       scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
@@ -1795,7 +1868,7 @@ export class AccountPoolHub {
     // account while another account this caller may already use can start it now. Only
     // accounts the existing project, purpose, quota and schedule policy already admits
     // are considered; placement preferences keep eligible home accounts in place.
-    const overflow = balanced && settings.busyOverflow;
+    const overflow = !catalog && balanced && settings.busyOverflow;
     const startsNow = (entry: (typeof eligible)[number]) =>
       this.accountLoad(entry.account.id) < this.accountLimit(entry.account.id);
     const placeable = (entry: (typeof eligible)[number]) =>
@@ -1813,7 +1886,8 @@ export class AccountPoolHub {
     const ranked = balanced
       ? rankByBalance(
           preferredCandidates,
-          (accountId) => overflow ? this.accountLoad(accountId) : this.inFlightByAccount.get(accountId) ?? 0,
+          (accountId) => catalog ? 0 : overflow ? this.accountLoad(accountId) :
+            Math.max(0, (this.inFlightByAccount.get(accountId) ?? 0) - this.catalogAdmission.reserved(accountId)),
           now,
           workWeek,
         )
@@ -1906,7 +1980,7 @@ export class AccountPoolHub {
         if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable();
       }),
       keepAffinity: selected.account.id === routing.pinnedAccountId,
-      placed: this.place(selected.account.id),
+      placed: catalog ? () => {} : this.place(selected.account.id),
       accept: () => {
         if (affinityKey !== null) this.options.affinity.recordObservation(affinityKey, selected.account.id, this.options.now());
         if (rebind && this.affinityBindings.get(affinityKey) === binding) {
@@ -2111,16 +2185,21 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
+    const {catalog} = admission;
     const admissionSignal = signal;
     const deadline = admission.deadline;
     const cooldown = () => {
+      // Inference retry pacing is independent of discovery. Preserve other
+      // provider holds and the quota eligibility check at each snapshot.
       const hold = admission.freeTier
         ? null
         : this.options.quotas.get(account.id).heldUntil;
+      if (catalog && hold !== null && (this.directCodexPacing.get(account.id) === hold ||
+          this.rateLimitedUntil.get(account.id) === hold)) return null;
       const spaced = account.provider === "claude" && !counting ? this.claudeStarts.readyAt(account.id, hold) : null;
       const ready = hold === null ? spaced : spaced === null ? hold : Math.max(hold, spaced);
       // Woken by the release of a running request or by the end of the recovery window.
@@ -2142,10 +2221,10 @@ export class AccountPoolHub {
     // lane with Cursor control calls: bounded by the same per-account limit, still subject
     // to provider holds and network policy, but outside start pacing and inference slots.
     const counting = /\/v1\/messages\/count_tokens$/u.test(new URL(request.url).pathname);
-    const auxiliary = control || counting;
-    const gate = auxiliary ? this.cursorControlAdmission : this.admission;
+    const auxiliary = control || counting || catalog;
+    const gate = catalog ? this.catalogAdmission : auxiliary ? this.cursorControlAdmission : this.admission;
     const queuedAt = this.options.now();
-    const waiting = gate.waiting(account.id)>0 || gate.reserved(account.id)>=this.accountLimit(account.id) || (cooldown() ?? 0)>queuedAt;
+    const waiting = gate.waiting(account.id)>0 || gate.reserved(account.id)>=(catalog ? CATALOG_CONCURRENCY : this.accountLimit(account.id)) || (cooldown() ?? 0)>queuedAt;
     this.options.maintenance?.assertAllowed();
     // acquire() enters the lane synchronously: from here the lane itself carries the load.
     const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline);
@@ -2211,14 +2290,42 @@ export class AccountPoolHub {
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=()=>this.assertNetworkAllowed(account.provider,result=>this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase}));
+      // A shared transport belongs to all admitted readers, never to the first
+      // request alone. NetworkFlights still owns Guard and maintenance cancellation.
+      const transport = catalog ? new AbortController() : undefined;
+      const timeout = catalog ? AbortSignal.timeout(Math.max(0, deadline - this.options.now())) : undefined;
+      const lifetime = timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal;
+      let catalogRead: CatalogRead | undefined;
+      const revision = catalog ? this.options.accounts.catalogRevision(account.id) : 0;
+      // Use the store's canonical field order for newly refreshed OAuth credentials too.
+      const catalogSecret = catalog ? accountSecretSchema.parse(secret) : undefined;
+      const catalogIdentity = (accounts: readonly Account[]) => {
+        route.assertCurrent?.();
+        const latest = accounts.find(row => row.id === account.id);
+        const token = admission.credential ?? null;
+        const clientRevision = this.options.hubTokens.catalogRevision?.(token);
+        if (!latest || !clientRevision || latest.codexAccountId !== account.codexAccountId ||
+            revision !== this.options.accounts.catalogRevision(account.id) ||
+            secret.kind !== 'oauth' || (secret.expiresAt !== null && secret.expiresAt <= this.options.now()) ||
+            String(adapter.upstreamUrl(request, this.options.getSettings(), body, account, secret)) !== String(url))
+          throw new ClientPolicyDenied();
+        return catalogKey([account.id, revision, catalogSecret, token, clientRevision, admission.projectId,
+          admission.accountScope, admission.purpose, admission.quotaException(), route.profile,
+          this.requiresIpv4('codex'), String(url), [...headers], request.headers.get('version')]);
+      };
       // Scoped requests and assigned routes with model rules admit after host
       // preparation, immediately before starting the transport.
-      const admit= async (send:()=>Promise<Response>) => {
+      const admit= async (send:()=>Promise<Response>, delivery = false) => {
           while (true) {
-            const waited = await this.admission.waitCooldown(AbortSignal.any([controller.signal, this.stopped.signal]), cooldown, deadline);
+            const waited = await gate.waitCooldown(AbortSignal.any([lifetime, this.stopped.signal]), cooldown, deadline);
             if (waited) {const previous=phase;phase='cooldown';try{await check();}finally{phase=previous;}}
+            if (catalog && !delivery) {
+              const latest = await this.options.accounts.readSecret(account.id).catch(() => null);
+              if (JSON.stringify(latest) !== JSON.stringify(catalogSecret)) throw new ClientPolicyDenied();
+              if (route.assigned) await check();
+            }
             const started = await this.options.accounts.withSnapshot(accounts => {
-              controller.signal.throwIfAborted();
+              lifetime.throwIfAborted();
               this.assertClientCredential(admission.credential ?? null, admission.accountScope);
               if (admission.accountScope) {
                 if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable();
@@ -2248,12 +2355,23 @@ export class AccountPoolHub {
                     ? {breaker:'reserve' as const} : {})});
               }
               if (account.provider === 'claude' && !counting) this.claudeStarts.dispatched(account.id, admission.freeTier ? null : this.options.quotas.get(account.id).heldUntil);
-              phase='after-headers';return {response: send()};
+              phase='after-headers';
+              if (transport) {
+                const key = catalogIdentity(accounts);
+                if (delivery) {
+                  if (!catalogRead?.accept(key)) throw new ClientPolicyDenied();
+                  return {response: send()};
+                }
+                catalogRead = this.catalogs.read(account.id, key, lifetime, transport,
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal));
+                return {response: catalogRead.response};
+              }
+              return {response: account.provider === 'codex' ? this.catalogs.observe(account.id, send()) : send()};
             });
             if (started.value !== null) return started.value.response;
           }
         };
-      const admitOnRoute = admission.accountScope !== undefined || (route.assigned && admission.assertModelRule !== undefined);
+      const admitOnRoute = admission.accountScope !== undefined || (route.assigned && (catalog || admission.assertModelRule !== undefined));
       const routeAdmission = admitOnRoute ? admit : async (send: () => Promise<Response>) => {
         this.assertClientCredential(admission.credential ?? null);
         return send();
@@ -2277,15 +2395,15 @@ export class AccountPoolHub {
         },
       } : undefined);
       if (admission.requireAssignedRoute && routeFetch === undefined) throw new EgressUnavailable();
-      const response = await this.networkFlights.fetch(account.provider,url, {
+      const opening = this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
-          // Claude credentials are scoped to the configured upstream origin.
-          ...(account.provider === "claude" ? { redirect: "error" as const } : {}),
+          // Keep credentials and catalog identity on the configured origin.
+          ...(account.provider === "claude" || catalog ? { redirect: "error" as const } : {}),
           ...(method === "GET" || method === "HEAD"
             ? {}
             : { body: upstreamBody }),
-          signal: controller.signal,
+          signal: transport?.signal ?? controller.signal,
         },true, admitOnRoute?undefined:admit,check,routeFetch,(error,bytesRead)=>{
           this.options.onUpstreamError(account.provider,error,{
             elapsedMs:Math.max(0,this.options.now()-openedAt),transport:this.requiresIpv4(account.provider)?"ipv4":"default",
@@ -2299,6 +2417,25 @@ export class AccountPoolHub {
             cause,
           });
         });
+      const deliverCatalog = async (owner: AbortController) => {
+        let delivered = false;
+        try {
+          const response = await abortable(opening, lifetime);
+          await abortable(admit(() => Promise.resolve(response), true), lifetime);
+          lifetime.throwIfAborted();
+          delivered = true;
+          return response;
+        } catch (error) {
+          if (timeout?.aborted) throw new AdmissionUnavailable('POOL_QUEUE_TIMEOUT');
+          throw error;
+        } finally {
+          if (catalogRead) catalogRead.close();
+          else owner.abort();
+          // A disconnected leader may leave the shared transport running.
+          if (!delivered) void opening.then(r => r.body?.cancel(), () => {}).catch(() => {});
+        }
+      };
+      const response = transport ? await deliverCatalog(transport) : await opening;
       upstreamStatus=response.status;
       let forwarded=response;
       if(response.ok&&adapter.transformResponse){
@@ -2605,7 +2742,7 @@ export function createHub(options: {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   isMachineToken?: (token: string | null) => boolean;
-  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
+  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;
@@ -2628,6 +2765,7 @@ export function createHub(options: {
   maxAffinityBindings?: number;
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
+  onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
   const adapters: ReadonlyMap<PoolProvider, ProviderAdapter> = new Map([
@@ -2718,6 +2856,7 @@ export function createHub(options: {
     accounts: options.accounts,
     quotas: options.quotas,
     journal:options.journal,
+    onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,
     hubTokens: options.hubTokens,

@@ -76,6 +76,38 @@ review saved policies when upgrading again.
 
 See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions).
 
+## Codex model discovery
+
+Only Codex `GET /v1/models` uses the catalog queue. Each account can serve
+four readers and queue eight more, with 64 queued across the hub. Admission
+and transport share a five-second deadline from routing. Discovery does not
+reserve inference capacity, participate in inference retry pacing, or feed
+cached usage headers back into quota accounting. Account eligibility,
+provider quota denials, other holds and maintenance still apply.
+
+Every reader authenticates, selects an eligible account, obtains its current
+credentials and passes network policy. For assigned routes the lookup runs
+after host preparation inside the assigned transport's dispatch check. A
+missing dispatcher or changed route fails closed. Guard, scope, credential
+and account checks also protect delivery after asynchronous work.
+
+Each hub holds up to 32 entries including in-progress reads. Only complete
+HTTP 200 JSON catalogs with nonempty model slugs or IDs are reusable, for
+five seconds from receipt. Responses larger than 512 KiB fail closed.
+Errors, invalid payloads and expired entries never supply fallback data.
+The cache stores body bytes and reconstructs fresh responses with JSON
+content type and `Cache-Control: no-store`. Upstream cookies, request IDs
+and quota headers are never replayed.
+
+A private digest separates client credentials, issuance and policy revisions,
+account and upstream credentials, project, scope, egress profile and version,
+upstream URL including query, and forwarded headers including client version.
+Credential rotation also separates still-valid grace credentials. Account
+changes invalidate prior revisions even when the original value is restored.
+Codex HTTP 401 or 403 invalidates the account's variants and prevents older
+fills from publishing. Concurrent identical reads share transport until the
+last reader leaves. Each reader can cancel independently.
+
 ## Included Cursor models
 
 For pooled `acp-oxi-cursor`, the standalone launcher limits model discovery and
