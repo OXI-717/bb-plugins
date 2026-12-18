@@ -15,6 +15,7 @@ the CLI runs on its own local login exactly as before.
 Install: copy onto PATH as `cursor-route` — BB spawns custom agents with a bare
 command and no shell, so `~` in its configuration would not expand.
 """
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -32,6 +33,10 @@ import socketserver
 import time
 import stat
 from collections import deque
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from contextlib import closing
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 CURSOR_BINARY = "cursor-agent"
@@ -322,6 +327,108 @@ USAGE_UNAVAILABLE = '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavai
 MODEL_NOT_INCLUDED = '[CURSOR_MODEL_NOT_INCLUDED] Model not included in the Cursor pool.'
 
 
+USAGE_TIMEOUT = 10
+USAGE_BUDGET = 25
+USAGE_BACKOFF = (0.25, 0.5)
+
+
+def usage_attempt(target, token, deadline):
+    # A socket timeout resets on each read and does not cover name resolution.
+    # Bound the caller's wait independently, even if the resolver stalls.
+    result = Future()
+    upstream = None
+
+    def request():
+        nonlocal upstream
+        transport = http.client.HTTPSConnection if target.scheme == 'https' else http.client.HTTPConnection
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        with closing(transport(target.hostname, target.port, timeout=remaining)) as connection:
+            connection.connect()
+            # getresponse can detach a Connection: close socket.
+            upstream = connection.sock
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            # The BB machine proxy replaces Authorization before Pooler admission.
+            connection.request('POST', target.path + '/rpc', body=b'{}', headers={
+                'x-bb-account-pool-token': token, 'content-type': 'application/json',
+                'connect-protocol-version': '1', 'x-bb-cursor-rpc-path': USAGE_RPC})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return response.status, response.getheader('Retry-After'), None
+                raw = response.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024 or response.length:
+                    raise ValueError
+                return response.status, None, raw
+
+    def run():
+        try:
+            result.set_result(request())
+        except Exception as error:
+            result.set_exception(error)
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeout:
+        if upstream is not None:
+            try:
+                upstream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise TimeoutError from None
+
+
+def retry_after_seconds(value):
+    if not value:
+        return 0
+    value = value.strip()
+    if re.fullmatch('[0-9]+', value):
+        return float(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return date.timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+
+
+def usage_body(target, token, deadline):
+    for attempt in range(len(USAGE_BACKOFF) + 1):
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        expires = min(deadline, now + USAGE_TIMEOUT)
+        retry_after = None
+        try:
+            status, retry_after, raw = usage_attempt(target, token, expires)
+        except (TimeoutError, socket.timeout, ConnectionError):
+            pass
+        except socket.gaierror as error:
+            if error.errno != socket.EAI_AGAIN:
+                raise
+        except OSError as error:
+            if error.errno not in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH):
+                raise
+        else:
+            if status in (401, 403):
+                raise SystemExit(USAGE_AUTH_DENIED)
+            if status == 200 and time.monotonic() < expires:
+                return raw
+            if status not in (429, 502, 503, 504):
+                break
+        if attempt == len(USAGE_BACKOFF):
+            break
+        delay = max(USAGE_BACKOFF[attempt], retry_after_seconds(retry_after))
+        # Never shorten a server's requested wait to fit a quick startup retry.
+        if delay > 2 or time.monotonic() + delay >= deadline:
+            break
+        time.sleep(delay)
+    raise SystemExit(USAGE_UNAVAILABLE)
+
+
 def usage_object(pairs):
     # The default JSON decoder silently picks the last of conflicting grants.
     obj = dict(pairs)
@@ -350,34 +457,21 @@ def included_ids(target, env):
         return limit or set()
     if target.scheme == 'http' and target.hostname not in ('127.0.0.1', 'localhost', '::1'):
         raise SystemExit(USAGE_UNAVAILABLE)
-    transport = http.client.HTTPSConnection if target.scheme == 'https' else http.client.HTTPConnection
-    connection = None
+    deadline = time.monotonic() + USAGE_BUDGET
     try:
-        connection = transport(target.hostname, target.port, timeout=4)
-        # The BB machine proxy replaces Authorization before Pooler admission.
-        connection.request('POST', target.path + '/rpc', body=b'{}', headers={
-            'x-bb-account-pool-token': token, 'content-type': 'application/json',
-            'connect-protocol-version': '1', 'x-bb-cursor-rpc-path': USAGE_RPC})
-        response = connection.getresponse()
-        if response.status in (401, 403):
-            raise SystemExit(USAGE_AUTH_DENIED)
-        if response.status != 200:
-            raise SystemExit(USAGE_UNAVAILABLE)
-        raw = response.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024 or response.length:
-            raise SystemExit(USAGE_UNAVAILABLE)
+        raw = usage_body(target, token, deadline)
         data = json.loads(raw, object_pairs_hook=usage_object, parse_constant=reject_nonfinite)
         if not isinstance(data, dict) or data.get('error') is not None or data.get('success', True) is not True:
             raise SystemExit(USAGE_UNAVAILABLE)
-        if 'autoBucketModels' not in data and limit is not None:
-            return limit
-        ids = model_ids(data.get('autoBucketModels'))
-        return ids if limit is None else ids & limit
+        allowed = limit
+        if 'autoBucketModels' in data or limit is None:
+            ids = model_ids(data.get('autoBucketModels'))
+            allowed = ids if limit is None else ids & limit
+        if time.monotonic() >= deadline:
+            raise SystemExit(USAGE_UNAVAILABLE)
+        return allowed
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise SystemExit(USAGE_UNAVAILABLE) from None
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 class IncludedModels:
