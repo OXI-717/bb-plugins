@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
-import {NativeSessions,nativeHttp,NATIVE_LEASE_MS,NATIVE_REQUEST_BODY_TIMEOUT_MS,type NativeCaller,type NativeHttpRejection} from './native-sessions.js';
+import {NativeSessions,nativeHttp,NATIVE_LEASE_MS,type NativeCaller,type NativeHttpRejection} from './native-sessions.js';
 import {GuardRequiredError} from './network-errors.js';
 
 const caller:NativeCaller={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
@@ -799,7 +799,6 @@ it('maps Guard block and unavailability distinctly and reports safe structured H
     {status:503,code:'native-guard-unavailable',action:'poll',hostId:'mac',requestId:expect.any(String),guard:'timeout'},
     {status:400,code:'native-invalid-request',action:null,hostId:'mac',requestId:expect.any(String)},
   ]);
-  expect(NATIVE_REQUEST_BODY_TIMEOUT_MS).toBeGreaterThanOrEqual(5_000);
   // Failing observer never alters HTTP admission outcomes.
   mode='blocked';
   const resilient=await nativeHttp(req(JSON.stringify(poll(leaseId))),sessions,auth,()=>{throw Error('log-failed');});
@@ -1184,4 +1183,157 @@ it('restores a queued lease if the client leaves while activation is being store
   expect(await kv.get()).toMatchObject({leases:[expect.objectContaining({state:'queued',deadline:before.leases[0].deadline})]});
   expect(await sessions.snapshot()).toEqual(before);
   expect(await sessions.request(caller,poll(queued.leaseId!))).toMatchObject({state:'active'});
+});
+
+describe('native HTTP admission deadline',()=>{
+  const request=(signal?:AbortSignal,body:object=acquire())=>new Request('https://pool.example/native/agy',{
+    method:'POST',signal,body:JSON.stringify(body),
+  });
+
+  it.each(['deadline','disconnect'])('stops waiting for authentication on %s and ignores a late identity',async stop=>{
+    vi.useFakeTimers();
+    let finish!:()=>void;
+    const pending=new Promise<NativeCaller>(resolve=>{finish=()=>resolve(caller);});
+    try {
+      const {sessions}=await fixture();
+      const dispatch=vi.spyOn(sessions,'request');
+      const controller=new AbortController();
+      const req=request(controller.signal);
+      const open=vi.spyOn(req.body!,'getReader');
+      let authSignal:AbortSignal|undefined;
+      const replies:Response[]=[];
+      const result=nativeHttp(req,sessions,async(_token,signal)=>{
+        authSignal=signal;
+        return pending;
+      }).then(reply=>replies.push(reply));
+      if(stop==='disconnect')controller.abort();
+      else {
+        await vi.advanceTimersByTimeAsync(4499);
+        expect(replies).toHaveLength(0);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replies[0]?.status).toBe(408);
+      expect(await replies[0].json()).toEqual({error:'native-request-timeout'});
+      expect(authSignal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      finish();
+      await result;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(open).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {finish();vi.useRealTimers();}
+  });
+
+  it.each(['deadline','disconnect'])('cancels a stalled reader on %s without waiting for it to cooperate',async stop=>{
+    vi.useFakeTimers();
+    try {
+      const {sessions}=await fixture();
+      const dispatch=vi.spyOn(sessions,'request');
+      const controller=new AbortController();
+      const req=request(controller.signal);
+      const reader=req.body!.getReader();
+      vi.spyOn(req.body!,'getReader').mockReturnValue(reader);
+      let finish!:()=>void;
+      const read=vi.spyOn(reader,'read').mockImplementationOnce(()=>new Promise(resolve=>{
+        finish=()=>resolve({done:false,value:new TextEncoder().encode(JSON.stringify(acquire()))});
+      }));
+      const cancel=vi.spyOn(reader,'cancel').mockImplementation(()=>new Promise(()=>{}));
+      const replies:Response[]=[];
+      void nativeHttp(req,sessions,async()=>{
+        await new Promise(resolve=>setTimeout(resolve,1500));
+        return caller;
+      }).then(reply=>replies.push(reply));
+      await vi.advanceTimersByTimeAsync(stop==='disconnect'?1600:4499);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(replies).toHaveLength(0);
+      if(stop==='disconnect')controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replies[0]?.status).toBe(408);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {vi.useRealTimers();}
+  });
+
+  it('refuses an already disconnected request before starting authentication',async()=>{
+    const {sessions}=await fixture();
+    const controller=new AbortController();
+    controller.abort();
+    const auth=vi.fn(async()=>caller);
+    const response=await nativeHttp(request(controller.signal),sessions,auth);
+    expect(response.status).toBe(408);
+    expect(auth).not.toHaveBeenCalled();
+    expect((await sessions.snapshot()).leases).toEqual([]);
+  });
+
+  it.each(['authentication','chunk','end'])('checks the monotonic deadline after %s before delayed timers run',async stage=>{
+    const {sessions}=await fixture();
+    const dispatch=vi.spyOn(sessions,'request');
+    const req=request();
+    const reader=req.body!.getReader();
+    vi.spyOn(req.body!,'getReader').mockReturnValue(reader);
+    const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+    try {
+      const original=reader.read.bind(reader);
+      const read=vi.spyOn(reader,'read').mockImplementation(async()=>{
+        const part=await original();
+        if(stage===(part.done?'end':'chunk'))clock.mockReturnValue(4500);
+        return part;
+      });
+      const reply=await nativeHttp(req,sessions,async()=>{
+        if(stage==='authentication')clock.mockReturnValue(4500);
+        return caller;
+      });
+      expect(reply.status).toBe(408);
+      expect(read).toHaveBeenCalledTimes(stage==='authentication'?0:stage==='chunk'?1:2);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {clock.mockRestore();}
+  });
+
+  it.each(['deadline','disconnect'])('rechecks %s at the handoff to a release transaction',async stop=>{
+    const {sessions}=await fixture();
+    const lease=await sessions.request(caller,acquire());
+    const before=await sessions.snapshot();
+    const dispatch=vi.spyOn(sessions,'request');
+    const controller=new AbortController();
+    const req=request(controller.signal,release(lease.leaseId!));
+    const reader=req.body!.getReader();
+    vi.spyOn(req.body!,'getReader').mockReturnValue(reader);
+    const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+    try {
+      vi.spyOn(reader,'cancel').mockImplementation(async()=>{
+        if(stop==='disconnect')controller.abort();
+        else clock.mockReturnValue(4500);
+      });
+      const reply=await nativeHttp(req,sessions,async()=>caller);
+      expect(reply.status).toBe(408);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await sessions.snapshot()).toEqual(before);
+    } finally {clock.mockRestore();}
+  });
+
+  it.each(['acquire','release'])('lets an in-progress %s write finish after the HTTP deadline and disconnect',async action=>{
+    vi.useFakeTimers();
+    let finish!:()=>void;
+    const gate=new Promise<void>(resolve=>{finish=resolve;});
+    try {
+      const {sessions,kv}=await fixture();
+      const body=action==='release'?release((await sessions.request(caller,acquire())).leaseId!):acquire();
+      const write=kv.set;
+      const started=vi.spyOn(kv,'set').mockImplementationOnce(async(key,value)=>{await gate;await write(key,value);});
+      const controller=new AbortController();
+      const result=nativeHttp(request(controller.signal,body),sessions,async()=>caller);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(5000);
+      finish();
+      expect((await result).status).toBe(200);
+      expect((await sessions.snapshot()).leases).toHaveLength(action==='release'?0:1);
+    } finally {finish();vi.useRealTimers();}
+  });
 });

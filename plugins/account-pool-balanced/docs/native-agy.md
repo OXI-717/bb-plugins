@@ -88,7 +88,11 @@ remote machine's egress.
 
 ## Lease protocol
 
-POST `/native/agy` uses the existing project/purpose bearer. Actions:
+POST `/native/agy` uses the existing project/purpose bearer. Every request has
+4.5 seconds from HTTP entry to authenticate and decode its action. A timeout
+or disconnect during this stage cancels the body reader and stops admission
+with `408 native-request-timeout`. A late identity or body cannot start a
+transaction. Once dispatched, an acquire or release runs to completion.
 
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,

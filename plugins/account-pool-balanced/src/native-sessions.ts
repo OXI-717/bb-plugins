@@ -137,12 +137,13 @@ export const NATIVE_LEASE_MS=30_000;
 // One heartbeat must stop waiting before the next 5 s poll. Charge time
 // already spent authenticating and decoding the request to the same budget.
 export const NATIVE_POLL_MS=4500;
-type PollBudget={signal:AbortSignal;deadline:number;check:()=>void;undo?:()=>void};
+type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
+type PollBudget=NativeDeadline&{undo?:()=>void};
 
-async function boundedPoll<T>(deadline:number,caller:AbortSignal|undefined,work:(budget:PollBudget)=>Promise<T>){
+async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
+  timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
   const controller=new AbortController();
   const signal=caller?AbortSignal.any([caller,controller.signal]):controller.signal;
-  const timeout=()=>new GuardRequiredError('agy',true,'timeout');
   const check=()=>{
     if(performance.now()>=deadline)controller.abort();
     if(signal.aborted)throw timeout();
@@ -162,7 +163,6 @@ async function boundedPoll<T>(deadline:number,caller:AbortSignal|undefined,work:
   }
 }
 
-export const NATIVE_REQUEST_BODY_TIMEOUT_MS=5_000;
 const nativeRequestIdSchema=z.uuid();
 const NATIVE_ACTIONS=new Set(['acquire','poll','release','unlock-start','unlock-cancel']);
 export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;}
@@ -918,7 +918,9 @@ export class NativeSessions {
     http?:{signal:AbortSignal;deadline:number}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
-    return input.action==='poll'?boundedPoll(http?.deadline??performance.now()+NATIVE_POLL_MS,http?.signal,run):run();
+    if(input.action!=='poll')return run();
+    return withNativeDeadline(http?.deadline??performance.now()+NATIVE_POLL_MS,http?.signal,
+      ()=>new GuardRequiredError('agy',true,'timeout'),run);
   }
   private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
@@ -1249,7 +1251,7 @@ function parseTaskProcessHeaders(headers:Headers){
 export async function nativeHttp(
   request:Request,
   sessions:NativeSessions,
-  authenticate:(token:string|null)=>Promise<NativeCaller|null>,
+  authenticate:(token:string|null,signal:AbortSignal)=>Promise<NativeCaller|null>,
   observe?:(event:NativeHttpRejection)=>void,
 ){
   const deadline=performance.now()+NATIVE_POLL_MS;
@@ -1277,20 +1279,32 @@ export async function nativeHttp(
     const token=request.headers.get(POOL_TOKEN_HEADER) ??
       (bearer?.startsWith('Bearer ')?bearer.slice(7):null);
     const diagnosticCaller=token?sessions.diagnosticCaller(token):null;
-    const caller=diagnosticCaller??await authenticate(token);
-    if(!caller){emit(401,'native-unauthorized');return Response.json({error:'native-unauthorized'},{status:401,headers});}
-    callerHostId=caller.hostId;
-    // Stream-bound input, independent of Content-Length and chunking.
-    const reader=request.body?.getReader();let body='';let length=0;
-    if(!reader)throw new NativeSessionError(400,'native-invalid-request');
-    const chunks:Uint8Array[]=[];
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{await Promise.race([(async()=>{while(true){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;
-      if(length>4096)throw new NativeSessionError(413,'native-request-too-large');chunks.push(part.value);
-    }})(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new NativeSessionError(408,'native-request-timeout')),NATIVE_REQUEST_BODY_TIMEOUT_MS);})]);
-    }finally{clearTimeout(timer);void reader.cancel().catch(()=>{});}
-    body=Buffer.concat(chunks).toString('utf8');
-    const parsed=JSON.parse(body);
+    const timeout=()=>new NativeSessionError(408,'native-request-timeout');
+    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
+    const {caller,parsed}=await withNativeDeadline(deadline,request.signal,timeout,async({signal,check})=>{
+      const caller=diagnosticCaller??await authenticate(token,signal);
+      check();
+      if(!caller)throw new NativeSessionError(401,'native-unauthorized');
+      callerHostId=caller.hostId;
+      reader=request.body?.getReader();
+      if(!reader)throw new NativeSessionError(400,'native-invalid-request');
+      // Bound the actual stream regardless of Content-Length or chunking.
+      const chunks:Uint8Array[]=[];
+      let length=0;
+      while(true){
+        const part=await reader.read();
+        check();
+        if(part.done)break;
+        length+=part.value.byteLength;
+        if(length>4096)throw new NativeSessionError(413,'native-request-too-large');
+        chunks.push(part.value);
+      }
+      return {caller,parsed:JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown};
+    }).finally(()=>{
+      // Cleanup belongs to the race winner. Neither read nor cancel has to settle.
+      const stream=reader??request.body;
+      if(stream)void stream.cancel().catch(()=>{});
+    });
     if(parsed&&typeof parsed==='object'&&typeof (parsed as {action?:unknown}).action==='string'&&NATIVE_ACTIONS.has((parsed as {action:string}).action)){
       action=(parsed as {action:string}).action;
     }
@@ -1299,6 +1313,8 @@ export async function nativeHttp(
     const sessionCandidate=parsed&&typeof parsed==='object'&&action==='acquire'?(parsed as {sessionId?:unknown}).sessionId:undefined;
     if(typeof sessionCandidate==='string'&&sessionCandidate.length===36&&nativeRequestIdSchema.safeParse(sessionCandidate).success)correlationSessionId=sessionCandidate;
     const taskProcess=parseTaskProcessHeaders(request.headers);
+    // Check once more at handoff. Only a poll remains cancellable after dispatch.
+    if(request.signal.aborted||performance.now()>=deadline)throw timeout();
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,deadline});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     return Response.json(reply,{headers});
