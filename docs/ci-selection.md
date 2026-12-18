@@ -2,12 +2,12 @@
 
 Each selected plugin job runs its package's full typecheck, test command and
 build with the published BB CLI. Linux means `ubuntu-latest`. Mac means
-`macos-latest`. Only Linux jobs block pull requests and releases. Mac coverage
-in the table runs independently after merge or on a release tag.
+`macos-latest`. All automatic workflows run on Linux. Mac coverage in the
+table is available only through manual dispatch in GitHub Actions.
 
 | Plugin | Job | Platforms | Change triggers and additional coverage |
 |---|---|---|---|
-| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate workflow checks it on Mac after merge. |
+| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate manual workflow checks it on Mac. |
 | `automation-catalog` | `check` | Linux and Mac | Catalog files select the package suite and Python collector tests. |
 | `vpn-guard` | `check` | Linux and Mac | Guard files select the package suite. Shared VPN evidence selects the full matrix. |
 | `oxi-projects` | `check` | Linux and Mac | Projects files select Node tests in `test/` and the separate Vitest UI and integration suite. Vitest excludes `test/`. Visual acceptance is separate. |
@@ -24,7 +24,7 @@ run in CI. Linux and Mac `check` contexts for Pool and Catalog always exist
 for branch protection. As a transition, the two required Mac names are
 compatibility rows on Linux with `run: false`. Their summaries explain that
 no tests ran. They do not prove Mac compatibility. Unselected Linux rows
-also skip checkout and builds. The [macOS post-merge workflow](../.github/workflows/macos-post-merge.yml)
+also skip checkout and builds. The [manual macOS workflow](../.github/workflows/macos-post-merge.yml)
 has distinct check names and reports failures independently of the release gate.
 
 Publication hygiene
@@ -41,19 +41,19 @@ manual request.
 | Push to `main` | Select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
 | Plugin release tag | Compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
 | Manual `CI` | Run all CI jobs, including Cursor and Session Tree on Linux. |
-| `macOS post-merge` | On main pushes and plugin tags, reuse the corresponding Git range for Mac package, upgrade and OP checks. No PR trigger. Manual dispatch runs all Mac suites in this workflow by default; deselect `full` to compare the chosen commit with its first parent. |
-| `Cursor gateway on macOS` | On pushes to `main`, a Linux job uses the same CI planner and push range to select the Mac gateway suite. Manual dispatch always selects it. No PR or tag triggers. |
-| `Extended compatibility` | Run the cross-platform matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets on manual request and pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
+| `macOS compatibility (manual)` | Run all Mac package, upgrade and OP checks by default. Deselect `full` to compare the chosen commit with its first parent. |
+| `Cursor gateway on macOS` | Run the Mac gateway suite on manual request only. |
+| `Extended compatibility` | Run the Linux matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets on manual request and pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
 
 Renames count as deletion and creation. Workflow, planner, shared and unknown
 repository paths select full coverage. Markdown outside `.github/` generally
 needs only the always-run jobs on PRs. Missing main or tag baselines retain the
 full plan. Invalid PR ranges fail planning and therefore the release gate.
 
-For Pool, UI/CSS and an explicit list of portable modules use Linux when CI
-selects by path. The portable HTTP hub and its synthetic server suite use Linux.
+For Pool, a partial manual Mac run skips UI/CSS and an explicit list of
+portable modules, including the HTTP hub and its synthetic server suite.
 Browser, host, native, launcher, dependency and unclassified backend changes
-keep Mac. The upgrade rehearsal covers the upgrade scripts, Pool
+select Mac coverage in that mode. The upgrade rehearsal covers the upgrade scripts, Pool
 backend and package changes, the update panel, and Pool releases. UI and CSS
 changes elsewhere use the package suite. The rehearsal exercises the updater
 against synthetic commands and a synthetic state database. The Cursor wrapper
@@ -75,7 +75,7 @@ Python helper tests have no hosted job.
 The [Mac gateway workflow](../.github/workflows/cursor-macos.yml) runs the
 same Python 3.12 suite with the same 12-minute limit. A test failure fails
 that workflow independently. The release gate and updater only wait for the
-Linux gateway within CI. Extended compatibility still runs both gateway platforms.
+Linux gateway within CI. Extended compatibility runs the Linux gateway too.
 
 Cursor can skip a release range containing unrelated plugin changes and
 coherent version bumps. A real Cursor input, relevant CI file, shared or
@@ -88,8 +88,7 @@ unknown layouts retain full coverage.
 A release changing only coherent metadata for one or more known plugins and
 their optional changelogs selects those plugins and their associated checks.
 For example, a Pool, Guard and Session Tree release runs their Linux suites
-and the Pool upgrade rehearsal, with Pool, Guard and upgrade coverage on Mac
-after merge. Mixed release and code changes keep the conservative fallback,
+and the Pool upgrade rehearsal. Mixed release and code changes keep the conservative fallback,
 except for the existing path selection for Pool-only changes.
 
 The stable `release-gate` requires every selected job to succeed, including
