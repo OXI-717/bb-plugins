@@ -522,7 +522,7 @@ export function createAccountPoolPlugin(
       (accountId) => hub.refreshUsage(accountId, true),
     );
     const remote = await remoteCodexClient(options.remoteCodex ?? remotePinFromEnv(), secretDir,
-      hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now);
+      hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now, maintenance);
     if (remote) {
       bb.onDispose(() => remote.dispose());
       for (const route of ["/models", "/responses", "/responses/compact"] as const) {
@@ -615,7 +615,7 @@ export function createAccountPoolPlugin(
       localOpen:async(query,url)=>openAccountBrowser({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),query,url,proxyUrl:await egress.browserProxy(query),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId,vpnStatusFile:config.get().vpnStatusFile}),
       localList:async()=>listBrowserProfiles({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId}),
     });
-    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers();
+    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers()+(remote?.admitting() ?? 0);
     bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
       warmStatus:async(owner:string)=>{

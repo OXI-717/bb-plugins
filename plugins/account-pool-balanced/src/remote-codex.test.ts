@@ -3,11 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createFakePluginHost, makeMessageDispatchHookContext } from "@get-bb/plugin-sdk/testing";
 import { createAccountPoolPlugin } from "./server.js";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
 import { accountPoolRpcContract } from "./rpc.js";
+import { PoolMaintenance } from "./maintenance.js";
 
 const scope = { hostId: "host-one", projectId: "project-one", threadId: "thread-one" };
 const config = { url: "https://pool.example/v1", projectId: scope.projectId, hostId: scope.hostId };
@@ -15,6 +16,7 @@ const local = "/remote-codex/v1";
 const secret = () => randomBytes(32).toString("base64url");
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const close of cleanups.splice(0).reverse()) await close();
 });
@@ -32,7 +34,8 @@ async function fixture(pin: typeof config | null = config, dir?: string, vpn = t
     Object.assign(handlers, methods);
     return register(contract, methods, options);
   };
-  await createAccountPoolPlugin({ remoteCodex: pin ?? undefined, vpnPayload: async at => vpnProof(at, vpn ? "connected" : "unknown"),
+  const proof = vi.fn(async (at: number) => vpnProof(at, vpn ? "connected" : "unknown"));
+  await createAccountPoolPlugin({ remoteCodex: pin ?? undefined, vpnPayload: proof,
     now: () => now, fetch: upstream, fetchIpv4: upstream })(fake.bb);
   cleanups.push(() => fake.harness.lifecycle.dispose());
   const api = fake.harness.behavior;
@@ -60,10 +63,64 @@ async function fixture(pin: typeof config | null = config, dir?: string, vpn = t
   const dispatch = (projectId = scope.projectId) => fake.harness.registrations.hooks["message.dispatch"]!(
     makeMessageDispatchHookContext({ requestedExecution: { providerId: "codex" },
       host: { id: scope.hostId }, project: { id: projectId } }));
-  return { dataDir, upstream, env, issue, send, save, status, dispatch, api,
+  return { dataDir, upstream, proof, env, issue, send, save, status, dispatch, api,
     health: (hostId = scope.hostId) => api.resolveProviderEnvHealth("codex", { hostId }),
     advance: (ms: number) => { now += ms; } };
 }
+
+it("keeps upgrade sealing blocked during the relay network check", async () => {
+  const init = vi.spyOn(PoolMaintenance.prototype, "initialize");
+  const f = await fixture();
+  const gate = init.mock.contexts[0] as unknown as PoolMaintenance;
+  const owner = randomUUID();
+  await f.save(secret());
+  let release!: () => void;
+  const checking = new Promise<void>(resolve => { release = resolve; });
+  f.proof.mockClear().mockImplementationOnce(async at => { await checking; return vpnProof(at); });
+  const request = f.send(await f.issue());
+  try {
+    await vi.waitFor(() => expect(f.proof).toHaveBeenCalled());
+    await gate.acquireUpgrade(owner);
+    expect(f.upstream).not.toHaveBeenCalled();
+    await expect(gate.sealUpgrade(owner)).rejects.toThrow("not drained");
+    release();
+    const response = await request;
+    expect(response.status).toBe(200);
+    await response.text();
+    expect((await gate.sealUpgrade(owner)).lease?.upgrade).toBe("sealed");
+  } finally { release(); await gate.release(owner); }
+});
+
+it.each(["resume", "expire", "rotate"])("parks authenticated relay arrivals through upgrade and rechecks access (%s)", async mode => {
+  const init = vi.spyOn(PoolMaintenance.prototype, "initialize");
+  const f = await fixture();
+  const gate = init.mock.contexts[0] as unknown as PoolMaintenance;
+  const owner = randomUUID();
+  await f.save(secret());
+  const handle = await f.issue();
+  await gate.acquireUpgrade(owner);
+  const wait = vi.spyOn(gate, "waitForUpgrade");
+  expect((await f.send("not-issued")).status).toBe(401);
+  expect(wait).not.toHaveBeenCalled();
+  const response = f.send(handle);
+  try {
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+    expect(await f.health()).toBeNull();
+    expect(await f.dispatch()).toMatchObject({ action: "reject" });
+    expect(gate.status().transportInFlight).toBe(0);
+    expect(f.upstream).not.toHaveBeenCalled();
+    await gate.sealUpgrade(owner);
+    if (mode === "expire") f.advance(300_000);
+    if (mode === "rotate") {
+      await f.save(secret());
+      expect((await response).status).toBe(401);
+    }
+  } finally { await gate.release(owner); }
+  const result = await response;
+  expect(result.status).toBe(mode === "resume" ? 200 : 401);
+  expect(f.upstream).toHaveBeenCalledTimes(mode === "resume" ? 1 : 0);
+  await result.text();
+});
 
 it("loads only the server pin and fails closed on partial configuration", async () => {
   vi.stubEnv("BB_POOL_REMOTE_CODEX_URL", config.url);

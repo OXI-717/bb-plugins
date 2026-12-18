@@ -53,7 +53,10 @@ blocks new requests on the old handle. An accepted stream can continue. If a lon
 turn needs another request after expiry, start a fresh turn to resolve the environment
 again. Treat handles as sensitive until they expire.
 
-Replacing the credential invalidates handles and interrupts open relay requests.
+During upgrades, authenticated relay requests wait outside the transport queue.
+The relay checks access again on release. Health probes and new launches fail
+closed while admission is paused. Replacing the credential invalidates handles
+and interrupts open relay requests.
 To move pools, change the client server URL, restart it and enter a new credential.
 A missing or changed pin with a stored credential blocks Codex. Removing the plugin
 itself removes its controls. Use a dedicated client without local Codex logins or

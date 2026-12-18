@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { z } from "zod";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
+import type { PoolMaintenance } from "./maintenance.js";
 import type { RemoteCodexInput, RemoteCodexPin } from "./rpc.js";
 
 type Context = { hostId: string; projectId?: string | null; threadId?: string | null };
@@ -36,7 +37,7 @@ export function remotePinFromEnv(): unknown {
 // One dedicated BB client. The trust anchor comes from the server operator,
 // never from a prompt, request, thread environment or settings RPC.
 export async function remoteCodexClient(raw: unknown, directory: string, base: string,
-  send: typeof fetch, now: () => number) {
+  send: typeof fetch, now: () => number, maintenance: PoolMaintenance) {
   const file = path.join(directory, "remote-codex.json");
   const parsed = destination.safeParse(raw);
   const pin = parsed.success ? parsed.data : null;
@@ -105,8 +106,11 @@ export async function remoteCodexClient(raw: unknown, directory: string, base: s
     ];
   }
 
+  // Count admitted work across the asynchronous network check. NetworkFlights
+  // owns the response stream once the headers arrive.
+  let admitting = 0;
   async function remote(route: string, req?: Request, deadline?: AbortSignal) {
-    if (!pin || !token) return unavailable();
+    if (!pin || !token || maintenance.nativeAdmission !== "open") return unavailable();
     const current = generation;
     const signal = AbortSignal.any([current.signal, deadline ?? AbortSignal.timeout(route === "/models" ? 5000 : 1_800_000),
       ...(req ? [req.signal] : [])]);
@@ -126,7 +130,11 @@ export async function remoteCodexClient(raw: unknown, directory: string, base: s
       }
       const upload = method === "POST" ? { body: req!.body, duplex: "half" } : {};
       signal.throwIfAborted();
-      const response = await send(url.href, { method, headers, ...upload, signal, redirect: "error", credentials: "omit" });
+      let response: Response;
+      admitting++;
+      try {
+        response = await send(url.href, { method, headers, ...upload, signal, redirect: "error", credentials: "omit" });
+      } finally { admitting--; }
       const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
       if (current !== generation || !response.ok ||
           !(type === "application/json" || (route === "/responses" && type === "text/event-stream"))) {
@@ -171,6 +179,7 @@ export async function remoteCodexClient(raw: unknown, directory: string, base: s
 
   return {
     env, ready, save,
+    admitting: () => admitting,
     status: () => ({ pin, configured: token !== null }),
     dispose() { token = null; invalidate(); },
     async relay(req: Request, route: "/models" | "/responses" | "/responses/compact") {
@@ -178,6 +187,18 @@ export async function remoteCodexClient(raw: unknown, directory: string, base: s
       const lease = key && handles.get(key);
       if (!lease || lease.expires <= now()) return unavailable(401);
       if (lease.catalog && route !== "/models") return unavailable(403);
+      if (maintenance.nativeAdmission !== "open") {
+        // Only authenticated requests may occupy an upgrade waiter. A parked
+        // request must never inherit the next credential on rotation.
+        const signal = AbortSignal.any([req.signal, generation.signal, maintenance.signal]);
+        try {
+          for (let held = maintenance.waitForUpgrade(signal); held; held = maintenance.waitForUpgrade(signal)) {
+            await held;
+          }
+          signal.throwIfAborted();
+        } catch { return unavailable(handles.has(key) ? 503 : 401); }
+        if (handles.get(key) !== lease || lease.expires <= now()) return unavailable(401);
+      }
       return remote(route, req);
     },
   };
