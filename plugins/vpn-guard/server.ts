@@ -662,9 +662,11 @@ export default async function plugin(bb: BbPluginApi) {
         const readAt=Date.now();
         enter(iteration,'hosts_list');
         const connected=await catalog.connected({
-          hostId,generation:version,signal,deadline,metrics:iteration.catalog,
+          hostId,generation:version,signal,deadline,metrics:iteration.catalog,pointFirst:v4&&provider==='agy',
           canLookup:()=>{
-            if(lookupAttempted||version!==policyVersion||interrupted())return false;
+            if(version!==policyVersion||interrupted())return false;
+            if(v4&&provider==='agy')return true;
+            if(lookupAttempted)return false;
             lookupAttempted=true;
             return true;
           },

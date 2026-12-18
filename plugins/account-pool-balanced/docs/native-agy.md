@@ -88,12 +88,22 @@ remote machine's egress.
 
 ## Lease protocol
 
-POST `/native/agy` uses the existing project/purpose bearer. Actions:
+POST `/native/agy` uses the existing project/purpose bearer. Every request has
+4.5 seconds from HTTP entry to authenticate and decode its action. A timeout
+or disconnect during this stage cancels the body reader and stops admission
+with `408 native-request-timeout`. A late identity or body cannot start a
+transaction. Once dispatched, an acquire or release runs to completion.
 
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
-- `poll`: leaseId; repeats authorization and host network checks.
+- `poll` repeats authorization and host network checks for the supplied `leaseId`.
+  Its 4.5-second budget starts at HTTP entry and includes time spent on
+  authentication, decoding, enrollment, Guard and the serialized lease update.
+  A disconnected or expired caller cannot activate or renew a lease. Pooler
+  aborts the underlying read when its last waiter leaves. Other polls and
+  acquires keep their own limits. If cancellation interrupts a storage write,
+  Pooler restores the previous lease before processing another update.
 - `release`: leaseId and exactly one of stopped=true or completed=true.
   Completion acknowledges an ACP response; stopped acknowledges process cleanup.
 
@@ -192,11 +202,11 @@ generates one, so every response and rejection stays attributable.
   still receives 403. Only a fresh permission from Guard may activate or renew a
   protected lease. Guard versions without V3 retain their V2 denial behavior.
 - Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
-  after Guard's own machine-list read in the same check, Pooler skips its own
+  after Guard's own catalog read in the same check, Pooler skips its own
   enrollment lookup. A validated V4 timeout already refuses admission with
   a retryable 503; Pooler does not repeat the catalog read for that timeout.
   For other replies without confirmation, including `outside_scope`,
-  `observe` and other decisions Guard makes before reading the list, Pooler checks
+  `observe` and other decisions Guard makes before reading the catalog, Pooler checks
   enrollment itself after the decision, and a missing host still wins over a Guard
   denial. Guard versions without V4 use the original order: enrollment, then V3,
   then V2. A missing V4 is remembered for 60 seconds; permissions are not.

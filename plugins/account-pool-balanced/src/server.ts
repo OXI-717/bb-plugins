@@ -19,7 +19,7 @@ import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable } from "./account-egress.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
-import {NativeSessions,NativeSessionError,nativeHttp} from './native-sessions.js';
+import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
@@ -202,7 +202,7 @@ export function createAccountPoolPlugin(
     const update = new PoolUpdate(bb,now);
     // Below the 5000 ms heartbeat. Guard uses 2500 ms for VPN evidence;
     // V4 direct hosts can spend 4000 ms on enrollment including a slow catalog.
-    const nativeGuardTimeoutMs=4500;
+    const nativeGuardTimeoutMs=NATIVE_POLL_MS;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
     // In-flight sharing only. A finished host list is never reused.
     const lifetime=new AbortController();
@@ -240,18 +240,21 @@ export function createAccountPoolPlugin(
         bb.log.warn('Account Pooler native realtime notification unavailable.');
       }
     };
-    const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller)=>{
+    const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller,budget)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      if(!currentSettings.vpnGuardEnabled&&!(await listEnrolledHosts()).some(host=>host.id===hostId))
+      budget?.check();
+      if(!currentSettings.vpnGuardEnabled&&!(await listEnrolledHosts(budget?.signal)).some(host=>host.id===hostId))
         throw new NativeSessionError(403,'native-host-not-enrolled');
       // Enrollment may have completed under different settings. Use the
       // current policy, then reject a permission made stale by a later edit.
       const guarded=currentSettings.vpnGuardEnabled;
       const vpnOnly=currentSettings.vpnOnlyProviders.includes('agy');
       try {
-        if(guarded)await nativeGuardCheckFor(hostId)('agy');
+        budget?.check();
+        if(guarded)await nativeGuardCheckFor(hostId)('agy',budget);
         else if(vpnOnly)throw new NativeSessionError(503,'native-guard-required');
       } finally {
+        budget?.check();
         if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
       }
       if(guarded!==currentSettings.vpnGuardEnabled||vpnOnly!==currentSettings.vpnOnlyProviders.includes('agy'))

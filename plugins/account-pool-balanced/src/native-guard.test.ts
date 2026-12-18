@@ -62,3 +62,42 @@ it('bounds a native RPC that does not honor cancellation and emits the same chec
   expect(read).toHaveBeenCalledTimes(1);
   expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({checkId:trace.checkId,reason:'timeout'}));
 });
+
+it.each(['poll','acquire'])('does not deliver a late allow to an expired waiter sharing with a live %s',async kind=>{
+  const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+  try {
+    let finish!:()=>void;
+    const read=vi.fn<GuardRead>(()=>new Promise(resolve=>{finish=()=>resolve({
+      schema:'bb-vpn-guard/network-decision/2',hostId,allowed:true,reason:'direct',
+    });}));
+    const check=createGuardNetworkCheck(read,4500,undefined,'native');
+    const first=check('agy',{signal:new AbortController().signal,deadline:500}).catch(error=>error);
+    const peer=check('agy',kind==='poll'?{signal:new AbortController().signal,deadline:2500}:undefined);
+    await Promise.resolve();
+    clock.mockReturnValue(500);
+    finish();
+    expect(await first).toMatchObject({failureReason:'timeout'});
+    expect(await peer).toBe('direct');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][1].aborted).toBe(false);
+  } finally {clock.mockRestore();}
+});
+
+it('starts fresh when the last poll budget elapsed before the flight timer',async()=>{
+  const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+  try {
+    const read=vi.fn<GuardRead>().mockImplementationOnce(()=>new Promise(()=>{})).mockResolvedValue({
+      schema:'bb-vpn-guard/network-decision/2',hostId,allowed:true,reason:'direct',
+    });
+    const check=createGuardNetworkCheck(read,4500,undefined,'native');
+    const old=check('agy',{signal:new AbortController().signal,deadline:500}).catch(error=>error);
+    await Promise.resolve();
+    clock.mockReturnValue(500);
+    const fresh=check('agy',{signal:new AbortController().signal,deadline:5000});
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[0][1].aborted).toBe(true);
+    expect(await old).toMatchObject({failureReason:'timeout'});
+    expect(await fresh).toBe('direct');
+  } finally {clock.mockRestore();}
+});
