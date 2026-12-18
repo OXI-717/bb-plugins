@@ -134,7 +134,35 @@ type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never
 interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
-export const NATIVE_REQUEST_BODY_TIMEOUT_MS=5_000;
+// One heartbeat must stop waiting before the next 5 s poll. Charge time
+// already spent authenticating and decoding the request to the same budget.
+export const NATIVE_POLL_MS=4500;
+type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
+type PollBudget=NativeDeadline&{undo?:()=>void};
+
+async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
+  timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
+  const controller=new AbortController();
+  const signal=caller?AbortSignal.any([caller,controller.signal]):controller.signal;
+  const check=()=>{
+    if(performance.now()>=deadline)controller.abort();
+    if(signal.aborted)throw timeout();
+  };
+  check();
+  let stop!:()=>void;
+  const stopped=new Promise<never>((_,reject)=>{stop=()=>reject(timeout());});
+  signal.addEventListener('abort',stop,{once:true});
+  const timer=setTimeout(()=>controller.abort(),Math.ceil(deadline-performance.now()));
+  try {
+    const result=await Promise.race([stopped,work({signal,deadline,check})]);
+    check();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort',stop);
+  }
+}
+
 const nativeRequestIdSchema=z.uuid();
 const NATIVE_ACTIONS=new Set(['acquire','poll','release','unlock-start','unlock-cancel']);
 export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;}
@@ -186,7 +214,7 @@ export class NativeSessions {
   verifyExternalTask:NativeExternalTaskVerifier=async()=>{throw new Error('native-external-verifier-unavailable');};
   /** Bounded metadata only: no credentials, units, PIDs or boot identifiers. */
   onExternalAudit:(entry:NativeExternalAudit)=>void=()=>{};
-  constructor(private storage:Storage,private now=Date.now,private admit: (hostId:string,caller:NativeCaller)=>Promise<void>=async()=>{},
+  constructor(private storage:Storage,private now=Date.now,private admit: (hostId:string,caller:NativeCaller,budget?:PollBudget)=>Promise<void>=async()=>{},
     private validateExecution:(executor:Executor)=>void=executor=>{if(executor.execution)throw new NativeSessionError(503,'native-execution-unprepared');},
     private launchUnlock:(requestId:string,signal:AbortSignal)=>Promise<void>=async()=>{throw new NativeSessionError(503,'native-unlock-unavailable');},
     private onChange:()=>void=()=>{}){}
@@ -229,14 +257,18 @@ export class NativeSessions {
     this.tail=run.catch(()=>{});
     return run;
   }
-  private serial<T>(fn:()=>T|Promise<T>,isHeartbeat?:(result:T)=>boolean):Promise<T>{
+  private serial<T>(fn:()=>T|Promise<T>,isHeartbeat?:(result:T)=>boolean,budget?:PollBudget):Promise<T>{
     return this.enqueue(async()=>{
+      budget?.check();
       const leaseCount=this.state.leases.length;
       const lastEvent=this.state.events.at(-1);
       this.sweep();
       let result:T;
-      try{result=await fn();}
-      catch(error){
+      try{
+        result=await fn();
+        budget?.check();
+      } catch(error){
+        budget?.undo?.();
         // A rejected operation may have swept expiry before failing.
         this.writePending=true;
         throw error;
@@ -256,6 +288,15 @@ export class NativeSessions {
       if(this.managementAuditDirty){
         try{await this.storage.set(MANAGEMENT_AUDIT_KEY,{entries:structuredClone(this.managementAudit)});this.managementAuditDirty=false;}
         catch{try{this.onManagementAuditUnstored();}catch{/* Diagnostics cannot alter a lease. */}}
+      }
+      // Storage has no cancellation primitive. Keep the lane until any
+      // interrupted poll write is compensated, preserving unrelated expiry.
+      try{budget?.check();}
+      catch(error){
+        budget?.undo?.();
+        try{await this.storage.set(KEY,structuredClone(this.state));}
+        catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
+        throw error;
       }
       this.flushAnnouncements();
       const notify=changed||this.writePending;
@@ -873,10 +914,15 @@ export class NativeSessions {
   }
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
-  async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess):Promise<NativeReply>{
-    return this.handleRequest(caller,nativeRequestSchema.parse(raw),diagnosticToken,true,taskProcess);
+  async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
+    http?:{signal:AbortSignal;deadline:number}):Promise<NativeReply>{
+    const input=nativeRequestSchema.parse(raw);
+    const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
+    if(input.action!=='poll')return run();
+    return withNativeDeadline(http?.deadline??performance.now()+NATIVE_POLL_MS,http?.signal,
+      ()=>new GuardRequiredError('agy',true,'timeout'),run);
   }
-  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess):Promise<NativeReply>{
+  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
       throw new NativeSessionError(403,'native-task-process-denied');
     if(input.action==='acquire'&&input.catalogProcess&&input.kind!=='catalog')
@@ -915,12 +961,14 @@ export class NativeSessions {
         throw new NativeSessionError(403,'native-task-process-denied');
       checkedHost=executor.hostId;
       // Do network I/O outside the serialization lane, then repeat policy below.
-      try{await this.admit(checkedHost,caller);}
+      try{await this.admit(checkedHost,caller,budget);}
       catch(error){
+        budget?.check();
         if(!allowDrainPoll||diagnostic||!(error instanceof GuardRequiredError)||error.code!=='VPN_GUARD_UNAVAILABLE')throw error;
         guardPending=error;
       }
     }
+    budget?.check();
     return this.serial<NativeReply>(()=>{
     if(input.action==='release'){
       if(!this.state.leases.some(l=>l.id===input.leaseId)){
@@ -990,7 +1038,20 @@ export class NativeSessions {
     if(JSON.stringify(executor)!==JSON.stringify(lease.executor))throw new NativeSessionError(409,'native-executor-changed');
     // Keep an unstarted lease queued; an active lease must never gain time
     // without fresh permission. Its client can retry within the existing TTL.
+    budget?.check();
     if(guardPending&&lease.state==='active')throw guardPending;
+    if(budget){
+      const {state,deadline}=lease;
+      const events=this.state.events;
+      const waiting=this.guardWaiting.has(lease.id);
+      budget.undo=()=>{
+        lease.state=state;
+        lease.deadline=deadline;
+        this.state.events=events;
+        if(waiting)this.guardWaiting.add(lease.id);
+        else this.guardWaiting.delete(lease.id);
+      };
+    }
     if(guardPending)this.guardWaiting.add(lease.id);
     else this.guardWaiting.delete(lease.id);
     const same=this.state.leases.filter(l=>l.executor.accountId===lease.executor.accountId);
@@ -1023,7 +1084,7 @@ export class NativeSessions {
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
         hostId:lease.executor.hostId,kind:lease.kind,caller:structuredClone(lease.caller),...structuredClone(lease.executor.execution)}}:{})};
-  },input.action==='poll'&&!diagnostic?result=>result.state==='active':undefined);}
+  },input.action==='poll'&&!diagnostic?result=>result.state==='active':undefined,budget);}
   private currentUnlock(requestId:string){
     const lease=this.state.leases.find(l=>l.unlock?.requestId===requestId);
     const executor=lease&&this.state.executors.find(e=>e.id===lease.executor.id);
@@ -1190,9 +1251,10 @@ function parseTaskProcessHeaders(headers:Headers){
 export async function nativeHttp(
   request:Request,
   sessions:NativeSessions,
-  authenticate:(token:string|null)=>Promise<NativeCaller|null>,
+  authenticate:(token:string|null,signal:AbortSignal)=>Promise<NativeCaller|null>,
   observe?:(event:NativeHttpRejection)=>void,
 ){
+  const deadline=performance.now()+NATIVE_POLL_MS;
   // A canonical lowercase UUID is validated and echoed; anything else gets a
   // server-generated correlation id so every rejection is attributable.
   const correlation=request.headers.get('x-request-id');
@@ -1217,20 +1279,32 @@ export async function nativeHttp(
     const token=request.headers.get(POOL_TOKEN_HEADER) ??
       (bearer?.startsWith('Bearer ')?bearer.slice(7):null);
     const diagnosticCaller=token?sessions.diagnosticCaller(token):null;
-    const caller=diagnosticCaller??await authenticate(token);
-    if(!caller){emit(401,'native-unauthorized');return Response.json({error:'native-unauthorized'},{status:401,headers});}
-    callerHostId=caller.hostId;
-    // Stream-bound input, independent of Content-Length and chunking.
-    const reader=request.body?.getReader();let body='';let length=0;
-    if(!reader)throw new NativeSessionError(400,'native-invalid-request');
-    const chunks:Uint8Array[]=[];
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{await Promise.race([(async()=>{while(true){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;
-      if(length>4096)throw new NativeSessionError(413,'native-request-too-large');chunks.push(part.value);
-    }})(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new NativeSessionError(408,'native-request-timeout')),NATIVE_REQUEST_BODY_TIMEOUT_MS);})]);
-    }finally{clearTimeout(timer);void reader.cancel().catch(()=>{});}
-    body=Buffer.concat(chunks).toString('utf8');
-    const parsed=JSON.parse(body);
+    const timeout=()=>new NativeSessionError(408,'native-request-timeout');
+    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
+    const {caller,parsed}=await withNativeDeadline(deadline,request.signal,timeout,async({signal,check})=>{
+      const caller=diagnosticCaller??await authenticate(token,signal);
+      check();
+      if(!caller)throw new NativeSessionError(401,'native-unauthorized');
+      callerHostId=caller.hostId;
+      reader=request.body?.getReader();
+      if(!reader)throw new NativeSessionError(400,'native-invalid-request');
+      // Bound the actual stream regardless of Content-Length or chunking.
+      const chunks:Uint8Array[]=[];
+      let length=0;
+      while(true){
+        const part=await reader.read();
+        check();
+        if(part.done)break;
+        length+=part.value.byteLength;
+        if(length>4096)throw new NativeSessionError(413,'native-request-too-large');
+        chunks.push(part.value);
+      }
+      return {caller,parsed:JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown};
+    }).finally(()=>{
+      // Cleanup belongs to the race winner. Neither read nor cancel has to settle.
+      const stream=reader??request.body;
+      if(stream)void stream.cancel().catch(()=>{});
+    });
     if(parsed&&typeof parsed==='object'&&typeof (parsed as {action?:unknown}).action==='string'&&NATIVE_ACTIONS.has((parsed as {action:string}).action)){
       action=(parsed as {action:string}).action;
     }
@@ -1239,7 +1313,9 @@ export async function nativeHttp(
     const sessionCandidate=parsed&&typeof parsed==='object'&&action==='acquire'?(parsed as {sessionId?:unknown}).sessionId:undefined;
     if(typeof sessionCandidate==='string'&&sessionCandidate.length===36&&nativeRequestIdSchema.safeParse(sessionCandidate).success)correlationSessionId=sessionCandidate;
     const taskProcess=parseTaskProcessHeaders(request.headers);
-    const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess);
+    // Check once more at handoff. Only a poll remains cancellable after dispatch.
+    if(request.signal.aborted||performance.now()>=deadline)throw timeout();
+    const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,deadline});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     return Response.json(reply,{headers});
   }catch(error){
