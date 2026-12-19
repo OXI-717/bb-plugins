@@ -5,6 +5,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { ACCOUNT_POOL_CONFIG_CHANGED, ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 import { version } from "./package.json";
 import { egressStateSchema } from "./src/account-egress.js";
+import type { CodexResetObservation } from "./src/codex-reset-wire.js";
 import type {
   AccountPoolConfig,
   AccountSummary,
@@ -183,6 +184,7 @@ function render(
         "config.get": () => config(),
         "update.status": () => null,
         "native.accounts": () => ({managed: false, accounts: []}),
+        "codexResets.status": () => ({ source: "codex-resets.com", state: "disabled" }),
         ...extraRpc,
       },
       openUrl: () => true,
@@ -196,14 +198,61 @@ function providerSection(provider: AccountSummary["provider"]) {
 
 it("shows only the remote credential panel for a pinned Codex client", async () => {
   const pin = { url: "https://pool.example/v1", projectId: "project-one", hostId: "host-one" };
-  const view = render([], { "status.get": () => ({ ...status([]), remoteCodex: { pin, configured: false } }) });
+  const resetStatus = vi.fn(() => ({ source: "codex-resets.com", state: "disabled" }));
+  const view = render([], { "status.get": () => ({ ...status([]), remoteCodex: { pin, configured: false } }), "codexResets.status": resetStatus });
   await view.findByLabelText("Клиентский токен");
   expect(providerSection("codex").getByText(pin.url)).toBeTruthy();
   expect(providerSection("codex").queryByLabelText(/Направлять треды/)).toBeNull();
   expect(providerSection("codex").queryByText("Аккаунтов пока нет.")).toBeNull();
   expect(view.queryByText("Войти в Codex")).toBeNull();
   expect(view.queryByText("В пуле нет аккаунтов")).toBeNull();
+  expect(resetStatus).not.toHaveBeenCalled();
   expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
+});
+
+const resetObservation: CodexResetObservation = {
+  generatedAt: "2030-01-03T03:04:05.000Z", checkedAt: "2030-01-03T03:05:00.000Z",
+  latestReset: { id: "confirmed-test", resetType: "regular", announcedAt: "2030-01-01T04:30:45.000Z", source: "observed" },
+  scheduledReset: { id: "scheduled-test", resetType: "banked", announcedAt: "2030-01-02T03:01:00.000Z", scheduledFor: "2030-01-02T23:15:00.000Z", source: "x_post" },
+};
+
+it("places the public Codex monitor next to account credits without mixing either with usage windows", async () => {
+  const now = Date.now();
+  const read = vi.fn(() => ({ source: "codex-resets.com", state: "fresh", data: resetObservation }));
+  const slot = render([account({
+    provider: "codex", email: "codex@example.com", sevenDayResetAt: now + 3_600_000,
+    resetCredits: { availableCount: 1, observedAt: now, credits: [{ title: null, expiresAt: null }] },
+  })], { "codexResets.status": read });
+  const codex = providerSection("codex");
+  const monitor = await codex.findByRole("group", { name: "Публичные сбросы Codex" });
+  expect(monitor.textContent).toContain("Подтверждён трекером: обычный");
+  expect(monitor.textContent).toContain("Анонс: накопительный");
+  expect(monitor.textContent).toContain("UTC");
+  expect(monitor.querySelectorAll("time")).toHaveLength(2);
+  expect(monitor.querySelector("a")).toBeNull();
+  expect(monitor.textContent).not.toContain("scheduled-test");
+  expect(read).toHaveBeenCalledExactlyOnceWith(null);
+  expect(providerSection("claude").queryByText("Публичные сбросы Codex")).toBeNull();
+  expect(codex.getByText("↻ Сброс ×1")).toBeTruthy();
+  fireEvent.click(await slot.findByRole("button", { name: "Открыть codex@example.com" }));
+  expect(codex.getByText("Сохранённые сбросы лимита использования")).toBeTruthy();
+});
+
+it.each([
+  [{ state: "disabled" }, "Монитор выключен"],
+  [{ state: "unknown" }, "Статус неизвестен"],
+  [{ state: "stale", lastKnown: resetObservation }, "Данные устарели"],
+  [{ state: "fresh", data: { ...resetObservation, latestReset: null, scheduledReset: null } }, "Нет подтверждений или анонсов"],
+  [new Error("Untrusted RPC error"), "Статус неизвестен"],
+] as const)("shows a safe public reset summary when evidence is unavailable (%s)", async (result, label) => {
+  render([account()], { "codexResets.status": () => {
+    if (result instanceof Error) return Promise.reject(result);
+    return { source: "codex-resets.com", ...result };
+  } });
+  const codex = providerSection("codex");
+  const monitor = await codex.findByRole("group", { name: "Публичные сбросы Codex" });
+  expect(await within(monitor).findByText(label)).toBeTruthy();
+  expect(monitor.textContent).not.toMatch(/Подтверждён трекером|Анонс:|Untrusted RPC error/);
 });
 
 function egressSnapshot(accountId: string) {

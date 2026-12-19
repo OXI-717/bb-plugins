@@ -113,6 +113,19 @@ it('measures only Guard and isolates observer failure from its decision',async()
 describe('requirement that holds while the Guard gives no answer', () => {
   const settings = accountPoolConfigSchema.parse({vpnGuardEnabled: true, vpnOnlyProviders: ['codex']});
   const unanswered = (reason: 'timeout'|'rpc_failed') => new GuardRequiredError('codex', true, reason);
+  it('checks read-only Guard evidence without affecting inference fallback', async () => {
+    let answer: 'direct' | Error = 'direct';
+    const policy = createVpnPolicy(() => settings, () => 1_000_000, async () => null, async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    await expect(policy.assert('codex', undefined, false)).resolves.toBeUndefined();
+    await expect(policy.assertWithoutGuard('codex')).rejects.toBeInstanceOf(VpnRequiredError);
+    await policy.assert('codex');
+    answer = new GuardRequiredError('codex');
+    await expect(policy.assert('codex', undefined, false)).rejects.toThrow(answer.message);
+    await expect(policy.assertWithoutGuard('codex')).resolves.toBeUndefined();
+  });
   it('fails closed when no answered read ever allowed the provider', async () => {
     const policy = createVpnPolicy(() => settings, () => 1_000_000, async now => vpnProof(now), async () => { throw unanswered('timeout'); });
     await expect(policy.assert('codex')).rejects.toThrow('VPN_GUARD_UNAVAILABLE');

@@ -1,5 +1,7 @@
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
+import { CodexResetMonitor } from "./codex-reset-monitor.js";
+import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
@@ -94,6 +96,7 @@ export interface AccountPoolPluginOptions {
   httpScopeEnforcement?:HttpScopeEnforcementSource;
   agyAppConfig?:()=>Promise<AgyAppConfig>;
   fetch?: typeof fetch;
+  codexResetFetch?: typeof fetch;
   fetchIpv4?:typeof fetch;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   now?: () => number;
@@ -193,6 +196,7 @@ export function createAccountPoolPlugin(
     const accounts = new AccountStore(bb.storage.kv, secretDir);
     await accounts.initialize();
     const now = options.now ?? Date.now;
+    const monitorCodexResets = process.env.BB_POOL_CODEX_RESET_MONITOR === "1";
     const management = new ManagementAccess(path.join(secretDir, 'management'), now);
     await management.initialize().catch(() => bb.log.warn('Management access is unavailable; account administration remains locked.'));
     bb.onDispose(() => management.close());
@@ -303,6 +307,8 @@ export function createAccountPoolPlugin(
     };
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
+    const resetSignals = monitorCodexResets ? new CodexResetSignals(db, now) : undefined;
+    const codexResetMonitor = new CodexResetMonitor(monitorCodexResets, options.codexResetFetch, now, data => resetSignals?.publicStatus(data));
     const readNativeQuota=db.prepare<[],{state_json:string}>(
       'SELECT state_json FROM pool_native_quota_state WHERE id = 1',
     );
@@ -441,6 +447,7 @@ export function createAccountPoolPlugin(
     };
     const hub = createHub({
       maintenance,
+      codexResetSignals: resetSignals,
       accountRoute:(accountId,sessionKey)=>egress.acquire(accountId,sessionKey),
       manualRouteAccount:sessionKey=>manualSelection.get(sessionKey),
       allowsReserve:sessionKey=>manualSelection.allowsReserve(sessionKey),
@@ -723,7 +730,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote,()=>codexResetMonitor.snapshot()),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
@@ -1126,6 +1133,9 @@ export function createAccountPoolPlugin(
       try {return await hub.codexBudget(context.req.raw, await routing.isProviderEnabled("codex"), threadId => routing.isBypassed(threadId));}
       catch {return budgetUnavailable();}
     }, { auth: "none" });
+    bb.http.route("GET", "/codex/reset-signal", context => hub.codexResetSignal(context.req.raw,
+      () => codexResetMonitor.snapshot(), () => remote === null ? routing.isProviderEnabled("codex") : Promise.resolve(false),
+      threadId => routing.isBypassed(threadId), accountId => egress.currentUsageRoute(accountId)), { auth: "none" });
     bb.http.route("GET", "/budget/zai", async context => {
       try {return await hub.zaiBudget(context.req.raw,await routing.isProviderEnabled('zai'),threadId=>routing.isBypassed(threadId));}
       catch {return budgetUnavailable();}
@@ -1185,6 +1195,11 @@ export function createAccountPoolPlugin(
     bb.background.service("hub", {
       start: (signal) => hub.start(signal),
     });
+    if (monitorCodexResets) {
+      bb.background.service("codex-reset-monitor", {
+        start: (signal) => codexResetMonitor.start(AbortSignal.any([signal, lifetime.signal])),
+      });
+    }
   };
 }
 

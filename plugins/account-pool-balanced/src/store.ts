@@ -6,6 +6,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { PoolKvStorage } from "./core-storage.js";
+import { codexResetSignalsMigration } from "./codex-reset-signals.js";
 import {
   accountMetadataSchema,
   weeklyBudgetSchema,
@@ -1308,4 +1309,5 @@ export const QUOTA_MIGRATIONS = [
     id INTEGER PRIMARY KEY CHECK (id = 1),
     state_json TEXT NOT NULL
   )`,
+  codexResetSignalsMigration,
 ];

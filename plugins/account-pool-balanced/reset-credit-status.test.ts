@@ -31,7 +31,7 @@ describe("saved Claude resets", () => {
     expect(resetCreditStatus(account([grant(0, now + hour)]), now)).toBeNull();
     expect(resetCreditStatus(account([grant(1, now + hour)], 0), now)).toBeNull();
     expect(resetCreditStatus({ ...account(null), resetCredits: null }, now)).toBeNull();
-    expect(resetCreditStatus({ ...account([grant(1, now + hour)]), provider: "codex" }, now)).toBeNull();
+    expect(resetCreditStatus({ ...account([grant(1, now + hour)]), provider: "grok" }, now)).toBeNull();
   });
 
   it("retains neutral counts without a deadline or grant list", () => {
@@ -63,5 +63,31 @@ describe("saved Claude resets", () => {
     expect(resetCreditSummary([status(20 * day), off])).toEqual({ tone: "neutral", label: "↻ Сбросы: 2" });
     expect(resetCreditSummary([status(10 * day), status(20 * day)])).toEqual({ tone: "soon", label: "⏳ Сброс скоро: 2" });
     expect(resetCreditSummary([status(hour), status(9 * day), off])).toEqual({ tone: "urgent", label: "🔥 Сброс скоро: 4" });
+  });
+});
+
+describe("saved Codex resets", () => {
+  const credit = (expiresAt: number | null) => ({ title: null, expiresAt });
+  const codex = (credits: ResetCredits["credits"], count: number, enabled = true) =>
+    ({ ...account(credits, count, enabled), provider: "codex" as const });
+
+  it("counts each available detail once, regardless of remaining, and caps the total", () => {
+    const credits = [credit(null), credit(now + 20 * day), { ...credit(null), remaining: 40 }];
+    expect(resetCreditStatus(codex(credits, 10), now)).toMatchObject({ count: 3, label: "↻ Сброс ×3" });
+    expect(resetCreditStatus(codex(credits, 2), now)).toMatchObject({ count: 2, label: "↻ Сброс ×2" });
+    expect(resetCreditStatus(codex(credits, 0), now)).toBeNull();
+  });
+
+  it("ignores expired details and uses only a known future expiry for urgency", () => {
+    const credits = [credit(now - 1), credit(now), credit(now + hour), credit(now + 10 * day), credit(null)];
+    expect(resetCreditStatus(codex(credits, 1), now)).toMatchObject({ count: 1, expiring: 1, label: "🔥 Сброс сгорит · 1 ч" });
+    expect(resetCreditStatus(codex(credits, 10), now)).toMatchObject({ count: 3, expiring: 2 });
+    expect(resetCreditStatus(codex(credits, 10, false), now)).toMatchObject({ count: 3, expiring: 0, tone: "neutral" });
+    expect(resetCreditStatus(codex(credits.slice(0, 2), 10), now)).toBeNull();
+  });
+
+  it("keeps an aggregate count when the API did not return details, not when it returned an empty list", () => {
+    expect(resetCreditStatus(codex(null, 2), now)).toMatchObject({ count: 2, expiring: 0, label: "↻ Сброс ×2" });
+    expect(resetCreditStatus(codex([], 2), now)).toBeNull();
   });
 });

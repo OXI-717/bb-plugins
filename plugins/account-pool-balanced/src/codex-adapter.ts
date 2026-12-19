@@ -262,6 +262,18 @@ const resetCountSchema = z.object({
   }).passthrough().nullish(),
 }).passthrough();
 
+function comparableResetUsage(payload: unknown): boolean {
+  const parsed = usageResponseSchema.safeParse(payload);
+  const rate = parsed.success ? parsed.data.rate_limit : null;
+  return !!rate && [rate.primary_window, rate.secondary_window].every(window => {
+    if (window === null) return true;
+    if (!window || (window.limit_window_seconds !== 18_000 && window.limit_window_seconds !== 604_800)) return false;
+    if (window.reset_at != null) return Number.isSafeInteger(window.reset_at) && window.reset_at > 0;
+    return window.reset_after_seconds != null && Number.isSafeInteger(window.reset_after_seconds) &&
+      window.reset_after_seconds > 0 && window.reset_after_seconds <= window.limit_window_seconds;
+  });
+}
+
 const resetCreditsResponseSchema = z.object({
   credits: z.array(z.object({
     status: z.string(),
@@ -461,6 +473,7 @@ export function createCodexAdapter(options: {
       );
       if (quota === null) throw new Error("Сервер вернул некорректные данные квот.");
       context.quotas.put({ ...quota, error: null });
+      context.observeCodexUsage?.(comparableResetUsage(payload) ? { ...quota, error: null } : null);
       const resetCount = resetCountSchema.safeParse(payload);
       const availableCount = resetCount.success ? resetCount.data.rate_limit_reset_credits?.available_count : undefined;
       if (availableCount !== undefined) {

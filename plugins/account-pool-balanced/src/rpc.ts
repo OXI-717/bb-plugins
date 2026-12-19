@@ -1,4 +1,5 @@
 import { modelRulesSchema } from "./model-rules.js";
+import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
 import {updateStartSchema, updateStatusSchema, type PoolUpdate} from './pool-update.js';
@@ -80,6 +81,7 @@ export type RemoteCodexInput = z.infer<typeof remoteInput>;
 export type RemoteCodexStatus = z.infer<typeof remoteStatus>;
 
 export const accountPoolRpcContract = defineRpcContract({
+  "codexResets.status": { input: z.null(), output: codexResetStatusSchema },
   "remoteCodex.set": { input: remoteInput, output: z.null() },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
   "update.status": {input:z.null(), output:updateStatusSchema},
@@ -290,9 +292,11 @@ export function createRpcHandlers(
   nativeOwner?: NativeOwnerActions,
   telemetry?:Telemetry,
   remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
+  codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
+    "codexResets.status": () => codexResetStatus(),
     "remoteCodex.set": input => {
       if (!remote) throw Error("Remote mode disabled.");
       return remote.save(input);

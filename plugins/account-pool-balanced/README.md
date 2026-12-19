@@ -32,6 +32,35 @@ Cursor keeps its last quota observation during a refresh without extending
 its lifetime or billing cycle. A failed usage check revokes the proof.
 Optional plan metadata is independent of the usage result.
 
+## Public Codex resets
+
+The monitor is off by default. To opt in, set `BB_POOL_CODEX_RESET_MONITOR=1`
+in the Pooler **server** environment and restart it. Remove the setting to
+disable the monitor. Each enabled server polls `codex-resets.com` once at
+startup and then every five minutes. The request is separate from provider
+traffic and contains no account information, cookies, or provider credentials.
+
+The read-only `codexResets.status` RPC returns only the cached public metadata.
+An announcement is not an executed reset, even after its scheduled time.
+`latestReset` is confirmed by the external tracker, not by an account usage check
+or OpenAI directly. On fetch failure or expiry, the last observation is marked
+stale rather than offered as fresh evidence. The monitor never changes account
+`resetAt`, credits, routing, or VPN settings, and does not launch tasks.
+
+`GET /codex/reset-signal` (relative to the Pooler HTTP base) requires a
+project-bound `autopilot` client token. `preparation` is an announcement only.
+`ready` requires a new regular reset ID and fresh direct usage reports showing
+an early drop in the same quota window on an account currently available to the
+client's project. Historical IDs, banked credits, routine window expiry and
+unavailable evidence do not qualify. The response has no account identifiers.
+Readiness is not a reservation. A future queue consumer must enforce
+`validUntil`, recheck admission and insert the stable `key` atomically with
+its job to deduplicate across restarts. Pooler does not enqueue jobs.
+
+The Codex settings show the public status above the local account rows.
+Each row’s saved-reset badge uses that account’s reported credits only;
+one available Codex credit detail counts as one unit, up to the reported total.
+
 ## Provider weekly defaults
 
 In **Общие недельные правила** choose Codex or Claude, then edit the shared
