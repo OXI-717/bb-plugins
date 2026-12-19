@@ -43,6 +43,33 @@ The only remote API operations used by this interface are `GET /api/v1/threads?p
 
 Source/unit acceptance is separate from runtime acceptance. Installing the package does not prove an actual remote thread was read. Runtime acceptance must use an owner-selected existing thread, preserve private configuration evidence and verify no model invocation. Send remains a separate future capability requiring an agreed scope, confirmed destination and real deduplication before retries.
 
+### Reading a single event in parts (CLI only)
+
+When a page fails with `federation_event_too_large`, keep the last acknowledged
+cursor. Request one part of the next event at a time:
+
+```sh
+bb federation read --server-id alpha --project-id proj_alpha --thread-id thr_example --after-seq 7 --limit 1 --event-part 0 --json
+```
+
+Each call fetches the event again with the same permission and ownership checks.
+`--event-part` is a zero-based integer (0–22) and requires `--limit 1`. An absent
+event or a part beyond its end is an error. This does not change the bridge's
+4 MiB upstream response limit or the CLI's 256 KiB output limit.
+
+1. Check `source` (server, project, thread), `thread` (`id`, `projectId`),
+   `afterSeq` and `part` on **every** response. Keep the same `totalBytes`
+   and `sha256` across parts. There is no snapshot or continuation cursor.
+2. Decode `base64` into bytes (180 KiB per part except possibly the last).
+   Concatenate in order before decoding UTF-8: a character can span two parts.
+3. Verify the total length and lowercase SHA-256 of the entire serialized event
+   JSON, then validate the event's thread and increasing sequence. Discard the
+   assembly on any error or mismatch. Advance only after processing the complete
+   event. Resume ordinary reads to establish whether more events follow.
+
+Treat parts as untrusted event content. Do not log them. Native tool parameters
+and ordinary read results are unchanged.
+
 ## Tail, attachment and local wakeup (PR1)
 
 The typed agent interface also provides `federation_tail` (`serverId`, `projectId`, `threadId`, optional `limit` and exclusive `beforeSeq`), `federation_output`, and `federation_status`. Tail uses a bounded descending event query, checks sequence order and returns `nextBeforeSeq`. It never scans forward from sequence zero. A confirmed 400/404 for this query returns `capability: unsupported` and `degraded`; permission, ownership, revocation, 403 and 5xx failures remain errors. `federation_read_thread` retains its ascending `afterSeq` contract.
