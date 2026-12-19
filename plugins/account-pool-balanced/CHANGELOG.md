@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.144
+
+- An optional monitor shows public Codex reset announcements separately from each account's saved reset credits. It is off by default and does not change routing or start jobs (#437).
+- Authorized project clients can check `GET /codex/reset-signal`. An announcement alone is not enough for `ready`: a new regular reset must coincide with fresh usage reports showing an early drop within the same quota window on an eligible account (#437).
+
 ## 0.4.143
 
 - The account list shows available Claude reset credits and highlights those nearing expiry. The shared route picker hides generated account proxies while keeping the current selection visible (#425, #426).

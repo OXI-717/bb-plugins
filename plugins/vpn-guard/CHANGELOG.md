@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.37
+
+- For enforced direct dispatch, Guard now checks the target with `hosts.get` instead of waiting for the host list. Dispatch waits unless the exact target is active and connected. A transient wait triggers one quick queue recheck (#436).
+- Concurrent VPN checks for the same machine and policy share a pending `readState` call. Each check keeps its own deadline and verifies freshness independently. Status polling skips disconnected machines (#436).
+
 ## 0.1.36
 
 - Native AGY V4 checks now look up the executor directly with `hosts.get`. Concurrent checks for the same machine and policy can share a pending lookup. Only a recognized transport failure without a server response allows a fallback to `hosts.list` within the original deadline (#432).

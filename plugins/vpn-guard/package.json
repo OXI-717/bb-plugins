@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-vpn-guard",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "type": "module",
   "engines": {
     "bb": ">=0.46",
