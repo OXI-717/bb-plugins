@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {cliCommand,defineCli,PluginCliError,type BbPluginApi} from '@get-bb/plugin-sdk';
 import {allowsAgentRead, type RemoteConfig} from './configuration.ts';
@@ -8,6 +9,9 @@ export const listSchema=z.object({...scope,limit:count,offset:z.number().int().m
 export const readSchema=z.object({...scope,threadId:z.string().regex(/^thr_[a-z0-9]+$/),limit:count,afterSeq:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0)}).strict();
 export const tailSchema=z.object({...scope,threadId:z.string().regex(/^thr_[a-z0-9]+$/),limit:count,beforeSeq:z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional()}).strict();
 export const OUTPUT_LIMIT=256*1024;
+// Base64 expands 180 KiB to 240 KiB, leaving room for the scoped envelope.
+const PART_BYTES=180*1024,MAX_EVENT_BYTES=4*1024*1024;
+const LAST_PART=Math.ceil(MAX_EVENT_BYTES/PART_BYTES)-1;
 export class ReadError extends Error{readonly code:string;constructor(code:string,message:string){super(message);this.code=code;}}
 export class RemoteHttpError extends Error{readonly status:number;readonly path:string;constructor(status:number,path:string){super(`Remote API ${status}`);this.status=status;this.path=path;}}
 type Dependencies={
@@ -55,8 +59,12 @@ export function createAgentReads(deps:Dependencies){
    if(bytes(result)>OUTPUT_LIMIT)throw new ReadError('federation_read_limit','Page exceeds the output limit; use a smaller limit.');
    return result;
   },
-  async read(input:unknown,signal?:AbortSignal){
-   const args=readSchema.parse(input),c=await select(args.serverId,args.projectId);
+  async read(input:unknown,signal?:AbortSignal,eventPart?:number){
+   const args=readSchema.parse(input);
+   if(eventPart!==undefined&&(args.limit!==1||!Number.isSafeInteger(eventPart)||eventPart<0||eventPart>LAST_PART)){
+    throw new ReadError('federation_read_parameters','Event parts require limit 1 and a valid part index.');
+   }
+   const c=await select(args.serverId,args.projectId);
    await member(c,args.threadId,signal);
    const query=new URLSearchParams({afterSeq:String(args.afterSeq),limit:String(args.limit),order:'asc'});
    const events=await get(c,`/api/v1/threads/${args.threadId}/events?${query}`,signal);
@@ -69,6 +77,21 @@ export function createAgentReads(deps:Dependencies){
    // Revalidate after the event GET as well: do not return content after a move
    // or after primary ownership/capability changes while the request was pending.
    const thread=await member(c,args.threadId,signal);
+   if(eventPart!==undefined){
+    // Never cache a page across calls. A part is not an acknowledgement of its event.
+    if(events.length!==1)throw new ReadError('federation_read_response','No event at the requested cursor.');
+    const raw=Buffer.from(JSON.stringify(events[0]),'utf8'),start=eventPart*PART_BYTES;
+    if(raw.length>MAX_EVENT_BYTES)throw new ReadError('federation_read_limit','Event exceeds the part transfer limit.');
+    if(start>=raw.length)throw new ReadError('federation_read_parameters','Part is outside the event.');
+    const result={
+     source:source(c,args.threadId),thread:{id:thread.id,projectId:thread.projectId},
+     afterSeq:args.afterSeq,part:eventPart,totalBytes:raw.length,
+     sha256:createHash('sha256').update(raw).digest('hex'),
+     base64:raw.subarray(start,start+PART_BYTES).toString('base64'),
+    };
+    if(bytes(result)>OUTPUT_LIMIT)throw new ReadError('federation_read_limit','Part exceeds the output limit.');
+    await current(c,signal);return result;
+   }
    const result={source:source(c,args.threadId),thread:brief(thread),events:[] as any[],nextAfterSeq:args.afterSeq,mayHaveMore:events.length===args.limit};
    for(const event of events){
     result.events.push(event);const last=result.nextAfterSeq;result.nextAfterSeq=event.seq;
@@ -152,7 +175,15 @@ export function registerAgentReads(bb:BbPluginApi,reads:ReturnType<typeof create
  bb.cli.register(defineCli({name:'federation',summary:'List and read explicitly permitted remote BB sessions; never send or start a model',commands:{
   servers:cliCommand({summary:'Discover remote projects with agent read permission',options:{json:pagination.json},async run(_input,ctx){return {exitCode:0,stdout:await invoke(()=>reads.servers(ctx.signal))};}}),
   list:cliCommand({summary:'List threads in one explicitly selected remote project',options:{...ids,...pagination,offset:{type:'integer',min:0,max:1000000,default:0,description:'Pagination offset'},archived:{type:'boolean',description:'List archived threads'}},async run({options:o},ctx){return {exitCode:0,stdout:await invoke(()=>reads.list({serverId:o['server-id'],projectId:o['project-id'],limit:o.limit,offset:o.offset,archived:o.archived},ctx.signal))};}}),
-  read:cliCommand({summary:'Read a page of saved raw events from one remote thread',options:{...ids,...pagination,'thread-id':{type:'string',required:true,description:'Explicit remote thread ID'},'after-seq':{type:'integer',min:0,max:Number.MAX_SAFE_INTEGER,default:0,description:'Return events after this sequence; use nextAfterSeq to continue'}},async run({options:o},ctx){return {exitCode:0,stdout:await invoke(()=>reads.read({serverId:o['server-id'],projectId:o['project-id'],threadId:o['thread-id'],limit:o.limit,afterSeq:o['after-seq']},ctx.signal))};}}),
+  read:cliCommand({summary:'Read a page of saved raw events from one remote thread',options:{
+   ...ids,...pagination,
+   'thread-id':{type:'string',required:true,description:'Explicit remote thread ID'},
+   'after-seq':{type:'integer',min:0,max:Number.MAX_SAFE_INTEGER,default:0,description:'Return events after this sequence; use nextAfterSeq to continue'},
+   'event-part':{type:'integer',min:0,max:LAST_PART,description:'Read one zero-based binary part of the next event (requires --limit 1)'},
+  },async run({options:o},ctx){
+   const input={serverId:o['server-id'],projectId:o['project-id'],threadId:o['thread-id'],limit:o.limit,afterSeq:o['after-seq']};
+   return {exitCode:0,stdout:await invoke(()=>reads.read(input,ctx.signal,o['event-part']))};
+  }}),
  }}));
  const tools=[
   {name:'federation_servers',description:'Discover configured remote BB projects with explicit agent read permission.',parameters:z.object({}).strict(),execute:(_:unknown,ctx:{signal:AbortSignal})=>reads.servers(ctx.signal)},
