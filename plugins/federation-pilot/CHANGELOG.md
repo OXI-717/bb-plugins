@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17
+
+The read CLI can now return the next saved event in bounded parts with `--limit 1 --event-part INDEX`. Readers can verify and reassemble a large event before advancing their position. Ordinary reads are unchanged.
+
 ## 0.2.16
 
 Federated machine lists and detail views now supply null OS metadata when an older peer omits it. This prevents the BB 0.52 sidebar and Settings from crashing while rendering machine icons.
