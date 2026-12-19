@@ -116,9 +116,11 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
 
 it('uses one capability policy for RPC input validation, reads and writes with no prototype dispatch', async () => {
   const { access, key } = await setup();
-  const handlers = handlerFixture(), invoke = managementInvoke(access, handlers);
+  const resetStatus = { source: 'codex-resets.com', state: 'disabled' } as const;
+  const handlers = handlerFixture({ 'codexResets.status': () => resetStatus }), invoke = managementInvoke(access, handlers);
   const read = access.unlock(key, 'read'), manage = access.unlock(key);
   await expect(invoke(read.token, 'account.list', null)).resolves.toEqual([]);
+  await expect(invoke(read.token, 'codexResets.status', null)).resolves.toEqual(resetStatus);
   const input = { id: '11111111-1111-4111-8111-111111111111' };
   await expect(invoke(read.token, 'account.disable', input)).rejects.toThrow(PoolManagementLocked);
   expect(handlers['account.disable']).not.toHaveBeenCalled();

@@ -8,7 +8,40 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAccountPoolPlugin } from './server.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+it.each([undefined, "true", "1"])("gates public Codex reset polling on the server opt-in %s", async (setting) => {
+  vi.stubEnv("BB_POOL_CODEX_RESET_MONITOR", setting);
+  const dataDir = await fs.mkdtemp(path.join(tmpdir(), "codex-reset-monitor-"));
+  cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const host = createFakePluginHost({ pluginId: "pool-test", dataDir, sdk: { hosts: { list: async () => [] } } });
+  cleanups.push(() => host.harness.lifecycle.dispose());
+  const providerFetch = vi.fn<typeof fetch>().mockRejectedValue(Error("Unexpected provider request"));
+  const now = Date.parse("2030-01-02T03:04:05.000Z");
+  const publicFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    meta: { api_version: "v1", generated_at: new Date(now).toISOString() },
+    data: { scheduled_reset: null, latest_reset: null, active_watch: null, stats: {} },
+  }));
+  await createAccountPoolPlugin({ fetch: providerFetch, codexResetFetch: publicFetch, now: () => now })(host.bb);
+  const { callRpc, runService } = host.harness.behavior;
+  await expect(callRpc("codexResets.status", { projectId: "other" })).rejects.toThrow();
+  await expect(callRpc("codexResets.status", null)).resolves.toEqual({ source: "codex-resets.com", state: setting === "1" ? "unknown" : "disabled" });
+  expect(publicFetch).not.toHaveBeenCalled();
+  if (setting === "1") {
+    const service = runService("codex-reset-monitor");
+    cleanups.push(async () => { service.controller.abort(); await service.done; });
+    const data = { checkedAt: new Date(now).toISOString(), generatedAt: new Date(now).toISOString(), latestReset: null, scheduledReset: null };
+    await vi.waitFor(async () => expect(await callRpc("codexResets.status", null)).toEqual({ source: "codex-resets.com", state: "fresh", data }));
+    await callRpc("codexResets.status", null);
+    expect(publicFetch).toHaveBeenCalledTimes(1);
+  } else {
+    expect(() => runService("codex-reset-monitor")).toThrow();
+  }
+  expect(providerFetch).not.toHaveBeenCalled();
+});
 
 it('keeps owner RPCs available while CLI and delegated management remain guarded', async () => {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'management-server-'));

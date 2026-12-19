@@ -32,6 +32,21 @@ Cursor keeps its last quota observation during a refresh without extending
 its lifetime or billing cycle. A failed usage check revokes the proof.
 Optional plan metadata is independent of the usage result.
 
+## Public Codex resets
+
+The monitor is off by default. To opt in, set `BB_POOL_CODEX_RESET_MONITOR=1`
+in the Pooler **server** environment and restart it. Remove the setting to
+disable the monitor. Each enabled server polls `codex-resets.com` once at
+startup and then every eight minutes. The request is separate from provider
+traffic and contains no account information, cookies, or provider credentials.
+
+The read-only `codexResets.status` RPC returns only the cached public metadata.
+An announcement is not an executed reset, even after its scheduled time.
+`latestReset` is confirmed by the external tracker, not by an account usage check
+or OpenAI directly. On fetch failure or expiry, the last observation is marked
+stale rather than offered as fresh evidence. The monitor never changes account
+`resetAt`, credits, routing, or VPN settings, and does not launch tasks.
+
 ## Provider weekly defaults
 
 In **Общие недельные правила** choose Codex or Claude, then edit the shared
