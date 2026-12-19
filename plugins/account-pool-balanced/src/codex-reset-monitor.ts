@@ -1,9 +1,7 @@
 import { z } from "zod";
-import { codexResetIdSchema, codexResetKindSchema, codexResetSource, type CodexResetObservation, type CodexResetStatus } from "./codex-reset-wire.js";
+import { CODEX_RESET_FRESH_MS, CODEX_RESET_POLL_MS, codexResetIdSchema, codexResetKindSchema, codexResetSource, type CodexResetObservation, type CodexResetStatus } from "./codex-reset-wire.js";
 
 const STATUS_URL = "https://codex-resets.com/api/v1/status";
-const INTERVAL_MS = 8 * 60_000;
-const FRESH_FOR_MS = 2 * INTERVAL_MS;
 const CLOCK_SKEW_MS = 60_000;
 const TIMEOUT_MS = 4_000;
 const MAX_BYTES = 64 * 1024;
@@ -39,7 +37,7 @@ function safeEvent(input: z.output<typeof event>) {
 
 function isFresh(timestamp: string, now: number): boolean {
   const age = now - Date.parse(timestamp);
-  return age >= -CLOCK_SKEW_MS && age < FRESH_FOR_MS;
+  return age >= -CLOCK_SKEW_MS && age < CODEX_RESET_FRESH_MS;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -73,7 +71,8 @@ export class CodexResetMonitor {
   private failed = false;
   private running = false;
 
-  constructor(private readonly enabled: boolean, private readonly send: typeof fetch = globalThis.fetch, private readonly now = Date.now) {}
+  constructor(private readonly enabled: boolean, private readonly send: typeof fetch = globalThis.fetch,
+    private readonly now = Date.now, private readonly onStatus?: (data: CodexResetObservation | null) => void) {}
 
   snapshot(): CodexResetStatus {
     const source = codexResetSource;
@@ -95,7 +94,7 @@ export class CodexResetMonitor {
     };
     try {
       await new Promise<void>(resolve => {
-        const timer = setInterval(poll, INTERVAL_MS);
+        const timer = setInterval(poll, CODEX_RESET_POLL_MS);
         timer.unref();
         signal.addEventListener("abort", () => { clearInterval(timer); resolve(); }, { once: true });
         poll();
@@ -104,6 +103,7 @@ export class CodexResetMonitor {
     } finally {
       this.running = false;
       this.failed = true;
+      this.onStatus?.(null);
     }
   }
 
@@ -128,8 +128,10 @@ export class CodexResetMonitor {
         scheduledReset: data.scheduled_reset && { ...safeEvent(data.scheduled_reset), scheduledFor: data.scheduled_reset.scheduled_for },
       };
       this.failed = false;
+      this.onStatus?.(this.lastKnown);
     } catch {
       this.failed = true;
+      this.onStatus?.(null);
     } finally {
       clearTimeout(timeout);
     }

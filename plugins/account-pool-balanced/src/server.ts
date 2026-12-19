@@ -1,6 +1,7 @@
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
+import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
@@ -196,7 +197,6 @@ export function createAccountPoolPlugin(
     await accounts.initialize();
     const now = options.now ?? Date.now;
     const monitorCodexResets = process.env.BB_POOL_CODEX_RESET_MONITOR === "1";
-    const codexResetMonitor = new CodexResetMonitor(monitorCodexResets, options.codexResetFetch, now);
     const management = new ManagementAccess(path.join(secretDir, 'management'), now);
     await management.initialize().catch(() => bb.log.warn('Management access is unavailable; account administration remains locked.'));
     bb.onDispose(() => management.close());
@@ -307,6 +307,8 @@ export function createAccountPoolPlugin(
     };
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
+    const resetSignals = monitorCodexResets ? new CodexResetSignals(db, now) : undefined;
+    const codexResetMonitor = new CodexResetMonitor(monitorCodexResets, options.codexResetFetch, now, data => resetSignals?.publicStatus(data));
     const readNativeQuota=db.prepare<[],{state_json:string}>(
       'SELECT state_json FROM pool_native_quota_state WHERE id = 1',
     );
@@ -445,6 +447,7 @@ export function createAccountPoolPlugin(
     };
     const hub = createHub({
       maintenance,
+      codexResetSignals: resetSignals,
       accountRoute:(accountId,sessionKey)=>egress.acquire(accountId,sessionKey),
       manualRouteAccount:sessionKey=>manualSelection.get(sessionKey),
       allowsReserve:sessionKey=>manualSelection.allowsReserve(sessionKey),
@@ -1130,6 +1133,9 @@ export function createAccountPoolPlugin(
       try {return await hub.codexBudget(context.req.raw, await routing.isProviderEnabled("codex"), threadId => routing.isBypassed(threadId));}
       catch {return budgetUnavailable();}
     }, { auth: "none" });
+    bb.http.route("GET", "/codex/reset-signal", context => hub.codexResetSignal(context.req.raw,
+      () => codexResetMonitor.snapshot(), () => remote === null ? routing.isProviderEnabled("codex") : Promise.resolve(false),
+      threadId => routing.isBypassed(threadId), accountId => egress.currentUsageRoute(accountId)), { auth: "none" });
     bb.http.route("GET", "/budget/zai", async context => {
       try {return await hub.zaiBudget(context.req.raw,await routing.isProviderEnabled('zai'),threadId=>routing.isBypassed(threadId));}
       catch {return budgetUnavailable();}

@@ -255,6 +255,16 @@ export class AccountEgress {
     this.lastCleanup=now;
   });}
   snapshot(){return structuredClone(this.state);}
+
+  async currentUsageRoute(accountId: string): Promise<string | null> {
+    const ref = this.state.bindings[accountId];
+    if (!ref) return "";
+    const host = await this.hostId();
+    const current = this.state.bindings[accountId];
+    if (current?.id !== ref.id || current.version !== ref.version) return null;
+    const profile = this.state.profiles.find(item => item.id === ref.id && item.version === ref.version);
+    return profile?.hostIds.includes(host) ? JSON.stringify([ref.id, ref.version]) : null;
+  }
   displaySnapshot() {
     return {...this.snapshot(), displayNames: {...this.displayNames}};
   }

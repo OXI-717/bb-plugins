@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
 
 const now = Date.parse("2030-01-02T03:04:05.000Z");
-const interval = 8 * 60_000;
+const interval = 5 * 60_000;
 const limit = 64 * 1024;
 const statusUrl = "https://codex-resets.com/api/v1/status";
 

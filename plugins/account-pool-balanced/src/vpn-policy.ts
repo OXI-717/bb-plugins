@@ -93,18 +93,18 @@ export function createVpnPolicy(
       if(route==='direct') return;
       await assertEvidence(provider);
     },
-    async assert(provider: PoolProvider, observeGuard?:(result:GuardObservation)=>void) {
+    async assert(provider: PoolProvider, observeGuard?:(result:GuardObservation)=>void, remember = true) {
       if(settings().vpnGuardEnabled && requiresGuardCheck(provider)) {
         const started=performance.now();let outcome:GuardObservation['outcome']='unavailable';
         let direct=false;
         try {
           if(!guardCheck)throw new GuardRequiredError(provider,true);
           direct=await guardCheck(provider)==='direct';outcome=direct?'direct':'allowed';
-          lastGuardRoute.set(provider,direct?'direct':'allowed');
+          if (remember) lastGuardRoute.set(provider,direct?'direct':'allowed');
         }catch(error){
           if(error instanceof GuardRequiredError)outcome=error.code==='VPN_GUARD_BLOCKED'?'blocked':error.failureReason??'unavailable';
           // Only an unanswered read keeps the previous answer; any decision replaces it.
-          if(!(error instanceof GuardRequiredError)||!(error.code==='VPN_GUARD_UNAVAILABLE'&&(error.failureReason==='timeout'||error.failureReason==='rpc_failed')))lastGuardRoute.delete(provider);
+          if(remember&&(!(error instanceof GuardRequiredError)||!(error.code==='VPN_GUARD_UNAVAILABLE'&&(error.failureReason==='timeout'||error.failureReason==='rpc_failed'))))lastGuardRoute.delete(provider);
           throw error;
         }finally{try{observeGuard?.({durationMs:Math.max(0,performance.now()-started),outcome});}catch{/* telemetry cannot affect admission */}}
         if(direct)return;

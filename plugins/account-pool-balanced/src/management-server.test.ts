@@ -6,17 +6,26 @@ import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import ts from 'typescript';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAccountPoolPlugin } from './server.js';
+import { createAccountPoolPlugin as createManagedTestPool } from './management-test-fixture.js';
+import { AccountStore, QuotaStore } from './store.js';
+import { codexResetSignalSchema, CODEX_RESET_POLL_MS } from './codex-reset-wire.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.useRealTimers();
 });
+
+async function resetTestDirectory() {
+  const dataDir = await fs.mkdtemp(path.join(tmpdir(), "codex-reset-monitor-"));
+  cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
+  return dataDir;
+}
 
 it.each([undefined, "true", "1"])("gates public Codex reset polling on the server opt-in %s", async (setting) => {
   vi.stubEnv("BB_POOL_CODEX_RESET_MONITOR", setting);
-  const dataDir = await fs.mkdtemp(path.join(tmpdir(), "codex-reset-monitor-"));
-  cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const dataDir = await resetTestDirectory();
   const host = createFakePluginHost({ pluginId: "pool-test", dataDir, sdk: { hosts: { list: async () => [] } } });
   cleanups.push(() => host.harness.lifecycle.dispose());
   const providerFetch = vi.fn<typeof fetch>().mockRejectedValue(Error("Unexpected provider request"));
@@ -42,6 +51,114 @@ it.each([undefined, "true", "1"])("gates public Codex reset polling on the serve
   }
   expect(providerFetch).not.toHaveBeenCalled();
 });
+
+it('exposes local reset readiness only to the admitted project, without triggering provider work', async () => {
+  vi.stubEnv('BB_POOL_CODEX_RESET_MONITOR', '1');
+  const dataDir = await resetTestDirectory();
+  const host = createFakePluginHost({ pluginId: 'account-pool-balanced', dataDir, sdk: {
+    hosts: { list: async () => [{ id: 'fixture-host', name: 'Fixture' }] },
+    system: { providerStates: async () => ({ providers: [] }) },
+  } });
+  cleanups.push(() => host.harness.lifecycle.dispose());
+  const start = Date.parse('2030-01-02T03:04:05.000Z');
+  const iso = (time: number) => new Date(time).toISOString();
+  let clock = start;
+  let spend = 65;
+  let windowLength = 604_800;
+  let publicAvailable = true;
+  const event = { id: 'reset-fixture', reset_type: 'regular', announced_at: iso(start), text: 'Fixture announcement',
+    source: { type: 'x_post', author: 'thsottiaux', url: 'https://example.invalid/fixture' } };
+  const publicFetch = vi.fn<typeof fetch>(async () => publicAvailable ? Response.json({
+    meta: { api_version: 'v1', generated_at: iso(clock) },
+    data: { scheduled_reset: clock === start ? { ...event, scheduled_for: iso(start + 180_000), status: 'scheduled' } : null,
+      latest_reset: clock > start ? event : null, active_watch: null, stats: {} },
+  }) : new Response(null, { status: 503 }));
+  const usageUrl = 'https://provider.example.invalid/usage';
+  const upstream = vi.fn<typeof fetch>(async input => {
+    if (String(input) !== usageUrl) throw Error('Unexpected provider request');
+    return Response.json({ rate_limit: { allowed: true, limit_reached: false, secondary_window: null,
+      primary_window: { used_percent: spend, limit_window_seconds: windowLength, reset_at: (start + 86_400_000) / 1000 } } });
+  });
+  await host.bb.storage.kv.set('config', { vpnOnlyProviders: [], vpnPolicyVersion: 2 });
+  await createManagedTestPool({ codexResetFetch: publicFetch, fetch: upstream, fetchIpv4: upstream,
+    codexUsageUrl: usageUrl, now: () => clock })(host.bb);
+  const { callRpc, runService, runCli, fetchHttp } = host.harness.behavior;
+  const hub = runService('hub');
+  cleanups.push(async () => { hub.controller.abort(); await hub.done; });
+  await new Promise(resolve => setImmediate(resolve));
+  const accounts = new AccountStore(host.bb.storage.kv, path.join(dataDir, 'plugins', host.bb.pluginId, 'secrets', 'accounts'));
+  const account = await accounts.add({ provider: 'codex', kind: 'oauth', label: 'Fixture account', email: null, accountUuid: null,
+    codexAccountId: 'provider-fixture', subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100,
+    projects: { onlySelected: true, rules: [{ projectId: 'own-project', role: 'inherit' }] },
+  }, { kind: 'oauth', accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh', expiresAt: start + 3_600_000 });
+  const issue = async (label: string, project: string, purpose: boolean) => {
+    const file = path.join(dataDir, label + '.token');
+    const result = await runCli(['client', 'add', label, '--project', project, ...(purpose ? ['--purpose', 'autopilot'] : []), '--output', file]);
+    expect(result.exitCode).toBe(0);
+    return (await fs.readFile(file, 'utf8')).trim();
+  };
+  const owner = await issue('fixture-worker', 'own-project', true);
+  const foreign = await issue('fixture-foreign', 'other-project', true);
+  const general = await issue('fixture-general', 'own-project', false);
+  const read = (token = owner, query = '') => fetchHttp('GET', '/codex/reset-signal' + query, {
+    headers: { authorization: `Bearer ${token}`, 'x-project-id': 'own-project' },
+  });
+  const status = async (token = owner) => {
+    const response = await read(token);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    return codexResetSignalSchema.parse(await response.json());
+  };
+  const refresh = () => callRpc('account.refreshUsage', { accountId: account.id });
+
+  expect((await read('invalid')).status).toBe(401);
+  expect((await read(general)).status).toBe(403);
+  expect((await read(owner, '?projectId=other-project')).status).toBe(403);
+  expect(await status()).toMatchObject({ preparation: null, ready: null });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const monitor = runService('codex-reset-monitor');
+  cleanups.push(async () => { monitor.controller.abort(); await monitor.done; });
+  await vi.waitFor(async () => expect(await status()).toMatchObject({ preparation: { id: 'reset-fixture' }, ready: null }));
+  await refresh();
+  clock = start + CODEX_RESET_POLL_MS;
+  await vi.advanceTimersByTimeAsync(CODEX_RESET_POLL_MS);
+  expect(await status()).toMatchObject({ preparation: null, ready: null });
+  clock += 1_000;
+  spend = 0;
+  await refresh();
+  expect(await status()).toMatchObject({ ready: null });
+  await callRpc('account.setAutopilotAllowed', { accountId: account.id, allowed: true, expectedAllowed: false });
+  const proven = await status();
+  expect(proven).toEqual({ schema: 'bb-account-pool/codex-reset-signal/1', preparation: null, ready: {
+    eventId: 'reset-fixture', key: 'codex-resets.com/v1/reset-fixture', provedAt: iso(clock), validUntil: iso(clock + 300_000),
+  } });
+  expect(await status(foreign)).toMatchObject({ ready: null });
+  await callRpc('routing.set', { provider: 'codex', enabled: false });
+  expect(await status()).toMatchObject({ ready: null });
+  await callRpc('routing.set', { provider: 'codex', enabled: true });
+  await callRpc('config.set', { vpnGuardEnabled: true });
+  expect(await status()).toMatchObject({ ready: null });
+  await callRpc('config.set', { vpnGuardEnabled: false });
+  const quotas = new QuotaStore(host.bb.storage.database(), () => clock);
+  quotas.put({ ...quotas.get(account.id), heldUntil: clock + 1_000 });
+  expect(await status()).toMatchObject({ ready: null });
+  clock += 1_000;
+  quotas.put({ ...quotas.get(account.id), heldUntil: null });
+  expect(await status()).toEqual(proven);
+  expect(upstream).toHaveBeenCalledTimes(2);
+  expect(publicFetch).toHaveBeenCalledTimes(2);
+
+  windowLength += 1;
+  clock += 1_000;
+  await refresh();
+  expect(await status()).toMatchObject({ ready: null });
+  publicAvailable = false;
+  clock = start + 2 * CODEX_RESET_POLL_MS;
+  await vi.advanceTimersByTimeAsync(CODEX_RESET_POLL_MS);
+  expect(await status()).toMatchObject({ preparation: null, ready: null });
+  expect(upstream).toHaveBeenCalledTimes(3);
+  expect(publicFetch).toHaveBeenCalledTimes(3);
+}, 20_000);
 
 it('keeps owner RPCs available while CLI and delegated management remain guarded', async () => {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'management-server-'));

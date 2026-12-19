@@ -14,6 +14,8 @@ import { observeCodexQuotaHeaders } from './codex-quota-observation.js';
 import { zaiBudgetQuota, ZAI_BUDGET_MAX_AGE_MS } from './zai-budget.js';
 import { upstreamContentType, RequestJournal, newTrace, observationSchema, type Trace, type Observation } from "./request-journal.js";
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
+import type { CodexResetSignals } from "./codex-reset-signals.js";
+import type { CodexResetSignal, CodexResetStatus } from "./codex-reset-wire.js";
 import { NetworkFlights } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
 import { AccountAuthorizationRequiredError, mountedPathSuffix } from "./provider-adapter.js";
@@ -130,6 +132,7 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 
 interface HubOptions {
   maintenance?: PoolMaintenance;
+  codexResetSignals?: CodexResetSignals;
   accountRoute?: (accountId:string,sessionKey?:string|null)=>Promise<AccountRoute>;
   allowsReserve?: (sessionKey:string)=>boolean;
   quotaRouteMatches?: AccountEgress["quotaRouteMatches"];
@@ -367,7 +370,7 @@ export class AccountPoolHub {
   }
 
   private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.some(value=>value===provider)||(settings.vpnGuardEnabled&&provider!=="kimi"&&provider!=="zai");}
-  async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void): Promise<void> { await this.vpn.assert(provider,observeGuard);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
+  async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void, remember = true): Promise<void> { await this.vpn.assert(provider,observeGuard,remember);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
 
   private admissionRefusal(): PoolMaintenanceError | Error | undefined {
     if (this.options.maintenance?.status().lease) return new PoolMaintenanceError();
@@ -538,7 +541,10 @@ export class AccountPoolHub {
     const background = accountId === undefined && !force && !reportErrors;
     await Promise.all(
       accounts.map((account) => this.refreshAccountUsage(account, force, background && account.provider === "cursor")
-        .catch((error: unknown) => { if (reportErrors) throw error; })),
+        .catch((error: unknown) => {
+          if (account.provider === "codex") this.options.codexResetSignals?.usage(account, "", null);
+          if (reportErrors) throw error;
+        })),
     );
   }
 
@@ -649,6 +655,13 @@ export class AccountPoolHub {
           report: event => this.options.onCursorQuota?.(event),
         } }),
         account,
+        ...(account.provider === "codex" && this.options.codexResetSignals && { observeCodexUsage: (quota: AccountQuota | null) => {
+          try {
+            route.assertCurrent?.();
+            const profile = route.profile;
+            this.options.codexResetSignals?.usage(account, profile ? JSON.stringify([profile.id, profile.version]) : "", quota);
+          } catch { this.options.codexResetSignals?.usage(account, "", null); }
+        } }),
         freshSecret: async (rejectedAccessToken) => {
           const secret = await this.freshSecret(account, adapter, rejectedAccessToken === undefined
             ? { kind: "normal" }
@@ -1661,6 +1674,57 @@ export class AccountPoolHub {
       ({ account, quota }) => freeTier || !isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now),
     );
     return { admitted, available, eligible };
+  }
+
+  async codexResetSignal(request: Request, status: () => CodexResetStatus, routing: () => Promise<boolean>,
+    bypassed: (threadId: string) => Promise<boolean>, route: (accountId: string) => Promise<string | null>): Promise<Response> {
+    const reply = (body: CodexResetSignal | { error: string }, statusCode = 200) =>
+      Response.json(body, { status: statusCode, headers: { "cache-control": "no-store" } });
+    try {
+      const token = this.requestToken(request);
+      const inspect = () => this.options.hubTokens.inspectContext?.(token);
+      const context = await inspect();
+      if (!context) return reply({ error: "Invalid pool token." }, 401);
+      const expected = new URL(request.url).searchParams.get("projectId");
+      if (!context.projectId || context.purpose !== "autopilot" || context.accountScope || (expected !== null && expected !== context.projectId)) {
+        return reply({ error: "A matching project-bound autopilot client is required." }, 403);
+      }
+      const projectId = context.projectId;
+      const read = () => this.options.codexResetSignals?.read(status());
+      const result = (ready: CodexResetSignal["ready"] = null) => reply({
+        schema: "bb-account-pool/codex-reset-signal/1", preparation: read()?.preparation ?? null, ready,
+      });
+      const evidence = read()?.proof;
+      if (!evidence || !this.modelAdmissionOpen() || !await routing() || (context.threadId && await bypassed(context.threadId))) return result();
+      try { await this.assertNetworkAllowed("codex", undefined, false); } catch { return result(); }
+      const eligible = (accounts: Account[]) => {
+        const now = this.options.now();
+        const limit = this.options.getSettings().maxConcurrentRequestsPerAccount;
+        return this.eligibleEntries("codex", projectId, accounts, "other", now, "autopilot").eligible.filter(({ account, quota }) =>
+          account.kind === "oauth" && !this.drainExhausted(account) && (quota.heldUntil === null || quota.heldUntil <= now) &&
+          (this.inFlightByAccount.get(account.id) ?? 0) < limit && codexBudgetQuota(quota, now).budgetReady);
+      };
+      const currentAccounts = await this.options.accounts.list();
+      const candidates = eligible(currentAccounts);
+      for (const { account } of candidates) {
+        const witness = evidence.accounts.find(candidate => candidate.id === account.id && candidate.codexAccountId === account.codexAccountId);
+        if (!witness) continue;
+        const secret = await this.options.accounts.readSecret(account.id).catch(() => null);
+        if (secret?.kind !== "oauth" || !secret.accessToken || secret.expiresAt === null || secret.expiresAt <= this.options.now() ||
+            await route(account.id) !== witness.route) continue;
+        const currentAccount = await this.options.accounts.get(account.id);
+        const currentContext = await inspect();
+        if (!currentContext) return reply({ error: "Invalid pool token." }, 401);
+        if (currentContext.projectId !== projectId || currentContext.purpose !== "autopilot" || currentContext.accountScope ||
+            currentContext.threadId !== context.threadId) return reply({ error: "A matching project-bound autopilot client is required." }, 403);
+        const current = read()?.proof;
+        const verified = current?.accounts.find(candidate => candidate.id === witness.id && candidate.codexAccountId === witness.codexAccountId && candidate.route === witness.route);
+        if (current?.key !== evidence.key || !verified || !this.modelAdmissionOpen() || currentAccount?.codexAccountId !== witness.codexAccountId ||
+            !eligible([currentAccount]).length) continue;
+        return result({ eventId: current.eventId, key: current.key, provedAt: new Date(verified.provedAt).toISOString(), validUntil: new Date(verified.validUntil).toISOString() });
+      }
+      return result();
+    } catch { return reply({ error: "Pool reset evidence unavailable." }, 503); }
   }
 
   /** Read-only, project-bound evidence. No selection, quota refresh, credential read or model request. */
@@ -2729,6 +2793,7 @@ export class AccountPoolHub {
 
 export function createHub(options: {
   maintenance?: PoolMaintenance;
+  codexResetSignals?: CodexResetSignals;
   accountRoute?: (accountId:string,sessionKey?:string|null)=>Promise<AccountRoute>;
   allowsReserve?: (sessionKey:string)=>boolean;
   quotaRouteMatches?: AccountEgress["quotaRouteMatches"];
@@ -2851,6 +2916,7 @@ export function createHub(options: {
   ]);
   return new AccountPoolHub({
     maintenance: options.maintenance,
+    codexResetSignals: options.codexResetSignals,
     nativeAgyManaged: options.nativeAgyManaged,
     route: options.route,
     accounts: options.accounts,
