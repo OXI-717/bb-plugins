@@ -13,6 +13,7 @@ it('settles an abandoned read that ignores cancellation and removes its lifetime
   const caller=new AbortController();
   const pending=flight.run('k',{generation:0,signal:caller.signal});
   expect(flight.inFlight()).toBe(1);
+  await Promise.resolve();
   caller.abort();
   await expect(pending).rejects.toMatchObject({name:'AbortError'});
   expect(seen[0]!.aborted).toBe(true);
@@ -21,6 +22,30 @@ it('settles an abandoned read that ignores cancellation and removes its lifetime
   const lifetimeAdds=add.mock.calls.filter(([type])=>type==='abort').map(([,listener])=>listener);
   const lifetimeRemoves=remove.mock.calls.filter(([type])=>type==='abort').map(([,listener])=>listener);
   for(const listener of lifetimeAdds)expect(lifetimeRemoves).toContain(listener);
+});
+
+it('keeps strict pending joins isolated by generation and removes a flight at underlying settlement',async()=>{
+  const reads:Array<{promise:Promise<number>;resolve:(value:number)=>void}>=[];
+  const flight=sharedFlight<string,number>(()=>{
+    let resolve!:(value:number)=>void;
+    const promise=new Promise<number>(done=>{resolve=done;});
+    reads.push({promise,resolve});
+    return promise;
+  },{extendDeadline:true,joinWindowMs:Infinity});
+  const earlier=flight.run('host',{generation:1});
+  const later=flight.run('host',{generation:2});
+  const joined=flight.run('host',{generation:1});
+  await Promise.resolve();
+  expect(reads).toHaveLength(2);
+  const fresh=reads[0]!.promise.then(()=>flight.run('host',{generation:1}));
+  reads[0]!.resolve(1);
+  reads[1]!.resolve(2);
+  expect(await earlier).toMatchObject({value:1,joined:false});
+  expect(await joined).toMatchObject({value:1,joined:true});
+  expect(await later).toMatchObject({value:2,joined:false});
+  expect(reads).toHaveLength(3);
+  reads[2]!.resolve(3);
+  expect(await fresh).toMatchObject({value:3,joined:false});
 });
 
 it('keeps each caller limit, settles on its own deadline and never retains a value',async()=>{
