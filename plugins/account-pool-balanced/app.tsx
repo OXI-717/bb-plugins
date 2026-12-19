@@ -2,6 +2,7 @@ import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {NativeAccountRow, NativeAccountSettings, nativePriority} from './native-account-settings';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
+import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
 import {AccountListRow, AccountRowStatus, QuotaEmpty, ResetCreditBadge, SettingsBadge} from './account-list-row';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './pool-update-panel';
 import type { NativeAccounts } from "./src/native-accounts.js";
@@ -1861,7 +1862,7 @@ function AccountPoolSettings() {
             }}>
           <SettingsSection
             title={provider.title}
-            resetSummary={resetCreditSummary(resets)}
+            resetSummary={provider.id === "claude" ? resetCreditSummary(resets) : null}
             description={remote ? "Подключение через внешний пул." : managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
               : `Активные допуски: ${nativeRows.reduce((sum, account) => sum + account.active, 0)}; в очереди: ${nativeRows.reduce((sum, account) => sum + account.queued, 0)}. Предел сеансов общий для каждой подписки.`
@@ -1894,6 +1895,7 @@ function AccountPoolSettings() {
               </div>
             }
           >
+            {provider.id === "codex" && status !== null && !remote && <CodexResetMonitorStatus />}
             {provider.id === "agy" && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить исполнителей: {nativeError}</p> : null}
             {remote ? <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} /> : nativeRows.length > 0 ? (
               <div className="divide-y divide-border">

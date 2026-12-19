@@ -8,7 +8,7 @@ type ResetStatus = ResetBadge & { enabled: boolean; count: number; expiring: num
 
 export function resetCreditStatus(account: ResetAccount, now: number): ResetStatus | null {
   const { provider, enabled, resetCredits } = account;
-  if (provider !== "claude" || !resetCredits?.availableCount) return null;
+  if ((provider !== "claude" && provider !== "codex") || !resetCredits?.availableCount) return null;
 
   // A cached grant can expire between observations. Count only live units,
   // never more than the reported total, and keep undated units out of urgency.
@@ -16,7 +16,8 @@ export function resetCreditStatus(account: ResetAccount, now: number): ResetStat
   let count = credits === null ? availableCount : 0;
   let expiring = 0;
   let nearest = Infinity;
-  for (const { remaining = 0, expiresAt } of credits ?? []) {
+  for (const { remaining: grantUnits, expiresAt } of credits ?? []) {
+    const remaining = provider === "codex" ? 1 : grantUnits ?? 0;
     if (remaining <= 0 || (expiresAt !== null && expiresAt <= now)) continue;
     count += remaining;
     if (expiresAt === null) continue;

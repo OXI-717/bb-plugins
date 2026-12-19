@@ -47,6 +47,10 @@ or OpenAI directly. On fetch failure or expiry, the last observation is marked
 stale rather than offered as fresh evidence. The monitor never changes account
 `resetAt`, credits, routing, or VPN settings, and does not launch tasks.
 
+The Codex settings show the public status above the local account rows.
+Each row’s saved-reset badge uses that account’s reported credits only;
+one available Codex credit detail counts as one unit, up to the reported total.
+
 ## Provider weekly defaults
 
 In **Общие недельные правила** choose Codex or Claude, then edit the shared
