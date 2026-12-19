@@ -1,6 +1,6 @@
 import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence,type HostState} from './remote-evidence.js';
 import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
-import {sharedFlight} from './shared-flight.js';
+import {SharedReadTimeoutError,sharedFlight} from './shared-flight.js';
 import {randomUUID} from 'node:crypto';
 import {AUTOMATION_FAILURE_CONFIRM_MS,automationStatusSchema,type AutomationStatus} from './automation-contract.js';
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
@@ -114,8 +114,17 @@ export default async function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({contract:hostContract});
   // In-flight sharing only: concurrent checks share one catalog read and one
   // evidence read per host. Completed results and decisions are never kept.
-  const catalog=admissionCatalog({list:args=>bb.sdk.hosts.list(args),get:args=>bb.sdk.hosts.get(args)},lifetime.signal);
-  const stateFlight=sharedFlight<string,HostState>((hostId,signal,timeoutMs)=>host.call('readState',null,{hostId,signal,timeoutMs:timeoutMs??10_000}),{lifetime:lifetime.signal});
+  let hookCalls=0,protectedHookCalls=0,hostsListTimeouts=0,metricsStartedAt=performance.now();
+  function flushDispatchMetrics(){
+    const now=performance.now();
+    const elapsedMs=Math.round(now-metricsStartedAt);
+    if(elapsedMs<60_000)return;
+    if(hookCalls||hostsListTimeouts)bb.log.debug(`VPN Guard dispatch metrics ${JSON.stringify({handler:'message.dispatch',elapsedMs,hookCalls,protectedHookCalls,hostsListTimeouts})}`);
+    metricsStartedAt=now;hookCalls=0;protectedHookCalls=0;hostsListTimeouts=0;
+  }
+  const catalog=admissionCatalog({list:args=>bb.sdk.hosts.list(args),get:args=>bb.sdk.hosts.get(args)},lifetime.signal,()=>{hostsListTimeouts++;});
+  const stateFlight=sharedFlight<string,HostState>((hostId,signal)=>host.call('readState',null,{hostId,signal,timeoutMs:10_000}),
+    {lifetime:lifetime.signal,extendDeadline:true,joinWindowMs:Infinity});
   const listHosts=(generation=policyVersion)=>catalog.list(generation);
   const rawConfig=await bb.storage.kv.get<unknown>(CONFIG);
   const loaded=configurationSchema.safeParse(rawConfig);
@@ -145,6 +154,33 @@ export default async function plugin(bb: BbPluginApi) {
   let recheckDirty=false;
   const dispatchWaiting=new Set<string>();
   const dispatchReasons=new Map<string,string>();
+  const directRetries=new Map<string,ReturnType<typeof setTimeout>|null>();
+  function clearDirectRetry(hostId:string){
+    const timer=directRetries.get(hostId);
+    if(timer!=null)clearTimeout(timer);
+    directRetries.delete(hostId);
+  }
+  function resetDirectRetries(){
+    for(const hostId of directRetries.keys())clearDirectRetry(hostId);
+  }
+  bb.onDispose(resetDirectRetries);
+  function advancePolicy(){
+    policyVersion++;
+    recheckDirty=true;
+    resetDirectRetries();
+  }
+  function scheduleDirectRetry(hostId:string,generation:number){
+    if(disposed||generation!==policyVersion||directRetries.has(hostId))return;
+    const timer=setTimeout(()=>{
+      if(directRetries.get(hostId)!==timer)return;
+      directRetries.set(hostId,null);
+      if(disposed||generation!==policyVersion||!dispatchWaiting.has(hostId))return;
+      void bb.experimental_hooks.recheck('message.dispatch').catch(()=>{
+        if(!disposed)bb.log.debug('VPN Guard fast message.dispatch recheck failed; reconcile will retry');
+      });
+    },250+Math.floor(Math.random()*251));
+    directRetries.set(hostId,timer);
+  }
 
   function serial<T>(operation:()=>Promise<T>):Promise<T> {
     const run=tail.then(operation,operation);
@@ -226,8 +262,7 @@ export default async function plugin(bb: BbPluginApi) {
       dispatchWaiting.delete(id);
       dispatchReasons.delete(id);
     }
-    policyVersion++;
-    recheckDirty=true;
+    advancePolicy();
     if(previous.manualBlock!==next.manualBlock)event({kind:next.manualBlock?'manual_block_on':'manual_block_off',reason:'manual_block'});
     for(const hostId of new Set([...previous.manualBlockHostIds,...next.manualBlockHostIds])) {
       if(previous.manualBlockHostIds.includes(hostId)!==next.manualBlockHostIds.includes(hostId))
@@ -245,17 +280,14 @@ export default async function plugin(bb: BbPluginApi) {
       if(!entry?.enabled) continue;
       try {
         pending.add(id);
-        policyVersion++;
-        recheckDirty=true;
+        advancePolicy();
         await savePending();
         await bb.sdk.plugins.disable({pluginId:id});
         owned.add(id);
-        policyVersion++;
-        recheckDirty=true;
+        advancePolicy();
         await saveOwned();
         pending.delete(id);
-        policyVersion++;
-        recheckDirty=true;
+        advancePolicy();
         await savePending();
         nativeProblem=null;event({kind:'native_paused',pluginId:id});
       } catch(error) {if(nativeProblem!==`pause:${id}`){nativeProblem=`pause:${id}`;event({kind:'native_pause_failed',pluginId:id,reason:'operation_failed'});}failures.push(new Error(`${id}: ${String(error)}`));}
@@ -285,8 +317,7 @@ export default async function plugin(bb: BbPluginApi) {
       await bb.storage.kv.set(JOURNAL,[...next]);
       owned=next;
       nativeProblem=null;event({kind:'native_restored',pluginId:id as 'provider-codex'|'provider-claude-code'});
-      policyVersion++;
-      recheckDirty=true;
+      advancePolicy();
     }
   }
   async function turnIdentity(threadId:string){
@@ -424,6 +455,7 @@ export default async function plugin(bb: BbPluginApi) {
     } catch(error){automationDesired=null;throw error;}
   }
   async function reconcile() {
+    flushDispatchMetrics();
     const snapshot=await status();
     // Live readings: native recovery and dispatch rechecks still require a current connected read.
     const states=new Map(snapshot.hosts.filter(h=>h.selected).map(h=>[h.id,h.networkMode==='direct'?(h.available?'connected':'unknown'):h.vpn??'unknown'] as const));
@@ -519,8 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
     const next=new Set(pending);next.delete(pluginId);
     await bb.storage.kv.set(PENDING,[...next]);
     pending=next;
-    policyVersion++;
-    recheckDirty=true;
+    advancePolicy();
     await bb.experimental_hooks.recheck('message.dispatch');
     recheckDirty=false;
     return status();
@@ -529,17 +560,27 @@ export default async function plugin(bb: BbPluginApi) {
     return providerId==='codex'?'provider-codex':providerId==='claude'||providerId==='claude-code'?'provider-claude-code':'';
   }
   bb.experimental_hooks.on('message.dispatch',async context=>{
+    flushDispatchMetrics();
+    hookCalls++;
     const provider=context.requestedExecution.providerId;
     if(!protectedProvider(provider))return {action:'proceed'};
+    protectedHookCalls++;
     const hostId=context.host?.id;
-    const {decision}=await freshAdmission(hostId,provider,'dispatch');
+    const {decision,generation}=await freshAdmission(hostId,provider,'dispatch');
+    if(generation!==policyVersion){
+      if(hostId&&config.hostIds.includes(hostId))dispatchWaiting.add(hostId);
+      return {action:'wait',reason:'VPN Guard: policy changed during dispatch'};
+    }
     if(hostId&&config.hostIds.includes(hostId)&&decision.reason!=='cancelled') {
       const previous=dispatchReasons.get(hostId);
       dispatchReasons.set(hostId,decision.reason);
       if(previous!==decision.reason&&(previous!==undefined||!decision.allowed))
         bb.log.info(`VPN Guard dispatch action=${decision.allowed?'proceed':'wait'} reason=${decision.reason}`);
-      if(!decision.allowed&&decision.reason!=='manual_block'&&decision.reason!=='restore_required')
+      if(!decision.allowed&&decision.reason!=='manual_block'&&decision.reason!=='restore_required'){
         dispatchWaiting.add(hostId);
+        if(directHost(hostId)&&config.mode==='enforce'&&(decision.reason==='host_unavailable'||decision.reason==='timeout'))
+          scheduleDirectRetry(hostId,generation);
+      } else if(decision.reason==='direct')clearDirectRetry(hostId);
     }
     if(decision.allowed)return {action:'proceed'};
     if(decision.reason==='restore_required')return {action:'wait',reason:'VPN Guard: native plugin change awaits review or restore'};
@@ -578,18 +619,18 @@ export default async function plugin(bb: BbPluginApi) {
     context:AdmissionContext,
   ):Promise<z.infer<typeof rpcContract.networkDecisionV3.output>> {
     // Current BB supplies the caller signal even though older SDK types omit it.
-    const {decision}=await freshAdmission(hostId,provider,'native',context?.experimental_signal,checkId);
+    const {decision}=await freshAdmission(hostId,provider,'native',context?.experimental_signal);
     return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,...decision};
   }
   async function networkDecisionV4(
     {hostId,provider,checkId}:z.infer<typeof rpcContract.networkDecisionV4.input>,
     context:AdmissionContext,
   ):Promise<z.infer<typeof rpcContract.networkDecisionV4.output>> {
-    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context?.experimental_signal,checkId,true);
+    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context?.experimental_signal,true);
     return {schema:'bb-vpn-guard/network-decision/4',hostId,checkId,...decision,...(hostConfirmed?{hostConfirmed:true as const}:{}),timings};
   }
   const roundMs=(value:number)=>Math.round(Math.max(0,value)*10)/10;
-  async function freshAdmission(hostId:string|undefined,provider:string,source:'dispatch'|'native',callerSignal?:AbortSignal,checkId?:string,v4=false) {
+  async function freshAdmission(hostId:string|undefined,provider:string,source:'dispatch'|'native',callerSignal?:AbortSignal,v4=false) {
     const allow=(reason:z.infer<typeof admissionAllowed>)=>({allowed:true as const,temporary:false as const,reason});
     const deny=(reason:z.infer<typeof admissionHardDenial>)=>({allowed:false as const,temporary:false as const,reason});
     const temporary=(reason:z.infer<typeof admissionTemporaryDenial>)=>({allowed:false as const,temporary:true as const,reason});
@@ -605,16 +646,16 @@ export default async function plugin(bb: BbPluginApi) {
     const expired=()=>deadlineAbort.signal.aborted||performance.now()>=deadline;
     const interrupted=()=>expired()?'timeout' as const:signal.aborted?'cancelled' as const:null;
     const assertActive=()=>{if(interrupted())throw new Error('Admission check ended');};
-    const timer=setTimeout(()=>deadlineAbort.abort(),budgetMs);
+    const timer=setTimeout(()=>deadlineAbort.abort(new SharedReadTimeoutError()),budgetMs);
     // Compare the actual progress of this plugin's timers with the monotonic
     // clock. This is diagnostic only and never extends an admission.
     const tickMs=250;
     let lastTick=started,maxLag=0,lookupAttempted=false;
-    const lagTimer=setInterval(()=>{
+    const lagTimer=source==='native'?setInterval(()=>{
       const now=performance.now();
       maxLag=Math.max(maxLag,now-lastTick-tickMs);
       lastTick=now;
-    },tickMs);
+    },tickMs):undefined;
     let resolveAbort:()=>void=()=>{};
     const aborted=new Promise<ReturnType<typeof temporary>>(resolve=>{
       resolveAbort=()=>resolve(temporary(expired()?'timeout':'cancelled'));
@@ -661,8 +702,9 @@ export default async function plugin(bb: BbPluginApi) {
         }
         const readAt=Date.now();
         enter(iteration,'hosts_list');
-        const connected=await catalog.connected({
-          hostId,generation:version,signal,deadline,metrics:iteration.catalog,pointFirst:v4&&provider==='agy',
+        const request={hostId,generation:version,signal,deadline,metrics:iteration.catalog};
+        const connected=direct&&source==='dispatch'?await catalog.directConnected(request):await catalog.connected({
+          ...request,pointFirst:v4&&provider==='agy',
           canLookup:()=>{
             if(version!==policyVersion||interrupted())return false;
             if(v4&&provider==='agy')return true;
@@ -748,12 +790,13 @@ export default async function plugin(bb: BbPluginApi) {
         const {catalogSource,lookupAfterMs,lookupJoined}=facts.catalog;
         const targetRole=hostId&&hostId===config.automationHostId?'controller':
           hostId&&directHost(hostId)?'direct':'other';
-        const diagnostic={targetRole,budgetMs,deadlineOverrunMs:roundMs(now-deadline),
-          maxTimerLagMs:roundMs(Math.max(maxLag,now-lastTick-tickMs)),catalogSource,
+        const handler=source==='dispatch'?'message.dispatch':v4?'networkDecisionV4':'networkDecisionV3';
+        const diagnostic={handler,targetRole,budgetMs,deadlineOverrunMs:roundMs(now-deadline),
+          ...(lagTimer===undefined?{}:{maxTimerLagMs:roundMs(Math.max(maxLag,now-lastTick-tickMs))}),catalogSource,
           lookupAfterMs:lookupAfterMs===null?null:roundMs(lookupAfterMs),lookupJoined};
-        bb.log.debug(`VPN Guard admission timing ${JSON.stringify({source,...(checkId?{checkId}:{}),allowed:decision.allowed,reason:decision.reason,...timings,...diagnostic})}`);
+        bb.log.debug(`VPN Guard admission timing ${JSON.stringify({source,allowed:decision.allowed,reason:decision.reason,...timings,...diagnostic})}`);
       }
-      return {decision,hostConfirmed:completed&&facts.hostConfirmed,timings};
+      return {decision,hostConfirmed:completed&&facts.hostConfirmed,timings,generation:evaluatedVersion};
     };
     try {
       while(true) {

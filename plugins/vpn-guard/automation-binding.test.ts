@@ -9,7 +9,8 @@ async function setup(){
  const report={schema:'oxi-auto/protection-status/1',blocked:false,holds:[] as {owner:string;reason:string}[],recoveryPending:false,pausedCount:0,activeRuns:[],errors:[],legacyBlocked:false,restoreRevision:'a'.repeat(64)};
  const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{
   system:{config:async()=>({primaryHostId:primary}) as never},
-  hosts:{list:async()=>['mac','vm'].map(id=>makeHostResponse({id}))},
+  hosts:{list:async()=>['mac','vm'].map(id=>makeHostResponse({id})),
+   get:async({hostId})=>makeHostResponse({id:hostId,status:offline&&hostId==='mac'?'disconnected':'connected'})},
   threads:{listRunning:async()=>[]},
  },experimental_callHostRpc:async({hostId,method,input})=>{
   if(offline&&hostId==='mac')throw Error('Mac offline');

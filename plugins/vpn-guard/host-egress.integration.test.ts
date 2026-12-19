@@ -8,7 +8,8 @@ async function setup(){
  const running:{id:string,hostId:string}[]=[];
  const hostCalls:string[]=[];
  const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{
-  hosts:{list:async()=>[...available].map(id=>makeHostResponse({id,name:id}))},
+  hosts:{list:async()=>[...available].map(id=>makeHostResponse({id,name:id})),
+   get:async({hostId})=>makeHostResponse({id:hostId,status:available.has(hostId)?'connected':'disconnected'})},
   system:{config:async()=>({primaryHostId:'vm'}) as never},
   plugins:{list:async()=>({plugins:[]}) as never,callRpc:async()=>({vpnGuardEnabled:true,vpnPolicyVersion:2,vpnOnlyProviders:['codex','claude','cursor','devin']}) as never},
   threads:{listRunning:async()=>running,get:async({threadId})=>makeThreadResponse({id:threadId,providerId:'codex'}),stop:async({threadId})=>{stopped.push(threadId);return {} as never}},

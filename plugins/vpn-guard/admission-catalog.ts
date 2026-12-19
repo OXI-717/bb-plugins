@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {abortableDelay} from './delay.js';
-import {sharedFlight} from './shared-flight.js';
+import {sharedFlight,type SharedReadRequest} from './shared-flight.js';
+import {errorCategory} from './remote-evidence.js';
 
 type Machine={id:string;name:string;status:string};
 type Catalog={
@@ -50,13 +51,18 @@ type Request={
   pointFirst:boolean;canLookup:()=>boolean;metrics:ReturnType<typeof catalogMetrics>;
 };
 
-// Native AGY V4 starts with the requested machine. Other paths retain
-// their shared list and one delayed speculative lookup.
-export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
+// Native AGY V4 and direct dispatch start with the requested machine.
+export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:()=>void){
   const options={lifetime,extendDeadline:true};
-  // Only staggered list reads get the longer join window. Point lookups
-  // and VPN evidence keep the narrower default. No settled value is reused.
   const lists=sharedFlight<'catalog',Machine[]>((_key,signal)=>api.list({signal}),{...options,joinWindowMs:1000});
+  const readList=(request:SharedReadRequest)=>lists.run('catalog',request).catch(error=>{
+    if(errorCategory(error)==='timeout')onListTimeout();
+    throw error;
+  });
+  const directPoints=sharedFlight<string,unknown>((hostId,signal)=>{
+    signal.throwIfAborted();
+    return api.get({hostId,signal});
+  },{...options,joinWindowMs:Infinity});
   const points=sharedFlight<string,unknown>((hostId,signal)=>{
     signal.throwIfAborted();
     return api.get({hostId,signal});
@@ -68,7 +74,17 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
     signal.throwIfAborted();
     return api.get({hostId,signal});
   },options);
-  const list=async(generation:number)=>(await lists.run('catalog',{generation})).value;
+  const list=async(generation:number)=>(await readList({generation})).value;
+
+  async function directConnected({hostId,generation,signal,deadline,metrics}:Omit<Request,'pointFirst'|'canLookup'>){
+    metrics.catalogSource='get';
+    metrics.lookupAfterMs=0;
+    try {
+      const {value}=await directPoints.run(hostId,{generation,signal,timeoutMs:Math.max(1,Math.ceil(deadline-performance.now())),
+        onJoin:()=>{metrics.lookupJoined=true;}});
+      return !signal.aborted&&!lifetime.aborted&&performance.now()<deadline&&confirms(value,hostId);
+    } catch {return false;}
+  }
 
   async function nativeConnected({hostId,generation,signal,deadline,metrics,canLookup}:Request){
     const live=()=>!signal.aborted&&!lifetime.aborted&&performance.now()<deadline;
@@ -84,7 +100,7 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
     if(!canLookup())return false;
     metrics.catalogSource='list';
     try {
-      const {value}=await lists.run('catalog',{generation,signal,timeoutMs:remaining(),
+      const {value}=await readList({generation,signal,timeoutMs:remaining(),
         onJoin:()=>{metrics.hostsListJoined=true;}});
       if(!Array.isArray(value))return false;
       const matches=value.filter(host=>host.id===hostId);
@@ -100,7 +116,7 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
     const scope=AbortSignal.any([signal,local.signal]);
     const remaining=()=>Math.max(1,Math.ceil(deadline-performance.now()));
     metrics.catalogSource='pending';
-    const pending=lists.run('catalog',{generation,signal:scope,timeoutMs:remaining(),
+    const pending=readList({generation,signal:scope,timeoutMs:remaining(),
       onJoin:()=>{metrics.hostsListJoined=true;}})
       .then(({value})=>value.find(h=>h.id===hostId)?.status==='connected')
       .catch(()=>false);
@@ -140,5 +156,5 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal){
       local.abort();
     }
   }
-  return {list,connected};
+  return {list,connected,directConnected};
 }

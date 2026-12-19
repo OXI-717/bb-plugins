@@ -1,8 +1,7 @@
 // Shares one in-progress read between callers that ask at about the same time.
 // A finished value is never kept: the next caller after settlement starts a
-// new read. A caller joins only a read of the same policy generation that
-// started within a short window before its own request and that will run at
-// least as long as the caller's own limit. Callers still judge the freshness
+// new read. A caller joins only a read of the same policy generation whose
+// join window and deadline allow it. Callers still judge the freshness
 // of the returned evidence themselves. Each caller keeps its own signal and
 // timeout; one caller leaving never cancels the others. The read is cancelled
 // and settled when its last caller leaves, on its own deadline, or on disposal,
@@ -20,7 +19,7 @@ export interface SharedReadRequest {
 }
 export interface SharedReadResult<T> {value:T;joined:boolean;elapsedMs:number}
 type Flight<T>={
-  startedAt:number;deadline:number;generation:number;controller:AbortController;
+  startedAt:number;deadline:number;controller:AbortController;
   waiters:number;settled:boolean;promise:Promise<T>;end:(error:Error)=>void;arm:(deadline:number)=>void;
 };
 
@@ -33,20 +32,25 @@ const abortReason=(signal:AbortSignal)=>signal.reason instanceof Error?signal.re
 export function sharedFlight<K,T>(
   read:(key:K,signal:AbortSignal,timeoutMs:number|undefined)=>Promise<T>,
   options:{lifetime?:AbortSignal;joinWindowMs?:number;
-    /** The read takes no timeout of its own, so a later joiner may extend the deadline to its own limit. */
+    /** The read's transport timeout is independent of individual caller limits. */
     extendDeadline?:boolean}={},
 ) {
   const joinWindowMs=options.joinWindowMs??SHARED_READ_JOIN_WINDOW_MS;
-  const flights=new Map<K,Flight<T>>();
-  function start(key:K,request:SharedReadRequest,now:number):Flight<T> {
+  const generations=new Map<number,Map<K,Flight<T>>>();
+  function start(key:K,request:SharedReadRequest,now:number,flights:Map<K,Flight<T>>):Flight<T> {
     const controller=new AbortController();
     // Extra time lets a caller that joins inside the window keep its own full limit.
-    const timeoutMs=request.timeoutMs===undefined?undefined:request.timeoutMs+joinWindowMs;
+    const timeoutMs=request.timeoutMs===undefined?undefined:request.timeoutMs+(options.extendDeadline?0:joinWindowMs);
+    const remove=()=>{
+      if(flights.get(key)!==flight)return;
+      flights.delete(key);
+      if(!flights.size)generations.delete(request.generation);
+    };
     const lifetime=options.lifetime;
     const signal=lifetime?AbortSignal.any([lifetime,controller.signal]):controller.signal;
-    let end:(error:Error)=>void=()=>{};
-    const ended=new Promise<never>((_,reject)=>{end=reject;});
-    ended.catch(()=>undefined);
+    let resolveRead!:(value:T)=>void;
+    let rejectRead!:(error:unknown)=>void;
+    const promise=new Promise<T>((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;});
     let timer:ReturnType<typeof setTimeout>|undefined;
     const arm=(deadline:number)=>{
       if(timer!==undefined)clearTimeout(timer);
@@ -54,24 +58,29 @@ export function sharedFlight<K,T>(
       if(deadline!==Infinity)timer=setTimeout(()=>flight.end(new SharedReadTimeoutError()),Math.max(0,deadline-performance.now()));
     };
     const onLifetime=()=>flight.end(abortReason(lifetime!));
-    const flight:Flight<T>={startedAt:now,deadline:timeoutMs===undefined?Infinity:now+timeoutMs,generation:request.generation,
-      controller,waiters:0,settled:false,promise:undefined as unknown as Promise<T>,arm,
-      // Ends the internal race and cancels the read. Idempotent.
-      end(error){
-        if(flight.settled)return;
-        if(flights.get(key)===flight)flights.delete(key);
-        controller.abort(error);end(error);
-      }};
-    arm(flight.deadline);
-    lifetime?.addEventListener('abort',onLifetime,{once:true});
-    flight.promise=Promise.race([Promise.resolve().then(()=>read(key,signal,timeoutMs)),ended]).finally(()=>{
+    const finish=()=>{
+      if(flight.settled)return false;
       flight.settled=true;
       if(timer!==undefined)clearTimeout(timer);
       lifetime?.removeEventListener('abort',onLifetime);
-      if(flights.get(key)===flight)flights.delete(key);
-    });
-    flight.promise.catch(()=>undefined);
+      remove();
+      return true;
+    };
+    const flight:Flight<T>={startedAt:now,deadline:timeoutMs===undefined?Infinity:now+timeoutMs,
+      controller,waiters:0,settled:false,promise,arm,
+      end(error){
+        if(!finish())return;
+        controller.abort(error);rejectRead(error);
+      }};
+    arm(flight.deadline);
+    lifetime?.addEventListener('abort',onLifetime,{once:true});
     flights.set(key,flight);
+    const failed=(error:unknown)=>{if(finish())rejectRead(error);};
+    queueMicrotask(()=>{
+      if(flight.settled)return;
+      try {void read(key,signal,timeoutMs).then(value=>{if(finish())resolveRead(value);},failed);}
+      catch(error){failed(error);}
+    });
     return flight;
   }
   function run(key:K,request:SharedReadRequest):Promise<SharedReadResult<T>> {
@@ -79,13 +88,15 @@ export function sharedFlight<K,T>(
     if(request.signal?.aborted)return Promise.reject(abortReason(request.signal));
     if(options.lifetime?.aborted)return Promise.reject(abortReason(options.lifetime));
     const callerDeadline=request.timeoutMs===undefined?Infinity:began+request.timeoutMs;
+    let flights=generations.get(request.generation);
+    if(!flights){flights=new Map();generations.set(request.generation,flights);}
     const current=flights.get(key);
     const joinable=!!current&&!current.settled&&!current.controller.signal.aborted&&
-      current.generation===request.generation&&began-current.startedAt<=joinWindowMs&&
+      began-current.startedAt<=joinWindowMs&&
       (options.extendDeadline||current.deadline>=callerDeadline);
     if(joinable)request.onJoin?.();
-    const flight=joinable?current:start(key,request,began);
-    // Never shorten a joiner's limit: a read without its own timeout runs until its latest caller's limit.
+    const flight=joinable?current:start(key,request,began,flights);
+    // Let an independent transport keep running until the latest caller's limit.
     if(joinable&&options.extendDeadline&&callerDeadline>flight.deadline)flight.arm(callerDeadline);
     flight.waiters+=1;
     return new Promise<SharedReadResult<T>>((resolve,reject)=>{
@@ -108,5 +119,5 @@ export function sharedFlight<K,T>(
       );
     });
   }
-  return {run,inFlight:()=>flights.size};
+  return {run,inFlight:()=>[...generations.values()].reduce((count,flights)=>count+flights.size,0)};
 }

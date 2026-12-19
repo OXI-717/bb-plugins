@@ -18,7 +18,7 @@ function deferred<T>() {
 
 const transport=()=>Object.assign(Error('Connection reset'),{code:'ECONNRESET'});
 async function setup() {
-  const get=vi.fn(async({hostId}:{hostId:string})=>makeHostResponse({id:hostId}));
+  const get=vi.fn(async({hostId}:{hostId:string;signal?:AbortSignal})=>makeHostResponse({id:hostId}));
   const catalog=vi.fn(async(_args?:{signal?:AbortSignal})=>hosts.map(id=>makeHostResponse({id})));
   const read=vi.fn(async(_call:{hostId:string;signal?:AbortSignal;timeoutMs?:number}):Promise<HostRead>=>verifiedHostResult('connected'));
   const fake=createFakePluginHost({
@@ -74,20 +74,180 @@ it('coalesces staggered catalog pressure for one second without retaining a comp
   } finally {await dispose(s);}
 });
 
-it('never widens the evidence join window or accepts a disconnected tunnel under catalog pressure',async()=>{
+it('joins pending evidence even after 250 ms, then checks again after settlement',async()=>{
   vi.useFakeTimers();
   const s=await setup();
   try {
     const gate=deferred<void>();
+    s.read.mockClear();
     s.read.mockImplementationOnce(async()=>{await gate.promise;return verifiedHostResult('connected');});
     const a=s.nativeV4(hosts[0],checkIds[0]!);
     await vi.advanceTimersByTimeAsync(300);
-    s.read.mockResolvedValueOnce(verifiedHostResult('disconnected','no_route'));
     const b=s.nativeV4(hosts[0],checkIds[1]!);
     await vi.advanceTimersByTimeAsync(0);
+    expect(s.read).toHaveBeenCalledTimes(1);
     gate.resolve();
-    await a;
-    expect(await b).toMatchObject({allowed:false,reason:'no_route'});
+    expect(await a).toMatchObject({allowed:true,timings:{readStateJoined:false}});
+    expect(await b).toMatchObject({allowed:true,timings:{readStateJoined:true}});
+    s.read.mockResolvedValueOnce(verifiedHostResult('disconnected','no_route'));
+    expect(await s.nativeV4(hosts[0],checkIds[2]!)).toMatchObject({allowed:false,reason:'no_route'});
+  } finally {await dispose(s);}
+});
+
+it.each([
+  ['connected', (id:string)=>makeHostResponse({id}), 'proceed'],
+  ['wrong id', ()=>makeHostResponse({id:hosts[0]}), 'wait'],
+  ['missing lifecycle', (id:string)=>({id,status:'connected'}), 'wait'],
+  ['inactive lifecycle', (id:string)=>({id,status:'connected',lifecycle:{phase:'suspending'}}), 'wait'],
+  ['missing status', (id:string)=>({id,lifecycle:{phase:'active'}}), 'wait'],
+  ['disconnected', (id:string)=>makeHostResponse({id,status:'disconnected'}), 'wait'],
+  ['transport failure', ()=>{throw transport();}, 'wait'],
+])('uses only the direct dispatch point lookup: %s',async(_name,response,action)=>{
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const lookup=vi.fn(async({hostId}:{hostId:string})=>response(hostId));
+    s.fake.harness.sdk.stub('hosts.get',lookup as never);
+    s.catalog.mockClear();s.read.mockClear();
+    expect(await s.dispatch(hosts[1])).toMatchObject({action});
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({hostId:hosts[1]}));
+    expect(s.catalog).not.toHaveBeenCalled();
+    expect(s.read).not.toHaveBeenCalled();
+  } finally {await dispose(s);}
+});
+
+it('joins a pending direct lookup across caller deadlines and reads again after it completes',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const gate=deferred<void>();
+    s.get.mockImplementationOnce(async({hostId})=>{await gate.promise;return makeHostResponse({id:hostId});});
+    const first=s.dispatch(hosts[1]);
+    await vi.advanceTimersByTimeAsync(900);
+    const second=s.dispatch(hosts[1]);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(await first).toMatchObject({action:'wait',reason:expect.stringContaining('timeout')});
+    expect(s.get).toHaveBeenCalledTimes(1);
+    expect(s.get.mock.calls[0]![0].signal?.aborted).toBe(false);
+    gate.resolve();
+    expect(await second).toEqual({action:'proceed'});
+    s.get.mockRejectedValueOnce(transport());
+    expect(await s.dispatch(hosts[1])).toMatchObject({action:'wait'});
+    expect(s.get).toHaveBeenCalledTimes(2);
+  } finally {await dispose(s);}
+});
+
+it('ignores a positive direct lookup when a machine block is committed during the await',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const gate=deferred<void>();
+    s.get.mockImplementationOnce(async({hostId})=>{await gate.promise;return makeHostResponse({id:hostId});});
+    const pending=s.dispatch(hosts[1]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.get).toHaveBeenCalledTimes(1);
+    await s.rpc('setHostManualBlock',{hostId:hosts[1],blocked:true});
+    gate.resolve();
+    expect(await pending).toMatchObject({action:'wait',reason:expect.stringContaining('manual block')});
+    expect(s.get).toHaveBeenCalledTimes(1);
+  } finally {await dispose(s);}
+});
+
+it('does not share a pending direct lookup across policy generations or bypass VPN after revocation',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    const gate=deferred<void>();
+    s.get.mockImplementationOnce(async({hostId})=>{await gate.promise;return makeHostResponse({id:hostId});});
+    const old=s.dispatch(hosts[1]);
+    await vi.advanceTimersByTimeAsync(0);
+    await s.rpc('setHostManualBlock',{hostId:hosts[0],blocked:true});
+    s.get.mockRejectedValueOnce(transport());
+    expect(await s.dispatch(hosts[1])).toMatchObject({action:'wait'});
+    expect(s.get).toHaveBeenCalledTimes(2);
+    s.read.mockResolvedValue(verifiedHostResult('disconnected','no_route'));
+    await s.rpc('setDirectHosts',{hostIds:[]});
+    s.read.mockClear();
+    gate.resolve();
+    expect(await old).toMatchObject({action:'wait',reason:expect.stringContaining('no_route')});
+    expect(s.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({hostId:hosts[1]}));
+  } finally {await dispose(s);}
+});
+
+it.each([[0,250],[0.99999,500]])('requests at most one fast recheck per wait episode (jitter %s)',async (value,delay)=>{
+  vi.useFakeTimers();
+  const random=vi.spyOn(Math,'random').mockReturnValue(value);
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.get.mockRejectedValue(transport());
+    const before=s.fake.harness.recheckCount;
+    expect(await s.dispatch(hosts[1])).toMatchObject({action:'wait'});
+    expect(s.fake.harness.recheckCount).toBe(before);
+    await vi.advanceTimersByTimeAsync(delay-1);
+    expect(s.fake.harness.recheckCount).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.fake.harness.recheckCount).toBe(before+1);
+    expect(await s.dispatch(hosts[1])).toMatchObject({action:'wait'});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.fake.harness.recheckCount).toBe(before+1);
+  } finally {random.mockRestore();await dispose(s);}
+});
+
+it.each(['policy','dispose'] as const)('cancels a pending direct retry on %s',async(boundary)=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.get.mockRejectedValue(transport());
+    expect(await s.dispatch(hosts[1])).toMatchObject({action:'wait'});
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    if(boundary==='policy')await s.rpc('setHostManualBlock',{hostId:hosts[1],blocked:true});
+    else await dispose(s);
+    expect(vi.getTimerCount()).toBe(0);
+    const before=s.fake.harness.recheckCount;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(s.fake.harness.recheckCount).toBe(before);
+  } finally {if(boundary==='policy')await dispose(s);}
+});
+
+it('does not queue a fast recheck for a VPN evidence denial',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    s.read.mockResolvedValue(verifiedHostResult('disconnected','no_route'));
+    const before=s.fake.harness.recheckCount;
+    expect(await s.dispatch(hosts[0])).toMatchObject({action:'wait'});
+    await vi.advanceTimersByTimeAsync(600);
+    expect(s.fake.harness.recheckCount).toBe(before);
+  } finally {await dispose(s);}
+});
+
+it('reports hook frequency and list waiter timeouts without IDs or counting point timeouts as lists',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try {
+    await s.rpc('setDirectHosts',{hostIds:[hosts[1]]});
+    s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
+    s.get.mockImplementation(()=>new Promise<never>(()=>{}));
+    const decisions=Promise.all([s.dispatch(hosts[0]),s.dispatch(hosts[1]),s.dispatch(hosts[1],'kimi')]);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await decisions).toMatchObject([{action:'wait'},{action:'wait'},{action:'proceed'}]);
+    await vi.advanceTimersByTimeAsync(57_500);
+    await s.dispatch(hosts[0],'kimi');
+    const logs=s.fake.harness.logEntries.map(entry=>entry.message);
+    const snapshots=logs.filter(message=>message.startsWith('VPN Guard dispatch metrics '));
+    expect(snapshots).toHaveLength(1);
+    expect(JSON.parse(snapshots[0]!.slice(snapshots[0]!.indexOf('{')))).toEqual({
+      handler:'message.dispatch',elapsedMs:60_000,hookCalls:3,protectedHookCalls:2,hostsListTimeouts:1,
+    });
+    const slow=logs.filter(message=>message.startsWith('VPN Guard admission timing '));
+    expect(slow).toHaveLength(2);
+    expect(slow.every(message=>message.includes('"handler":"message.dispatch"'))).toBe(true);
+    expect([...slow,...snapshots].join('\n')).not.toMatch(/host-(alpha|beta)/);
   } finally {await dispose(s);}
 });
 
@@ -416,7 +576,8 @@ it('logs slow admission timings without host or evidence details',async()=>{
     expect(await result).toMatchObject({allowed:true});
     const line=s.fake.harness.logEntries.map(entry=>entry.message).find(message=>message.startsWith('VPN Guard admission timing'));
     expect(line).toBeDefined();
-    expect(line).toContain(checkIds[0]);
+    expect(line).toContain('"handler":"networkDecisionV3"');
+    expect(line).not.toContain(checkIds[0]);
     expect(line).toContain('"readStateHostMs":1100');
     expect(line).not.toContain(hosts[0]);
   } finally {await dispose(s);}
