@@ -1,11 +1,12 @@
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {setImmediate} from 'node:timers/promises';
 import {z} from 'zod';
 import {CodedError, errorCode, opReason, type OpFailure} from './errors.js';
 
 type Storage = {get<T>(key: string): Promise<T | undefined>; set(key: string, value: unknown): Promise<void>; delete(key:string): Promise<void>; list(prefix?: string): Promise<string[]>};
 type Context = {projectId: string; threadId: string; signal?: AbortSignal; notifyCompletion?: boolean};
-type Receipt = {interactionId:string; mountedAt:string; lastSeenAt:string; visibleEver:boolean};
+const receiptSchema = z.object({interactionId:z.string(), mountedAt:z.string(), lastSeenAt:z.string(), visibleEver:z.boolean()}).strict();
+type Receipt = z.infer<typeof receiptSchema>;
 type Kind = 'approval-test' | 'automate' | 'exec' | 'overview' | 'tidy' | 'migrate' | 'connect-many' | 'connect' | 'store' | 'run' | 'inventory' | 'check' | 'verify';
 type State = 'preparing' | 'awaiting-approval' | 'running' | 'completed' | 'cancelled' | 'failed' | 'needs-review' | 'interrupted';
 export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; opFailure?:OpFailure; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
@@ -55,7 +56,9 @@ export function completionText(row: ActionRecord): string {
     return 'Oxi Op: '+status+'. Операция: '+row.id+' ('+row.kind+'). '+(row.approvedAt?'Карточка подтверждена. ':row.formState==='not-observed'?'Показ формы не зарегистрирован; причина доставки неизвестна. ':row.formState==='mounted'?'Форма загружена, видимость не подтверждена. ':row.formState==='visible'?'Показ формы зарегистрирован; сервер не подтвердил отправку. ':'Отправка карточки не зарегистрирована. ')+(details?details+'. ':'')+'Подтверждение карточки само по себе не означает успех операции. Результат сохранён в oxi_op_history. Не повторяйте операцию автоматически. Это сообщение с результатом, а не новое поручение. Секретов и вывода команды здесь нет.';
 }
 const day = 86_400_000;
-const maintenanceKey = 'journal:maintenance:v1';
+const maintenanceKey = 'journal:maintenance:v2';
+const pendingIndex = 'pending-index';
+const pendingPage = (key:string) => 'pending-page:' + createHash('sha256').update(key).digest('hex').slice(0,2);
 const scope = (ctx:Context) => encodeURIComponent(ctx.projectId) + ':' + encodeURIComponent(ctx.threadId) + ':';
 const latest = (keys:string[]) => keys.sort().slice(-30);
 const expired = (row:ActionRecord, cutoff:number) =>
@@ -84,11 +87,34 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
         writes = result.then(()=>{}, ()=>{});
         return result;
     }
+    const readKeys = async (index:string) => await storage.get<string[]>(index) ?? [];
+    const updateDirectory = async (page:string, add:boolean) => {
+        const pages = await readKeys(pendingIndex);
+        if (pages.includes(page) === add) return;
+        await storage.set(pendingIndex, add ? [...pages, page] : pages.filter(entry=>entry !== page));
+    };
+    const addPending = async (key:string) => {
+        const page = pendingPage(key);
+        const keys = await readKeys(page);
+        if (keys.includes(key)) return;
+        if (!keys.length) await updateDirectory(page, true);
+        await storage.set(page, [...keys, key]);
+    };
+    const removePending = async (key:string) => {
+        const page = pendingPage(key);
+        const keys = (await readKeys(page)).filter(entry=>entry !== key);
+        if (keys.length) return storage.set(page, keys);
+        await storage.delete(page);
+        await updateDirectory(page, false);
+    };
     const recent = async (prefix:string) => {
-        const cached = await storage.get<string[]>('recent:' + prefix);
-        if (cached) return cached.filter(key=>key.startsWith(prefix)).slice(-30);
+        const index = 'recent:' + prefix;
+        const cached = await storage.get<string[] | 'rebuild'>(index);
+        if (Array.isArray(cached)) return cached.filter(key=>key.startsWith(prefix)).slice(-30);
+        if (!cached && await storage.get(maintenanceKey) !== undefined) return [];
         const keys = latest((await storage.list(prefix)).filter(key=>key.startsWith(prefix)));
-        if (keys.length) await storage.set('recent:' + prefix, keys);
+        if (keys.length) await storage.set(index, keys);
+        else if (cached) await storage.delete(index);
         return keys;
     };
     const recordDisplay = (session:string, next:Receipt) => serial(async () => {
@@ -102,51 +128,69 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
         } else rows.push(next);
         await storage.set(key, rows.sort((left,right)=>right.mountedAt.localeCompare(left.mountedAt)).slice(0,20));
     });
-    const maintain = async (signal?:AbortSignal) => {
+    const migrateDisplay = async (key:string, signal?:AbortSignal) => {
+        const session = /^display:([^:]+:[^:]+:)/.exec(key)?.[1];
+        if (!session) return;
+        const row = receiptSchema.safeParse(await storage.get(key));
+        if (!row.success || key !== 'display:' + session + row.data.interactionId || signal?.aborted) return;
+        await recordDisplay(session, row.data);
+        if (!signal?.aborted) await storage.delete(key);
+    };
+    const changedDuringSweep = new Set<string>();
+    const sweep = async (signal?:AbortSignal) => {
         if (signal?.aborted) return;
         const last = await storage.get<number>(maintenanceKey);
         const now = Date.now();
-        if (last !== undefined && now - last < day) return;
+        if (signal?.aborted || (last !== undefined && now - last < day)) return;
         const cutoff = now - 7 * day;
         const sessions = new Map<string,string[]>();
-        const invalidated = new Set<string>();
+        const refresh = new Set<string>();
+        const keep = (prefix:string, key:string) => {
+            if (last === undefined) refresh.add(prefix);
+            sessions.set(prefix, latest([...(sessions.get(prefix) ?? []), key]));
+        };
         let incomplete = false;
         const scan = async (key:string) => {
+            if (last === undefined && key.startsWith('display:')) return migrateDisplay(key, signal);
             const prefix = /^action:[^:]+:[^:]+:/.exec(key)?.[0];
             if (!prefix) return;
-            if (last !== undefined && Date.parse(key.slice(prefix.length, prefix.length + 24)) > cutoff) return;
+            if (last !== undefined && Date.parse(key.slice(prefix.length, prefix.length + 24)) > cutoff) return keep(prefix, key);
             await serial(async () => {
                 if (signal?.aborted) return;
                 const row = await storage.get<ActionRecord>(key);
                 if (!row || signal?.aborted) return;
                 if (row.notification?.state === 'pending') {
-                    await storage.set('pending:' + key, true);
+                    if (last === undefined) await addPending(key);
                 } else if (expired(row, cutoff)) {
                     const index = 'recent:' + prefix;
-                    if ((await storage.get<string[]>(index))?.includes(key)) {
-                        invalidated.add(prefix);
-                        await storage.delete(index);
+                    const cached = await storage.get<string[] | 'rebuild'>(index);
+                    if (cached === 'rebuild' || cached?.includes(key)) {
+                        if (cached !== 'rebuild') await storage.set(index, 'rebuild');
+                        refresh.add(prefix);
                     }
                     if (!signal?.aborted) await storage.delete(key);
                     return;
                 }
-                if (last === undefined) sessions.set(prefix, latest([...(sessions.get(prefix) ?? []), key]));
+                keep(prefix, key);
             });
         };
-        await inBatches(await storage.list('action:'), signal, key=>scan(key).catch(()=>{incomplete = true;}));
+        const snapshot = await storage.list(last === undefined ? undefined : 'action:');
+        if (snapshot.length >= 32) await setImmediate();
+        await inBatches(snapshot, signal, key=>scan(key).catch(()=>{incomplete = true;}));
         if (incomplete) throw new Error('Journal maintenance incomplete');
-        await inBatches(sessions, signal, ([prefix, keys]) => serial(async () => {
+        await inBatches(refresh, signal, prefix => serial(async () => {
+            if (changedDuringSweep.has(prefix)) return;
             const index = 'recent:' + prefix;
-            if (!invalidated.has(prefix) && !await storage.get(index)) await storage.set(index, keys);
+            const keys = sessions.get(prefix);
+            if (keys) await storage.set(index, keys);
+            else await storage.delete(index);
         }));
-        if (last === undefined && !signal?.aborted) {
-            await inBatches(await storage.list('display:'), signal, async key => {
-                const row = await storage.get<Receipt>(key);
-                const session = /^display:([^:]+:[^:]+:)/.exec(key)?.[1];
-                if (session && row && key === 'display:' + session + row.interactionId) await recordDisplay(session, row);
-            });
-        }
         if (!signal?.aborted) await storage.set(maintenanceKey, now);
+    };
+    let maintenance: Promise<void> | undefined;
+    const maintain = (signal?:AbortSignal) => {
+        maintenance ??= sweep(signal).finally(()=>{changedDuringSweep.clear(); maintenance=undefined;});
+        return maintenance;
     };
     const reserved = new Set<string>();
     const delivering = new Set<string>();
@@ -161,7 +205,7 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
         }
         request?.remove();
         pendingSignals.delete(key);
-        await storage.delete('pending:' + key);
+        await removePending(key);
     });
     const dispatch = async (key:string, stop?:AbortSignal) => {
         if (!deliver || reserved.has(key) || delivering.has(key)) return;
@@ -171,7 +215,7 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
             const row = await storage.get<ActionRecord>(key);
             if (stop?.aborted) return;
             if (row?.notification?.state !== 'pending') {
-                await storage.delete('pending:' + key);
+                await serial(()=>removePending(key));
                 return;
             }
             if (!key.startsWith('action:' + scope(row.notification))) return;
@@ -187,7 +231,14 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
         if (flushing) return flushing;
         flushing = (async () => {
             if (!deliver || signal?.aborted) return;
-            await inBatches(await storage.list('pending:action:'), signal, marker => dispatch(marker.slice('pending:'.length), signal));
+            await inBatches(await readKeys(pendingIndex), signal, async page => {
+                const keys = await serial(async () => {
+                    const entries = await readKeys(page);
+                    if (!entries.length) await updateDirectory(page, false);
+                    return entries;
+                });
+                await inBatches(keys, signal, key=>dispatch(key, signal));
+            });
         })().finally(()=>{flushing=undefined;});
         return flushing;
     };
@@ -216,7 +267,7 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
             const reserve = async () => {
                 if (!deliver || reserved.has(key)) return;
                 reserved.add(key);
-                try {await storage.set('pending:' + key, true);}
+                try {await addPending(key);}
                 catch (error) {reserved.delete(key);throw error;}
             };
             const save = async () => {row.updatedAt = new Date().toISOString(); await storage.set(key, row);};
@@ -228,7 +279,7 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
                 finally {reserved.delete(key);}
                 if (!row.notification) return;
                 if (row.notification.state === 'suppressed') {
-                    await storage.delete('pending:' + key).catch(()=>{});
+                    await serial(()=>removePending(key)).catch(()=>{});
                     return;
                 }
                 const signal = ctx.signal;
@@ -243,11 +294,12 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
                 const keys = await recent(prefix);
                 await storage.set('recent:' + prefix, latest([...keys, key]));
                 try {await save();}
-                catch (error) {await storage.delete('recent:' + prefix);throw error;}
+                catch (error) {await storage.set('recent:' + prefix, 'rebuild');throw error;}
+                if (maintenance) changedDuringSweep.add(prefix);
             });
             let value: string;
             try {
-                if (ctx.notifyCompletion) await reserve();
+                if (ctx.notifyCompletion) await serial(reserve);
                 value = await work((state, approved, formState, submissionState) => serial(async () => {
                     if (finished) return;
                     if (state === 'awaiting-approval') await reserve();

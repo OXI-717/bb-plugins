@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
+import Database from 'better-sqlite3';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {loadPluginApp} from '@get-bb/plugin-sdk/testing/app';
 import React from 'react';
@@ -22,7 +23,7 @@ function journalStore() {
     get: async key => {reads.push(key); return structuredClone(data.get(key));},
     set: async (key, value) => {data.set(key, structuredClone(value));},
     delete: async key => {data.delete(key);},
-    list: async prefix => {lists.push(prefix); return [...data.keys()].filter(key => key.startsWith(prefix));},
+    list: async (prefix = '') => {lists.push(prefix); return [...data.keys()].filter(key => key.startsWith(prefix));},
   };
   function seed(id, ageDays, overrides = {}) {
     const time = new Date(Date.now() - ageDays * 86400000).toISOString();
@@ -31,7 +32,8 @@ function journalStore() {
       startedAt:time, updatedAt:time, ...overrides});
     return key;
   }
-  return {storage, data, reads, lists, seed, reset: () => {reads.length = lists.length = 0;}};
+  const pending = () => (data.get('pending-index') ?? []).flatMap(page => data.get(page) ?? []);
+  return {storage, data, reads, lists, seed, pending, reset: () => {reads.length = lists.length = 0;}};
 }
 
 test('15,000 operations: idle delivery and routine completion never walk history; recovery reads only the latest 30', async () => {
@@ -40,8 +42,8 @@ test('15,000 operations: idle delivery and routine completion never walk history
   const notices = [];
   const journal = createJournal(store.storage, async row => {notices.push(row.id); return true;});
   await journal.flush();
-  assert.equal(store.reads.length, 0);
-  assert.deepEqual(store.lists, ['pending:action:']);
+  assert.deepEqual(store.lists, []);
+  assert.deepEqual(store.reads, ['pending-index']);
   const migration = journal.maintain();
   await setImmediate();
   assert(store.reads.filter(key => key.startsWith('action:')).length <= 32);
@@ -51,7 +53,7 @@ test('15,000 operations: idle delivery and routine completion never walk history
   await restarted.maintain();
   await restarted.flush();
   assert.equal(store.reads.filter(key => key.startsWith('action:')).length, 0);
-  assert(!store.lists.includes('action:'));
+  assert.deepEqual(store.lists, []);
   const rows = await restarted.list(context);
   assert.deepEqual(rows.map(row => row.id), Array.from({length:30}, (_, index) => String(14999 - index)));
   assert.deepEqual(store.reads.filter(key => key.startsWith('action:')).sort(), keys.slice(-30));
@@ -65,6 +67,91 @@ test('15,000 operations: idle delivery and routine completion never walk history
   assert(store.reads.filter(key => key.startsWith('action:')).length <= 2);
   assert.equal((await journal.list(context)).length, 30);
   assert.equal((await journal.list({...context, threadId:'another-thread'})).length, 0);
+  assert.deepEqual(store.lists, []);
+});
+
+test('SQLite: 15,000 actions, one migration, one daily sweep and a point lookup on each idle service start', async t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE plugin_kv (plugin_id text NOT NULL, key text NOT NULL, value text NOT NULL,
+    updated_at integer NOT NULL, PRIMARY KEY(plugin_id, key))`);
+  const getSql = 'SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?';
+  const listSql = `SELECT key FROM plugin_kv WHERE plugin_id = ? AND key LIKE ? ESCAPE '\\' ORDER BY key ASC`;
+  const pluginId = 'oxi-op';
+  const plan = (sql, key) => db.prepare('EXPLAIN QUERY PLAN ' + sql).get(pluginId, key).detail;
+  assert.match(plan(getSql, 'pending-index'), /plugin_id=\? AND key=\?/);
+  assert.match(plan(listSql, 'pending:action:%'), /\(plugin_id=\?\)/);
+  const read = db.prepare(getSql), list = db.prepare(listSql);
+  const allKeys = db.prepare('SELECT key FROM plugin_kv WHERE plugin_id = ? ORDER BY key ASC');
+  const write = db.prepare(`INSERT INTO plugin_kv VALUES (?, ?, ?, ?) ON CONFLICT(plugin_id, key)
+    DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+  const remove = db.prepare('DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?');
+  const reads = [], lists = [];
+  const storage = {
+    async get(key) {
+      reads.push(key);
+      const row = read.get(pluginId, key);
+      if (row) return JSON.parse(row.value);
+    },
+    async set(key, value) {write.run(pluginId, key, JSON.stringify(value), Date.now());},
+    async delete(key) {remove.run(pluginId, key);},
+    async list(prefix = '') {
+      const start = performance.now();
+      const rows = prefix ? list.all(pluginId, prefix.replace(/[\\%_]/g, match => '\\' + match) + '%') : allKeys.all(pluginId);
+      const keys = rows.map(row => row.key);
+      const elapsed = performance.now() - start;
+      lists.push(prefix);
+      t.diagnostic(`${prefix || 'migration:'} ${keys.length} keys: ${elapsed.toFixed(3)} ms`);
+      return keys;
+    },
+  };
+  const store = journalStore();
+  db.transaction(() => {
+    for (let index = 0; index < 15000; index++) {
+      const key = store.seed(crypto.randomUUID(), 1 - index / 20000);
+      write.run(pluginId, key, JSON.stringify(store.data.get(key)), Date.now());
+    }
+  })();
+  const host = createFakePluginHost({pluginId});
+  plugin({...host.bb, storage:{...host.bb.storage, kv:storage}});
+  t.after(() => host.harness.lifecycle.dispose());
+  const idleTick = async () => {
+    reads.length = lists.length = 0;
+    const service = host.harness.runService('completion-delivery');
+    await setImmediate();
+    service.controller.abort();
+    await service.done;
+    assert.deepEqual(lists, []);
+    assert.deepEqual(reads, ['pending-index']);
+  };
+  const measureSweep = async journal => {
+    let last = performance.now(), longest = 0, finished = false;
+    const heartbeat = async () => {
+      while (!finished) {
+        await setImmediate();
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+      }
+    };
+    const probe = heartbeat();
+    try {await Promise.all([journal.maintain(), journal.maintain()]);}
+    finally {finished = true; await probe;}
+    t.diagnostic(`Longest interval between event loop turns: ${longest.toFixed(3)} ms`);
+  };
+  await idleTick();
+  await measureSweep(createJournal(storage));
+  assert.deepEqual(lists, ['']);
+  await idleTick();
+  const restarted = createJournal(storage);
+  await restarted.maintain();
+  assert.deepEqual(lists, []);
+  t.mock.timers.tick(8 * 86400000);
+  await measureSweep(restarted);
+  assert.deepEqual(lists, ['action:']);
+  assert.equal(db.prepare("SELECT count(*) FROM plugin_kv WHERE key LIKE 'action:%'").pluck().get(), 0);
+  await idleTick();
 });
 
 test('migration retries an index write failure, delivers old pending once and never replays settled rows', async () => {
@@ -74,22 +161,75 @@ test('migration retries an index write failure, delivers old pending once and ne
   store.seed('done', 1, {notification:{...notification, state:'delivered'}});
   store.seed('stopped', 1, {notification:{...notification, state:'suppressed'}});
   const broken = {...store.storage, async set(key, value) {
-    if (key.startsWith('pending:')) throw Error('unavailable');
+    if (key.startsWith('pending-page:')) throw Error('unavailable');
     await store.storage.set(key, value);
   }};
   await assert.rejects(createJournal(broken).maintain());
   assert.equal(store.data.get(pending).notification.state, 'pending');
   const journal = createJournal(store.storage, async row => {sent.push(row.id); return true;});
   await journal.maintain();
-  assert.deepEqual(await store.storage.list('pending:'), ['pending:' + pending]);
+  assert.deepEqual(store.pending(), [pending]);
   store.reset();
   await Promise.all([journal.flush(), journal.flush()]);
-  assert(store.reads.every(key => key === pending));
+  assert(store.reads.filter(key => key.startsWith('action:')).every(key => key === pending));
+  assert.deepEqual(store.lists, []);
   assert.deepEqual(sent, ['pending']);
   assert.equal(store.data.get(pending).notification.state, 'delivered');
-  assert.deepEqual(await store.storage.list('pending:'), []);
+  assert.deepEqual(store.pending(), []);
   await journal.flush();
   assert.deepEqual(sent, ['pending']);
+});
+
+test('concurrent reservations, migration and acknowledgments retain every failed delivery across restart', async () => {
+  const store = journalStore();
+  const storage = {...store.storage, async set(key, value) {
+    assert(Buffer.byteLength(JSON.stringify(value)) <= 256 * 1024);
+    await store.storage.set(key, value);
+  }};
+  const backlog = Array.from({length:3000}, () => store.seed(crypto.randomUUID(), 10, {notification:{...context, state:'pending'}}));
+  const journal = createJournal(storage, async row => {
+    if (row.label === 'offline') throw Error('offline');
+    return true;
+  });
+  const runs = Array.from({length:100}, (_, index) => journal.run('run', 'default', {...context, notifyCompletion:true},
+    async () => '{"completed":true}', index % 2 ? 'offline' : 'online'));
+  await Promise.all([...runs, journal.maintain()]);
+  const offline = [...store.data.keys()].filter(key => key.startsWith('action:') && store.data.get(key).label === 'offline');
+  assert.equal(offline.length, 50);
+  assert.deepEqual(store.pending().sort(), [...backlog, ...offline].sort());
+  const sent = [];
+  const restarted = createJournal(storage, async row => {sent.push(row.id); return true;});
+  store.reset();
+  await Promise.all([restarted.flush(), restarted.flush()]);
+  assert.deepEqual(sent.sort(), [...backlog, ...offline].map(key => store.data.get(key).id).sort());
+  assert.deepEqual(store.lists, []);
+  assert(![...store.data.keys()].some(key => key.startsWith('pending-page:')));
+  store.reset();
+  await restarted.flush();
+  assert.deepEqual(store.reads, ['pending-index']);
+});
+
+test('a failed page reservation cannot start work or strand an empty directory entry', async () => {
+  const store = journalStore();
+  let calls = 0;
+  const broken = {...store.storage, async set(key, value) {
+    if (key.startsWith('pending-page:')) throw Error('unavailable');
+    await store.storage.set(key, value);
+  }};
+  const send = async () => {calls++; return true;};
+  const journal = createJournal(broken, send);
+  await assert.rejects(journal.run('run', 'default', {...context, notifyCompletion:true}, async () => {
+    calls++;
+    return '{"completed":true}';
+  }));
+  assert.equal(store.data.get('pending-index').length, 1);
+  const restarted = createJournal(store.storage, send);
+  await restarted.flush();
+  store.reset();
+  await restarted.flush();
+  assert.deepEqual(store.reads, ['pending-index']);
+  assert.deepEqual(store.lists, []);
+  assert.equal(calls, 0);
 });
 
 test('retention yields, stops on abort, retries storage failures and only expires settled records by update time', async () => {
@@ -101,10 +241,12 @@ test('retention yields, stops on abort, retries storage failures and only expire
   const controller = new AbortController();
   const job = createJournal(store.storage).maintain(controller.signal);
   await setImmediate();
+  await setImmediate();
   controller.abort();
   const before = store.reads.length;
   await job;
   assert.equal(store.reads.length, before);
+  assert(store.reads.some(key => key.startsWith('action:')));
   assert(expired.filter(key => !store.data.has(key)).length <= 32);
   const broken = {...store.storage, async delete(key) {
     if (key === expired.at(-1)) throw Error('unavailable');
@@ -156,13 +298,18 @@ test('a later maintenance pass expires new actions, keeps unresolved ones and re
   assert.equal((await journal.list(context)).length, 2);
   t.mock.timers.tick(8 * 86400000);
   await journal.maintain();
+  store.reset();
   assert.deepEqual((await journal.list(context)).map(row => row.state), ['cancelled']);
+  assert.deepEqual(store.lists, []);
   const restarted = createJournal(store.storage, async () => false);
   await restarted.flush();
-  assert.deepEqual(await store.storage.list('pending:'), []);
+  assert.deepEqual(store.pending(), []);
   t.mock.timers.tick(8 * 86400000);
   await restarted.maintain();
+  store.reset();
   assert.deepEqual(await restarted.list(context), []);
+  assert.deepEqual(store.lists, []);
+  assert.deepEqual(await store.storage.list('recent:action:'), []);
 });
 
 test('abort and storage failure never retire a pending marker ahead of a durable outcome', async () => {
@@ -177,11 +324,11 @@ test('abort and storage failure never retire a pending marker ahead of a durable
   blocked = true;
   controller.abort();
   await setImmediate();
-  assert.equal((await storage.list('pending:')).length, 1);
+  assert.equal(store.pending().length, 1);
   blocked = false;
   await journal.flush();
   assert.equal(sends, 1);
-  assert.deepEqual(await storage.list('pending:'), []);
+  assert.deepEqual(store.pending(), []);
   assert.equal(store.data.get((await storage.list('action:'))[0]).notification.state, 'suppressed');
 });
 
@@ -195,9 +342,9 @@ test('a failed read cannot starve later legacy deliveries or mark migration comp
     return store.storage.get(key);
   }};
   await assert.rejects(createJournal(broken).maintain());
-  assert.deepEqual(await store.storage.list('pending:'), ['pending:' + second]);
+  assert.deepEqual(store.pending(), [second]);
   await createJournal(store.storage).maintain();
-  assert.equal((await store.storage.list('pending:')).length, 2);
+  assert.deepEqual(store.pending().sort(), [first, second].sort());
 });
 
 test('a stopped worker leaves pending work for reload; stale markers never repeat an acknowledged send', async () => {
@@ -215,10 +362,10 @@ test('a stopped worker leaves pending work for reload; stale markers never repea
   const broken = {...store.storage, async delete() {throw Error('unavailable');}};
   await createJournal(broken, send).flush();
   assert.equal(store.data.get(key).notification.state, 'delivered');
-  assert(store.data.has('pending:' + key));
+  assert.deepEqual(store.pending(), [key]);
   await createJournal(store.storage, send).flush();
   assert.equal(sends, 1);
-  assert(!store.data.has('pending:' + key));
+  assert.deepEqual(store.pending(), []);
 });
 
 test('the service migrates legacy receipts and exposes the same scoped history to the tool and CLI', async t => {
@@ -261,6 +408,7 @@ test('display status reads a single bounded page ordered by mount time, includin
   }
   const journal = createJournal(store.storage);
   await journal.maintain();
+  assert.deepEqual(await store.storage.list('display:'), []);
   await Promise.all([journal.recordDisplay(context, 'form-1', true), journal.recordDisplay(context, 'new', false)]);
   store.reset();
   const rows = await createJournal(store.storage).displayStatus(context);
@@ -271,6 +419,32 @@ test('display status reads a single bounded page ordered by mount time, includin
   assert.equal(rows[1].visibleEver, true);
   assert.equal(rows.at(-1).interactionId, 'form-19');
   assert.deepEqual(await journal.displayStatus({...context, projectId:'elsewhere'}), []);
+});
+
+test('legacy display cleanup is retryable and never deletes before durable indexing', async () => {
+  const store = journalStore(), controller = new AbortController();
+  const key = `display:${context.projectId}:${context.threadId}:legacy`;
+  const mountedAt = new Date().toISOString();
+  const receipt = {interactionId:'legacy', mountedAt, lastSeenAt:mountedAt, visibleEver:true};
+  await store.storage.set(key, receipt);
+  const broken = {...store.storage, async set(index, value) {
+    if (index.startsWith('recent:display:')) throw Error('unavailable');
+    await store.storage.set(index, value);
+  }};
+  await assert.rejects(createJournal(broken).maintain());
+  assert.deepEqual(store.data.get(key), receipt);
+  const interrupted = {...store.storage, async set(index, value) {
+    await store.storage.set(index, value);
+    if (index.startsWith('recent:display:')) controller.abort();
+  }};
+  await createJournal(interrupted).maintain(controller.signal);
+  assert.deepEqual(store.data.get(key), receipt);
+  await assert.rejects(createJournal({...store.storage, async delete() {throw Error('unavailable');}}).maintain());
+  assert.deepEqual(store.data.get(key), receipt);
+  const restarted = createJournal(store.storage);
+  await restarted.maintain();
+  assert.deepEqual(await restarted.displayStatus(context), [receipt]);
+  assert.deepEqual(await store.storage.list('display:'), []);
 });
 
 test('a busy delivery cannot steal or delay another completion, and approval reserves its retry before execution', async () => {
@@ -293,9 +467,9 @@ test('a busy delivery cannot steal or delay another completion, and approval res
   unblock();
   await first;
   assert.deepEqual(notices, ['first','second']);
-  assert.deepEqual(await store.storage.list('pending:'), []);
+  assert.deepEqual(store.pending(), []);
   const failing = createJournal({...store.storage, async set(key, value) {
-    if (key.startsWith('pending:')) throw Error('unavailable');
+    if (key === 'pending-index') throw Error('unavailable');
     await store.storage.set(key, value);
   }}, async () => true);
   let executed = false;
