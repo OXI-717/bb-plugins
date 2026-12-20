@@ -375,9 +375,6 @@ class UpgradeTests(unittest.TestCase):
     def test_update_failure_keeps_backup_without_destructive_rollback(self): self.workflow(fail=True)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 class FastIdleTests(unittest.TestCase):
     def run_pass(self, *, reads=None, transport=0, leases=None, count=0, phase='draining',
                  cli_seconds=4, error=None, operator=True, batch=True,
@@ -579,3 +576,7 @@ class DurableManagementTests(unittest.TestCase):
                         self.assertEqual(u.main(), 1)
                     perform.assert_not_called()
                     self.assertIn(expected, stderr.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()
