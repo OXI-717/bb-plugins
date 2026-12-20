@@ -16,6 +16,273 @@ const route = {
 };
 const context = {projectId: route.projectId, threadId: 'example-thread'};
 
+function journalStore() {
+  const data = new Map(), reads = [], lists = [];
+  const storage = {
+    get: async key => {reads.push(key); return structuredClone(data.get(key));},
+    set: async (key, value) => {data.set(key, structuredClone(value));},
+    delete: async key => {data.delete(key);},
+    list: async prefix => {lists.push(prefix); return [...data.keys()].filter(key => key.startsWith(prefix));},
+  };
+  function seed(id, ageDays, overrides = {}) {
+    const time = new Date(Date.now() - ageDays * 86400000).toISOString();
+    const key = `action:${context.projectId}:${context.threadId}:${time}:${id}`;
+    data.set(key, {id, instance:'previous', kind:'run', label:'Example', profile:'default', state:'completed',
+      startedAt:time, updatedAt:time, ...overrides});
+    return key;
+  }
+  return {storage, data, reads, lists, seed, reset: () => {reads.length = lists.length = 0;}};
+}
+
+test('15,000 operations: idle delivery and routine completion never walk history; recovery reads only the latest 30', async () => {
+  const store = journalStore();
+  const keys = Array.from({length:15000}, (_, index) => store.seed(String(index), 1 - index / 20000));
+  const notices = [];
+  const journal = createJournal(store.storage, async row => {notices.push(row.id); return true;});
+  await journal.flush();
+  assert.equal(store.reads.length, 0);
+  assert.deepEqual(store.lists, ['pending:action:']);
+  const migration = journal.maintain();
+  await setImmediate();
+  assert(store.reads.filter(key => key.startsWith('action:')).length <= 32);
+  await migration;
+  store.reset();
+  const restarted = createJournal(store.storage, async () => true);
+  await restarted.maintain();
+  await restarted.flush();
+  assert.equal(store.reads.filter(key => key.startsWith('action:')).length, 0);
+  assert(!store.lists.includes('action:'));
+  const rows = await restarted.list(context);
+  assert.deepEqual(rows.map(row => row.id), Array.from({length:30}, (_, index) => String(14999 - index)));
+  assert.deepEqual(store.reads.filter(key => key.startsWith('action:')).sort(), keys.slice(-30));
+  assert(!store.lists.some(prefix => prefix.startsWith('action:')));
+  store.reset();
+  await journal.run('run', 'default', context, async () => '{"completed":true}');
+  assert.equal(store.reads.filter(key => key.startsWith('action:')).length, 0);
+  assert.deepEqual(store.lists, []);
+  await journal.run('run', 'default', {...context, notifyCompletion:true}, async () => '{"completed":true}');
+  assert.equal(notices.length, 1);
+  assert(store.reads.filter(key => key.startsWith('action:')).length <= 2);
+  assert.equal((await journal.list(context)).length, 30);
+  assert.equal((await journal.list({...context, threadId:'another-thread'})).length, 0);
+});
+
+test('migration retries an index write failure, delivers old pending once and never replays settled rows', async () => {
+  const store = journalStore(), sent = [];
+  const notification = {...context, state:'pending'};
+  const pending = store.seed('pending', 14, {notification});
+  store.seed('done', 1, {notification:{...notification, state:'delivered'}});
+  store.seed('stopped', 1, {notification:{...notification, state:'suppressed'}});
+  const broken = {...store.storage, async set(key, value) {
+    if (key.startsWith('pending:')) throw Error('unavailable');
+    await store.storage.set(key, value);
+  }};
+  await assert.rejects(createJournal(broken).maintain());
+  assert.equal(store.data.get(pending).notification.state, 'pending');
+  const journal = createJournal(store.storage, async row => {sent.push(row.id); return true;});
+  await journal.maintain();
+  assert.deepEqual(await store.storage.list('pending:'), ['pending:' + pending]);
+  store.reset();
+  await Promise.all([journal.flush(), journal.flush()]);
+  assert(store.reads.every(key => key === pending));
+  assert.deepEqual(sent, ['pending']);
+  assert.equal(store.data.get(pending).notification.state, 'delivered');
+  assert.deepEqual(await store.storage.list('pending:'), []);
+  await journal.flush();
+  assert.deepEqual(sent, ['pending']);
+});
+
+test('retention yields, stops on abort, retries storage failures and only expires settled records by update time', async () => {
+  const store = journalStore();
+  const protectedKeys = ['preparing','running','awaiting-approval','needs-review','interrupted'].map(state => store.seed(state, 20, {state}));
+  protectedKeys.push(store.seed('recent', 6), store.seed('late', 20, {updatedAt:new Date().toISOString()}),
+    store.seed('invalid', 20, {updatedAt:'unknown'}), store.seed('pending', 20, {notification:{...context, state:'pending'}}));
+  const expired = Array.from({length:160}, (_, index) => store.seed(String(index), 8, {state:['completed','failed','cancelled'][index % 3]}));
+  const controller = new AbortController();
+  const job = createJournal(store.storage).maintain(controller.signal);
+  await setImmediate();
+  controller.abort();
+  const before = store.reads.length;
+  await job;
+  assert.equal(store.reads.length, before);
+  assert(expired.filter(key => !store.data.has(key)).length <= 32);
+  const broken = {...store.storage, async delete(key) {
+    if (key === expired.at(-1)) throw Error('unavailable');
+    await store.storage.delete(key);
+  }};
+  await assert.rejects(createJournal(broken).maintain());
+  assert(store.data.has(expired.at(-1)));
+  const journal = createJournal(store.storage);
+  await journal.maintain();
+  assert(expired.every(key => !store.data.has(key)));
+  assert(protectedKeys.every(key => store.data.has(key)));
+  const rows = await journal.list(context);
+  assert.equal(rows.length, protectedKeys.length);
+  assert(rows.every(row => !('instance' in row) && !('notification' in row)));
+  assert.equal(rows.find(row => row.id === 'running').state, 'interrupted');
+});
+
+test('a later maintenance pass expires new actions, keeps unresolved ones and repairs history', async t => {
+  const store = journalStore();
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
+  const journal = createJournal(store.storage, async () => {throw Error('offline');});
+  await journal.maintain();
+  await journal.run('run', 'default', context, async () => '{"completed":true}');
+  await journal.run('run', 'default', {...context, notifyCompletion:true}, async () => 'Cancelled: user');
+  assert.equal((await journal.list(context)).length, 2);
+  t.mock.timers.tick(8 * 86400000);
+  await journal.maintain();
+  assert.deepEqual((await journal.list(context)).map(row => row.state), ['cancelled']);
+  const restarted = createJournal(store.storage, async () => false);
+  await restarted.flush();
+  assert.deepEqual(await store.storage.list('pending:'), []);
+  t.mock.timers.tick(8 * 86400000);
+  await restarted.maintain();
+  assert.deepEqual(await restarted.list(context), []);
+});
+
+test('abort and storage failure never retire a pending marker ahead of a durable outcome', async () => {
+  const store = journalStore(), controller = new AbortController();
+  let blocked = false, sends = 0;
+  const storage = {...store.storage, async set(key, value) {
+    if (blocked && value.notification?.state === 'suppressed') throw Error('unavailable');
+    await store.storage.set(key, value);
+  }};
+  const journal = createJournal(storage, async () => {sends++; throw Error('offline');});
+  await journal.run('run', 'default', {...context, signal:controller.signal, notifyCompletion:true}, async () => '{"completed":true}');
+  blocked = true;
+  controller.abort();
+  await setImmediate();
+  assert.equal((await storage.list('pending:')).length, 1);
+  blocked = false;
+  await journal.flush();
+  assert.equal(sends, 1);
+  assert.deepEqual(await storage.list('pending:'), []);
+  assert.equal(store.data.get((await storage.list('action:'))[0]).notification.state, 'suppressed');
+});
+
+test('a failed read cannot starve later legacy deliveries or mark migration complete', async () => {
+  const store = journalStore();
+  const notification = {...context, state:'pending'};
+  const first = store.seed('first', 10, {notification});
+  const second = store.seed('second', 10, {notification});
+  const broken = {...store.storage, async get(key) {
+    if (key === first) throw Error('unavailable');
+    return store.storage.get(key);
+  }};
+  await assert.rejects(createJournal(broken).maintain());
+  assert.deepEqual(await store.storage.list('pending:'), ['pending:' + second]);
+  await createJournal(store.storage).maintain();
+  assert.equal((await store.storage.list('pending:')).length, 2);
+});
+
+test('a stopped worker leaves pending work for reload; stale markers never repeat an acknowledged send', async () => {
+  const store = journalStore(), controller = new AbortController();
+  const key = store.seed('delayed', 1, {notification:{...context, state:'pending'}});
+  const journal = createJournal(store.storage, async (_, signal) => {
+    controller.abort();
+    return !signal.aborted;
+  });
+  await journal.maintain();
+  await journal.flush(controller.signal);
+  assert.equal(store.data.get(key).notification.state, 'pending');
+  let sends = 0;
+  const send = async () => {sends++; return true;};
+  const broken = {...store.storage, async delete() {throw Error('unavailable');}};
+  await createJournal(broken, send).flush();
+  assert.equal(store.data.get(key).notification.state, 'delivered');
+  assert(store.data.has('pending:' + key));
+  await createJournal(store.storage, send).flush();
+  assert.equal(sends, 1);
+  assert(!store.data.has('pending:' + key));
+});
+
+test('the service migrates legacy receipts and exposes the same scoped history to the tool and CLI', async t => {
+  const sent = [];
+  const host = createFakePluginHost({pluginId:'oxi-op', sdk:{threads:{
+    get:async ({threadId})=>({id:threadId, projectId:context.projectId}),
+    send:async request=>{sent.push(request);return {delivery:'sent'};},
+  }}});
+  const store = journalStore();
+  const key = store.seed('legacy', 1, {notification:{...context, state:'pending'}});
+  await host.bb.storage.kv.set(key, store.data.get(key));
+  plugin(host.bb);
+  t.after(()=>host.harness.lifecycle.dispose());
+  const maintenance = host.harness.runService('journal-maintenance');
+  await setImmediate();
+  maintenance.controller.abort();
+  await maintenance.done;
+  const reloaded = await host.harness.lifecycle.reload(plugin);
+  t.after(()=>reloaded.harness.lifecycle.dispose());
+  const service = reloaded.harness.runService('completion-delivery');
+  await setImmediate();
+  service.controller.abort();
+  await service.done;
+  assert.deepEqual(sent.map(message => message.threadId), [context.threadId]);
+  const {behavior, inspection} = reloaded.harness;
+  const history = await behavior.callAgentTool('oxi_op_history', {}, context);
+  assert.equal(history, (await behavior.runCli(['history'], context)).stdout);
+  assert.deepEqual(JSON.parse(history).map(row=>row.id), ['legacy']);
+  assert(!history.includes('notification'));
+  assert.equal(inspection.experimental_hostRpcCalls.length, 0);
+});
+
+test('display status reads a single bounded page ordered by mount time, including old and concurrent receipts', async () => {
+  const store = journalStore();
+  for (let index = 0; index < 120; index++) {
+    const interactionId = `form-${120 - index}`;
+    const mountedAt = new Date(index * 1000).toISOString();
+    await store.storage.set(`display:${context.projectId}:${context.threadId}:${interactionId}`,
+      {interactionId, mountedAt, lastSeenAt:mountedAt, visibleEver:false});
+  }
+  const journal = createJournal(store.storage);
+  await journal.maintain();
+  await Promise.all([journal.recordDisplay(context, 'form-1', true), journal.recordDisplay(context, 'new', false)]);
+  store.reset();
+  const rows = await createJournal(store.storage).displayStatus(context);
+  assert.equal(store.reads.length, 1);
+  assert.deepEqual(store.lists, []);
+  assert.equal(rows.length, 20);
+  assert.equal(rows[0].interactionId, 'new');
+  assert.equal(rows[1].visibleEver, true);
+  assert.equal(rows.at(-1).interactionId, 'form-19');
+  assert.deepEqual(await journal.displayStatus({...context, projectId:'elsewhere'}), []);
+});
+
+test('a busy delivery cannot steal or delay another completion, and approval reserves its retry before execution', async () => {
+  const store = journalStore(), notices = [];
+  let unblock;
+  const journal = createJournal(store.storage, async row => {
+    notices.push(row.label);
+    if (row.label === 'first') await new Promise(resolve=>{unblock = resolve;});
+    return true;
+  });
+  const run = label => journal.run('run', 'default', context, async progress => {
+    await progress('awaiting-approval');
+    await journal.flush();
+    await progress('running', true);
+    return '{"completed":true}';
+  }, label);
+  const first = run('first');
+  await setImmediate();
+  await run('second');
+  unblock();
+  await first;
+  assert.deepEqual(notices, ['first','second']);
+  assert.deepEqual(await store.storage.list('pending:'), []);
+  const failing = createJournal({...store.storage, async set(key, value) {
+    if (key.startsWith('pending:')) throw Error('unavailable');
+    await store.storage.set(key, value);
+  }}, async () => true);
+  let executed = false;
+  await assert.rejects(failing.run('run', 'default', context, async progress => {
+    await progress('awaiting-approval');
+    executed = true;
+    return '{"completed":true}';
+  }));
+  assert.equal(executed, false);
+});
+
 function setup(t, overrides = {}, callHost, send, listInteractions = async () => [], hostStatus = 'connected') {
   const host = createFakePluginHost({
     pluginId: 'oxi-op', settings: {routes: JSON.stringify([{...route, ...overrides}])},
@@ -300,8 +567,7 @@ test('completed intake is recoverable without retaining the submitted password',
 });
 
 test('restart marks unfinished work as interrupted and concurrent records cannot overwrite each other', async () => {
-  const data = new Map();
-  const storage = {get: async key => data.get(key), set: async (key, value) => data.set(key, structuredClone(value)), list: async prefix => [...data.keys()].filter(key => key.startsWith(prefix))};
+  const {storage} = journalStore();
   const first = createJournal(storage);
   let finish;
   const pending = first.run('run', 'default', context, async progress => {
@@ -595,7 +861,7 @@ test('explicit cancellation is recorded separately from timeout without storing 
 test('unknown cancellation reasons never enter the journal or completion text',async()=>{
  assert.equal(cancelledOutcome({outcome:'cancelled',reason:'synthetic-sensitive-value'}),'Cancelled');
  assert.equal(cancelledOutcome({outcome:'submitted'}),'Cancelled: invalid-submission');
- const data=new Map();const storage={get:async k=>data.get(k),set:async(k,v)=>data.set(k,structuredClone(v)),list:async prefix=>[...data.keys()].filter(k=>k.startsWith(prefix))};
+ const {storage}=journalStore();
  const journal=createJournal(storage);
  await journal.run('run','default',context,async()=>cancelledOutcome({outcome:'cancelled',reason:'synthetic-sensitive-value'}));
  const rows=await journal.list(context);assert.equal(rows[0].state,'cancelled');assert.equal(rows[0].cancelReason,undefined);assert(!JSON.stringify(rows).includes('synthetic-sensitive-value'));
@@ -1030,8 +1296,7 @@ test('interactive CLI automatically returns a precise result without notify', as
 
 
 test('completion delivery survives reload and never reruns the credential operation', async () => {
- const data=new Map();let operations=0;const messages=[];
- const storage={get:async key=>structuredClone(data.get(key)),set:async(key,value)=>data.set(key,structuredClone(value)),list:async prefix=>[...data.keys()].filter(k=>k.startsWith(prefix))};
+ const {storage,data}=journalStore();let operations=0;const messages=[];
  const first=createJournal(storage,async()=>{throw Error('synthetic-sensitive-value');});
  await first.run('verify','default',context,async progress=>{operations++;await progress('awaiting-approval');await progress('running',true);return JSON.stringify({verified:true,cleaned:true});});
  const reloaded=createJournal(storage,async row=>{messages.push(completionText(row));return true;});
@@ -1041,8 +1306,7 @@ test('completion delivery survives reload and never reruns the credential operat
 });
 
 test('completion receipts distinguish denied approval, SSH failure and incomplete batch', async () => {
- const data=new Map();const notices=[];
- const storage={get:async key=>structuredClone(data.get(key)),set:async(key,value)=>data.set(key,structuredClone(value)),list:async prefix=>[...data.keys()].filter(k=>k.startsWith(prefix))};
+ const {storage}=journalStore();const notices=[];
  const journal=createJournal(storage,async row=>{notices.push(completionText(row));return true;});
  await journal.run('run','default',context,async progress=>{await progress('awaiting-approval');return 'Cancelled: user';});
  await journal.run('exec','default',context,async progress=>{await progress('awaiting-approval');await progress('running',true);return JSON.stringify({exitCode:255,truncated:false,output:'synthetic-sensitive-output'});});
@@ -1074,8 +1338,7 @@ test('background completion delivery retries after reload without a second opera
 
 
 test('stopping while completion delivery awaits thread lookup suppresses the receipt durably', async () => {
- const data=new Map();let unblock;let sends=0;const controller=new AbortController();
- const storage={get:async key=>structuredClone(data.get(key)),set:async(key,value)=>data.set(key,structuredClone(value)),list:async prefix=>[...data.keys()].filter(k=>k.startsWith(prefix))};
+ const {storage}=journalStore();let unblock;let sends=0;const controller=new AbortController();
  const journal=createJournal(storage,async(row,signal)=>{await new Promise(r=>{unblock=r;});if(signal?.aborted)return false;sends++;return true;});
  const pending=journal.run('verify','default',{...context,signal:controller.signal},async progress=>{await progress('awaiting-approval');return JSON.stringify({verified:true,cleaned:true});});
  await setImmediate();controller.abort();unblock();await pending;
@@ -1083,8 +1346,7 @@ test('stopping while completion delivery awaits thread lookup suppresses the rec
 });
 
 test('stopping after a failed send prevents background delivery after reload', async () => {
- const data=new Map();let sends=0;const controller=new AbortController();
- const storage={get:async key=>structuredClone(data.get(key)),set:async(key,value)=>data.set(key,structuredClone(value)),list:async prefix=>[...data.keys()].filter(k=>k.startsWith(prefix))};
+ const {storage}=journalStore();let sends=0;const controller=new AbortController();
  const journal=createJournal(storage,async()=>{throw Error('offline');});
  await journal.run('verify','default',{...context,signal:controller.signal},async progress=>{await progress('awaiting-approval');return JSON.stringify({verified:true,cleaned:true});});
  controller.abort();await setImmediate();

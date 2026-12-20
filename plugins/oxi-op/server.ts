@@ -3,6 +3,7 @@ import { defineCli, cliCommand, defineRpcContract, type BbPluginApi } from '@get
 import { z } from 'zod';
 import {taskContract,assignmentSchema} from './task-contract.js';
 import { createHash, randomUUID } from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import { CodedError, errorCode, opReason } from './errors.js';
 import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, type Route } from './contract.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
@@ -31,18 +32,14 @@ export default function plugin(bb: BbPluginApi) {
         } finally {clearTimeout(timer);}
         return true;
     });
-    bb.background.service('completion-delivery', {async start(signal) {
+    const repeat = async (signal:AbortSignal, interval:number, work:(signal:AbortSignal)=>Promise<void>) => {
         while (!signal.aborted) {
-            await journal.flush().catch(()=>{});
-            if (signal.aborted) break;
-            await new Promise<void>(resolve=>{
-                const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
-                const timer=setTimeout(done,15_000);signal.addEventListener('abort',done,{once:true});
-            });
+            const wait = await work(signal).then(()=>interval, ()=>Math.min(interval, 60_000));
+            if (!signal.aborted) await delay(wait, undefined, {signal}).catch(()=>{});
         }
-    }});
-    type Receipt = {interactionId:string;mountedAt:string;lastSeenAt:string;visibleEver:boolean};
-    const receiptPrefix = (projectId:string,threadId:string) => 'display:'+encodeURIComponent(projectId)+':'+encodeURIComponent(threadId)+':';
+    };
+    bb.background.service('completion-delivery', {start:signal=>repeat(signal, 15_000, journal.flush)});
+    bb.background.service('journal-maintenance', {start:signal=>repeat(signal, 3_600_000, journal.maintain)});
     const activeForms=new Map<string,{threadId:string;projectId:string;progress:Progress;visible:boolean}>();
     bb.rpc.register(deliveryContract,{async formReceipt({threadId,interactionId,visible,phase,formRequestId}) {
         const requests = await bb.sdk.threads.interactions.list({threadId});
@@ -55,10 +52,7 @@ export default function plugin(bb: BbPluginApi) {
         const thread=await bb.sdk.threads.get({threadId});
         const tracked=formRequestId?activeForms.get(formRequestId):undefined;
         if(formRequestId && (!tracked || tracked.threadId!==threadId || tracked.projectId!==thread.projectId)) throw new Error('Unknown form request');
-        const key=receiptPrefix(thread.projectId,threadId)+interactionId;
-        const previous=await bb.storage.kv.get<Receipt>(key);
-        const now=new Date().toISOString();
-        await bb.storage.kv.set(key,{interactionId,mountedAt:previous?.mountedAt??now,lastSeenAt:now,visibleEver:visible||previous?.visibleEver===true});
+        await journal.recordDisplay({projectId:thread.projectId,threadId},interactionId,visible);
         if(tracked && activeForms.get(formRequestId!)===tracked) {tracked.visible ||= visible;await tracked.progress(undefined,false,tracked.visible?'visible':'mounted',phase==='submit-started'?'started':phase==='submit-failed'?'failed':undefined);}
         return {recorded:true as const};
     }});
@@ -736,7 +730,7 @@ export default function plugin(bb: BbPluginApi) {
         }
         return {authentication:route.authentication,credentialHost:{name:source.name,status:source.status},ownerMachines:route.authentication==='desktop'?sources.map(x=>({name:x.name,status:x.status})):[],agentCommands:route.allowAgentCommands,sessionMachines:Object.keys(route.sessionHosts??{}).length,executionHost:{name:target.name,status:target.status},requiresApproval:route.requireApproval,operationCount:route.operations.length,serviceTokenConfigured:route.authentication==='service-account'?tokenConfigured:false,credentialCalls:0};
     }
-    bb.agents.registerTool({name: 'oxi_op_history', description: 'Recover this project and session operation states after confirmation, interruption or restart. Contains no credential values. Running or needs-review does not prove that a write was undone; inspect before retrying.', parameters: z.object({}).strict(), execute: async (_, ctx) => JSON.stringify(await journal.list(ctx))});
+    bb.agents.registerTool({name: 'oxi_op_history', description: 'Recover up to 30 recent operations for this project and session. Settled records expire after seven days. Contains no credential values. Missing, running or needs-review does not prove that a write was undone; inspect before retrying.', parameters: z.object({}).strict(), execute: async (_, ctx) => JSON.stringify(await journal.list(ctx))});
     async function approvalTest(profile:string, ctx:OperationContext) {
         const {route}=await accessFor(ctx.projectId,profile);
         const display=await displayContext(route,ctx);
@@ -837,7 +831,7 @@ export default function plugin(bb: BbPluginApi) {
             migrate:cliCommand({summary:'Approve importing local secret files into vaults, or replacing imported values with op:// references',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},mode:{type:'string',description:'import or reference',required:true},plan:{type:'string',description:'JSON array of {file, title, kind: env|document, vaultId, vaultLabel}',required:true},'archive-dir':{type:'string',description:'Reference mode: absolute folder that receives imported key files (never deleted); without it they stay in place'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const mode=z.enum(['import','reference']).parse(input.options.mode);const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>migrate(input.options.profile,mode,input.options.plan,context,input.options['archive-dir']));}}),
             'connect-many':cliCommand({summary:'Approve a bounded explicit list of project vault connections',options:{notify:notifyOption,projects:{type:'string',description:'JSON array of projectId and optional exact existingVaultId',required:true},profile:{type:'string',description:'Existing owner desktop setup profile',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectMany(input.options.projects,input.options.profile,context));}}),
             connect: cliCommand({summary:'Approve creating a dedicated vault and default project route',options:{notify:notifyOption,project:{type:'string',description:'Exact target BB project ID',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectProject(input.options.project,input.options.profile,context));}}),
-            'display-status':cliCommand({summary:'Read form rendering receipts for this session; never contacts 1Password',async run(_,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const keys=await bb.storage.kv.list(receiptPrefix(ctx.projectId,ctx.threadId));const rows=await Promise.all(keys.map(k=>bb.storage.kv.get<Receipt>(k)));return {exitCode:0,stdout:JSON.stringify(rows.filter(Boolean).sort((a,b)=>b!.mountedAt.localeCompare(a!.mountedAt)).slice(0,20))};}}),
+            'display-status':cliCommand({summary:'Read form rendering receipts for this session; never contacts 1Password',async run(_,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:JSON.stringify(await journal.displayStatus({projectId:ctx.projectId,threadId:ctx.threadId}))};}}),
             'display-test':cliCommand({summary:'Show a diagnostic form without reading or using any credentials',options:{profile:{type:'string',description:'Configured profile used for display names only',default:'default'}},async run(input,ctx){
                 if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');
                 const {route}=await accessFor(ctx.projectId,input.options.profile);
