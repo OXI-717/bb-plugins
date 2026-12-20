@@ -122,6 +122,30 @@ test('retention yields, stops on abort, retries storage failures and only expire
   assert.equal(rows.find(row => row.id === 'running').state, 'interrupted');
 });
 
+test('retention preserves completed actions with unresolved results even after delivery', async t => {
+  const {storage} = journalStore();
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
+  const journal = createJournal(storage, async () => true);
+  const unresolved = {
+    automate:{projects:[{projectId:'example',state:'needs-review',stage:'save-routes'}]},
+    'connect-many':{projects:[{projectId:'example',state:'needs-review'}]},
+    migrate:{results:[{state:'failed'}]},
+    tidy:{results:[{kind:'example',ok:false}]},
+    overview:{vaultTotal:1,complete:false},
+    exec:{exitCode:0,truncated:false,escapedProcess:true},
+  };
+  for (const [kind, result] of Object.entries(unresolved)) {
+    await journal.run(kind, 'default', {...context, notifyCompletion:true}, async () => JSON.stringify(result));
+  }
+  await journal.run('automate', 'default', context, async () => JSON.stringify({projects:[{projectId:'example',state:'configured'}]}));
+  t.mock.timers.tick(8 * 86400000);
+  await journal.maintain();
+  const rows = await createJournal(storage).list(context);
+  assert.deepEqual(Object.fromEntries(rows.map(row=>[row.kind,row.result])), unresolved);
+  assert.equal(rows.length, Object.keys(unresolved).length);
+  assert(rows.every(row=>row.state === 'completed' && completionText(row).includes('needs-review')));
+});
+
 test('a later maintenance pass expires new actions, keeps unresolved ones and repairs history', async t => {
   const store = journalStore();
   t.mock.timers.enable({apis:['Date'], now:Date.now()});

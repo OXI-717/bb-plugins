@@ -38,12 +38,16 @@ export class OperationFailure extends Error {
         super(code === 'session_host_not_allowed' ? 'This session runs on a machine that is not allowed for this access profile. No key was read.' : code === 'credential_host_offline' ? 'No owner machine for 1Password approval is online. No credential request was sent.' : code === 'execution_host_offline' ? 'The execution host is offline. No operation was started.' : 'Host availability could not be verified. No credential request was sent.');
     }
 }
+type CompletionResult = {exitCode?:number;timedOut?:boolean;escapedProcess?:boolean;verified?:boolean;cleaned?:boolean;authorized?:boolean;complete?:boolean;projects?:{state:string}[];results?:{state?:string;ok?:boolean}[]};
+function needsReview(result?:CompletionResult) {
+    return result?.escapedProcess || result?.complete === false || result?.projects?.some(project=>project.state==='needs-review') ||
+        result?.results?.some(item=>item.ok===false || (item.state!==undefined && !['imported','already-imported','referenced','moved','empty'].includes(item.state)));
+}
 export function completionText(row: ActionRecord): string {
     let status: string = row.state;
-    const result = row.result as {exitCode?:number;timedOut?:boolean;escapedProcess?:boolean;verified?:boolean;cleaned?:boolean;authorized?:boolean;complete?:boolean;projects?:{state:string}[];results?:{state?:string;ok?:boolean}[]} | undefined;
+    const result = row.result as CompletionResult | undefined;
     if (row.state === 'completed') {
-        const uncertain = result?.escapedProcess || result?.complete === false || result?.projects?.some(x=>x.state==='needs-review') || result?.results?.some(x=>x.ok===false || (x.state!==undefined&&!['imported','already-imported','referenced','moved','empty'].includes(x.state)));
-        status = result?.timedOut || (result?.exitCode!==undefined&&result.exitCode!==0) ? 'failed' : uncertain ? 'needs-review' : 'success';
+        status = result?.timedOut || (result?.exitCode!==undefined&&result.exitCode!==0) ? 'failed' : needsReview(result) ? 'needs-review' : 'success';
     }
     const details = [row.submissionState && 'submission='+row.submissionState, row.cancelReason && 'reason='+row.cancelReason, row.failureCode && 'code='+row.failureCode,
         result?.exitCode!==undefined&&'exitCode='+result.exitCode, result?.verified!==undefined&&'verified='+result.verified,
@@ -56,6 +60,7 @@ const scope = (ctx:Context) => encodeURIComponent(ctx.projectId) + ':' + encodeU
 const latest = (keys:string[]) => keys.sort().slice(-30);
 const expired = (row:ActionRecord, cutoff:number) =>
     ['completed','cancelled','failed'].includes(row.state) && Date.parse(row.updatedAt) <= cutoff &&
+    !needsReview(row.result as CompletionResult | undefined) &&
     (!row.notification || ['delivered','suppressed'].includes(row.notification.state));
 
 async function inBatches<T>(items:Iterable<T>, signal:AbortSignal | undefined, visit:(item:T)=>Promise<void>) {
