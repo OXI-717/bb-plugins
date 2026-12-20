@@ -2296,7 +2296,7 @@ describe("Account Pool plugin", () => {
           request.headers["chatgpt-account-id"]?.toString() ?? "",
         );
         response.writeHead(200, { "content-type": "application/json" });
-        response.end('{"data":[]}');
+        response.end('{"data":[{"id":"fixture-model"}]}');
         return;
       }
       responseNumber += 1;
@@ -2454,7 +2454,8 @@ describe("Account Pool plugin", () => {
         headers: { "x-bb-account-pool-token": routed.token },
       },
     );
-    expect(await modelsResponse.json()).toEqual({ data: [] });
+    expect(modelsResponse.status).toBe(200);
+    expect(await modelsResponse.json()).toEqual({ data: [{ id: "fixture-model" }] });
     expect(modelRequests).toHaveLength(1);
     expect(modelRequests[0]).toMatch(/^chatgpt-account-[12]$/u);
     expect(seen[0]).toMatchObject({
@@ -10103,7 +10104,7 @@ describe('catalog admission', () => {
         fetch:async(input,init)=>{
           const url=new URL(String(input));
           if(url.pathname==='/models')calls.push((init?.method??'GET')+' '+url.pathname+url.search);
-          return Response.json({data:[]});
+          return Response.json({data:provider==='codex'?[{id:'fixture-model'}]:[]});
         }}});
     const api=f.host.harness.behavior;
     const send=(token:string)=>api.fetchHttp('GET',route,{headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}});

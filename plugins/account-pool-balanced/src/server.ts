@@ -493,6 +493,12 @@ export function createAccountPoolPlugin(
       importCodexCredentials: options.importCodexCredentials,
       drainTimeoutMs: options.drainTimeoutMs,
       maxAffinityBindings: options.maxAffinityBindings,
+      onCatalog: event => {
+        const line = 'Account Pooler model catalog ' + JSON.stringify(event);
+        if (event.failure) bb.log.warn(line);
+        else if (event.durationMs >= 1000) bb.log.info(line);
+        else bb.log.debug(line);
+      },
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
