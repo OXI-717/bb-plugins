@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {createAccountPoolPlugin} from './server.js';
 
 /** The real plugin on the SDK's fake host, with synthetic identities only.
@@ -17,8 +17,13 @@ export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hos
 export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR]){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
+  const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
   const host=createFakePluginHost({pluginId:'account-pool',dataDir,
-    sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'},{id:'host-two',name:'Two'}]}}});
+    sdk:{hosts:{list:async()=>machines,get:async({hostId})=>{
+      const machine=machines.find(candidate=>candidate.id===hostId);
+      if(!machine)throw Error('Host not enrolled');
+      return machine;
+    }}}});
   const registrations:Record<string,(input:unknown,context?:unknown)=>unknown>={};
   type Schema={parse(value:unknown):unknown};
   const contracts:Record<string,{input:Schema;output:Schema}>={};

@@ -1,14 +1,14 @@
-import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {it,expect,vi} from 'vitest';
 import {nativeAccountsSchema} from './native-accounts.js';
-import {createAccountPoolPlugin} from './management-test-fixture.js';
+import {createAccountPoolPlugin,nativeTestHosts} from './management-test-fixture.js';
 
 it('authenticates prepared runtime grants against the server profile registry before a native task',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   const upstream=vi.fn(async()=>new Response('{}'));
   try{
     await createAccountPoolPlugin({fetch:upstream})(host.bb);
@@ -40,7 +40,7 @@ it('authenticates prepared runtime grants against the server profile registry be
 it('real registration binds CLI, BB env, authenticated HTTP and forbids the old model/OAuth path',async()=>{
   const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
   const upstream=vi.fn(async()=>new Response('{}'));
-  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one')}});
   try{
     await createAccountPoolPlugin({fetch:upstream})(host.bb);
     const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],catalogCallerIds:['catalog-client'],projectIds:['project-one'],enabled:true};
@@ -109,7 +109,7 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
 
 
 it('saves native projects through RPC and contributes the executor for a future project',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   try{
     await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
     const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
@@ -129,7 +129,7 @@ it('saves native projects through RPC and contributes the executor for a future 
 
 
 it('maintenance denies native acquire and poll while allowing confirmed cleanup',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   try{
     await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
     const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
@@ -152,7 +152,7 @@ it('maintenance denies native acquire and poll while allowing confirmed cleanup'
 });
 
 it('applies native account settings through the real RPC contract and routes each project without widening caller authority',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   try{
     await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
     for(const [id,accountId] of [['native-one','subscription-one'],['native-two','subscription-two']]){
@@ -178,7 +178,7 @@ it('applies native account settings through the real RPC contract and routes eac
 });
 
 it('targeted probe reports unavailable without enabling, acquiring or calling upstream',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   const upstream=vi.fn(async()=>new Response('{}'));
   try{
     await createAccountPoolPlugin({fetch:upstream})(host.bb);
@@ -194,7 +194,7 @@ it('targeted probe reports unavailable without enabling, acquiring or calling up
 });
 
 it('reports expired native leases through pool status until the operator confirms the stop',async()=>{
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
   let now=1_800_000_000_000;
   try {
     await createAccountPoolPlugin({now:()=>now})(host.bb);
@@ -233,11 +233,11 @@ it('shares in-flight native Guard checks per host without caching completed deci
   const host=createFakePluginHost({
     pluginId:'account-pool',
     sdk:{
-      hosts:{list:async()=>[{id:'host-one',name:'One'}]},
+      hosts:nativeTestHosts('host-one'),
       plugins:{
         callRpc:async(request)=>{
           // This Guard predates V4; Pooler keeps its V3 and V2 paths for it.
-          if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
+          if(request.pluginId==='vpn-guard'&&(request.method==='networkDecisionV4'||request.method==='networkDecisionV4Poll'))throw olderGuard();
           if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV3'){
             const input=request.input as {hostId:string;provider:string;checkId:string};
             rpcCalls+=1;
@@ -252,7 +252,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
             legacyCalls+=1;
             const input=request.input as {hostId:string};
             if(rpcMode==='legacy-late'){
-              monotonicNow+=4600;
+              monotonicNow+=8000;
               return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:true,reason:'connected'};
             }
             return {schema:'bb-vpn-guard/network-decision/2',hostId:input.hostId,allowed:false,reason:'vpn_unavailable'};
@@ -349,12 +349,12 @@ const olderGuard = () => Object.assign(Error('unknown method'),{status:404,code:
 
 async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBlocked = false) {
   const host = createFakePluginHost({pluginId:'account-pool',sdk:{
-    hosts:{list:async()=>{
+    hosts:{...nativeTestHosts('host-one'),get:async()=>{
       await checkHost();
-      return [{id:'host-one',name:'One'}];
+      return makeHostResponse({id:'host-one'});
     }},
     ...(guardBlocked?{plugins:{callRpc:async request=>{
-      if(request.pluginId==='vpn-guard'&&request.method==='networkDecisionV4')throw olderGuard();
+      if(request.pluginId==='vpn-guard'&&(request.method==='networkDecisionV4'||request.method==='networkDecisionV4Poll'))throw olderGuard();
       if(request.pluginId!=='vpn-guard'||request.method!=='networkDecisionV3')throw Error('Unexpected RPC');
       const {hostId,checkId}=request.input as {hostId:string;checkId:string};
       return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:false,temporary:false,reason:'manual_block'};
@@ -380,7 +380,7 @@ async function upgradeFixture(now = Date.now, checkHost = async()=>{}, guardBloc
   return {host, plugin, cli, post, maintenance, acquire, foreign};
 }
 
-it('lets Guard use its V3 budget after enrollment without renewing an unverified active lease',async()=>{
+it('lets Guard use its V3 decision before enrollment without renewing an unverified active lease',async()=>{
   let now=1_800_000_000_000;
   let monotonicNow=0;
   let enrollmentMs=0;
@@ -389,7 +389,7 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
   const f=await upgradeFixture(()=>now,async()=>{monotonicNow+=enrollmentMs;});
   const clock=vi.spyOn(performance,'now').mockImplementation(()=>monotonicNow);
   const guard=vi.fn(async(request:{method:string;input:unknown})=>{
-    if(request.method==='networkDecisionV4')throw olderGuard();
+    if((request.method==='networkDecisionV4'||request.method==='networkDecisionV4Poll'))throw olderGuard();
     expect(request.method).toBe('networkDecisionV3');
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     monotonicNow+=guardMs;
@@ -431,7 +431,7 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
     expect(timedOut.headers.get('x-bb-native-guard-failure')).toBe('timeout');
     await expectLease('active',deadline);
 
-    guardMs=3300;
+    guardMs=6900;
     decision={allowed:true,temporary:false,reason:'connected'};
     const stale=await poll();
     expect(stale.status).toBe(503);
@@ -450,7 +450,7 @@ it('lets Guard use its V3 budget after enrollment without renewing an unverified
 it('requires Pooler enrollment even when the native Guard policy allows outside scope',async()=>{
   const f=await upgradeFixture();
   const guard=vi.fn(async(request:{method:string;input:unknown})=>{
-    if(request.method==='networkDecisionV4')throw olderGuard();
+    if((request.method==='networkDecisionV4'||request.method==='networkDecisionV4Poll'))throw olderGuard();
     const {hostId,checkId}=request.input as {hostId:string;checkId:string};
     return {schema:'bb-vpn-guard/network-decision/3',hostId,checkId,allowed:true,temporary:false,reason:'outside_scope'};
   });
@@ -461,12 +461,12 @@ it('requires Pooler enrollment even when the native Guard policy allows outside 
     expect(admitted.status).toBe(200);
     const {leaseId}=await admitted.json();
     guard.mockClear();
-    f.host.harness.sdk.stub('hosts.list',async()=>[]);
+    f.host.harness.sdk.stub('hosts.get',async()=>null);
     const refused=await f.post({action:'poll',leaseId});
     expect(refused.status).toBe(503);
     expect(await refused.json()).toEqual({error:'native-guard-unavailable'});
     expect(refused.headers.get('x-bb-native-guard-failure')).toBe('rpc_failed');
-    expect(guard).not.toHaveBeenCalled();
+    expect(guard.mock.calls.map(([request])=>request.method)).toEqual(['networkDecisionV4Poll','networkDecisionV3']);
   } finally {await f.host.harness.lifecycle.dispose();}
 });
 
@@ -644,7 +644,7 @@ it('reconciles an authenticated route lease through the assigned host on the nat
   const groupId=23456;
   const host=createFakePluginHost({
     pluginId:'account-pool',
-    sdk:{hosts:{list:async()=>[{id:'executor-host',name:'Fixture'}]}},
+    sdk:{hosts:nativeTestHosts('executor-host')},
     experimental_callHostRpc:async()=>({stopped:true}),
   });
   try{
@@ -690,7 +690,7 @@ it('reconciles an authenticated route lease through the assigned host on the nat
 it('serves bounded queue diagnostics and generated correlations on the ordinary admission route',async()=>{
   const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
   let now=1000;
-  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:{list:async()=>[{id:'host-one',name:'One'}]}}});
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one')}});
   try{
     await createAccountPoolPlugin({now:()=>now,fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
     const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
@@ -735,7 +735,7 @@ it('collects quota on its background service, publishes read-only windows and co
   const notify=vi.fn(async()=>({ok:true,channels:['mobile']}));
   const host=createFakePluginHost({
     pluginId:'account-pool',
-    sdk:{hosts:{list:async()=>[{id:target.hostId,name:'Fixture'}]},plugins:{callRpc:notify}},
+    sdk:{hosts:nativeTestHosts(target.hostId),plugins:{callRpc:notify}},
     experimental_callHostRpc:async({method,input,hostId})=>{
       expect(method).toBe('nativeQuota');
       expect(input).toEqual(target);
@@ -797,7 +797,7 @@ it('retains quota reports for a valid inventory larger than a plugin KV value',a
   }));
   const host=createFakePluginHost({
     pluginId:'account-pool',
-    sdk:{hosts:{list:async()=>[{id:hostId,name:'Fixture'}]}},
+    sdk:{hosts:nativeTestHosts(hostId)},
     experimental_callHostRpc:async({input})=>({
       ...input as object,schema:'oxi/native-account-quota/1',observedAt:now,rows,
     }),

@@ -52,6 +52,29 @@ it('returns strict correlated decisions and reads fresh evidence for every check
   } finally {await fake.harness.lifecycle.dispose();}
 });
 
+it.each(['networkDecisionV2','networkDecisionV4'])('uses exact active host evidence without a list fallback for direct %s',async method=>{
+  const {fake,read,rpc}=await setup();
+  try {
+    await rpc('setDirectHosts',{hostIds:[input.hostId]});
+    const listed=vi.fn(async()=>[makeHostResponse({id:input.hostId})]);
+    const active={id:input.hostId,status:'connected',lifecycle:{phase:'active'}};
+    const point=vi.fn(async()=>active);
+    fake.harness.sdk.stub('hosts.list',listed);
+    fake.harness.sdk.stub('hosts.get',point);
+    const args=method==='networkDecisionV2'?{hostId:input.hostId,provider:'agy'}:{...input,provider:'agy'};
+    await expect(rpc(method,args)).resolves.toMatchObject({allowed:true,reason:'direct'});
+    point.mockResolvedValueOnce({...active,id:'other-host'});
+    await expect(rpc(method,args)).resolves.toMatchObject({allowed:false});
+    point.mockResolvedValueOnce({...active,lifecycle:{phase:'suspending'}});
+    await expect(rpc(method,args)).resolves.toMatchObject({allowed:false});
+    point.mockRejectedValueOnce(Object.assign(new Error('Transport unavailable'),{code:'ECONNRESET'}));
+    await expect(rpc(method,args)).resolves.toMatchObject({allowed:false});
+    expect(point).toHaveBeenCalledTimes(4);
+    expect(listed).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  } finally {await fake.harness.lifecycle.dispose();}
+});
+
 it('distinguishes fresh explicit loss from stale and unconfirmed negative evidence',async()=>{
   const {fake,read,decide}=await setup();
   try {
