@@ -136,9 +136,10 @@ const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
 // One heartbeat must stop waiting before the next 5 s poll. Charge time
 // already spent authenticating and decoding the request to the same budget.
-export const NATIVE_POLL_MS=4500;
+export const NATIVE_REQUEST_MS=4500;
+export const NATIVE_POLL_MS=8000;
 type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
-type PollBudget=NativeDeadline&{undo?:()=>void};
+type PollBudget=NativeDeadline&{active:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
 
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
@@ -165,7 +166,6 @@ async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefine
 
 const nativeRequestIdSchema=z.uuid();
 const NATIVE_ACTIONS=new Set(['acquire','poll','release','unlock-start','unlock-cancel']);
-export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;}
 export const nativeRequestSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('acquire'),executorId:id,sessionId:z.string().uuid(),kind:nativeLeaseKindSchema.default('task'),catalogProcess:nativeCatalogProcessSchema.optional()}).strict(),
   z.object({action:z.literal('poll'),leaseId:z.string().uuid()}).strict(),
@@ -179,7 +179,7 @@ export class NativeSessionError extends Error {constructor(readonly status:numbe
 /** Bounded queue view for admission diagnostics: fixed enum and integers only. */
 export interface NativeAdmissionView {reason:NativeWaitReason;active:number;capacity:number;uncertain:number;diagnostic:number;}
 export interface NativeRejectionDetail {sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
-export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
+export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;checkId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
 
 /** Admission for official processes, not an OAuth or model proxy.
  * Expiry never frees an active slot: a disconnected process could still run.
@@ -194,6 +194,7 @@ export class NativeSessions {
   private persistedBlockers=0;
   private writePending=false;
   private guardWaiting=new Set<string>();
+  private pollingLeases=new Map<string,Set<AbortController>>();
   private unlockJobs=new Map<string,{abort:AbortController;done:Promise<void>}>();
   private external:ExternalState={releases:[],audit:[]};
   private externalDirty=false;
@@ -259,14 +260,14 @@ export class NativeSessions {
   }
   private serial<T>(fn:()=>T|Promise<T>,isHeartbeat?:(result:T)=>boolean,budget?:PollBudget):Promise<T>{
     return this.enqueue(async()=>{
-      budget?.check();
+      budget?.check();budget?.recheckPolicy?.();
       const leaseCount=this.state.leases.length;
       const lastEvent=this.state.events.at(-1);
       this.sweep();
       let result:T;
       try{
         result=await fn();
-        budget?.check();
+        budget?.check();budget?.recheckPolicy?.();
       } catch(error){
         budget?.undo?.();
         // A rejected operation may have swept expiry before failing.
@@ -291,7 +292,7 @@ export class NativeSessions {
       }
       // Storage has no cancellation primitive. Keep the lane until any
       // interrupted poll write is compensated, preserving unrelated expiry.
-      try{budget?.check();}
+      try{budget?.check();budget?.recheckPolicy?.();}
       catch(error){
         budget?.undo?.();
         try{await this.storage.set(KEY,structuredClone(this.state));}
@@ -311,7 +312,16 @@ export class NativeSessions {
     this.state.events=this.state.events.filter(e=>e.at>now-14*86400000).slice(-255);
     this.state.events.push({at:now,event,executorId:lease.executor.id,accountId:lease.executor.accountId,hostId:lease.executor.hostId,projectId:lease.caller.projectId});
   }
-  private uncertain(lease:Lease){lease.state='uncertain';this.event(lease,'uncertain');}
+  private uncertain(lease:Lease){
+    lease.state='uncertain';this.event(lease,'uncertain');
+    this.interruptPolls(lease.id,new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)}));
+  }
+  private interruptPolls(leaseId:string,error:NativeSessionError){
+    const watchers=this.pollingLeases.get(leaseId);
+    if(!watchers)return;
+    this.pollingLeases.delete(leaseId);
+    for(const watcher of watchers)watcher.abort(error);
+  }
   private audit(lease:Lease,event:NativeExternalAudit['event'],reason?:NativeKeptReason){
     if(!lease.externalTaskProcess)return;
     this.record({event,leaseId:lease.id,executorId:lease.executor.id,accountId:lease.executor.accountId,
@@ -338,6 +348,7 @@ export class NativeSessions {
   private finish(lease:Lease,event:'released'|'cancelled'|'attested-stopped',how:'released'|'lapsed'|'recovered'|'attested-stopped'){
     if(how!=='lapsed')this.event(lease,event);
     this.state.leases=this.state.leases.filter(l=>l!==lease);
+    this.interruptPolls(lease.id,new NativeSessionError(403,'native-lease-denied'));
     this.guardWaiting.delete(lease.id);
     this.kept.delete(lease.id);
     this.contact.delete(lease.id);
@@ -915,12 +926,25 @@ export class NativeSessions {
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
-    http?:{signal:AbortSignal;deadline:number}):Promise<NativeReply>{
+    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
-    return withNativeDeadline(http?.deadline??performance.now()+NATIVE_POLL_MS,http?.signal,
-      ()=>new GuardRequiredError('agy',true,'timeout'),run);
+    const lease=this.owned(caller,input.leaseId);
+    const active=lease.state==='active'&&lease.kind!=='diagnostic'&&!diagnosticToken;
+    const deadline=(http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS);
+    const revoked=new AbortController();
+    const watchers=this.pollingLeases.get(lease.id)??new Set<AbortController>();
+    watchers.add(revoked);this.pollingLeases.set(lease.id,watchers);
+    try{
+      const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
+      return await withNativeDeadline(deadline,signal,
+        ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
+        budget=>run({...budget,active,onCheck:http?.onCheck}));
+    }finally{
+      watchers.delete(revoked);
+      if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
+    }
   }
   private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
@@ -963,8 +987,8 @@ export class NativeSessions {
       // Do network I/O outside the serialization lane, then repeat policy below.
       try{await this.admit(checkedHost,caller,budget);}
       catch(error){
-        budget?.check();
         if(!allowDrainPoll||diagnostic||!(error instanceof GuardRequiredError)||error.code!=='VPN_GUARD_UNAVAILABLE')throw error;
+        budget?.check();
         guardPending=error;
       }
     }
@@ -1254,7 +1278,8 @@ export async function nativeHttp(
   authenticate:(token:string|null,signal:AbortSignal)=>Promise<NativeCaller|null>,
   observe?:(event:NativeHttpRejection)=>void,
 ){
-  const deadline=performance.now()+NATIVE_POLL_MS;
+  const started=performance.now();
+  const deadline=started+NATIVE_REQUEST_MS;
   // A canonical lowercase UUID is validated and echoed; anything else gets a
   // server-generated correlation id so every rejection is attributable.
   const correlation=request.headers.get('x-request-id');
@@ -1263,9 +1288,11 @@ export async function nativeHttp(
   let callerHostId:string|null=null;
   let action:string|null=null;
   let correlationSessionId:string|undefined;
+  let checkId:string|undefined;
   const emit=(status:number,code:string,detail?:NativeRejectionDetail)=>{
     const correlatedSessionId=detail?.sessionId??correlationSessionId;
     try{observe?.({status,code,action,hostId:callerHostId,requestId,
+      ...(checkId===undefined?{}:{checkId}),
       ...(correlatedSessionId!==undefined?{sessionId:correlatedSessionId}:{}),
       ...(detail?.admission?{admission:detail.admission}:{}),
       ...(detail?.guard?{guard:detail.guard}:{}),
@@ -1315,8 +1342,10 @@ export async function nativeHttp(
     const taskProcess=parseTaskProcessHeaders(request.headers);
     // Check once more at handoff. Only a poll remains cancellable after dispatch.
     if(request.signal.aborted||performance.now()>=deadline)throw timeout();
-    const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,deadline});
+    const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,started,
+      onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
+    else if(checkId!==undefined)emit(200,'native-guard-check');
     return Response.json(reply,{headers});
   }catch(error){
     let status=400,code='native-invalid-request';

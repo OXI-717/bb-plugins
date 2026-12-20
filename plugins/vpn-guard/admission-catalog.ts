@@ -12,17 +12,6 @@ type Catalog={
 const activeMachine=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
 const confirms=(value:unknown,id:string)=>activeMachine.safeParse(value).data?.id===id;
 
-// Only a positively identified network failure justifies a second catalog call.
-// An SDK response, a denial or an unknown exception never does.
-const networkCode=z.enum(['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','EPIPE','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET']);
-const absent=z.undefined().optional();
-const noResponse={status:absent,statusCode:absent,body:absent,response:absent,error:absent,
-  name:z.enum(['Error','TypeError','SocketError','ConnectTimeoutError']).optional()};
-const transportFailure=z.union([
-  z.object({...noResponse,code:networkCode,cause:absent}),
-  z.object({...noResponse,code:absent,cause:z.object({...noResponse,code:networkCode,cause:absent})}),
-]);
-
 const lookupError=z.object({
   status:z.number().optional(),code:z.string().optional(),body:z.unknown().optional(),
 });
@@ -39,6 +28,7 @@ export function catalogMetrics(){
   return {
     hostsListJoined:false,lookupJoined:false,lookupAfterMs:null as number|null,
     catalogSource:'none' as 'none'|'list'|'get'|'pending',
+    pointTimedOut:false,
   };
 }
 
@@ -48,7 +38,7 @@ const MIN_REMAINING_MS=450;
 
 type Request={
   hostId:string;generation:number;signal:AbortSignal;deadline:number;
-  pointFirst:boolean;canLookup:()=>boolean;metrics:ReturnType<typeof catalogMetrics>;
+  canLookup:()=>boolean;metrics:ReturnType<typeof catalogMetrics>;
 };
 
 // Native AGY V4 and direct dispatch start with the requested machine.
@@ -59,14 +49,10 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:
     if(errorCategory(error)==='timeout')onListTimeout();
     throw error;
   });
-  const directPoints=sharedFlight<string,unknown>((hostId,signal)=>{
-    signal.throwIfAborted();
-    return api.get({hostId,signal});
-  },{...options,joinWindowMs:Infinity});
   const points=sharedFlight<string,unknown>((hostId,signal)=>{
     signal.throwIfAborted();
     return api.get({hostId,signal});
-  },options);
+  },{...options,joinWindowMs:Infinity});
   const lookups=sharedFlight<string,unknown>(async(hostId,signal)=>{
     // Coalesce callers whose delay timers fired together, even for an SDK
     // implementation that resolves get() during the very next microtask.
@@ -76,40 +62,21 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:
   },options);
   const list=async(generation:number)=>(await readList({generation})).value;
 
-  async function directConnected({hostId,generation,signal,deadline,metrics}:Omit<Request,'pointFirst'|'canLookup'>){
+  async function directConnected({hostId,generation,signal,deadline,metrics}:Omit<Request,'canLookup'>){
+    if(signal.aborted||lifetime.aborted||performance.now()>=deadline)return false;
     metrics.catalogSource='get';
     metrics.lookupAfterMs=0;
     try {
-      const {value}=await directPoints.run(hostId,{generation,signal,timeoutMs:Math.max(1,Math.ceil(deadline-performance.now())),
+      const {value}=await points.run(hostId,{generation,signal,timeoutMs:Math.max(1,Math.ceil(deadline-performance.now())),
         onJoin:()=>{metrics.lookupJoined=true;}});
       return !signal.aborted&&!lifetime.aborted&&performance.now()<deadline&&confirms(value,hostId);
-    } catch {return false;}
-  }
-
-  async function nativeConnected({hostId,generation,signal,deadline,metrics,canLookup}:Request){
-    const live=()=>!signal.aborted&&!lifetime.aborted&&performance.now()<deadline;
-    const remaining=()=>Math.max(1,Math.ceil(deadline-performance.now()));
-    if(!live())return false;
-    metrics.catalogSource='get';
-    metrics.lookupAfterMs=0;
-    const point=await points.run(hostId,{generation,signal,timeoutMs:remaining(),
-      onJoin:()=>{metrics.lookupJoined=true;}})
-      .then(({value})=>confirms(value,hostId),error=>transportFailure.safeParse(error).success?null:false);
-    if(!live())return false;
-    if(point!==null)return point;
-    if(!canLookup())return false;
-    metrics.catalogSource='list';
-    try {
-      const {value}=await readList({generation,signal,timeoutMs:remaining(),
-        onJoin:()=>{metrics.hostsListJoined=true;}});
-      if(!Array.isArray(value))return false;
-      const matches=value.filter(host=>host.id===hostId);
-      return live()&&matches.length===1&&confirms(matches[0],hostId);
-    } catch {return false;}
+    } catch(error) {
+      metrics.pointTimedOut=errorCategory(error)==='timeout';
+      return false;
+    }
   }
 
   async function connected(request:Request){
-    if(request.pointFirst)return nativeConnected(request);
     const {hostId,generation,signal,deadline,canLookup,metrics}=request;
     const began=performance.now();
     const local=new AbortController();

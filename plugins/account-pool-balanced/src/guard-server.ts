@@ -63,7 +63,8 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
       signal.removeEventListener('abort',forgetHint);
     }
     const bound=bindGuardNetworkDecision(decision,hostId);
-    if(bound.allowed)trace.checkDeadline?.();
+    if(!bound.allowed)return bound;
+    trace.checkDeadline?.();
     trace.stage('server-host-recheck');
     if(beforeStage)await beforeStage('server-host-recheck',signal,trace.attempt);
     signal.throwIfAborted();

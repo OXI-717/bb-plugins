@@ -53,6 +53,20 @@ it('rejects late HTTP allows when a blocked event loop postpones timeout callbac
  } finally {time.mockRestore();}
 });
 
+it('logs only a bound V2 reason and check ID and never masks a late block with a server-host recheck',async()=>{
+ const time=vi.spyOn(performance,'now').mockReturnValue(0);
+ try{
+  const a=access(),observe=vi.fn();
+  vi.mocked(a.decision).mockImplementation(async()=>{
+   time.mockReturnValue(4500);
+   return {...direct,allowed:false,reason:'manual_block'};
+  });
+  await expect(createGuardNetworkCheck(serverGuardRead(a),4000,observe)('cursor')).rejects.toMatchObject({code:'VPN_GUARD_BLOCKED'});
+  expect(a.serverHost).toHaveBeenCalledTimes(1);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({checkId:expect.stringMatching(/^[a-f0-9-]{36}$/),reason:'manual_block',outcome:'blocked'}));
+ }finally{time.mockRestore();}
+});
+
 for(const stage of ['server-host','guard-rpc','server-host-recheck'] as const){
  it(`rehearses a timeout at ${stage}, then obtains fresh permission`,async()=>{
   const a=access();const result=await runGuardProbe(a,{provider:'cursor',delayStage:stage,delayMs:30,delayAttempts:'first'},10);

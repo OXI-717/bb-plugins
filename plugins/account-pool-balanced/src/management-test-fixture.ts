@@ -1,10 +1,21 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { BbPluginApi, PluginRpcHandlers } from '@get-bb/plugin-sdk';
+import { makeHostResponse } from '@get-bb/plugin-sdk/testing';
 import { createAccountPoolPlugin as createPlugin, type AccountPoolPluginOptions } from './server.js';
 import { accountPoolRpcContract } from './rpc.js';
 import { managementRpcContract } from './management-wire.js';
 export { helloResponse, type AccountPoolPluginOptions } from './server.js';
+
+export function nativeTestHosts(...ids:string[]) {
+  return {
+    list:async()=>ids.map(id=>makeHostResponse({id})),
+    get:async({hostId}:{hostId:string})=>{
+      if(!ids.includes(hostId))throw Error('Host not enrolled');
+      return makeHostResponse({id:hostId});
+    },
+  };
+}
 
 export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) {
   return async (bb: BbPluginApi) => {

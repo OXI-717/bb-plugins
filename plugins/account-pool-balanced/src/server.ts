@@ -21,12 +21,12 @@ import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable } from "./account-egress.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
-import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,nativeHttp} from './native-sessions.js';
+import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
 import {GuardRequiredError} from "./network-errors.js";
-import {NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
 import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
@@ -153,6 +153,7 @@ export function createAccountPoolPlugin(
     await bb.storage.kv.set("config", baseSettings);
     const rules = weeklyRulesSchema.parse(await bb.storage.kv.get(rulesKey) ?? {});
     currentSettings = Object.keys(rules).length ? { ...baseSettings, weeklyRules: rules } : baseSettings;
+    let nativePolicyGeneration=0;
     let onAdmissionLimitsChanged = () => {};
     let configWrite = Promise.resolve();
     const config: AccountPoolConfigController = {
@@ -177,6 +178,7 @@ export function createAccountPoolPlugin(
           }
           if (Object.keys(updated).length) next.weeklyRules = updated;
           const limitChanged = next.maxConcurrentRequestsPerAccount !== currentSettings.maxConcurrentRequestsPerAccount || next.claudeRequestStartIntervalMs !== currentSettings.claudeRequestStartIntervalMs;
+          if(next.vpnGuardEnabled!==currentSettings.vpnGuardEnabled||next.vpnOnlyProviders.includes('agy')!==currentSettings.vpnOnlyProviders.includes('agy'))nativePolicyGeneration++;
           currentSettings = next;
           if (limitChanged) onAdmissionLimitsChanged();
           bb.realtime.publish(ACCOUNT_POOL_CONFIG_CHANGED, {});
@@ -204,36 +206,36 @@ export function createAccountPoolPlugin(
     const maintenance = new PoolMaintenance(value=>bb.storage.kv.set('model-maintenance-v1',value),now,()=>maintenanceActivity());
     await maintenance.initialize(await bb.storage.kv.get('model-maintenance-v1'));
     const update = new PoolUpdate(bb,now);
-    // Below the 5000 ms heartbeat. Guard uses 2500 ms for VPN evidence;
-    // V4 direct hosts can spend 4000 ms on enrollment including a slow catalog.
-    const nativeGuardTimeoutMs=NATIVE_POLL_MS;
     const nativeGuardChecks=new Map<string,ReturnType<typeof createGuardNetworkCheck>>();
-    // In-flight sharing only. A finished host list is never reused.
     const lifetime=new AbortController();
     bb.onDispose(()=>lifetime.abort());
-    const hostCatalog=sharedFlight<'catalog',Awaited<ReturnType<typeof bb.sdk.hosts.list>>>((_key,signal)=>bb.sdk.hosts.list({signal}),
+    const hostCatalog=sharedFlight<string,unknown>((hostId,signal)=>bb.sdk.hosts.get({hostId,signal}),
       {lifetime:lifetime.signal,extendDeadline:true});
-    const listEnrolledHosts=async(signal?:AbortSignal)=>(await hostCatalog.run('catalog',{generation:0,signal})).value;
-    let guardV4MissingUntil=-Infinity;
+    const getHost=async(hostId:string,signal?:AbortSignal)=>(await hostCatalog.run(hostId,{generation:nativePolicyGeneration,signal,timeoutMs:1500})).value;
+    const rpcAvailability=()=>{
+      let missingUntil=-Infinity;
+      return {available:()=>performance.now()>=missingUntil,markMissing:()=>{missingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;}};
+    };
     const nativeGuardAccess:NativeGuardAccess={
-      listHosts:signal=>listEnrolledHosts(signal),
-      callGuard:async(method,input,signal)=>method==='networkDecisionV4'
+      getHost,
+      callGuard:async(method,input,signal)=>method==='networkDecisionV4'||method==='networkDecisionV4Poll'
         ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionV4Schema,signal})
         : method==='networkDecisionV3'
           ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionSchema,signal})
           : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
-      v4:{available:()=>performance.now()>=guardV4MissingUntil,markMissing:()=>{guardV4MissingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;}},
+      v4:rpcAvailability(),poll:rpcAvailability(),
     };
-    const nativeGuardCheckFor=(hostId:string)=>{
-      let check=nativeGuardChecks.get(hostId);
+    const nativeGuardCheckFor=(hostId:string,active:boolean,generation:number)=>{
+      const key=JSON.stringify([hostId,active,generation]);
+      let check=nativeGuardChecks.get(key);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
-        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),nativeGuardTimeoutMs,event=>{
+        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
           // Successful checks stay quiet unless slow; stage timings explain the delay.
           if((event.outcome==='allowed'||event.outcome==='direct')&&event.durationMs<SLOW_NATIVE_GUARD_LOG_MS)return;
           bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
-        },'native');
-        nativeGuardChecks.set(hostId,check);
+        },active?'active-poll':'native');
+        nativeGuardChecks.set(key,check);
       }
       return check;
     };
@@ -247,22 +249,26 @@ export function createAccountPoolPlugin(
     const nativeSessions=new NativeSessions(bb.storage.kv,now,async(hostId,caller,budget)=>{
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
       budget?.check();
-      if(!currentSettings.vpnGuardEnabled&&!(await listEnrolledHosts(budget?.signal)).some(host=>host.id===hostId))
-        throw new NativeSessionError(403,'native-host-not-enrolled');
-      // Enrollment may have completed under different settings. Use the
-      // current policy, then reject a permission made stale by a later edit.
-      const guarded=currentSettings.vpnGuardEnabled;
-      const vpnOnly=currentSettings.vpnOnlyProviders.includes('agy');
-      try {
+      let generation=nativePolicyGeneration;
+      if(!currentSettings.vpnGuardEnabled){
+        if(currentSettings.vpnOnlyProviders.includes('agy'))throw new NativeSessionError(503,'native-guard-required');
+        const lookup=await getHost(hostId,budget?.signal).then(value=>({value}),error=>{
+          const status=z.object({status:z.number()}).safeParse(error).data?.status;
+          return status===404||status===410?{value:null}:null;
+        });
         budget?.check();
-        if(guarded)await nativeGuardCheckFor(hostId)('agy',budget);
-        else if(vpnOnly)throw new NativeSessionError(503,'native-guard-required');
-      } finally {
-        budget?.check();
-        if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
+        if(currentSettings.vpnGuardEnabled)generation=nativePolicyGeneration;
+        else if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');
+        else if(!lookup)throw new NativeSessionError(503,'native-host-unavailable');
+        else if(!confirmsNativeHost(lookup.value,hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
       }
-      if(guarded!==currentSettings.vpnGuardEnabled||vpnOnly!==currentSettings.vpnOnlyProviders.includes('agy'))
-        throw new NativeSessionError(503,'native-network-policy-changed');
+      if(currentSettings.vpnGuardEnabled)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+      budget?.check();
+      if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
+      if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
+      const recheck=()=>{if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');};
+      recheck();
+      if(budget)budget.recheckPolicy=recheck;
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}
       catch{throw new NativeSessionError(503,'native-execution-unprepared');}}},async(requestId,signal)=>{
       await bb.sdk.plugins.callRpc({pluginId:'oxi-op',method:'runPreparedTask',input:{requestId},
@@ -826,7 +832,8 @@ export function createAccountPoolPlugin(
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
       async token=>{const caller=await combinedTokens(hubTokens,externalClients.tokens).authenticateContext(token);return caller?.accountScope?null:caller;},
       event=>bb.log[event.status===200?'debug':'warn'](
-        (event.status===200?'Account Pooler native admission waiting ':'Account Pooler native admission rejected ')+JSON.stringify(event))),{auth:'none'});
+        (event.status!==200?'Account Pooler native admission rejected ':event.code==='native-guard-check'
+          ?'Account Pooler native poll correlation ':'Account Pooler native admission waiting ')+JSON.stringify(event))),{auth:'none'});
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;

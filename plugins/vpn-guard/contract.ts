@@ -71,6 +71,11 @@ export const admissionTimingsSchema=z.strictObject({
 // `hostConfirmed` is present only when this check's own catalog read found the host connected.
 const decisionIdentityV4={schema:z.literal('bb-vpn-guard/network-decision/4'),hostId:z.string().min(1),checkId:z.uuid(),
   hostConfirmed:z.literal(true).optional(),timings:admissionTimingsSchema.optional()};
+const decisionOutputV4=z.union([
+  z.strictObject({...decisionIdentityV4,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
+  z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
+  z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
+]);
 const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
@@ -90,11 +95,11 @@ export const rpcContract = defineRpcContract({
   },
   networkDecisionV4:{
     input:z.strictObject({hostId:z.string().min(1),provider:providerSchema,checkId:z.uuid()}),
-    output:z.union([
-      z.strictObject({...decisionIdentityV4,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
-      z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
-      z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
-    ]),
+    output:decisionOutputV4,
+  },
+  networkDecisionV4Poll:{
+    input:z.strictObject({hostId:z.string().min(1),provider:z.literal('agy'),checkId:z.uuid(),deadlineAt:z.number().int().positive()}),
+    output:decisionOutputV4,
   },
   resumeThread: {input:z.object({threadId:z.string().min(1).max(160),stoppedAt:z.number().int().nonnegative()}).strict(),output:z.object({accepted:z.literal(true)})},
   status: {input:z.null(),output:statusSchema},

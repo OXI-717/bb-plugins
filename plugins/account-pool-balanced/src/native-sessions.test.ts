@@ -1128,7 +1128,7 @@ it.each(['active','queued'])('charges authentication to the poll budget and leav
     const result=nativeHttp(new Request('https://example.invalid/native/agy',{
       method:'POST',body:JSON.stringify(poll(lease.leaseId!)),
     }),sessions,async()=>{await new Promise(resolve=>setTimeout(resolve,1000));return caller;});
-    await vi.advanceTimersByTimeAsync(4499);
+    await vi.advanceTimersByTimeAsync(state==='active'?7999:4499);
     expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal?.aborted).toBe(true);
@@ -1153,7 +1153,7 @@ it('cannot commit a poll after a stall in the serialized lease lane',async()=>{
     const busy=sessions.withUpgradeSeal(()=>gate);
     const pending=sessions.request(caller,poll(lease.leaseId!));
     await new Promise(resolve=>setImmediate(resolve));
-    timer.mockReturnValue(4500);
+    timer.mockReturnValue(8000);
     release();
     await busy;
     await expect(pending).rejects.toMatchObject({failureReason:'timeout'});

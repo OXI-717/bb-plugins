@@ -98,14 +98,29 @@ transaction. Once dispatched, an acquire or release runs to completion.
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
 - `poll` repeats authorization and host network checks for the supplied `leaseId`.
-  Its 4.5-second budget starts at HTTP entry and includes time spent on
+  An active, non-diagnostic lease has 8 seconds from HTTP entry, including
   authentication, decoding, enrollment, Guard and the serialized lease update.
+  Queued and diagnostic polls retain 4.5 seconds; acquire keeps its existing
+  deadlines. The heartbeat interval and 30-second lease TTL are unchanged.
   A disconnected or expired caller cannot activate or renew a lease. Pooler
   aborts the underlying read when its last waiter leaves. Other polls and
   acquires keep their own limits. If cancellation interrupts a storage write,
   Pooler restores the previous lease before processing another update.
+  A validated Guard prohibition returns HTTP 403 `native-guard-blocked` without a
+  failure header. Temporary Guard failures return HTTP 503
+  `native-guard-unavailable` with `x-bb-native-guard-failure` set to `timeout`,
+  `rpc_failed`, or `invalid_decision`. Lease revocation cancels the outstanding
+  check and does not renew the lease. The request correlation ID and the shared
+  Guard check ID are recorded together in server diagnostics; neither carries
+  client payloads or credentials.
 - `release`: leaseId and exactly one of stopped=true or completed=true.
   Completion acknowledges an ACP response; stopped acknowledges process cleanup.
+
+A current Guard accepts an absolute local RPC deadline for active polls and
+spends the extra time only on direct host enrollment. VPN evidence still has
+the short Guard budget. An older Guard is used only after an exact
+unknown-method response; each unconfirmed allow needs a fresh matching,
+active, connected host record. No launcher request or response fields change.
 
 An account shares one queue for interactive sessions and headless tasks across
 machines. In the account settings, **Одновременных сеансов** sets the number of

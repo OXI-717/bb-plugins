@@ -1,4 +1,4 @@
-import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {randomUUID} from 'node:crypto';
 import {expect,it,vi} from 'vitest';
 import {createAccountPoolPlugin} from './management-test-fixture.js';
@@ -14,9 +14,10 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
   let answer=async(request:GuardRequest):Promise<unknown>=>request.method==='networkDecisionV4'
     ? v4(request,{allowed:true,reason:'connected',hostConfirmed:true}) : Promise.reject(unknownMethod());
   const catalog=vi.fn(async(_args?:{signal?:AbortSignal})=>[{id:hostId,name:'One'}]);
+  const point=vi.fn(async({hostId:target}: {hostId:string;signal?:AbortSignal})=>makeHostResponse({id:target}));
   const calls:string[]=[];
   const host=createFakePluginHost({pluginId:'account-pool',sdk:{
-    hosts:{list:catalog},
+    hosts:{list:catalog,get:point},
     plugins:{callRpc:async(request:GuardRequest)=>{
       if(request.pluginId!=='vpn-guard')throw Error('Unexpected RPC');
       calls.push(request.method);
@@ -37,23 +38,124 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
   const {leaseId,state}=await acquired.json() as {leaseId:string;state:string};
   expect(state).toBe('active');
   answer=guard;
-  catalog.mockClear();calls.length=0;
-  return {host,catalog,calls,post,cli,poll:(signal?:AbortSignal)=>post({action:'poll',leaseId},signal)};
+  catalog.mockClear();point.mockClear();calls.length=0;
+  const acquirePeer=async(index:number)=>{
+    const peer={...executor,id:`native-peer-${index}`,accountId:`subscription-peer-${index}`};
+    expect((await cli('native','configure',JSON.stringify(peer))).exitCode).toBe(0);
+    const response=await post({action:'acquire',executorId:peer.id,sessionId:randomUUID()});
+    expect(response.status).toBe(200);
+    const lease=await response.json() as {leaseId:string;state:string};
+    expect(lease.state).toBe('active');
+    return lease.leaseId;
+  };
+  return {host,catalog,point,calls,leaseId,post,cli,acquirePeer,poll:(signal?:AbortSignal)=>post({action:'poll',leaseId},signal)};
 }
 const v4=(request:GuardRequest,decision:Record<string,unknown>)=>{
   const {hostId:target,checkId}=request.input as {hostId:string;checkId:string};
   return {schema:'bb-vpn-guard/network-decision/4',hostId:target,checkId,temporary:false,...decision};
 };
 
+it('does not replace a confirmed Guard prohibition with an enrollment RPC failure',async()=>{
+  const f=await fixture(async request=>v4(request,{allowed:false,reason:'manual_block'}));
+  try {
+    f.catalog.mockRejectedValue(new Error('Transport unavailable'));
+    const response=await f.poll();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({error:'native-guard-blocked'});
+    expect(response.headers.has('x-bb-native-guard-failure')).toBe(false);
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.point).not.toHaveBeenCalled();
+  } finally {await f.host.harness.lifecycle.dispose();}
+});
+
+it.each(['manual_block','no_route'])('does not mask %s if an event-loop stall delays the timeout timer',async reason=>{
+  const f=await fixture(async request=>{
+    clock.mockReturnValue(8000);
+    return v4(request,{allowed:false,reason});
+  });
+  const clock=vi.spyOn(performance,'now').mockReturnValue(0);
+  try{
+    const response=await f.poll();
+    expect(response.status).toBe(403);
+    expect(response.headers.has('x-bb-native-guard-failure')).toBe(false);
+    expect(f.point).not.toHaveBeenCalled();
+  }finally{clock.mockRestore();await f.host.harness.lifecycle.dispose();}
+});
+
+it.each([[504,'timeout'],[429,'rpc_failed'],[503,'rpc_failed']])('reports local RPC %i as retryable (%s) with no downgrade',async(status,failure)=>{
+  const f=await fixture(async()=>{throw Object.assign(Error('Synthetic RPC failure'),{status});});
+  try{
+    const response=await f.poll();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-bb-native-guard-failure')).toBe(failure);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
+    expect(f.point).not.toHaveBeenCalled();
+  }finally{await f.host.harness.lifecycle.dispose();}
+});
+
+it('detaches Guard promptly on revocation and cannot renew a released lease from a late allow',async()=>{
+  let arrived!:(signal:AbortSignal)=>void;
+  const entered=new Promise<AbortSignal>(resolve=>{arrived=resolve;});
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const f=await fixture(async request=>{
+    arrived(request.signal!);
+    await gate;
+    return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
+  });
+  try{
+    const pending=f.poll();
+    const signal=await entered;
+    expect((await f.post({action:'release',leaseId:f.leaseId,stopped:true})).status).toBe(200);
+    const refused=await pending;
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({error:'native-lease-denied'});
+    expect(signal.aborted).toBe(true);
+    release();
+    expect((await f.poll()).status).toBe(403);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
+  }finally{release();await f.host.harness.lifecycle.dispose();}
+});
+
+it.each([3000,6000])('keeps twenty active polls alive during %i ms of local RPC latency',async latency=>{
+  const checkIds:string[]=[];
+  const f=await fixture(async request=>{
+    if(request.method==='networkDecisionV4')return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
+    expect(request.method).toBe('networkDecisionV4Poll');
+    const {checkId,deadlineAt}=request.input as {checkId:string;deadlineAt:number};
+    expect(deadlineAt-Date.now()).toBe(7500);
+    checkIds.push(checkId);
+    await new Promise(resolve=>setTimeout(resolve,latency));
+    return v4(request,{allowed:true,reason:'direct',hostConfirmed:true});
+  });
+  try {
+    const leases=[f.leaseId];
+    for(let index=1;index<20;index++)leases.push(await f.acquirePeer(index));
+    vi.useFakeTimers();
+    const polls=leases.map(leaseId=>f.post({action:'poll',leaseId}));
+    await vi.advanceTimersByTimeAsync(latency);
+    const responses=await Promise.all(polls);
+    expect(responses.map(response=>response.status)).toEqual(Array(20).fill(200));
+    expect(checkIds).toHaveLength(1);
+    const requestIds=responses.map(response=>response.headers.get('x-request-id'));
+    expect(new Set(requestIds).size).toBe(20);
+    const correlations=f.host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).filter(line=>line.includes('native poll correlation'));
+    expect(correlations).toHaveLength(20);
+    for(const requestId of requestIds)expect(correlations.filter(line=>line.includes(requestId!)&&line.includes(checkIds[0]!))).toHaveLength(1);
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.point).not.toHaveBeenCalled();
+  } finally {vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});
+
 it('skips the Pooler catalog read when the current Guard confirmed the host in its own check',async()=>{
   const f=await fixture(async request=>{
-    if(request.method!=='networkDecisionV4')throw unknownMethod();
+    if(request.method!=='networkDecisionV4Poll')throw unknownMethod();
     return v4(request,{allowed:true,reason:'connected',hostConfirmed:true,
       timings:{totalMs:12,poolPolicyMs:1,hostsListMs:2,readStateRpcMs:8,readStateHostMs:3,hostsListJoined:false,readStateJoined:false}});
   });
   try {
     expect((await f.poll()).status).toBe(200);
-    expect(f.calls).toEqual(['networkDecisionV4']);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
     expect(f.catalog).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
 });
@@ -62,7 +164,7 @@ it('shares one Guard flight and no catalog read across eight concurrent polls',a
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   const f=await fixture(async request=>{
-    if(request.method!=='networkDecisionV4')throw unknownMethod();
+    if(request.method!=='networkDecisionV4Poll')throw unknownMethod();
     await gate;
     return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
   });
@@ -72,7 +174,7 @@ it('shares one Guard flight and no catalog read across eight concurrent polls',a
     await new Promise(resolve=>setTimeout(resolve,5));
     release();
     expect((await Promise.all(polls)).map(response=>response.status)).toEqual(Array(8).fill(200));
-    expect(f.calls).toEqual(['networkDecisionV4']);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
     expect(f.catalog).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
 });
@@ -81,33 +183,35 @@ it.each([
   ['outside scope',{allowed:true,reason:'outside_scope'}],
   ['observe',{allowed:true,reason:'observe'}],
   ['an untrusted confirmation on outside scope',{allowed:true,reason:'outside_scope',hostConfirmed:true}],
-  ['an untrusted confirmation on a manual block',{allowed:false,reason:'manual_block',hostConfirmed:true}],
+  ['an unconfirmed direct allow',{allowed:true,reason:'direct'}],
 ])('still requires Pooler enrollment for %s',async(_label,decision)=>{
   const f=await fixture(async request=>{
-    if(request.method!=='networkDecisionV4')throw unknownMethod();
+    if(request.method!=='networkDecisionV4Poll')throw unknownMethod();
     return v4(request,decision);
   });
   try {
-    f.catalog.mockResolvedValue([]);
+    f.point.mockResolvedValueOnce(makeHostResponse({id:'another-host'}));
+    f.point.mockResolvedValueOnce(makeHostResponse({id:hostId,status:'disconnected'}));
     const refused=await f.poll();
     expect(refused.status).toBe(503);
     expect(await refused.json()).toEqual({error:'native-guard-unavailable'});
     expect(refused.headers.get('x-bb-native-guard-failure')).toBe('rpc_failed');
-    expect(f.catalog).toHaveBeenCalledTimes(1);
-    f.catalog.mockResolvedValue([{id:hostId,name:'One'}]);
-    expect((await f.poll()).status).toBe(decision.allowed?200:403);
-    expect(f.catalog).toHaveBeenCalledTimes(2);
+    expect((await f.poll()).status).toBe(503);
+    expect((await f.poll()).status).toBe(200);
+    expect(f.point).toHaveBeenCalledTimes(3);
+    expect(f.catalog).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
 });
 
-it('keeps the enrollment failure ahead of an unconfirmed Guard denial',async()=>{
+it('does not start enrollment after a validated temporary Guard denial',async()=>{
   const f=await fixture(async request=>v4(request,{allowed:false,temporary:true,reason:'host_unavailable'}));
   try {
     f.catalog.mockResolvedValue([]);
     const refused=await f.poll();
     expect(refused.status).toBe(503);
     expect(refused.headers.get('x-bb-native-guard-failure')).toBe('rpc_failed');
-    expect(f.catalog).toHaveBeenCalledTimes(1);
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.point).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
 });
 
@@ -120,7 +224,7 @@ it('rejects a V4 decision bound to another check or host and never treats it as 
   } finally {await f.host.harness.lifecycle.dispose();}
 });
 
-it('falls back to V3 then V2 for older Guard versions with the original enrollment order',async()=>{
+it('falls back to V3 then V2 on unknown methods, but checks exact enrollment for every legacy allow',async()=>{
   let version:'v3'|'v2'='v3';
   const f=await fixture(async request=>{
     const {hostId:target,checkId}=request.input as {hostId:string;checkId?:string};
@@ -131,18 +235,19 @@ it('falls back to V3 then V2 for older Guard versions with the original enrollme
   });
   try {
     expect((await f.poll()).status).toBe(200);
-    expect(f.calls).toEqual(['networkDecisionV4','networkDecisionV3']);
-    expect(f.catalog).toHaveBeenCalledTimes(1);
+    expect(f.calls).toEqual(['networkDecisionV4Poll','networkDecisionV4','networkDecisionV3']);
+    expect(f.point).toHaveBeenCalledTimes(1);
     // A missing V4 is remembered briefly; permissions are not.
     expect((await f.poll()).status).toBe(200);
-    expect(f.calls).toEqual(['networkDecisionV4','networkDecisionV3','networkDecisionV3']);
-    expect(f.catalog).toHaveBeenCalledTimes(2);
+    expect(f.calls).toEqual(['networkDecisionV4Poll','networkDecisionV4','networkDecisionV3','networkDecisionV3']);
+    expect(f.point).toHaveBeenCalledTimes(2);
     version='v2';
     expect((await f.poll()).status).toBe(200);
-    expect(f.calls.slice(3)).toEqual(['networkDecisionV3','networkDecisionV2']);
-    f.catalog.mockResolvedValue([]);
+    expect(f.calls.slice(4)).toEqual(['networkDecisionV3','networkDecisionV2']);
+    f.point.mockResolvedValueOnce(makeHostResponse({id:'another-host'}));
     expect((await f.poll()).status).toBe(503);
-    expect(f.calls.slice(5)).toEqual([]);
+    expect(f.calls.slice(6)).toEqual(['networkDecisionV3','networkDecisionV2']);
+    expect(f.catalog).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
 });
 
@@ -157,7 +262,7 @@ it('logs separate Guard stage timings with the check ID for a slow or failed nat
     // Accepted as a valid V4 timeout, not rejected as an invalid decision.
     expect(response.headers.get('x-bb-native-guard-failure')).toBe('timeout');
     expect(f.catalog).not.toHaveBeenCalled();
-    expect(f.calls).toEqual(['networkDecisionV4']);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
     const line=f.host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).find(entry=>entry.includes('native Guard permission'));
     expect(line).toBeDefined();
     expect(line).toContain('stageAtTimeout');
@@ -186,7 +291,7 @@ it('detaches an aborted HTTP poll without cancelling a live peer',async()=>{
     release();
     expect((await first).status).toBe(503);
     expect((await peer).status).toBe(200);
-    expect(f.calls).toEqual(['networkDecisionV4']);
+    expect(f.calls).toEqual(['networkDecisionV4Poll']);
   } finally {release();await f.host.harness.lifecycle.dispose();}
 });
 
@@ -209,14 +314,14 @@ it('aborts the last poll RPC, ignores its late answer and starts a fresh flight'
     expect((await f.poll()).status).toBe(200);
     release();
     await new Promise(resolve=>setImmediate(resolve));
-    expect(f.catalog).toHaveBeenCalledTimes(1);
+    expect(f.point).toHaveBeenCalledTimes(1);
     expect(signals).toHaveLength(2);
   } finally {release();await f.host.harness.lifecycle.dispose();}
 });
 
 it('never starts enrollment after a stalled Guard RPC exhausts the monotonic budget',async()=>{
   const f=await fixture(async request=>{
-    clock.mockReturnValue(4500);
+    clock.mockReturnValue(8000);
     return v4(request,{allowed:true,reason:'outside_scope'});
   });
   const clock=vi.spyOn(performance,'now').mockReturnValue(0);
@@ -224,22 +329,24 @@ it('never starts enrollment after a stalled Guard RPC exhausts the monotonic bud
     const reply=await f.poll();
     expect(reply.headers.get('x-bb-native-guard-failure')).toBe('timeout');
     expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.point).not.toHaveBeenCalled();
   } finally {clock.mockRestore();await f.host.harness.lifecycle.dispose();}
 });
 
-it('aborts an unfinished enrollment read at the poll deadline and admits a fresh poll',async()=>{
+it('aborts an unfinished exact enrollment read at its short deadline and admits a fresh poll',async()=>{
   const f=await fixture(async request=>v4(request,{allowed:true,reason:'outside_scope'}));
   vi.useFakeTimers();
   try {
-    f.catalog.mockImplementationOnce(()=>new Promise(()=>{}));
+    f.point.mockImplementationOnce(()=>new Promise(()=>{}));
     const pending=f.poll();
-    await vi.advanceTimersByTimeAsync(4499);
-    const signal=f.catalog.mock.calls[0]?.[0]?.signal;
+    await vi.advanceTimersByTimeAsync(1499);
+    const signal=f.point.mock.calls[0]?.[0]?.signal;
     expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal?.aborted).toBe(true);
     expect((await pending).headers.get('x-bb-native-guard-failure')).toBe('timeout');
     expect((await f.poll()).status).toBe(200);
-    expect(f.catalog).toHaveBeenCalledTimes(2);
+    expect(f.point).toHaveBeenCalledTimes(2);
+    expect(f.catalog).not.toHaveBeenCalled();
   } finally {vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
 });

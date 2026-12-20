@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {GuardRequiredError} from './network-errors.js';
-import type {GuardRead} from './guard-network.js';
+import {hostGuardDecisionSchema,type GuardRead} from './guard-network.js';
 
 const allowReasons=z.enum(['outside_scope','observe','connected','direct']);
 const hardReasons=z.enum(['manual_block','vpn_unavailable','restore_required','pool_policy_denied','no_route','no_core','probe_failed']);
@@ -63,58 +63,48 @@ export function acceptNativeGuardDecision(value:unknown,hostId:string,checkId:st
 
 const unknownMethodSchema=z.object({status:z.literal(404),code:z.literal('unknown_method')});
 export const NATIVE_GUARD_V4_RETRY_MS=60_000;
+const activeHost=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
+export const confirmsNativeHost=(value:unknown,hostId:string)=>activeHost.safeParse(value).data?.id===hostId;
+type Availability={available:()=>boolean;markMissing:()=>void};
 export interface NativeGuardAccess {
-  /** Enrolled hosts. Callers may share one in-flight read; completed lists are never reused. */
-  listHosts:(signal:AbortSignal)=>Promise<readonly {id:string}[]>;
-  callGuard:(method:'networkDecisionV4'|'networkDecisionV3'|'networkDecisionV2',input:Record<string,string>,signal:AbortSignal)=>Promise<unknown>;
-  /** Remembers only that V4 is absent, briefly; never a permission. */
-  v4:{available:()=>boolean;markMissing:()=>void};
+  getHost:(hostId:string,signal:AbortSignal)=>Promise<unknown>;
+  callGuard:(method:'networkDecisionV4Poll'|'networkDecisionV4'|'networkDecisionV3'|'networkDecisionV2',input:Record<string,string|number>,signal:AbortSignal)=>Promise<unknown>;
+  v4:Availability;
+  poll:Availability;
 }
-/**
- * Native Guard read. A current Guard (V4) confirms the host from its own fresh
- * catalog read in the same check, so Pooler skips its duplicate lookup.
- * A V4 timeout is already a refusal. Every unconfirmed allow, other denial
- * or older Guard still requires Pooler's own enrollment check.
- */
 export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRead {
   return async(provider,signal,trace)=>{
     trace.host(hostId);
-    const enrolled=async()=>{
-      if(!(await access.listHosts(signal)).some(host=>host.id===hostId))
+    const accept=async(decision:unknown,hostConfirmed=false,timings:NativeGuardTimings|null=null)=>{
+      const allowed=acceptNativeGuardDecision(decision,hostId,trace.checkId);
+      trace.detail?.({guardTimings:timings,hostLookup:hostConfirmed?'guard':'pooler'});
+      if(hostConfirmed)return allowed;
+      trace.stage('server-host-recheck');
+      if(!confirmsNativeHost(await access.getHost(hostId,signal),hostId))
         throw new GuardRequiredError('agy',true,'rpc_failed',{checkId:trace.checkId,reason:'host_unavailable'});
+      trace.stage('validate-host');
+      return allowed;
     };
-    if(access.v4.available()) {
+    const methods=[
+      {method:'networkDecisionV4Poll' as const,support:access.poll,deadlineAt:trace.pollDeadlineAt},
+      {method:'networkDecisionV4' as const,support:access.v4},
+    ];
+    for(const {method,support,deadlineAt} of methods) {
+      if((method==='networkDecisionV4Poll'&&deadlineAt===undefined)||!support.available())continue;
       trace.stage('guard-rpc');
       let reply:unknown;
-      let current=true;
       try {
-        reply=await access.callGuard('networkDecisionV4',{hostId,provider,checkId:trace.checkId},signal);
+        reply=await access.callGuard(method,{hostId,provider,checkId:trace.checkId,...(deadlineAt===undefined?{}:{deadlineAt})},signal);
       } catch(error) {
         if(!unknownMethodSchema.safeParse(error).success)throw error;
         signal.throwIfAborted();trace.checkDeadline?.();
-        access.v4.markMissing();current=false;
+        support.markMissing();continue;
       }
-      if(current) {
-        trace.stage('validate-host');
-        const {decision,hostConfirmed,timings}=readNativeGuardDecisionV4(reply,hostId,trace.checkId);
-        // Enrollment cannot turn a timed-out decision into a permission.
-        // Preserve the retryable failure without queuing a second catalog RPC.
-        if(!decision.allowed&&decision.reason==='timeout'){
-          trace.detail?.({guardTimings:timings,hostLookup:'guard'});
-          return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-        }
-        trace.detail?.({guardTimings:timings,hostLookup:hostConfirmed?'guard':'pooler'});
-        if(!hostConfirmed) {
-          trace.stage('server-host-recheck');
-          await enrolled();
-          trace.stage('validate-host');
-        }
-        return acceptNativeGuardDecision(decision,hostId,trace.checkId);
-      }
+      const {decision,hostConfirmed,timings}=readNativeGuardDecisionV4(reply,hostId,trace.checkId);
+      const confirmed=hostConfirmed&&(method==='networkDecisionV4Poll'||decision.reason!=='direct');
+      trace.detail?.({guardTimings:timings,hostLookup:confirmed||!decision.allowed?'guard':'pooler'});
+      return accept(decision,confirmed,timings);
     }
-    trace.detail?.({hostLookup:'pooler'});
-    trace.stage('server-host');
-    await enrolled();
     trace.stage('guard-rpc');
     let decision:unknown;
     try {
@@ -124,10 +114,10 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       // and failures from a registered V3 never fall back.
       if(!unknownMethodSchema.safeParse(error).success)throw error;
       signal.throwIfAborted();trace.checkDeadline?.();
-      const legacy=await access.callGuard('networkDecisionV2',{hostId,provider},signal) as Record<string,unknown>;
-      decision={...legacy,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
+      const legacy=hostGuardDecisionSchema.safeParse(await access.callGuard('networkDecisionV2',{hostId,provider},signal));
+      if(!legacy.success)throw new GuardRequiredError('agy',true,'invalid_decision',{checkId:trace.checkId,reason:'invalid_decision'});
+      decision={...legacy.data,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
     }
-    trace.stage('validate-host');
-    return acceptNativeGuardDecision(decision,hostId,trace.checkId);
+    return accept(decision);
   };
 }
