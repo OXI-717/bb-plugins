@@ -1,6 +1,6 @@
 type Stage = 'access' | 'routing' | 'queue' | 'guard' | 'headers' | 'body' | 'validate' | 'shared' | 'delivery';
 type Failure = 'too-large' | 'partial' | 'invalid' | 'empty' | 'incomplete' | 'transport' | 'timeout' |
-  'backoff' | 'canceled' | 'policy' | 'upstream' | 'unavailable';
+  'backoff' | 'canceled' | 'expired' | 'policy' | 'upstream' | 'unavailable';
 
 /** A single bounded record per catalog request. Never accept arbitrary attributes or error strings. */
 export class CatalogTrace {

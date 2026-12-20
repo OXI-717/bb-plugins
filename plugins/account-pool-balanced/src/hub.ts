@@ -1,5 +1,5 @@
 import { CatalogTrace, type CatalogDiagnostic } from './catalog-diagnostics.js';
-import { CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -1335,6 +1335,11 @@ export class AccountPoolHub {
               if (error.quotaAccount) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
+            }
+            if (catalogTrace && error instanceof CatalogExpired) {
+              catalogTrace.failure = 'expired';
+              return result(this.errorResponse(adapter, request, 503, 'Cached model catalog expired.',
+                {'x-bb-pool-error': 'POOL_CATALOG_EXPIRED', 'retry-after': '1'}));
             }
             if (!(error instanceof UpstreamConnectionError)) throw error;
             // Discovery is already retried by the client. Never fan a failed read out across accounts.

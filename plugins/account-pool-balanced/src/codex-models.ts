@@ -150,6 +150,8 @@ interface Entry {
   settled: boolean;
 }
 
+export class CatalogExpired extends Error {}
+
 export interface CatalogRead {
   response: Promise<Response>;
   accept(key: string): boolean;
@@ -190,6 +192,8 @@ export class CodexModels {
     }
     for (const [id, until] of this.pauses) if (now >= until || now < until - TTL_MS) this.pauses.delete(id);
     const existing = this.entries.get(key);
+    // Capture this per reader: the shared entry settles before any postflight.
+    const reuse = existing?.settled === true;
     const paused = this.pauses.has(key);
     trace.cache = paused ? 'backoff' : !existing ? 'miss' : existing.settled ? 'hit' : 'joined';
     if (existing?.settled) trace.ageMs = now - existing.sentAt;
@@ -267,7 +271,13 @@ export class CodexModels {
         if (closed || key !== other || (entry.invalid && !denial)) return false;
         if (entry.expires !== null) {
           const now = this.now();
-          if (now >= entry.expires || now < entry.sentAt) return false;
+          if (now >= entry.expires || now < entry.sentAt) {
+            remove();
+            // Freshness governs reuse, not authorization of the original fill.
+            if (reuse) throw new CatalogExpired();
+            trace.cache = 'bypass';
+            return true;
+          }
           entry.published = true;
         }
         return true;

@@ -2136,6 +2136,41 @@ it.each([1300, 1000, 600])('counts %i ms spent reading the catalog body against 
   expect(f.send).toHaveBeenCalledTimes(2);
 });
 
+it('delivers an original catalog fill that expires during postflight but does not publish it', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => {
+    f.advance(600);
+    f.onGuard(async () => { f.advance(800); f.onGuard(async () => {}); });
+    return Response.json({models: [modelInfo('original')]}, {headers: {'cache-control': 'max-age=1'}});
+  });
+  const first = await f.get();
+  expect(first.status).toBe(200);
+  expect(first.text).toContain('original');
+  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({cache: 'bypass', failure: null}));
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it('withholds a cached catalog hit that expires during postflight without reporting a policy denial', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json({models: [modelInfo('old')]},
+    {headers: {'cache-control': 'max-age=1'}}));
+  expect((await f.get()).text).toContain('old');
+  f.advance(600);
+  const read = CodexModels.prototype.read;
+  vi.spyOn(CodexModels.prototype, 'read').mockImplementationOnce(function (this: CodexModels, ...args) {
+    const hit = read.apply(this, args);
+    f.onGuard(async () => { f.advance(800); f.onGuard(async () => {}); });
+    return hit;
+  });
+  const expired = await f.get();
+  expect(expired.status).toBe(503);
+  expect(expired.text).not.toContain('old');
+  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({cache: 'hit', failure: 'expired'}));
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
 it.each(['access', 'guard'] as const)('ends catalog %s at the HTTP deadline even when a read ignores abort', async stage => {
   const f = await catalogFixture();
   const started = pendingCatalog(), pending = pendingCatalog();
