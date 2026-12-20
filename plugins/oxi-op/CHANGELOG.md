@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.21
+
+- Check the pending delivery index with one lookup when idle (O(1) storage calls), instead of scanning the entire operation history. Pending notifications survive upgrades and restarts (#444).
+- Clean up settled operations in small batches seven days after their last update. Keep unfinished operations, pending deliveries and records that need review (#444).
+- Migrate legacy form display receipts and remove the old entries only after saving the latest 20 receipts per project and thread (#444).
+
 ## 0.1.20
 
 - Enter up to 12 private fields for Login, API Credential, Password or Secure Note items. The existing Login form still works. Creation uses a private temporary template and verifies the saved fields by ID and section (#417).
