@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.145
+
+- Native AGY polls for active task leases now have up to eight seconds to tolerate brief local RPC delays. Lease acquisition and VPN checks keep their existing deadlines. An explicit network denial still blocks the request, and expired or revoked leases cannot be renewed (#442).
+- Codex model discovery now accepts catalogs up to 2 MiB so clients can use the full context window advertised by each model. Authorization, network checks and retrieval share a five-second deadline. Pooler checks the catalog structure without hardcoding model options and excludes malformed or expired responses from the cache (#445).
+
 ## 0.4.144
 
 - An optional monitor shows public Codex reset announcements separately from each account's saved reset credits. It is off by default and does not change routing or start jobs (#437).
