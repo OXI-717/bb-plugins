@@ -475,12 +475,36 @@ export class AccountPoolHub {
         !['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname))
       return this.handleRequest(request, provider);
     const trace = new CatalogTrace(this.options.now());
+    // Bound the reader from HTTP entry, including credential lookup and the
+    // first Guard read. Other readers may still own the shared transport.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), CATALOG_TIMEOUT_MS);
+    const signal = AbortSignal.any([request.signal, deadline.signal]);
+    let opening: Promise<Response> | undefined;
     let status = 500;
     try {
-      const response = await this.handleRequest(request, provider, trace);
+      signal.throwIfAborted();
+      opening = this.handleRequest(new Request(request, {signal}), provider, trace);
+      const response = await abortable(opening, signal);
+      // A stalled event loop can resume a promise before its timer runs.
+      if (this.options.now() >= trace.arrival + CATALOG_TIMEOUT_MS) deadline.abort();
+      signal.throwIfAborted();
       status = response.status;
       return response;
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      void opening?.then(r => r.body?.cancel(), () => {}).catch(() => {});
+      if (!deadline.signal.aborted) {
+        status = 499;
+        return this.errorResponse(this.adapter(provider), request, status, 'Account Pooler request was canceled.',
+          {'x-bb-pool-error': 'POOL_REQUEST_CANCELED'});
+      }
+      trace.failure = 'timeout';
+      status = 503;
+      return this.errorResponse(this.adapter(provider), request, status, 'Model catalog deadline exceeded.',
+        {'x-bb-pool-error': 'POOL_QUEUE_TIMEOUT', 'retry-after': '1'});
     } finally {
+      clearTimeout(timer);
       try { this.options.onCatalog?.(trace.finish(status)); } catch { /* Diagnostics are optional. */ }
     }
   }
@@ -518,7 +542,12 @@ export class AccountPoolHub {
       );
     this.admittedModelRequests++;
     try {
-      try { await this.assertNetworkAllowed(provider); }
+      try {
+        catalogTrace?.mark('guard');
+        const check = this.assertNetworkAllowed(provider);
+        // Guard reads can be shared with inference. Detach this reader only.
+        await (catalogTrace ? abortable(check, request.signal) : check);
+      }
       catch (error) {
         if (error instanceof VpnRequiredError) return this.errorResponse(adapter, request, 503, error.message, { 'x-bb-pool-error': error.code, 'retry-after': '10' });
         throw error;
@@ -2383,8 +2412,7 @@ export class AccountPoolHub {
       // A shared transport belongs to all admitted readers, never to the first
       // request alone. NetworkFlights still owns Guard and maintenance cancellation.
       const transport = catalog ? new AbortController() : undefined;
-      const timeout = catalog ? AbortSignal.timeout(Math.max(0, deadline - this.options.now())) : undefined;
-      const lifetime = timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal;
+      const lifetime = controller.signal;
       let catalogRead: CatalogRead | undefined;
       const revision = catalog ? this.options.accounts.catalogRevision(account.id) : 0;
       // Use the store's canonical field order for newly refreshed OAuth credentials too.
@@ -2517,9 +2545,6 @@ export class AccountPoolHub {
           lifetime.throwIfAborted();
           delivered = true;
           return response;
-        } catch (error) {
-          if (timeout?.aborted) throw new AdmissionUnavailable('POOL_QUEUE_TIMEOUT');
-          throw error;
         } finally {
           if (catalogRead) catalogRead.close();
           else owner.abort();

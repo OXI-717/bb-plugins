@@ -23,6 +23,7 @@ import { combinedTokens } from './external-clients.js';
 import { AccountEgress, EgressUnavailable, type AccountRoute } from './account-egress.js';
 import { ProxySecrets } from './proxy-secrets.js';
 import { GuardRequiredError } from './network-errors.js';
+import { createGuardNetworkCheck } from './guard-network.js';
 import { CURSOR_EXCHANGE_PATH, CURSOR_MOUNT_PREFIX } from './cursor-adapter.js';
 
 const cleanups: Array<()=>Promise<unknown>>=[];
@@ -2113,6 +2114,81 @@ it('never reuses a complete no-store catalog or a shorter-lived upstream respons
   expect((await f.get()).text).toContain('sample');
 });
 
+it.each([1300, 1000, 600])('counts %i ms spent reading the catalog body against upstream freshness', async delay => {
+  const f = await catalogFixture();
+  const wire = JSON.stringify({models: [modelInfo('slow')]});
+  f.send.mockImplementationOnce(async () => new Response(new ReadableStream({
+    pull(controller) {
+      f.advance(delay);
+      controller.enqueue(new TextEncoder().encode(wire));
+      controller.close();
+    },
+  }, {highWaterMark: 0}), {headers: {'content-type': 'application/json', 'cache-control': 'max-age=1'}}));
+  expect((await f.get()).text).toBe(wire);
+  if (delay < 1000) {
+    expect((await f.get()).text).toBe(wire);
+    expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({cache: 'hit', ageMs: delay}));
+    f.advance(1000 - delay);
+  } else {
+    expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({cache: 'bypass'}));
+  }
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it.each(['access', 'guard'] as const)('ends catalog %s at the HTTP deadline even when a read ignores abort', async stage => {
+  const f = await catalogFixture();
+  const started = pendingCatalog(), pending = pendingCatalog();
+  const read = vi.fn(async () => {
+    started.finish(catalog());
+    await pending.result;
+    return {schema: 'bb-vpn-guard/network-decision/1', allowed: true, reason: 'connected'};
+  });
+  if (stage === 'access') {
+    const authenticate = f.tokens.authenticateContext.bind(f.tokens);
+    vi.spyOn(f.tokens, 'authenticateContext').mockImplementationOnce(async token => {
+      await read();
+      return authenticate(token);
+    });
+  } else {
+    const guard = createGuardNetworkCheck(read);
+    f.onGuard(async () => { await guard('codex'); });
+  }
+  const completed = vi.fn();
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+  const request = f.get().then(completed);
+  try {
+    await started.result;
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(completed).not.toHaveBeenCalled();
+    if (stage === 'guard') expect(read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({status: 503}));
+    expect(f.diagnostics).toHaveBeenCalledWith(expect.objectContaining({stage, failure: 'timeout'}));
+    expect(f.hub.maintenanceActivity()).toBe(0);
+  } finally {
+    pending.finish(catalog());
+    vi.useRealTimers();
+    await request;
+  }
+  expect(f.diagnostics).toHaveBeenCalledTimes(1);
+  expect(f.acquire).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it('preserves a prompt Guard refusal but classifies a late refusal as catalog timeout', async () => {
+  const f = await catalogFixture();
+  f.onGuard(async () => { throw new GuardRequiredError('codex'); });
+  expect((await f.get()).headers.get('x-bb-pool-error')).toBe('VPN_GUARD_BLOCKED');
+  f.onGuard(async () => {
+    f.advance(5000);
+    throw new GuardRequiredError('codex', true, 'timeout');
+  });
+  expect((await f.get()).headers.get('x-bb-pool-error')).toBe('POOL_QUEUE_TIMEOUT');
+  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({stage: 'guard', failure: 'timeout'}));
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it('accounts for preflight in the catalog budget and reports only bounded diagnostics', async () => {
   const f = await catalogFixture();
   f.onGuard(async () => { f.advance(100); f.onGuard(async () => {}); });
@@ -2150,6 +2226,39 @@ it('does not cache an ID list as model metadata', async () => {
   expect((await f.get()).text).toContain('listing');
   expect((await f.get()).text).toContain('sample');
   expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  {data: []}, {data: [null]}, {data: [{id: 'ok'}, {id: ' '}]}, {data: [{id: 42}]},
+  ...[
+    {experimental_supported_tools: ['valid', null]}, {experimental_supported_tools: [{}]},
+    {supported_reasoning_levels: [null]}, {supported_reasoning_levels: ['high']},
+    {supported_reasoning_levels: [{effort: 'high'}]},
+    {supported_reasoning_levels: [{effort: 1, description: 'example'}]},
+    {supported_reasoning_levels: [{effort: 'high', description: null}]},
+    {model_messages: null}, {model_messages: {}}, {model_messages: []},
+    {base_instructions: 'fallback', model_messages: {instructions_template: 1}},
+  ].map(fields => ({models: [modelInfo('first'), {...modelInfo('bad'), ...fields}]})),
+])('rejects malformed catalog elements without caching them (case %#)', async payload => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json(payload));
+  expect((await f.get()).status).toBe(502);
+  f.advance(1000);
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it('preserves Codex instruction alternatives and typed catalog elements byte for byte', async () => {
+  const f = await catalogFixture();
+  const models = [null, {}, {instructions_template: null}, undefined].map((model_messages, index) => ({
+    ...modelInfo(`valid-${index}`), model_messages, base_instructions: 'default instructions',
+    supported_reasoning_levels: [{effort: 'high', description: 'example'}],
+    experimental_supported_tools: ['example'],
+  }));
+  f.send.mockImplementationOnce(async () => Response.json({models}));
+  expect((await f.get()).text).toBe(JSON.stringify({models}));
+  expect((await f.get()).text).toBe(JSON.stringify({models}));
+  expect(f.send).toHaveBeenCalledTimes(1);
 });
 
 it.each(['shell_type', 'truncation_policy', 'experimental_supported_tools', 'support_verbosity'])(

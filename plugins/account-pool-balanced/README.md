@@ -108,8 +108,8 @@ See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-
 ## Codex model discovery
 
 Only Codex `GET /v1/models` uses the catalog queue. Each account can serve
-four readers and queue twenty more, with 64 queued across the hub. Admission
-and transport share a five-second budget from HTTP admission. Discovery does not
+four readers and queue twenty more, with 64 queued across the hub. Authentication,
+Guard, admission and transport share five seconds from HTTP arrival. Discovery does not
 reserve inference capacity, participate in inference retry pacing, or feed
 cached usage headers back into quota accounting. Account eligibility,
 provider quota denials, other holds and maintenance still apply.
@@ -122,8 +122,9 @@ and account checks also protect delivery after asynchronous work.
 
 Each hub holds up to 32 entries including in-progress reads. Only complete
 HTTP 200 JSON catalogs with model metadata are reusable, for at most
-five seconds from receipt. An ID-only listing is passed through without
-caching. Full model instructions can exceed 512 KiB; the buffer grows on
+five seconds from upstream dispatch. Transfer and validation consume that
+lifetime. A nonempty list of valid IDs is passed through without caching.
+Full model instructions can exceed 512 KiB; the buffer grows on
 demand up to 2 MiB of decoded bytes. Larger catalogs fail closed.
 Identical failed reads (transport, invalid catalog, 429 or server error)
 back off for one second, up to five seconds for numeric Retry-After. Only

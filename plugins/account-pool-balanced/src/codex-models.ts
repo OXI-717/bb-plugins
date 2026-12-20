@@ -44,6 +44,23 @@ function invalid(failure: Snapshot['failure']): Snapshot {
   return {status: 502, body: null, json: false, ttl: 0, retryAfter: null, failure};
 }
 
+// ModelInfo can carry the instructions directly or as a template. A null
+// model_messages or an omitted template does not invalidate base_instructions.
+function hasInstructions(row: {base_instructions?: unknown; model_messages?: unknown}): boolean {
+  const {base_instructions: base, model_messages: messages} = row;
+  if (base != null && typeof base !== 'string') return false;
+  if (messages == null) return typeof base === 'string';
+  if (typeof messages !== 'object' || Array.isArray(messages)) return false;
+  const template = 'instructions_template' in messages ? messages.instructions_template : null;
+  return template == null ? typeof base === 'string' : typeof template === 'string';
+}
+
+function validCapabilities(tools: unknown, levels: unknown): boolean {
+  return Array.isArray(tools) && tools.every(tool => typeof tool === 'string') &&
+    Array.isArray(levels) && levels.every(level => typeof level?.effort === 'string' &&
+      level.effort.length > 0 && typeof level.description === 'string');
+}
+
 async function snapshot(response: Response, signal: AbortSignal, trace: CatalogTrace): Promise<Snapshot> {
   trace.mark('body');
   if (response.status !== 200 || response.headers.has('content-range')) {
@@ -89,8 +106,12 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
     const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body));
     if ('error' in value || 'errors' in value) return invalid('invalid');
     // The OpenAI-compatible list is not a Codex metadata catalog. Never reuse it.
-    if (!('models' in value) && Array.isArray(value.data))
+    const data = value.data;
+    if (!('models' in value) && Array.isArray(data)) {
+      if (!data.length) return invalid('empty');
+      if (!data.every(row => typeof row?.id === 'string' && row.id.trim())) return invalid('invalid');
       return {status: 200, body, json: true, ttl: 0, retryAfter: null};
+    }
     const rows = value.models;
     if (!Array.isArray(rows) || !rows.length) return invalid('empty');
     // Check the structural fields consumed by model/list, but preserve all upstream bytes.
@@ -103,9 +124,9 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
       (row.max_context_window == null || positive(row.max_context_window)) &&
       typeof row.shell_type === 'string' && typeof row.support_verbosity === 'boolean' &&
       typeof row.truncation_policy?.mode === 'string' && Number.isSafeInteger(row.truncation_policy.limit) &&
-      Array.isArray(row.experimental_supported_tools) && Array.isArray(row.supported_reasoning_levels) &&
+      validCapabilities(row.experimental_supported_tools, row.supported_reasoning_levels) &&
       typeof row.supported_in_api === 'boolean' && typeof row.visibility === 'string' &&
-      Number.isSafeInteger(row.priority) && typeof row.model_messages?.instructions_template === 'string'))
+      Number.isSafeInteger(row.priority) && hasInstructions(row)))
       return invalid('incomplete');
     if (rows.some(row => row.context_window == null))
       return {status: 200, body, json: true, ttl: 0, retryAfter: null};
@@ -122,7 +143,7 @@ interface Entry {
   transport: AbortController;
   consumers: number;
   result: Promise<Snapshot>;
-  received: number;
+  readonly sentAt: number;
   expires: number | null;
   invalid: boolean;
   published: boolean;
@@ -165,13 +186,13 @@ export class CodexModels {
     signal.throwIfAborted();
     const now = this.now();
     for (const [id, entry] of this.entries) {
-      if (entry.expires !== null && (now >= entry.expires || now < entry.received)) this.entries.delete(id);
+      if (entry.expires !== null && (now >= entry.expires || now < entry.sentAt)) this.entries.delete(id);
     }
     for (const [id, until] of this.pauses) if (now >= until || now < until - TTL_MS) this.pauses.delete(id);
     const existing = this.entries.get(key);
     const paused = this.pauses.has(key);
     trace.cache = paused ? 'backoff' : !existing ? 'miss' : existing.settled ? 'hit' : 'joined';
-    if (existing?.settled) trace.ageMs = now - existing.received;
+    if (existing?.settled) trace.ageMs = now - existing.sentAt;
     trace.mark(existing || paused ? 'shared' : 'headers');
     if (!existing && this.entries.size >= MAX_ENTRIES) {
       const oldest = [...this.entries].find(([, entry]) => entry.published && !entry.consumers);
@@ -179,7 +200,7 @@ export class CodexModels {
       this.entries.delete(oldest[0]);
     }
     const entry: Entry = existing ?? {
-      accountId, transport, consumers: 0, received: 0, expires: null, invalid: false, published: false, settled: false,
+      accountId, transport, consumers: 0, sentAt: now, expires: null, invalid: false, published: false, settled: false,
       result: paused ? Promise.resolve({...invalid('backoff'), status: 503, retryAfter: '1'}) :
         send().then(response => snapshot(response, transport.signal, trace)),
     };
@@ -195,8 +216,11 @@ export class CodexModels {
       entry.result.then(value => {
         clearTimeout(timer);
         entry.settled = true;
-        entry.received = this.now();
-        if (value.ttl) entry.expires = entry.received + value.ttl;
+        // Reading and validating a response consumes freshness. An aged-out fill
+        // can still serve its current readers, but never a subsequent lookup.
+        const completedAt = this.now();
+        const expires = entry.sentAt + value.ttl;
+        if (completedAt >= entry.sentAt && completedAt < expires) entry.expires = expires;
         else {
           if (value.status === 429 || value.status >= 500)
             pause(Math.min(TTL_MS, Math.max(BACKOFF_MS, Number(value.retryAfter) * 1000)));
@@ -227,7 +251,7 @@ export class CodexModels {
     const response = entry.result.then(value => {
       trace.mark('delivery');
       trace.failure = value.failure;
-      if (!value.ttl && !value.failure) trace.cache = 'bypass';
+      if (entry.expires === null && !value.failure) trace.cache = 'bypass';
       denial = authDenied(value.status);
       const headers = new Headers({'cache-control': 'no-store'});
       if (value.json) headers.set('content-type', 'application/json');
@@ -243,7 +267,7 @@ export class CodexModels {
         if (closed || key !== other || (entry.invalid && !denial)) return false;
         if (entry.expires !== null) {
           const now = this.now();
-          if (now >= entry.expires || now < entry.received) return false;
+          if (now >= entry.expires || now < entry.sentAt) return false;
           entry.published = true;
         }
         return true;
