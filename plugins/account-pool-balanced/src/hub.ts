@@ -1,3 +1,4 @@
+import { CatalogTrace, type CatalogDiagnostic } from './catalog-diagnostics.js';
 import { CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
@@ -141,6 +142,7 @@ interface HubOptions {
   /** Placement preference only: load must not move an eligible home account. */
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
   nativeAgyManaged?:()=>boolean;
+  onCatalog?: (event: CatalogDiagnostic) => void;
   onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
@@ -273,7 +275,7 @@ export class AccountPoolHub {
     // interval then bounds the sustained start rate.
     this.claudeStarts = new AccountStartPacing(() => options.getSettings().claudeRequestStartIntervalMs, options.now,
       () => options.getSettings().maxConcurrentRequestsPerAccount);
-    this.catalogAdmission = new AccountAdmission(() => CATALOG_CONCURRENCY, options.now, CATALOG_TIMEOUT_MS, 8, 64);
+    this.catalogAdmission = new AccountAdmission(() => CATALOG_CONCURRENCY, options.now, CATALOG_TIMEOUT_MS, 20, 64);
     this.catalogs = new CodexModels(options.now);
     this.admission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.cursorControlAdmission = new AccountAdmission(id => this.accountLimit(id), options.now);
@@ -469,6 +471,21 @@ export class AccountPoolHub {
     } catch { /* Observability must not alter requests or streams. */ }
   }
   async handle(request: Request, provider: PoolProvider): Promise<Response> {
+    if (provider !== 'codex' || request.method !== 'GET' ||
+        !['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname))
+      return this.handleRequest(request, provider);
+    const trace = new CatalogTrace(this.options.now());
+    let status = 500;
+    try {
+      const response = await this.handleRequest(request, provider, trace);
+      status = response.status;
+      return response;
+    } finally {
+      try { this.options.onCatalog?.(trace.finish(status)); } catch { /* Diagnostics are optional. */ }
+    }
+  }
+
+  private async handleRequest(request: Request, provider: PoolProvider, catalogTrace?: CatalogTrace): Promise<Response> {
     const maintenanceSignal = this.options.maintenance?.signal;
     const adapter = this.adapter(provider);
     if(provider==='agy'&&this.options.nativeAgyManaged?.())return this.errorResponse(adapter,request,410,'Use the managed official Antigravity executor.');
@@ -509,7 +526,7 @@ export class AccountPoolHub {
       const body = new Uint8Array(await request.arrayBuffer());
       const refusal = adapter.guardRequest?.(request, body);
       if (refusal !== null && refusal !== undefined) return refusal;
-      return await this.forward(request, body, adapter, context.hostId, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token);
+      return await this.forward(request, body, adapter, context.hostId, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace);
     } finally {
       this.admittedModelRequests--;
     }
@@ -893,9 +910,10 @@ export class AccountPoolHub {
     accountScope?:ClientAccountScope,
     credential?:string|null,
     ruleRetry = false,
+    catalogTrace?: CatalogTrace,
   ): Promise<Response> {
-    const catalog = adapter.provider === 'codex' && request.method === 'GET' &&
-      ['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname);
+    const catalog = catalogTrace !== undefined;
+    catalogTrace?.mark('routing');
     const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
     let requestLifetime = parentLifetime;
     let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
@@ -933,7 +951,7 @@ export class AccountPoolHub {
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
     const startedAt = this.options.now();
-    const admissionDeadline = startedAt + (catalog ? CATALOG_TIMEOUT_MS : ACCOUNT_QUEUE_MAX_WAIT_MS);
+    const admissionDeadline = catalogTrace ? catalogTrace.arrival + CATALOG_TIMEOUT_MS : startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS;
     let attempt = 0;
 
     const egressRetry = { used: false };
@@ -1262,7 +1280,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,catalogTrace,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -1290,6 +1308,11 @@ export class AccountPoolHub {
               break;
             }
             if (!(error instanceof UpstreamConnectionError)) throw error;
+            // Discovery is already retried by the client. Never fan a failed read out across accounts.
+            if (catalogTrace) {
+              catalogTrace.failure = 'transport';
+              return result(this.errorResponse(adapter, request, 502, 'Model catalog unavailable.'));
+            }
             failure = {
               status: 502,
               message:
@@ -1515,7 +1538,7 @@ export class AccountPoolHub {
       if (deliveryTimeout.signal.aborted && !parentLifetime.aborted)
         return result(this.errorResponse(adapter, request, 504, 'Codex response delivery deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
-        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true);
+        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace);
         return result(this.errorResponse(adapter, request, 503,
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
@@ -1530,6 +1553,7 @@ export class AccountPoolHub {
       }
       if (error instanceof ClientPolicyDenied)return result(this.errorResponse(adapter,request,403,"No enabled account is allowed for this client purpose.",{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}));
       if (error instanceof AdmissionUnavailable) {
+        if (catalogTrace && error.code === 'POOL_QUEUE_TIMEOUT') catalogTrace.failure = 'timeout';
         this.observe(trace,{event:'queue-wait',attempt,accountId:lastAccount,status:503,errorClass:error.code==='POOL_QUEUE_FULL'?'queue-full':'queue-timeout',durationMs:Math.max(0,this.options.now()-startedAt)});
         return result(this.errorResponse(adapter, request, 503, error.message, {"x-bb-pool-error":error.code,"retry-after":"1"}));
       }
@@ -2249,11 +2273,11 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;catalogTrace?:CatalogTrace;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
-    const {catalog} = admission;
+    const {catalog, catalogTrace} = admission;
     const admissionSignal = signal;
     const deadline = admission.deadline;
     const cooldown = () => {
@@ -2291,9 +2315,11 @@ export class AccountPoolHub {
     const waiting = gate.waiting(account.id)>0 || gate.reserved(account.id)>=(catalog ? CATALOG_CONCURRENCY : this.accountLimit(account.id)) || (cooldown() ?? 0)>queuedAt;
     this.options.maintenance?.assertAllowed();
     // acquire() enters the lane synchronously: from here the lane itself carries the load.
+    catalogTrace?.mark('queue');
     const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline);
     admission.onQueued?.();
     const slotRelease = await entering;
+    catalogTrace?.mark('guard');
     if (waiting) this.observe(trace,{event:'queue-wait',attempt,accountId:account.id,durationMs:Math.max(0,this.options.now()-queuedAt)});
     const controller = new AbortController();
     const abortFromRequest = () => controller.abort(requestLifetime.reason);
@@ -2426,7 +2452,9 @@ export class AccountPoolHub {
                   if (!catalogRead?.accept(key)) throw new ClientPolicyDenied();
                   return {response: send()};
                 }
-                catalogRead = this.catalogs.read(account.id, key, lifetime, transport,
+                if (!catalogTrace) throw new ClientPolicyDenied();
+                catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
+                catalogRead = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
                   () => abortable(this.catalogs.observe(account.id, send()), transport.signal));
                 return {response: catalogRead.response};
               }
@@ -2830,6 +2858,7 @@ export function createHub(options: {
   maxAffinityBindings?: number;
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
+  onCatalog?: HubOptions["onCatalog"];
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
@@ -2922,6 +2951,7 @@ export function createHub(options: {
     accounts: options.accounts,
     quotas: options.quotas,
     journal:options.journal,
+    onCatalog: options.onCatalog,
     onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,

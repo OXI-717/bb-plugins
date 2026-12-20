@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import { clientAccountScopeSchema, clientRouteAllowed, type ClientAccountScope } from './client-scope.js';
+import { CodexModels } from './codex-models.js';
 import { codexQuotaFromUsage } from './codex-adapter.js';
 import { CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { createHub } from './hub.js';
@@ -80,6 +81,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const authority:ClientAccountScope={...scope(ids??[allowed.id]),...(proxyScope?{schema:'bb-account-pool/client-proxy-scope/1' as const}:{})};const token=await tokens.forIssuedClient('external_fixture','project',undefined,authority);
   const legacy=await tokens.forIssuedClient('external_fixture_legacy','project');
   const egressErrors = vi.fn();
+  const diagnostics = vi.fn();
   let status=200;
   const seen:string[]=[];
   const refreshes:object[]=[];
@@ -91,6 +93,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
     if(String(url).includes('exchange_user_api_key'))return Response.json({accessToken:'fixture-minted'});
     const headers=new Headers(init?.headers);
     seen.push(headers.get('x-api-key')??headers.get('authorization')!);
+    if (provider === 'codex' && init?.method === 'GET' && status === 200) return catalog();
     return Response.json({id:'fixture-response'},{status});
   });
   let route:AccountRoute={assigned:true,assertCurrent:()=>{},profile:proxyScope?httpProfile:profile,fetch:(_ipv4,beforeSend)=>(...args)=>beforeSend?beforeSend(()=>direct(...args)):direct(...args)};
@@ -105,7 +108,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const journal=new RequestJournal(path.join(dir,'recent.json'),()=>now);
   await journal.initialize();
   cleanups.push(()=>journal.close());
-  const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,
+  const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
     quotaRouteMatches:()=>true,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
@@ -113,7 +116,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,diagnostics,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
@@ -1609,7 +1612,13 @@ async function catalogFixture(scoped = false) {
   return {...f, get, request, token, send: f.transport, prepare, state, id: f.allowed.id};
 }
 
-const catalog = (slug = 'sample') => Response.json({models: [{slug}]}, {headers: {
+const modelInfo = (slug: string, context = 64_000) => ({
+  slug, display_name: slug, context_window: context, max_context_window: context * 2,
+  visibility: 'list', supported_in_api: true, priority: 1, supported_reasoning_levels: [],
+  model_messages: {instructions_template: 'fixture'}, shell_type: 'unified_exec',
+  truncation_policy: {mode: 'tokens', limit: 10_000}, support_verbosity: true, experimental_supported_tools: [],
+});
+const catalog = (slug = 'sample') => Response.json({models: [modelInfo(slug)]}, {headers: {
   'set-cookie': 'example=private', 'x-request-id': 'private', 'x-codex-primary-used-percent': '10',
 }});
 function pendingCatalog() {
@@ -1816,14 +1825,14 @@ it('Codex catalog bounds readers and queue separately from inference', async () 
   const f = await catalogFixture();
   const hold = pendingCatalog();
   f.send.mockImplementation(async () => { await hold.result; return catalog(); });
-  const readers = Array.from({length: 13}, (_, i) => f.get(String(i)));
+  const readers = Array.from({length: 25}, (_, i) => f.get(String(i)));
   try {
     const refused = await Promise.race(readers);
     expect(refused.status).toBe(503);
     expect(refused.headers.get('x-bb-pool-error')).toBe('POOL_QUEUE_FULL');
     await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(4));
   } finally { hold.finish(catalog()); }
-  expect((await Promise.all(readers)).filter(r => r.status === 200)).toHaveLength(12);
+  expect((await Promise.all(readers)).filter(r => r.status === 200)).toHaveLength(24);
 });
 
 it('Codex catalog does not cache errors, incomplete payloads, or a stale result on failure', async () => {
@@ -1838,11 +1847,13 @@ it('Codex catalog does not cache errors, incomplete payloads, or a stale result 
     Response.json({models: [{slug: 'private'}]}, {headers: {'cache-control': 'no-store'}}),
     Response.json({models: [{slug: 'x'.repeat(512 * 1024)}]}),
   ]) {
+    f.advance(5000);
     f.send.mockImplementationOnce(async () => response);
     const result = await f.get();
     expect(result.text).not.toContain('sample');
     expect(f.quotas.get(f.id).heldUntil).toBeNull();
   }
+  f.advance(5000);
   expect((await f.get()).text).toContain('sample');
   expect(f.send).toHaveBeenCalledTimes(10);
 });
@@ -1880,7 +1891,7 @@ it('Codex catalog does not queue behind inference pacing or alter its hold', asy
 it('Codex catalog uses the guarded default transport only for an unassigned account', async () => {
   const f = await catalogFixture();
   f.acquire.mockResolvedValue({assigned: false, profile: null, fetch: () => undefined});
-  f.fallback.mockImplementation(async () => Response.json({data: [{id: 'sample'}]}));
+  f.fallback.mockImplementation(async () => catalog());
   await f.get();
   expect((await f.get()).text).toContain('sample');
   expect(f.fallback).toHaveBeenCalledTimes(1);
@@ -2002,6 +2013,7 @@ it.each([302, 403, 429, 503])('Codex catalog discards error bodies for HTTP %i a
   const result = await f.get();
   expect(result.status).toBe(status);
   expect(result.text).not.toContain('private-upstream-detail');
+  f.advance(5000);
   expect((await f.get()).status).toBe(200);
   expect(f.send).toHaveBeenCalledTimes(2);
 });
@@ -2034,4 +2046,149 @@ it('Codex catalog evicts the warm default-route entry after a quota refusal', as
   expect((await f.get()).text).toContain('after');
   expect(f.fallback).toHaveBeenCalledTimes(3);
   expect(f.send).not.toHaveBeenCalled();
+});
+
+it('delivers full multi-model metadata to a burst of 24 readers and discovers changes after expiry', async () => {
+  const f = await catalogFixture();
+  const models = Array.from({length: 13}, (_, index) => ({
+    ...modelInfo(`fixture-${index}`, 80_000 + index),
+    model_messages: {instructions_template: 'extended instructions '.repeat(2500)},
+  }));
+  const hold = pendingCatalog();
+  f.send.mockImplementationOnce(() => hold.result);
+  const admitted = vi.spyOn(CodexModels.prototype, 'read');
+  const reads = Array.from({length: 24}, () => f.get());
+  try { await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(4)); }
+  finally { hold.finish(Response.json({models})); }
+  const burst = await Promise.all(reads);
+  expect(burst.map(r => r.status)).toEqual(Array(24).fill(200));
+  const events = f.diagnostics.mock.calls.map(([event]) => event);
+  expect(events).toHaveLength(24);
+  expect(events.filter(e => e.cache === 'miss')).toHaveLength(1);
+  expect(events.filter(e => e.cache === 'joined')).toHaveLength(3);
+  expect(events.filter(e => e.cache === 'hit')).toHaveLength(20);
+  const wire = JSON.stringify({models});
+  expect(wire.length).toBeGreaterThan(512 * 1024);
+  expect(burst.every(r => r.text === wire)).toBe(true);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect((await f.get()).text).toBe(wire);
+  f.advance(300_001);
+  models[1]!.max_context_window = 200_000;
+  f.send.mockImplementationOnce(async () => Response.json({models}));
+  expect(JSON.parse((await f.get()).text).models[1]).toEqual(models[1]);
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it.each(['invalid','empty','partial','names','oversize','network','429','503'])(
+  'bounds a burst after %s and recovers without clearing state', async cause => {
+    const f = await catalogFixture();
+    f.send.mockImplementation(async () => {
+      switch (cause) {
+        case 'invalid': return new Response('{', {headers: {'content-type': 'application/json'}});
+        case 'empty': return Response.json({models: []});
+        case 'partial': return Response.json({models: [modelInfo('truncated')]}, {headers: {'content-range': 'bytes 0-5/100'}});
+        case 'names': return Response.json({models: [{slug: 'incomplete'}]});
+        case 'oversize': return Response.json({models: [modelInfo('x'.repeat(2 * 1024 * 1024))]});
+        case 'network': throw new Error('fixture-private');
+        default: return new Response('private', {status: Number(cause)});
+      }
+    });
+    const results = await Promise.all(Array.from({length: 24}, () => f.get()));
+    expect(results.every(r => r.status >= 400 && !r.text.includes('private'))).toBe(true);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    f.advance(5000);
+    f.send.mockImplementation(async () => catalog('restored'));
+    expect((await f.get()).text).toContain('restored');
+    expect(f.send).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('never reuses a complete no-store catalog or a shorter-lived upstream response past its lifetime', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json({models: [modelInfo('one')]}, {headers: {'cache-control':'no-store'}}))
+    .mockImplementationOnce(async () => Response.json({models: [modelInfo('two')]}, {headers: {'cache-control':'max-age=1'}}));
+  expect((await f.get()).text).toContain('one');
+  expect((await f.get()).text).toContain('two');
+  f.advance(1001);
+  expect((await f.get()).text).toContain('sample');
+});
+
+it('accounts for preflight in the catalog budget and reports only bounded diagnostics', async () => {
+  const f = await catalogFixture();
+  f.onGuard(async () => { f.advance(100); f.onGuard(async () => {}); });
+  const first = await f.get('private-query');
+  expect(first.status).toBe(200);
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({
+    status: 200, failure: null, dispatchBudgetMs: 4900, bytes: first.text.length, cache: 'miss',
+    stageMs: {access: expect.any(Number), routing: expect.any(Number), queue: expect.any(Number),
+      guard: expect.any(Number), headers: expect.any(Number), body: expect.any(Number),
+      validate: expect.any(Number), delivery: expect.any(Number)},
+  });
+  f.advance(1000);
+  await f.get('private-query');
+  expect(f.diagnostics.mock.calls[1]![0]).toMatchObject({cache: 'hit', ageMs: 1000});
+  f.onGuard(async () => { f.advance(5001); });
+  expect((await f.get('private-query')).status).toBe(503);
+  expect(f.diagnostics.mock.calls[2]![0]).toMatchObject({cache: 'none', failure: 'timeout'});
+  expect(f.send).toHaveBeenCalledTimes(1);
+  for (const value of ['private', f.id, f.token, 'fixture', 'sample', 'Bearer'])
+    expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain(value);
+});
+
+it('does not pool thread credentials or project catalogs, even on one machine', async () => {
+  const f = await catalogFixture();
+  const keys = await Promise.all(['project', 'other'].flatMap(project =>
+    ['first', 'second'].map(thread => f.tokens.forThread('host', project, thread))));
+  const results = await Promise.all(keys.map(key => f.get('1', undefined, key)));
+  expect(results.map(r => r.status)).toEqual([200, 200, 200, 200]);
+  expect(f.send).toHaveBeenCalledTimes(4);
+});
+
+it('does not cache an ID list as model metadata', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json({data: [{id: 'listing'}]}));
+  expect((await f.get()).text).toContain('listing');
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it.each(['shell_type', 'truncation_policy', 'experimental_supported_tools', 'support_verbosity'])(
+  'rejects a catalog missing required %s even on a different row', async field => {
+    const f = await catalogFixture();
+    const models = [modelInfo('one'), {...modelInfo('two'), [field]: undefined}];
+    f.send.mockImplementationOnce(async () => Response.json({models}));
+    expect((await f.get()).status).toBe(502);
+    expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure: 'incomplete'});
+  },
+);
+
+it('passes optional window metadata through without inventing or caching a window', async () => {
+  const f = await catalogFixture();
+  const models = [{...modelInfo('first'), context_window: undefined, max_context_window: undefined}];
+  f.send.mockImplementationOnce(async () => Response.json({models}));
+  expect((await f.get()).text).toBe(JSON.stringify({models}));
+  expect((await f.get()).text).toContain('sample');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it('invalidates an uncached catalog still in the postflight check on a parallel denial', async () => {
+  const f = await catalogFixture();
+  const hold = pendingCatalog();
+  let checking = false;
+  f.send.mockImplementationOnce(async () => {
+    f.onGuard(async () => {
+      f.onGuard(async () => {});
+      checking = true;
+      await hold.result;
+    });
+    return Response.json({models: [modelInfo('held')]}, {headers: {'cache-control': 'no-store'}});
+  }).mockImplementationOnce(async () => new Response(null, {status: 403}));
+  const first = f.get();
+  try {
+    await vi.waitFor(() => expect(checking).toBe(true));
+    expect((await f.get('other')).status).toBe(403);
+  } finally { hold.finish(catalog()); }
+  const result = await first;
+  expect(result.status).toBe(403);
+  expect(result.text).not.toContain('held');
 });

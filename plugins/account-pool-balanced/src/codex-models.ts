@@ -1,10 +1,13 @@
+import type { CatalogTrace } from './catalog-diagnostics.js';
 import { createHash } from 'node:crypto';
 import { AdmissionUnavailable } from './account-admission.js';
 
 export const CATALOG_CONCURRENCY = 4;
 export const CATALOG_TIMEOUT_MS = 5_000;
 const MAX_ENTRIES = 32;
-const MAX_BYTES = 512 * 1024;
+// Full catalogs carry per-model instructions. Bound decoded bytes, not compressed wire size.
+const MAX_BYTES = 2 * 1024 * 1024;
+const BACKOFF_MS = 1_000;
 const TTL_MS = 5_000;
 
 // Only the digest survives admission. Never put this value in diagnostics.
@@ -17,52 +20,97 @@ interface Snapshot {
   body: Uint8Array<ArrayBuffer> | null;
   json: boolean;
   retryAfter: string | null;
-  cacheable: boolean;
+  ttl: number;
+  failure?: CatalogTrace['failure'];
 }
 
-async function snapshot(response: Response, signal: AbortSignal): Promise<Snapshot> {
-  if (!response.ok) {
-    // Never buffer or share upstream error details, including on OAuth retry.
+function freshness(headers: Headers): number {
+  const control = headers.get('cache-control') ?? '';
+  if (/\b(no-store|no-cache|private)\b/i.test(control) || headers.get('vary')?.includes('*') ||
+      headers.has('expires') || /no-cache/i.test(headers.get('pragma') ?? '')) return 0;
+  const limits = control.split(',').filter(part => /^(?:s-maxage|max-age)\b/i.test(part.trim()));
+  const age = Number(headers.get('age') ?? 0);
+  if (!Number.isSafeInteger(age) || age < 0) return 0;
+  let ttl = TTL_MS;
+  for (const limit of limits) {
+    const value = /^(?:s-maxage|max-age)\s*=\s*"?(\d+)"?$/i.exec(limit.trim());
+    if (!value) return 0;
+    ttl = Math.min(ttl, Number(value[1]) * 1000);
+  }
+  return Math.max(0, ttl - age * 1000);
+}
+
+function invalid(failure: Snapshot['failure']): Snapshot {
+  return {status: 502, body: null, json: false, ttl: 0, retryAfter: null, failure};
+}
+
+async function snapshot(response: Response, signal: AbortSignal, trace: CatalogTrace): Promise<Snapshot> {
+  trace.mark('body');
+  if (response.status !== 200 || response.headers.has('content-range')) {
     void response.body?.cancel().catch(() => undefined);
+    if (response.ok) return invalid('partial');
     const retry = response.status === 429 ? response.headers.get('retry-after') : null;
-    return {status: response.status, body: null, json: false, cacheable: false,
+    return {status: response.status, body: null, json: false, ttl: 0, failure: 'upstream',
       retryAfter: retry && /^\d{1,8}$/.test(retry) ? retry : null};
   }
   const reader = response.body?.getReader();
-  const buffer = new Uint8Array(MAX_BYTES);
+  if (!reader) return invalid('empty');
+  let buffer = new Uint8Array(64 * 1024);
   let size = 0;
-  if (reader) {
-    const cancel = () => { void reader.cancel().catch(() => undefined); };
-    signal.addEventListener('abort', cancel, {once: true});
-    try {
-      while (true) {
-        signal.throwIfAborted();
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        if (size + chunk.value.byteLength > MAX_BYTES) throw Error('Catalog response too large');
-        buffer.set(chunk.value, size);
-        size += chunk.value.byteLength;
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener('abort', cancel, {once: true});
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const end = size + chunk.value.byteLength;
+      trace.bytes = end;
+      if (end > MAX_BYTES) { cancel(); return invalid('too-large'); }
+      if (end > buffer.length) {
+        const larger = new Uint8Array(Math.min(MAX_BYTES, Math.max(buffer.length * 2, end)));
+        larger.set(buffer);
+        buffer = larger;
       }
-    } catch (error) {
-      cancel();
-      throw error;
-    } finally { signal.removeEventListener('abort', cancel); }
-  }
+      buffer.set(chunk.value, size);
+      size = end;
+    }
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally { signal.removeEventListener('abort', cancel); }
   signal.throwIfAborted();
-  const body = reader ? buffer.slice(0, size) : null;
-  const json = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
-  let cacheable = false;
-  if (response.status === 200 && body && json && !response.headers.has('content-range') &&
-      !/\b(no-store|no-cache|max-age\s*=\s*0)\b/i.test(response.headers.get('cache-control') ?? '') && response.headers.get('vary') !== '*') {
-    try {
-      const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body));
-      const rows = value.models ?? value.data;
-      const field = value.models ? 'slug' : 'id';
-      cacheable = !('error' in value) && !('errors' in value) && Array.isArray(rows) && rows.length > 0 &&
-        rows.every(row => typeof row?.[field] === 'string' && row[field].trim());
-    } catch { /* Forward unexpected payloads once. */ }
-  }
-  return {status: response.status, body, json, cacheable, retryAfter: null};
+  trace.mark('validate');
+  if (!size) return invalid('empty');
+  if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
+    return invalid('invalid');
+  const body = buffer.slice(0, size);
+  try {
+    const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body));
+    if ('error' in value || 'errors' in value) return invalid('invalid');
+    // The OpenAI-compatible list is not a Codex metadata catalog. Never reuse it.
+    if (!('models' in value) && Array.isArray(value.data))
+      return {status: 200, body, json: true, ttl: 0, retryAfter: null};
+    const rows = value.models;
+    if (!Array.isArray(rows) || !rows.length) return invalid('empty');
+    // Check the structural fields consumed by model/list, but preserve all upstream bytes.
+    // Some models omit the optional window. The client can interpret those rows itself;
+    // never turn that default into a cached capability.
+    const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+    if (!rows.every(row => typeof row?.slug === 'string' && row.slug.trim() &&
+      typeof row.display_name === 'string' && row.display_name.trim() &&
+      (row.context_window == null || positive(row.context_window)) &&
+      (row.max_context_window == null || positive(row.max_context_window)) &&
+      typeof row.shell_type === 'string' && typeof row.support_verbosity === 'boolean' &&
+      typeof row.truncation_policy?.mode === 'string' && Number.isSafeInteger(row.truncation_policy.limit) &&
+      Array.isArray(row.experimental_supported_tools) && Array.isArray(row.supported_reasoning_levels) &&
+      typeof row.supported_in_api === 'boolean' && typeof row.visibility === 'string' &&
+      Number.isSafeInteger(row.priority) && typeof row.model_messages?.instructions_template === 'string'))
+      return invalid('incomplete');
+    if (rows.some(row => row.context_window == null))
+      return {status: 200, body, json: true, ttl: 0, retryAfter: null};
+  } catch { return invalid('invalid'); }
+  return {status: 200, body, json: true, ttl: freshness(response.headers), retryAfter: null};
 }
 
 function authDenied(status: number): boolean {
@@ -74,6 +122,7 @@ interface Entry {
   transport: AbortController;
   consumers: number;
   result: Promise<Snapshot>;
+  received: number;
   expires: number | null;
   invalid: boolean;
   published: boolean;
@@ -89,6 +138,10 @@ export interface CatalogRead {
 /** One per hub. Each consumer reaches this point inside its own final dispatch fence. */
 export class CodexModels {
   private readonly entries = new Map<string, Entry>();
+  // Uncacheable responses can still be awaiting their final authorization check.
+  private readonly delivering = new Set<Entry>();
+  // Throttle only the identical failed lookup. No error body or stale catalog is retained.
+  private readonly pauses = new Map<string, number>();
   constructor(private readonly now: () => number) {}
 
   // Observe headers before a subsequent Guard read or adapter retry can mask a denial.
@@ -99,6 +152,7 @@ export class CodexModels {
   }
 
   private invalidate(accountId: string) {
+    for (const entry of this.delivering) if (entry.accountId === accountId) entry.invalid = true;
     for (const [key, entry] of this.entries) {
       if (entry.accountId !== accountId) continue;
       entry.invalid = true;
@@ -107,40 +161,63 @@ export class CodexModels {
   }
 
   read(accountId: string, key: string, signal: AbortSignal, transport: AbortController,
-       send: () => Promise<Response>): CatalogRead {
+       trace: CatalogTrace, send: () => Promise<Response>): CatalogRead {
     signal.throwIfAborted();
     const now = this.now();
     for (const [id, entry] of this.entries) {
-      if (entry.expires !== null && (now >= entry.expires || now < entry.expires - TTL_MS)) this.entries.delete(id);
+      if (entry.expires !== null && (now >= entry.expires || now < entry.received)) this.entries.delete(id);
     }
+    for (const [id, until] of this.pauses) if (now >= until || now < until - TTL_MS) this.pauses.delete(id);
     const existing = this.entries.get(key);
+    const paused = this.pauses.has(key);
+    trace.cache = paused ? 'backoff' : !existing ? 'miss' : existing.settled ? 'hit' : 'joined';
+    if (existing?.settled) trace.ageMs = now - existing.received;
+    trace.mark(existing || paused ? 'shared' : 'headers');
     if (!existing && this.entries.size >= MAX_ENTRIES) {
       const oldest = [...this.entries].find(([, entry]) => entry.published && !entry.consumers);
       if (!oldest) throw new AdmissionUnavailable('POOL_QUEUE_FULL');
       this.entries.delete(oldest[0]);
     }
     const entry: Entry = existing ?? {
-      accountId, transport, consumers: 0, expires: null, invalid: false, published: false, settled: false,
-      result: send().then(response => snapshot(response, transport.signal)),
+      accountId, transport, consumers: 0, received: 0, expires: null, invalid: false, published: false, settled: false,
+      result: paused ? Promise.resolve({...invalid('backoff'), status: 503, retryAfter: '1'}) :
+        send().then(response => snapshot(response, transport.signal, trace)),
     };
     const remove = () => { if (this.entries.get(key) === entry) this.entries.delete(key); };
     if (!existing) {
       this.entries.set(key, entry);
+      const pause = (delay: number) => {
+        if (this.entries.get(key) !== entry || paused || entry.invalid) return;
+        if (this.pauses.size >= MAX_ENTRIES) this.pauses.delete(this.pauses.keys().next().value!);
+        this.pauses.set(key, this.now() + delay);
+      };
       const timer = setTimeout(() => transport.abort(), CATALOG_TIMEOUT_MS);
       entry.result.then(value => {
         clearTimeout(timer);
         entry.settled = true;
-        if (value.cacheable) entry.expires = this.now() + TTL_MS;
-        else remove();
-      }, () => { clearTimeout(timer); remove(); });
+        entry.received = this.now();
+        if (value.ttl) entry.expires = entry.received + value.ttl;
+        else {
+          if (value.status === 429 || value.status >= 500)
+            pause(Math.min(TTL_MS, Math.max(BACKOFF_MS, Number(value.retryAfter) * 1000)));
+          remove();
+        }
+      }, () => {
+        clearTimeout(timer);
+        if (!transport.signal.aborted) pause(BACKOFF_MS);
+        remove();
+      });
     }
+    this.delivering.add(entry);
     entry.consumers++;
     let closed = false;
     const close = () => {
       if (closed) return;
       closed = true;
       signal.removeEventListener('abort', close);
-      if (--entry.consumers === 0 && !entry.published) {
+      if (--entry.consumers > 0) return;
+      this.delivering.delete(entry);
+      if (!entry.published) {
         remove();
         if (!entry.settled) entry.transport.abort();
       }
@@ -148,6 +225,9 @@ export class CodexModels {
     signal.addEventListener('abort', close, {once: true});
     let denial = false;
     const response = entry.result.then(value => {
+      trace.mark('delivery');
+      trace.failure = value.failure;
+      if (!value.ttl && !value.failure) trace.cache = 'bypass';
       denial = authDenied(value.status);
       const headers = new Headers({'cache-control': 'no-store'});
       if (value.json) headers.set('content-type', 'application/json');
@@ -163,7 +243,7 @@ export class CodexModels {
         if (closed || key !== other || (entry.invalid && !denial)) return false;
         if (entry.expires !== null) {
           const now = this.now();
-          if (now >= entry.expires || now < entry.expires - TTL_MS) return false;
+          if (now >= entry.expires || now < entry.received) return false;
           entry.published = true;
         }
         return true;
