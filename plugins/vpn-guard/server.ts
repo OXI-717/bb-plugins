@@ -18,6 +18,8 @@ const PENDING = 'pending-native-plugin-changes-v2';
 const STOPPED = 'stopped-thread-ids-v1';
 const STOP_HISTORY = 'stop-observations-v1';
 const SLOW_ADMISSION_LOG_MS=1000;
+const POLL_RPC_MAX_MS=7500;
+const POLL_RPC_LOG_INTERVAL_MS=5000;
 const EVENTS = 'protection-events-v1';
 class AutomationPolicyChanged extends Error {constructor(){super('Automation policy changed; retry required');}}
 const NATIVE_PLUGINS = ['provider-codex','provider-claude-code'] as const;
@@ -59,6 +61,7 @@ export default async function plugin(bb: BbPluginApi) {
   let automationFailingSince:number|null=null;
   let lastCoordinatedVersion:number|null=null;
   let disposed=false;
+  const lastPollRpcLog={info:-Infinity,warn:-Infinity};
   const lifetime=new AbortController();
   bb.onDispose(()=>{disposed=true;lifetime.abort();coordinationRequested=false;});
   const journal=eventJournal(await bb.storage.kv.get(EVENTS),events=>bb.storage.kv.set(EVENTS,events),()=>{if(!disposed)bb.log.warn('VPN Guard event journal write failed');});
@@ -644,10 +647,20 @@ export default async function plugin(bb: BbPluginApi) {
     if(context.experimental_caller.kind!=='plugin'||context.experimental_caller.pluginId!=='account-pool-balanced')
       throw Error('Native poll admission is reserved for Account Pooler');
     const entered=performance.now();
-    const remainingMs=Math.min(7500,Math.max(0,deadlineAt-Date.now()));
-    const budgetMs=Math.min(remainingMs,directHost(hostId)?7500:2500);
-    try{bb.log.debug(`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs})}`);}catch{}
+    const remainingMs=Math.min(POLL_RPC_MAX_MS,Math.max(0,deadlineAt-Date.now()));
+    const budgetMs=Math.min(remainingMs,directHost(hostId)?POLL_RPC_MAX_MS:2500);
     const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context.experimental_signal,true,entered+budgetMs);
+    if(!disposed){
+      const slow=POLL_RPC_MAX_MS-remainingMs>=SLOW_ADMISSION_LOG_MS||timings.totalMs>=SLOW_ADMISSION_LOG_MS;
+      const severity=decision.reason==='cancelled'?null:!decision.allowed?'warn':slow?'info':null;
+      const completed=performance.now();
+      let level:'debug'|'info'|'warn'='debug';
+      if(severity&&completed-lastPollRpcLog[severity]>=POLL_RPC_LOG_INTERVAL_MS){
+        lastPollRpcLog[severity]=completed;
+        level=severity;
+      }
+      try{bb.log[level](`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs,reason:decision.reason,elapsedMs:timings.totalMs})}`);}catch{}
+    }
     return {schema:'bb-vpn-guard/network-decision/4',hostId,checkId,...decision,...(hostConfirmed?{hostConfirmed:true as const}:{}),timings};
   }
   const roundMs=(value:number)=>Math.round(Math.max(0,value)*10)/10;

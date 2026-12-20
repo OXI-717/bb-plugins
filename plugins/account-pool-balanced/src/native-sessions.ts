@@ -931,7 +931,7 @@ export class NativeSessions {
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
-    const active=lease.state==='active'&&lease.kind!=='diagnostic'&&!diagnosticToken;
+    const active=lease.kind==='task'&&lease.state==='active'&&lease.deadline>this.now()&&!diagnosticToken;
     const deadline=(http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS);
     const revoked=new AbortController();
     const watchers=this.pollingLeases.get(lease.id)??new Set<AbortController>();

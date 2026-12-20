@@ -62,13 +62,47 @@ it.each([3000,6000])('charges %i ms queued before active poll RPC entry to the t
     const input={hostId:hosts[1],provider:'agy' as const,checkId:checkIds[0]!,deadlineAt};
     const answer=s.handlers.networkDecisionV4Poll(input,poolCaller);
     await expect(answer).resolves.toMatchObject({allowed:true,hostConfirmed:true,reason:'direct'});
-    const logs=s.fake.harness.logEntries.map(entry=>entry.message).join('\n');
-    expect(logs).toContain(`"remainingMs":${7500-queueMs}`);
-    expect(logs).toContain(input.checkId);
+    expect(s.fake.harness.logEntries).toContainEqual(expect.objectContaining({level:'info',message:
+      expect.stringContaining(`"checkId":"${input.checkId}","remainingMs":${7500-queueMs}`)}));
     s.get.mockClear();
     await vi.advanceTimersByTimeAsync(7500-queueMs);
     await expect(s.handlers.networkDecisionV4Poll(input,poolCaller)).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout'});
     expect(s.get).not.toHaveBeenCalled();
+    expect(s.fake.harness.logEntries).toContainEqual(expect.objectContaining({level:'warn',message:
+      expect.stringContaining(`"checkId":"${input.checkId}","remainingMs":0,"budgetMs":0,"reason":"timeout"`)}));
+  }finally{await dispose(s);}
+});
+
+it('rate limits standard poll diagnostics without logging input identifiers or changing a denial',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try{
+    const hostId=hosts[1];
+    await s.rpc('setDirectHosts',{hostIds:[hostId]});
+    const poll=(index:number)=>s.handlers.networkDecisionV4Poll({hostId,provider:'agy',checkId:checkIds[index]!,deadlineAt:Date.now()+7500},poolCaller);
+    const diagnostics=()=>s.fake.harness.logEntries.filter(entry=>entry.message.startsWith('VPN Guard poll RPC '));
+    await expect(poll(0)).resolves.toMatchObject({allowed:true});
+    expect(diagnostics().map(entry=>entry.level)).toEqual(['debug']);
+    const slowHost=deferred<ReturnType<typeof makeHostResponse>>();
+    s.get.mockReturnValueOnce(slowHost.promise);
+    const slow=poll(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    slowHost.resolve(makeHostResponse({id:hostId}));
+    await expect(slow).resolves.toMatchObject({allowed:true});
+    expect(diagnostics().map(entry=>entry.level)).toEqual(['debug','info']);
+    await s.rpc('setHostManualBlock',{hostId,blocked:true});
+    for(const index of [2,3,4])await expect(poll(index)).resolves.toMatchObject({allowed:false,temporary:false,reason:'manual_block'});
+    expect(diagnostics().map(entry=>entry.level)).toEqual(['debug','info','warn','debug','debug']);
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(poll(5)).resolves.toMatchObject({allowed:false,reason:'manual_block'});
+    const warnings=diagnostics().filter(entry=>entry.level==='warn');
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]?.message).toContain(`"checkId":"${checkIds[2]}","remainingMs":7500`);
+    expect(warnings[1]?.message).toContain(`"checkId":"${checkIds[5]}","remainingMs":7500`);
+    for(const {message} of diagnostics()){
+      expect(message).not.toContain(hostId);
+      expect(message).not.toMatch(/deadlineAt|provider|evidence/);
+    }
   }finally{await dispose(s);}
 });
 

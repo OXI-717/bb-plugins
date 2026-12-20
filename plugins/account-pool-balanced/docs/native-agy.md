@@ -98,10 +98,10 @@ transaction. Once dispatched, an acquire or release runs to completion.
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
 - `poll` repeats authorization and host network checks for the supplied `leaseId`.
-  An active, non-diagnostic lease has 8 seconds from HTTP entry, including
+  A current, active task lease has 8 seconds from HTTP entry, including
   authentication, decoding, enrollment, Guard and the serialized lease update.
-  Queued and diagnostic polls retain 4.5 seconds; acquire keeps its existing
-  deadlines. The heartbeat interval and 30-second lease TTL are unchanged.
+  Queued, catalog and diagnostic polls retain 4.5 seconds; acquire keeps its
+  existing deadlines. The heartbeat interval and 30-second lease TTL are unchanged.
   A disconnected or expired caller cannot activate or renew a lease. Pooler
   aborts the underlying read when its last waiter leaves. Other polls and
   acquires keep their own limits. If cancellation interrupts a storage write,

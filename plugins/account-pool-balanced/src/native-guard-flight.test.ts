@@ -39,10 +39,10 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
   expect(state).toBe('active');
   answer=guard;
   catalog.mockClear();point.mockClear();calls.length=0;
-  const acquirePeer=async(index:number)=>{
-    const peer={...executor,id:`native-peer-${index}`,accountId:`subscription-peer-${index}`};
+  const acquirePeer=async(index:number,kind:'task'|'catalog'='task')=>{
+    const peer={...executor,id:`native-peer-${index}`,accountId:`subscription-peer-${index}`,catalogCallerIds:[hostId]};
     expect((await cli('native','configure',JSON.stringify(peer))).exitCode).toBe(0);
-    const response=await post({action:'acquire',executorId:peer.id,sessionId:randomUUID()});
+    const response=await post({action:'acquire',executorId:peer.id,sessionId:randomUUID(),kind});
     expect(response.status).toBe(200);
     const lease=await response.json() as {leaseId:string;state:string};
     expect(lease.state).toBe('active');
@@ -145,6 +145,55 @@ it.each([3000,6000])('keeps twenty active polls alive during %i ms of local RPC 
     expect(f.catalog).not.toHaveBeenCalled();
     expect(f.point).not.toHaveBeenCalled();
   } finally {vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});
+
+it('keeps catalog polls and acquires on the short Guard flight when an active task polls',async()=>{
+  let delayed=false;
+  const f=await fixture(async request=>{
+    if(delayed){
+      expect(request.input).toMatchObject(request.method==='networkDecisionV4Poll'
+        ?{deadlineAt:expect.any(Number)}:{hostId});
+      if(request.method!=='networkDecisionV4Poll')expect(request.input).not.toHaveProperty('deadlineAt');
+      await new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>{
+          request.signal?.removeEventListener('abort',cancel);
+          resolve();
+        },6000);
+        const cancel=()=>{clearTimeout(timer);reject(request.signal?.reason);};
+        request.signal?.addEventListener('abort',cancel,{once:true});
+      });
+    }
+    return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
+  });
+  try{
+    const catalogLease=await f.acquirePeer(1,'catalog');
+    f.calls.length=0;
+    vi.useFakeTimers();
+    delayed=true;
+    const task=f.poll();
+    const catalog=f.post({action:'poll',leaseId:catalogLease});
+    const acquire=f.post({action:'acquire',executorId:'native-one',sessionId:randomUUID()});
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(await Promise.race([catalog,Promise.resolve(null)])).toMatchObject({status:503});
+    expect((await catalog).headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    expect(await Promise.race([acquire,Promise.resolve(null)])).not.toBeNull();
+    expect(await Promise.race([task,Promise.resolve(null)])).toBeNull();
+    expect([...f.calls].sort()).toEqual(['networkDecisionV4','networkDecisionV4Poll']);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect((await task).status).toBe(200);
+  }finally{vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});
+
+it('does not use the poll RPC for an expired task that has not been swept yet',async()=>{
+  vi.useFakeTimers();
+  const f=await fixture(async request=>v4(request,{allowed:true,reason:'connected',hostConfirmed:true}));
+  try{
+    vi.setSystemTime(Date.now()+30001);
+    const response=await f.poll();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({error:'native-stop-unconfirmed'});
+    expect(f.calls).toEqual(['networkDecisionV4']);
+  }finally{vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
 });
 
 it('skips the Pooler catalog read when the current Guard confirmed the host in its own check',async()=>{
