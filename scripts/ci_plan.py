@@ -38,13 +38,33 @@ UPGRADE_INPUTS = {'scripts/upgrade-pool.sh', 'scripts/upgrade-protection.sh',
 }
 TAG_VERSION = re.compile(r'([a-z0-9-]+)/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 KNOWN_PLUGINS = set(PLUGINS) | {'oxi-op', 'auto-archive', 'oxi-thread-list', 'oxi-provider-icons'}
+SMOKE_PLUGINS = sorted(p.parent.parent.name for p in
+                       (Path(__file__).resolve().parents[1] / 'plugins').glob('*/preview/smoke.json'))
+GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
+            'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts', 'remote-evidence.ts'}
+
+
+def smoke_plugins(paths):
+    if any(p.startswith('scripts/ui-smoke/') for p in paths):
+        return SMOKE_PLUGINS
+    selected = set()
+    for path in paths:
+        root, _, rest = path.partition('/')
+        plugin, _, file = rest.partition('/')
+        if root != 'plugins' or plugin not in SMOKE_PLUGINS:
+            continue
+        if (file.startswith(('preview/', 'app/')) or file.endswith('.css')
+                or (file.endswith('.tsx') and not file.endswith('.test.tsx'))
+                or (plugin == 'vpn-guard' and file in GUARD_UI)):
+            selected.add(plugin)
+    return sorted(selected)
 
 
 def cursor_required(paths, version_paths=()):
     if metadata_paths(paths) - set(version_paths):
         return True
     for path in paths:
-        if path in version_paths:
+        if path in version_paths or path.startswith('scripts/ui-smoke/'):
             continue
         if path == CURSOR_TEST:
             return True
@@ -88,7 +108,7 @@ def plan(paths, full=False, version_paths=()):
     upgrade_mac = False
     op = archive = session_tree = provider_icons = False
     for path in paths:
-        if path == CURSOR_TEST:
+        if path == CURSOR_TEST or path.startswith('scripts/ui-smoke/'):
             continue
         # A proven range-only catalog edit is covered by its package files.
         # Route each package normally, including plugins outside the matrix.
@@ -132,7 +152,7 @@ def plan(paths, full=False, version_paths=()):
             'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
             'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'op_mac': op,
             'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
-            'provider_icons': provider_icons}
+            'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths)}
 
 
 def changed_paths(base, head):
@@ -181,6 +201,13 @@ def tag_baseline(ref, head):
 
 
 def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
+    result = range_plan(event, ref, head, pr_base, push_before, dispatch_full)
+    if event != 'pull_request':
+        result['ui_smoke'] = SMOKE_PLUGINS
+    return result
+
+
+def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
     if event == 'workflow_dispatch' and not dispatch_full:
         # Manual partial run: the selected commit vs its first parent.
         base = head + '^1'

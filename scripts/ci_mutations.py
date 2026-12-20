@@ -25,6 +25,12 @@ class Mutation:
 
 
 MUTATIONS = (
+    Mutation('UI-only changes lose browser checks', PLANNER,
+             "file.endswith('.tsx') and not file.endswith('.test.tsx')", 'False',
+             'test_ci_plan.PlanTests.test_browser_scope_is_independent_of_full_package_checks'),
+    Mutation('skipped browser checks count as success', GATE,
+             "('success',) if smoke else ('success', 'skipped')", "('success', 'skipped')",
+             'test_ci_plan.ReleaseGateTests.test_selected_skips_fail_and_unselected_skips_pass'),
     Mutation('required Mac contexts run blocking tests', PLANNER,
              "'plugin': plugin, 'run': False", "'plugin': plugin, 'run': True",
              'test_ci_plan.RequiredContextTests.test_only_linux_runs_in_protected_matrix'),

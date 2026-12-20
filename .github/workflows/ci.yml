@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
+      ui_smoke: ${{ steps.select.outputs.ui_smoke }}
       cursor: ${{ steps.select.outputs.cursor }}
       session_tree: ${{ steps.select.outputs.session_tree }}
       provider_icons: ${{ steps.select.outputs.provider_icons }}
@@ -312,9 +313,16 @@ jobs:
         working-directory: plugins/oxi-provider-icons
       - run: git diff --exit-code
 
+  ui-smoke:
+    needs: plan
+    if: needs.plan.outputs.ui_smoke != '[]'
+    uses: ./.github/workflows/ci-extended.yml
+    with:
+      ui_plugins: ${{ needs.plan.outputs.ui_smoke }}
+
   release-gate:
     if: always()
-    needs: [plan, public-hygiene, secrets, check, upgrade-script, auto-archive, oxi-op, session-tree, cursor-gateway, provider-icons]
+    needs: [plan, public-hygiene, secrets, check, upgrade-script, auto-archive, oxi-op, session-tree, cursor-gateway, provider-icons, ui-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
