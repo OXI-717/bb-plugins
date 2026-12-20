@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely update an installed local BB account pool via supported CLI commands."""
+"""Safely update an installed local BB account pool via supported management interfaces."""
 import argparse
 import contextlib
 import datetime
@@ -144,19 +144,26 @@ def grant_batch():
         GRANT_BATCH = None
 
 
-def managed_pool(args, key_file):
+def managed_pool(args, key_file, *, read_method=None):
     if GRANT_BATCH is not None:
         if not GRANT_BATCH or time.monotonic() >= GRANT_BATCH['renew']:
             revoke_batch()
             renew = time.monotonic()+45
             GRANT_BATCH.update(token=issue_grant(key_file), renew=renew)
         try:
-            return execute_pool(args, GRANT_BATCH['token'])
+            token = GRANT_BATCH['token']
+            if read_method is None:
+                return execute_pool(args, token)
+            reply = management_rpc('management.call', {'token': token, 'method': read_method, 'input': None})
+            if (not isinstance(reply, dict) or reply.keys() != {'ok', 'result'}
+                    or reply['ok'] is not True or not isinstance(reply['result'], dict)):
+                raise UpgradeError('Invalid or refused private management read')
+            return reply['result']
         except Exception:
             revoke_batch()
             raise  # Never repeat a possibly accepted mutation.
     with grant_batch():
-        return managed_pool(args, key_file)
+        return managed_pool(args, key_file, read_method=read_method)
 
 
 def issue_grant(key_file):
@@ -223,8 +230,8 @@ def validate_pool_status(pool, required=()):
     return pool
 
 
-def pool_status(required=()):
-    return validate_pool_status(bb('pool', 'status'), required)
+def pool_status(required=(), *, read_pool=None):
+    return validate_pool_status((read_pool or bb)('pool', 'status'), required)
 
 
 def explicit_private_file(raw_path, label):
@@ -345,16 +352,16 @@ def backup_state(data, destination, pool, source, info, config):
         'keep BB stopped and use the saved source metadata with BB support. No destructive reinstall is automated.\n')
 
 
-def model_activity():
-    value = bb('pool', 'maintenance', 'status')
+def model_activity(*, read_pool=None):
+    value = (read_pool or bb)('pool', 'maintenance', 'status')
     activity = value.get('transportInFlight')
     if type(activity) is not int or activity < 0:
         raise UpgradeError('Model transport activity is unavailable; update refused')
     return activity
 
 
-def native_leases():
-    value = bb('pool', 'native', 'status')
+def native_leases(*, read_pool=None):
+    value = (read_pool or bb)('pool', 'native', 'status')
     leases = value.get('leases')
     if not isinstance(leases, list):
         raise UpgradeError('Native executor inventory is unavailable; update refused')
@@ -387,10 +394,10 @@ def uncertain_lease_details(leases):
     return '\n' + '\n'.join(details) if details else ''
 
 
-def verify_pause(args, *, sealed=False):
+def verify_pause(args, *, sealed=False, read_pool=None):
     if getattr(args, 'pause_sessions', False) or getattr(args, 'drain_sessions', False):
         from pool_session_pause import verify_hold, verify_model_hold
-        model = bb('pool', 'maintenance', 'status')
+        model = (read_pool or bb)('pool', 'maintenance', 'status')
         verify_model_hold(model, args.maintenance_owner)
         if (sealed and model['lease'].get('upgrade') != 'sealed') or (getattr(args,'prepared',None) and not sealed and model['lease'].get('upgrade') != 'draining'):
             raise UpgradeError('Model admission is not sealed; update refused')
@@ -425,16 +432,23 @@ def verify_selection(source, target, sha):
 
 
 def fast_idle(args):
+    def read_pool(*command):
+        if GRANT_BATCH is None or MANAGEMENT_KEY_FILE is None or MANAGEMENT_GRANT_FILE is not None:
+            return bb(*command)
+        pool_args = command[1:]
+        method = {('maintenance', 'status'): 'maintenance.status', ('status',): 'status.get'}.get(pool_args)
+        return managed_pool(pool_args, MANAGEMENT_KEY_FILE, read_method=method)
+
     deadline = time.monotonic() + 15
     while True:
-        verify_pause(args)
-        count = pool_status(('inFlight',))['inFlight']
+        verify_pause(args, read_pool=read_pool)
+        count = pool_status(('inFlight',), read_pool=read_pool)['inFlight']
         if type(count) is not int or count < 0:
             raise UpgradeError('Invalid in-flight count')
-        leases = native_leases()
+        leases = native_leases(read_pool=read_pool)
         if any(row['state'] not in ('active','queued') for row in leases):
             raise UpgradeError('Native stop unconfirmed')
-        idle = not count and not leases and not model_activity()
+        idle = not count and not leases and not model_activity(read_pool=read_pool)
         if time.monotonic() >= deadline:
             raise UpgradeError('Short maintenance drain expired')
         if idle:

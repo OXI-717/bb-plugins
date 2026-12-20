@@ -378,6 +378,137 @@ class UpgradeTests(unittest.TestCase):
 if __name__ == '__main__':
     unittest.main()
 
+class FastIdleTests(unittest.TestCase):
+    def run_pass(self, *, reads=None, transport=0, leases=None, count=0, phase='draining',
+                 cli_seconds=4, error=None, operator=True, batch=True,
+                 model_owner='upgrade-owner', dispatch_owner='upgrade-owner', outer_ok=True):
+        calls = []
+        clock = [0]
+        maintenance = {'schemaVersion': 1, 'scope': 'all-model-clients', 'transportInFlight': 0,
+                       'lease': {'owner': model_owner, 'expiresAt': 1_000_000, 'upgrade': phase}}
+        dispatch = {'schemaVersion': 1, 'scope': 'all-hosts-all-projects',
+                    'lease': {**maintenance['lease'], 'owner': dispatch_owner}}
+        responses = {'maintenance.status': [maintenance, {'transportInFlight': transport}],
+                     'status.get': [{'inFlight': count}]}
+        overrides = iter(reads or ())
+        token = 'fixture-token'
+
+        def request(req, *, timeout):
+            method = req.full_url.rsplit('/', 1)[-1]
+            data = json.loads(req.data)
+            if method == 'management.unlock':
+                calls.append('unlock')
+                self.assertEqual(data['scope'], 'manage')
+                self.assertEqual(data['ttlSeconds'], 60)
+                result = {'token': token}
+            elif method == 'management.lock':
+                calls.append('lock')
+                self.assertEqual(data, {'token': token})
+                result = None
+            else:
+                self.assertEqual(method, 'management.call')
+                read = data['method']
+                calls.append(read)
+                self.assertEqual(data, {'token': token, 'method': read, 'input': None})
+                result = next(overrides, {'ok': True, 'result': responses[read].pop(0)})
+                return io.StringIO(json.dumps({'ok': outer_ok, 'result': result}))
+            return io.StringIO(json.dumps({'ok': True, 'result': result}))
+
+        def command(argv, **kwargs):
+            clock[0] += cli_seconds
+            if argv == ('bb', 'pool-maintenance', 'status', '--json'):
+                calls.append('dispatch CLI')
+                result = dispatch
+            else:
+                self.assertEqual(argv, ('bb', 'pool', 'management', 'execute', '--request-stdin'))
+                payload = json.loads(kwargs['input'])
+                self.assertEqual(payload['token'], token)
+                self.assertNotIn(token, ' '.join(argv))
+                command = tuple(payload['argv'])
+                if command == ('native', 'status', '--json'):
+                    calls.append('native CLI')
+                    result = {'leases': [] if leases is None else leases}
+                else:
+                    read = {('maintenance', 'status', '--json'): 'maintenance.status',
+                            ('status', '--json'): 'status.get'}[command]
+                    calls.append(read + ' CLI')
+                    result = responses[read].pop(0)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(result), '')
+
+        with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+            key = Path(temp) / 'operator.env'
+            key.write_text('POOL_MANAGEMENT_KEY=' + 'K' * 43)
+            key.chmod(0o600)
+            grant = Path(temp) / 'grant.json'
+            grant.write_text(json.dumps({'token': token}))
+            grant.chmod(0o600)
+            stack.enter_context(patch.object(u, 'MANAGEMENT_KEY_FILE', key if operator else None))
+            stack.enter_context(patch.object(u, 'MANAGEMENT_GRANT_FILE', None if operator else grant))
+            stack.enter_context(patch.dict(os.environ, {'BB_SERVER_URL': 'http://127.0.0.1'}))
+            opener = stack.enter_context(patch.object(u.urllib.request, 'build_opener'))
+            opener.return_value.open.side_effect = request
+            stack.enter_context(patch.object(u.subprocess, 'run', side_effect=command))
+            stack.enter_context(patch.object(u.time, 'monotonic', side_effect=lambda: clock[0]))
+            stack.enter_context(patch.object(u.time, 'time', return_value=0))
+            stack.enter_context(patch.object(u.time, 'sleep', side_effect=AssertionError('unexpected retry')))
+            if batch:
+                stack.enter_context(u.grant_batch())
+            args = argparse.Namespace(pause_sessions=True, prepared=True, maintenance_owner='upgrade-owner')
+            if error is None:
+                self.assertIs(u.fast_idle(args), False)
+            else:
+                with self.assertRaisesRegex((u.UpgradeError, RuntimeError), error) as refusal:
+                    u.fast_idle(args)
+                self.assertNotIn(token, str(refusal.exception))
+        return calls
+
+    def test_operator_idle_fits_deadline_with_only_two_cli_reads(self):
+        self.assertEqual(self.run_pass(), ['unlock', 'maintenance.status', 'dispatch CLI',
+                                         'status.get', 'native CLI', 'maintenance.status', 'lock'])
+
+    def test_invalid_or_revoked_management_responses_fail_without_fallback(self):
+        for reply in (None, [], {'result': {}}, {'ok': 1, 'result': {}}, {'ok': True},
+                      {'ok': True, 'result': []}, {'ok': False, 'code': 'pool-management-locked'},
+                      {'ok': False, 'result': {}}, {'ok': True, 'result': {}, 'code': 'failure'}):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.run_pass(reads=[reply], error='management'),
+                                 ['unlock', 'maintenance.status', 'lock'])
+        self.assertEqual(self.run_pass(outer_ok=False, error='management'),
+                         ['unlock', 'maintenance.status', 'lock'])
+
+    def test_fast_reads_preserve_drain_guards(self):
+        cases = [
+            ({'phase': 'sealed'}, 'not sealed', ['unlock', 'maintenance.status', 'lock']),
+            ({'model_owner': 'different-owner'}, 'foreign', ['unlock', 'maintenance.status', 'lock']),
+            ({'dispatch_owner': 'different-owner'}, 'foreign',
+             ['unlock', 'maintenance.status', 'dispatch CLI', 'lock']),
+            ({'count': False}, 'Invalid in-flight count',
+             ['unlock', 'maintenance.status', 'dispatch CLI', 'status.get', 'lock']),
+            ({'leases': [{'state': 'uncertain'}]}, 'Native stop unconfirmed',
+             ['unlock', 'maintenance.status', 'dispatch CLI', 'status.get', 'native CLI', 'lock']),
+            ({'count': 1, 'cli_seconds': 8}, 'Short maintenance drain expired',
+             ['unlock', 'maintenance.status', 'dispatch CLI', 'status.get', 'native CLI', 'lock']),
+            ({'leases': [{'state': 'queued'}], 'cli_seconds': 8}, 'Short maintenance drain expired',
+             ['unlock', 'maintenance.status', 'dispatch CLI', 'status.get', 'native CLI', 'lock']),
+            ({'transport': False}, 'Model transport activity is unavailable', None),
+            ({'transport': 1, 'cli_seconds': 8}, 'Short maintenance drain expired', None),
+            ({'cli_seconds': 7.5}, 'Short maintenance drain expired', None),
+        ]
+        for inputs, error, calls in cases:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.run_pass(**inputs, error=error), calls or [
+                    'unlock', 'maintenance.status', 'dispatch CLI', 'status.get', 'native CLI',
+                    'maintenance.status', 'lock'])
+
+    def test_grant_file_and_unbatched_operator_keep_the_cli_path(self):
+        reads = ['maintenance.status CLI', 'dispatch CLI', 'status.get CLI', 'native CLI',
+                 'maintenance.status CLI']
+        self.assertEqual(self.run_pass(operator=False, cli_seconds=1), reads)
+        self.assertEqual(self.run_pass(batch=False, cli_seconds=1), [
+            'unlock', reads[0], 'lock', reads[1], 'unlock', reads[2], 'lock',
+            'unlock', reads[3], 'lock', 'unlock', reads[4], 'lock'])
+
+
 class DurableManagementTests(unittest.TestCase):
     def test_explicit_operator_key_reissues_after_reload_invalidates_grants(self):
         with tempfile.TemporaryDirectory() as temp:
