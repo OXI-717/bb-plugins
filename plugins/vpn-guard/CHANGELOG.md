@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.38
+
+- Direct-host V2/V4 checks and native Antigravity admission now verify the exact target with `hosts.get` without falling back to `hosts.list` or caching decisions (#442).
+- Add opt-in `networkDecisionV4Poll` for active Antigravity task leases (capped at 7.5 seconds for direct checks and 2.5 seconds for VPN-required checks) with bounded check-ID and budget diagnostics, while keeping `networkDecision`, `networkDecisionV2`, `networkDecisionV3` and `networkDecisionV4` schemas unchanged (#442).
+- Report catalog point-lookup timeouts distinctly as `timeout` and cancel in-flight checks immediately when VPN policy changes (#442).
+
 ## 0.1.37
 
 - For enforced direct dispatch, Guard now checks the target with `hosts.get` instead of waiting for the host list. Dispatch waits unless the exact target is active and connected. A transient wait triggers one quick queue recheck (#436).
