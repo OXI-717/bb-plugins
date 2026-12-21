@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.39
+
+- Standard V4 checks now allow up to four seconds for policy, host and VPN evidence. Active task polls can use the remaining deadline up to 7.5 seconds, including on machines that require VPN. Dispatch and V3 retain their 2.5-second limit (#452).
+- The injected VPN Guard skill now declares the required description. Manifest tests validate the metadata of all injected skills (#449).
+
 ## 0.1.38
 
 - Direct-host V2/V4 checks and native Antigravity admission now verify the exact target with `hosts.get` without falling back to `hosts.list` or caching decisions (#442).
