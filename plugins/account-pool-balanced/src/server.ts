@@ -160,6 +160,11 @@ export function createAccountPoolPlugin(
       get: () => currentSettings,
       set: async (input) => {
         const update = accountPoolConfigSetInputSchema.parse(input);
+        if (update.codexHostCatalogs?.length) {
+          const enrolled = new Set((await bb.sdk.hosts.list()).map(h => h.id));
+          if (update.codexHostCatalogs.some(row => !enrolled.has(row.hostId)))
+            throw Error('Catalog host must be enrolled.');
+        }
         if(update.browserHostId && !(await bb.sdk.hosts.list()).some(h=>h.id===update.browserHostId))throw Error('Account browser host must be enrolled.');
         const write = configWrite.then(async () => {
           const { weeklyRules, ...base } = currentSettings;

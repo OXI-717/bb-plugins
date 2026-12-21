@@ -1,5 +1,5 @@
 import { CatalogTrace, type CatalogDiagnostic } from './catalog-diagnostics.js';
-import { CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { acceptsCatalogGzip, CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -490,6 +490,7 @@ export class AccountPoolHub {
       if (this.options.now() >= trace.arrival + CATALOG_TIMEOUT_MS) deadline.abort();
       signal.throwIfAborted();
       status = response.status;
+      if (status === 403) trace.refused(response.headers.get('x-bb-pool-error'));
       return response;
     } catch (error) {
       if (!signal.aborted) throw error;
@@ -943,6 +944,21 @@ export class AccountPoolHub {
   ): Promise<Response> {
     const catalog = catalogTrace !== undefined;
     catalogTrace?.mark('routing');
+    // BB supplies no project for initial machine discovery. Only an internal
+    // machine token and an explicit binding can delegate this exact metadata GET.
+    const discovery = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
+      this.options.isMachineToken?.(credential ?? null) &&
+      /^\?client_version=[a-zA-Z0-9._-]{1,64}$/.test(new URL(request.url).search)
+      ? this.options.getSettings().codexHostCatalogs?.find(row => row.hostId === hostId)
+      : undefined;
+    if (discovery) projectId = discovery.projectId;
+    if (catalogTrace) catalogTrace.scope = discovery ? 'delegated' :
+      threadId !== null ? 'thread' : projectId !== null ? 'project' : 'host';
+    const assertDiscovery = () => {
+      if (discovery && (!this.options.isMachineToken?.(credential ?? null) ||
+          !this.options.getSettings().codexHostCatalogs?.some(row => row.hostId === hostId && row.projectId === projectId)))
+        throw new ClientPolicyDenied();
+    };
     const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
     let requestLifetime = parentLifetime;
     let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
@@ -1007,7 +1023,7 @@ export class AccountPoolHub {
       }
     }
     const affinityKey =
-      parsed.affinityId === null
+      discovery || parsed.affinityId === null
         ? null
         : JSON.stringify([adapter.provider, affinityHost, parsed.affinityId]);
     const parentAffinityKey =
@@ -1131,7 +1147,7 @@ export class AccountPoolHub {
           purpose,
           freeTier,
           detour ? null : pinnedRouteAccountId,
-          accountScope ? affinityHost : undefined,
+          discovery ? JSON.stringify(["catalog", hostId]) : accountScope ? affinityHost : undefined,
           detour ? null : routeSessionKey,
           deferredByRule,
           quotaException,
@@ -1186,7 +1202,9 @@ export class AccountPoolHub {
             if (!target || !projectReserve(target) || blocked(target.id)) throw new ClientPolicyDenied();
           }
         };
-        const assertModelRule = model === null && replayTarget === null && !selected.checkQuotaRoute ? undefined : (current: readonly Account[]) => {
+        const assertModelRule = model === null && replayTarget === null && !selected.checkQuotaRoute &&
+          !discovery ? undefined : (current: readonly Account[]) => {
+          assertDiscovery();
           selected.checkQuotaRoute?.(acquired);
           assertReplayPolicy(current);
           if (model === null) return;
@@ -1204,6 +1222,7 @@ export class AccountPoolHub {
             this.assertClientCredential(credential ?? null, accountScope);
             assertScope();
             if (catalog) acquired.assertCurrent?.();
+            assertDiscovery();
             if (replayTarget !== null || selected.checkQuotaRoute) assertModelRule?.(accounts);
             const current=this.eligibleEntries(adapter.provider,projectId,
               accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
@@ -1368,7 +1387,11 @@ export class AccountPoolHub {
           const { response } = upstream;
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
-          if (catalog && response.status !== 401) return result(this.clientResponse(upstream, false));
+          if (catalog && response.status !== 401) {
+            const outgoing = this.clientResponse(upstream, false);
+            if (catalogTrace.gzip && response.status === 200) outgoing.headers.set('content-encoding', 'gzip');
+            return result(outgoing);
+          }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
           const observed = adapter.quotaFromHeaders(
@@ -1572,7 +1595,7 @@ export class AccountPoolHub {
       if (deliveryTimeout.signal.aborted && !parentLifetime.aborted)
         return result(this.errorResponse(adapter, request, 504, 'Codex response delivery deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
-        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace);
+        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace);
         return result(this.errorResponse(adapter, request, 503,
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
@@ -2488,7 +2511,7 @@ export class AccountPoolHub {
                 if (!catalogTrace) throw new ClientPolicyDenied();
                 catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
                 catalogRead = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
-                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal));
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal), acceptsCatalogGzip(request.headers));
                 return {response: catalogRead.response};
               }
               return {response: account.provider === 'codex' ? this.catalogs.observe(account.id, send()) : send()};

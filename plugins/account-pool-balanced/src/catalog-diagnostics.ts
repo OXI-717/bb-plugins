@@ -9,6 +9,11 @@ export class CatalogTrace {
   private stage: Stage = 'access';
   private readonly ms: Partial<Record<Stage, number>> = {};
   cache: 'none' | 'miss' | 'joined' | 'hit' | 'bypass' | 'backoff' = 'none';
+  bypassReason?: 'no-store' | 'no-cache' | 'vary' | 'expires' | 'invalid-age' | 'expired' | 'id-list' | 'missing-window';
+  scope?: 'host' | 'project' | 'thread' | 'delegated';
+  policyReason?: 'project' | 'schedule' | 'purpose' | 'unavailable';
+  gzip = false;
+  sentBytes?: number;
   ageMs?: number;
   bytes?: number;
   remainingMs?: number;
@@ -23,13 +28,24 @@ export class CatalogTrace {
     this.stage = next;
   }
 
+  refused(code: string | null) {
+    switch (code) {
+      case 'POOL_PROJECT_RESTRICTED': this.policyReason = 'project'; break;
+      case 'POOL_SCHEDULE_RESTRICTED': this.policyReason = 'schedule'; break;
+      case 'POOL_ACCOUNT_POLICY': this.policyReason = 'purpose'; break;
+      case 'POOL_ACCOUNT_UNAVAILABLE': this.policyReason = 'unavailable'; break;
+    }
+  }
+
   finish(status: number) {
     this.mark(this.stage);
-    const failure = status === 499 ? 'canceled' : status === 401 || status === 403 ? 'policy' :
+    const failure = status === 499 ? 'canceled' : this.failure === 'upstream' ? 'upstream' :
+      status === 401 || status === 403 ? 'policy' :
       this.failure ?? (status >= 400 ? 'unavailable' : null);
     return {status, failure, stage: this.stage, durationMs: Math.round(this.since - this.start),
       stageMs: {...this.ms}, dispatchBudgetMs: this.remainingMs, cache: this.cache,
-      ageMs: this.ageMs, bytes: this.bytes};
+      scope: this.scope, policyReason: this.policyReason, bypassReason: this.bypassReason,
+      ageMs: this.ageMs, bytes: this.bytes, sentBytes: status === 200 ? this.sentBytes : undefined};
   }
 }
 

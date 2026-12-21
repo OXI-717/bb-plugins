@@ -102,6 +102,12 @@ const weeklyRuleChangeSchema = z.object({
   rule: weeklyRuleSchema.nullable(),
 }).strict();
 
+const codexHostCatalogs = z.array(z.object({
+  hostId: z.string().regex(/^[A-Za-z0-9_-]{1,160}$/),
+  projectId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/),
+}).strict()).max(64).refine(rows => new Set(rows.map(r => r.hostId)).size === rows.length,
+  'Only one discovery project per host');
+
 export const accountPoolConfigSchema = z
   .object({
     anthropicUpstreamBaseUrl: httpUrlSchema.default(
@@ -135,6 +141,7 @@ export const accountPoolConfigSchema = z
     nativeQuotaRefreshSeconds: nativeQuotaRefreshSecondsSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.nativeQuotaRefreshSeconds),
     claudeRequestStartIntervalMs: z.number().int().min(0).max(60_000).default(DEFAULT_ACCOUNT_POOL_CONFIG.claudeRequestStartIntervalMs),
     maxConcurrentRequestsPerAccount: z.number().int().min(1).max(32).default(DEFAULT_ACCOUNT_POOL_CONFIG.maxConcurrentRequestsPerAccount),
+    codexHostCatalogs: codexHostCatalogs.optional(),
     codexScopedReplayWindowMs: z.number().int().min(0).max(12_000).default(0),
     codexScopedReplayProjectId: z.string().min(1).max(200).nullable().default(null),
     pinnedFailover: z.boolean().default(false),
@@ -175,6 +182,7 @@ export const accountPoolConfigSetInputSchema = z
     devinUpstreamBaseUrl: httpUrlSchema.optional(),
     grokUpstreamBaseUrl: httpUrlSchema.optional(),
     maxConcurrentRequestsPerAccount: z.number().int().min(1).max(32).optional(),
+    codexHostCatalogs: codexHostCatalogs.optional(),
     codexScopedReplayWindowMs: z.number().int().min(0).max(12_000).optional(),
     codexScopedReplayProjectId: z.string().min(1).max(200).nullable().optional(),
     nativeQuotaRefreshSeconds: nativeQuotaRefreshSecondsSchema.optional(),
