@@ -99,7 +99,12 @@ export class NetworkFlights {
             if(next.done){finished=true;release();controller.close();}else {bytesRead+=next.value.byteLength;if(cursorBody)cursorBody.bytesRead=bytesRead;controller.enqueue(next.value);}
           } catch(error){if(!finished){report(error);finished=true;release();controller.error(error);}}
         },
-        async cancel(reason){finished=true;release();owner.abort(reason);await reader!.cancel(reason);},
+        cancel(reason){
+          finished=true;release();owner.abort(reason);
+          // Abort can already have errored the reader. Cleanup must not mask
+          // the HTTP status or delay the caller if the source never settles.
+          void reader!.cancel(reason).catch(()=>undefined);
+        },
       });
       return new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
     } catch(error) {
