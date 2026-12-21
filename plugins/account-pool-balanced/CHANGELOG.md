@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.148
+
+- Usage now shows live daily and weekly quotas for Devin Local via `GetUserStatus`. Quota checks fail closed if account egress or VPN requirements cannot be met. Protobuf decoding is bounded (#458).
+
 ## 0.4.147
 
 - Cancelling an unread response preserves its HTTP status. After a 401 during a quota check, Codex and Claude can refresh their OAuth tokens and retry the request (#456).
