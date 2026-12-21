@@ -1,0 +1,71 @@
+const visible = locator => locator.waitFor({state: 'visible'});
+const remaining = row => row.getByText('Осталось 79%', {exact: true});
+
+export async function checks(page, {name, expect}, check) {
+  const overview = page.getByRole('region', {name: 'Обзор пула'});
+  const claude = page.locator('#pool-provider-claude');
+  await visible(overview);
+  // Wait for the first status response, not the initial empty component.
+  await visible(page.getByText('Монитор выключен', {exact: true}));
+  check(await page.evaluate(() => document.documentElement.lang === 'ru' &&
+    document.documentElement.classList.contains(matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark' : 'light')), 'language or theme mismatch');
+  check(await claude.getByRole('switch').evaluate(el => {
+    const style = getComputedStyle(el);
+    return style.display === 'flex' && style.borderTopWidth === '1px' &&
+      style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent';
+  }), 'missing plugin styles');
+
+  if (name === 'empty') {
+    await visible(page.getByRole('heading', {name: expect}));
+    const add = page.getByRole('button', {name: 'Войти в Claude', exact: true});
+    await visible(add);
+    check(await add.isEnabled(), 'cannot add an account');
+    return;
+  }
+  if (name === 'many-long') {
+    const rows = claude.getByRole('button', {name: /^Открыть preview-\d+-a{48}@example\.com$/});
+    await visible(rows.nth(expect - 1));
+    check(await rows.count() === expect, 'wrong number of long accounts');
+    const addresses = (await rows.allInnerTexts()).map(text => text.match(/preview-\d+-a{48}@example\.com/)?.[0]);
+    check(addresses.every(Boolean) && new Set(addresses).size === expect, 'missing or repeated addresses');
+    await rows.first().scrollIntoViewIfNeeded();
+    return;
+  }
+  if (name === 'status-fail') {
+    const row = claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true});
+    await visible(remaining(row));
+    await visible(overview.getByText('всё в норме', {exact: true}));
+    await page.evaluate(() => window.refreshStatus());
+    await visible(overview.getByRole('alert').filter({hasText: expect}));
+    check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
+      'expected refresh failure not reported');
+    check(await remaining(row).isVisible(), 'cached card disappeared');
+    check(!/всё в норме|Готово аккаунтов|HTTP-запросы/.test(await overview.innerText()),
+      'cached status presented as current');
+    check(!/Обновлено/.test(await row.innerText()), 'cached quota presented as fresh');
+    return;
+  }
+
+  const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
+  await visible(row);
+  await row.scrollIntoViewIfNeeded();
+  const text = await row.innerText();
+  check(text.includes(expect), name + ': missing ' + expect);
+  const fresh = name === 'fresh';
+  check((await overview.innerText()).includes('всё в норме') === fresh, 'incorrect overview health');
+  if (name === 'never') {
+    check(!/%|Обновлено|Устаревший снимок/.test(text) && await row.locator('time').count() === 0,
+      'invented quota or timestamp');
+    return;
+  }
+  check(await remaining(row).isVisible() && text.includes('Осталось 37%'), 'missing quota windows');
+  check(text.includes('Обновлено') === fresh && text.includes('Устаревший снимок') === !fresh,
+    'misleading snapshot freshness');
+  check(text.includes('Не удалось получить свежие квоты') === (name === 'quota-error'),
+    'incorrect collection error');
+  const observed = name === 'stale' ? '11:54' : '11:59';
+  const timestamp = row.locator('time[datetime="2026-01-01T' + observed + ':00.000Z"]');
+  check(await timestamp.isVisible() && (await timestamp.innerText()).includes(
+    (name === 'stale' ? '14:54' : '14:59') + ' МСК'), 'missing or incorrect observation time');
+}

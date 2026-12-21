@@ -1,0 +1,26 @@
+{
+  "build": ["node", "--import", "tsx", "preview/build.mjs"],
+  "directory": "preview/dist",
+  "assets": ["index.html", "main.js", "plugin.css", "theme.css"],
+  "root": "#root",
+  "landmark": ".pool-overview-root",
+  "lang": "ru",
+  "screens": [
+    {"width": 390, "height": 844, "touch": true},
+    {"width": 1440, "height": 900, "touch": false}
+  ],
+  "themes": ["light", "dark"],
+  "canaries": [
+    {"name": "__canary_throw", "failure": "pageerror"},
+    {"name": "__canary_overflow", "failure": "overflow"}
+  ],
+  "scenarios": [
+    {"name": "fresh", "expect": "Обновлено"},
+    {"name": "stale", "expect": "Устаревший снимок"},
+    {"name": "never", "expect": "Ждём первый снимок квот"},
+    {"name": "quota-error", "expect": "Не удалось получить свежие квоты"},
+    {"name": "status-fail", "expect": "Данные устарели · показан последний снимок в карточках"},
+    {"name": "empty", "expect": "В пуле нет аккаунтов"},
+    {"name": "many-long", "expect": 12}
+  ]
+}
