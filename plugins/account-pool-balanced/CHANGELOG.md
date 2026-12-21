@@ -2,6 +2,7 @@
 
 ## 0.4.146
 
+- Pooler forwards a validated catalog `ETag` so Codex can skip redundant refreshes. Weak tags survive gzip. Strong tags are preserved only with the original bytes (RFC 9110 §8.8.3.3). An unexpected upstream 304 fails as an incomplete catalog instead of reaching the client (#455).
 - Codex can reuse validated model catalogs for up to 30 seconds within the same credential, account, request and route. Shorter upstream limits and storage restrictions still apply. Clients that accept gzip can receive compressed catalogs from 32 KiB up. Diagnostics report bounded reasons for cache bypasses and policy refusals (#453).
 - Operators can opt in to host discovery with `codexHostCatalogs` for project-only accounts. Each binding lets an enrolled machine read one project's model catalog without granting inference access. Discovery fails closed if enrollment cannot be verified (#453).
 - The public Codex reset monitor test now waits for confirmation before checking the displayed result (#449).
