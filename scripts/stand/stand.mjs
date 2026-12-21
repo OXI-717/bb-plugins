@@ -235,19 +235,26 @@ async function replay() {
   record('release');
   if (![pluginVersion, version].every(v => /^\d+\.\d+\.\d+$/.test(v))) throw new Error('invalid version');
   const repo = {cwd: process.cwd()};
-  const url = 'https://api.github.com/repos/' + repository + '/releases/tags/' + encodeURIComponent(tag);
-  const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000)});
+  // Anonymous REST requests share a rate limit on hosted runners. Require the
+  // public release header, not just a Git ref or text in the release notes.
+  const url = 'https://github.com/' + repository + '/releases/tag/' + tag;
+  const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: {'Accept-Language': 'en'}});
   card.releaseHttp = response.status;
   if (response.status === 404) {
     record('missing-release');
     return;
   }
   if (!response.ok) throw new Error('release lookup failed');
-  const release = await response.json();
+  const page = (await response.text()).replace(/\s+/g, ' ');
+  const [title, details] = page.split(' released this ', 2);
+  const header = details?.split('<code ', 1)[0] ?? '';
   card.commit = command('git', ['rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}'], repo);
-  if (release.tag_name !== tag || release.immutable !== true || !release.published_at ||
-      release.draft !== false || release.prerelease !== false || release.target_commitish !== card.commit ||
-      card.commit !== releases.get(pluginVersion)) {
+  if (!header.startsWith('<relative-time') || !header.includes('octicon-lock') ||
+      !/Immutable\s+<span class="sr-only">release\./.test(header) ||
+      !header.includes('href="/' + repository + '/tree/' + tag + '"') ||
+      !header.includes('href="/' + repository + '/commit/' + card.commit + '"') ||
+      /pre-release/i.test(title) || card.commit !== releases.get(pluginVersion)) {
     throw new Error('unexpected release');
   }
   card.immutable = true;
