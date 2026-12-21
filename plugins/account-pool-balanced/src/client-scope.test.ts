@@ -1,3 +1,5 @@
+import { CatalogTrace } from './catalog-diagnostics.js';
+import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -83,6 +85,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const legacy=await tokens.forIssuedClient('external_fixture_legacy','project');
   const egressErrors = vi.fn();
   const diagnostics = vi.fn();
+  const enrolled = vi.fn(async (_id: string) => true);
   let status=200;
   const seen:string[]=[];
   const refreshes:object[]=[];
@@ -110,6 +113,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   await journal.initialize();
   cleanups.push(()=>journal.close());
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
+    isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
     quotaRouteMatches:()=>true,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
@@ -117,7 +121,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,diagnostics,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
@@ -1677,7 +1681,7 @@ it('Codex catalog isolates query, client version, credential, account revision a
   await f.accounts.setEnabled(f.id, true);
   await f.get();
   expect(f.send).toHaveBeenCalledTimes(8);
-  f.advance(4999);
+  f.advance(29_999);
   await f.get();
   expect(f.send).toHaveBeenCalledTimes(8);
   f.advance(1);
@@ -1839,7 +1843,7 @@ it('Codex catalog bounds readers and queue separately from inference', async () 
 it('Codex catalog does not cache errors, incomplete payloads, or a stale result on failure', async () => {
   const f = await catalogFixture();
   await f.get();
-  f.advance(5000);
+  f.advance(30_000);
   for (const response of [
     Response.json({}, {status: 503}), Response.json({}, {status: 429}),
     Response.json({models: []}), Response.json({models: [{}]}),
@@ -2336,3 +2340,174 @@ it('invalidates an uncached catalog still in the postflight check on a parallel 
   expect(result.status).toBe(403);
   expect(result.text).not.toContain('held');
 });
+
+it('keeps a private catalog within a credential and honors the shorter upstream lifetime', async () => {
+  const f = await catalogFixture();
+  const models = [modelInfo('primary'), {...modelInfo('optional'), context_window: null}];
+  f.send.mockImplementation(async () => Response.json({models}, {headers: {
+    'cache-control': 'private, max-age=20', age: '2', expires: '0',
+  }}));
+  const first = await f.get();
+  expect(first.text).toBe(JSON.stringify({models}));
+  f.advance(17_999);
+  expect((await f.get()).text).toBe(first.text);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  await f.get('1', undefined, await f.tokens.forThread('host', 'project', 'other'));
+  expect(f.send).toHaveBeenCalledTimes(2);
+  f.advance(1);
+  await f.get();
+  expect(f.send).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  [{'cache-control':'private, no-store'}, 'no-store'],
+  [{'cache-control':'no-cache="opaque"'}, 'no-cache'],
+  [{pragma:'no-cache'}, 'no-cache'],
+  [{vary:'*'}, 'vary'],
+  [{expires:'0'}, 'expires'],
+  [{'cache-control':'max-age=0'}, 'expired'],
+  [{'cache-control':'max-age=unknown'}, 'invalid-age'],
+] as const)('reports bounded bypass reasons and never reuses forbidden metadata (%#)', async (headers, reason) => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json({models: [modelInfo('opaque')]}, {headers}));
+  expect((await f.get()).status).toBe(200);
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({cache:'bypass', bypassReason:reason});
+  expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain('opaque');
+  expect((await f.get()).text).toContain('sample');
+});
+
+it('compresses only negotiated large catalogs, keeping the decoded bytes and respecting no-transform', async () => {
+  const f = await catalogFixture();
+  const wire = JSON.stringify({models:[{...modelInfo('large'),base_instructions:'instruction '.repeat(60_000)}]});
+  f.send.mockImplementation(async () => new Response(wire,{headers:{'content-type':'application/json'}}));
+  const get = (encoding:string, query='1') => f.hub.handle(new Request('https://pool.example/v1/models?client_version='+query,
+    {headers:{authorization:'Bearer '+f.token,'accept-encoding':encoding,'user-agent':'one'}}),'codex');
+  const zipped = await get('zstd, gzip');
+  expect(zipped.headers.get('content-encoding')).toBe('gzip');
+  expect(zipped.headers.get('vary')).toBe('Accept-Encoding');
+  const bytes = Buffer.from(await zipped.arrayBuffer());
+  expect(bytes.length).toBeLessThan(wire.length / 5);
+  expect(gunzipSync(bytes).toString()).toBe(wire);
+  expect(await (await get('gzip;q=0, *')).text()).toBe(wire);
+  expect(await (await get('br')).text()).toBe(wire);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  f.send.mockImplementationOnce(async () => new Response(wire,{headers:{
+    'content-type':'application/json','cache-control':'no-transform',
+  }}));
+  expect(await (await get('gzip','2')).text()).toBe(wire);
+});
+
+it('requires explicit machine discovery delegation and never delegates inference or caller-selected projects', async () => {
+  const f = await catalogFixture();
+  await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
+  const machine = await f.tokens.forHost('host');
+  expect((await f.get('1',undefined,machine)).status).toBe(403);
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({policyReason:'project',scope:'host'});
+  f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
+  expect((await f.get('1',undefined,await f.tokens.forHost('other'))).status).toBe(403);
+  expect((await f.get('1',undefined,await f.tokens.forThread('host','other','thread'))).status).toBe(403);
+  expect((await f.get('1&extra=1',undefined,machine)).status).toBe(403);
+  expect((await f.request('/v1/responses',machine,undefined,'POST')).status).toBe(403);
+  expect(f.send).not.toHaveBeenCalled();
+  expect((await f.get('1',undefined,machine)).status).toBe(200);
+  expect(f.affinity.loadProjectActiveAccounts().has('codex:project')).toBe(false);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  f.settings.codexHostCatalogs = [];
+  expect((await f.get('1',undefined,machine)).status).toBe(403);
+});
+
+it('withholds machine catalog bytes when delegation is withdrawn in flight', async () => {
+  const f = await catalogFixture();
+  await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
+  f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
+  f.send.mockImplementationOnce(async () => {
+    f.settings.codexHostCatalogs = [];
+    return catalog('never-deliver');
+  });
+  const result = await f.get('1',undefined,await f.tokens.forHost('host'));
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(result.status).toBe(403);
+  expect(result.text).not.toContain('never-deliver');
+});
+
+it('checks machine discovery authorization again after route preparation', async () => {
+  const f = await catalogFixture();
+  f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
+  f.prepare.mockImplementationOnce(async () => { f.settings.codexHostCatalogs = []; });
+  const result = await f.get('1',undefined,await f.tokens.forHost('host'));
+  expect(result.status).toBe(403);
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it('keeps upstream denials distinct from project policy and discards arbitrary header values', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => new Response(null, {status:403,headers:{
+    'x-bb-pool-error':'opaque',
+  }}));
+  expect((await f.get()).status).toBe(403);
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure:'upstream'});
+  expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain('opaque');
+});
+
+it('holds gzip capacity until compression settles even after readers disconnect', async () => {
+  const finishes: Array<() => void> = [];
+  let busyProbe = false;
+  const encode = vi.fn(() => new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+    if (busyProbe) return resolve(new Uint8Array(4));
+    const fail = finishes.length === 0;
+    finishes.push(() => fail ? reject(Error('compression failed')) : resolve(new Uint8Array(4)));
+  }));
+  const cache = new CodexModels(Date.now, encode);
+  const wire = JSON.stringify({models:[{...modelInfo('large'),base_instructions:'x'.repeat(40_000)}]});
+  const read = (key:string) => {
+    const reader = new AbortController();
+    const result = cache.read('account', key, reader.signal, new AbortController(), new CatalogTrace(Date.now()),
+      async () => new Response(wire,{headers:{'content-type':'application/json'}}), true);
+    return {reader, ...result};
+  };
+  const abandoned = [read('first'), read('second')];
+  try {
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(2));
+    for (const {reader} of abandoned) reader.abort();
+    busyProbe = true;
+    const busy = read('third');
+    try {
+      expect(await (await busy.response).text()).toBe(wire);
+      expect(encode).toHaveBeenCalledTimes(2);
+    } finally { busy.close(); busyProbe = false; }
+  } finally {
+    for (const finish of finishes) finish();
+    await Promise.all(abandoned.map(r => r.response));
+    for (const r of abandoned) r.close();
+  }
+  const recovered = [read('fourth'), read('fifth')];
+  try {
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(4));
+  } finally {
+    for (const finish of finishes.slice(2)) finish();
+    await Promise.all(recovered.map(r => r.response));
+    for (const r of recovered) r.close();
+  }
+});
+
+it.each(['before', 'lookup failed', 'prepared', 'delivery', 'cache'])(
+  'checks current host enrollment for delegated discovery (%s)', async stage => {
+    const f = await catalogFixture();
+    await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
+    f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
+    const machine = await f.tokens.forHost('host');
+    const read = () => f.get('1',undefined,machine);
+    const remove = () => { f.enrolled.mockResolvedValue(false); };
+    if (stage === 'cache') expect((await read()).status).toBe(200);
+    if (stage === 'before' || stage === 'cache') remove();
+    if (stage === 'lookup failed') f.enrolled.mockRejectedValue(Error('synthetic'));
+    if (stage === 'prepared') f.prepare.mockImplementationOnce(async () => remove());
+    if (stage === 'delivery') f.send.mockImplementationOnce(async () => { remove(); return catalog(); });
+    const result = await read();
+    expect(result.status).toBe(403);
+    expect(result.text).not.toContain('sample');
+    expect(f.send).toHaveBeenCalledTimes(stage === 'delivery' || stage === 'cache' ? 1 : 0);
+    expect(f.enrolled.mock.calls.every(([id]) => id === 'host')).toBe(true);
+    expect(f.tokens.validatesCredential(machine)).toBe(true);
+  },
+);

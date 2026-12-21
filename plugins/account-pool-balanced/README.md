@@ -122,8 +122,11 @@ and account checks also protect delivery after asynchronous work.
 
 Each hub holds up to 32 entries including in-progress reads. Only complete
 HTTP 200 JSON catalogs with model metadata are reusable, for at most
-five seconds from upstream dispatch. Transfer and validation consume that
-lifetime. A nonempty list of valid IDs is passed through without caching.
+30 seconds from upstream dispatch. Transfer, validation and upstream Age
+consume that lifetime. Shorter max-age directives win. Private entries stay
+within a single credential. No-store, no-cache, wildcard Vary and ambiguous
+expiry suppress reuse. A list of IDs or a catalog without any explicit context
+windows passes through uncached. Mixed catalogs retain optional fields exactly.
 Full model instructions can exceed 512 KiB; the buffer grows on
 demand up to 2 MiB of decoded bytes. Larger catalogs fail closed.
 Identical failed reads (transport, invalid catalog, 429 or server error)
@@ -132,12 +135,17 @@ a deadline is retained. Discovery does not cycle through accounts on a
 transport failure. The client can retry without clearing any cache.
 
 The model catalog log reports stage durations, remaining dispatch budget,
-cache outcome and age when applicable, decoded byte count, HTTP status and
+cache outcome, bypass or local policy reason, request scope, age when
+applicable, decoded and outgoing byte counts, HTTP status and
 failure class. It excludes request and response data, keys and identities.
 Errors, invalid payloads and expired entries never supply fallback data.
 The cache stores body bytes and reconstructs fresh responses with JSON
 content type and `Cache-Control: no-store`. Upstream cookies, request IDs
-and quota headers are never replayed.
+and quota headers are never replayed. Clients offering gzip can receive a
+compressed catalog from 32 KiB up, including on an uncacheable fill.
+Each hub runs at most two compression jobs. Disconnects do not free a job
+slot until compression finishes. Under contention new fills use plain JSON.
+No-transform and the individual reader's encoding preference are respected.
 
 A private digest separates client credentials, issuance and policy revisions,
 account and upstream credentials, project, scope, egress profile and version,
@@ -147,6 +155,29 @@ changes invalidate prior revisions even when the original value is restored.
 Codex HTTP 401 or 403 invalidates the account's variants and prevents older
 fills from publishing. Concurrent identical reads share transport until the
 last reader leaves. Each reader can cancel independently.
+
+### Host discovery with project-only accounts
+
+BB can request a host catalog without a project. With only project-restricted
+accounts this correctly returns 403 (scope `host`, policy reason `project`).
+The CLI can then report an empty list. A trusted operator may explicitly
+allow an enrolled machine to see one project's catalog, including its
+model instructions. Only use a project whose metadata can be disclosed to
+everyone with the machine credential. The setting replaces the complete list.
+
+```sh
+bb pool config set codexHostCatalogs '[{"hostId":"example-host","projectId":"example-project"}]'
+bb pool config set codexHostCatalogs '[]'
+```
+
+The second command removes all bindings. The default is empty. Delegation
+only applies to the internal machine credential on Codex GET
+`/v1/models?client_version=<version>`. The query cannot select the project.
+The project's normal account, quota, route and Guard checks still apply.
+The hub verifies host enrollment before selection, at dispatch and before
+delivery, including cache hits. An unavailable registry fails closed. Project, thread, external and inference
+requests retain their own authority. Check the catalog log for scope
+`delegated` and verify the client's model list before relying on the binding.
 
 ## Included Cursor models
 

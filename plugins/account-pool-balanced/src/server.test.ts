@@ -627,6 +627,19 @@ describe("Account Pool plugin", () => {
     await response.body?.cancel();
     cleanups.push(upstream.close);
   });
+  it("allows explicit per-host catalog bindings only for enrolled hosts", async () => {
+    const {host} = await createFixture({upstreamUrl: "https://upstream.example"});
+    const update = (rows: unknown[]) => host.harness.behavior.runCli([
+      "config", "set", "codexHostCatalogs", JSON.stringify(rows),
+    ]);
+    const row = {hostId:"host-one", projectId:"project-one"};
+    expect((await update([row])).exitCode).toBe(0);
+    expect((await update([row, row])).exitCode).not.toBe(0);
+    expect((await update([{...row, hostId:"unknown-host"}])).exitCode).not.toBe(0);
+    expect(await host.harness.behavior.callRpc("config.get", null)).toMatchObject({codexHostCatalogs:[row]});
+    expect((await update([])).exitCode).toBe(0);
+  });
+
   it("reads and updates one full config record through RPC and CLI", async () => {
     const dataDir = await mkdtemp(
       path.join(tmpdir(), "bb-account-pool-config-"),

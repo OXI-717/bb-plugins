@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import type { CatalogTrace } from './catalog-diagnostics.js';
 import { createHash } from 'node:crypto';
 import { AdmissionUnavailable } from './account-admission.js';
@@ -8,7 +10,19 @@ const MAX_ENTRIES = 32;
 // Full catalogs carry per-model instructions. Bound decoded bytes, not compressed wire size.
 const MAX_BYTES = 2 * 1024 * 1024;
 const BACKOFF_MS = 1_000;
-const TTL_MS = 5_000;
+const MAX_BACKOFF_MS = 5_000;
+const TTL_MS = 30_000;
+const compress = promisify(gzip);
+const MAX_COMPRESSIONS = 2;
+const gzipCatalog = async (body: Uint8Array) => new Uint8Array(await compress(body, {level: 1}));
+
+export function acceptsCatalogGzip(headers: Headers): boolean {
+  if (/\bno-transform\b/i.test(headers.get('cache-control') ?? '')) return false;
+  const offers = (headers.get('accept-encoding') ?? '').split(',').map(s => s.trim())
+    .filter(s => /^gzip\b/i.test(s));
+  // An ambiguous or disabled encoding never opts a reader into compression.
+  return offers.length === 1 && /^gzip(?:\s*;\s*q=1(?:\.0{0,3})?)?$/i.test(offers[0]!);
+}
 
 // Only the digest survives admission. Never put this value in diagnostics.
 export function catalogKey(parts: unknown[]): string {
@@ -21,23 +35,33 @@ interface Snapshot {
   json: boolean;
   retryAfter: string | null;
   ttl: number;
+  bypass?: CatalogTrace['bypassReason'];
+  compressible?: boolean;
+  compressed?: Promise<Uint8Array<ArrayBuffer> | null>;
   failure?: CatalogTrace['failure'];
 }
 
-function freshness(headers: Headers): number {
+// Each entry is private to one exact issued credential AND upstream identity.
+// Never let a proxy cache the reconstructed response or reuse a forbidden body.
+function freshness(headers: Headers): Pick<Snapshot, 'ttl' | 'bypass'> {
   const control = headers.get('cache-control') ?? '';
-  if (/\b(no-store|no-cache|private)\b/i.test(control) || headers.get('vary')?.includes('*') ||
-      headers.has('expires') || /no-cache/i.test(headers.get('pragma') ?? '')) return 0;
+  if (/\bno-store\b/i.test(control)) return {ttl: 0, bypass: 'no-store'};
+  if (/\bno-cache\b/i.test(control) || /no-cache/i.test(headers.get('pragma') ?? ''))
+    return {ttl: 0, bypass: 'no-cache'};
+  if (headers.get('vary')?.includes('*')) return {ttl: 0, bypass: 'vary'};
   const limits = control.split(',').filter(part => /^(?:s-maxage|max-age)\b/i.test(part.trim()));
-  const age = Number(headers.get('age') ?? 0);
-  if (!Number.isSafeInteger(age) || age < 0) return 0;
+  // Explicit max-age overrides Expires. Do not infer freshness from wall clocks.
+  if (headers.has('expires') && !limits.some(part => /^max-age\b/i.test(part.trim())))
+    return {ttl: 0, bypass: 'expires'};
+  const age = headers.get('age') ?? '0';
+  if (!/^\d+$/.test(age)) return {ttl: 0, bypass: 'invalid-age'};
   let ttl = TTL_MS;
   for (const limit of limits) {
-    const value = /^(?:s-maxage|max-age)\s*=\s*"?(\d+)"?$/i.exec(limit.trim());
-    if (!value) return 0;
-    ttl = Math.min(ttl, Number(value[1]) * 1000);
+    const value = /^(?:s-maxage|max-age)\s*=\s*(?:"(\d+)"|(\d+))$/i.exec(limit.trim());
+    if (!value) return {ttl: 0, bypass: 'invalid-age'};
+    ttl = Math.min(ttl, Number(value[1] ?? value[2]) * 1000);
   }
-  return Math.max(0, ttl - age * 1000);
+  return {ttl: Math.max(0, ttl - Number(age) * 1000)};
 }
 
 function invalid(failure: Snapshot['failure']): Snapshot {
@@ -110,7 +134,7 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
     if (!('models' in value) && Array.isArray(data)) {
       if (!data.length) return invalid('empty');
       if (!data.every(row => typeof row?.id === 'string' && row.id.trim())) return invalid('invalid');
-      return {status: 200, body, json: true, ttl: 0, retryAfter: null};
+      return {status: 200, body, json: true, ttl: 0, bypass: 'id-list', retryAfter: null};
     }
     const rows = value.models;
     if (!Array.isArray(rows) || !rows.length) return invalid('empty');
@@ -128,10 +152,11 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
       typeof row.supported_in_api === 'boolean' && typeof row.visibility === 'string' &&
       Number.isSafeInteger(row.priority) && hasInstructions(row)))
       return invalid('incomplete');
-    if (rows.some(row => row.context_window == null))
-      return {status: 200, body, json: true, ttl: 0, retryAfter: null};
+    if (rows.every(row => row.context_window == null))
+      return {status: 200, body, json: true, ttl: 0, bypass: 'missing-window', retryAfter: null};
   } catch { return invalid('invalid'); }
-  return {status: 200, body, json: true, ttl: freshness(response.headers), retryAfter: null};
+  return {status: 200, body, json: true, ...freshness(response.headers), retryAfter: null,
+    compressible: size >= 32 * 1024 && !/\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')};
 }
 
 function authDenied(status: number): boolean {
@@ -165,7 +190,17 @@ export class CodexModels {
   private readonly delivering = new Set<Entry>();
   // Throttle only the identical failed lookup. No error body or stale catalog is retained.
   private readonly pauses = new Map<string, number>();
-  constructor(private readonly now: () => number) {}
+  private compressions = 0;
+  constructor(private readonly now: () => number, private readonly encode = gzipCatalog) {}
+
+  // A reader may disappear before native compression finishes. Charge the job
+  // until completion, independently of admission slots and cache eviction.
+  private async compressBody(body: Uint8Array) {
+    this.compressions++;
+    try { return await this.encode(body); }
+    catch { return null; }
+    finally { this.compressions--; }
+  }
 
   // Observe headers before a subsequent Guard read or adapter retry can mask a denial.
   async observe(accountId: string, operation: Promise<Response>): Promise<Response> {
@@ -184,13 +219,13 @@ export class CodexModels {
   }
 
   read(accountId: string, key: string, signal: AbortSignal, transport: AbortController,
-       trace: CatalogTrace, send: () => Promise<Response>): CatalogRead {
+       trace: CatalogTrace, send: () => Promise<Response>, allowGzip = false): CatalogRead {
     signal.throwIfAborted();
     const now = this.now();
     for (const [id, entry] of this.entries) {
       if (entry.expires !== null && (now >= entry.expires || now < entry.sentAt)) this.entries.delete(id);
     }
-    for (const [id, until] of this.pauses) if (now >= until || now < until - TTL_MS) this.pauses.delete(id);
+    for (const [id, until] of this.pauses) if (now >= until || now < until - MAX_BACKOFF_MS) this.pauses.delete(id);
     const existing = this.entries.get(key);
     // Capture this per reader: the shared entry settles before any postflight.
     const reuse = existing?.settled === true;
@@ -227,7 +262,7 @@ export class CodexModels {
         if (completedAt >= entry.sentAt && completedAt < expires) entry.expires = expires;
         else {
           if (value.status === 429 || value.status >= 500)
-            pause(Math.min(TTL_MS, Math.max(BACKOFF_MS, Number(value.retryAfter) * 1000)));
+            pause(Math.min(MAX_BACKOFF_MS, Math.max(BACKOFF_MS, Number(value.retryAfter) * 1000)));
           remove();
         }
       }, () => {
@@ -252,15 +287,32 @@ export class CodexModels {
     };
     signal.addEventListener('abort', close, {once: true});
     let denial = false;
-    const response = entry.result.then(value => {
+    const response = entry.result.then(async value => {
       trace.mark('delivery');
       trace.failure = value.failure;
-      if (entry.expires === null && !value.failure) trace.cache = 'bypass';
+      if (entry.expires === null && !value.failure) {
+        trace.cache = 'bypass';
+        trace.bypassReason = value.bypass ?? 'expired';
+      }
       denial = authDenied(value.status);
       const headers = new Headers({'cache-control': 'no-store'});
       if (value.json) headers.set('content-type', 'application/json');
       if (value.retryAfter) headers.set('retry-after', value.retryAfter);
-      return new Response(value.body, {status: value.status, headers});
+      let body = value.body;
+      if (body && value.compressible) {
+        headers.set('vary', 'Accept-Encoding');
+        if (!closed && allowGzip && (value.compressed || this.compressions < MAX_COMPRESSIONS)) {
+          // Share the asynchronous compression, never the reader's encoding choice.
+          value.compressed ??= this.compressBody(body);
+          const compressed = await value.compressed;
+          if (compressed && compressed.length < body.length) {
+            trace.gzip = true;
+            body = compressed;
+          }
+        }
+      }
+      trace.sentBytes = body?.byteLength;
+      return new Response(body, {status: value.status, headers});
     });
     return {
       response,
@@ -276,6 +328,7 @@ export class CodexModels {
             // Freshness governs reuse, not authorization of the original fill.
             if (reuse) throw new CatalogExpired();
             trace.cache = 'bypass';
+            trace.bypassReason = 'expired';
             return true;
           }
           entry.published = true;
