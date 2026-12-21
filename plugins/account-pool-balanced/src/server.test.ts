@@ -932,7 +932,97 @@ describe("Account Pool plugin", () => {
     expect(exchanged.accessToken).not.toBe("cursor-subscription-key");
   });
 
-  it.each(["devin", "grok"] as const)("omits unsupported %s quota resources without removing the pooled account", async (provider) => {
+  it("publishes Devin windows, switches on exhaustion and clears unavailable evidence", async () => {
+    let now = 1_900_000_000_000;
+    // Independent wire fixture: 27% daily and 0% weekly remaining.
+    const wire = [10, 20, 106, 18, 112, 27, 120, 0, 136, 1, 144, 130, 255, 137, 7, 144, 1, 128, 219, 163, 138, 7];
+    let connected = true;
+    let httpStatus = 200;
+    let payload = wire;
+    const outbound = vi.fn(async () => new Response(Uint8Array.from(payload), { status: httpStatus, headers: { "content-type": "application/proto" } }));
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example", provider: "devin", options: {
+        now: () => now, fetch: outbound,
+        vpnPayload: async at => vpnProof(at, connected ? "connected" : "disconnected"),
+      },
+    });
+    const api = fixture.host.harness.behavior;
+    const resourceId = fixture.account.id;
+    const usage = (refresh = true) => api.callRpc("provider-usage.v1.getResource", { resourceId, refresh });
+    const status = async () => statusSchema.parse(await api.callRpc("status.get", null));
+    const read = async () => JSON.parse((await api.runCli(["status", "--read-only", "--all-projects", "--json"])).stdout);
+    expect(await api.callRpc("provider-usage.v1.listResources", {})).toMatchObject({
+      resources: [{ id: resourceId, providerId: "acp-oxi-devin-pool" }],
+    });
+    outbound.mockClear();
+    expect(await usage()).toMatchObject({ observedAt: now, usage: { status: "ok", windows: [
+      { kind: "daily", usedPercent: 73, resetsAt: new Date(now + 3_600_000).toISOString() },
+      { kind: "weekly", usedPercent: 100, resetsAt: new Date(now + 604_800_000).toISOString() },
+    ] } });
+    expect((await read()).accounts[0].windows).toMatchObject([
+      { windowMinutes: 1440, remainingPercent: 27 }, { windowMinutes: 10080, remainingPercent: 0 },
+    ]);
+    expect(outbound).toHaveBeenCalledOnce();
+    expect((await status()).accounts[0]).toMatchObject({ eligible: false, fiveHourUtilization: null });
+    // The daily window follows the general threshold, independently of the five-hour rule.
+    payload = [...wire];
+    payload[5] = 2;
+    payload[7] = 100;
+    await usage();
+    expect((await read()).accounts[0].windows[0].remainingPercent).toBe(2);
+    expect((await status()).accounts[0]?.eligible).toBe(false);
+    await api.callRpc("config.set", { switchThreshold: 1, fiveHourSwitchThreshold: 0.5 });
+    expect((await status()).accounts[0]?.eligible).toBe(true);
+    payload = wire;
+    now += 3_599_999;
+    await usage();
+    now += 1;
+    outbound.mockClear();
+    expect(await usage(false)).toMatchObject({ usage: { windows: [{ kind: "weekly" }] } });
+    expect(outbound).not.toHaveBeenCalled();
+    payload = [];
+    const other = accountSchema.parse(await api.callRpc("account.add", {
+      provider: "devin", source: { kind: "api-key", apiKey: "synthetic-other" }, label: null, priority: 200,
+    }));
+    const response = await api.fetchHttp("POST", "/devin/" + DEVIN_PROXIED_PATHS[1], {
+      headers: { authorization: `Basic ${fixture.key}`, "content-type": "application/proto" },
+      body: Buffer.from([10, 3, 26, 1, 65]),
+    });
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    expect((await status()).activeAccounts.devin).toBe(other.id);
+    now += 1;
+    expect(await usage()).toMatchObject({ observedAt: null, usage: { status: "error" } });
+    expect((await status()).accounts.find(a => a.id === resourceId)).toMatchObject({
+      eligible: true, quotaCollection: "no-data", observedAt: null, limitWindows: [],
+    });
+    payload = wire;
+    await usage();
+    for (const failure of ["malformed", "HTTP", "Guard", "manual Guard"]) {
+      payload = failure === "malformed" ? [...wire, 0] : wire;
+      httpStatus = failure === "HTTP" ? 500 : 200;
+      connected = !failure.includes("Guard");
+      outbound.mockClear();
+      await expect(failure === "manual Guard" ? api.callRpc("account.refreshUsage", { accountId: resourceId }) : usage())
+        .rejects.toThrow(connected ? /Devin/ : /VPN/);
+      expect(outbound).toHaveBeenCalledTimes(connected ? 1 : 0);
+      expect((await status()).accounts.find(a => a.id === resourceId), failure).toMatchObject({
+        eligible: false, quotaCollection: "error", observedAt: null, limitWindows: [],
+        weeklySpending: { utilization: null, resetAt: null },
+      });
+      expect((await read()).accounts.find((a: { accountId: string }) => a.accountId === resourceId).windows).toEqual([]);
+      connected = true;
+      expect(await usage(false)).toMatchObject({ observedAt: null, usage: { status: "error" } });
+      payload = wire;
+      httpStatus = 200;
+      if (failure !== "manual Guard") await usage();
+    }
+    now += 604_800_000;
+    expect((await status()).accounts.find(a => a.id === resourceId)?.eligible).toBe(true);
+  });
+
+  it("omits unsupported Grok quota resources without removing the pooled account", async () => {
+    const provider = "grok";
     const outbound = vi.fn(async () => Response.json({}));
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",
@@ -954,7 +1044,7 @@ describe("Account Pool plugin", () => {
     for (const refresh of [false, true]) {
       await expect(fixture.host.harness.behavior.callRpc("provider-usage.v1.getResource", {
         resourceId: fixture.account.id, refresh,
-      })).rejects.toThrow(`Quota reporting is not available for ${provider === "grok" ? "Grok" : "Devin"}`);
+      })).rejects.toThrow("Quota reporting is not available for Grok.");
     }
     expect(outbound).not.toHaveBeenCalled();
   });
@@ -970,6 +1060,7 @@ describe("Account Pool plugin", () => {
         return new Response(Uint8Array.of(0x0a, 0x00), { headers: { "content-type": "application/proto" } });
       } },
     });
+    expect(requests.splice(0).map(request => request.headers.get("connect-protocol-version"))).toEqual(["1"]);
     const key = new TextEncoder().encode(fixture.key);
     const metadata = Uint8Array.of(0x1a, key.length, ...key);
     const body = Uint8Array.of(0x0a, metadata.length, ...metadata);
@@ -1006,6 +1097,7 @@ describe("Account Pool plugin", () => {
       apiKey: "cog_first_synthetic",
       options: { fetch: async (input, init) => {
         const request = new Request(input, init);
+        if (request.headers.has("connect-protocol-version")) return new Response(null, { headers: { "content-type": "application/proto" } });
         requests.push(request);
         if (requests.length === 1) await first.promise;
         return new Response(Uint8Array.of(0x0a, 0x00), { headers: { "content-type": "application/proto" } });
@@ -9266,6 +9358,8 @@ describe("cached provider readiness", () => {
     const upstream=await startUpstream(async (_request,response)=>{calls++;response.end("{}");});
     cleanups.push(upstream.close);
     const f=await createFixture({upstreamUrl:upstream.url,provider:"devin"});
+    await vi.waitFor(() => expect(calls).toBe(1)); // Initial usage collection.
+    calls = 0;
     const scope={hostId:"host-one",projectId:"project-one",threadId:"thread-one"};
     await f.host.harness.behavior.callRpc("account.disable",{id:f.account.id});
     const env=await f.host.harness.behavior.resolveProviderEnv("acp-oxi-devin-pool",scope);
@@ -9292,6 +9386,58 @@ describe("cached provider readiness", () => {
 
 describe('server-owned account egress dispatch',()=>{
   const routeProfile={id:'exit-one',version:1,label:'Test exit',node:'node-one',hostIds:['host-one'],transport:'ssh-connect',endpoint:'http://127.0.0.1:19081',dns:'remote',ipv4:true,ipv6:false,failure:'closed',expectedExit:['192.0.2.1'],assurance:'proxy-enforced'};
+  it("denies Devin usage before dispatch when VPN Guard explicitly blocks it", async () => {
+    const direct = vi.fn(async () => Response.json({}));
+    const fixture = await createFixture({ provider: "devin", upstreamUrl: "https://upstream.example", options: { fetch: direct } });
+    const rpc = fixture.host.harness.behavior.callRpc;
+    fixture.host.harness.sdk.stub("system.config", async () => ({ primaryHostId: "pool-host" }));
+    const decision = vi.fn(async () => ({
+      schema: "bb-vpn-guard/network-decision/2", hostId: "pool-host", allowed: false, reason: "manual_block",
+    }));
+    fixture.host.harness.sdk.stub("plugins.callRpc", decision);
+    await rpc("config.set", { vpnGuardEnabled: true });
+    decision.mockClear();
+    direct.mockClear();
+    await expect(rpc("account.refreshUsage", { accountId: fixture.account.id })).rejects.toThrow("VPN_GUARD_BLOCKED");
+    expect(decision).toHaveBeenCalledWith(expect.objectContaining({
+      method: "networkDecisionV2", input: { provider: "devin", hostId: "pool-host" },
+    }));
+    expect(direct).not.toHaveBeenCalled();
+  });
+
+  it("never sends Devin usage directly when the assigned transport is missing", async () => {
+    const direct = vi.fn(async () => Response.json({}));
+    const fixture = await createFixture({ provider: "devin", upstreamUrl: "https://upstream.example", options: { fetch: direct } });
+    direct.mockClear();
+    vi.spyOn(AccountEgress.prototype, "acquire").mockResolvedValue({
+      assigned: true, profile: null, fetch: () => undefined,
+    });
+    await expect(fixture.host.harness.behavior.callRpc("account.refreshUsage", { accountId: fixture.account.id }))
+      .rejects.toThrow();
+    expect(direct).not.toHaveBeenCalled();
+  });
+
+  it("keeps Devin usage on assigned egress and stops on VPN disconnect", async () => {
+    let connected = true;
+    const direct = vi.fn(async () => Response.json({}));
+    const fixture = await createFixture({ provider: "devin", upstreamUrl: "https://upstream.example",
+      options: { fetch: direct, vpnPayload: async at => vpnProof(at, connected ? "connected" : "disconnected") } });
+    const rpc = fixture.host.harness.behavior.callRpc;
+    const accountId = fixture.account.id;
+    direct.mockClear();
+    // Exercise the hub's assigned transport without extending the binding policy.
+    const routed = vi.fn(async () => new Response(null, { status: 429 }));
+    vi.spyOn(AccountEgress.prototype, "acquire").mockResolvedValue({
+      assigned: true, profile: null, fetch: () => routed,
+    });
+    await expect(rpc("account.refreshUsage", { accountId })).rejects.toThrow("HTTP 429");
+    expect(routed).toHaveBeenCalledOnce();
+    connected = false;
+    await expect(rpc("account.refreshUsage", { accountId })).rejects.toThrow();
+    expect(routed).toHaveBeenCalledOnce();
+    expect(direct).not.toHaveBeenCalled();
+  });
+
   it('wires persisted assigned pins into selection before expired affinity with a different active account',async()=>{
     let clock=1900000000000;
     const direct=vi.fn(async()=>Response.json({id:'fixture-direct'}));

@@ -56,7 +56,7 @@ export const USAGE_PROVIDER_IDS: Record<PoolProvider, string> = {
   neuraldeep: "acp-opencode-neuraldeep",
   agy: "acp-agy",
   cursor: "acp-oxi-cursor",
-  devin: "acp-devin",
+  devin: "acp-oxi-devin-pool",
   grok: "acp-grok",
 };
 
@@ -73,10 +73,10 @@ const USAGE_FALLBACK_LABELS: Record<PoolProvider, string> = {
   grok: "Grok",
 };
 
-// Devin and Grok have no quota collector. Do not advertise an unmeasurable
+// Grok has no quota collector. Do not advertise an unmeasurable
 // resource as a failed collection; the account remains available for routing.
 function reportsUsage(account: Pick<AccountSummary, "provider">): boolean {
-  return account.provider !== "devin" && account.provider !== "neuraldeep" && account.provider !== "agy" && account.provider !== "grok";
+  return account.provider !== "neuraldeep" && account.provider !== "agy" && account.provider !== "grok";
 }
 
 const nativeId = (accountId: string) => 'managed-agy:' + accountId;
@@ -139,10 +139,10 @@ export function registerUsageSource(bb: BbPluginApi, hub: AccountPoolHub, privat
         const account = (await hub.status()).accounts.find(account => account.id === resourceId);
         if (!account?.enabled) throw new Error("Usage resource no longer exists.");
         if (!reportsUsage(account)) {
-          const name = account.provider === "grok" ? "Grok" : "Devin";
+          const name = USAGE_FALLBACK_LABELS[account.provider];
           throw new Error(`Quota reporting is not available for ${name}.`);
         }
-        await hub.assertNetworkAllowed(account.provider);
+        await hub.assertUsageAllowed(account);
         await hub.refreshUsage(resourceId, refresh, true);
         const { accounts: allAccounts } = await hub.status();
         const accounts = allAccounts.filter(

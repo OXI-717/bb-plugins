@@ -475,7 +475,7 @@ function hasQuotaValue(slot: Pick<QuotaSlot, "utilization" | "resetAt" | "status
 
 function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   if (account.quotaCollection === "error" || account.status === "error") return "error";
-  if (account.quotaCollection === "no-data" || account.provider === "devin" || account.provider === "grok") return "no-data";
+  if (account.quotaCollection === "no-data" || account.provider === "grok") return "no-data";
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
