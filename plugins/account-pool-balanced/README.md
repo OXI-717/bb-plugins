@@ -147,6 +147,16 @@ Each hub runs at most two compression jobs. Disconnects do not free a job
 slot until compression finishes. Under contention new fills use plain JSON.
 No-transform and the individual reader's encoding preference are respected.
 
+Codex compares the catalog `ETag` literally with `X-Models-Etag` on inference
+responses. A validated catalog carries one quoted upstream tag with at most
+256 opaque bytes, even when storage is forbidden. Weak tags survive gzip.
+For a strong tag the hub keeps the original uncompressed body, since changing
+the content coding requires a distinct strong validator
+([RFC 9110 §8.8.3.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3.3)).
+If the transport already decoded a content coding, the hub omits the strong
+tag. It never invents tags or logs their values. An unexpected upstream 304
+fails as an incomplete catalog. Successful refreshes always include the body.
+
 A private digest separates client credentials, issuance and policy revisions,
 account and upstream credentials, project, scope, egress profile and version,
 upstream URL including query, and forwarded headers including client version.
