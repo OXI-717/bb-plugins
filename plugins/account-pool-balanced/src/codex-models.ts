@@ -31,6 +31,7 @@ export function catalogKey(parts: unknown[]): string {
 
 interface Snapshot {
   status: number;
+  etag?: string | null;
   body: Uint8Array<ArrayBuffer> | null;
   json: boolean;
   retryAfter: string | null;
@@ -39,6 +40,15 @@ interface Snapshot {
   compressible?: boolean;
   compressed?: Promise<Uint8Array<ArrayBuffer> | null>;
   failure?: CatalogTrace['failure'];
+}
+
+// A single RFC 9110 entity-tag. Never split on commas: one opaque tag may contain them.
+function catalogEtag(headers: Headers): string | null {
+  const tag = headers.get('etag');
+  if (!tag || !/^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]{0,256}"$/.test(tag)) return null;
+  // Fetch decodes content codings. A strong validator belongs to the original bytes.
+  if (!tag.startsWith('W/') && headers.has('content-encoding')) return null;
+  return tag;
 }
 
 // Each entry is private to one exact issued credential AND upstream identity.
@@ -89,7 +99,8 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
   trace.mark('body');
   if (response.status !== 200 || response.headers.has('content-range')) {
     void response.body?.cancel().catch(() => undefined);
-    if (response.ok) return invalid('partial');
+    // Codex needs a complete catalog even on refresh. We never request a 304.
+    if (response.ok || response.status === 304) return invalid('partial');
     const retry = response.status === 429 ? response.headers.get('retry-after') : null;
     return {status: response.status, body: null, json: false, ttl: 0, failure: 'upstream',
       retryAfter: retry && /^\d{1,8}$/.test(retry) ? retry : null};
@@ -155,8 +166,12 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
     if (rows.every(row => row.context_window == null))
       return {status: 200, body, json: true, ttl: 0, bypass: 'missing-window', retryAfter: null};
   } catch { return invalid('invalid'); }
-  return {status: 200, body, json: true, ...freshness(response.headers), retryAfter: null,
-    compressible: size >= 32 * 1024 && !/\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')};
+  const etag = catalogEtag(response.headers);
+  // Codex compares the full tag to X-Models-Etag. Keep identity bytes for strong
+  // tags instead of weakening the validator or reusing it for different bytes.
+  return {status: 200, body, json: true, etag, ...freshness(response.headers), retryAfter: null,
+    compressible: (etag === null || etag.startsWith('W/')) && size >= 32 * 1024 &&
+      !/\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')};
 }
 
 function authDenied(status: number): boolean {
@@ -297,6 +312,7 @@ export class CodexModels {
       denial = authDenied(value.status);
       const headers = new Headers({'cache-control': 'no-store'});
       if (value.json) headers.set('content-type', 'application/json');
+      if (value.status === 200 && value.etag) headers.set('etag', value.etag);
       if (value.retryAfter) headers.set('retry-after', value.retryAfter);
       let body = value.body;
       if (body && value.compressible) {

@@ -2511,3 +2511,108 @@ it.each(['before', 'lookup failed', 'prepared', 'delivery', 'cache'])(
     expect(f.tokens.validatesCredential(machine)).toBe(true);
   },
 );
+
+it('preserves the exact catalog ETag across coalescing and hits without replaying other metadata', async () => {
+  const f = await catalogFixture();
+  const tag = 'W/"fixture-v1"';
+  const hold = pendingCatalog();
+  f.send.mockImplementationOnce(() => hold.result);
+  const admitted = vi.spyOn(CodexModels.prototype, 'read');
+  const readers = [f.get(), f.get()];
+  try { await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(2)); }
+  finally {
+    const response = catalog();
+    response.headers.set('etag', tag);
+    hold.finish(response);
+  }
+  const results = [...await Promise.all(readers), await f.get()];
+  for (const {status, headers, text} of results) {
+    expect(status).toBe(200);
+    expect(text).toContain('sample');
+    expect(Object.fromEntries(headers)).toEqual({
+      'cache-control':'no-store', 'content-type':'application/json', etag:tag,
+    });
+  }
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain('fixture-v1');
+});
+
+it.each(['W/"weak"', '"strong"'])('keeps the catalog ETag exact when a reader offers gzip (%#)', async tag => {
+  const f = await catalogFixture();
+  const wire = JSON.stringify({models:[{...modelInfo('large'),base_instructions:'a'.repeat(45_000)}]});
+  f.send.mockImplementation(async () => new Response(wire,{headers:{
+    'content-type':'application/json','cache-control':'private, no-store',etag:tag,
+  }}));
+  for (const encoding of ['gzip','identity']) {
+    const result = await f.hub.handle(new Request('https://pool.example/v1/models', {
+      headers:{authorization:'Bearer '+f.token,'accept-encoding':encoding,'if-none-match':tag},
+    }),'codex');
+    expect(result.status).toBe(200);
+    expect(result.headers.get('etag')).toBe(tag);
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    const gzip = encoding === 'gzip' && tag.startsWith('W/');
+    expect(result.headers.get('content-encoding')).toBe(gzip ? 'gzip' : null);
+    if (gzip) expect(result.headers.get('vary')).toBe('Accept-Encoding');
+    const bytes = Buffer.from(await result.arrayBuffer());
+    expect((gzip ? gunzipSync(bytes) : bytes).toString()).toBe(wire);
+  }
+  expect(f.send).toHaveBeenCalledTimes(2);
+  expect(new Headers(f.send.mock.calls[0]![1]?.headers).has('if-none-match')).toBe(false);
+});
+
+it('bounds the catalog ETag grammar and rejects combined or injected fields', async () => {
+  const f = await catalogFixture();
+  const limit = 'W/"' + 'x'.repeat(256) + '"';
+  for (const [i, tag] of ['""',limit,'"!,#~\x80\xff"',null,'*','bad','w/"x"','"x", "y"',
+    'W/"x" junk','"a b"','"x\t"','"x\x7f"','"x"\r\nx-extra: test','"x"\n',' "x"', '"x" ',
+    '"'+ 'x'.repeat(257)+'"'].entries()) {
+    f.send.mockImplementationOnce(async () => {
+      const response = catalog();
+      // Fetch normally rejects or trims control bytes before snapshot validation.
+      const get = response.headers.get.bind(response.headers);
+      vi.spyOn(response.headers,'get').mockImplementation(name => name.toLowerCase() === 'etag' ? tag : get(name));
+      return response;
+    });
+    const result = await f.get(String(i));
+    expect(result.status).toBe(200);
+    expect(result.headers.get('etag')).toBe(i < 3 ? tag : null);
+    expect(result.headers.has('x-extra')).toBe(false);
+  }
+});
+
+it('omits the catalog ETag on missing metadata, invalid payloads and partial representations', async () => {
+  const f = await catalogFixture();
+  const headers = {etag:'"opaque"', 'content-type':'application/json'};
+  const valid = {models:[modelInfo('fixture')]};
+  const responses = [
+    Response.json({data:[{id:'sample'}]}, {headers}),
+    Response.json({models:[{...modelInfo('fixture'),context_window:null}]}, {headers}),
+    Response.json({models:[{}]}, {headers}), new Response('{',{headers}),
+    Response.json(valid,{status:206,headers}),
+    Response.json(valid,{headers:{...headers,'content-range':'bytes 0-7/90'}}),
+    Response.json(valid,{headers:{...headers,'content-encoding':'gzip'}}),
+    new Response(null,{status:304,headers}),
+  ];
+  for (const [index,response] of responses.entries()) {
+    f.send.mockImplementationOnce(async () => response);
+    const result = await f.get(String(index));
+    expect(result.headers.has('etag')).toBe(false);
+    expect(result.status).not.toBe(304);
+  }
+});
+
+it.each([401,403,429,503])('strips the catalog ETag on HTTP %i', async status => {
+  const f = await catalogFixture(true);
+  f.send.mockImplementation(async () => new Response(null,{status,headers:{etag:'"opaque"'}}));
+  const result = await f.get();
+  expect(result.status).toBeGreaterThanOrEqual(400);
+  expect(result.headers.has('etag')).toBe(false);
+});
+
+it('keeps the inference model version signal separate from the catalog ETag', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => Response.json({id:'sample'},{headers:{'x-models-etag':'W/"updated"'}}));
+  const result = await f.request('/v1/responses',f.token,undefined,'POST');
+  expect(result.headers.get('x-models-etag')).toBe('W/"updated"');
+  await result.text();
+});
