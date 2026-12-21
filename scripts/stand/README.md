@@ -7,11 +7,13 @@ plugin. It tests the two **released** versions, not the current PR's plugin
 implementation.
 
 - Node 24 installs the pinned npm package. `stand.mjs <plugin-version> [bb-version]`
-  defaults to BB 0.52.0. Each release tag must resolve to its pinned commit.
+  defaults to BB 0.52.0. The driver requires a published immutable GitHub
+  release and a matching pinned tag. It uses BB's managed Git installer with
+  an exact semver selector and verifies the installed source after each start.
   The BB launcher and matching CLI use a fresh data directory, loopback ports,
   no in-app updates and an isolated environment. No agent or account is required.
 - Each version runs both sizes sequentially on one machine. For each size:
-  install the local plugin, verify services, stop BB, replace the disposable
+  install the plugin, verify services, stop BB, replace the disposable
   OP partition with v0.1.20 records, then restart. Five percent are legacy
   display receipts. The rest are settled operations distributed across nine
   days. No notification is pending. The initial maintenance marker is absent.

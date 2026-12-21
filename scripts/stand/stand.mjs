@@ -20,7 +20,8 @@ const releases = new Map([
 const host = '127.0.0.1';
 const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 'stand-'));
 const app = join(dir, 'node_modules/bb-app');
-const plugin = join(dir, 'plugin');
+const repository = 'OXI-717/bb-plugins';
+const tag = 'oxi-op/v' + pluginVersion;
 const card = {status: 'BLOCKED', version, pluginVersion, cases: [], runs: []};
 const env = {PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8', CI: 'true',
   BB_TELEMETRY: 'false', BB_SERVER_BIND_HOST: host};
@@ -127,9 +128,10 @@ async function request(path, ms) {
   return response.json();
 }
 
-function checkPlugin() {
-  const output = command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'list', '--json']);
+function checkPlugin(starting = false, timeout = 30000) {
+  const output = command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'list', '--json'], {timeout});
   const row = JSON.parse(output).plugins.find(p => p.id === 'oxi-op');
+  if (starting && row?.status === 'starting') return false;
   if (row?.version !== pluginVersion || !row.enabled || row.status !== 'running') {
     card.pluginStatus = row?.status ?? 'absent';
     throw new Error('wrong plugin version or status');
@@ -140,6 +142,7 @@ function checkPlugin() {
     card.serviceStates = required.map(name => row.services.find(s => s.name === name)?.state ?? 'absent');
     throw new Error('background service unavailable');
   }
+  return true;
 }
 
 async function withServer(data, work) {
@@ -170,8 +173,13 @@ async function withServer(data, work) {
     if (!listener?.pid || listeners.some(s => !s.address.startsWith(host + ':'))) throw new Error('unexpected bind');
     const server = {pid: listener.pid, group: child.pid, start: member(listener.pid).start};
     cpuSample(server);
-    await work(server);
+    await work(server, started + 90000);
     checkPlugin();
+    const source = JSON.parse(command(process.execPath, [join(app, 'dist/bb.js'),
+      'plugin', 'source', 'oxi-op', '--json']));
+    if (source.resolvedTag !== tag || source.subdirectory !== 'plugins/oxi-op' ||
+        source.history[0]?.version !== card.commit) throw new Error('installed source mismatch');
+    run.sourceVerified = true;
     run.pluginRunning = true;
     run.versionAfter = (await request('/api/v1/system/version', 15000)).currentVersion;
     if (run.versionAfter !== version) throw new Error('version changed');
@@ -186,7 +194,9 @@ async function measure(size, hz) {
   card.cases.push(result);
   record('install', {size});
   await withServer(data, async () => {
-    command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'install', plugin, '--yes'], {timeout: 90000});
+    const source = 'git:https://github.com/' + repository + '.git@semver:oxi-op/:' + pluginVersion;
+    command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'install', source,
+      '--subdirectory', 'plugins/oxi-op', '--yes'], {timeout: 90000});
   });
 
   record('seed', {size});
@@ -197,8 +207,12 @@ async function measure(size, hz) {
   }
 
   record('restart', {size});
-  await withServer(data, async server => {
-    checkPlugin();
+  await withServer(data, async (server, deadline) => {
+    // The health endpoint can answer while BB is still loading plugins.
+    // Only the transient starting state may wait; never retry a failed service.
+    await until(() => checkPlugin(true, Math.max(1, Math.min(30000, Math.floor(deadline - performance.now())))),
+      deadline - performance.now());
+    if (performance.now() >= deadline) throw new Error('plugin readiness timeout');
     record('warmup', {size});
     await delay(60000);
     record('idle', {size});
@@ -221,27 +235,27 @@ async function replay() {
   record('release');
   if (![pluginVersion, version].every(v => /^\d+\.\d+\.\d+$/.test(v))) throw new Error('invalid version');
   const repo = {cwd: process.cwd()};
-  const ref = 'refs/tags/oxi-op/v' + pluginVersion;
-  if (!command('git', ['tag', '--list', ref.slice('refs/tags/'.length)], repo)) {
+  const url = 'https://api.github.com/repos/' + repository + '/releases/tags/' + encodeURIComponent(tag);
+  const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000)});
+  card.releaseHttp = response.status;
+  if (response.status === 404) {
     record('missing-release');
     return;
   }
-  card.commit = command('git', ['rev-parse', '--verify', ref + '^{commit}'], repo);
-  if (card.commit !== releases.get(pluginVersion)) throw new Error('unexpected release');
-  const archive = join(dir, 'plugin.tar');
-  command('git', ['archive', '--output=' + archive, card.commit + ':plugins/oxi-op'], repo);
-  mkdirSync(plugin);
-  command('tar', ['-xf', archive, '-C', plugin]);
-  if (JSON.parse(readFileSync(join(plugin, 'package.json'))).version !== pluginVersion) {
-    throw new Error('release manifest mismatch');
+  if (!response.ok) throw new Error('release lookup failed');
+  const release = await response.json();
+  card.commit = command('git', ['rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}'], repo);
+  if (release.tag_name !== tag || release.immutable !== true || !release.published_at ||
+      release.draft !== false || release.prerelease !== false || release.target_commitish !== card.commit ||
+      card.commit !== releases.get(pluginVersion)) {
+    throw new Error('unexpected release');
   }
+  card.immutable = true;
 
   record('package');
   command('npm', ['install', '--no-fund', '--no-audit', '--prefix', dir, 'bb-app@' + version], {timeout: 90000});
   card.packageVersion = JSON.parse(readFileSync(join(app, 'package.json'))).version;
   if (card.packageVersion !== version) throw new Error('package version mismatch');
-  record('plugin dependencies');
-  command('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: plugin, timeout: 90000});
   const hz = Number(command('getconf', ['CLK_TCK']));
   if (!Number.isSafeInteger(hz) || hz <= 0) throw new Error('unknown clock frequency');
   for (const size of [15000, 60000]) await measure(size, hz);

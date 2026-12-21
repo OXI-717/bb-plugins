@@ -1,9 +1,9 @@
 export function evaluate(card) {
   const {pluginVersion, cases, runs, version} = card;
   if (card.stage !== 'complete' || !card.directoryRemoved || card.packageVersion !== version ||
-      !['0.1.20', '0.1.21'].includes(pluginVersion) ||
+      !card.immutable || !['0.1.20', '0.1.21'].includes(pluginVersion) ||
       runs.length !== 4 || runs.some(run => !run.portsFree || !run.processesGone ||
-        !run.pluginRunning || run.serverVersion !== version || run.versionAfter !== version) ||
+        !run.pluginRunning || !run.sourceVerified || run.serverVersion !== version || run.versionAfter !== version) ||
       cases.length !== 2 || cases.some((row, i) => row.size !== [15000, 60000][i] ||
         !Number.isFinite(row.cpuMs) || row.cpuMs <= 0 ||
         !Number.isInteger(row.windowMs) || Math.abs(row.windowMs - 180000) > 1000 ||
