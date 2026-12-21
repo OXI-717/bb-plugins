@@ -14,7 +14,7 @@ function buildReport() {
       return {status: 'BLOCKED', reason: name + ': ' + problem};
     }
   }
-  return comparison(inputs[0], inputs[1]);
+  return comparison(inputs[0], inputs[1], undefined, process.argv.includes('--require-timeline'));
 }
 
 function summary({status, reason, legacy, fixed}) {

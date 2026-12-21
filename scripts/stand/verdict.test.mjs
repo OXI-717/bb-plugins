@@ -32,6 +32,134 @@ function receipt(pluginVersion) {
       {ratio: 1.5, migrated: true, noKvStalls: true}};
 }
 
+// Two starts per size: installation, then the warmed measurement process.
+function timedReceipt(pluginVersion) {
+  const card = receipt(pluginVersion);
+  for (const [i, row] of card.cases.entries()) {
+    const install = card.runs[2 * i];
+    const measure = card.runs[2 * i + 1];
+    Object.assign(install, {start: row.start - 75000, readyAt: row.start - 73900, end: row.start - 65000});
+    Object.assign(measure, {start: row.start - 64000, readyAt: row.start - 62900, end: row.end + 1000});
+    row.warmupStart = row.start - 60000;
+  }
+  return {...card, start: card.runs[0].start - 1000, end: card.runs[3].end + 1000};
+}
+
+function gap(card, ms) {
+  const [first, second] = card.cases;
+  const delta = first.end + ms - second.start;
+  second.start += delta;
+  second.end += delta;
+}
+
+const clockMutations = {
+  '80s restart in a 75s gap': c => { gap(c, 75144); c.runs[3].readyMs = 80000; },
+  '80s install in a 75s gap': c => { gap(c, 75116); c.runs[2].readyMs = 80000; },
+  'one millisecond gap': c => gap(c, 1),
+  'overlapping windows': c => gap(c, -1),
+  'insufficient time for both starts': c => gap(c, 62199),
+  'insufficient time before first sample': c => {
+    c.cases[0].start = 62199;
+    c.cases[0].end = 62199 + 180000;
+  },
+};
+
+for (const [label, mutate] of Object.entries(clockMutations)) {
+  test('legacy timing: ' + label, () => {
+    for (const release of [old, fixed]) {
+      const card = receipt(release);
+      mutate(card);
+      assert.equal(evaluate(card).status, 'BLOCKED');
+    }
+  });
+}
+
+test('complete timeline accepts sequential starts with millisecond rounding', () => {
+  const card = timedReceipt(fixed);
+  card.runs[1].readyAt++;
+  report(card, 'PASS', timedReceipt(old), ['--require-timeline']);
+});
+
+test('historical cards cannot replace current CI evidence or be mixed with it', () => {
+  report(receipt(fixed), 'BLOCKED', receipt(old), ['--require-timeline']);
+  report(timedReceipt(fixed), 'BLOCKED', receipt(old));
+  report(receipt(fixed), 'BLOCKED', timedReceipt(old));
+});
+
+test('the legacy gap must accommodate exactly two launches and one warmup, not just the longer launch', () => {
+  const card = receipt(fixed);
+  gap(card, 62200);
+  assert.equal(evaluate(card).status, 'PASS');
+  card.runs[2].readyMs++;
+  assert.equal(evaluate(card).status, 'BLOCKED');
+});
+
+for (const [label, mutate] of Object.entries({
+  'missing launch start': c => { delete c.runs[0].start; },
+  'missing readiness timestamp': c => { delete c.runs[2].readyAt; },
+  'missing launch end': c => { delete c.runs[3].end; },
+  'missing replay start': c => { delete c.start; },
+  'missing replay end': c => { delete c.end; },
+  'missing warmup': c => { delete c.cases[0].warmupStart; },
+  'invalid warmup': c => { c.cases[1].warmupStart = String(c.cases[1].warmupStart); },
+  'partial timeline': c => { delete c.start; delete c.end; },
+  'launch before replay': c => { c.start = c.runs[0].start + 1; },
+  'replay ends before cleanup': c => { c.end = c.runs[3].end - 1; },
+  'overlapping install and restart': c => { c.runs[0].end = c.runs[1].start + 1; },
+  'overlapping sizes': c => { c.runs[1].end = c.runs[2].start + 1; },
+  'overlapping second install and restart': c => { c.runs[2].end = c.runs[3].start + 1; },
+  'readiness outside install': c => { c.runs[2].end = c.runs[2].readyAt - 1; },
+  'inconsistent readiness': c => { c.runs[1].readyMs += 100; },
+  'warmup before readiness': c => { c.cases[0].warmupStart = c.runs[1].readyAt - 1; },
+  'plugin readiness past its deadline': c => {
+    c.start -= 90000;
+    for (const run of c.runs.slice(0, 2)) {
+      run.start -= 90000;
+      run.readyAt -= 90000;
+    }
+    c.runs[0].end -= 90000;
+  },
+  'short warmup': c => { c.cases[1].warmupStart++; },
+  'short first warmup': c => { c.cases[0].warmupStart++; },
+  'incomplete sample': c => { c.cases[0].end = c.cases[0].start + 179999; },
+  'measurement outlives run': c => { c.runs[3].end = c.cases[1].end - 1; },
+})) {
+  test('blocks ' + label, () => {
+    const card = timedReceipt(fixed);
+    mutate(card);
+    const verdict = evaluate(card);
+    assert.equal(verdict.status, 'BLOCKED');
+    assert.ok(verdict.reason);
+  });
+}
+
+test('each launch must accommodate its own ready time', () => {
+  for (const index of [0, 1, 2, 3]) {
+    const card = timedReceipt(old);
+    card.runs[index].readyMs = 80000;
+    assert.equal(evaluate(card).status, 'BLOCKED');
+  }
+});
+
+test('report blocks infeasible legacy gaps and short warmups', () => {
+  for (const key of ['80s restart in a 75s gap', 'one millisecond gap']) {
+    const card = receipt(fixed);
+    clockMutations[key](card);
+    report(card, 'BLOCKED');
+  }
+  const card = timedReceipt(fixed);
+  card.cases[0].warmupStart++;
+  report(card, 'BLOCKED', timedReceipt(old), ['--require-timeline']);
+});
+
+test('an accurately reported regression still fails with a complete timeline', () => {
+  const card = timedReceipt(fixed);
+  card.cases[1].cpuMs = 1510;
+  card.ratio = 1.51;
+  card.status = 'FAIL';
+  report(card, 'FAIL', timedReceipt(old), ['--require-timeline']);
+});
+
 const mutations = {
   'missing release': c => { c.releaseHttp = 404; },
   'absent HTTP status': c => { delete c.releaseHttp; },
@@ -109,7 +237,7 @@ test('bad structures, non-finite numbers and swapped releases never pass', () =>
   assert.equal(compare(receipt(fixed), receipt(old)), 'BLOCKED');
 });
 
-function report(candidate, expected, legacy = receipt(old)) {
+function report(candidate, expected, legacy = receipt(old), args = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'journal-report-'));
   const root = join(cwd, 'stand-results');
   try {
@@ -118,7 +246,7 @@ function report(candidate, expected, legacy = receipt(old)) {
       mkdirSync(join(root, name), {recursive: true});
       writeFileSync(join(root, name, 'card.json'), typeof card === 'string' ? card : JSON.stringify(card));
     }
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'report.mjs')], {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'report.mjs'), ...args], {
       cwd, env: {GITHUB_STEP_SUMMARY: join(cwd, 'summary')}, encoding: 'utf8', timeout: 5000,
     });
     assert.equal(result.status, {BLOCKED: 2, FAIL: 1, PASS: 0}[expected]);

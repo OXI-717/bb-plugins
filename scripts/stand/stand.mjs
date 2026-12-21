@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {inspect, seed} from './journal.mjs';
-import {defaultVersion, releases, score} from './verdict.mjs';
+import {defaultVersion, idleMs, readinessLimitMs, releases, score, warmupMs} from './verdict.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
     process.platform !== 'linux' || !process.env.RUNNER_TEMP || process.env.BB_SERVER_URL) {
@@ -18,7 +18,7 @@ const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 'stand-'));
 const app = join(dir, 'node_modules/bb-app');
 const repository = 'OXI-717/bb-plugins';
 const tag = 'oxi-op/v' + pluginVersion;
-const card = {status: 'BLOCKED', version, pluginVersion, cases: [], runs: []};
+const card = {status: 'BLOCKED', version, pluginVersion, start: Date.now(), cases: [], runs: []};
 const env = {PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8', CI: 'true',
   BB_TELEMETRY: 'false', BB_SERVER_BIND_HOST: host};
 const events = [];
@@ -27,6 +27,7 @@ const record = (stage, fields = {}) => {
   const event = {stage, at: Date.now(), ...fields};
   events.push(event);
   console.log(JSON.stringify(event));
+  return event.at;
 };
 
 function command(file, args, {cwd = dir, timeout = 30000} = {}) {
@@ -148,6 +149,7 @@ async function withServer(data, work) {
   env.BB_SERVER_URL = 'http://' + host + ':' + ports[0];
   const run = {};
   card.runs.push(run);
+  run.start = Date.now();
   const started = performance.now();
   const child = spawn(process.execPath, [join(app, 'dist/bb-app.js'), 'start', '--data-dir', data,
     '--server-bind-host', host, '--server-port', String(ports[0]), '--host-daemon-port', String(ports[1]),
@@ -159,6 +161,7 @@ async function withServer(data, work) {
       try { return (await request('/health', 600)).ok === true; } catch { return false; }
     }, 89000);
     run.readyMs = Math.round(performance.now() - started);
+    run.readyAt = Date.now();
     run.serverVersion = (await request('/api/v1/system/version', 15000)).currentVersion;
     if (run.serverVersion !== version) throw new Error('wrong server version');
 
@@ -169,7 +172,7 @@ async function withServer(data, work) {
     if (!listener?.pid || listeners.some(s => !s.address.startsWith(host + ':'))) throw new Error('unexpected bind');
     const server = {pid: listener.pid, group: child.pid, start: member(listener.pid).start};
     cpuSample(server);
-    await work(server, started + 90000);
+    await work(server, started + readinessLimitMs);
     checkPlugin();
     const source = JSON.parse(command(process.execPath, [join(app, 'dist/bb.js'),
       'plugin', 'source', 'oxi-op', '--json']));
@@ -181,6 +184,7 @@ async function withServer(data, work) {
     if (run.versionAfter !== version) throw new Error('version changed');
   } finally {
     await stop(child, ports, run);
+    run.end = Date.now();
   }
 }
 
@@ -209,11 +213,11 @@ async function measure(size, hz) {
     await until(() => checkPlugin(true, Math.max(1, Math.min(30000, Math.floor(deadline - performance.now())))),
       deadline - performance.now());
     if (performance.now() >= deadline) throw new Error('plugin readiness timeout');
-    record('warmup', {size});
-    await delay(60000);
+    result.warmupStart = record('warmup', {size});
+    await delay(warmupMs);
     record('idle', {size});
     const from = cpuSample(server);
-    await delay(180000);
+    await delay(idleMs);
     const to = cpuSample(server);
     result.windowMs = Math.round(to.clock - from.clock);
     result.cpuMs = (to.ticks - from.ticks) * 1000 / hz;
@@ -277,6 +281,7 @@ try {
     card.status = 'BLOCKED';
   }
   card.directoryRemoved = !existsSync(dir);
+  card.end = Date.now();
   Object.assign(card, score(card, version));
   mkdirSync('stand-results', {recursive: true});
   writeFileSync('stand-results/events.jsonl', events.map(row => JSON.stringify(row)).join('\n') + '\n');

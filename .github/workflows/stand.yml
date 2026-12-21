@@ -76,7 +76,7 @@ jobs:
           path: stand-results/0.1.21
       - name: Report measurements or missing inputs
         if: always() && !cancelled()
-        run: node scripts/stand/report.mjs
+        run: node scripts/stand/report.mjs --require-timeline
       - uses: actions/upload-artifact@v4
         if: always()
         with:

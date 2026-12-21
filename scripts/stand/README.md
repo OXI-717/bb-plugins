@@ -31,3 +31,11 @@ The artifacts contain only measurement cards, a missing-release control and
 a structured timeline of phases and stall metrics. The data directories,
 raw application logs and CLI output are not uploaded. Exit codes: PASS 0,
 FAIL 1 and BLOCKED 2.
+
+CI requires a complete timeline: each size has an installation run followed by
+a measurement run, including readiness, warmup, sampling and shutdown. Runs
+must fit in order within the replay. Independent wall and monotonic readings
+may differ by up to 2 ms. For historical pairs without launch timestamps,
+`report.mjs` without `--require-timeline` checks the minimum possible gap
+(both subsequent launches plus warmup); individual launch boundaries cannot
+be reconstructed from those receipts. Mixed and partial timelines are blocked.
