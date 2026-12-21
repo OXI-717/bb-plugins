@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {inspect, seed} from './journal.mjs';
-import {evaluate} from './verdict.mjs';
+import {defaultVersion, releases, score} from './verdict.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
     process.platform !== 'linux' || !process.env.RUNNER_TEMP || process.env.BB_SERVER_URL) {
@@ -12,11 +12,7 @@ if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 
   process.exit(2);
 }
 
-const [pluginVersion, version = '0.52.0'] = process.argv.slice(2);
-const releases = new Map([
-  ['0.1.20', '8bb0c1b9b9dc16de46b03cf4833bf0efc1e81182'],
-  ['0.1.21', 'e60b9d8f70d05dab8844c488fddf1e1ac214d336'],
-]);
+const [pluginVersion, version = defaultVersion] = process.argv.slice(2);
 const host = '127.0.0.1';
 const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 'stand-'));
 const app = join(dir, 'node_modules/bb-app');
@@ -281,7 +277,7 @@ try {
     card.status = 'BLOCKED';
   }
   card.directoryRemoved = !existsSync(dir);
-  Object.assign(card, evaluate(card));
+  Object.assign(card, score(card, version));
   mkdirSync('stand-results', {recursive: true});
   writeFileSync('stand-results/events.jsonl', events.map(row => JSON.stringify(row)).join('\n') + '\n');
   writeFileSync('stand-results/card.json', JSON.stringify(card, null, 2));

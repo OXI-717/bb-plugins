@@ -38,7 +38,7 @@ jobs:
           code=0
           node scripts/stand/stand.mjs 0.0.0 || code=$?
           test "$code" = 2
-          node -e "const c=require('./stand-results/card.json'); if(c.status!=='BLOCKED'||c.stage!=='missing-release'||!c.directoryRemoved) process.exit(1)"
+          node -e "const c=require('./stand-results/card.json'); if(c.status!=='BLOCKED'||c.stage!=='missing-release'||c.releaseHttp!==404||c.directoryRemoved!==true) process.exit(1)"
           mv stand-results/card.json stand-results/control.json
       - name: Measure both sizes on the same runner
         env:
@@ -64,6 +64,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      - name: Test receipt verification and blocked reports
+        run: node --test scripts/stand/verdict.test.mjs
       - uses: actions/download-artifact@v4
         with:
           name: journal-0.1.20
@@ -72,7 +74,9 @@ jobs:
         with:
           name: journal-0.1.21
           path: stand-results/0.1.21
-      - run: node scripts/stand/report.mjs
+      - name: Report measurements or missing inputs
+        if: always() && !cancelled()
+        run: node scripts/stand/report.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
