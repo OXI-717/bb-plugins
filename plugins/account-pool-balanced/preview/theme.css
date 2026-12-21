@@ -1,0 +1,50 @@
+/* Host palette and base styles only. The settings layout comes from the BB build. */
+:root {
+  color-scheme: light;
+  --background: #fff;
+  --foreground: #232323;
+  --muted-foreground: #606060;
+  --subtle-foreground: #555;
+  --destructive: #b82020;
+  --warning: #9c5400;
+  --success: #098548;
+  --border: color-mix(in srgb, var(--foreground) 18%, var(--background));
+  --muted: color-mix(in srgb, var(--foreground) 7%, var(--background));
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --card: var(--background);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --surface-recessed: var(--muted);
+  --surface-selected: var(--muted);
+  --state-hover: var(--muted);
+  --state-active: var(--border);
+  --input: var(--border);
+  --accent: var(--muted);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --destructive-text: var(--destructive);
+  --destructive-foreground: #fff;
+  --surface-destructive: color-mix(in srgb, var(--destructive) 10%, var(--background));
+  --warning-text: var(--warning);
+  --ring: #5584ee;
+  --radius: 0.5rem;
+  --text-2xs: 0.6875rem;
+}
+:root.dark {
+  color-scheme: dark;
+  --background: #191919;
+  --foreground: #e6e6e6;
+  --muted-foreground: #bdbdbd;
+  --subtle-foreground: #ccc;
+  --destructive: #ff8282;
+  --warning: #ffb050;
+  --success: #66de99;
+}
+@layer theme, base, components, utilities;
+@layer base {
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid var(--border); }
+  body { padding: 16px; background: var(--background); color: var(--foreground); font: 14px/1.5 system-ui, sans-serif; }
+  button, input, select { font: inherit; color: inherit; background: transparent; }
+  svg { display: block; }
+}

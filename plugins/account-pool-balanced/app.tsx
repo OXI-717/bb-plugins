@@ -622,8 +622,9 @@ function ManagedNativeQuota({quota, status, compact = false}: {
     return row ? [row] : [];
   }) : rows;
   const observedAt = quota?.observedAt ?? null;
-  const stale = observedAt !== null && (status?.stale || (expiry !== null && now >= expiry)
-    || visible.some(row=>row.resetAt<=now));
+  // The collector's stale flag tracks age and resets, not a failed refresh.
+  const stale = observedAt !== null && (status?.error != null || status?.stale
+    || (expiry !== null && now >= expiry) || visible.some(row=>row.resetAt<=now));
   const error = status?.error === 'collection-failed' ? 'Не удалось получить свежие квоты'
     : status?.error === 'invalid-report' ? 'Исполнитель вернул некорректный снимок квот'
       : status?.error === 'storage-unavailable' ? 'Хранилище квот недоступно' : null;

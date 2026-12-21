@@ -47,7 +47,7 @@ export function AccountListRow({
     <div className="flex items-start gap-2 text-sm">
       {leading ?? <span aria-hidden="true" className="w-8 shrink-0" />}
       <div data-reset-tone={resetBadge?.tone} className={cn(
-        "group -mx-2 flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
+        "group -ml-2 flex min-w-0 flex-1 items-start gap-2 rounded-md pl-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
         !enabled && "opacity-55",
       )}>
         <button

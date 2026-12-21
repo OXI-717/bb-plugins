@@ -5,6 +5,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { ACCOUNT_POOL_CONFIG_CHANGED, ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 import { version } from "./package.json";
 import { egressStateSchema } from "./src/account-egress.js";
+import { NativeQuota } from "./src/native-quota.js";
 import type { CodexResetObservation } from "./src/codex-reset-wire.js";
 import type {
   AccountPoolConfig,
@@ -592,6 +593,35 @@ describe("Account Pool settings", () => {
     expect(await within(row).findByText(/Устаревший снимок/)).toBeTruthy();
     expect(within(row).getByText(/Не удалось получить свежие квоты/)).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
+  });
+
+  it.each([60, 210])("marks a recent snapshot stale when collection fails after %i seconds", async seconds => {
+    const target = { accountId: "example", executorId: "preview", hostId: "host-one" };
+    const observedAt = Date.now() - seconds * 1000;
+    let now = observedAt;
+    const collect = vi.fn().mockResolvedValueOnce({
+      ...target, schema: "oxi/native-account-quota/1", observedAt, rows: [
+        { group: "Example", window: "fiveHour", remainingPercent: 79, resetAt: observedAt + 3_600_000 },
+        { group: "Example", window: "weekly", remainingPercent: 37, resetAt: observedAt + 86_400_000 },
+      ],
+    }).mockRejectedValueOnce(new Error("synthetic collection failure"));
+    const collector = new NativeQuota(async () => [target], collect, () => now);
+    await collector.refreshAll();
+    now += seconds * 1000;
+    await collector.refreshAll();
+    const { quota, status } = collector.statusAccount([target]);
+    expect(status).toEqual({ observedAt, stale: false, error: "collection-failed" });
+    const slot = render([], { "native.accounts": () => ({ managed: true, accounts: [{
+      accountId: target.accountId, label: "Example", quota, quotaStatus: status,
+      executors: [{ id: target.executorId, enabled: true, autopilotAllowed: false }],
+      active: 0, queued: 0, uncertain: 0,
+    }] }) });
+    const row = await slot.findByRole("button", { name: "Открыть Example" });
+    expect(row.textContent).toContain("Не удалось получить свежие квоты");
+    expect(row.textContent).not.toContain("Обновлено");
+    expect(row.textContent).toContain("Устаревший снимок");
+    expect(row.textContent).toContain("Осталось 37%");
+    expect(row.querySelector(`time[datetime="${new Date(observedAt).toISOString()}"]`)).toBeTruthy();
   });
 
   it("shows counts, real cycle reset, zero and distinct quota collection states", async () => {

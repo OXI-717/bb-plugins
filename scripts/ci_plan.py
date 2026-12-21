@@ -42,6 +42,7 @@ SMOKE_PLUGINS = sorted(p.parent.parent.name for p in
                        (Path(__file__).resolve().parents[1] / 'plugins').glob('*/preview/smoke.json'))
 GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
             'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts', 'remote-evidence.ts'}
+POOL_UI = {'reset-credit-status.ts', 'src/native-quota-wire.ts'}
 
 
 def smoke_plugins(paths):
@@ -53,8 +54,11 @@ def smoke_plugins(paths):
         plugin, _, file = rest.partition('/')
         if root != 'plugins' or plugin not in SMOKE_PLUGINS:
             continue
+        pool_ui = file in POOL_UI or (
+            file.startswith('ui/') and file.endswith('.ts') and not file.endswith('.test.ts'))
         if (file.startswith(('preview/', 'app/')) or file.endswith('.css')
                 or (file.endswith('.tsx') and not file.endswith('.test.tsx'))
+                or (plugin == 'account-pool-balanced' and pool_ui)
                 or (plugin == 'vpn-guard' and file in GUARD_UI)):
             selected.add(plugin)
     return sorted(selected)

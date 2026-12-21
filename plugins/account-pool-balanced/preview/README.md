@@ -1,0 +1,18 @@
+# Account Pooler settings preview
+
+Use the [browser smoke runner](../../../scripts/ui-smoke/README.md) with a
+local browser and the published BB CLI. From the repository root, build the
+plugin before running the preview so it uses the current scoped stylesheet:
+
+```sh
+npm ci --prefix scripts/ui-smoke
+npm ci --prefix plugins/account-pool-balanced
+npm run build --prefix plugins/account-pool-balanced
+node scripts/ui-smoke/run.mjs account-pool-balanced
+```
+
+The preview validates synthetic replies against the RPC output schemas at
+build time. It covers native quota age, missing data and collection failure.
+The failed refresh case starts with a successful HTTP account snapshot and
+triggers a second read through the SDK's realtime subscription. The empty
+and long-address cases use the same settings slot and styles.
