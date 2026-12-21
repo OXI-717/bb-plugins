@@ -1,0 +1,86 @@
+name: Disposable BB journal replay
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * *'
+  pull_request:
+    paths:
+      - 'scripts/stand/**'
+      - '.github/workflows/stand.yml'
+      - 'plugins/oxi-op/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stand-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['0.1.20', '0.1.21']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Reject a nonexistent release
+        run: |
+          code=0
+          node scripts/stand/stand.mjs 0.0.0 || code=$?
+          test "$code" = 2
+          node -e "const c=require('./stand-results/card.json'); if(c.status!=='BLOCKED'||c.stage!=='missing-release'||c.releaseHttp!==404||c.directoryRemoved!==true) process.exit(1)"
+          mv stand-results/card.json stand-results/control.json
+      - name: Measure both sizes on the same runner
+        env:
+          PLUGIN_VERSION: ${{ matrix.version }}
+        run: node scripts/stand/stand.mjs "$PLUGIN_VERSION"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journal-${{ matrix.version }}
+          path: stand-results/
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    if: always() && !cancelled()
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Test receipt verification and blocked reports
+        run: node --test scripts/stand/verdict.test.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: journal-0.1.20
+          path: stand-results/0.1.20
+      - uses: actions/download-artifact@v4
+        with:
+          name: journal-0.1.21
+          path: stand-results/0.1.21
+      - name: Report measurements or missing inputs
+        if: always() && !cancelled()
+        run: node scripts/stand/report.mjs --require-timeline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journal-comparison
+          path: stand-results/card.json
+          if-no-files-found: error
+          retention-days: 7
