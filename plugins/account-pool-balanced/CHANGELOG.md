@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.147
+
+- Cancelling an unread response preserves its HTTP status. After a 401 during a quota check, Codex and Claude can refresh their OAuth tokens and retry the request (#456).
+
 ## 0.4.146
 
 - Pooler forwards a validated catalog `ETag` so Codex can skip redundant refreshes. Weak tags survive gzip. Strong tags are preserved only with the original bytes (RFC 9110 §8.8.3.3). An unexpected upstream 304 fails as an incomplete catalog instead of reaching the client (#455).
