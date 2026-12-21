@@ -222,6 +222,10 @@ jobs:
         working-directory: scripts/ui-smoke
       - run: npm ci --no-audit --no-fund --ignore-scripts
         working-directory: plugins/${{ matrix.plugin }}
+      - name: Build the Pooler stylesheet with the published CLI
+        if: matrix.plugin == 'account-pool-balanced'
+        working-directory: plugins/account-pool-balanced
+        run: npm exec --yes --package=bb-app@0.46.1 -- bb plugin build .
       - name: Install browser on the runner
         working-directory: scripts/ui-smoke
         env:

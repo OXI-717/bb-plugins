@@ -18,6 +18,21 @@ def linux_rows(result):
 
 
 class PlanTests(unittest.TestCase):
+    def test_pool_browser_scope(self):
+        pool = 'account-pool-balanced'
+        for path in ('app.tsx', 'pool-overview-strip.tsx', 'preview/smoke.json',
+                     'preview/fixtures.ts', 'preview/build.mjs', 'preview/settings-smoke.tsx',
+                     'preview/theme.css', 'ui/components/ui/motion.ts', 'reset-credit-status.ts',
+                     'src/native-quota-wire.ts'):
+            with self.subTest(path=path):
+                self.assertEqual(plan([POOL + path])['ui_smoke'], [pool])
+        for path in ('app.test.tsx', 'ui/example.test.ts', 'src/hub.ts', 'src/server.ts',
+                     'scripts/upgrade_pool.py', 'README.md'):
+            self.assertEqual(plan([POOL + path])['ui_smoke'], [])
+        self.assertEqual(plan([POOL + 'app.tsx', 'plugins/vpn-guard/preview/main.tsx'])['ui_smoke'],
+                         [pool, 'vpn-guard'])
+        self.assertIn(pool, plan(['scripts/ui-smoke/browser.mjs'])['ui_smoke'])
+
     def test_browser_scope_is_independent_of_full_package_checks(self):
         guard = 'plugins/vpn-guard/'
         for path in ('app.tsx', 'app.css', 'copy.ts', 'event-copy.ts', 'stopped-threads.tsx',
@@ -256,6 +271,13 @@ class ReleaseGateTests(unittest.TestCase):
         needs['plan']['outputs'] = outputs
         validate(needs)
         validate({**needs, 'ui-smoke': {'result': 'skipped'}})
+        for plugins in (['account-pool-balanced'], ['account-pool-balanced', 'vpn-guard']):
+            with self.subTest(plugins=plugins):
+                outputs['ui_smoke'] = json.dumps(plugins)
+                validate(needs)
+                with self.assertRaises(ValueError):
+                    validate({**needs, 'ui-smoke': {'result': 'skipped'}})
+        outputs['ui_smoke'] = '[]'
         for value in ('', 'null', 'true', '["../bad"]', '[1]'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate({**needs, 'plan': {'result': 'success', 'outputs': {**outputs, 'ui_smoke': value}}})
@@ -401,6 +423,10 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertTrue(job.startswith("    if: inputs.ui_plugins == ''\n"))
         self.assertIn("if: inputs.ui_plugins != ''", browser)
         self.assertIn('timeout-minutes: 2', browser)
+        self.assertIn("if: matrix.plugin == 'account-pool-balanced'\n"
+                      "        working-directory: plugins/account-pool-balanced\n"
+                      "        run: npm exec --yes --package=bb-app@", browser)
+        self.assertLess(browser.index('bb plugin build .'), browser.index('node scripts/ui-smoke/run.mjs'))
         self.assertIn("""github.event_name == 'pull_request' && '["chromium"]' || '["chromium","webkit"]'""", browser)
         self.assertIn('run: node scripts/ui-smoke/run.mjs', browser)
         self.assertNotIn('continue-on-error', browser)

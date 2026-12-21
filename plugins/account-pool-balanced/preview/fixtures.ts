@@ -1,0 +1,59 @@
+// Build-time only: validate each wire response before it enters the browser bundle.
+import { accountPoolRpcContract as rpc } from "../src/rpc.js";
+import { providerSchema } from "../src/contracts.js";
+import { nativeQuotaMaxAgeMs } from "../src/native-quota-wire.js";
+import { codexResetSource } from "../src/codex-reset-wire.js";
+
+const now = Date.parse("2026-01-01T12:00:00Z"); // fixed by the smoke runner
+const hour = 3_600_000;
+
+function httpAccount(index: number, long: boolean) {
+  const email = long ? `preview-${index}-${"a".repeat(48)}@example.com` : "snapshot@example.com";
+  return {
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    email, label: email, provider: "claude", kind: "oauth", subscriptionType: "Example",
+    rateLimitTier: null, enabled: true, priority: index, createdAt: now - hour, lastUsedHostName: null,
+    fiveHourUtilization: 0.21, fiveHourResetAt: now + hour, fiveHourStatus: null,
+    sevenDayUtilization: 0.63, sevenDayResetAt: now + 24 * hour, sevenDayStatus: null,
+    representativeClaim: null, familyWeekly: {fable: null, sonnet: null, opus: null, haiku: null, other: null},
+    limitWindows: [], observedAt: now, heldUntil: null, error: null, successfulRequests: 0,
+    resetCredits: null, inFlight: 0, capLimit: null, eligible: true, capReached: false,
+    drainOpensAt: null, status: "ready",
+  };
+}
+
+function nativeAccount(name: string) {
+  // Exercise client-side expiry independently of a server-side stale flag.
+  const observedAt = name === "never" ? null : now - (name === "stale" ? nativeQuotaMaxAgeMs + 60_000 : 60_000);
+  const failed = name === "quota-error";
+  return {
+    accountId: "example", label: "native@example.com", active: 0, queued: 0, uncertain: 0,
+    projects: {onlySelected: false, rules: []}, projectsRevision: "a".repeat(64), mixedProjects: false,
+    executors: [{id: "preview", enabled: true, autopilotAllowed: false}],
+    quotaStatus: {observedAt, stale: failed || observedAt === null, error: failed ? "collection-failed" : null},
+    ...(observedAt === null ? {} : {quota: {observedAt, rows: [
+      {group: "Example", window: "fiveHour", remainingPercent: 79, resetAt: now + hour},
+      {group: "Example", window: "weekly", remainingPercent: 37, resetAt: now + 24 * hour},
+    ]}}),
+  };
+}
+
+export function fixture(name: string) {
+  const native = ["fresh", "stale", "never", "quota-error"].includes(name);
+  const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
+    : name === "status-fail" ? [httpAccount(0, false)] : [];
+  return {
+    "status.get": rpc["status.get"].output.parse({
+      accounts, accepting: true, route: "/preview", hosts: [], enabledAccountCount: accounts.length,
+      inFlight: 0,
+      activeAccounts: Object.fromEntries(providerSchema.options.map(id => [id, null])),
+      routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
+    }),
+    "native.accounts": rpc["native.accounts"].output.parse({
+      managed: true, accounts: native ? [nativeAccount(name)] : [],
+    }),
+    "config.get": rpc["config.get"].output.parse({}),
+    "update.status": rpc["update.status"].output.parse(null),
+    "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
+  };
+}
