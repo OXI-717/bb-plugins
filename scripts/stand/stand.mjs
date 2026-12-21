@@ -3,6 +3,8 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, w
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
+import {inspect, seed} from './journal.mjs';
+import {evaluate} from './verdict.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
     process.platform !== 'linux' || !process.env.RUNNER_TEMP || process.env.BB_SERVER_URL) {
@@ -10,39 +12,35 @@ if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 
   process.exit(2);
 }
 
-const version = '0.52.0';
+const [pluginVersion, version = '0.52.0'] = process.argv.slice(2);
+const releases = new Map([
+  ['0.1.20', '8bb0c1b9b9dc16de46b03cf4833bf0efc1e81182'],
+  ['0.1.21', 'e60b9d8f70d05dab8844c488fddf1e1ac214d336'],
+]);
 const host = '127.0.0.1';
 const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 'stand-'));
-const data = join(dir, 'data');
 const app = join(dir, 'node_modules/bb-app');
-const card = {status: 'BLOCKED', version};
+const plugin = join(dir, 'plugin');
+const card = {status: 'BLOCKED', version, pluginVersion, cases: [], runs: []};
 const env = {PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8', CI: 'true',
-  BB_DATA_DIR: data, BB_TELEMETRY: 'false', BB_SERVER_BIND_HOST: host};
-const ports = [];
-let child, origin;
+  BB_TELEMETRY: 'false', BB_SERVER_BIND_HOST: host};
+const events = [];
+const record = (stage, fields = {}) => {
+  card.stage = stage;
+  const event = {stage, at: Date.now(), ...fields};
+  events.push(event);
+  console.log(JSON.stringify(event));
+};
 
-function command(file, args, timeout = 30000) {
-  const result = spawnSync(file, args, {cwd: dir, env, timeout, encoding: 'utf8', killSignal: 'SIGKILL'});
+function command(file, args, {cwd = dir, timeout = 30000} = {}) {
+  const result = spawnSync(file, args, {cwd, env, timeout, encoding: 'utf8', killSignal: 'SIGKILL'});
   if (result.status !== 0) {
-    // The launcher and CLI can print sensitive fields. Never upload their raw output.
-    const diagnostic = (result.stderr || result.stdout || '').replace(/\x1b\[[\d;]*m/g, '')
-      .split('\n').filter(line => line && !/token|secret|password|key|auth|cookie|https?:|@/i.test(line))
-      .map(line => line.replace(/\/\S+/g, '<path>').replace(/[\w-]{25,}/g, '<id>')).slice(-4);
-    card.command = {exit: result.status, signal: result.signal, code: result.error?.code, diagnostic};
+    // No command output, raw logs or database contents in public artifacts.
+    card.command = {tool: file === process.execPath ? 'cli' : file,
+      exit: result.status, signal: result.signal, code: result.error?.code};
     throw new Error('command failed');
   }
-  return result.stdout;
-}
-
-function port(n = 0) {
-  return new Promise((resolve, reject) => {
-    const socket = createServer();
-    socket.on('error', reject);
-    socket.listen(n, host, () => {
-      const bound = socket.address().port;
-      socket.close(() => resolve(bound));
-    });
-  });
+  return result.stdout.trim();
 }
 
 async function until(test, ms) {
@@ -54,125 +52,218 @@ async function until(test, ms) {
   throw new Error('deadline');
 }
 
-async function get(path, ms = 10000) {
-  const response = await fetch(origin + path, {redirect: 'error', signal: AbortSignal.timeout(ms)});
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  return response.json();
+function port(n = 0) {
+  return new Promise((resolve, reject) => {
+    const socket = createServer();
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error('port timeout'));
+    }, 3000);
+    socket.once('close', () => clearTimeout(timer));
+    socket.once('error', () => clearTimeout(timer));
+    socket.on('error', reject);
+    socket.listen(n, host, () => {
+      const bound = socket.address().port;
+      socket.close(() => resolve(bound));
+    });
+  });
 }
 
-function groupAlive() {
-  try { process.kill(-child.pid, 0); return true; }
+function member(pid) {
+  const line = readFileSync('/proc/' + pid + '/stat', 'utf8');
+  // Field 2 is parenthesized and can contain whitespace.
+  const fields = line.slice(line.lastIndexOf(')') + 2).split(' ');
+  return {group: Number(fields[2]), start: fields[19], ticks: Number(fields[11]) + Number(fields[12])};
+}
+
+function cpuSample(server) {
+  const sample = member(server.pid);
+  if (sample.group !== server.group || sample.start !== server.start || !Number.isSafeInteger(sample.ticks)) {
+    throw new Error('server identity changed');
+  }
+  return {ticks: sample.ticks, time: Date.now(), clock: performance.now()};
+}
+
+function stalls(data, start, end) {
+  const logs = join(data, 'logs');
+  const files = readdirSync(logs).filter(name => /^server\.\d+\.log$/.test(name));
+  if (!files.length) throw new Error('missing server logs');
+  const rows = [];
+  for (const file of files) {
+    for (const line of readFileSync(join(logs, file), 'utf8').split('\n')) {
+      if (!line.includes('Event loop stalled')) continue;
+      const row = JSON.parse(line);
+      if (row.msg !== 'Event loop stalled' || row.time < start || row.time >= end) continue;
+      const pluginKv = String(row.longestSynchronousWork ?? '').includes('plugin_kv');
+      rows.push({time: row.time, delayMs: row.maxDelayMs, pluginKv});
+    }
+  }
+  events.push(...rows.map(row => ({stage: 'stall', ...row})));
+  return {stalls: rows.length, pluginKvStalls: rows.filter(r => r.pluginKv).length};
+}
+
+function groupAlive(pid) {
+  try { process.kill(-pid, 0); return true; }
   catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 
-function logRows() {
-  const logs = join(data, 'logs');
-  const files = readdirSync(logs).filter(name => /^server\.\d+\.log$/.test(name));
-  return files.flatMap(file => readFileSync(join(logs, file), 'utf8').split('\n').flatMap(line => {
-    if (!line.includes('Event loop stalled')) return [];
-    try { return [JSON.parse(line)]; } catch { return []; }
-  })).filter(row => row.msg === 'Event loop stalled');
+async function stop(child, ports, run) {
+  if (child.pid && groupAlive(child.pid)) {
+    process.kill(-child.pid, 'SIGTERM');
+    try { await until(() => !groupAlive(child.pid), 10000); }
+    catch {
+      if (groupAlive(child.pid)) process.kill(-child.pid, 'SIGKILL');
+      await until(() => !groupAlive(child.pid), 5000);
+    }
+  }
+  run.processesGone = true;
+  for (const n of ports) await port(n);
+  run.portsFree = true;
 }
 
-async function start() {
+async function request(path, ms) {
+  const response = await fetch(env.BB_SERVER_URL + path, {redirect: 'error', signal: AbortSignal.timeout(ms)});
+  if (!response.ok) throw new Error('request failed');
+  return response.json();
+}
+
+function checkPlugin() {
+  const output = command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'list', '--json']);
+  const row = JSON.parse(output).plugins.find(p => p.id === 'oxi-op');
+  if (row?.version !== pluginVersion || !row.enabled || row.status !== 'running') {
+    card.pluginStatus = row?.status ?? 'absent';
+    throw new Error('wrong plugin version or status');
+  }
+  const required = ['completion-delivery'];
+  if (pluginVersion === '0.1.21') required.push('journal-maintenance');
+  if (!required.every(name => row.services.some(s => s.name === name && s.state === 'running'))) {
+    card.serviceStates = required.map(name => row.services.find(s => s.name === name)?.state ?? 'absent');
+    throw new Error('background service unavailable');
+  }
+}
+
+async function withServer(data, work) {
+  const ports = [await port()];
+  await until(async () => (ports[1] = await port()) !== ports[0], 3000);
+  env.BB_DATA_DIR = data;
+  env.BB_SERVER_URL = 'http://' + host + ':' + ports[0];
+  const run = {};
+  card.runs.push(run);
   const started = performance.now();
-  child = spawn(process.execPath, [join(app, 'dist/bb-app.js'), 'start', '--data-dir', data,
+  const child = spawn(process.execPath, [join(app, 'dist/bb-app.js'), 'start', '--data-dir', data,
     '--server-bind-host', host, '--server-port', String(ports[0]), '--host-daemon-port', String(ports[1]),
     '--no-in-app-updates'], {env, cwd: dir, stdio: 'ignore', detached: true});
-  child.on('error', error => {card.spawnError = error.code;});
-  await until(async () => {
-    if (child.exitCode !== null || child.signalCode || card.spawnError) throw new Error('launcher exited');
-    try { return (await get('/health', 600)).ok === true; } catch { return false; }
-  }, 89000);
-  card.readyMs = Math.round(performance.now() - started);
-  card.serverVersion = (await get('/api/v1/system/version', 15000)).currentVersion;
-  if (card.serverVersion !== version) throw new Error('wrong server version');
-  const listeners = command('ss', ['-H', '-ltn']).trim().split('\n').map(l => l.split(/\s+/)[3])
-    .filter(address => ports.some(p => address.endsWith(':' + p)));
-  if (!listeners.includes(host + ':' + ports[0]) || !listeners.every(s => s.startsWith(host + ':'))) {
-    throw new Error('unexpected bind');
+  child.on('error', () => { run.spawnFailed = true; });
+  try {
+    await until(async () => {
+      if (child.exitCode !== null || child.signalCode || run.spawnFailed) throw new Error('launcher exited');
+      try { return (await request('/health', 600)).ok === true; } catch { return false; }
+    }, 89000);
+    run.readyMs = Math.round(performance.now() - started);
+    run.serverVersion = (await request('/api/v1/system/version', 15000)).currentVersion;
+    if (run.serverVersion !== version) throw new Error('wrong server version');
+
+    const listeners = command('ss', ['-H', '-ltnp']).split('\n')
+      .map(line => ({address: line.trim().split(/\s+/)[3], pid: Number(/pid=(\d+)/.exec(line)?.[1])}))
+      .filter(({address}) => ports.some(p => address.endsWith(':' + p)));
+    const listener = listeners.find(s => s.address === host + ':' + ports[0]);
+    if (!listener?.pid || listeners.some(s => !s.address.startsWith(host + ':'))) throw new Error('unexpected bind');
+    const server = {pid: listener.pid, group: child.pid, start: member(listener.pid).start};
+    cpuSample(server);
+    await work(server);
+    checkPlugin();
+    run.pluginRunning = true;
+    run.versionAfter = (await request('/api/v1/system/version', 15000)).currentVersion;
+    if (run.versionAfter !== version) throw new Error('version changed');
+  } finally {
+    await stop(child, ports, run);
   }
-  card.loopbackListeners = listeners.length;
 }
 
-async function stop() {
-  if (child?.pid && groupAlive()) {
-    process.kill(-child.pid, 'SIGTERM');
-    try { await until(() => !groupAlive(), 10000); }
-    catch {
-      if (groupAlive()) process.kill(-child.pid, 'SIGKILL');
-      await until(() => !groupAlive(), 5000);
-    }
+async function measure(size, hz) {
+  const data = join(dir, 'data-' + size);
+  const result = {size};
+  card.cases.push(result);
+  record('install', {size});
+  await withServer(data, async () => {
+    command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', 'install', plugin, '--yes'], {timeout: 90000});
+  });
+
+  record('seed', {size});
+  result.before = seed(data, size);
+  const {total, actions, display, marker, recent} = result.before;
+  if (total !== size || display !== size / 20 || actions !== size - display || marker || recent) {
+    throw new Error('incomplete seed');
   }
-  for (const n of ports) await port(n);
-  card.processesGone = true;
-  card.portsFree = true;
+
+  record('restart', {size});
+  await withServer(data, async server => {
+    checkPlugin();
+    record('warmup', {size});
+    await delay(60000);
+    record('idle', {size});
+    const from = cpuSample(server);
+    await delay(180000);
+    const to = cpuSample(server);
+    result.windowMs = Math.round(to.clock - from.clock);
+    result.cpuMs = (to.ticks - from.ticks) * 1000 / hz;
+    result.start = from.time;
+    result.end = to.time;
+    record('sample', {size, windowMs: result.windowMs, cpuMs: result.cpuMs});
+  });
+  // Read only after shutdown so buffered log records are included.
+  Object.assign(result, stalls(data, result.start, result.end));
+  result.after = inspect(data);
+  record('journal', {size, ...result.after});
 }
 
-function cli(...args) {
-  return command(process.execPath, [join(app, 'dist/bb.js'), 'plugin', ...args], 60000);
-}
-
-async function probe() {
-  card.stage = 'package';
-  command('npm', ['install', '--no-fund', '--no-audit', '--prefix', dir, 'bb-app@' + version], 90000);
-  card.packageVersion = JSON.parse(readFileSync(join(app, 'package.json'))).version;
-  ports.push(await port());
-  do { ports[1] = await port(); } while (ports[0] === ports[1]);
-  origin = 'http://' + host + ':' + ports[0];
-  env.BB_SERVER_URL = origin;
-  card.stage = 'start';
-  await start();
-
-  card.stage = 'local install';
-  const plugin = join(dir, 'probe');
+async function replay() {
+  record('release');
+  if (![pluginVersion, version].every(v => /^\d+\.\d+\.\d+$/.test(v))) throw new Error('invalid version');
+  const repo = {cwd: process.cwd()};
+  const ref = 'refs/tags/oxi-op/v' + pluginVersion;
+  if (!command('git', ['tag', '--list', ref.slice('refs/tags/'.length)], repo)) {
+    record('missing-release');
+    return;
+  }
+  card.commit = command('git', ['rev-parse', '--verify', ref + '^{commit}'], repo);
+  if (card.commit !== releases.get(pluginVersion)) throw new Error('unexpected release');
+  const archive = join(dir, 'plugin.tar');
+  command('git', ['archive', '--output=' + archive, card.commit + ':plugins/oxi-op'], repo);
   mkdirSync(plugin);
-  writeFileSync(join(plugin, 'package.json'), JSON.stringify({
-    name: 'bb-plugin-loop-probe', version: '0.1.0', type: 'module',
-    engines: {bb: '>=0.52.0', bbPluginSdk: '>=0.6.0'},
-    bb: {name: 'Loop probe', description: 'Synthetic diagnostics check', branding: {icon: 'Zap'}, server: './server.ts'},
-  }));
-  writeFileSync(join(plugin, 'server.ts'), `
-    export default function plugin(bb) {
-      bb.http.route('GET', '/measure', () => {
-        const start = Date.now();
-        const end = performance.now() + 1000;
-        while (performance.now() < end) {}
-        return Response.json({start, end: Date.now()});
-      });
-    }
-  `);
-  cli('install', plugin, '--yes');
-  card.stage = 'plugin list';
-  const row = JSON.parse(cli('list', '--json')).plugins.find(p => p.id === 'loop-probe');
-  card.pluginStatus = row?.status ?? 'absent';
-  if (!row?.enabled || row.status !== 'running') throw new Error('plugin not running');
+  command('tar', ['-xf', archive, '-C', plugin]);
+  if (JSON.parse(readFileSync(join(plugin, 'package.json'))).version !== pluginVersion) {
+    throw new Error('release manifest mismatch');
+  }
 
-  card.stage = 'stall';
-  const sample = await get('/api/v1/plugins/loop-probe/http/measure');
-  card.blockMs = sample.end - sample.start;
-  await until(() => {
-    const row = logRows().find(r => r.time >= sample.end && r.time <= sample.end + 6500 && r.maxDelayMs >= 900);
-    if (row) card.delayMs = row.maxDelayMs;
-    return row;
-  }, 11000);
-  card.versionAfter = (await get('/api/v1/system/version', 15000)).currentVersion;
-  if (card.versionAfter !== version || card.packageVersion !== version) throw new Error('version changed');
-  card.stage = 'complete';
-  card.status = 'PASS';
+  record('package');
+  command('npm', ['install', '--no-fund', '--no-audit', '--prefix', dir, 'bb-app@' + version], {timeout: 90000});
+  card.packageVersion = JSON.parse(readFileSync(join(app, 'package.json'))).version;
+  if (card.packageVersion !== version) throw new Error('package version mismatch');
+  record('plugin dependencies');
+  command('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: plugin, timeout: 90000});
+  const hz = Number(command('getconf', ['CLK_TCK']));
+  if (!Number.isSafeInteger(hz) || hz <= 0) throw new Error('unknown clock frequency');
+  for (const size of [15000, 60000]) await measure(size, hz);
+  record('complete');
 }
 
 try {
-  await probe();
+  await replay();
 } catch (error) {
-  card.failure = /^(command failed|deadline|launcher exited|HTTP \d+|wrong server version|plugin not running|unexpected bind|version changed)$/.test(error.message)
-    ? error.message : error.code ?? error.name;
+  card.failure = error.code ?? (error.message.length < 50 && /^[a-z_ ]+$/.test(error.message)
+    ? error.message : error.name);
 } finally {
-  try { await stop(); } catch { card.status = 'BLOCKED'; card.cleanupFailed = true; }
-  rmSync(dir, {recursive: true, force: true});
+  try {
+    rmSync(dir, {recursive: true, force: true, maxRetries: 2});
+  } catch {
+    card.status = 'BLOCKED';
+  }
   card.directoryRemoved = !existsSync(dir);
+  Object.assign(card, evaluate(card));
   mkdirSync('stand-results', {recursive: true});
+  writeFileSync('stand-results/events.jsonl', events.map(row => JSON.stringify(row)).join('\n') + '\n');
   writeFileSync('stand-results/card.json', JSON.stringify(card, null, 2));
   console.log(JSON.stringify(card));
-  process.exitCode = card.status === 'PASS' ? 0 : 2;
+  process.exitCode = {PASS: 0, FAIL: 1, BLOCKED: 2}[card.status];
 }
