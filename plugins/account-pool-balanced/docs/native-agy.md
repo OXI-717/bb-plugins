@@ -116,9 +116,9 @@ transaction. Once dispatched, an acquire or release runs to completion.
 - `release`: leaseId and exactly one of stopped=true or completed=true.
   Completion acknowledges an ACP response; stopped acknowledges process cleanup.
 
-A current Guard accepts an absolute local RPC deadline for active polls and
-spends the extra time only on direct host enrollment. VPN evidence still has
-the short Guard budget. An older Guard is used only after an exact
+Guard uses the remaining absolute RPC deadline for active polls, capped at
+7.5 seconds for both direct and VPN-required hosts. Older implementations
+may use a shorter budget. Pooler falls back to an older RPC only after an exact
 unknown-method response; each unconfirmed allow needs a fresh matching,
 active, connected host record. No launcher request or response fields change.
 
