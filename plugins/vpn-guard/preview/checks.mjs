@@ -1,0 +1,63 @@
+// The preview exposes its actual locale dictionary. Expectations use semantic
+// keys, not translations copied into the browser driver.
+export async function checks(page, scenario, check) {
+  const t = await page.evaluate(() => window.previewCopy);
+  check(await page.locator('html').getAttribute('data-theme') ===
+    (await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'),
+    'preview theme mismatch');
+  const main = page.getByRole('main');
+  const button = name => main.getByRole('button', {name, exact: true});
+  const visible = locator => locator.waitFor({state: 'visible'});
+  await visible(main.getByRole('heading', {name: t.title, exact: true}));
+  const machines = main.locator('.vg-current-machines');
+  if (scenario.expect === 'unavailable') {
+    await visible(main.getByRole('alert'));
+    await visible(main.getByText(t.statusUnavailable, {exact: true}));
+    check(await button(t.block).isDisabled(), 'block must be disabled');
+    check(await button(t.refresh).isEnabled(), 'refresh must be enabled');
+    // Include controls behind collapsed details; language is a local preference.
+    const mutations = main.locator('button:not(.vg-language),input[type=checkbox]')
+      .filter({hasNotText: t.refresh});
+    check(await mutations.count() >= 5, 'missing mutation controls');
+    check(await mutations.evaluateAll(nodes => nodes.every(node => node.matches(':disabled'))),
+      'enabled mutation on error');
+    return;
+  }
+  await visible(machines.getByRole('listitem').first());
+  check(await button(t.refresh).isEnabled(), 'refresh must be enabled');
+  if (scenario.params?.long) {
+    check((await machines.locator('li span').first().innerText()).length > 50, 'missing long name');
+  }
+  switch (scenario.expect) {
+    case 'connected':
+      await visible(machines.getByText(t.connected, {exact: true}));
+      await visible(button(t.block));
+      check(await button(t.block).isEnabled(), 'manual block must be enabled');
+      break;
+    case 'unknown':
+      await visible(machines.getByText(t.unknown, {exact: true}));
+      await visible(button(t.restorePlugins));
+      check(await button(t.restorePlugins).isDisabled(), 'unsafe recovery');
+      await button(t.restorePlugins).scrollIntoViewIfNeeded();
+      break;
+    case 'history':
+      await main.locator('summary').filter({hasText: t.stopped}).click();
+      await visible(main.getByText(t.threadUnavailable, {exact: true}));
+      await visible(button(t.resumeThread).nth(1));
+      check(await main.locator('.vg-stop-history > li').count() === 3, 'missing stops');
+      await main.locator('.vg-stop-history').scrollIntoViewIfNeeded();
+      break;
+    case 'events':
+      await main.locator('summary').filter({hasText: t.events}).click();
+      await visible(main.locator('.vg-events time').nth(2));
+      check(await main.locator('.vg-events p').count() === 3, 'missing events');
+      await main.locator('.vg-events').scrollIntoViewIfNeeded();
+      break;
+    case 'hostBlocked':
+      await visible(machines.getByText(t.hostBlocked, {exact: true}));
+      await visible(machines.getByText(t.hostNotBlocked, {exact: true}));
+      check(await machines.locator('button[aria-pressed=true]').count() === 1, 'host block scope');
+      break;
+    default: throw new Error('Missing scenario expectations');
+  }
+}

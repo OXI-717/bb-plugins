@@ -33,6 +33,18 @@ doc links once per workflow. Secrets scans all fetched history. The separate `Pl
 workflow runs Linux tests on PRs touching its script, tests or workflow, and on
 manual request.
 
+## Browser checks
+
+`ui-smoke` selects only registered previews. A pull request runs Chromium
+for UI and preview changes; changes under `scripts/ui-smoke/` select all
+registered previews without selecting unrelated package suites. A push to
+`main`, a release tag, or a manual CI run exercises all registered previews in
+Chromium and WebKit. CI calls only the browser matrix in Extended compatibility;
+the legacy jobs do not run on this call. The release gate requires success for
+every selected browser check. The separate Provider Icons tap test is unchanged.
+
+See the [preview runner](../scripts/ui-smoke/README.md) for local reproduction.
+
 ## Event rules
 
 | Event | Range and scope |

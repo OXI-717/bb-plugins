@@ -1,4 +1,5 @@
 import {guardFixture} from '../ui-fixture.js';
+import {statusSchema} from '../contract.js';
 
 const params=new URLSearchParams(location.search);
 const status=guardFixture();
@@ -25,6 +26,7 @@ if(scenario==='events'){
   {at:Date.now(),kind:'automation_failed',reason:'controller_unavailable'}];
 }
 if(params.has('long'))status.hosts[0]!.name='Demo machine with a deliberately long name for layout verification';
+statusSchema.parse(status);
 const rpc={async call(method:string,input?:any){
   if(scenario==='error'&&method==='status')throw new Error('Synthetic host unavailable');
   switch(method){

@@ -1,0 +1,26 @@
+{
+  "build": ["npm", "run", "preview:build"],
+  "directory": "preview",
+  "assets": ["index.html", "main.js", "main.css"],
+  "root": "#root",
+  "landmark": "main[lang=ru] h1",
+  "lang": "ru",
+  "screens": [
+    {"width": 390, "height": 844, "touch": true},
+    {"width": 1440, "height": 900, "touch": false}
+  ],
+  "themes": ["light", "dark"],
+  "canaries": [
+    {"name": "__canary_throw", "failure": "pageerror"},
+    {"name": "__canary_overflow", "failure": "overflow"}
+  ],
+  "scenarios": [
+    {"name": "default", "expect": "connected"},
+    {"name": "unknown", "expect": "unknown"},
+    {"name": "error", "expect": "unavailable"},
+    {"name": "stops", "expect": "history", "params": {"long": "1"}},
+    {"name": "events", "expect": "events"},
+    {"name": "host-block", "expect": "hostBlocked"},
+    {"name": "long", "expect": "connected", "params": {"long": "1"}}
+  ]
+}

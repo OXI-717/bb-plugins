@@ -18,6 +18,20 @@ def linux_rows(result):
 
 
 class PlanTests(unittest.TestCase):
+    def test_browser_scope_is_independent_of_full_package_checks(self):
+        guard = 'plugins/vpn-guard/'
+        for path in ('app.tsx', 'app.css', 'copy.ts', 'event-copy.ts', 'stopped-threads.tsx',
+                     'thread-title-reader.ts', 'status-requests.ts', 'preview/sdk.ts', 'ui-fixture.ts'):
+            with self.subTest(path=path):
+                self.assertEqual(plan([guard + path])['ui_smoke'], ['vpn-guard'])
+        for path in ('server.ts', 'README.md', 'app.test.tsx', 'package.json'):
+            self.assertEqual(plan([guard + path], full=True)['ui_smoke'], [])
+        self.assertEqual(plan(['plugins/oxi-op/app.tsx', '.github/workflows/ci.yml'])['ui_smoke'], [])
+        runner = plan(['scripts/ui-smoke/run.mjs'])
+        self.assertIn('vpn-guard', runner['ui_smoke'])
+        self.assertFalse(active_rows(runner))
+        self.assertFalse(runner['cursor'] or runner['upgrade'] or runner['provider_icons'])
+
     def test_cursor_suite_is_independent_of_upgrade_rehearsal(self):
         self.assertFalse(plan(['plugins/account-pool-balanced/app.tsx']).get('cursor'))
         for path in ('scripts/test_cursor_route.py',
@@ -236,11 +250,18 @@ class ReleaseGateTests(unittest.TestCase):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in [
             'plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script',
-            'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons']}
+            'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
         outputs = dict(check='true', upgrade='true', op='true', archive='false',
-                       cursor='false', provider_icons='false')
+                       cursor='false', provider_icons='false', ui_smoke='[]')
         needs['plan']['outputs'] = outputs
         validate(needs)
+        validate({**needs, 'ui-smoke': {'result': 'skipped'}})
+        for value in ('', 'null', 'true', '["../bad"]', '[1]'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate({**needs, 'plan': {'result': 'success', 'outputs': {**outputs, 'ui_smoke': value}}})
+        for result in ('cancelled', 'failure'):
+            with self.assertRaises(ValueError):
+                validate({**needs, 'ui-smoke': {'result': result}})
         for name in ('check', 'upgrade-script', 'oxi-op'):
             for bad in ('skipped', 'failure', 'cancelled'):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
@@ -254,12 +275,13 @@ class ReleaseGateTests(unittest.TestCase):
     def test_selected_skips_fail_and_unselected_skips_pass(self):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in ['plan', 'public-hygiene', 'secrets', 'session-tree',
-                 'check', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons']}
-        needs['plan']['outputs'] = dict(check='true', upgrade='true', archive='false', op='false', cursor='true', provider_icons='true')
+                 'check', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
+        needs['plan']['outputs'] = dict(check='true', upgrade='true', archive='false', op='false', cursor='true',
+                                        provider_icons='true', ui_smoke='["vpn-guard"]')
         needs['auto-archive']['result'] = 'skipped'
         needs['oxi-op']['result'] = 'skipped'
         validate(needs)
-        for name in ['plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script', 'cursor-gateway', 'provider-icons']:
+        for name in ['plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script', 'cursor-gateway', 'provider-icons', 'ui-smoke']:
             with self.subTest(name=name):
                 original = needs[name]['result']
                 for bad in ['skipped', 'cancelled', 'failure']:
@@ -364,7 +386,24 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn('  workflow_dispatch:', workflow)
         self.assertIn('steps.select.outputs.cursor', critical)
         self.assertIn('release-gate:\n    if: always()', critical)
-        self.assertIn('session-tree, cursor-gateway, provider-icons]', critical)
+        self.assertIn('session-tree, cursor-gateway, provider-icons, ui-smoke]', critical)
+
+    def test_browser_call_does_not_duplicate_the_extended_suite(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        critical = (workflows / 'ci.yml').read_text()
+        call = critical.split('\n  ui-smoke:\n')[1].split('\n\n')[0]
+        self.assertIn("if: needs.plan.outputs.ui_smoke != '[]'", call)
+        self.assertIn('uses: ./.github/workflows/ci-extended.yml', call)
+        self.assertIn('ui_plugins: ${{ needs.plan.outputs.ui_smoke }}', call)
+        old, browser = (workflows / 'ci-extended.yml').read_text().split('\n  browser:\n')
+        jobs = old.split('\njobs:\n')[1]
+        for job in re.split(r'^  [\w-]+:\n', jobs, flags=re.MULTILINE)[1:]:
+            self.assertTrue(job.startswith("    if: inputs.ui_plugins == ''\n"))
+        self.assertIn("if: inputs.ui_plugins != ''", browser)
+        self.assertIn('timeout-minutes: 2', browser)
+        self.assertIn("""github.event_name == 'pull_request' && '["chromium"]' || '["chromium","webkit"]'""", browser)
+        self.assertIn('run: node scripts/ui-smoke/run.mjs', browser)
+        self.assertNotIn('continue-on-error', browser)
 
     def assert_gateway_suite(self, workflow, job):
         self.assertEqual(workflow.count('test_cursor_route.py'), 1)
@@ -386,7 +425,8 @@ class WorkflowContractTests(unittest.TestCase):
                     self.assertNotIn('macos-latest', job)
                     self.assertIn("    needs: plan\n    if: needs.plan.outputs.cursor == 'true'\n", job)
                 else:
-                    self.assertNotIn('    if:', job)
+                    self.assertEqual(re.findall(r'^\s*if: (.*)$', job, re.MULTILINE),
+                                     ["inputs.ui_plugins == ''"])
 
     def test_cursor_mac_runs_on_manual_dispatch(self):
         path = Path(__file__).resolve().parent.parent / '.github/workflows/cursor-macos.yml'
@@ -505,6 +545,7 @@ class CliTests(unittest.TestCase):
                         (line.split('=', 1) for line in output.read_text().splitlines())}
 
             result = event('pull_request')
+            self.assertEqual(result['ui_smoke'], [])
             self.assertTrue(result['upgrade_mac'])
             self.assertFalse(result['cursor'])
             self.assertEqual(len(active_rows(result)), 2)
@@ -512,10 +553,12 @@ class CliTests(unittest.TestCase):
             git('tag', 'account-pool-balanced/v0.0.1', base)
             git('tag', 'account-pool-balanced/v0.0.2')
             result = event('push', 'refs/tags/account-pool-balanced/v0.0.2')
+            self.assertIn('vpn-guard', result['ui_smoke'])
             self.assertEqual(len(active_rows(result)), 2)
             self.assertEqual(len(result['matrix']['include']), 4)
 
             main = 'refs/heads/main'
+            self.assertIn('vpn-guard', event('push', main, base)['ui_smoke'])
             self.assertFalse(event('push', main, base)['cursor'])
             result = event('push', main, '0' * 40)
             self.assertEqual(len(active_rows(result)), 14)

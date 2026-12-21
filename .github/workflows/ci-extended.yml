@@ -4,16 +4,24 @@ on:
   push:
     branches: [release/account-pool-0.4.x]
   workflow_dispatch:
+  # CI calls only the browser matrix. Keep the legacy compatibility suite
+  # confined to its own branch and standalone dispatches.
+  workflow_call:
+    inputs:
+      ui_plugins:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: extended-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   public-hygiene:
+    if: inputs.ui_plugins == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,6 +43,7 @@ jobs:
         run: python3 scripts/check_doc_refs.py
 
   check:
+    if: inputs.ui_plugins == ''
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +89,7 @@ jobs:
         run: git diff --exit-code
 
   upgrade-script:
+    if: inputs.ui_plugins == ''
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +114,7 @@ jobs:
         run: python3 -m unittest discover -s plugins/account-pool-balanced/scripts -p test_claude_host_doctor.py -v
 
   cursor-gateway:
+    if: inputs.ui_plugins == ''
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +130,7 @@ jobs:
         run: python3 -m unittest discover -s scripts -p test_cursor_route.py -v
 
   secrets:
+    if: inputs.ui_plugins == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -135,6 +147,7 @@ jobs:
         run: /tmp/gitleaks-bin/gitleaks git --redact --no-banner --log-opts='--all' .
 
   auto-archive:
+    if: inputs.ui_plugins == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -155,6 +168,7 @@ jobs:
       - run: git diff --exit-code
 
   oxi-op:
+    if: inputs.ui_plugins == ''
     strategy:
       fail-fast: false
       matrix:
@@ -177,3 +191,58 @@ jobs:
       - run: npm exec --yes --package=bb-app@0.48.1 -- bb plugin build .
         working-directory: plugins/oxi-op
       - run: git diff --exit-code
+
+  browser:
+    if: inputs.ui_plugins != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(inputs.ui_plugins || '[]') }}
+        engine: ${{ fromJSON(github.event_name == 'pull_request' && '["chromium"]' || '["chromium","webkit"]') }}
+    steps:
+      - name: Start timer
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            scripts/ui-smoke/package-lock.json
+            plugins/${{ matrix.plugin }}/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ui-${{ runner.os }}-${{ runner.arch }}-${{ matrix.engine }}-${{ hashFiles('scripts/ui-smoke/package-lock.json') }}
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+        working-directory: scripts/ui-smoke
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+        working-directory: plugins/${{ matrix.plugin }}
+      - name: Install browser on the runner
+        working-directory: scripts/ui-smoke
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          if [ "$ENGINE" = chromium ]; then
+            ./node_modules/.bin/playwright install --only-shell chromium
+          else
+            ./node_modules/.bin/playwright install --with-deps webkit
+          fi
+      - name: Exercise the synthetic preview
+        env:
+          PLUGIN: ${{ matrix.plugin }}
+          ENGINE: ${{ matrix.engine }}
+        run: node scripts/ui-smoke/run.mjs "$PLUGIN" --engine "$ENGINE" --receipts "$RUNNER_TEMP/ui"
+      - name: Browser wall time
+        if: always()
+        run: echo "UI smoke elapsed $(( $(date +%s) - STARTED )) seconds" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-${{ matrix.plugin }}-${{ matrix.engine }}
+          path: ${{ runner.temp }}/ui/card.json
+          if-no-files-found: error
