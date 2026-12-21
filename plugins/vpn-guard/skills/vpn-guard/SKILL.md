@@ -1,6 +1,6 @@
 ---
 name: vpn-guard
-summary: Inspect and manage selected-machine VPN Guard admission.
+description: Inspect and manage selected-machine VPN Guard admission.
 ---
 
 Use `bb vpn-guard status --json` to inspect mode, selected machines, VPN decisions,

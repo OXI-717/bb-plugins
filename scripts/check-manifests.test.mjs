@@ -1,11 +1,45 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, join } from 'node:path';
+import { resolve, join, basename, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const checker = resolve('scripts/check-manifests.mjs');
+test('all injected skills have valid BB frontmatter', () => {
+  const files = globSync('plugins/*/skills/*/SKILL.md');
+  assert.ok(files.length, 'no skill files found');
+  const headers = files.map(file => {
+    const header = /^\s*---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(readFileSync(file, 'utf8'));
+    assert.ok(header, `${file}: missing frontmatter delimiters`);
+    return header[1];
+  });
+  // The manifest job runs before npm install. Use the runner's standard Ruby YAML parser.
+  const parsed = spawnSync('ruby', ['-ryaml', '-rjson', '-e', `
+    puts JSON.generate(JSON.parse(STDIN.read).map do |header|
+      # Unlike BB, Psych silently overwrites duplicate mapping keys.
+      root = YAML.parse(header)&.root
+      next unless root.is_a?(Psych::Nodes::Mapping)
+      keys = root.children.each_slice(2).map { |key, _| key.value }
+      YAML.safe_load(header) if keys.uniq == keys
+    rescue Psych::Exception
+      nil
+    end)
+  `],
+    { input: JSON.stringify(headers), encoding: 'utf8', timeout: 10000 });
+  assert.equal(parsed.status, 0, parsed.error?.message ?? 'invalid skill YAML');
+  const metadata = JSON.parse(parsed.stdout);
+  for (const [index, file] of files.entries()) {
+    assert.ok(metadata[index], `${file}: invalid YAML mapping or duplicate keys`);
+    const { name, description } = metadata[index];
+    assert.equal(typeof name, 'string', `${file}: missing name`);
+    assert.match(name.trim(), /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u, file);
+    assert.equal(name.trim(), basename(dirname(file)), `${file}: skill directory mismatch`);
+    assert.equal(typeof description, 'string', `${file}: missing description`);
+    assert.ok(description.trim().length > 0 && description.trim().length <= 1024, `${file}: invalid description`);
+  }
+});
+
 function check(mutate = () => {}, env = {}) {
   const root = mkdtempSync(join(tmpdir(), 'oxi-manifest-test-'));
   try {
