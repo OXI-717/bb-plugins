@@ -1166,6 +1166,28 @@ describe("Account Pool settings", () => {
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'agyLogin.cancel',input:{sessionId:'synthetic-session'}}));
   });
 
+  it("shows Devin daily and weekly usage and remaining percentages on the row and card", async () => {
+    const observedAt = Date.now();
+    const slot = render([account({
+      provider: "devin", kind: "api-key", label: "Devin fixture", email: null,
+      observedAt, fiveHourUtilization: null, status: "exhausted", eligible: false,
+      weeklySpending: { mode: "pool", ceiling: 0.98, utilization: 1, resetAt: observedAt + 86400000, nextChangeAt: null },
+      limitWindows: [
+        { slot: "primary", source: "usage", observedAt, status: null, utilization: 0.73, windowMinutes: 1440, resetAt: observedAt + 3600000 },
+        { slot: "secondary", source: "usage", observedAt, status: null, utilization: 1, windowMinutes: 10080, resetAt: observedAt + 86400000 },
+      ],
+    })]);
+    const button = await slot.findByRole("button", { name: "Открыть Email не указан" });
+    for (const text of ["1Д", "7Д", "73%", "Осталось 27%", "Осталось 0%"])
+      expect(within(button).getByText(text)).toBeTruthy();
+    expect(button.textContent).not.toContain("5Ч");
+    fireEvent.click(button);
+    const card = await slot.findByRole("region", { name: "Email не указан" });
+    for (const text of ["1 дн", "Неделя", "73% · осталось 27%", "100% · осталось 0%"])
+      expect(card.textContent).toContain(text);
+    expect(card.textContent).not.toContain("5 часов");
+  });
+
   it("adds a Devin PAT from its card without offering Codex login", async () => {
     const slot = render([], { "account.add": () => account({ provider: "devin" }) });
     await slot.findByRole("switch", {name:"Направлять треды Antigravity"});

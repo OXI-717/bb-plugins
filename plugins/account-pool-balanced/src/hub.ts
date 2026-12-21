@@ -44,7 +44,7 @@ import {
   DEFAULT_CODEX_USAGE_URL,
 } from "./codex-adapter.js";
 import { CURSOR_PROXIED_PATHS, createCursorAdapter } from "./cursor-adapter.js";
-import { createDevinAdapter } from "./devin-adapter.js";
+import { createDevinAdapter, invalidateDevinUsage } from "./devin-adapter.js";
 import { createGrokAdapter } from "./grok-adapter.js";
 import { createKimiAdapter } from "./kimi-adapter.js";
 import {
@@ -396,8 +396,12 @@ export class AccountPoolHub {
     const admit = route.assigned ? undefined : beforeSend;
     const observe = (send: () => Promise<Response>) =>
       this.catalogs.observe(account.id, admit ? admit(send) : send());
-    return (input, init) => this.networkFlights.fetch(account.provider, input, init, false,
-      account.provider === 'codex' ? observe : admit, undefined, route.fetch(this.requiresIpv4(account.provider), beforeSend));
+    return (input, init) => {
+      const transport = route.fetch(this.requiresIpv4(account.provider), beforeSend);
+      if (account.provider === "devin" && route.assigned && !transport) throw new EgressUnavailable();
+      return this.networkFlights.fetch(account.provider, input, init, false,
+        account.provider === 'codex' ? observe : admit, undefined, transport);
+    };
   }
 
   private assertClientCredential(credential: string | null, scope?: ClientAccountScope): void {
@@ -571,6 +575,21 @@ export class AccountPoolHub {
     return this.options.affinity.observation(JSON.stringify([provider, projectId === null ? hostId : JSON.stringify([hostId, projectId]), `session:${sessionId}`]));
   }
 
+  async assertUsageAllowed(account: Pick<Account, "provider" | "id">): Promise<void> {
+    try {
+      await this.assertNetworkAllowed(account.provider);
+    } catch (error) {
+      this.usagePreflightFailed(account);
+      throw error;
+    }
+  }
+
+  private usagePreflightFailed(account: Pick<Account, "provider" | "id">) {
+    if (account.provider !== "devin") return;
+    invalidateDevinUsage(this.options.quotas, account.id);
+    this.quotaCollection.set(account.id, "error");
+  }
+
   async refreshUsage(accountId?: string, force = false, reportErrors = false): Promise<void> {
     if(this.options.maintenance?.status().lease){if(reportErrors)this.options.maintenance.assertAllowed();return;}
     const allAccounts = await this.options.accounts.list();
@@ -660,8 +679,11 @@ export class AccountPoolHub {
     };
     const policy = backgroundCursor ? cursorPolicy() : undefined;
     if (!backgroundCursor) {
-      await this.assertNetworkAllowed(account.provider);
-      route = await this.acquireRoute(account);
+      await this.assertUsageAllowed(account);
+      route = await this.acquireRoute(account).catch(error => {
+        this.usagePreflightFailed(account);
+        throw error;
+      });
     }
     if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) {
       if (force) throw new Error("Аккаунт занят запросом. Повторите обновление квот после его завершения.");
@@ -871,12 +893,17 @@ export class AccountPoolHub {
       accounts: accounts.map((account) => {
         const quota = this.options.quotas.get(account.id);
         const { accountId: _accountId, ...quotaFields } = quota;
+        if (account.provider === "devin") {
+          quotaFields.limitWindows = quota.observedAt === null ? [] :
+            quota.limitWindows.filter(window => window.resetAt !== null && window.resetAt > now);
+          quotaFields.observedAt = quotaFields.limitWindows[0]?.observedAt ?? null;
+        }
         const quotaCollection = this.quotaCollection.get(account.id);
         const member = budgetAccount(account, settings);
         const budget = currentWeeklyBudget(member, quota, now);
         const limits = policyThresholds(account, settings, quota, now);
         const limit = capLimit(member, quota, now, workWeek);
-        const weekly = observedWeek(quota, now);
+        const weekly = observedWeek(quotaFields, now);
         const ceiling = budget?.ceiling ?? Math.min(limits.weekly, limit ?? 1);
         return {
           ...account,
@@ -3010,7 +3037,7 @@ export function createHub(options: {
         usageUrl: options.cursorUsageUrl ?? DEFAULT_CURSOR_USAGE_URL,
       }),
     ],
-    ["devin", createDevinAdapter()],
+    ["devin", createDevinAdapter(() => options.getSettings().devinUpstreamBaseUrl)],
     ["grok", createGrokAdapter()],
   ]);
   return new AccountPoolHub({

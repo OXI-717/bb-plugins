@@ -45,7 +45,7 @@ describe("pooled providers on the usage surface", () => {
       "opencode-go": "acp-opencode-go",
       neuraldeep: "acp-opencode-neuraldeep",
       cursor: "acp-oxi-cursor",
-      devin: "acp-devin",
+      devin: "acp-oxi-devin-pool",
       grok: "acp-grok",
     });
     expect(new Set(Object.values(USAGE_PROVIDER_IDS)).size).toBe(
@@ -73,7 +73,7 @@ describe("compact Account Pooler usage inventory", () => {
     const disabled = { ...exhausted, id: "off", label: "off@example.test", email: "off@example.test", enabled: false, status: "disabled" };
     const hub = {
       status: vi.fn(async () => ({ accounts: [exhausted, failed, disabled] })),
-      assertNetworkAllowed: vi.fn(async () => {}),
+      assertUsageAllowed: vi.fn(async () => {}),
       refreshUsage: vi.fn(async () => {}),
     };
     const register = vi.fn();
@@ -115,7 +115,7 @@ describe("compact Account Pooler usage inventory", () => {
   it.each([false, true])("rejects a stale ID without collecting quota (refresh=%s)", async (refresh) => {
     const { disabled, hub, fetch } = fixture();
     await expect(fetch({ resourceId: disabled.id, refresh })).rejects.toThrow("Usage resource no longer exists.");
-    expect(hub.assertNetworkAllowed).not.toHaveBeenCalled();
+    expect(hub.assertUsageAllowed).not.toHaveBeenCalled();
     expect(hub.refreshUsage).not.toHaveBeenCalled();
   });
 

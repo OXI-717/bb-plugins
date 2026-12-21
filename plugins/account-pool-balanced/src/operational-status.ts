@@ -5,18 +5,20 @@ import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
 import type {NativeSessions} from './native-sessions.js';
 import type {AccountStore, QuotaStore} from './store.js';
 
-const durations = [300, 10_080, 43_200] as const;
+const durations = [300, 1440, 10_080, 43_200] as const;
 type Duration = typeof durations[number];
 type Window = {windowMinutes: Duration; remainingPercent: number; resetAt: number | null; observedAt: number};
 
 function standardWindows(provider: PoolProvider, quota: AccountQuota, at: number) {
+  if (provider === "devin" && quota.observedAt === null) return [];
   const windows = new Map<Duration, Window>();
   const add = (windowMinutes: number | null, remainingPercent: number | null, resetAt: number | null, observedAt: number | null) => {
+    if (windowMinutes === 1440 && provider !== "devin") return;
     const duration = durations.find(value=>value===windowMinutes);
     if (duration===undefined || remainingPercent===null || !Number.isFinite(remainingPercent) ||
         remainingPercent<0 || remainingPercent>100 || observedAt===null || observedAt<=0 || observedAt>at ||
         (resetAt!==null && resetAt<=at) || (windows.get(duration)?.observedAt??0)>observedAt) return;
-    windows.set(duration,{windowMinutes:duration,remainingPercent,resetAt,observedAt});
+    windows.set(duration,{windowMinutes:duration,remainingPercent: provider === "devin" ? Math.round(remainingPercent) : remainingPercent,resetAt,observedAt});
   };
   const remaining = (used: number | null) => used===null ? null : (1-used)*100;
   // Kimi's legacy short slot can be any rolling duration. Cursor's long slot is its billing cycle.

@@ -1,8 +1,9 @@
 import { poolErrorResponse } from "./pool-errors.js";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import type { AccountSecret } from "./contracts.js";
-import type { ProviderAdapter } from "./provider-adapter.js";
+import { devinWindows, readDevinStatus } from "./devin-usage.js";
+import { DEFAULT_ACCOUNT_POOL_CONFIG } from "./contracts.js";
+import type { AdapterUsageContext, ProviderAdapter } from "./provider-adapter.js";
 import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
 import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
 
@@ -18,8 +19,9 @@ export function devinMachineToken(headers: Headers): string | null {
 }
 // Devin Local CLI uses Connect RPCs. Keep this list narrow so a new CLI endpoint
 // cannot silently become an unaudited proxy route.
+const USER_STATUS = "exa.seat_management_pb.SeatManagementService/GetUserStatus";
 export const DEVIN_PROXIED_PATHS = [
-  "exa.seat_management_pb.SeatManagementService/GetUserStatus",
+  USER_STATUS,
   "exa.seat_management_pb.SeatManagementService/GetCliTeamSettings",
   "exa.api_server_pb.ApiServerService/GetCliModelConfigs",
   "exa.api_server_pb.ApiServerService/GetAccountManagedPlugins",
@@ -144,7 +146,42 @@ export function rewriteDevinBody(body: Uint8Array, contentType: string, key: str
   return concat(frames);
 }
 
-export function createDevinAdapter(): ProviderAdapter {
+// Keep the last limits for admission until reset, but withdraw the observation
+// from every reporting surface, including after a restart.
+export function invalidateDevinUsage(quotas: AdapterUsageContext["quotas"], id: string) {
+  const previous = quotas.get(id);
+  if (previous.observedAt !== null) quotas.put({ ...previous, observedAt: null });
+}
+
+async function fetchStatus(context: AdapterUsageContext, baseUrl: () => string, signal: AbortSignal) {
+  let response: Response;
+  try {
+    const secret = await context.freshSecret();
+    if (secret.kind !== "api-key" || !secret.apiKey) throw new Error("Missing Devin PAT.");
+    const key = new TextEncoder().encode(secret.apiKey);
+    const metadata = concat([Uint8Array.of(26), varint(key.length), key]);
+    const body = concat([Uint8Array.of(10), varint(metadata.length), metadata]);
+    const base = baseUrl();
+    const url = new URL(USER_STATUS, base.endsWith("/") ? base : base + "/");
+    signal.throwIfAborted();
+    response = await context.fetch(url, {
+      method: "POST", redirect: "error", signal, body: Buffer.from(body),
+      headers: {
+        "content-type": "application/proto",
+        "connect-protocol-version": "1",
+        authorization: `Basic ${secret.apiKey}`,
+      },
+    });
+  } catch {
+    // Transport and credential errors can include the request or local details.
+    throw new Error("Devin quota request failed.");
+  }
+  return readDevinStatus(response, signal);
+}
+
+export function createDevinAdapter(
+  baseUrl = () => DEFAULT_ACCOUNT_POOL_CONFIG.devinUpstreamBaseUrl,
+): ProviderAdapter {
   return {
     provider: "devin",
     upstreamName: "Devin",
@@ -175,10 +212,34 @@ export function createDevinAdapter(): ProviderAdapter {
       headers.set("authorization", `Basic ${secret.apiKey}`);
       return headers;
     },
-    quotaFromHeaders,
+    quotaFromHeaders(id, headers, previous, family, now) {
+      // Only GetUserStatus can establish freshness for the subscription windows.
+      return { ...quotaFromHeaders(id, headers, previous, family, now), observedAt: previous.observedAt };
+    },
     isQuotaRejection,
     async refreshSecret(context) { return { secret: context.secret, refreshed: false }; },
-    async refreshUsage() {},
+    refreshesApiKeyUsage: true,
+    async refreshUsage(context) {
+      const controller = new AbortController();
+      const timeout = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(new Error("Devin quota request timed out.")), { once: true });
+      });
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const bytes = await Promise.race([fetchStatus(context, baseUrl, controller.signal), timeout]);
+        const windows = devinWindows(bytes, context.now());
+        context.quotas.put({
+          ...context.quotas.get(context.account.id),
+          limitWindows: windows, observedAt: windows[0]?.observedAt ?? null,
+        });
+        return windows.length ? "observed" : "no-data";
+      } catch (error) {
+        invalidateDevinUsage(context.quotas, context.account.id);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     errorResponse(status, message, headers, request) {
       return poolErrorResponse("devin", status, message, headers, request);
     },
