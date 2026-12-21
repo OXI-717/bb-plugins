@@ -1,3 +1,4 @@
+import { CatalogTrace } from './catalog-diagnostics.js';
 import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -2445,4 +2446,45 @@ it('keeps upstream denials distinct from project policy and discards arbitrary h
   expect((await f.get()).status).toBe(403);
   expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure:'upstream'});
   expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain('opaque');
+});
+
+it('holds gzip capacity until compression settles even after readers disconnect', async () => {
+  const finishes: Array<() => void> = [];
+  let busyProbe = false;
+  const encode = vi.fn(() => new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+    if (busyProbe) return resolve(new Uint8Array(4));
+    const fail = finishes.length === 0;
+    finishes.push(() => fail ? reject(Error('compression failed')) : resolve(new Uint8Array(4)));
+  }));
+  const cache = new CodexModels(Date.now, encode);
+  const wire = JSON.stringify({models:[{...modelInfo('large'),base_instructions:'x'.repeat(40_000)}]});
+  const read = (key:string) => {
+    const reader = new AbortController();
+    const result = cache.read('account', key, reader.signal, new AbortController(), new CatalogTrace(Date.now()),
+      async () => new Response(wire,{headers:{'content-type':'application/json'}}), true);
+    return {reader, ...result};
+  };
+  const abandoned = [read('first'), read('second')];
+  try {
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(2));
+    for (const {reader} of abandoned) reader.abort();
+    busyProbe = true;
+    const busy = read('third');
+    try {
+      expect(await (await busy.response).text()).toBe(wire);
+      expect(encode).toHaveBeenCalledTimes(2);
+    } finally { busy.close(); busyProbe = false; }
+  } finally {
+    for (const finish of finishes) finish();
+    await Promise.all(abandoned.map(r => r.response));
+    for (const r of abandoned) r.close();
+  }
+  const recovered = [read('fourth'), read('fifth')];
+  try {
+    await vi.waitFor(() => expect(encode).toHaveBeenCalledTimes(4));
+  } finally {
+    for (const finish of finishes.slice(2)) finish();
+    await Promise.all(recovered.map(r => r.response));
+    for (const r of recovered) r.close();
+  }
 });

@@ -13,6 +13,8 @@ const BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 5_000;
 const TTL_MS = 30_000;
 const compress = promisify(gzip);
+const MAX_COMPRESSIONS = 2;
+const gzipCatalog = async (body: Uint8Array) => new Uint8Array(await compress(body, {level: 1}));
 
 export function acceptsCatalogGzip(headers: Headers): boolean {
   if (/\bno-transform\b/i.test(headers.get('cache-control') ?? '')) return false;
@@ -188,7 +190,17 @@ export class CodexModels {
   private readonly delivering = new Set<Entry>();
   // Throttle only the identical failed lookup. No error body or stale catalog is retained.
   private readonly pauses = new Map<string, number>();
-  constructor(private readonly now: () => number) {}
+  private compressions = 0;
+  constructor(private readonly now: () => number, private readonly encode = gzipCatalog) {}
+
+  // A reader may disappear before native compression finishes. Charge the job
+  // until completion, independently of admission slots and cache eviction.
+  private async compressBody(body: Uint8Array) {
+    this.compressions++;
+    try { return await this.encode(body); }
+    catch { return null; }
+    finally { this.compressions--; }
+  }
 
   // Observe headers before a subsequent Guard read or adapter retry can mask a denial.
   async observe(accountId: string, operation: Promise<Response>): Promise<Response> {
@@ -289,9 +301,9 @@ export class CodexModels {
       let body = value.body;
       if (body && value.compressible) {
         headers.set('vary', 'Accept-Encoding');
-        if (allowGzip) {
+        if (!closed && allowGzip && (value.compressed || this.compressions < MAX_COMPRESSIONS)) {
           // Share the asynchronous compression, never the reader's encoding choice.
-          value.compressed ??= compress(body, {level: 1}).then(b => new Uint8Array(b), () => null);
+          value.compressed ??= this.compressBody(body);
           const compressed = await value.compressed;
           if (compressed && compressed.length < body.length) {
             trace.gzip = true;

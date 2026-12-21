@@ -143,6 +143,8 @@ The cache stores body bytes and reconstructs fresh responses with JSON
 content type and `Cache-Control: no-store`. Upstream cookies, request IDs
 and quota headers are never replayed. Clients offering gzip can receive a
 compressed catalog from 32 KiB up, including on an uncacheable fill.
+Each hub runs at most two compression jobs. Disconnects do not free a job
+slot until compression finishes. Under contention new fills use plain JSON.
 No-transform and the individual reader's encoding preference are respected.
 
 A private digest separates client credentials, issuance and policy revisions,
