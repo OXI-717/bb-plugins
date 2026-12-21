@@ -124,16 +124,96 @@ it('aborts an in-flight active poll on a new manual block and ignores its later 
   }finally{await dispose(s);}
 });
 
-it('keeps VPN evidence within the short budget for active polls and rejects other RPC callers',async()=>{
+const vpnPoll=(s:Awaited<ReturnType<typeof setup>>,ms=7500,experimental_signal?:AbortSignal)=>{
+  const context={...poolCaller,experimental_signal};
+  return s.handlers.networkDecisionV4Poll({hostId:hosts[0],provider:'agy',checkId:checkIds[0]!,deadlineAt:Date.now()+ms},context);
+};
+
+it('allows a VPN poll after slow policy and evidence reads within one deadline',async()=>{
   vi.useFakeTimers();
   const s=await setup();
   try{
-    const request={hostId:hosts[0],provider:'agy' as const,checkId:checkIds[0]!,deadlineAt:Date.now()+7500};
+    s.fake.harness.sdk.stub('plugins.callRpc',async()=>{
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      return pool as never;
+    });
+    s.read.mockImplementationOnce(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,4200));
+      return verifiedHostResult('connected');
+    });
+    const answer=vpnPoll(s);
+    await vi.advanceTimersByTimeAsync(7200);
+    await expect(answer).resolves.toMatchObject({allowed:true,reason:'connected',hostConfirmed:true,
+      timings:{totalMs:7200,poolPolicyMs:3000,readStateRpcMs:4200}});
+  }finally{await dispose(s);}
+});
+
+it.each(['no_route','no_core','probe_failed','manual_block','pool_policy_denied','pool_policy_unavailable'] as const)(
+  'returns %s immediately on a VPN poll',async reason=>{
+    vi.useFakeTimers();
+    const s=await setup();
+    try{
+      if(reason==='manual_block')await s.rpc('setHostManualBlock',{hostId:hosts[0],blocked:true});
+      else if(reason.startsWith('pool_policy'))s.fake.harness.sdk.stub('plugins.callRpc',async()=>{
+        if(reason==='pool_policy_unavailable')throw Error('offline');
+        return {...pool,vpnGuardEnabled:false} as never;
+      });
+      else s.read.mockResolvedValueOnce({state:'disconnected',evidence:{state:'disconnected',reason,
+        assurance:'unverified',updatedAt:Date.now(),probeAt:Date.now(),failedProbeAt:Date.now()}});
+      const answer=await vpnPoll(s);
+      expect(answer).toMatchObject({allowed:false,temporary:reason==='pool_policy_unavailable',reason,timings:{totalMs:0}});
+      if(reason.startsWith('pool_policy')){
+        expect(answer).not.toHaveProperty('hostConfirmed');
+        expect(s.get).not.toHaveBeenCalled();
+        expect(s.read).not.toHaveBeenCalled();
+      }
+    }finally{await dispose(s);}
+  });
+
+it.each([0,3200])('respects %i ms remaining on a VPN poll',async ms=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try{
+    s.read.mockImplementationOnce(()=>new Promise(()=>{}));
+    const pending=vpnPoll(s,ms);
+    await vi.advanceTimersByTimeAsync(ms);
+    await expect(pending).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout',timings:{totalMs:ms}});
+    if(!ms)expect(s.read).not.toHaveBeenCalled();
+  }finally{await dispose(s);}
+});
+
+it.each(['caller','policy'])('aborts pending VPN evidence on %s interruption',async source=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try{
+    const caller=new AbortController();
+    const gate=deferred<HostRead>();
+    s.read.mockImplementationOnce(()=>gate.promise);
+    const pending=vpnPoll(s,7500,caller.signal);
+    await vi.advanceTimersByTimeAsync(3100);
+    const signal=s.read.mock.calls[0]?.[0].signal;
+    expect(signal?.aborted).toBe(false);
+    if(source==='caller')caller.abort();
+    else await s.rpc('setHostManualBlock',{hostId:hosts[0],blocked:true});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(true);
+    gate.resolve(verifiedHostResult('connected'));
+    const answer=await pending;
+    expect(answer).toMatchObject({allowed:false,temporary:source==='caller',reason:source==='caller'?'cancelled':'manual_block'});
+    expect(answer).not.toHaveProperty('hostConfirmed');
+  }finally{await dispose(s);}
+});
+
+it('caps VPN evidence at 7.5 seconds for active polls and rejects other RPC callers',async()=>{
+  vi.useFakeTimers();
+  const s=await setup();
+  try{
+    const request={hostId:hosts[0],provider:'agy' as const,checkId:checkIds[0]!,deadlineAt:Date.now()+12000};
     await expect(s.handlers.networkDecisionV4Poll(request,{experimental_caller:{kind:'client'}})).rejects.toThrow('reserved');
     s.read.mockImplementationOnce(()=>new Promise(()=>{}));
     const pending=s.handlers.networkDecisionV4Poll(request,poolCaller);
-    await vi.advanceTimersByTimeAsync(2500);
-    await expect(pending).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout'});
+    await vi.advanceTimersByTimeAsync(7500);
+    await expect(pending).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout',timings:{totalMs:7500}});
     expect(s.read.mock.calls[0]?.[0].signal?.aborted).toBe(true);
   }finally{await dispose(s);}
 });
@@ -340,7 +420,7 @@ it('reports hook frequency and list waiter timeouts without IDs or counting poin
   } finally {await dispose(s);}
 });
 
-it('fits a delayed connected direct catalog read into the V4 budget only',async()=>{
+it('fits a delayed connected catalog read into the V4 budget only',async()=>{
   vi.useFakeTimers();
   const s=await setup();
   try {
@@ -354,10 +434,10 @@ it('fits a delayed connected direct catalog read into the V4 budget only',async(
     const protectedCheck=s.nativeV4(hosts[0],checkIds[1]!);
     const dispatch=s.dispatch(hosts[1]);
     await vi.advanceTimersByTimeAsync(3400);
-    expect(await protectedCheck).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2500}});
+    expect(await protectedCheck).toMatchObject({allowed:true,hostConfirmed:true,reason:'connected',timings:{totalMs:3400}});
     expect(await dispatch).toMatchObject({action:'wait'});
     expect(await direct).toMatchObject({allowed:true,hostConfirmed:true,reason:'direct',timings:{totalMs:3400}});
-    expect(s.read).not.toHaveBeenCalled();
+    expect(s.read).toHaveBeenCalledTimes(1);
     s.get.mockResolvedValueOnce(makeHostResponse({id:hosts[1],status:'disconnected'}));
     expect(await s.nativeV4(hosts[1],checkIds[2]!)).toMatchObject({allowed:false,reason:'host_unavailable'});
   } finally {await dispose(s);}
@@ -384,7 +464,7 @@ it('honors a definitive point denial during the extra direct V4 time even if the
   } finally {await dispose(s);}
 });
 
-it('does not continue on a direct budget when the machine becomes VPN-required',async()=>{
+it('does not continue a direct check when the machine becomes VPN-required',async()=>{
   vi.useFakeTimers();
   const s=await setup();
   try {
@@ -686,14 +766,14 @@ it.each([
     }
     const context={experimental_caller:{kind:'client' as const}};
     const pending=s.handlers.networkDecisionV4({hostId:hosts[0],provider:'agy',checkId:checkIds[0]},context) as Promise<Record<string,unknown>>;
-    await vi.advanceTimersByTimeAsync(2500);
+    await vi.advanceTimersByTimeAsync(4000);
     const result=await pending;
     expect(result).toMatchObject({allowed:false,temporary:true,reason:'timeout'});
     expect(result).not.toHaveProperty('hostConfirmed');
     const expected=slow==='catalog'
-      ?{poolPolicyMs:300,hostsListMs:null,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:2200}
-      :{poolPolicyMs:300,hostsListMs:400,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:1800};
-    expect(result.timings).toEqual({totalMs:2500,hostsListJoined:false,readStateJoined:false,...expected});
+      ?{poolPolicyMs:300,hostsListMs:null,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:3700}
+      :{poolPolicyMs:300,hostsListMs:400,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:3300};
+    expect(result.timings).toEqual({totalMs:4000,hostsListJoined:false,readStateJoined:false,...expected});
     const snapshot=structuredClone(result);
     // A late reply after the decision was returned must not alter it.
     late.resolve();
@@ -863,10 +943,10 @@ it('keeps the original deadline and records only point joins on a stalled shared
     s.fake.harness.sdk.stub('hosts.get',lookup);
     s.catalog.mockImplementation(()=>new Promise<never>(()=>{}));
     const group=Promise.all(checkIds.slice(0,2).map(id=>s.nativeV4(hosts[0],id)));
-    await vi.advanceTimersByTimeAsync(2500);
+    await vi.advanceTimersByTimeAsync(4000);
     const results=await group;
     for(const result of results){
-      expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2500,stageAtTimeout:'hosts_list'}});
+      expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:4000,stageAtTimeout:'hosts_list'}});
       expect(result).not.toHaveProperty('hostConfirmed');
     }
     const logs=s.fake.harness.logEntries.map(e=>e.message).filter(m=>m.startsWith('VPN Guard admission timing '));
@@ -882,13 +962,13 @@ it('preserves the timeout stage when execution resumes after the deadline before
   const clock=vi.spyOn(performance,'now').mockReturnValue(0);
   try {
     s.get.mockImplementationOnce(async()=>{
-      clock.mockReturnValue(2800);
+      clock.mockReturnValue(4300);
       return makeHostResponse({id:hosts[0]});
     });
     const result=await s.nativeV4(hosts[0],checkIds[0]!);
-    expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:2800,stageAtTimeout:'hosts_list'}});
+    expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:4300,stageAtTimeout:'hosts_list'}});
     const line=s.fake.harness.logEntries.map(e=>e.message).find(m=>m.startsWith('VPN Guard admission timing '))!;
-    expect(JSON.parse(line.slice(line.indexOf('{')))).toMatchObject({deadlineOverrunMs:300,maxTimerLagMs:2550});
+    expect(JSON.parse(line.slice(line.indexOf('{')))).toMatchObject({deadlineOverrunMs:300,maxTimerLagMs:4050});
   } finally {clock.mockRestore();await dispose(s);}
 });
 

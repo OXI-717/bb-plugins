@@ -648,8 +648,7 @@ export default async function plugin(bb: BbPluginApi) {
       throw Error('Native poll admission is reserved for Account Pooler');
     const entered=performance.now();
     const remainingMs=Math.min(POLL_RPC_MAX_MS,Math.max(0,deadlineAt-Date.now()));
-    const budgetMs=Math.min(remainingMs,directHost(hostId)?POLL_RPC_MAX_MS:2500);
-    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context.experimental_signal,true,entered+budgetMs);
+    const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context.experimental_signal,true,entered+remainingMs);
     if(!disposed){
       const slow=POLL_RPC_MAX_MS-remainingMs>=SLOW_ADMISSION_LOG_MS||timings.totalMs>=SLOW_ADMISSION_LOG_MS;
       const severity=decision.reason==='cancelled'?null:!decision.allowed?'warn':slow?'info':null;
@@ -659,7 +658,7 @@ export default async function plugin(bb: BbPluginApi) {
         lastPollRpcLog[severity]=completed;
         level=severity;
       }
-      try{bb.log[level](`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs,reason:decision.reason,elapsedMs:timings.totalMs})}`);}catch{}
+      try{bb.log[level](`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs:remainingMs,reason:decision.reason,elapsedMs:timings.totalMs})}`);}catch{}
     }
     return {schema:'bb-vpn-guard/network-decision/4',hostId,checkId,...decision,...(hostConfirmed?{hostConfirmed:true as const}:{}),timings};
   }
@@ -669,11 +668,11 @@ export default async function plugin(bb: BbPluginApi) {
     const deny=(reason:z.infer<typeof admissionHardDenial>)=>({allowed:false as const,temporary:false as const,reason});
     const temporary=(reason:z.infer<typeof admissionTemporaryDenial>)=>({allowed:false as const,temporary:true as const,reason});
 
-    // V4 skips Pooler's enrollment read on confirmation. Direct machines
+    // V4 skips Pooler's enrollment read on confirmation. All V4 checks
     // can spend that headroom on the live catalog (500 ms left for RPC).
-    const directBudget=v4&&!!hostId&&directHost(hostId);
+    const initiallyDirect=v4&&!!hostId&&directHost(hostId);
     const started=performance.now();
-    const deadline=pollDeadline??started+(directBudget?4000:2500);
+    const deadline=pollDeadline??started+(v4?4000:2500);
     const budgetMs=Math.max(0,deadline-started);
     const deadlineAbort=new AbortController();
     const signal=AbortSignal.any([lifetime.signal,deadlineAbort.signal,...(callerSignal?[callerSignal]:[])]);
@@ -722,8 +721,8 @@ export default async function plugin(bb: BbPluginApi) {
         if(!hostId||!config.hostIds.includes(hostId))return allow('outside_scope');
         const direct=directHost(hostId);
         const iterationSignal=direct||(source==='native'&&provider==='agy')?AbortSignal.any([signal,policyEpoch.signal]):signal;
-        // Never carry the direct-only allowance into a new VPN policy.
-        if(directBudget&&!direct)return temporary('epoch_changed');
+        // Reject a direct check whose policy now requires VPN evidence.
+        if(initiallyDirect&&!direct)return temporary('epoch_changed');
         if(config.mode==='observe'&&(source==='dispatch'||!direct))return allow('observe');
         if(!direct&&source==='native') {
           enter(iteration,'pool_policy');
