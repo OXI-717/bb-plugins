@@ -30,7 +30,8 @@ function nativeAccount(name: string) {
     accountId: "example", label: "native@example.com", active: 0, queued: 0, uncertain: 0,
     projects: {onlySelected: false, rules: []}, projectsRevision: "a".repeat(64), mixedProjects: false,
     executors: [{id: "preview", enabled: true, autopilotAllowed: false}],
-    quotaStatus: {observedAt, stale: failed || observedAt === null, error: failed ? "collection-failed" : null},
+    // A failed refresh can leave a recent snapshot inside the collector's age limit.
+    quotaStatus: {observedAt, stale: observedAt === null, error: failed ? "collection-failed" : null},
     ...(observedAt === null ? {} : {quota: {observedAt, rows: [
       {group: "Example", window: "fiveHour", remainingPercent: 79, resetAt: now + hour},
       {group: "Example", window: "weekly", remainingPercent: 37, resetAt: now + 24 * hour},
