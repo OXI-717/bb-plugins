@@ -174,7 +174,8 @@ The second command removes all bindings. The default is empty. Delegation
 only applies to the internal machine credential on Codex GET
 `/v1/models?client_version=<version>`. The query cannot select the project.
 The project's normal account, quota, route and Guard checks still apply.
-Revocation fences in-flight delivery. Project, thread, external and inference
+The hub verifies host enrollment before selection, at dispatch and before
+delivery, including cache hits. An unavailable registry fails closed. Project, thread, external and inference
 requests retain their own authority. Check the catalog log for scope
 `delegated` and verify the client's model list before relying on the binding.
 

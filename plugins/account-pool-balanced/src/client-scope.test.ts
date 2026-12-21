@@ -85,6 +85,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const legacy=await tokens.forIssuedClient('external_fixture_legacy','project');
   const egressErrors = vi.fn();
   const diagnostics = vi.fn();
+  const enrolled = vi.fn(async (_id: string) => true);
   let status=200;
   const seen:string[]=[];
   const refreshes:object[]=[];
@@ -112,7 +113,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   await journal.initialize();
   cleanups.push(()=>journal.close());
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
-    isMachineToken:key=>tokens.validatesCredential(key),
+    isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
     quotaRouteMatches:()=>true,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
@@ -120,7 +121,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,diagnostics,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
@@ -2488,3 +2489,25 @@ it('holds gzip capacity until compression settles even after readers disconnect'
     for (const r of recovered) r.close();
   }
 });
+
+it.each(['before', 'lookup failed', 'prepared', 'delivery', 'cache'])(
+  'checks current host enrollment for delegated discovery (%s)', async stage => {
+    const f = await catalogFixture();
+    await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
+    f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
+    const machine = await f.tokens.forHost('host');
+    const read = () => f.get('1',undefined,machine);
+    const remove = () => { f.enrolled.mockResolvedValue(false); };
+    if (stage === 'cache') expect((await read()).status).toBe(200);
+    if (stage === 'before' || stage === 'cache') remove();
+    if (stage === 'lookup failed') f.enrolled.mockRejectedValue(Error('synthetic'));
+    if (stage === 'prepared') f.prepare.mockImplementationOnce(async () => remove());
+    if (stage === 'delivery') f.send.mockImplementationOnce(async () => { remove(); return catalog(); });
+    const result = await read();
+    expect(result.status).toBe(403);
+    expect(result.text).not.toContain('sample');
+    expect(f.send).toHaveBeenCalledTimes(stage === 'delivery' || stage === 'cache' ? 1 : 0);
+    expect(f.enrolled.mock.calls.every(([id]) => id === 'host')).toBe(true);
+    expect(f.tokens.validatesCredential(machine)).toBe(true);
+  },
+);

@@ -152,6 +152,7 @@ interface HubOptions {
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
   isMachineToken?: (token: string | null) => boolean;
+  isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -954,6 +955,18 @@ export class AccountPoolHub {
     if (discovery) projectId = discovery.projectId;
     if (catalogTrace) catalogTrace.scope = discovery ? 'delegated' :
       threadId !== null ? 'thread' : projectId !== null ? 'project' : 'host';
+    // Token pruning is asynchronous. Never use a retained token as proof
+    // of enrollment; check the registry outside the account store lock.
+    const checkEnrollment = discovery ? async () => {
+      const lookup = this.options.isHostEnrolled;
+      if (!lookup) throw new ClientPolicyDenied();
+      try {
+        if (await abortable(lookup(hostId, request.signal), request.signal)) return;
+      } catch {
+        request.signal.throwIfAborted();
+      }
+      throw new ClientPolicyDenied();
+    } : undefined;
     const assertDiscovery = () => {
       if (discovery && (!this.options.isMachineToken?.(credential ?? null) ||
           !this.options.getSettings().codexHostCatalogs?.some(row => row.hostId === hostId && row.projectId === projectId)))
@@ -1055,6 +1068,7 @@ export class AccountPoolHub {
       rulePinned = accounts.filter(account => outcome.pinned.includes(account.id));
     }
     try {
+      if (checkEnrollment) await checkEnrollment();
       // A manual choice of an account this caller can no longer use (removed, other scope) is ignored.
       const manualAccountId=routeSessionKey===null?null:(await this.options.manualRouteAccount?.(routeSessionKey))??null;
       const ruleConflict=(accountId:string|null):ModelRuleReason|null=>accountId===null||ruleExcluded===null?null:ruleExcluded.get(accountId)??null;
@@ -1216,6 +1230,7 @@ export class AccountPoolHub {
         // metadata after each boundary; the final callback starts transport without
         // yielding after credential, scope, account and project admission.
         const admitCredential=async(send:()=>Promise<Response>)=>{
+          if (checkEnrollment) await checkEnrollment();
           const started=await this.options.accounts.withSnapshot(accounts=>{
             signal.throwIfAborted();
             this.options.maintenance?.assertAllowed();
@@ -1328,7 +1343,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,catalogTrace,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,catalogTrace,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -2330,7 +2345,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;catalogTrace?:CatalogTrace;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;catalogTrace?:CatalogTrace;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2470,6 +2485,7 @@ export class AccountPoolHub {
               if (JSON.stringify(latest) !== JSON.stringify(catalogSecret)) throw new ClientPolicyDenied();
               if (route.assigned) await check();
             }
+            if (admission.checkEnrollment) await admission.checkEnrollment();
             const started = await this.options.accounts.withSnapshot(accounts => {
               lifetime.throwIfAborted();
               this.assertClientCredential(admission.credential ?? null, admission.accountScope);
@@ -2888,6 +2904,7 @@ export function createHub(options: {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   isMachineToken?: (token: string | null) => boolean;
+  isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException">>;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -3010,6 +3027,7 @@ export function createHub(options: {
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,
     hubTokens: options.hubTokens,
     isMachineToken: options.isMachineToken,
+    isHostEnrolled: options.isHostEnrolled,
     getSettings: options.getSettings,
     vpnPayload: options.vpnPayload,
     guardCheck: options.guardCheck,
