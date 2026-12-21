@@ -225,7 +225,7 @@ it("places the public Codex monitor next to account credits without mixing eithe
   })], { "codexResets.status": read });
   const codex = providerSection("codex");
   const monitor = await codex.findByRole("group", { name: "Публичные сбросы Codex" });
-  expect(monitor.textContent).toContain("Подтверждён трекером: обычный");
+  expect(await within(monitor).findByText(/^Подтверждён трекером: обычный/)).toBeTruthy();
   expect(monitor.textContent).toContain("Анонс: накопительный");
   expect(monitor.textContent).toContain("UTC");
   expect(monitor.querySelectorAll("time")).toHaveLength(2);
