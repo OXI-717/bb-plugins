@@ -1,0 +1,27 @@
+name: Disposable BB probe
+on:
+  push:
+    branches: [bb-stand-replay]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node scripts/stand/stand.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe
+          path: stand-results/card.json
+          if-no-files-found: error
