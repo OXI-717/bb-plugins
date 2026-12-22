@@ -8,6 +8,7 @@ import {AccountProjectsForm} from './account-projects-form';
 import type {NativeAccounts, NativeAccountUpdate} from './src/native-accounts.js';
 import {NATIVE_MAX_CONCURRENT_SESSIONS} from './src/contracts.js';
 import {NativeCallersForm, type NativeCallersAccess} from './native-callers-form';
+import {NativePriorityReserveForm, type NativePriorityReserveAccess} from './native-priority-reserve-form';
 type Account=NativeAccounts['accounts'][number];
 type Projects=Array<{id:string;name:string}>;
 type Patch=Omit<NativeAccountUpdate,'accountId'|'expectedRevision'>;
@@ -63,6 +64,7 @@ export function NativeAccountRow({
           ) : null}
           {account.role === 'reserve' ? <SettingsBadge>Резерв</SettingsBadge> : null}
           <SettingsBadge>Приоритет {nativePriority(account)}</SettingsBadge>
+          {account.reservedSlots ? <SettingsBadge>Приоритетным тредам: {account.reservedSlots}</SettingsBadge> : null}
         </>
       }
       status={
@@ -90,7 +92,7 @@ export function NativeAccountRow({
     />
   );
 }
-export function NativeAccountSettings({account,revision,save,loadProjects,probe,callers}:{probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;callers?:NativeCallersAccess;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
+export function NativeAccountSettings({account,revision,save,loadProjects,probe,callers,reserve}:{probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;callers?:NativeCallersAccess;reserve?:NativePriorityReserveAccess;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
   const priority = nativePriority(account);
   const capacity=account.maxConcurrentSessions??1;
   const busy=account.active+account.queued+account.uncertain>0;
@@ -120,7 +122,7 @@ export function NativeAccountSettings({account,revision,save,loadProjects,probe,
     try{await save({accountId:account.accountId,expectedRevision:revision,...patch});}
     catch(reason){
       const text=reason instanceof Error?reason.message:'';
-      setError(text.includes('native-executor-busy')?'Изменить проекты, места запуска или снизить предел можно, когда аккаунт освободится.':text.includes('native-selection-changed')?'Настройки изменились в другой сессии. Обновите данные и повторите.':'Не удалось сохранить настройки. Обновите данные и повторите.');
+      setError(text.includes('native-reserve-exceeds-capacity')?'Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.':text.includes('native-executor-busy')?'Изменить проекты, места запуска или снизить предел можно, когда аккаунт освободится.':text.includes('native-selection-changed')?'Настройки изменились в другой сессии. Обновите данные и повторите.':'Не удалось сохранить настройки. Обновите данные и повторите.');
       throw reason;
     }finally{setPending(false);}
   };
@@ -145,6 +147,7 @@ export function NativeAccountSettings({account,revision,save,loadProjects,probe,
         </select>
       </label>
       <p className="pool-settings-help">Общий предел для этого аккаунта на всех машинах, включая автопилот. Повышение действует сразу, в том числе для очереди. Снизить предел можно, когда аккаунт освободится.</p>
+      {reserve&&<NativePriorityReserveForm accountId={account.accountId} capacity={capacity} reserved={account.reservedSlots??0} access={reserve}/>}
     </section>
     <section className="pool-settings-section" aria-label="Доступ Google и модель">
       <h3 className="pool-settings-heading">Доступ Google и модель</h3>

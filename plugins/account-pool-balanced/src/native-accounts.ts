@@ -53,6 +53,8 @@ export const nativeAccountsSchema = z.object({
     role: nativeAccountRoutingSchema.shape.role.optional(),
     priority: nativeAccountRoutingSchema.shape.priority.optional(),
     maxConcurrentSessions: nativeConcurrencySchema,
+    /** Present only while a reserve is in force. The thread list stays behind its own method. */
+    reservedSlots: z.number().int().min(1).max(NATIVE_MAX_CONCURRENT_SESSIONS - 1).optional(),
     projects: accountProjectsSchema,
     projectsRevision: z.string(),
     mixedProjects: z.boolean(),
@@ -74,6 +76,7 @@ export function summarizeNativeAccounts(state: {
   preferredExecutors?:Record<string,string>;
   accountRouting?:Record<string,z.infer<typeof nativeAccountRoutingSchema>>;
   accountConcurrency?:Record<string,number>;
+  reservedSlots?:(accountId:string)=>number;
   executors: Array<{id: string; accountId: string; hostId?:string; label?:string; enabled: boolean; autopilotAllowed: boolean; projectIds: string[]; projects?: AccountProjects}>;
   leases: Array<{
     id?: string; sessionId?: string; executorId?: string; kind?: z.infer<typeof nativeLeaseKindSchema>;
@@ -94,6 +97,8 @@ export function summarizeNativeAccounts(state: {
       if (routing) { account.role = routing.role; account.priority = routing.priority; if(routing.label)account.label=routing.label; }
       const capacity=state.accountConcurrency?.[executor.accountId];
       if (typeof capacity==='number') account.maxConcurrentSessions=capacity;
+      const reserved=state.reservedSlots?.(executor.accountId);
+      if (reserved) account.reservedSlots=reserved;
       accounts.push(account);
     }
     if(executor.label&&!account.label)account.label=executor.label;

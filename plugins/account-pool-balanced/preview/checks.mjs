@@ -81,6 +81,32 @@ export async function checks(page, {name, expect}, check) {
 
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
+  if (name === 'priority-threads') {
+    const summary = await row.innerText();
+    check(summary.includes('19 / 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');
+    await row.click();
+    await page.getByRole('button', {name: 'Приоритетные треды', exact: true}).click();
+    const form = page.getByRole('region', {name: 'Приоритетные треды'});
+    const slots = form.getByLabel('Сколько сеансов держать свободными');
+    await visible(slots);
+    check(await slots.inputValue() === '5' && await slots.locator('option').count() === 24, 'wrong numbers offered');
+    const idle = form.getByText(/^Сеансов больше, чем тредов в списке/);
+    check(await idle.count() === 0, 'five threads for five sessions reported as idle');
+    await slots.selectOption('6');
+    await visible(idle);
+    await form.getByLabel('Новый приоритетный тред').fill('thread-' + 'a'.repeat(73));
+    await form.getByRole('button', {name: 'Добавить', exact: true}).click();
+    await visible(form.getByText('Остальным доступно не больше 18 из 24.', {exact: true}));
+    check(await idle.count() === 0, 'a sixth thread did not fill the sixth session');
+    await visible(form.getByText('Держать свободными: было 5, станет 6', {exact: true}));
+    await form.getByRole('button', {name: 'Сохранить', exact: true}).click();
+    await visible(form.getByRole('status').filter({hasText: expect}));
+    check(await form.getByRole('listitem').count() === 6 && await slots.inputValue() === '6', 'saved settings not shown');
+    await visible(page.getByText('Держим свободными: 6 из 24', {exact: true}));
+    // The whole form on a desktop screenshot, its result on a phone.
+    await form.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
+    return;
+  }
   await row.scrollIntoViewIfNeeded();
   const text = await row.innerText();
   check(text.includes(expect), name + ': missing ' + expect);

@@ -129,7 +129,8 @@ active, connected host record. No launcher request or response fields change.
 
 An account shares one queue for interactive sessions and headless tasks across
 machines. In the account settings, **Одновременных сеансов** sets the number of
-task slots (1–4, default 1). Catalog discovery has one additional slot per
+task slots (1–24, default 1). Some of them can be kept free for chosen threads,
+see [priority threads](#priority-threads). Catalog discovery has one additional slot per
 account, shared across machines. Google still applies its own account limits. Raise the limit during active
 sessions or while requests are queued. Lower it when the account is idle. A host that retains its lease for a warm ACP process
 uses a slot until the process stops, even between prompts. With more than one
@@ -208,7 +209,9 @@ generates one, so every response and rejection stays attributable.
   fixed `reason` (`account-capacity`, `uncertain`, `diagnostic`,
   `queued-ahead` or `guard-unavailable`) and four integers: `active`, `capacity`, `uncertain` and
   `diagnostic`. Counts follow the admission lanes; no host, thread, lease or
-  session identifiers of other callers are included. Other response bodies
+  session identifiers of other callers are included. An ordinary task held back
+  by a priority reserve sees the ordinary share, such as 18 of 18, not the
+  reserve or the threads that may use it. Other response bodies
   stay exactly as before: release replies remain `{"released":true}` and error
   replies remain `{"error":code}`, because installed clients compare them as
   a whole.
@@ -238,24 +241,91 @@ generates one, so every response and rejection stays attributable.
   allowed checks slower than 1 second.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
+Reserved slots that priority threads can still take keep their places among the 128
+leases, up to 64, so a full queue of ordinary waiters cannot turn such a thread away.
 Metadata serialization is bounded independently of request history. No additional
 scheduler, account policy toggle or model request is introduced.
 
 ## Account session capacity
 
-Pooler 0.4.114 accepts a managed account capacity between 1 and 16 task
-sessions. The default for a newly configured account is one. The configured
-capacity is shared across its executors on all hosts. The catalog lane has
-its own single slot.
+A managed account takes between 1 and 24 task sessions. The default for a newly
+configured account is one. The configured capacity is shared across its executors
+on all hosts. The catalog lane has its own single slot.
+
+Releases from 0.4.114 to 0.4.148 accept at most 16 and do not start if the lease
+record holds more. Pooler therefore never writes more than 16 there and keeps a
+larger number in a record of its own, `native-agy-slots-v1`, which those releases
+do not read. After a rollback to them the account runs with 16 sessions. The larger
+number returns with the next upgrade, unless another number was chosen in the older
+release. A deliberate choice of 16 there looks the same as the stored limit, so set
+it again after the upgrade.
 
 Before rolling back to 0.4.113 or earlier, drain leases for every account whose
 capacity exceeds four and lower each of those settings to four or less in
-the current version. Earlier versions reject persisted values above four.
+the current version. Those versions reject persisted values above four.
+
+## Priority threads
+
+All tasks of an account share its slots, so ordinary threads and workers can take
+every one of them. The owner can keep some slots free for chosen BB threads. With
+24 slots and a reserve of 6, ordinary tasks hold at most 18.
+
+- A listed thread takes any free slot, reserved or not, and goes ahead of waiting
+  ordinary tasks. Listed threads keep their own order.
+- An ordinary task starts only while fewer than 18 ordinary tasks are active and
+  the account has a free slot. It gets these 18 even when listed threads already
+  hold the six reserved ones.
+- While fewer listed threads than the reserve are active, the next one finds a
+  free slot.
+- A list without a reserve only puts its threads first in the queue.
+
+A thread is recognised by the pool token that the BB server issued for it. No
+header or request field can claim the priority. Autopilot runs, catalog reads,
+diagnostics and external clients without a BB thread are always ordinary.
+
+The reserve does not lift the other rules. An unconfirmed task or diagnostic stop
+and a running diagnostic hold the whole account for listed threads too. A thread
+still gets one session per account, and Guard still decides about its host. The
+catalog slot is outside the reserve.
+
+An account keeps 0 to 23 slots for at most 32 threads, always leaves at least one
+slot to ordinary tasks, and needs a listed thread for a reserve above zero. Because
+a thread gets one session, slots beyond the number of listed threads stay idle; the
+settings page points that out. Open **Приоритетные треды** in the account settings,
+or use the CLI as an operator:
+
+```sh
+bb pool native reserve subscription-one
+bb pool native reserve subscription-one '{"reservedSlots":2,"priorityThreadIds":["thread-priority-1","thread-priority-2"]}'
+bb pool native reserve subscription-one off
+```
+
+The first command shows the settings and their `revision`. The second replaces
+both values; add the `revision` as `expectedRevision` to refuse the change if the
+settings are no longer the ones you read. The settings page always sends it. The
+third removes the reserve and the list. A refusal changes nothing, prints
+`{"state":"refused","code":"…"}` and exits with 2. The codes are `reserve-changed`,
+`reserve-exceeds-capacity` and `unchanged`.
+
+A change works while sessions run and stops none of them. Waiting and new tasks
+meet the new limits at their next request. After the reserve grows on a busy
+account, ordinary tasks above their new share finish normally, and until then a
+waiting one can see `active` above `capacity`, such as 23 of 18. Lowering the
+number of sessions to the reserve or below is refused with
+`409 native-reserve-exceeds-capacity`: reduce the reserve first.
+
+The reserve is stored in `native-agy-slots-v1` next to the larger capacities. A
+release that does not read this record treats every thread as ordinary; the reserve
+returns with the next upgrade. An unreadable record does not stop Pooler: accounts
+run with at most 16 sessions and without a reserve, and the server log gets one
+warning. The next saved reserve or number above 16 replaces the record.
+Reconfiguring the last executor of an account to another one drops both settings.
 
 ## Read-only lease status
 
 In a BB thread, `bb pool native leases --json` returns the project binding
 and a bounded view of its own lease phases, ages, task capacity and counts.
+The task capacity is the whole account, including slots kept for priority threads.
 An expired active lease is projected as uncertain and expired waiters are
 omitted, without persisting a sweep. A missing binding fails closed.
 Operators can request the complete previous lease summary through

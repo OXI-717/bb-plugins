@@ -7,9 +7,11 @@ import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {projectTier} from './project-policy.js';
 import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts} from './native-accounts.js';
-import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativeReleaseUncertainInputSchema,
+import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
+  nativeReleaseUncertainInputSchema,
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
-  type NativeManagementAudit,type NativeReleaseUncertainResult} from './native-management-wire.js';
+  type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
+  type NativeReleaseUncertainResult} from './native-management-wire.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeExecutionSchema=z.object({
@@ -89,15 +91,26 @@ function reconcileBinding(lease:Lease,now:number):{binding:NativeTaskProcess;ext
   return lease.taskProcess&&localTaskProcessScope(lease.caller,lease.executor)?{binding:lease.taskProcess,external:false}:undefined;
 }
 
+const MAX_LEASES=128;
 const eventSchema = z.object({at:z.number(),event:z.enum(['queued','active','uncertain','released','cancelled','attested-stopped']),executorId:id,accountId:id,hostId:id,projectId:id.nullable()});
 const stateSchema = z.object({
   managed:z.boolean(), executors:z.array(nativeExecutorSchema).max(32),
   preferredExecutors:z.record(id,id).refine(value=>Object.keys(value).length<=32).default({}),
   accountRouting:z.record(id,nativeAccountRoutingSchema).refine(value=>Object.keys(value).length<=32).default({}),
   accountConcurrency:z.record(id,z.number().int().min(2).max(NATIVE_MAX_CONCURRENT_SESSIONS)).refine(value=>Object.keys(value).length<=32).optional(),
-  leases:z.array(leaseSchema).max(128), events:z.array(eventSchema).max(256),
+  leases:z.array(leaseSchema).max(MAX_LEASES), events:z.array(eventSchema).max(256),
 }).strict();
 type State = z.infer<typeof stateSchema>;
+// 0.4.148 and earlier refuse the whole record above over one capacity larger than
+// this, and then do not start. So the record never holds more: larger numbers and
+// the priority reserve have a key of their own that those releases never read.
+// After a rollback they run with 16 sessions and no reserve.
+const PORTABLE_CAPACITY=16;
+const slotsSchema=z.object({
+  capacity:z.record(id,z.number().int().min(PORTABLE_CAPACITY+1).max(NATIVE_MAX_CONCURRENT_SESSIONS)),
+  reserve:z.record(id,nativePriorityPolicySchema),
+}).strict().refine(value=>[value.capacity,value.reserve].every(entries=>Object.keys(entries).length<=32));
+const SLOTS_KEY='native-agy-slots-v1';
 // Kept under its own key so an older Pooler never meets fields it cannot read.
 // One stored value must stay far below the key-value store's size limit even
 // with identifiers of the maximum length, or admission would stop on a full record.
@@ -207,6 +220,11 @@ export class NativeSessions {
   private startedAt=Number.NEGATIVE_INFINITY;
   private managementAudit:NativeManagementAudit[]=[];
   private managementAuditDirty=false;
+  private reserve=new Map<string,NativePriorityPolicy>();
+  /** The separate slot record as last read or stored; it is written only when it changes. */
+  private storedSlots=JSON.stringify({capacity:{},reserve:{}});
+  /** Set before initialize(). Accounts run with at most 16 sessions and no reserve until the owner sets them again. */
+  onSlotsUnreadable:()=>void=()=>{};
   /** Bounded metadata of a successful owner action. No credential is ever part of it. */
   onManagementAudit:(entry:NativeManagementAudit)=>void=()=>{};
   /** The action is stored and reported; only its copy in the trail is waiting for the next write. */
@@ -222,6 +240,7 @@ export class NativeSessions {
   async initialize(){
     const stored=await this.storage.get(KEY);
     this.state=stored==null?this.state:stateSchema.parse(stored);
+    this.adoptSlots(await this.storage.get(SLOTS_KEY));
     // Acknowledgement memory is an addition: without it a repeated release gets
     // the earlier refusal, so an unreadable record is dropped, not fatal.
     const external=externalStateSchema.safeParse(await this.storage.get(EXTERNAL_KEY));
@@ -234,8 +253,37 @@ export class NativeSessions {
     this.sweep();
     // A waiting lease that lapsed while the plugin was down is remembered first.
     if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
-    await this.storage.set(KEY,this.state);
+    await this.storeSlots();
+    await this.storage.set(KEY,this.storedState());
     this.persistedBlockers=this.countBlockers();
+  }
+  private adoptSlots(stored:unknown){
+    if(stored==null)return;
+    const slots=slotsSchema.safeParse(stored);
+    if(!slots.success){try{this.onSlotsUnreadable();}catch{/* Diagnostics cannot stop admission. */}return;}
+    this.storedSlots=JSON.stringify(slots.data);
+    // Another number in the lease record was set by an earlier release after a rollback: it is the newer one.
+    for(const [accountId,capacity] of Object.entries(slots.data.capacity))
+      if(this.accountCapacity(accountId)===PORTABLE_CAPACITY)this.state.accountConcurrency![accountId]=capacity;
+    this.reserve=new Map(Object.entries(slots.data.reserve));
+    this.pruneSlots();
+  }
+  private async storeSlots(){
+    const slots={
+      capacity:Object.fromEntries(Object.entries(this.state.accountConcurrency??{}).filter(([,capacity])=>capacity>PORTABLE_CAPACITY)),
+      reserve:Object.fromEntries(this.reserve),
+    };
+    const record=JSON.stringify(slots);
+    if(record===this.storedSlots)return;
+    await this.storage.set(SLOTS_KEY,structuredClone(slots));
+    this.storedSlots=record;
+  }
+  /** The lease record in the form an earlier release can still read. */
+  private storedState(){
+    const state=structuredClone(this.state);
+    for(const [accountId,capacity] of Object.entries(state.accountConcurrency??{}))
+      state.accountConcurrency![accountId]=Math.min(capacity,PORTABLE_CAPACITY);
+    return state;
   }
   managed(){return this.state.managed;}
   private countBlockers(){
@@ -281,7 +329,8 @@ export class NativeSessions {
       try{
         // Acknowledgements first: a lease that is gone must already be remembered.
         if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
-        await this.storage.set(KEY,structuredClone(this.state));
+        await this.storeSlots();
+        await this.storage.set(KEY,this.storedState());
       }catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
       // The trail follows the change it describes: a change that was not stored
       // leaves no record of success. A trail that cannot be written is retried
@@ -295,7 +344,7 @@ export class NativeSessions {
       try{budget?.check();budget?.recheckPolicy?.();}
       catch(error){
         budget?.undo?.();
-        try{await this.storage.set(KEY,structuredClone(this.state));}
+        try{await this.storage.set(KEY,this.storedState());}
         catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
         throw error;
       }
@@ -480,7 +529,7 @@ export class NativeSessions {
     if(this.state.leases.some(l=>l.executor.id===executor.id))throw new NativeSessionError(409,'native-executor-busy');
     if(existing<0){if(this.state.executors.length>=32)throw new NativeSessionError(409,'native-executor-limit');this.state.executors.push(executor);}
     else this.state.executors[existing]=executor;
-    this.storeConcurrency(Object.fromEntries(Object.entries(this.state.accountConcurrency??{}).filter(([accountId])=>this.state.executors.some(e=>e.accountId===accountId))));
+    this.pruneSlots();
     return executor;
   });}
   async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
@@ -521,6 +570,8 @@ export class NativeSessions {
       if(!group.length)throw new NativeSessionError(404,'native-account-not-found');
       if(input.executor&&!group.some(e=>e.id===input.executor!.id))throw new NativeSessionError(403,'native-executor-denied');
       const reducesCapacity=input.maxConcurrentSessions!==undefined&&input.maxConcurrentSessions<this.accountCapacity(input.accountId);
+      // Never shrink a promised reserve silently: the owner reduces it first.
+      if(reducesCapacity&&input.maxConcurrentSessions!<=(this.reserve.get(input.accountId)?.reservedSlots??0))throw new NativeSessionError(409,'native-reserve-exceeds-capacity');
       if((input.projects||input.executor||reducesCapacity)&&this.state.leases.some(l=>l.executor.accountId===input.accountId))throw new NativeSessionError(409,'native-executor-busy');
       const previous=this.routing(group.find(e=>this.state.preferredExecutors[e.hostId]===e.id)??group[0]);
       const routing={...previous,role:input.role??previous.role,priority:input.priority??previous.priority,...(input.label?{label:input.label}:{})};
@@ -547,18 +598,57 @@ export class NativeSessions {
     if(Object.keys(value).length)this.state.accountConcurrency=value;
     else delete this.state.accountConcurrency;
   }
+  /** Slot settings last as long as some executor uses the account. */
+  private pruneSlots(){
+    const used=(accountId:string)=>this.state.executors.some(e=>e.accountId===accountId);
+    this.storeConcurrency(Object.fromEntries(Object.entries(this.state.accountConcurrency??{}).filter(([accountId])=>used(accountId))));
+    for(const accountId of this.reserve.keys())if(!used(accountId))this.reserve.delete(accountId);
+  }
   private accountCapacity(accountId:string){
     const concurrency=this.state.accountConcurrency;
     return concurrency&&Object.hasOwn(concurrency,accountId)?concurrency[accountId]!:1;
   }
+  /** Slots of an account that ordinary leases never take. At least one always remains for them. */
+  private reservedSlots(accountId:string){
+    const policy=this.reserve.get(accountId);
+    return policy?.priorityThreadIds.length?Math.min(policy.reservedSlots,this.accountCapacity(accountId)-1):0;
+  }
+  /** Read from the identity the pool token proved and the stored list, on every
+   * decision. Nothing a client sends can claim it, and a caller without a thread,
+   * an autopilot run, a catalog read and a diagnostic never have it. */
+  private isPriority(lease:Pick<Lease,'kind'|'executor'|'caller'>){
+    return lease.kind==='task'&&lease.caller.purpose===undefined&&lease.caller.threadId!==undefined&&
+      this.reserve.get(lease.executor.accountId)?.priorityThreadIds.includes(lease.caller.threadId)===true;
+  }
+  /** The limit this lease meets in its lane: the whole account for a priority
+   * thread, otherwise the share without the reserve. Ordinary leases never grow past
+   * that share, so active priority leases and free slots together are at least the
+   * reserve: while fewer priority leases than that are active, the next one finds a slot. */
+  private occupancy(lease:Pick<Lease,'kind'|'executor'|'caller'>,lane:ReadonlyArray<Pick<Lease,'kind'|'executor'|'caller'|'state'>>){
+    const active=lane.filter(l=>l.state==='active');
+    if(lease.kind==='catalog')return {active:active.length,capacity:1};
+    const {accountId}=lease.executor;
+    const total=this.accountCapacity(accountId),reserved=this.reservedSlots(accountId);
+    if(!reserved||active.length>=total||this.isPriority(lease))return {active:active.length,capacity:total};
+    return {active:active.filter(l=>!this.isPriority(l)).length,capacity:total-reserved};
+  }
+  /** Places in the lease table kept for reserved slots that priority threads can
+   * still claim, one per thread: a full queue of ordinary waiters must not turn them away. */
+  private unclaimedReserve(){
+    let places=0;
+    for(const [accountId,{priorityThreadIds}] of this.reserve){
+      const claimed=this.state.leases.filter(l=>l.executor.accountId===accountId&&this.isPriority(l)).length;
+      places+=Math.max(0,Math.min(this.reservedSlots(accountId),priorityThreadIds.length)-claimed);
+    }
+    return Math.min(places,MAX_LEASES/2);
+  }
   /** Bounded, classification-only view of why a lease is not active.
    * Mirrors the admission lane logic; never includes host, thread or caller data. */
-  private queueView(lease:Pick<Lease,'kind'|'executor'>,leases:ReadonlyArray<Pick<Lease,'kind'|'executor'|'state'>>=this.state.leases):NativeAdmissionView{
+  private queueView(lease:Pick<Lease,'kind'|'executor'|'caller'>,leases:ReadonlyArray<Pick<Lease,'kind'|'executor'|'caller'|'state'>>=this.state.leases):NativeAdmissionView{
     const same=leases.filter(l=>l.executor.accountId===lease.executor.accountId);
     const catalog=lease.kind==='catalog';
     const lane=same.filter(l=>(l.kind==='catalog')===catalog);
-    const capacity=catalog?1:this.accountCapacity(lease.executor.accountId);
-    const active=lane.filter(l=>l.state==='active').length;
+    const {active,capacity}=this.occupancy(lease,lane);
     const uncertain=same.filter(l=>l.state==='uncertain').length;
     const diagnostic=same.filter(l=>l.kind==='diagnostic'&&l.state==='active').length;
     // Uncertain and diagnostic holds block even with free capacity; a full lane
@@ -591,6 +681,7 @@ export class NativeSessions {
       return {...summarizeNativeAccounts({
         managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
         ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
+        reservedSlots:accountId=>this.reservedSlots(accountId),
         executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
           ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
       },()=>now),selectionRevision:this.selectionRevision()};
@@ -651,6 +742,7 @@ export class NativeSessions {
 
   async snapshot(){return this.serial(()=>({managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,executors:this.state.executors,
     ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
+    ...(this.reserve.size?{priorityReserve:Object.fromEntries(this.reserve)}:{}),
     leases:this.state.leases.map(({id,executor,caller,kind,state,deadline,createdAt})=>({id,executorId:executor.id,accountId:executor.accountId,hostId:executor.hostId,projectId:caller.projectId,kind,state,deadline,createdAt})),
     events:this.state.events,...(this.external.audit.length?{externalAudit:structuredClone(this.external.audit)}:{}),
     ...(this.managementAudit.length?{managementAudit:structuredClone(this.managementAudit)}:{}),budget:'unknown' as const}));}
@@ -684,9 +776,9 @@ export class NativeSessions {
     // Contact is kept in memory only: after a restart a running owner needs a moment to show up.
     return now-this.startedAt<NATIVE_OWNER_QUIET_MS?'restart-grace':undefined;
   }
-  private recordManagement(fields:DistributiveOmit<NativeManagementAudit,'at'|'origin'>){
+  private recordManagement(fields:DistributiveOmit<NativeManagementAudit,'at'|'origin'>,origin:NativeManagementAudit['origin']='bb-client'){
     const now=this.now();
-    const entry=nativeManagementAuditSchema.parse({...fields,at:now,origin:'bb-client'});
+    const entry=nativeManagementAuditSchema.parse({...fields,at:now,origin});
     let entries=[...this.managementAudit.filter(e=>e.at>now-RETENTION_MS).slice(-(NATIVE_MANAGEMENT_AUDIT-1)),entry];
     // The oldest entries give way; the entry being recorded always fits on its own.
     while(entries.length>1&&Buffer.byteLength(JSON.stringify({entries}))>NATIVE_MANAGEMENT_AUDIT_BYTES)entries=entries.slice(1);
@@ -822,6 +914,40 @@ export class NativeSessions {
       // The stored record changed without a lease event; make the lane persist it.
       this.writePending=true;
       return {state:'saved',callers:this.describeCallers(next,this.now()),added,removed};
+    });
+  }
+  private reserveRevision(accountId:string){
+    return createHash('sha256').update(JSON.stringify(['native-priority-reserve/1',accountId,this.accountCapacity(accountId),this.reserve.get(accountId)??null])).digest('hex');
+  }
+  private describeReserve(accountId:string):NativePriorityReserve{
+    return {accountId,maxConcurrentSessions:this.accountCapacity(accountId),reservedSlots:this.reservedSlots(accountId),
+      priorityThreadIds:[...this.reserve.get(accountId)?.priorityThreadIds??[]],revision:this.reserveRevision(accountId)};
+  }
+  /** Read-only: the reserve of one account, with the thread list no summary carries. */
+  async priorityReserve(accountId:string):Promise<NativePriorityReserve|null>{
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      return this.state.executors.some(e=>e.accountId===accountId)?this.describeReserve(accountId):null;
+    });
+  }
+  /** Replaces the reserve of one account, busy or not. No session is stopped:
+   * every waiting or new one meets the new limits at its next request. */
+  async updatePriorityReserve(value:unknown,origin:NativeManagementAudit['origin']):Promise<NativePriorityReserveUpdateResult>{
+    const {accountId,expectedRevision,reservedSlots,priorityThreadIds}=nativePriorityReserveUpdateInputSchema.parse(value);
+    return this.serial<NativePriorityReserveUpdateResult>(()=>{
+      if(!this.state.executors.some(e=>e.accountId===accountId))return {state:'refused',code:'account-not-found'};
+      if(this.reserveRevision(accountId)!==expectedRevision)return {state:'refused',code:'reserve-changed'};
+      if(reservedSlots>=this.accountCapacity(accountId))return {state:'refused',code:'reserve-exceeds-capacity'};
+      const before=this.reserve.get(accountId)??{reservedSlots:0,priorityThreadIds:[]};
+      const {added,removed}=diffCallers(before.priorityThreadIds,priorityThreadIds);
+      if(before.reservedSlots===reservedSlots&&!added.length&&!removed.length)return {state:'refused',code:'unchanged'};
+      if(priorityThreadIds.length)this.reserve.set(accountId,{reservedSlots,priorityThreadIds:[...priorityThreadIds]});
+      else this.reserve.delete(accountId);
+      this.announce.push(this.recordManagement({action:'priority-reserve-update',accountId,
+        reservedSlots:{from:before.reservedSlots,to:reservedSlots},added,removed},origin));
+      // The stored record changed without a lease event; make the lane persist it.
+      this.writePending=true;
+      return {state:'saved',reserve:this.describeReserve(accountId),added,removed};
     });
   }
   private inspectThread(scope:NativeThreadScope) {
@@ -1054,7 +1180,8 @@ export class NativeSessions {
         // One unit is one launch. A second lease cannot borrow its evidence.
         if(externalProcess&&this.state.leases.some(l=>[l.taskProcess,l.externalTaskProcess].some(p=>p&&'unit' in p&&p.unit===externalProcess.unit)))
           throw new NativeSessionError(403,'native-task-process-denied');
-        if(this.state.leases.length>=128)throw new NativeSessionError(429,'native-queue-full');
+        const places=MAX_LEASES-(this.isPriority({kind:input.kind,executor,caller})?0:this.unclaimedReserve());
+        if(this.state.leases.length>=places)throw new NativeSessionError(429,'native-queue-full');
         const now=this.now();
         lease={id:randomUUID(),sessionId:input.sessionId,executor:structuredClone(executor),caller:structuredClone(caller),kind:input.kind,state:'queued',createdAt:now,deadline:now+NATIVE_LEASE_MS,
           ...(input.catalogProcess?{catalogProcess:input.catalogProcess}:{}),...(localProcess?{taskProcess:structuredClone(localProcess)}:{}),
@@ -1089,18 +1216,19 @@ export class NativeSessions {
     const same=this.state.leases.filter(l=>l.executor.accountId===lease.executor.accountId);
     const catalog=lease.kind==='catalog';
     const lane=same.filter(l=>(l.kind==='catalog')===catalog);
-    const capacity=catalog?1:this.accountCapacity(executor.accountId);
-    const active=lane.filter(l=>l.state==='active');
+    const {active,capacity}=this.occupancy(lease,lane);
     // An unconfirmed catalog process must not block model work. Keep discovery
     // quarantined until it is stopped and preserve account-wide task/diagnostic holds.
     const exclusive=same.some(l=>(l.state==='uncertain'&&(l.kind!=='catalog'||catalog))||
       (l.kind==='diagnostic'&&l.state==='active'));
     // Waiters created at capacity 1 may already share a thread with an active task.
-    const next=lane.find(l=>l.state==='queued'&&!this.guardWaiting.has(l.id)&&(
+    const ready=lane.filter(l=>l.state==='queued'&&!this.guardWaiting.has(l.id)&&(
       l.kind!=='task'||l.caller.threadId===undefined||
-      !active.some(task=>task.kind==='task'&&task.caller.threadId===l.caller.threadId)
+      !lane.some(task=>task.state==='active'&&task.kind==='task'&&task.caller.threadId===l.caller.threadId)
     ));
-    if(lease.state==='queued'&&!guardPending&&!exclusive&&active.length<capacity&&next===lease){
+    // Priority threads go first, in their own order. Without any this is plain FIFO.
+    const next=ready.find(l=>this.isPriority(l))??ready[0];
+    if(lease.state==='queued'&&!guardPending&&!exclusive&&active<capacity&&next===lease){
       lease.state='active';this.event(lease,'active');
     }
     lease.deadline=this.now()+NATIVE_LEASE_MS;

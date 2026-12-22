@@ -4,7 +4,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {loadPluginApp, renderSlot} from '@get-bb/plugin-sdk/testing/app';
 import {NATIVE_LEASE_MS, NATIVE_OWNER_QUIET_MS} from './src/native-sessions.js';
 import {startNativeOwnerPool, type NativeOwnerPool} from './src/native-owner-test-fixture.js';
-import type {NativeExecutorCallers} from './src/native-management-wire.js';
+import type {NativeExecutorCallers, NativePriorityReserve} from './src/native-management-wire.js';
 
 // The shipped settings page against the shipped server: every click below goes
 // through the registered RPC handlers as a BB client and changes the plugin's
@@ -31,6 +31,7 @@ async function open() {
     executors: Array<{id: string; callerIds: string[]; catalogCallerIds: string[]}>;
     leases: Array<{id: string; state: string}>;
     managementAudit?: Array<Record<string, unknown>>;
+    priorityReserve?: Record<string, {reservedSlots: number; priorityThreadIds: string[]}>;
   };
   return {pool, page, snapshot};
 }
@@ -198,5 +199,187 @@ describe('editing who may start work on one executor', () => {
     expect((form.getByRole('group', {name: 'Запуск задач'}) as HTMLFieldSetElement).disabled).toBe(true);
     expect((form.getByRole('button', {name: 'Сохранить списки'}) as HTMLButtonElement).disabled).toBe(true);
     expect(calls(slot, 'native.updateCallers')).toEqual([]);
+  });
+});
+
+describe('keeping sessions free for priority threads', () => {
+  type Target = Awaited<ReturnType<typeof open>>;
+  const setCapacity = async (target: Target, maxConcurrentSessions: number) => {
+    const {selectionRevision} = await target.pool.client('native.accounts', null) as {selectionRevision: string};
+    await target.pool.client('native.updateAccount', {accountId: 'subscription-one', maxConcurrentSessions, expectedRevision: selectionRevision});
+  };
+  const setReserve = async (target: Target, reservedSlots: number, priorityThreadIds: string[]) => {
+    const current = await target.pool.client('native.priorityReserve', {accountId: 'subscription-one'}) as NativePriorityReserve;
+    expect(await target.pool.client('native.updatePriorityReserve', {accountId: 'subscription-one', expectedRevision: current.revision,
+      reservedSlots, priorityThreadIds})).toMatchObject({state: 'saved'});
+  };
+  async function editor(target: Target) {
+    const slot = target.page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
+    await form.findByLabelText('Сколько сеансов держать свободными');
+    return {slot, form};
+  }
+  type Form = ReturnType<typeof within>;
+  const slots = (form: Form) => form.getByLabelText('Сколько сеансов держать свободными') as HTMLSelectElement;
+  const choose = (form: Form, value: number) => fireEvent.change(slots(form), {target: {value: String(value)}});
+  const add = (form: Form, value: string) => {
+    fireEvent.change(form.getByLabelText('Новый приоритетный тред'), {target: {value}});
+    fireEvent.click(form.getByRole('button', {name: 'Добавить'}));
+  };
+  const saveButton = (form: Form) => form.getByRole('button', {name: 'Сохранить'}) as HTMLButtonElement;
+
+  it('stores the number and the list while sessions run and shows what is left for the others', async () => {
+    const target = await open();
+    await setCapacity(target, 24);
+    const lease = await target.pool.admit();
+    const {slot, form} = await editor(target);
+    expect(slots(form).value).toBe('0');
+    expect([...slots(form).options].map(option => option.value)).toEqual(Array.from({length: 24}, (_, value) => String(value)));
+    expect(saveButton(form).disabled).toBe(true);
+    choose(form, 6);
+    // Reserving for nobody would only waste sessions.
+    await form.findByText('Чтобы держать сеансы свободными, добавьте хотя бы один тред.');
+    expect(saveButton(form).disabled).toBe(true);
+    add(form, 'thread one');
+    await form.findByText('Допустимы латинские буквы, цифры, дефис и подчёркивание, не больше 80 знаков.');
+    add(form, 'thread-priority-1');
+    add(form, 'thread-priority-1');
+    await form.findByText('Такая запись уже есть в этом списке.');
+    add(form, 'thread-priority-2');
+    expect(form.queryByText('Чтобы держать сеансы свободными, добавьте хотя бы один тред.')).toBeNull();
+    expect(form.getByText('Остальным доступно не больше 18 из 24.')).toBeTruthy();
+    // A thread gets one session per account: two threads never fill six.
+    const idle = 'Сеансов больше, чем тредов в списке. У треда один сеанс на аккаунт, поэтому лишние будут простаивать.';
+    expect(form.getByText(idle)).toBeTruthy();
+    choose(form, 2);
+    expect(form.queryByText(idle)).toBeNull();
+    choose(form, 6);
+    const pending = within(form.getByRole('status', {name: 'Несохранённые изменения'}));
+    expect(pending.getByText('Держать свободными: было 0, станет 6')).toBeTruthy();
+    expect(pending.getByText('Добавлено: thread-priority-1, thread-priority-2')).toBeTruthy();
+    // Nothing reaches the server before the explicit save.
+    expect((await target.snapshot()).priorityReserve).toBeUndefined();
+    fireEvent.click(saveButton(form));
+    await form.findByText('Сохранено. Держим свободными: 6, остальным доступно 18 из 24. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
+    const after = await target.snapshot();
+    expect(after.priorityReserve).toEqual({'subscription-one': {reservedSlots: 6, priorityThreadIds: ['thread-priority-1', 'thread-priority-2']}});
+    expect(after.leases).toMatchObject([{id: lease.leaseId, state: 'active'}]);
+    expect(after.managementAudit).toMatchObject([{action: 'priority-reserve-update', origin: 'bb-client', reservedSlots: {from: 0, to: 6}}]);
+    // The page itself now explains why sessions stay free.
+    await slot.findByText('Приоритетным тредам: 6');
+    expect(slot.getByText('Держим свободными: 6 из 24')).toBeTruthy();
+    expect(saveButton(form).disabled).toBe(true);
+  });
+
+  it('can only put threads first in the queue, and removes them again', async () => {
+    const target = await open();
+    const {slot, form} = await editor(target);
+    // One session cannot be shared out, but the order of the queue still can be set.
+    expect([...slots(form).options].map(option => option.value)).toEqual(['0']);
+    expect(form.getByText('У аккаунта один сеанс, держать нечего. Треды из списка только идут первыми в очереди.')).toBeTruthy();
+    add(form, 'thread-priority-1');
+    fireEvent.click(saveButton(form));
+    await form.findByText('Сохранено. Сеансы не держим, треды из списка идут первыми в очереди. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
+    expect((await target.snapshot()).priorityReserve).toEqual({'subscription-one': {reservedSlots: 0, priorityThreadIds: ['thread-priority-1']}});
+    expect(slot.queryByText(/^Приоритетным тредам/)).toBeNull();
+    fireEvent.click(form.getByRole('button', {name: 'Убрать thread-priority-1'}));
+    fireEvent.click(saveButton(form));
+    await form.findByText('Сохранено. Приоритетных тредов нет, все сеансы общие. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
+    expect((await target.snapshot()).priorityReserve).toBeUndefined();
+  });
+
+  it('takes 32 threads and no more', async () => {
+    const target = await open();
+    await setCapacity(target, 2);
+    await setReserve(target, 1, Array.from({length: 31}, (_, index) => `thread-priority-${index + 1}`));
+    const {form} = await editor(target);
+    add(form, 'thread-priority-32');
+    add(form, 'thread-priority-33');
+    await form.findByText('В списке не может быть больше 32 записей.');
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\./);
+    expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds).toHaveLength(32);
+  });
+
+  it('refuses to save over settings another session has replaced', async () => {
+    const target = await open();
+    await setCapacity(target, 8);
+    const {form} = await editor(target);
+    choose(form, 2);
+    add(form, 'thread-priority-1');
+    await setReserve(target, 1, ['thread-priority-2']);
+    fireEvent.click(saveButton(form));
+    await form.findByText('Предел сеансов или список тредов изменились в другой сессии. Ничего не сохранено. Загрузите актуальные настройки и повторите правку.');
+    expect((await target.snapshot()).priorityReserve).toEqual({'subscription-one': {reservedSlots: 1, priorityThreadIds: ['thread-priority-2']}});
+    fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
+    await form.findByText('thread-priority-2');
+    expect(form.queryByText('thread-priority-1')).toBeNull();
+    expect(slots(form).value).toBe('1');
+  });
+
+  it('keeps an unsaved edit when the capacity is changed on the same page', async () => {
+    const target = await open();
+    await setCapacity(target, 4);
+    const {slot, form} = await editor(target);
+    choose(form, 3);
+    add(form, 'thread-priority-1');
+    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '24'}});
+    await waitFor(() => expect(slots(form).options).toHaveLength(24));
+    expect(slots(form).value).toBe('3');
+    expect(form.getByText('thread-priority-1')).toBeTruthy();
+    choose(form, 6);
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\. Держим свободными: 6, остальным доступно 18 из 24\./);
+    // The capacity cannot be lowered into the reserve, and the page says what to do first.
+    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '6'}});
+    await slot.findByText('Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.');
+    expect((await target.pool.client('native.accounts', null) as {accounts: Array<{maxConcurrentSessions: number}>}).accounts[0]!.maxConcurrentSessions).toBe(24);
+  });
+
+  it('does not take a capacity change during the first load for an edit', async () => {
+    const target = await open();
+    await setCapacity(target, 4);
+    await setReserve(target, 2, ['thread-priority-1']);
+    const original = target.pool.registrations['native.priorityReserve']!;
+    let requests = 0;
+    let answer = () => {};
+    const held = new Promise<void>(resolve => { answer = resolve; });
+    target.pool.registrations['native.priorityReserve'] = async (...args) => { requests++; await held; return original(...args); };
+    const slot = target.page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    await slot.findByText('Загружаю настройки…');
+    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '8'}});
+    // Answer only after the form has asked again for the new capacity.
+    await waitFor(() => expect(requests).toBe(2));
+    answer();
+    const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
+    await form.findByText('thread-priority-1');
+    expect(slots(form).value).toBe('2');
+    expect(form.queryByRole('status', {name: 'Несохранённые изменения'})).toBeNull();
+  });
+
+  it('drops the edit on request, reports an unknown outcome and an unknown account', async () => {
+    const target = await open();
+    await setCapacity(target, 4);
+    const {form} = await editor(target);
+    choose(form, 2);
+    add(form, 'thread-priority-1');
+    fireEvent.click(form.getByRole('button', {name: 'Отменить правки'}));
+    expect(slots(form).value).toBe('0');
+    expect(form.queryByText('thread-priority-1')).toBeNull();
+    const original = target.pool.registrations['native.updatePriorityReserve']!;
+    target.pool.registrations['native.updatePriorityReserve'] = () => { throw Error('connection lost'); };
+    add(form, 'thread-priority-1');
+    fireEvent.click(saveButton(form));
+    await form.findByText('Сервер не выполнил сохранение или его результат неизвестен. Загрузите актуальные настройки и проверьте их.');
+    // The edit stays, so nothing has to be typed again.
+    expect(form.getByText('thread-priority-1')).toBeTruthy();
+    target.pool.registrations['native.updatePriorityReserve'] = original;
+    target.pool.registrations['native.priorityReserve'] = () => null;
+    fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
+    await form.findByText('Аккаунт не найден. Обновите страницу.');
   });
 });

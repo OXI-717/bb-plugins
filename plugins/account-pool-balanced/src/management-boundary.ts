@@ -29,12 +29,15 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'remoteCodex.set',
   'remoteSubscription.set', 'remoteSubscription.refresh', 'remoteSubscription.clear',
   'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
+  'native.priorityReserve', 'native.updatePriorityReserve',
 ]);
 const readCli = (argv: string[]) =>
   (['status', 'readiness', 'diagnostics', 'observations', 'history'].includes(argv[0] ?? '')) ||
   (argv[0] === 'account' && argv[1] === 'list') ||
   (argv[0] === 'config' && (argv.slice(1).every(arg => arg === '--json') || argv[1] === 'get')) ||
   (argv[0] === 'browser' && argv[1] === 'list') ||
+  // Without a third argument the command only shows the reserve; with one it changes it.
+  (argv[0] === 'native' && argv[1] === 'reserve' && argv.length === 3) ||
   (['egress', 'native', 'maintenance'].includes(argv[0] ?? '') && ['status', 'leases'].includes(argv[1] ?? ''));
 
 // The owner chose the BB client trust boundary for web and mobile updates.

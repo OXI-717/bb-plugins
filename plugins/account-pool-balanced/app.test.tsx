@@ -584,8 +584,8 @@ describe("Account Pool settings", () => {
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
     expect(concurrency.value).toBe('2');
     expect((await slot.findByRole('option',{name:'1'}) as HTMLOptionElement).disabled).toBe(true);
-    expect((await slot.findByRole('option',{name:'16'}) as HTMLOptionElement).disabled).toBe(false);
-    expect(slot.queryByRole('option',{name:'17'})).toBeNull();
+    expect((await slot.findByRole('option',{name:'24'}) as HTMLOptionElement).disabled).toBe(false);
+    expect(slot.queryByRole('option',{name:'25'})).toBeNull();
     fireEvent.change(concurrency,{target:{value:'8'}});
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',maxConcurrentSessions:8,expectedRevision:'c'.repeat(64)}}));
   });

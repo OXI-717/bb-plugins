@@ -36,8 +36,17 @@ function nativeAccount(name: string) {
       {group: "Example", window: "fiveHour", remainingPercent: 79, resetAt: now + hour},
       {group: "Example", window: "weekly", remainingPercent: 37, resetAt: now + 24 * hour},
     ]}}),
+    // Ordinary threads fill their share while five sessions stay free.
+    ...(name === "priority-threads" ? {active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5} : {}),
   };
 }
+
+// The longest identifier the server accepts must wrap on a phone.
+const longThread = `thread-${"a".repeat(73)}`;
+const listed = Array.from({length: 5}, (_, i) => `thread-example-${i + 1}`);
+const reserve = (reservedSlots: number, priorityThreadIds: string[]) => ({
+  accountId: "example", maxConcurrentSessions: 24, reservedSlots, priorityThreadIds, revision: "b".repeat(64),
+});
 
 const subscribed = {
   state: "active", url: "https://pool.example/v1", checkedAt: now,
@@ -50,7 +59,7 @@ const rejected = {
 };
 
 export function fixture(name: string) {
-  const native = ["fresh", "stale", "never", "quota-error"].includes(name);
+  const native = ["fresh", "stale", "never", "quota-error", "priority-threads"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)] : [];
   return {
@@ -64,6 +73,13 @@ export function fixture(name: string) {
     "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: native ? [nativeAccount(name)] : [],
+      // Account settings open only with a version to save against.
+      ...(name === "priority-threads" ? {selectionRevision: "c".repeat(64)} : {}),
+    }),
+    "projects.list": rpc["projects.list"].output.parse([]),
+    "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, listed)),
+    "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
+      state: "saved", reserve: reserve(6, [...listed, longThread]), added: [longThread], removed: [],
     }),
     "config.get": rpc["config.get"].output.parse({}),
     "update.status": rpc["update.status"].output.parse(null),
