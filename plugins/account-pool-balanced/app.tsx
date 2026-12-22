@@ -3240,18 +3240,34 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     void refresh();
     return () => { disposed = true; clearInterval(timer); };
   }, [rpc, threadId]);
+  // The route can change while thread.account remains "unobserved". Recheck
+  // on every status snapshot and discard replies from an earlier context.
+  const pickerRevision=useRef(0);
   useEffect(()=>{
-    setChoices(null);setSelectionError(null);
-    if(!open || !status || status.state==='bypassed' || status.state==='unsupported')return;
-    let disposed=false;
-    rpc.call('thread.accountChoices',{threadId}).then(value=>{if(!disposed)setChoices(value);}).catch(()=>{if(!disposed)setSelectionError('Не удалось загрузить аккаунты');});
-    return ()=>{disposed=true;};
-  },[open,rpc,threadId,status?.state]);
+    const revision=++pickerRevision.current;
+    setSelectionError(null);
+    if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
+      setChoices(null);
+      return;
+    }
+    rpc.call('thread.accountChoices',{threadId}).then(value=>{
+      if(revision===pickerRevision.current)setChoices(value.available===false?null:value);
+    }).catch(()=>{
+      if(revision!==pickerRevision.current)return;
+      setChoices(null);
+      setSelectionError('Не удалось загрузить аккаунты');
+    });
+    return ()=>{pickerRevision.current++;};
+  },[open,rpc,threadId,status,error]);
   const switchAccount=async(accountId:string|null)=>{
+    const revision=++pickerRevision.current;
     setSwitching(true);setSelectionError(null);
-    try{setChoices(await rpc.call('thread.switchAccount',{threadId,accountId}));}
-    catch{setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');}
-    finally{setSwitching(false);}
+    try{
+      const result=await rpc.call('thread.switchAccount',{threadId,accountId});
+      if(revision===pickerRevision.current)setChoices(result);
+    }catch{
+      if(revision===pickerRevision.current)setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
+    }finally{setSwitching(false);}
   };
   if (status?.state === "unsupported") return null;
   const account = status?.account;
@@ -3266,7 +3282,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
         <p>{label}</p><p className="text-sm text-muted-foreground">{details}</p>
-        {status?.state!=='bypassed' && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
+        {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
           {choices && <div className="max-h-[35dvh] overflow-y-auto space-y-1" role="group" aria-label="Аккаунты треда">
