@@ -624,6 +624,31 @@ class UpdateWaitTests(unittest.TestCase):
         self.assertNotIn('private', str(messages))
         self.assertEqual(json.loads(messages[0])['uncertainAGY'], 1)
 
+    def test_transport_alone_is_visible_and_resets_three_idle_samples(self):
+        messages = []
+        gate = u.UpdateWait(None, messages.append)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(u, 'pool_status', return_value={'inFlight': 0}))
+            stack.enter_context(patch.object(u, 'native_blockers', return_value=[]))
+            stack.enter_context(patch('pool_session_pause.running_threads', return_value=[]))
+            stack.enter_context(patch.object(u, 'model_activity', side_effect=[0, 0, 1, 0, 0, 0]))
+            stack.enter_context(patch.object(u.time, 'sleep'))
+            self.assertFalse(u.wait_idle(messages.append, include_native=True, progress=gate))
+        reports = [json.loads(line) for line in messages if line.startswith('{')]
+        self.assertEqual([row['transportBusy'] for row in reports], [False, False, True, False, False, False])
+        self.assertEqual({row['phase'] for row in reports}, {'models'})
+        for key in ('activeBB', 'modelRequests', 'warmAGY', 'uncertainAGY', 'backgroundAGY'):
+            self.assertEqual({row[key] for row in reports}, {0})
+
+    def test_frozen_operator_file_loss_never_falls_back_to_public_cli(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {'BB_POOL_UPDATE_ID':'11111111-1111-4111-8111-111111111111'}))
+            stack.enter_context(patch.object(u, 'MANAGEMENT_KEY_FILE', Path(temp)/'missing'))
+            public = stack.enter_context(patch.object(u, 'run', return_value='{}'))
+            with self.assertRaises(FileNotFoundError):
+                u.bb('pool', 'status')
+            public.assert_not_called()
+
     def test_activity_breakdown_never_sums_transport_into_requests(self):
         messages = []
         gate = u.UpdateWait(None, messages.append)
