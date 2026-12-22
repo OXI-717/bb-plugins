@@ -1105,6 +1105,67 @@ describe("Account Pool settings", () => {
     await waitFor(() => expect((checkbox as HTMLInputElement).checked).toBe(false));
   });
 
+  const lendLabel = "Временно пустить во все проекты с высшим приоритетом";
+  const scoped = { onlySelected: true, rules: [{ projectId: "project-one", role: "inherit" as const }] };
+
+  it("says that draining keeps the selected-project restriction", async () => {
+    const slot = render([account({ drainOnce: true, projects: scoped })]);
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
+    expect(slot.getByText(/Приоритет внутри разрешённых этому аккаунту проектов/).textContent)
+      .toMatch(/Ограничение «Только выбранные проекты» сохраняется/);
+    expect(slot.queryByText(/без ограничения по проектам/)).toBeNull();
+    expect(slot.queryByText(/расписание и ограничения по проектам/)).toBeNull();
+    expect(slot.queryByText(/разрешает использование везде/)).toBeNull();
+    expect(slot.getByText("Основной · Только выбранные проекты")).toBeTruthy();
+    expect(slot.queryByText("Временно все проекты")).toBeNull();
+  });
+
+  it("offers the all-projects switch only under draining and sends it with the drain call", async () => {
+    const selected = account({ drainOnce: false, projects: scoped });
+    const slot = render([selected], { "account.setDrainOnce": (input: { enabled: boolean; allProjects?: boolean }) => {
+      selected.drainOnce = input.enabled;
+      // The server sends the second switch only while it is on.
+      if (input.enabled && input.allProjects === true) selected.drainAllProjects = true;
+      else delete selected.drainAllProjects;
+      return { account: selected };
+    } });
+    const calls = () => slot.rpcCalls.filter(call => call.method === "account.setDrainOnce").map(call => call.input);
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
+    const drain = () => slot.getByRole("checkbox", { name: "Использовать до исчерпания" }) as HTMLInputElement;
+    const lend = () => slot.queryByRole("checkbox", { name: lendLabel }) as HTMLInputElement | null;
+    expect(lend()).toBeNull();
+
+    fireEvent.click(drain());
+    await waitFor(() => expect(lend()?.disabled).toBe(false));
+    expect(lend()!.checked).toBe(false);
+    expect(slot.getByText(/Не включайте для клиентских аккаунтов под NDA/).textContent)
+      .toMatch(/снимает ограничение «Только выбранные проекты»/);
+
+    fireEvent.click(lend()!);
+    await waitFor(() => expect(lend()!.checked).toBe(true));
+    await waitFor(() => expect(lend()!.disabled).toBe(false));
+    expect(slot.getAllByText("Временно все проекты").length).toBeGreaterThan(0);
+
+    fireEvent.click(lend()!);
+    await waitFor(() => expect(lend()!.checked).toBe(false));
+    await waitFor(() => expect(lend()!.disabled).toBe(false));
+    expect(drain().checked).toBe(true);
+    expect(slot.queryByText("Временно все проекты")).toBeNull();
+
+    fireEvent.click(lend()!);
+    await waitFor(() => expect(lend()!.checked).toBe(true));
+    await waitFor(() => expect(drain().disabled).toBe(false));
+    fireEvent.click(drain());
+    await waitFor(() => expect(lend()).toBeNull());
+    expect(calls()).toEqual([
+      { accountId: selected.id, enabled: true },
+      { accountId: selected.id, enabled: true, allProjects: true },
+      { accountId: selected.id, enabled: true, allProjects: false },
+      { accountId: selected.id, enabled: true, allProjects: true },
+      { accountId: selected.id, enabled: false },
+    ]);
+  });
+
   it("does not load or overwrite a persisted account inventory cache", async () => {
     window.localStorage.setItem(
       LEGACY_STATUS_CACHE_ENTRY,

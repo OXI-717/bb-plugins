@@ -23,6 +23,7 @@ import { ProviderWeeklyForm, WeeklyBudgetForm, weeklyModeLabel } from "./weekly-
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
 import { policyThresholds, poolThresholds, reserveHours, scheduleAllows, type PoolThresholdConfig } from "./src/account-policy.js";
+import { drainsAllProjects } from "./src/project-policy.js";
 import type { AccountPolicy } from "./src/contracts.js";
 import {
   useCallback,
@@ -662,6 +663,7 @@ type AccountAction =
   | "browser"
   | "toggle"
   | "drain"
+  | "lend"
   | "priority"
   | "role"
   | "cap"
@@ -755,7 +757,8 @@ function AccountRow({
               account.weeklySpending.nextChangeAt !== account.weeklySpending.resetAt &&
               <SettingsBadge>Ступень · {moment(account.weeklySpending.nextChangeAt)} МСК</SettingsBadge>}
             {account.policy?.enabled ? <SettingsBadge>Свои настройки</SettingsBadge> : null}
-            {account.projects?.rules.length ? <SettingsBadge>{account.projects.onlySelected ? "Только проекты" : "Роли проектов"} · {account.projects.rules.length}</SettingsBadge> : null}
+            {drainsAllProjects(account) ? <SettingsBadge>Временно все проекты</SettingsBadge>
+              : account.projects?.rules.length ? <SettingsBadge>{account.projects.onlySelected ? "Только проекты" : "Роли проектов"} · {account.projects.rules.length}</SettingsBadge> : null}
             {account.role === "reserve" ? <SettingsBadge>Резерв</SettingsBadge> : null}
             {current ? <SettingsBadge>Текущий</SettingsBadge> : null}
           </>
@@ -1609,6 +1612,8 @@ function AccountPoolSettings() {
         });
       if (action === "drain")
         await rpc.call("account.setDrainOnce", { accountId: account.id, enabled: !account.drainOnce });
+      if (action === "lend")
+        await rpc.call("account.setDrainOnce", { accountId: account.id, enabled: true, allProjects: !drainsAllProjects(account) });
       if (action === "refresh")
         await rpc.call("account.refreshUsage", { accountId: account.id });
     });
@@ -2789,7 +2794,7 @@ function AccountCard({
   current: boolean;
   drainHours: number;
   close: () => void;
-  act: (action: "toggle" | "refresh" | "remove" | "drain" | "role" | "priority") => void;
+  act: (action: "toggle" | "refresh" | "remove" | "drain" | "lend" | "role" | "priority") => void;
   pending: boolean;
   reauthorize: () => void;
 }) {
@@ -2826,7 +2831,8 @@ function AccountCard({
   const scoped = usesScopedQuota(account);
   const slots = scoped ? scopedQuotaSlots(account) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
-  const projectAccess = account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
+  const lent = drainsAllProjects(account);
+  const projectAccess = lent ? "Временно все проекты" : account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2839,6 +2845,7 @@ function AccountCard({
         <SettingsBadge>{tier(account)}</SettingsBadge>
         <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
         {current && <SettingsBadge>Текущий</SettingsBadge>}
+        {lent && <SettingsBadge>Временно все проекты</SettingsBadge>}
       </div>
       <div className="space-y-3">
         {collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
@@ -2904,9 +2911,25 @@ function AccountCard({
             Использовать до исчерпания
           </label>
           <p className="pool-settings-help">
-            Приоритет во всех проектах без ограничения по проектам, роли, расписанию, недельному потолку и досрочному переключению.
+            Приоритет внутри разрешённых этому аккаунту проектов — без ограничения по роли, расписанию, недельному потолку и досрочному переключению.
+            Ограничение «Только выбранные проекты» сохраняется, а аккаунты, назначенные проекту, остаются впереди общих.
             Выключится при первом исчерпанном лимите провайдера. Сброс лимита выполняется вручную.
           </p>
+          {account.drainOnce === true && (
+            <div className="ml-6 grid gap-2 border-l-2 border-warning pl-3">
+              <label className="pool-settings-toggle">
+                <input type="checkbox" checked={account.drainAllProjects === true} disabled={pending}
+                  onChange={() => act("lend")} />
+                Временно пустить во все проекты с высшим приоритетом
+              </label>
+              <p className="pool-settings-help">
+                Временно снимает ограничение «Только выбранные проекты» и ставит аккаунт выше аккаунтов, привязанных к другим проектам,
+                в том числе для запросов без проекта. Разговоры с сохранённым домашним аккаунтом или с ручным выбором аккаунта остаются на нём.
+                Не включайте для клиентских аккаунтов под NDA.
+                Выключится вместе с «Использовать до исчерпания» при первом исчерпанном лимите.
+              </p>
+            </div>
+          )}
           </section>
           {account.role === "reserve" && !account.drainOnce ? (
             <p className="text-sm text-muted-foreground">

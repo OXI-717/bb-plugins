@@ -18,10 +18,15 @@ account-wide; they are not separate quotas for each project.
 
 **Use until exhausted** promotes the account within its own project/general
 group and overrides roles, schedules and pool quota thresholds while armed.
-It cannot escape a nonempty selected-project restriction or outrank eligible
-project accounts from the general group. Disabled accounts, authentication errors
-and actual provider limits still apply. The setting clears on the first observed exhausted
-provider window; it does not perform a provider reset.
+On its own it cannot escape a nonempty selected-project restriction or outrank
+eligible project accounts from the general group. Disabled accounts, authentication
+errors and actual provider limits still apply. The setting clears on the first observed
+exhausted provider window; it does not perform a provider reset.
+
+A second switch, shown only while draining, temporarily admits the account to every
+project, including requests without a project, ahead of project and general accounts.
+It goes off together with draining. See [Use an account until exhausted](drain-once.md)
+for its limits and effect on existing conversations.
 
 BB supplies a project-bound hub token automatically when it starts a routed
 provider. Project identity comes from that token, not a caller-supplied project
@@ -45,9 +50,10 @@ bb pool client add project-client --output NEW_PRIVATE_TOKEN_FILE --project PROJ
 
 Use the issued token with the normal [external-client setup](external-clients.md).
 An unbound client has no project identity and can use only accounts whose project
-access permits that context. Arming **Use until exhausted** does not grant project
-identity or widen a selected-project restriction. Revoking the client also revokes its
-project tokens. Rotating a machine token rotates its project tokens with the same
+access permits that context. Arming **Use until exhausted** alone does not grant project
+identity or widen a selected-project restriction. The separate temporary all-projects
+switch also admits unbound clients to that account, without giving them a project
+identity. Revoking the client also revokes its project tokens. Rotating a machine token rotates its project tokens with the same
 10-minute grace period. Removing a machine removes its project tokens.
 
 Standalone `client-add` also accepts `--project PROJECT_ID`; standalone account
@@ -71,7 +77,8 @@ Only that stored authority activates the opt-in requirement; names and request
 headers cannot set it. Missing purpose is legacy routing, never proof of a human.
 The account opt-in is an additional condition, not a replacement for project,
 enabled, schedule, cap, reserve or quota rules. **Use until exhausted** retains its
-existing overrides but cannot bypass the purpose opt-in. Affinity and active
+existing overrides but cannot bypass the purpose opt-in, with or without the temporary
+all-projects switch. Affinity and active
 selection namespaces are isolated by purpose. Policy is rechecked before retries;
 turning the permission off does not interrupt an already accepted upstream call.
 
@@ -96,3 +103,11 @@ budget schema and all-selectable numerical checks remain unchanged. General
 fallback remains possible when project candidates fail the existing eligibility
 checks. No quota collection, authentication or account changes are performed to
 force a return; selection uses actual current evidence on each new request.
+
+## Temporary all-projects tier
+
+An account with both draining and the temporary all-projects switch on forms one tier
+above the six tiers listed above, in every project and for requests without a project.
+The second switch grants nothing by itself. Automatic reserve promotion does not move
+other accounts into this tier, and several such accounts are ordered by the usual
+routing strategy. Plain draining keeps the narrower scope described above.

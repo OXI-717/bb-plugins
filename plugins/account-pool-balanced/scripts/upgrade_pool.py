@@ -247,7 +247,7 @@ def explicit_private_file(raw_path, label):
 def inventory(pool, routing_keys=None):
     validate_pool_status(pool, ('accounts', 'routing', 'enabledAccountCount'))
     # Restrict only post-update verification; pre-update races remain strict.
-    fields = ('id', 'provider', 'kind', 'enabled', 'priority', 'role', 'cap', 'policy', 'weeklyBudget', 'projects', 'modelRules', 'autopilotAllowed', 'drainOnce', 'drainGeneration')
+    fields = ('id', 'provider', 'kind', 'enabled', 'priority', 'role', 'cap', 'policy', 'weeklyBudget', 'projects', 'modelRules', 'autopilotAllowed', 'drainOnce', 'drainGeneration', 'drainAllProjects')
     return {
         'accounts': sorted(({k: a.get(k) for k in fields} for a in pool['accounts']), key=lambda a: a['id']),
         'routing': {k: v for k, v in pool['routing'].items() if routing_keys is None or k in routing_keys},

@@ -34,6 +34,20 @@ const accountsSchema = z.array(accountMetadataSchema);
 // Keep weekly rules out of the strict v1 account array so older builds can read it after rollback.
 const WEEKLY_BUDGETS_KEY = "weekly-budgets:v1";
 const weeklyBudgetsSchema = z.record(z.string().uuid(), weeklyBudgetSchema);
+// The temporary all-projects admission: account id -> the drainGeneration it was given for. Kept out of
+// the strict v1 array for the same rollback reason (an older build simply restores the restriction), and
+// honoured only while the account still carries that generation, so any disarm ends both in one write.
+const DRAIN_ALL_PROJECTS_KEY = "drain-all-projects:v1";
+const drainAllProjectsSchema = z.record(z.string().uuid(), z.string().uuid());
+type SideSettings = { budgets: z.infer<typeof weeklyBudgetsSchema>; drainAll: z.infer<typeof drainAllProjectsSchema> };
+
+function withSideSettings(account: Account, { budgets, drainAll }: SideSettings): Account {
+  const weeklyBudget = budgets[account.id];
+  const drainAllProjects = account.drainOnce === true && !!account.drainGeneration &&
+    drainAll[account.id] === account.drainGeneration;
+  return { ...account, ...(weeklyBudget === undefined ? {} : { weeklyBudget }), ...(drainAllProjects ? { drainAllProjects } : {}) };
+}
+
 const HUB_TOKEN_PREFIX = "hub-token-";
 const THREAD_TOKEN_PREFIX = "hub-thread-token-";
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
@@ -102,13 +116,20 @@ export class AccountStore {
     return weeklyBudgetsSchema.parse(await this.kv.get(WEEKLY_BUDGETS_KEY) ?? {});
   }
 
+  // A damaged record admits nobody; it must not hide the accounts themselves.
+  private async drainAllProjects() {
+    return drainAllProjectsSchema.safeParse(await this.kv.get(DRAIN_ALL_PROJECTS_KEY) ?? {}).data ?? {};
+  }
+
+  private async sideSettings(): Promise<SideSettings> {
+    const [budgets, drainAll] = await Promise.all([this.weeklyBudgets(), this.drainAllProjects()]);
+    return { budgets, drainAll };
+  }
+
   async list(): Promise<Account[]> {
-    const [accounts, budgets] = await Promise.all([this.listMetadata(), this.weeklyBudgets()]);
+    const [accounts, settings] = await Promise.all([this.listMetadata(), this.sideSettings()]);
     // A draft has no credential: report it disabled even if persisted state says otherwise.
-    return accounts.map(stored => {
-      const account = stored.draft ? { ...stored, enabled: false } : stored;
-      return budgets[account.id] === undefined ? account : { ...account, weeklyBudget: budgets[account.id] };
-    });
+    return accounts.map(stored => withSideSettings(stored.draft ? { ...stored, enabled: false } : stored, settings));
   }
 
   async get(id: string): Promise<Account | null> {
@@ -118,7 +139,7 @@ export class AccountStore {
   async add(
     input: Omit<
       Account,
-      "id" | "createdAt" | "lastUsedAt" | "lastUsedHostId" | "role" | "cap" | "autopilotAllowed" | "weeklyBudget"
+      "id" | "createdAt" | "lastUsedAt" | "lastUsedHostId" | "role" | "cap" | "autopilotAllowed" | "weeklyBudget" | "drainAllProjects"
     > & {autopilotAllowed?: boolean},
     secret: AccountSecret,
   ): Promise<Account> {
@@ -168,6 +189,11 @@ export class AccountStore {
       if (budgets[id] !== undefined) {
         delete budgets[id];
         await this.kv.set(WEEKLY_BUDGETS_KEY, budgets);
+      }
+      const drainAll = await this.drainAllProjects();
+      if (drainAll[id] !== undefined) {
+        delete drainAll[id];
+        await this.kv.set(DRAIN_ALL_PROJECTS_KEY, drainAll);
       }
       return true;
     });
@@ -220,7 +246,7 @@ export class AccountStore {
       else budgets[id] = weeklyBudget;
       await this.kv.set(WEEKLY_BUDGETS_KEY, budgets);
       this.changed(id);
-      return weeklyBudget === undefined ? account : { ...account, weeklyBudget };
+      return withSideSettings(account, { budgets, drainAll: await this.drainAllProjects() });
     });
   }
 
@@ -232,10 +258,13 @@ export class AccountStore {
     return this.update(id, (account) => ({ ...account, role }));
   }
 
-  async setDrainOnce(id: string, enabled: boolean): Promise<Account | null> {
-    return this.update(id, (account) => ({
-      ...account, drainOnce: enabled, drainGeneration: enabled ? randomUUID() : null,
-    }));
+  async setDrainOnce(id: string, enabled: boolean, allProjects = false): Promise<Account | null> {
+    const drainGeneration = enabled ? randomUUID() : null;
+    // Recorded first: until the account carries this generation the record admits nothing.
+    const admit = drainGeneration && allProjects
+      ? async () => this.kv.set(DRAIN_ALL_PROJECTS_KEY, { ...await this.drainAllProjects(), [id]: drainGeneration })
+      : undefined;
+    return this.update(id, (account) => ({ ...account, drainOnce: enabled, drainGeneration }), admit);
   }
 
   async finishDrain(account: Account): Promise<Account | null> {
@@ -340,18 +369,20 @@ export class AccountStore {
   private async update(
     id: string,
     change: (account: Account) => Account,
+    beforeSave?: () => Promise<void>,
   ): Promise<Account | null> {
     return this.serialized(async () => {
       const accounts = await this.listMetadata();
       const index = accounts.findIndex((account) => account.id === id);
       const current = accounts[index];
       if (index < 0 || current === undefined) return null;
-      const weeklyBudget = (await this.weeklyBudgets())[id];
       const updated = accountMetadataSchema.parse(change(current));
+      await beforeSave?.();
+      const settings = await this.sideSettings();
       accounts[index] = updated;
       await this.kv.set(ACCOUNTS_KEY, accounts);
       this.changed(id);
-      return weeklyBudget === undefined ? updated : { ...updated, weeklyBudget };
+      return withSideSettings(updated, settings);
     });
   }
 
