@@ -18,6 +18,21 @@ Full setup, RPC reference, and development guide: [Model Connections README](htt
 
 ## Recommended Stack
 
-- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — populate the Pooler group with quota-balanced multi-account routes.
-- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** — display crisp local provider artwork across the chooser and usage bar.
-- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — protect chosen provider routes automatically when host VPN connectivity changes.
+Part of **Stack A · 24/7 Resilient Pool** (choose model -> balance pool -> check network):
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — populate the Pooler group with quota-balanced multi-account routes (disable BB's built-in `account-pool` first).
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — enforce host VPN admission control on chosen protected routes.
+- **[OXI Pool Maintenance](https://github.com/OXI-717/bb-plugins/tree/main/plugins/pool-maintenance)** *(optional)* — hold turns cleanly during pool upgrades.
+- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** *(optional)* — display local theme-aware marks in the picker and usage header.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public
+bb plugin install account-pool-balanced@oxi-public
+bb plugin install vpn-guard@oxi-public
+# Optional:
+# bb plugin install pool-maintenance@oxi-public
+# bb plugin install oxi-provider-icons@oxi-public
+```
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

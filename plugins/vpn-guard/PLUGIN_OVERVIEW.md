@@ -18,6 +18,18 @@ Full operations, guarantees, and limits: [VPN Guard README](https://github.com/O
 
 ## Recommended Stack
 
-- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — enforce fail-closed VPN policy on pooled provider requests and account refreshes.
-- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — switch quickly to non-VPN providers when protected routes are paused.
-- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — keep host credentials and tokens protected alongside VPN admission control.
+Used in **Stack A · 24/7 Resilient Pool** and **Stack B · Zero-Secret-Leak Autonomous Ops**:
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** *(Stack A)* — fail-closed VPN checks on pooled requests and account refreshes.
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** *(Stack A)* — switch quickly to unprotected local or pooled routes when VPN drops.
+- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** *(Stack B)* — combine host VPN admission with project-scoped secret approvals.
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** *(Stack B)* — bind repositories and tasks cleanly per project.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-op@oxi-public
+bb plugin install vpn-guard@oxi-public
+```
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)
