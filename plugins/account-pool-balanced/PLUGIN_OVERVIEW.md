@@ -19,9 +19,17 @@ Full setup, standalone clients, VPN policy, and upgrade scripts: [Account Pool R
 
 ## Recommended Stack
 
-- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — switch cleanly between local provider logins and pooled Account Pool routes.
-- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — hold protected provider turns automatically whenever your host VPN drops.
-- **[OXI Pool Maintenance](https://github.com/OXI-717/bb-plugins/tree/main/plugins/pool-maintenance)** — pause and queue BB turns cleanly during pool upgrades without losing history.
-- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** — render crisp theme-aware marks for custom pooled providers in BB's pickers.
+Part of **Stack A · 24/7 Resilient Pool** (choose model -> balance pool -> check network):
+
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — switch cleanly between local logins and pooled routes.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — hold protected provider turns automatically when host VPN drops.
+- **[OXI Pool Maintenance](https://github.com/OXI-717/bb-plugins/tree/main/plugins/pool-maintenance)** *(optional)* — queue BB dispatches safely during pool upgrades.
+- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** *(optional)* — draw theme-aware marks for custom pooled providers.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public account-pool-balanced@oxi-public vpn-guard@oxi-public
+# Optional: bb plugin install pool-maintenance@oxi-public oxi-provider-icons@oxi-public
+```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

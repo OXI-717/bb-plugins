@@ -18,7 +18,17 @@ Full lifecycle, CLI usage, and recovery details: [Pool Maintenance README](https
 
 ## Recommended Stack
 
-- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair with the pool updater (`--pause-sessions`) for zero-surprise upgrades.
-- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — keep network admission checks active while maintenance holds manage upgrade boundaries.
+Optional companion in **Stack A · 24/7 Resilient Pool**:
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair with the pool updater (`--pause-sessions`) for clean upgrade windows.
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — unified chooser across local and pooled routes.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — keep network admission checks active around maintenance windows.
+- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** *(optional)* — local provider artwork in pickers.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public account-pool-balanced@oxi-public vpn-guard@oxi-public
+# Optional: bb plugin install pool-maintenance@oxi-public oxi-provider-icons@oxi-public
+```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

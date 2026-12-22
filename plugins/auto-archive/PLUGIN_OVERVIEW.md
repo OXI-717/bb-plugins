@@ -18,8 +18,16 @@ Full configuration, CLI flags, and safety notes: [Auto Archive README](https://g
 
 ## Recommended Stack
 
+Optional companion in **Stack C · Multi-Host Federation & Automation Control** (distributed via `oxi-public` only to avoid colliding with upstream `auto-archive`):
+
 - **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — organize remaining active threads by project, machine, and thread role.
-- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — link active issue trackers and repositories directly beside live threads.
-- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring schedules and audit history alongside your thread workspace.
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — keep active issue trackers and repositories linked beside live threads.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** & **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — monitor schedules and remote BB servers across hosts.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public oxi-thread-list@oxi-public federation-pilot@oxi-public automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)
