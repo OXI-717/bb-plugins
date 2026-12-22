@@ -89,22 +89,24 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
   registerManagementRpc(bb, access, handlers);
   const legacy = registrations[0]!.handlers;
   for (const [method, handler] of Object.entries(legacy)) {
-    if(method==='update.cancel'){
-      const input={operationId:'11111111-1111-4111-8111-111111111111'};
-      for(const context of [undefined,{experimental_caller:{kind:'client'}},{experimental_caller:{kind:'plugin'}}])
-        expect(()=>handler(input,context)).toThrow(PoolManagementLocked);
-      continue;
-    }
-    if(method==='update.start'){
-      for(const context of [undefined,{experimental_caller:{kind:'client'}},{experimental_caller:{kind:'plugin'}}])
-        expect(()=>handler({mode:'pause'},context)).toThrow(PoolManagementLocked);
+    if(method==='update.cancel'||method==='update.start'){
+      const input=method==='update.cancel'?{operationId:'11111111-1111-4111-8111-111111111111'}:{mode:'pause'};
+      for(const caller of [undefined,null,{}, {kind:'plugin'}, {kind:'plugin',pluginId:'vpn-guard'},
+        {kind:'client',pluginId:'pool'}, {kind:'client',pluginId:null}, {kind:'unknown'}])
+        expect(()=>handler(input,{experimental_caller:caller})).toThrow(PoolManagementLocked);
+      expect(()=>handler(input)).toThrow(PoolManagementLocked);
+      await handler(input,{experimental_caller:{kind:'client'}});
+      const spy=vi.mocked(handlers[method]);
+      expect(spy).toHaveBeenCalledExactlyOnceWith(input);
+      spy.mockClear();
+      if(method==='update.cancel')continue;
     }
     if(['readiness.get','status.readOnly','egress.scopeAccept','egress.scopeRevoke','egress.registerProxy'].includes(method)){
       expect(()=>handler(null)).toThrow(PoolManagementLocked);
       continue;
     }
     const clientOnly = clientOnlyRpcMethods.has(method);
-    const input = { threadId: 'owner-thread', projectId: 'owner-project' };
+    const input = method==='update.start'?{mode:'drain'}:{ threadId: 'owner-thread', projectId: 'owner-project' };
     if (clientOnly) expect(() => handler(input)).toThrow(PoolManagementLocked);
     else await handler(input);
     await handler(input, { experimental_caller: { kind: 'client' } });
@@ -282,15 +284,15 @@ it('rotates a private read grant before expiry without interrupting monitor read
   expect((await read(second)).exitCode).toBe(1);
 });
 
-it('consumes manage authority before invoking an all-host pause even on failure',async()=>{
+it('denies both client-only updates through management without consuming a valid grant',async()=>{
   const {access,key}=await setup();
   const grant=access.unlock(key,'manage',60);
-  const pause=vi.fn(async()=>{
-    expect(()=>access.assert(grant.token,'manage')).toThrow(PoolManagementLocked);
-    throw Error('Synthetic loss');
-  });
-  const invoke=managementInvoke(access,handlerFixture({'update.start':pause}));
-  await expect(invoke(grant.token,'update.start',{mode:'pause'})).rejects.toThrow('Synthetic loss');
+  const handlers=handlerFixture({'update.start':async()=>({error:'server-unavailable' as const})});
+  const invoke=managementInvoke(access,handlers);
   await expect(invoke(grant.token,'update.start',{mode:'pause'})).rejects.toThrow(PoolManagementLocked);
-  expect(pause).toHaveBeenCalledOnce();
+  await expect(invoke(grant.token,'update.cancel',{operationId:'11111111-1111-4111-8111-111111111111'})).rejects.toThrow(PoolManagementLocked);
+  for(const input of [null,{mode:'drain'}])
+    expect(await invoke(grant.token,'update.start',input)).toEqual({error:'server-unavailable'});
+  expect(handlers['update.cancel']).not.toHaveBeenCalled();
+  access.assert(grant.token,'manage');
 });

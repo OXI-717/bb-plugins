@@ -183,15 +183,20 @@ The browser supplies no command, host, version or file path. The installed Git
 source must retain this repository's scripts, and `pool-maintenance` must be enabled.
 An unchanged immutable release performs only preflight and leaves work running.
 
-Both immediate update and cancellation require a previously issued, short-lived
-`manage` grant. Paste the grant JSON in the masked confirmation field. Never
-enter the administrator key. The panel clears the field on submission and
-sends only the temporary token with the requested action via `management.call`.
-The server validates and consumes the grant before dispatch, including on
-refusal after dispatch. Ordinary settings and the natural update button
-require no grant. Direct client pause and cancellation RPCs are refused.
+Immediate update and cancellation use two clicks in the web and mobile
+settings. Select the action, read the warning, then confirm or go back.
+The panel rechecks the displayed operation before submitting. Neither action
+requires entering credentials or using a terminal. The operator file stays
+on the server.
 
-The immediate button asks for confirmation before starting `--pause-sessions`.
+The owner chose to trust any admitted BB client for these two actions.
+The server requires explicit BB client attribution without a plugin identity.
+Missing caller context, plugins and `management.call` are refused even with
+a valid management grant. This identifies the caller class only. The prompt
+guards against accidental use in settings. A trusted client can call the
+RPC directly. Natural drain still accepts both a null input and an explicit
+drain request.
+
 A stopped turn is interrupted. Continuation starts another turn in the same
 history when safe. Idle sessions stay cold until needed.
 

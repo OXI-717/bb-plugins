@@ -36,8 +36,9 @@ const readCli = (argv: string[]) =>
   (argv[0] === 'browser' && argv[1] === 'list') ||
   (['egress', 'native', 'maintenance'].includes(argv[0] ?? '') && ['status', 'leases'].includes(argv[1] ?? ''));
 
-// A browser confirmation cannot authorize changes to an all-host operation.
-const requiresUpdateGrant = (method:string,input:unknown) =>
+// The owner chose the BB client trust boundary for web and mobile updates.
+// Caller class proves neither the user's identity nor a confirmation click.
+const clientOnlyUpdate = (method:string,input:unknown) =>
   method==='update.cancel' || (method==='update.start' && (input as {mode?:unknown}|null)?.mode==='pause');
 
 export function managementInvoke(access: ManagementAccess, handlers: Handlers) {
@@ -48,8 +49,7 @@ export function managementInvoke(access: ManagementAccess, handlers: Handlers) {
     const parsed = accountPoolRpcContract[name].input.safeParse(input);
     if (!parsed.success) throw new Error('Invalid management request.');
     access.assert(token, rpcScope(method));
-    // Consume synchronously before dispatch, including on failure or a lost reply.
-    if (requiresUpdateGrant(method,parsed.data)) access.revoke(token);
+    if (clientOnlyUpdate(method,parsed.data)) throw new PoolManagementLocked();
     const handler = handlers[name] as (input: unknown) => unknown;
     const result = await handler(parsed.data);
     if (rpcScope(method) === 'read') access.assert(token, 'read');
@@ -63,14 +63,14 @@ export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, access: Mana
   const invoke = managementInvoke(access, handlers);
   const guarded = Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method,
     (input: unknown, context?: unknown) => {
-      if (requiresUpdateGrant(method,input)) throw new PoolManagementLocked();
       // These declarations may only enter through management.call with a manage grant.
       if(method==='egress.scopeAccept'||method==='egress.scopeRevoke'||method==='egress.registerProxy')throw new PoolManagementLocked();
       const caller = (context as { experimental_caller?: { kind?: string; pluginId?: string } } | undefined)?.experimental_caller;
       // Unlike CLI, this SDK's client RPC carries no verified thread scope.
       // Client-supplied project IDs cannot authorize telemetry.
       if(method==='readiness.get'||method==='status.readOnly')throw new PoolManagementLocked();
-      if (clientOnlyRpcMethods.has(method)) {
+      // The SDK validates direct inputs against the same contract before dispatch.
+      if (clientOnlyRpcMethods.has(method) || clientOnlyUpdate(method,input)) {
         if (caller?.kind !== 'client' || caller.pluginId !== undefined) throw new PoolManagementLocked();
         return (handler as (input: unknown) => unknown)(input);
       }

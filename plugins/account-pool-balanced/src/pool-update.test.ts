@@ -140,7 +140,11 @@ it('freezes pause with only the fixed operator key and refuses cancellation',asy
   const input=f.create.mock.calls[0]![0] as {scope:{cwd:string};start:{command:string}};
   expect(input.start.command).toContain('--pause-sessions --operator-key-file');
   expect(input.start.command).not.toContain('--drain-sessions');
+  expect(input.start.command).toContain(path.join(f.dataDir,'plugins',f.host.bb.pluginId,'secrets','accounts','management','operator.env'));
   expect(result.mode).toBe('pause');
+  expect(await f.controller.start(null)).toEqual(result);
+  expect(await f.controller.start({mode:'pause'})).toEqual(result);
+  expect(f.create).toHaveBeenCalledOnce();
   expect(await f.controller.cancel(result.operationId)).toEqual({requested:false});
 });
 

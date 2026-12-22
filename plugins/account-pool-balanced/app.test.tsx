@@ -303,66 +303,88 @@ describe("Account Pool settings", () => {
     expect(details?.open).toBe(true);
   });
 
-  const oneUseGrant=()=>({token:'G'.repeat(43),scope:'manage',expiresAt:Date.now()+60_000});
-  it('requires explicit confirmation to interrupt all hosts without retaining a grant',async()=>{
-    const invoke=vi.fn(async()=>({ok:true,result:{error:'updater-unavailable'}}));
-    const slot=render([],{'management.call':invoke});
-    const button=await slot.findByRole('button',{name:'Остановить все сессии и обновить сейчас'});
+  const waitId='11111111-1111-4111-8111-111111111111';
+  const nextId='22222222-2222-4222-8222-222222222222';
+  const waiting={operationId:waitId,mode:'drain',hostId:'host-one',terminalId:'one',startedAt:1,state:'running',cancellable:true,
+    progress:{phase:'models',activeBB:0,warmAGY:2,backgroundAGY:1,transportBusy:true,uncertainAGY:0,modelRequests:1,seconds:42}};
+  const pauseLabel='Остановить все сессии и обновить сейчас';
+  const pauseConfirm='Подтвердить остановку и обновить';
+  const cancelLabel='Отменить ожидание';
+  const cancelConfirm='Подтвердить отмену';
+  const panelFor=(slot:ReturnType<typeof render>)=>within(slot.getByRole('region',{name:'Обновление Pooler'}));
+
+  it('confirms immediate update with a second click and no management traffic',async()=>{
+    const start=vi.fn(async()=>({error:'updater-unavailable'}));
+    const slot=render([],{'update.start':start});
+    const panel=panelFor(slot);
+    const button=await panel.findByRole('button',{name:pauseLabel});
     fireEvent.click(button);
-    expect(slot.getByText(/активные и тёплые сессии на всех хостах/)).toBeTruthy();
-    fireEvent.click(slot.getByRole('button',{name:'Назад'}));
-    expect(invoke).not.toHaveBeenCalled();
+    expect(panel.getByText(/активные и тёплые сессии на всех хостах/)).toBeTruthy();
+    expect(panel.getByText(/История сохранится.*Текущий ход прервётся/)).toBeTruthy();
+    expect(panel.getByRole('group').querySelector('input,textarea')).toBeNull();
+    fireEvent.click(panel.getByRole('button',{name:'Назад'}));
+    expect(start).not.toHaveBeenCalled();
     fireEvent.click(button);
-    const field=slot.getByLabelText('Временный допуск оператора') as HTMLInputElement;
-    expect(field.type).toBe('password');
-    const submit=slot.getByRole('button',{name:'Подтвердить остановку и обновить'});
-    fireEvent.change(field,{target:{value:'invalid'}});
-    fireEvent.click(submit);
-    expect(invoke).not.toHaveBeenCalled();
-    const grant=oneUseGrant();
-    fireEvent.change(field,{target:{value:JSON.stringify(grant)}});
-    fireEvent.click(submit);
-    expect(field.value).toBe('');
-    await waitFor(()=>expect(invoke).toHaveBeenCalledWith({token:grant.token,method:'update.start',input:{mode:'pause'}}));
-    expect(slot.rpcCalls.some(call=>call.method==='management.unlock'||call.method==='update.start')).toBe(false);
-    expect(document.body.innerHTML.includes(grant.token)).toBe(false);
-    expect(JSON.stringify([localStorage,sessionStorage]).includes(grant.token)).toBe(false);
-  });
-  it('rejects root text, expired and read grants locally and revokes on an ambiguous reply',async()=>{
-    const invoke=vi.fn(async()=>{throw Error('synthetic private detail');});
-    const lock=vi.fn(async()=>null);
-    const slot=render([],{'management.call':invoke,'management.lock':lock});
-    fireEvent.click(await slot.findByRole('button',{name:'Остановить все сессии и обновить сейчас'}));
-    const input=slot.getByLabelText('Временный допуск оператора') as HTMLInputElement;
-    const submit=slot.getByRole('button',{name:'Подтвердить остановку и обновить'});
-    const grant=oneUseGrant();
-    for(const text of [grant.token,JSON.stringify({...grant,scope:'read'}),JSON.stringify({...grant,expiresAt:1})]){
-      fireEvent.change(input,{target:{value:text}});
-      fireEvent.click(submit);
-      expect(input.value).toBe('');
-      expect(invoke).not.toHaveBeenCalled();
-    }
-    fireEvent.change(input,{target:{value:JSON.stringify(grant)}});
-    fireEvent.click(submit);
-    await waitFor(()=>expect(lock).toHaveBeenCalledWith({token:grant.token}));
-    expect(slot.queryByText(/synthetic private detail/)).toBeNull();
-    expect(invoke).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    const confirm=panel.getByRole('button',{name:pauseConfirm});
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await panel.findByText(/Скрипты обновления недоступны/);
+    expect(start).toHaveBeenCalledExactlyOnceWith({mode:'pause'});
+    expect(slot.rpcCalls.some(call=>call.method.startsWith('management.'))).toBe(false);
   });
 
-  it('shows live counts and cancels only the displayed wait',async()=>{
-    const operationId='11111111-1111-4111-8111-111111111111';
-    const progress={phase:'models',activeBB:0,warmAGY:2,backgroundAGY:1,transportBusy:true,uncertainAGY:0,modelRequests:1,seconds:42};
-    const slot=render([],{'update.status':()=>({operationId,mode:'drain',hostId:'host-one',terminalId:'one',startedAt:1,state:'running',progress,cancellable:true}),
-      'management.call':()=>({ok:true,result:{requested:false}})});
-    fireEvent.click(await slot.findByRole('button',{name:'Отменить ожидание'}));
-    const grant=oneUseGrant();
-    fireEvent.change(slot.getByLabelText('Временный допуск оператора'),{target:{value:JSON.stringify(grant)}});
-    fireEvent.click(slot.getByRole('button',{name:'Подтвердить отмену'}));
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'management.call',input:{token:grant.token,method:'update.cancel',input:{operationId}}}));
-    expect(slot.getByText(/Тёплые AGY.*2/)).toBeTruthy();
-    expect(slot.getByText(/Фоновые AGY.*1/)).toBeTruthy();
-    expect(slot.getByText('Транспорт Pooler ещё занят.')).toBeTruthy();
-    await slot.findByText(/Отмена не подтверждена/);
+  it.each(['lost','refused'])('confirms cancellation for the displayed wait only (%s reply)',async reply=>{
+    const cancel=vi.fn(async()=>{
+      if(reply==='lost')throw Error('lost reply');
+      return {requested:false};
+    });
+    const slot=render([],{'update.status':()=>waiting,'update.cancel':cancel});
+    const panel=panelFor(slot);
+    const button=await panel.findByRole('button',{name:cancelLabel});
+    fireEvent.click(button);
+    expect(panel.getByText(/разблокировать очередь/)).toBeTruthy();
+    expect(panel.getByRole('group').querySelector('input,textarea')).toBeNull();
+    fireEvent.click(panel.getByRole('button',{name:'Назад'}));
+    fireEvent.click(panel.getByRole('button',{name:cancelLabel}));
+    expect(cancel).not.toHaveBeenCalled();
+    const confirm=panel.getByRole('button',{name:cancelConfirm});
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await panel.findByText(/Отмена не подтверждена/);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({operationId:waitId});
+    expect(panel.getByText(/Тёплые AGY.*2/)).toBeTruthy();
+    expect(panel.getByText(/Фоновые AGY.*1/)).toBeTruthy();
+    expect(panel.getByText('Транспорт Pooler ещё занят.')).toBeTruthy();
+    expect(slot.rpcCalls.some(call=>call.method.startsWith('management.'))).toBe(false);
+  });
+
+  it.each(['pause','replacement','seal'])('rejects a stale confirmation before dispatch (%s)',async fault=>{
+    const action=vi.fn(async()=>({requested:true}));
+    let changed=false;
+    const slot=render([],{'update.start':action,'update.cancel':action,'update.status':()=>{
+      if(!changed)return fault==='pause'?null:waiting;
+      return fault==='seal'?{...waiting,cancellable:false}:{...waiting,operationId:nextId};
+    }});
+    const panel=panelFor(slot);
+    fireEvent.click(await panel.findByRole('button',{name:fault==='pause'?pauseLabel:cancelLabel}));
+    changed=true;
+    fireEvent.click(panel.getByRole('button',{name:fault==='pause'?pauseConfirm:cancelConfirm}));
+    await panel.findByText(/Состояние обновления изменилось/);
+    expect(panel.queryByRole('group')).toBeNull();
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it('reconciles an ambiguous immediate update without sending another pause',async()=>{
+    const start=vi.fn(async()=>{throw Error('lost reply');});
+    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?
+      {operationId:nextId,mode:'pause',state:'running',hostId:'host-one',terminalId:'two',startedAt:2}:null});
+    const panel=panelFor(slot);
+    fireEvent.click(await panel.findByRole('button',{name:pauseLabel}));
+    fireEvent.click(panel.getByRole('button',{name:pauseConfirm}));
+    await panel.findByText(/попытается возобновить/);
+    expect(start).toHaveBeenCalledExactlyOnceWith({mode:'pause'});
+    expect(panel.queryByRole('alert')).toBeNull();
   });
 
   it('starts the server updater from the pool interface and blocks repeated clicks',async()=>{

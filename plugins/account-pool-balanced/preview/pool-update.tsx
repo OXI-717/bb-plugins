@@ -5,15 +5,13 @@ import {readFileSync} from 'node:fs';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdateView} from '../pool-update-panel';
 (globalThis as typeof globalThis & {React:typeof React}).React=React;
 const base={operationId:'11111111-1111-4111-8111-111111111111',startedAt:1,hostId:'host-one',terminalId:'terminal-one'};
+const waiting={...base,state:'running',mode:'drain',cancellable:true,
+  progress:{phase:'models',activeBB:0,warmAGY:2,uncertainAGY:0,backgroundAGY:1,modelRequests:1,seconds:42,transportBusy:true}} as const;
 const content=<main data-bb-plugin="account-pool-balanced" className="space-y-6">
   <PoolUpdateView operation={null} busy={false} error={null} onStart={()=>{}}/>
-  <PoolUpdateView operation={{...base,state:'running',mode:'drain',cancellable:true,
-    progress:{phase:'models',activeBB:0,warmAGY:2,uncertainAGY:0,backgroundAGY:1,modelRequests:1,seconds:42,transportBusy:true}}}
-    busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
+  <PoolUpdateView operation={waiting} busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
   <PoolUpdateView operation={null} confirmation="pause" onClose={()=>{}} onConfirm={()=>{}} busy={false} error={null} onStart={()=>{}}/>
-  <PoolUpdateView operation={{...base,state:'running',mode:'drain',cancellable:true,
-    progress:{phase:'models',activeBB:0,warmAGY:2,uncertainAGY:0,backgroundAGY:1,modelRequests:1,seconds:42,transportBusy:true}}}
-    confirmation="cancel" onClose={()=>{}} onConfirm={()=>{}} busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
+  <PoolUpdateView operation={waiting} confirmation="cancel" onClose={()=>{}} onConfirm={()=>{}} busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'succeeded'}} busy={false} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'succeeded',alreadyCurrent:true}} busy={false} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'unknown'}} busy={true} error={null} onStart={()=>{}}/>
