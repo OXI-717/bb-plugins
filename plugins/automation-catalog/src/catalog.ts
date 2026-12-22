@@ -24,6 +24,8 @@ import {
 } from "./catalog-types.js";
 
 export const MAX_RUNS_PER_TASK = 500;
+const parentStatusSchema = z.enum(["ok", "missing", "archived", "unavailable"]);
+export type ParentStatus = z.infer<typeof parentStatusSchema>;
 export const catalogMigration = `
 CREATE TABLE automation_catalog_sources (id TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE automation_catalog_tasks (key TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES automation_catalog_sources(id), missing INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
@@ -514,6 +516,11 @@ export const catalogRpcContract = defineRpcContract({
     input: z.object({ taskKey: z.string().min(1).optional() }).strict(),
     output: z.object({ parentThreadId: z.string(), parentTitle: z.string(), projectId: z.string() }),
   },
+  // The status alone: the answer never carries the thread's id or title.
+  catalog_parent_status: {
+    input: z.null(),
+    output: z.object({ status: parentStatusSchema }),
+  },
   catalog_display_names: {
     input: z.null(),
     output: z.object({ hosts: z.array(z.object({ id: z.string(), name: z.string() })),
@@ -535,11 +542,34 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
   const settings = bb.settings.define({
     parentThreadId: { type: "string", label: "Родительский тред каталога", description: "Тред BB, под которым группируются обсуждения автоматизаций. Его проект используется по умолчанию для новых и внешних автоматизаций.", default: "" },
   });
-  async function composeContext(taskKey?: string) {
+  // One reading of the parent for both the advance warning and the launch check.
+  async function inspectParent() {
     const { parentThreadId } = await settings.get();
-    if (!parentThreadId.trim()) throw new Error("Укажите родительский тред каталога в настройках плагина перед созданием обсуждения.");
-    const parent = await bb.sdk.threads.get({ threadId: parentThreadId });
-    if (parent.archivedAt !== null) throw new Error("Родительский тред каталога архивирован. Выберите действующий тред в настройках плагина.");
+    if (!parentThreadId.trim()) return { status: "missing", configured: false } as const;
+    try {
+      const parent = await bb.sdk.threads.get({ threadId: parentThreadId });
+      if (parent.deletedAt != null) return { status: "missing", configured: true } as const;
+      if (parent.archivedAt !== null) return { status: "archived" } as const;
+      return { status: "ok", parent } as const;
+    } catch (cause) {
+      if ((cause as { status?: unknown } | null)?.status === 404) return { status: "missing", configured: true } as const;
+      return { status: "unavailable", cause } as const;
+    }
+  }
+  settings.onChange(() => bb.realtime.publish("automation-catalog", { parent: true }));
+  for (const event of ["thread.archived", "thread.unarchived", "thread.deleted"] as const) {
+    bb.events.on(event, async ({ thread }) => {
+      if (thread.id === (await settings.get()).parentThreadId) bb.realtime.publish("automation-catalog", { parent: true });
+    });
+  }
+  async function composeContext(taskKey?: string) {
+    const state = await inspectParent();
+    if (state.status === "unavailable") throw state.cause;
+    if (state.status === "archived") throw new Error("Родительский тред каталога архивирован. Выберите действующий тред в настройках плагина.");
+    if (state.status === "missing") throw new Error(state.configured
+      ? "Родительский тред каталога не найден. Выберите действующий тред в настройках плагина."
+      : "Укажите родительский тред каталога в настройках плагина перед созданием обсуждения.");
+    const { parent } = state;
     const detail = taskKey ? catalog.detail({ key: taskKey, offset: 0, limit: 1 }) : null;
     if (detail?.task.missing) throw new Error("Автоматизация удалена из источника. Создание обсуждения недоступно.");
     return { parentThreadId: parent.id, parentTitle: parent.title || "Каталог автоматизаций", projectId: detail?.source.managedHere && detail.task.projectId ? detail.task.projectId : parent.projectId };
@@ -629,6 +659,7 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
       return result;
     },
     catalog_compose_context: ({ taskKey }) => composeContext(taskKey),
+    catalog_parent_status: async () => ({ status: (await inspectParent()).status }),
     catalog_compose: async ({ request, title, parentThreadId, taskKey }) => {
       const context = await composeContext(taskKey);
       if (context.parentThreadId !== parentThreadId) throw new Error("Привязка каталога изменилась. Откройте черновик заново.");

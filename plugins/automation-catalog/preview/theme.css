@@ -1,0 +1,79 @@
+/* BB's neutral palette and type scale, copied for the standalone preview.
+   build.mjs generates the utilities from the plugin's own sources. */
+@import "tailwindcss";
+
+@theme {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: calc(1.25 / 0.875);
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.375rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-primary: var(--primary);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-warning-text: var(--warning-text);
+  --color-state-hover: var(--state-hover);
+  --color-state-active: var(--state-active);
+  --radius-md: calc(var(--radius) - 2px);
+}
+
+:root {
+  color-scheme: light;
+  --canvas: oklch(100% 0 0);
+  --ink: oklch(32.11% 0 0);
+  --primary: oklch(27% 0 0);
+  --muted-foreground: oklch(44% 0 0);
+  --muted: color-mix(in oklch, var(--ink) 11%, var(--canvas));
+  --accent: color-mix(in oklch, var(--ink) 8%, var(--canvas));
+  --border: color-mix(in oklch, var(--ink) 14%, var(--canvas));
+  --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
+  --destructive: oklch(45% 0.19 25.8625);
+  --destructive-foreground: oklch(100% 0 0);
+  --warning: oklch(70% 0.16 50);
+  --warning-text: oklch(55% 0.14 50);
+  --state-hover: color-mix(in oklab, var(--ink) 5.9%, transparent);
+  --state-active: color-mix(in oklab, var(--ink) 11.8%, transparent);
+  --radius: 0.5rem;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --canvas: oklch(19.5% 0 0);
+  --ink: oklch(81% 0 0);
+  --primary: oklch(82% 0 0);
+  --muted-foreground: oklch(78% 0 0);
+  --muted: color-mix(in oklch, var(--ink) 16%, var(--canvas));
+  --accent: color-mix(in oklch, var(--ink) 13%, var(--canvas));
+  --border: color-mix(in oklch, var(--ink) 19.4%, var(--canvas));
+  --input: color-mix(in oklch, var(--ink) 32.6%, var(--canvas));
+  --destructive: oklch(56% 0.19 22.1703);
+  --warning: oklch(75% 0.16 50);
+  --warning-text: oklch(75% 0.16 50);
+  --state-hover: color-mix(in oklab, var(--ink) 13.8%, transparent);
+  --state-active: color-mix(in oklab, var(--ink) 22.5%, transparent);
+}
+
+:root {
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --card: var(--canvas);
+  --ring: var(--primary);
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body, #root { height: 100%; }
+  body { margin: 0; overflow: hidden; background: var(--background); color: var(--foreground); font-family: Inter, system-ui, sans-serif; }
+}

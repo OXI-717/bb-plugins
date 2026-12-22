@@ -1,0 +1,24 @@
+{
+  "build": ["node", "preview/build.mjs"],
+  "directory": "preview/dist",
+  "assets": ["index.html", "main.js", "app.css"],
+  "root": "#root",
+  "landmark": "main h1",
+  "lang": "ru",
+  "screens": [
+    {"width": 390, "height": 844, "touch": true},
+    {"width": 1440, "height": 900, "touch": false}
+  ],
+  "themes": ["light", "dark"],
+  "canaries": [
+    {"name": "__canary_throw", "failure": "pageerror"},
+    {"name": "__canary_overflow", "failure": "overflow"}
+  ],
+  "scenarios": [
+    {"name": "live", "expect": "quiet"},
+    {"name": "archived", "expect": "Родительский тред каталога архивирован"},
+    {"name": "missing", "expect": "Родительский тред каталога не задан или не найден"},
+    {"name": "unavailable", "expect": "Не удалось проверить родительский тред каталога"},
+    {"name": "discussion-error", "expect": "Не удалось начать настройку"}
+  ]
+}

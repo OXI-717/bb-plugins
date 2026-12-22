@@ -1,5 +1,6 @@
 import { modelLabel, unlinkedProject } from "./lib/execution";
 import { AutomationComposer, type ComposeIntent } from "./compose";
+import { ParentNotice } from "./parent-notice";
 import { triageCandidates, triageIntent } from "./lib/triage";
 import { category } from "./lib/overview";
 import { createPresentation, type DisplayNames } from "./lib/presentation";
@@ -245,6 +246,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
             </Button>
           </div>
         </header>
+        <ParentNotice />
         {data && !canRefreshBb && <p id="catalog-refresh-unavailable" className="text-sm text-muted-foreground">Ручное обновление недоступно: источник этого BB не подключён.</p>}
         {data && <section className="rounded-md border bg-card p-3 space-y-1" aria-label="Сводка автоматизаций">
           <div className="hidden flex-wrap gap-x-4 gap-y-1 text-sm font-medium sm:flex">
