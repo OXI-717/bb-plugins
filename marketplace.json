@@ -272,6 +272,33 @@
           "tagPrefix": "oxi-provider-icons/"
         }
       }
+    },
+    {
+      "id": "oxi-browser",
+      "displayName": "OXI Browser",
+      "description": "Use BrowserOS tools in explicitly assigned project and thread profiles through BB.",
+      "author": {
+        "name": "OXI",
+        "github": "OXI-717"
+      },
+      "tags": [
+        "browser",
+        "browseros",
+        "chromium",
+        "mcp",
+        "security"
+      ],
+      "icon": {
+        "url": "./icons/oxi-browser.svg"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/OXI-717/bb-plugins.git",
+          "subdir": "plugins/oxi-browser",
+          "range": "^0.1.3",
+          "tagPrefix": "oxi-browser/"
+        }
+      }
     }
   ]
 }

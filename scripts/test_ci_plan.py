@@ -202,7 +202,7 @@ class PlanTests(unittest.TestCase):
 
     def test_docs_and_full_mode(self):
         self.assertEqual(active_rows(plan(['README.md'])), [])
-        self.assertEqual(len(active_rows(plan([], full=True))), 14)
+        self.assertEqual(len(active_rows(plan([], full=True))), len(PLUGINS) * 2)
 
 class RequiredContextTests(unittest.TestCase):
     def test_required_contexts_exist_without_running_unaffected_plugins(self):
@@ -587,7 +587,7 @@ class CliTests(unittest.TestCase):
             self.assertIn('vpn-guard', event('push', main, base)['ui_smoke'])
             self.assertFalse(event('push', main, base)['cursor'])
             result = event('push', main, '0' * 40)
-            self.assertEqual(len(active_rows(result)), 14)
+            self.assertEqual(len(active_rows(result)), len(PLUGINS) * 2)
             self.assertTrue(result['cursor'])
             self.assertTrue(event('workflow_dispatch', main, base)['cursor'])
             self.assertEqual(event('workflow_dispatch', main, dispatch_full='false'),
@@ -661,7 +661,7 @@ class TriggerOverlapTests(unittest.TestCase):
         self.assertNotIn('branches: [main', extended)
         # Manual and fallback plans retain all required platform/plugin checks.
         full = plan([], full=True)
-        self.assertEqual(len(active_rows(full)), 14)
+        self.assertEqual(len(active_rows(full)), len(PLUGINS) * 2)
         self.assertTrue(full['upgrade_mac'])
         self.assertTrue(full['op'])
         self.assertTrue(full['archive'])

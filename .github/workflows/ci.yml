@@ -101,7 +101,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: matrix.run
         with:
-          node-version: ${{ (matrix.plugin == 'oxi-projects' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance') && '24' || '22' }}
+          node-version: ${{ (matrix.plugin == 'oxi-projects' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser') && '24' || '22' }}
           cache: npm
           cache-dependency-path: plugins/${{ matrix.plugin }}/package-lock.json
       - name: Install dependencies
@@ -124,14 +124,18 @@ jobs:
         if: matrix.run && (matrix.plugin == 'automation-catalog')
         working-directory: plugins/automation-catalog/scripts
         run: python3 -m unittest discover -p 'test_catalog*.py'
+      - name: Profile helper tests
+        if: matrix.run && (matrix.plugin == 'oxi-browser')
+        working-directory: plugins/oxi-browser
+        run: python3 -B -m unittest discover -s . -p 'test_copy_profile.py'
       - name: Build with the published BB CLI
-        if: matrix.run && (matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance')
+        if: matrix.run && (matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance' && matrix.plugin != 'oxi-browser')
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-balanced' && '0.46.1' || '0.43.3' }} -- bb plugin build .
       - name: Build plugins with their supported BB CLI
-        if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance')
+        if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser')
         working-directory: plugins/${{ matrix.plugin }}
-        run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'federation-pilot' && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+        run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
       - name: Projects compatibility with BB 0.52
         if: matrix.run && matrix.plugin == 'oxi-projects' && matrix.os == 'ubuntu-latest'
         working-directory: plugins/oxi-projects

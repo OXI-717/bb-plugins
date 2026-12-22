@@ -14,6 +14,7 @@ table is available only through manual dispatch in GitHub Actions.
 | `model-connections` | `check` | Linux and Mac | Model Connections files select the package suite. |
 | `federation-pilot` | `check` | Linux and Mac | Federation files select the policy and Node integration tests in the package suite. |
 | `pool-maintenance` | `check` | Linux and Mac | Pool Maintenance files select the package suite. |
+| `oxi-browser` | `check` | Linux and Mac | Browser files select the package suite and Python profile-copy helper tests. |
 | `auto-archive` | `auto-archive` | Linux | Auto Archive files select the package suite. No hosted Mac job. |
 | `oxi-op` | `oxi-op` | Linux and Mac | OP files and the Pool modules loaded by its native-task fixture select the package suite. |
 | `oxi-thread-list` | `session-tree` | Linux | Runs for Session Tree changes and full plans. Otherwise its job reports an unchanged plugin. No hosted Mac job or Session Tree job in Extended compatibility. |
