@@ -89,6 +89,35 @@ const assert = require('node:assert/strict');
   }
 }, 12000);
 
+it('runs Go session permission reads and writes against the ACP data directory', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'acp-session-'));
+  const cli = path.join(dir, 'opencode-route');
+  const origin = 'http://127.0.0.1:1234';
+  const session = '/api/session/ses_example';
+  const patch = JSON.stringify({permissions:[{action:'edit',resource:'*',effect:'ask'}]});
+  try {
+    await writeFile(cli, `#!${process.execPath}
+process.stdout.write(JSON.stringify([process.env.XDG_DATA_HOME, process.argv.slice(2)]));
+`, {mode:0o700});
+    for (const request of [['GET', session], ['PATCH', session, '-d', patch]]) {
+      const prefix = ['--pool-only', 'opencode-go', 'api'];
+      const child = spawn(process.execPath, [launcher, cli, ...prefix, ...request], {
+        env: {PATH:process.env.PATH, XDG_DATA_HOME:dir, BB_SERVER_URL:origin, OPENCODE_API_KEY:token,
+          OXI_OPENCODE_GO_BASE_URL:origin+'/api/v1/plugins/account-pool-balanced/http/opencode-go/v1'},
+        timeout:5000,
+      });
+      let output = '';
+      child.stdout.on('data', data => { output += String(data); });
+      expect((await once(child,'close'))[0]).toBe(0);
+      expect(JSON.parse(output)).toEqual([
+        path.join(dir,'bb-pool-opencode-go'), [...prefix, ...request, '--standalone'],
+      ]);
+    }
+  } finally {
+    await rm(dir, {recursive:true, force:true});
+  }
+});
+
 it('refuses missing credentials and a mismatched bridge before launching the CLI', async () => {
   for (const [url, key] of [
     ['http://127.0.0.1:1234/api/v1/plugins/account-pool-balanced/http/grok/v1', ''],
