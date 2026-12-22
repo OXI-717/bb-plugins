@@ -1206,6 +1206,12 @@ export function createAccountPoolPlugin(
       (context) => hub.handle(context.req.raw, "codex"),
       { auth: "none" },
     );
+    bb.http.route(
+      "GET",
+      "/v1/subscription",
+      (context) => hub.subscription(context.req.raw, provider => routing.isProviderEnabled(provider)),
+      { auth: "none" },
+    );
     for (const route of [
       `/${KIMI_MOUNT_PREFIX}v1/messages`,
       `/${KIMI_MOUNT_PREFIX}v1/messages/count_tokens`,

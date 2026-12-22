@@ -25,6 +25,7 @@ import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule } from "./project-policy.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
+import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
@@ -119,6 +120,8 @@ const MAX_AFFINITY_BINDINGS = 4_096;
 const RECOVERY_CONCURRENCY = 2;
 // A selected request counts toward its account before it reaches the admission lane.
 const PLACEMENT_TTL_MS = 5_000;
+// A subscriber waits five seconds for the manifest: answer "unavailable" before it gives up.
+const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 3_500;
 const DROPPED_RESPONSE_HEADERS = new Set([
   "content-encoding",
   "content-length",
@@ -1946,6 +1949,59 @@ export class AccountPoolHub {
         accounts:accounts.map(a=>{const quota=this.options.quotas.get(a.id);return {accountId:a.id,eligible:ready&&eligible.has(a.id),heldUntil:quota.heldUntil,...providerBudgetQuota(provider,quota,now)};}),
       });
     }catch{return reply({error:'Pool budget evidence unavailable.'},503);}
+  }
+
+  /** What this exact credential may use through the gateway. Never names accounts, owners, quotas, exits or hosts. */
+  async subscription(request: Request, routingEnabled: (provider: PoolProvider) => Promise<boolean>): Promise<Response> {
+    const reply = (body: SubscriptionManifest | { error: string }, status = 200) =>
+      Response.json(body, { status, headers: { "cache-control": "no-store" } });
+    try {
+      const token = this.requestToken(request);
+      const context = await this.options.hubTokens.inspectContext?.(token);
+      if (!context) return reply({ error: "Invalid pool token." }, 401);
+      // The same intersection that admits a model request from this credential.
+      const permitted = async (provider: PoolProvider) => (await this.options.accounts.list()).filter(account =>
+        account.provider === provider && inClientScope(account.id, context.accountScope) &&
+        projectTier(account, context.projectId) !== null && (context.purpose !== "autopilot" || account.autopilotAllowed));
+      const usable = (account: Account) => account.enabled && !account.draft;
+      const providers: SubscriptionManifest["providers"] = [];
+      for (const id of SUBSCRIPTION_PROVIDERS) {
+        if (!await routingEnabled(id) || !(await permitted(id)).some(usable)) continue;
+        const listed = await this.subscriptionCatalog(request, token);
+        // The catalog read yields, so apply the accounts and rules that hold now.
+        const accounts = await permitted(id);
+        if (!accounts.some(usable)) continue;
+        const models = listed.filter(model => {
+          const rules = resolveModelRules(model, accounts);
+          return accounts.some(account => usable(account) && modelRuleConflict(rules, account.id, true) === null);
+        });
+        providers.push({ id, available: models.length > 0, models });
+      }
+      // Nothing may yield between this check and the reply.
+      try { this.assertClientCredential(token, context.accountScope); }
+      catch { return reply({ error: "Invalid pool token." }, 401); }
+      return reply({ schema: SUBSCRIPTION_SCHEMA, providers });
+    } catch { return reply({ error: "Pool subscription unavailable." }, 503); }
+  }
+
+  /** The Codex models this credential gets from the ordinary catalog route; empty while that route cannot answer. */
+  private async subscriptionCatalog(request: Request, token: string | null): Promise<string[]> {
+    if (token === null || !this.modelAdmissionOpen()) return [];
+    const url = new URL("models", request.url);
+    const version = new URL(request.url).searchParams.get("client_version") ?? "";
+    url.searchParams.set("client_version", CLIENT_VERSION.test(version) ? version : CODEX_CATALOG_CLIENT_VERSION);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), SUBSCRIPTION_CATALOG_TIMEOUT_MS);
+    try {
+      const response = await this.handle(new Request(url, {
+        headers: { [POOL_TOKEN_HEADER]: token, accept: "application/json" },
+        signal: AbortSignal.any([request.signal, deadline.signal]),
+      }), "codex");
+      if (response.ok) return codexCatalogModels(await response.json()) ?? [];
+      void response.body?.cancel().catch(() => undefined);
+      return [];
+    } catch { return []; }
+    finally { clearTimeout(timer); }
   }
 
   private async select(
