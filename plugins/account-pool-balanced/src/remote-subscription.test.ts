@@ -322,16 +322,24 @@ describe("connecting", () => {
     expect((await f.env())[0]!.value).toEqual({ serverPath: "/api/v1/plugins/account-pool-balanced/http/v1" });
   });
 
-  it("names a network failure and a refusal of this BB's own network protection without details", async () => {
+  it("names a network failure without details", async () => {
     const f = await fixture();
     f.external.network.mockRejectedValueOnce(Error("connect ECONNREFUSED 192.0.2.1:443"));
     const failure = await f.set().then(() => "", (error: Error) => error.message);
     expect(failure).toMatch(/Не удалось связаться/);
     expect(failure).not.toContain("192.0.2.1");
+  });
+
+  it("says which protection of this BB stopped the connection and what helps", async () => {
+    const f = await fixture();
+    // A new BB has no VPN evidence, while Codex requires it by default.
     f.proof.mockImplementation(async at => vpnProof(at, "unknown"));
-    f.external.network.mockClear();
-    await expect(f.set()).rejects.toThrow(/защита сети/);
+    await expect(f.set()).rejects.toThrow(/«Только VPN».*снимите/);
+    await f.api.callRpc("config.set", { vpnGuardEnabled: true });
+    await expect(f.set()).rejects.toThrow(/VPN Guard/);
     expect(f.external.network).not.toHaveBeenCalled();
+    await f.api.callRpc("config.set", { vpnGuardEnabled: false, vpnOnlyProviders: [] });
+    expect(await f.set()).toEqual(active);
   });
 
   it.each(["the pool", "the local network check"])("stops waiting after five seconds when %s hangs", async place => {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { CATALOG_MAX_BYTES, codexRelay, readBounded, type RelayContext, type RelayTarget } from "./codex-relay.js";
 import type { PoolProvider } from "./contracts.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
-import { VpnRequiredError } from "./network-errors.js";
+import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
 import { readPrivateJson, writePrivateJson } from "./private-file.js";
 import type { AccountStore } from "./store.js";
 import {
@@ -30,7 +30,8 @@ const TEXT = {
   missing: "По этому адресу не найден пул аккаунтов. Проверьте адрес.",
   malformed: "Ответ сервера не похож на пул аккаунтов. Проверьте адрес.",
   unreachable: "Не удалось связаться с внешним пулом. Проверьте адрес и сеть, затем повторите.",
-  guarded: "Соединение остановила защита сети на этом BB. Проверьте VPN и повторите.",
+  vpn: "Для Codex на этом BB включено «Только VPN», а подтверждённого VPN сейчас нет. Подключите VPN или снимите «Только VPN» в разделе Codex, затем повторите.",
+  guarded: "Соединение остановил VPN Guard на этом BB. Проверьте его состояние и повторите.",
   maintenance: "Pooler на обслуживании. Повторите, когда оно закончится.",
   codex: "Этот токен не даёт доступа к Codex во внешнем пуле.",
   absent: "Подписка на внешний пул не подключена.",
@@ -60,7 +61,7 @@ export function normalizePoolUrl(raw: string): string | null {
 }
 
 type Condition = "active" | "unavailable" | "unauthorized";
-/** `verdict` is what a failed check proves about the external pool; null when it was not asked. */
+/** `verdict` is the condition that a failed check reveals; null when it says nothing about this connection. */
 class CheckFailed extends Error {
   constructor(message: string, readonly verdict: Exclude<Condition, "active"> | null) { super(message); }
 }
@@ -166,7 +167,8 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
     catch (error) {
       cancelled.throwIfAborted();
       if (error instanceof PoolMaintenanceError) throw new CheckFailed(TEXT.maintenance, null);
-      throw new CheckFailed(error instanceof VpnRequiredError ? TEXT.guarded : TEXT.unreachable, "unavailable");
+      throw new CheckFailed(error instanceof GuardRequiredError ? TEXT.guarded
+        : error instanceof VpnRequiredError ? TEXT.vpn : TEXT.unreachable, "unavailable");
     }
     const { ok, status: code } = result.response;
     if (code === 401) {

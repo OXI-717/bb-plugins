@@ -29,7 +29,7 @@ export const subscriptionEngaged = (subscription: RemoteSubscriptionStatus | und
 function explanation(state: Connected, occupied: boolean): string | null {
   switch (state) {
     case "active": return null;
-    case "unavailable": return "Внешний пул не отвечает, или Codex в нём временно недоступен. Новые задачи Codex не запустятся, пока пул не ответит.";
+    case "unavailable": return "Внешний пул не отвечает, Codex в нём временно недоступен или соединение остановила защита сети на этом BB. Новые задачи Codex пока не запустятся. Точную причину покажет «Проверить и обновить».";
     case "unauthorized": return "Внешний пул не принимает токен: его отозвали или заменили. Codex закрыт, пока вы не сохраните новый токен.";
     case "damaged": return "Файл подписки повреждён или открыт другим пользователям сервера. Codex закрыт. Подключите внешний пул заново или отключите подписку.";
     case "conflict": return occupied

@@ -55,6 +55,10 @@ keep using local accounts. The BB and Codex requirements are the same as for the
    and saves nothing if the check fails.
 3. Start a fresh Codex thread in any project on any machine of this BB.
 
+The **Только VPN** switch in the Codex section also covers the connection to the pool, and it
+is on by default. Without a confirmed VPN on this BB the check is refused and nothing is sent.
+Connect the VPN, or turn the switch off if this BB may reach the pool directly.
+
 **Проверить и обновить** repeats the check and refreshes the model list without
 interrupting running work. **Обновить токен** replaces the credential. **Отключить** asks
 for a confirmation, deletes the credential and ends current Codex connections. Codex then
