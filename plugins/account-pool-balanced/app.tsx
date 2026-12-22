@@ -3240,34 +3240,48 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     void refresh();
     return () => { disposed = true; clearInterval(timer); };
   }, [rpc, threadId]);
-  // The route can change while thread.account remains "unobserved". Recheck
-  // on every status snapshot and discard replies from an earlier context.
-  const pickerRevision=useRef(0);
+  // The route can change while thread.account remains "unobserved". Poll
+  // choices while open, but only invalidate a switch when its context ends.
+  const pickerContext=useRef(0);
+  const completedSwitches=useRef(0);
   useEffect(()=>{
-    const revision=++pickerRevision.current;
-    setSelectionError(null);
-    if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
+    const clearPicker=()=>{
+      pickerContext.current++;
       setChoices(null);
+      setSelectionError(null);
+    };
+    if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
+      clearPicker();
       return;
     }
+    let disposed=false;
+    const before=completedSwitches.current;
     rpc.call('thread.accountChoices',{threadId}).then(value=>{
-      if(revision===pickerRevision.current)setChoices(value.available===false?null:value);
+      if(disposed)return;
+      if(value.available===false)return clearPicker();
+      // A read started before the switch completed may still show the old pin.
+      if(before!==completedSwitches.current)return;
+      setChoices(value);
+      setSelectionError(null);
     }).catch(()=>{
-      if(revision!==pickerRevision.current)return;
+      if(disposed || before!==completedSwitches.current)return;
       setChoices(null);
       setSelectionError('Не удалось загрузить аккаунты');
     });
-    return ()=>{pickerRevision.current++;};
+    return ()=>{disposed=true;};
   },[open,rpc,threadId,status,error]);
   const switchAccount=async(accountId:string|null)=>{
-    const revision=++pickerRevision.current;
+    const context=pickerContext.current;
     setSwitching(true);setSelectionError(null);
     try{
       const result=await rpc.call('thread.switchAccount',{threadId,accountId});
-      if(revision===pickerRevision.current)setChoices(result);
+      if(context===pickerContext.current){setChoices(result);setSelectionError(null);}
     }catch{
-      if(revision===pickerRevision.current)setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
-    }finally{setSwitching(false);}
+      if(context===pickerContext.current)setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
+    }finally{
+      if(context===pickerContext.current)completedSwitches.current++;
+      setSwitching(false);
+    }
   };
   if (status?.state === "unsupported") return null;
   const account = status?.account;
