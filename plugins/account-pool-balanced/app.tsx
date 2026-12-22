@@ -91,7 +91,9 @@ import type {
   PoolStatus,
 } from "./src/contracts.js";
 import type { RemoteCodexStatus, ThreadAccountStatus, accountPoolRpcContract } from "./src/rpc.js";
+import type { RemoteSubscriptionStatus } from "./src/subscription-wire.js";
 import { RemoteCodexForm } from "./remote-codex-form";
+import { NO_SUBSCRIPTION, RemoteSubscriptionPanel, RemoteSubscriptionSummary, subscriptionEngaged } from "./remote-subscription-form";
 import type { OAuthLoginStart } from "./src/oauth-login.js";
 import type { CodexDeviceLoginStart } from "./src/codex-device-login.js";
 import {
@@ -1168,8 +1170,10 @@ function ConfigFieldRow({
 function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
-  const [status, setStatus] = useState<(PoolStatus & { remoteCodex?: RemoteCodexStatus }) | null>(null);
+  const [status, setStatus] = useState<(PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }) | null>(null);
   const remoteCodex = status?.remoteCodex;
+  // The server reports a subscription only when there is one. The administrator's pin leaves no place for it.
+  const subscription = status === null || remoteCodex ? undefined : status.remoteSubscription ?? NO_SUBSCRIPTION;
   const [nativeAccounts, setNativeAccounts] = useState<NativeAccounts | null>(null);
   const [nativeSettings, setNativeSettings] = useState<string | null>(null);
   const [nativeError, setNativeError] = useState<string | null>(null);
@@ -1677,6 +1681,7 @@ function AccountPoolSettings() {
       if (nativeAccounts.managed) return "Выбирается для сеанса";
     }
     if (status === null) return statusError === null ? "Загрузка…" : "Данные недоступны";
+    if (provider === "codex" && subscriptionEngaged(subscription)) return "Внешний пул";
     const id = status?.activeAccounts[provider] ?? null;
     const selected = accounts.find((account) => account.id === id);
     return selected ? accountFullName(selected) : "Не выбран";
@@ -1697,6 +1702,9 @@ function AccountPoolSettings() {
     const providerAccounts = managedAgy
       ? []
       : accounts.filter((account) => account.provider === provider.id);
+    const blocked = status?.accepting === false || status?.vpn?.blockedProviders.includes(provider.id);
+    const external = provider.id === "codex" && subscriptionEngaged(subscription)
+      ? subscription?.state === "active" && !blocked ? "ready" as const : "closed" as const : undefined;
     const kpi = summarizeProviderKpis({
       provider: provider.id,
       accounts: providerAccounts,
@@ -1704,12 +1712,14 @@ function AccountPoolSettings() {
       managedAgy,
       nativeError: provider.id === "agy" ? nativeError : null,
       routingEnabled: status?.routing[provider.id] === true,
-      blocked: status?.accepting === false || status?.vpn?.blockedProviders.includes(provider.id),
+      blocked,
       threshold: overviewThreshold,
     });
-    return { id: provider.id, title: provider.title, kpi };
+    return { id: provider.id, title: provider.title, kpi, external };
   });
   const poolOverview = summarizePoolOverview(overviewEntries);
+  const emptyPool = status !== null && !remoteCodex && !subscriptionEngaged(subscription) &&
+    accounts.length === 0 && nativeAccounts?.accounts.length === 0;
   const focusProvider = (id: PoolProvider) => {
     const target = providerSections.current.get(id);
     target?.focus({ preventScroll: true });
@@ -1810,7 +1820,7 @@ function AccountPoolSettings() {
           close={() => { setLeaseRelease(null); void refresh(); }}
         />
       )}
-      {status !== null && !remoteCodex && !statusIsCached && accounts.length === 0 && nativeAccounts?.accounts.length === 0 ? (
+      {emptyPool && !statusIsCached ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
           <h2 className="text-sm font-semibold text-foreground">
             В пуле нет аккаунтов
@@ -1832,8 +1842,20 @@ function AccountPoolSettings() {
           </p>
         </div>
       ) : null}
+      {subscription && <RemoteSubscriptionPanel
+        state={subscription}
+        occupied={accounts.some(account => account.provider === "codex")}
+        expanded={emptyPool}
+        time={at => `${moment(at)} МСК`}
+        set={input => rpc.call("remoteSubscription.set", input)}
+        refresh={() => rpc.call("remoteSubscription.refresh", null)}
+        clear={() => rpc.call("remoteSubscription.clear", null)}
+        settled={refresh}
+      />}
       {PROVIDERS.map((provider) => {
         const remote = provider.id === "codex" ? remoteCodex : null;
+        const subscribed = provider.id === "codex" && subscriptionEngaged(subscription) ? subscription : null;
+        const external = !!remote || !!subscribed;
         const managedAgy = provider.id === "agy" && nativeAccounts?.managed !== false;
         const nativeRows = managedAgy ? [...(nativeAccounts?.accounts ?? [])].sort((left, right) =>
           Number(left.role === "reserve") - Number(right.role === "reserve") || nativePriority(left) - nativePriority(right)
@@ -1864,13 +1886,13 @@ function AccountPoolSettings() {
           <SettingsSection
             title={provider.title}
             resetSummary={provider.id === "claude" ? resetCreditSummary(resets) : null}
-            description={remote ? "Подключение через внешний пул." : managedAgy ? nativeAccounts === null
+            description={external ? "Подключение через внешний пул." : managedAgy ? nativeAccounts === null
               ? "Вход Google на машинах."
               : `Активные допуски: ${nativeRows.reduce((sum, account) => sum + account.active, 0)}; в очереди: ${nativeRows.reduce((sum, account) => sum + account.queued, 0)}. Предел сеансов общий для каждой подписки.`
               : `${provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. Предел на аккаунт: ${config?.maxConcurrentRequestsPerAccount ?? 2}.`}
             action={
               <div className="flex flex-wrap items-center gap-2">
-                {!remote && <Switch
+                {!external && <Switch
                   checked={status?.routing[provider.id] ?? true}
                   disabled={pending !== null}
                   aria-label={`Направлять треды ${provider.title}`}
@@ -1889,14 +1911,14 @@ function AccountPoolSettings() {
                       ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as "codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy"]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
                 </label>}
-                {remote ? null : provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu
+                {external ? null : provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu
                   provider={provider.id}
                   onChoose={(choice) => void chooseAdd(provider.id, choice)}
                 />}
               </div>
             }
           >
-            {provider.id === "codex" && status !== null && !remote && <CodexResetMonitorStatus />}
+            {provider.id === "codex" && status !== null && !external && <CodexResetMonitorStatus />}
             {provider.id === "agy" && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить исполнителей: {nativeError}</p> : null}
             {remote ? <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} /> : nativeRows.length > 0 ? (
               <div className="divide-y divide-border">
@@ -1928,7 +1950,8 @@ function AccountPoolSettings() {
                 ))}
               </div>
             ) : null}
-            {remote ? null : status === null ? (
+            {subscribed && <RemoteSubscriptionSummary state={subscribed} />}
+            {external ? null : status === null ? (
               <p className="py-2.5 text-sm text-muted-foreground">Загрузка…</p>
             ) : providerAccounts.length === 0 ? (
               managedAgy && (nativeRows.length || nativeError || nativeAccounts === null) ? null : <p className="py-2.5 text-sm text-subtle-foreground">

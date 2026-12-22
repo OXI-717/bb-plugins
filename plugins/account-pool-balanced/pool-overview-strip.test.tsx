@@ -98,6 +98,17 @@ describe("pool-overview-strip", () => {
     expect(view.getByText("Нет активных маршрутов")).toBeTruthy();
   });
 
+  it.each(["ready", "closed"] as const)("counts a provider that an external pool serves (%s) without inventing accounts", external => {
+    const ready = external === "ready";
+    const overview = summarizePoolOverview([{ title: "Codex", kpi: summarize([]).kpi, external }]);
+    expect(overview).toMatchObject({ readyAccounts: 0, enabledAccounts: 0, totalAccounts: 0,
+      configuredProviders: 1, readyProviders: ready ? 1 : 0, attentionProviders: ready ? [] : ["Codex"] });
+    const view = render(<PoolOverviewStrip overview={overview} loading={false} onFocusAttention={vi.fn()} />);
+    expect(view.queryByText("Нет активных маршрутов")).toBeNull();
+    expect(!!view.queryByText("всё в норме")).toBe(ready);
+    expect(!!view.queryByRole("button", { name: /Внимание \(перейти\).*Codex/ })).toBe(!ready);
+  });
+
   it("keeps native leases distinct from HTTP requests in both languages without lease details", () => {
     const kpi = summarizeProviderKpis({
       provider: "agy", accounts: [], managedAgy: true, nativeError: null,

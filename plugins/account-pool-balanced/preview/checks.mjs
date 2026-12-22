@@ -6,7 +6,8 @@ export async function checks(page, {name, expect}, check) {
   const claude = page.locator('#pool-provider-claude');
   await visible(overview);
   // Wait for the first status response, not the initial empty component.
-  await visible(page.getByText('Монитор выключен', {exact: true}));
+  const subscription = page.getByRole('region', {name: 'Подписка на внешний пул'});
+  await visible(name === 'subscription-error' ? subscription : page.getByText('Монитор выключен', {exact: true}));
   check(await page.evaluate(() => document.documentElement.lang === 'ru' &&
     document.documentElement.classList.contains(matchMedia('(prefers-color-scheme: dark)').matches
       ? 'dark' : 'light')), 'language or theme mismatch');
@@ -21,6 +22,37 @@ export async function checks(page, {name, expect}, check) {
     const add = page.getByRole('button', {name: 'Войти в Claude', exact: true});
     await visible(add);
     check(await add.isEnabled(), 'cannot add an account');
+    check(await subscription.getByLabel('Адрес внешнего пула').isVisible() &&
+      await subscription.getByLabel('Клиентский токен').getAttribute('type') === 'password', 'cannot connect an external pool');
+    return;
+  }
+  const codex = page.locator('#pool-provider-codex');
+  if (name === 'subscribed') {
+    await subscription.getByLabel('Адрес внешнего пула').fill('https://pool.example');
+    await subscription.getByLabel('Клиентский токен').fill('synthetic-client-token');
+    await subscription.getByRole('button', {name: 'Подключить', exact: true}).click();
+    await visible(subscription.getByText(expect, {exact: true}));
+    check((await subscription.innerText()).includes('Codex: 3 модели'), 'missing provider summary');
+    const text = await codex.innerText();
+    check(text.includes('pool.example') && text.includes('gpt-example-codex') &&
+      text.includes('Локальный вход Codex на этом BB не используется'), 'missing external pool in the Codex card');
+    check(await codex.getByRole('switch').count() === 0 && !text.includes('Добавить аккаунт'), 'local Codex controls still offered');
+    check((await overview.innerText()).includes('всё в норме'), 'overview ignores the external pool');
+    check(!(await page.locator('#root').innerHTML()).includes('synthetic-client-token'), 'credential left on the page');
+    await subscription.getByRole('button', {name: 'Отключить', exact: true}).click();
+    await visible(subscription.getByRole('group', {name: 'Подтверждение отключения'}));
+    await subscription.getByRole('button', {name: 'Отмена', exact: true}).click();
+    await subscription.scrollIntoViewIfNeeded();
+    return;
+  }
+  if (name === 'subscription-error') {
+    await subscription.getByRole('button', {name: 'Проверить и обновить', exact: true}).click();
+    await visible(subscription.getByRole('alert').filter({hasText: expect}));
+    check((await subscription.innerText()).includes('Токен не принят'), 'missing rejected state');
+    check(await overview.getByRole('button', {name: /Внимание.*Codex/}).isVisible(), 'overview hides the closed provider');
+    const heights = await subscription.getByRole('button').evaluateAll(all => all.map(el => el.getBoundingClientRect().height));
+    check(heights.length === 3 && heights.every(height => height >= 36), 'controls are too small');
+    await subscription.scrollIntoViewIfNeeded();
     return;
   }
   if (name === 'many-long') {

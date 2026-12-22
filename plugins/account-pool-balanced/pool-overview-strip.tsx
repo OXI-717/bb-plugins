@@ -237,7 +237,8 @@ export function providerNeedsAttention(kpi: ProviderKpiSummary): boolean {
 }
 
 export function summarizePoolOverview(
-  entries: ReadonlyArray<{ title: string; kpi: ProviderKpiSummary }>,
+  /** `external`: another pool serves this provider, so there are no accounts to count, only whether it answers. */
+  entries: ReadonlyArray<{ title: string; kpi: ProviderKpiSummary; external?: "ready" | "closed" }>,
 ): PoolOverviewKpis {
   let readyAccounts = 0;
   let enabledAccounts = 0;
@@ -250,7 +251,13 @@ export function summarizePoolOverview(
   const attentionProviders: string[] = [];
   const blockedProviders: string[] = [];
 
-  for (const { title, kpi } of entries) {
+  for (const { title, kpi, external } of entries) {
+    if (external) {
+      configuredProviders += 1;
+      if (external === "ready") readyProviders += 1;
+      else blockedProviders.push(title);
+      continue;
+    }
     if (kpi.routingEnabled) {
       readyAccounts += kpi.ready;
       enabledAccounts += kpi.enabled;
@@ -323,7 +330,7 @@ export function PoolOverviewStrip({
   const t = labels[locale];
   const { leases, attentionProviders: attention } = overview;
   const summary = nativeState || offline || leases?.uncertain ? t.partial :
-    overview.readyProviders > 0 && overview.readyAccounts > 0 ? t.healthy : t.inactive;
+    overview.readyProviders > 0 ? t.healthy : t.inactive;
   const stats = [
     [t.ready, overview.readyAccounts, `/ ${overview.enabledAccounts} ${t.enabled}`],
     [t.providers, overview.readyProviders, `${t.of} ${overview.configuredProviders} ${t.configured}`],

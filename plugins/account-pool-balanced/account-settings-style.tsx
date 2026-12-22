@@ -1,6 +1,8 @@
 /** Shared account-card layout; colours follow the host's light/dark theme. */
 export const accountSettingsCss = `
 .pool-settings { --pool-control:32px; --pool-field:224px; --pool-number:112px; font-size:14px; line-height:1.5; }
+.pool-subscription { --pool-control:36px; }
+.pool-subscription .pool-settings-field { font-size:13px; }
 .pool-settings-section { border-top:1px solid var(--border,#ddd); padding-top:16px; display:grid; gap:12px; min-width:0; }
 .pool-settings-heading { margin:0; font-size:14px; line-height:20px; font-weight:600; }
 .pool-settings-help { margin:0; color:var(--muted-foreground,#666); font-size:12px; line-height:18px; }
