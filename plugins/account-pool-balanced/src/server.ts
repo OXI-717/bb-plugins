@@ -77,7 +77,7 @@ import {
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
-import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions } from "./rpc.js";
+import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { openAccountBrowser, listBrowserProfiles } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
@@ -716,22 +716,31 @@ export function createAccountPoolPlugin(
       release:(owner:string)=>maintenance.release(owner),
       interrupt:async(owner:string)=>{hub.interruptForMaintenance(owner);return maintenance.status();},
     };
+    // Only the existing local HTTP routes support manual selection.
+    const pickerProviders:Readonly<Record<string,PoolProvider>>={
+      codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin',
+      'acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go',
+      'acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi',
+    };
+    const observedProviders:Readonly<Record<string,PoolProvider>>={...pickerProviders,'acp-agy':'agy','acp-grok':'grok'};
     const selectionContext=async(threadId:string)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment'});
-      const provider:PoolProvider|null=({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi'} as Record<string,PoolProvider>)[thread.providerId]??null;
-      if(!provider || await routing.isBypassed(threadId) || !await operations.isRoutingEnabled(provider))throw Error('Тред не использует пул аккаунтов');
+      if(!Object.hasOwn(pickerProviders,thread.providerId))return null;
+      const provider=pickerProviders[thread.providerId]!;
+      if((provider==='codex' && externalCodex()) || await routing.isBypassed(threadId) ||
+         !await operations.isRoutingEnabled(provider))return null;
       const hostId='environment' in thread?thread.environment?.hostId:undefined;
       if(!hostId)throw Error('Окружение треда недоступно');
       return {provider,key:JSON.stringify([hostId,thread.projectId,threadId,provider]),projectId:thread.projectId};
     };
-    const choices=async(threadId:string)=>{
-      const context=await selectionContext(threadId),manual=await manualSelection.get(context.key);
+    const localChoices=async(context:NonNullable<Awaited<ReturnType<typeof selectionContext>>>)=>{
+      const manual=await manualSelection.get(context.key);
       // Disabled accounts are managed only in settings; the thread picker never offers them.
       const rows=(await operations.list()).filter(a=>a.provider===context.provider && a.enabled && projectTier(a,context.projectId)!==null);
       const routes=egress.snapshot();
       // Global status applies global roles; this thread is admitted by its project's rules.
       const available=await hub.projectAvailability(context.provider,context.projectId);
-      return {currentAccountId:manual??egress.pinnedAccount(context.key),mode:manual?'manual' as const:'auto' as const,pinned:manual!==null || egress.pinnedAccount(context.key)!==null,
+      return {available:true as const,currentAccountId:manual??egress.pinnedAccount(context.key),mode:manual?'manual' as const:'auto' as const,pinned:manual!==null || egress.pinnedAccount(context.key)!==null,
         accounts:rows.map(a=>{
           const q=quotas.get(a.id),at=now();
           // The same reset the pool reports when it refuses a request for this account.
@@ -741,11 +750,28 @@ export function createAccountPoolPlugin(
             selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || routes.pins[context.key]?.accountId===a.id};
         })};
     };
-    const selection={choices,switch:async(threadId:string,accountId:string|null)=>{
-      const context=await selectionContext(threadId);
-      if(accountId!==null && !(await choices(threadId)).accounts.some(a=>a.id===accountId && a.selectable))throw Error('Аккаунт недоступен для этого треда');
-      await manualSelection.set(context.key,accountId);return choices(threadId);
-    }};
+    const unavailable=():ThreadAccountChoices=>({
+      available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],
+    });
+    const selection={
+      async choices(threadId:string){
+        const context=await selectionContext(threadId);
+        if(!context)return unavailable();
+        const result=await localChoices(context);
+        return (await selectionContext(threadId))?.key===context.key ? result : unavailable();
+      },
+      async switch(threadId:string,accountId:string|null){
+        const context=await selectionContext(threadId);
+        if(!context)throw Error('Тред не использует пул аккаунтов');
+        if(accountId!==null && !(await localChoices(context)).accounts.some(a=>a.id===accountId && a.selectable))
+          throw Error('Аккаунт недоступен для этого треда');
+        if((await selectionContext(threadId))?.key!==context.key)throw Error('Маршрут треда изменился');
+        await manualSelection.set(context.key,accountId);
+        const result=await localChoices(context);
+        if((await selectionContext(threadId))?.key!==context.key)throw Error('Маршрут треда изменился');
+        return result;
+      },
+    };
     const telemetry:Telemetry={
       threadProject:async(threadId,signal)=>{
         const thread=await bb.sdk.threads.get({threadId,signal});
@@ -763,11 +789,11 @@ export function createAccountPoolPlugin(
     registerManagementRpc(bb, management,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
-        const provider:PoolProvider|null = ({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi','acp-grok':'grok'} as Record<string,PoolProvider>)[thread.providerId]??null;
         const empty = { account: null, lastUsedAt: null };
-        if (provider === null) return { state: "unsupported", ...empty };
+        if (!Object.hasOwn(observedProviders,thread.providerId)) return { state: "unsupported", ...empty };
+        const provider = observedProviders[thread.providerId]!;
         // The external pool picks the account and does not name it. No local switch or bypass applies.
-        if (provider === "codex" && subscription?.engaged()) return { state: "unobserved", ...empty };
+        if (provider === "codex" && externalCodex()) return { state: "unobserved", ...empty };
         if (await routing.isBypassed(threadId) || !(await operations.isRoutingEnabled(provider)))
           return { state: "bypassed", ...empty };
         const hostId = "environment" in thread ? thread.environment?.hostId : undefined;

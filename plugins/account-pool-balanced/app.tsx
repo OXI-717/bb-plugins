@@ -3240,18 +3240,48 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     void refresh();
     return () => { disposed = true; clearInterval(timer); };
   }, [rpc, threadId]);
+  // The route can change while thread.account remains "unobserved". Poll
+  // choices while open, but only invalidate a switch when its context ends.
+  const pickerContext=useRef(0);
+  const completedSwitches=useRef(0);
   useEffect(()=>{
-    setChoices(null);setSelectionError(null);
-    if(!open || !status || status.state==='bypassed' || status.state==='unsupported')return;
+    const clearPicker=()=>{
+      pickerContext.current++;
+      setChoices(null);
+      setSelectionError(null);
+    };
+    if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
+      clearPicker();
+      return;
+    }
     let disposed=false;
-    rpc.call('thread.accountChoices',{threadId}).then(value=>{if(!disposed)setChoices(value);}).catch(()=>{if(!disposed)setSelectionError('Не удалось загрузить аккаунты');});
+    const before=completedSwitches.current;
+    rpc.call('thread.accountChoices',{threadId}).then(value=>{
+      if(disposed)return;
+      if(value.available===false)return clearPicker();
+      // A read started before the switch completed may still show the old pin.
+      if(before!==completedSwitches.current)return;
+      setChoices(value);
+      setSelectionError(null);
+    }).catch(()=>{
+      if(disposed || before!==completedSwitches.current)return;
+      setChoices(null);
+      setSelectionError('Не удалось загрузить аккаунты');
+    });
     return ()=>{disposed=true;};
-  },[open,rpc,threadId,status?.state]);
+  },[open,rpc,threadId,status,error]);
   const switchAccount=async(accountId:string|null)=>{
+    const context=pickerContext.current;
     setSwitching(true);setSelectionError(null);
-    try{setChoices(await rpc.call('thread.switchAccount',{threadId,accountId}));}
-    catch{setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');}
-    finally{setSwitching(false);}
+    try{
+      const result=await rpc.call('thread.switchAccount',{threadId,accountId});
+      if(context===pickerContext.current){setChoices(result);setSelectionError(null);}
+    }catch{
+      if(context===pickerContext.current)setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
+    }finally{
+      if(context===pickerContext.current)completedSwitches.current++;
+      setSwitching(false);
+    }
   };
   if (status?.state === "unsupported") return null;
   const account = status?.account;
@@ -3266,7 +3296,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
         <p>{label}</p><p className="text-sm text-muted-foreground">{details}</p>
-        {status?.state!=='bypassed' && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
+        {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
           {choices && <div className="max-h-[35dvh] overflow-y-auto space-y-1" role="group" aria-label="Аккаунты треда">

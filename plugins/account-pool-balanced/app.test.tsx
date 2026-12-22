@@ -2596,6 +2596,84 @@ it('opens the Codex draft browser and its own device sign-in without enabling it
  expect(slot.rpcCalls.some(c=>c.method==='account.enable'||c.method==='login.reauthorize'||c.method==='account.add')).toBe(false);
 });
 
+const unavailable={available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[]};
+const pickerProps={threadId:'thr-test',projectId:'project',isCompactViewport:true};
+const emptyStatus={state:'unobserved',account:null,lastUsedAt:null};
+it.each(['observed','unobserved'])('hides the unavailable thread picker for %s status',async state=>{
+ const read=vi.fn(()=>unavailable);
+ const ui=renderSlot(app.threadHeaderActions[0]!,pickerProps,{rpc:{
+  'thread.account':()=>state==='observed'?{state,account:account({provider:'grok'}),lastUsedAt:1}:emptyStatus,
+  'thread.accountChoices':read,
+ }});
+ await act(async()=>{fireEvent.click(await ui.findByRole('button',{name:/Подписка треда/}));});
+ expect(read).toHaveBeenCalledOnce();
+ expect(ui.getByRole('dialog')).toBeTruthy();
+ expect(ui.queryByRole('region',{name:'Выбор аккаунта'})).toBeNull();
+ expect(ui.queryByRole('alert')).toBeNull();
+});
+
+it('reports real thread picker read failures',async()=>{
+ const ui=renderSlot(app.threadHeaderActions[0]!,pickerProps,{rpc:{
+  'thread.account':()=>emptyStatus,'thread.accountChoices':()=>{throw Error('lookup failed');},
+ }});
+ fireEvent.click(await ui.findByRole('button',{name:/Подписка треда/}));
+ expect(await ui.findByRole('alert')).toHaveProperty('textContent','Не удалось загрузить аккаунты');
+});
+
+it('refreshes the thread picker across identical status polls and ignores a late switch',async()=>{
+ vi.useFakeTimers();
+ try{
+  const choices={currentAccountId:null,mode:'auto',pinned:false,accounts:[]};
+  const pending=deferred<typeof choices>();
+  let enabled=true;
+  const ui=renderSlot(app.threadHeaderActions[0]!,pickerProps,{rpc:{
+   'thread.account':()=>({...emptyStatus}),'thread.accountChoices':()=>enabled?choices:unavailable,
+   'thread.switchAccount':()=>pending.promise,
+  }});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+  await act(async()=>{fireEvent.click(ui.getByRole('button',{name:/Подписка треда/}));});
+  fireEvent.click(ui.getByRole('button',{name:/Автоматически/}));
+  enabled=false;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});
+  await act(async()=>{pending.resolve(choices);});
+  expect(ui.queryByRole('region',{name:'Выбор аккаунта'})).toBeNull();
+  enabled=true;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});
+  expect(ui.getByRole('button',{name:/Автоматически/})).toBeTruthy();
+ }finally{vi.useRealTimers();}
+});
+
+it.each(['success','failure','late read'])('preserves a pending picker switch across a status poll (%s)',async outcome=>{
+ vi.useFakeTimers();
+ try{
+  const id='11111111-1111-4111-8111-111111111111';
+  const choices={currentAccountId:null,mode:'auto',pinned:false,accounts:[{id,label:'Other',state:'ready',until:null,selectable:true,assigned:false}]};
+  const pending=deferred<void>(), read=deferred<void>();
+  let reads=0;
+  const ui=renderSlot(app.threadHeaderActions[0]!,pickerProps,{rpc:{
+   'thread.account':()=>({...emptyStatus}),
+   'thread.accountChoices':async()=>{
+    if(++reads===2&&outcome==='late read')await read.promise;
+    return choices;
+   },
+   'thread.switchAccount':async()=>{
+    await pending.promise;
+    if(outcome==='failure')throw Error('switch failed');
+    return {...choices,currentAccountId:id,mode:'manual',pinned:true};
+   },
+  }});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+  await act(async()=>{fireEvent.click(ui.getByRole('button',{name:/Подписка треда/}));});
+  fireEvent.click(ui.getByRole('button',{name:/Other/}));
+  await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});
+  expect(reads).toBe(2);
+  await act(async()=>{pending.resolve();});
+  await act(async()=>{read.resolve();});
+  if(outcome==='failure')expect(ui.getByRole('alert').textContent).toContain('Не удалось переключить');
+  else expect(ui.getByRole('button',{name:/Other/}).getAttribute('aria-pressed')).toBe('true');
+ }finally{vi.useRealTimers();}
+});
+
 it.each([false,true])('switches subscription inside the existing dialog; RPC error=%s',async fails=>{
  const id='11111111-1111-4111-8111-111111111111';
  const choices={currentAccountId:null,mode:'auto',pinned:false,accounts:[{id,label:'person@example.test',state:'ready',until:null,selectable:true,assigned:true}]};
