@@ -72,7 +72,7 @@ it('validates manual choices, persists selection and rejects bypass and foreign 
  const call=(method:string,input:unknown)=>host.harness.behavior.callRpc(method,input);
  const other=await call('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-other'},label:'Other',priority:1}) as Account;
  const foreign=await call('account.add',{provider:'kimi',source:{kind:'api-key',apiKey:'synthetic-foreign'},label:'Foreign',priority:1}) as Account;
- expect(await call('thread.accountChoices',{threadId:'thread-one'})).toMatchObject({mode:'auto'});
+ expect(await call('thread.accountChoices',{threadId:'thread-one'})).toMatchObject({available:true,mode:'auto'});
  expect(await call('thread.switchAccount',{threadId:'thread-one',accountId:other.id})).toMatchObject({mode:'manual',currentAccountId:other.id});
  await expect(call('thread.switchAccount',{threadId:'thread-one',accountId:foreign.id})).rejects.toThrow();
  const response=await host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});
@@ -115,4 +115,40 @@ it('reports account availability by the thread project role, not the global one'
  const choices=await call('thread.accountChoices',{threadId:'thread-one'}) as {accounts:Array<{id:string;state:string}>};
  expect(choices.accounts.find(item=>item.id===promoted.id)?.state).toBe('ready');
  expect(choices.accounts.find(item=>item.id===account.id)?.state).toBe('ready');
+});
+
+const noPicker={available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[]};
+it.each(['acp-agy','acp-grok','unsupported','constructor','bypass','routing-off'])(
+ 'reports picker unavailable and denies both writes for %s',async route=>{
+  const {host,account}=await setup('claude','claude-code');
+  const {callRpc:call}=host.harness.behavior;
+  const input={threadId:'thread-one'};
+  if(route==='bypass')await call('bypass.set',{...input,bypassed:true});
+  else if(route==='routing-off')await call('routing.set',{provider:'claude',enabled:false});
+  else host.harness.sdk.stub('threads.get',async()=>({...makeThreadResponse({id:input.threadId,providerId:route,projectId:'project-one'}),environment:{hostId:'host-one'}}) as never);
+  if(route==='unsupported'||route==='constructor')expect(await call('thread.account',input)).toMatchObject({state:'unsupported'});
+  const before=await host.bb.storage.kv.get('thread-account-selection-v1');
+  expect(await call('thread.accountChoices',input)).toEqual(noPicker);
+  for(const accountId of [null,account.id])await expect(call('thread.switchAccount',{...input,accountId})).rejects.toThrow();
+  expect(await host.bb.storage.kv.get('thread-account-selection-v1')).toEqual(before);
+ });
+
+it('keeps picker lookup and environment failures visible',async()=>{
+ const {host}=await setup('claude','claude-code');
+ const read=()=>host.harness.behavior.callRpc('thread.accountChoices',{threadId:'thread-one'});
+ host.harness.sdk.stub('threads.get',async()=>{throw Error('lookup failed');});
+ await expect(read()).rejects.toThrow('lookup failed');
+ host.harness.sdk.stub('threads.get',async()=>({...makeThreadResponse({id:'thread-one',providerId:'claude-code'}),environment:null}) as never);
+ await expect(read()).rejects.toThrow('Окружение треда недоступно');
+});
+
+it.each(['read','manual','auto'])('guards against a picker context change during %s',async mode=>{
+ const {host,account}=await setup('claude','claude-code');
+ let reads=0;
+ host.harness.sdk.stub('threads.get',async()=>({...makeThreadResponse({id:'thread-one',providerId:'claude-code',
+  projectId:++reads===1?'project-one':'project-two'}),environment:{hostId:'host-one'}}) as never);
+ const before=await host.bb.storage.kv.get('thread-account-selection-v1');
+ if(mode==='read')expect(await host.harness.behavior.callRpc('thread.accountChoices',{threadId:'thread-one'})).toEqual(noPicker);
+ else await expect(host.harness.behavior.callRpc('thread.switchAccount',{threadId:'thread-one',accountId:mode==='manual'?account.id:null})).rejects.toThrow();
+ expect(await host.bb.storage.kv.get('thread-account-selection-v1')).toEqual(before);
 });

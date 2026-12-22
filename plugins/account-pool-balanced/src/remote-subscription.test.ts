@@ -58,7 +58,7 @@ function syntheticPool() {
 }
 type Pool = ReturnType<typeof syntheticPool>;
 
-async function fixture(options: { dir?: string; pool?: Pool; pin?: unknown } = {}) {
+async function fixture(options: { dir?: string; pool?: Pool; pin?: unknown; withHost?: boolean } = {}) {
   const dataDir = options.dir ?? await directory();
   const external = options.pool ?? syntheticPool();
   let now = Date.now();
@@ -87,7 +87,7 @@ async function fixture(options: { dir?: string; pool?: Pool; pin?: unknown } = {
   const host = createFakePluginHost({ pluginId: "account-pool-balanced", dataDir,
     sdk: { hosts: { list: async () => [] }, system: { providerStates: async () => ({ providers: [] }) },
       threads: { get: async ({ threadId }) => ({ ...makeThreadResponse({ id: threadId, providerId: "codex", projectId: scope.projectId }),
-        environment: null }) } } });
+        environment: options.withHost ? {hostId:scope.hostId} : null }) as never } } });
   await plugin(host.bb);
   return open(host);
 
@@ -814,6 +814,24 @@ describe("the saved file", () => {
     expect((await f.env())[0]!.value).toEqual({ serverPath: "/api/v1/plugins/account-pool-balanced/http/v1" });
     expect(await f.clear()).toEqual(none);
   });
+});
+
+it.each(["subscription","pin","partial pin"])("keeps the local picker unavailable for external Codex (%s)", async mode=>{
+  const pin = {url:"https://pinned.example/v1",projectId:scope.projectId,hostId:scope.hostId};
+  const f=await fixture({withHost:true,pin:mode==="subscription"?undefined:mode==="pin"?pin:{url:pin.url}});
+  const input={threadId:scope.threadId};
+  if(mode==="subscription"){
+    expect(await f.client("thread.accountChoices",input)).toMatchObject({available:true,mode:"auto",accounts:[]});
+    await f.set();
+  }
+  expect(await f.client("thread.accountChoices",input)).toEqual({available:false,currentAccountId:null,mode:"auto",pinned:false,accounts:[]});
+  expect(await f.client("thread.account",input)).toEqual({state:"unobserved",account:null,lastUsedAt:null});
+  for(const accountId of [null,randomUUID()])
+    await expect(f.client("thread.switchAccount",{...input,accountId})).rejects.toThrow();
+  if(mode==="subscription"){
+    await f.clear();
+    expect((await f.client("thread.accountChoices",input)).available).not.toBe(false);
+  }
 });
 
 describe("the server administrator's pin", () => {

@@ -63,10 +63,16 @@ export const threadAccountStatusSchema = z.object({
 });
 export type ThreadAccountStatus = z.infer<typeof threadAccountStatusSchema>;
 
-export const threadAccountChoicesSchema=z.object({
+// Older servers omit the flag on local choices. Keep the legacy fields even
+// when unavailable so an older reader can still decode the response.
+const localChoicesSchema=z.object({
+ available:z.literal(true).optional(),
  currentAccountId:z.string().uuid().nullable(),mode:z.enum(['auto','manual']),pinned:z.boolean(),
  accounts:z.array(z.object({id:z.string().uuid(),label:z.string(),state:z.enum(['ready','exhausted','held','disabled','error']),until:z.number().int().nonnegative().nullable(),selectable:z.boolean(),assigned:z.boolean()}))
 });
+export const threadAccountChoicesSchema=z.union([localChoicesSchema,z.object({
+ available:z.literal(false),currentAccountId:z.null(),mode:z.literal('auto'),pinned:z.literal(false),accounts:z.tuple([]),
+})]);
 export type ThreadAccountChoices=z.infer<typeof threadAccountChoicesSchema>;
 const browserOpenInputSchema = z.object({
   accountId: z.string().uuid(),
@@ -125,7 +131,7 @@ export const accountPoolRpcContract = defineRpcContract({
       }).strict()}).strict()},
   "browser.open": { input: browserOpenInputSchema, output: z.object({ opened: z.literal(true) }).strict() },
   "thread.accountChoices": {input:z.object({threadId:z.string().min(1)}).strict(),output:threadAccountChoicesSchema},
-  "thread.switchAccount": {input:z.object({threadId:z.string().min(1),accountId:z.string().uuid().nullable()}).strict(),output:threadAccountChoicesSchema},
+  "thread.switchAccount": {input:z.object({threadId:z.string().min(1),accountId:z.string().uuid().nullable()}).strict(),output:localChoicesSchema},
   "thread.account": { input: z.object({ threadId: z.string().min(1) }).strict(), output: threadAccountStatusSchema },
   "account.add": {
     input: accountAddInputSchema,
@@ -300,7 +306,7 @@ export function createRpcHandlers(
   update?: Pick<PoolUpdate,'status'|'start'|'cancel'>,
   nativeUpdateAccount:(input:NativeAccountUpdate)=>Promise<null> = async()=>{throw Error('Native settings unavailable');},
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
-  selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<ThreadAccountChoices>},
+  selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>},
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
   nativeOwner?: NativeOwnerActions,
   telemetry?:Telemetry,
