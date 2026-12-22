@@ -50,18 +50,21 @@ def evaluate(config, inventories, sources, now, *, catalog_tasks=None):
     registry = {identity(r['host'], r['scheduler'], r['scope'], r['unit']): r for r in config['registry']}
     required = [row for row in registry.values() if row.get('expectedPresent') is True]
     required_bb = [row for row in required if row['scheduler'] == 'bb']
-    if required_bb:
-        source_id = config['bbInventorySource']
-        if catalog_tasks is None or not fresh_source(sources.get(source_id), now):
-            add('coverage', source_id, 'Catalog source unavailable or stale')
+    covers_observed = config.get('bbInventoryCoversObserved') is True
+    bb_present = set()
+    if covers_observed or required_bb:
+        source_id = config.get('bbInventorySource')
+        if catalog_tasks is None or not source_id or not fresh_source(sources.get(source_id), now):
+            if source_id:
+                add('coverage', source_id, 'Catalog source unavailable or stale')
         else:
             # Native IDs belong to the BB instance/project. Target-host metadata
             # can disappear or change while the schedule itself remains present.
-            present = {(task.get('projectId'), task['id']) for task in catalog_tasks
-                       if task.get('sourceId') == source_id and task.get('scheduler') == 'bb'
-                       and task.get('missing') is False}
+            bb_present = {(task.get('projectId'), task['id']) for task in catalog_tasks
+                          if task.get('sourceId') == source_id and task.get('scheduler') == 'bb'
+                          and task.get('missing') is False}
             for row in required_bb:
-                if (row['scope'], row['unit']) not in present:
+                if (row['scope'], row['unit']) not in bb_present:
                     add('missing-required', identity(row['host'], 'bb', row['scope'], row['unit']),
                         'Required automation absent from fresh BB inventory', inventorySource=source_id)
     for host in config['hosts']:
@@ -100,6 +103,8 @@ def evaluate(config, inventories, sources, now, *, catalog_tasks=None):
                 if missing:
                     add('noncompliant', ident, 'Registry fields missing: ' + ', '.join(missing))
                 continue
+            if covers_observed and row['scheduler'] == 'bb' and (row['scope'], row['unit']) in bb_present:
+                continue  # The fresh authoritative BB inventory already accounts for this entry.
             execution = systemd_execution(row)
             if execution is not None:
                 if matches_exclusion(config, host, row['scheduler'], row['scope'], row['unit'], transient=True):
@@ -138,7 +143,7 @@ def explicitly_classified(config, finding):
     return matches_exclusion(config, host, scheduler, scope, unit, transient=False)
 
 
-def coverage_blocks(old, failed):
+def coverage_blocks(old, failed, *, covers_observed=False, bb_inventory_source=None):
     if failed['kind'] != 'coverage':
         return False
     if old.get('inventorySource') is not None:
@@ -154,6 +159,12 @@ def coverage_blocks(old, failed):
     if isinstance(origin, list) and isinstance(missing, list):
         return origin[:3] == missing[:3] or missing[1] == 'host' and origin[0] == missing[0]
     if isinstance(origin, list):
+        if (covers_observed and len(origin) == 4 and origin[1] == 'bb'
+                and isinstance(bb_inventory_source, str) and bb_inventory_source
+                and failed['identity'] == bb_inventory_source):
+            # Presence of a native BB entry is confirmed only by its authoritative
+            # inventory source; losing that source must not close the old card.
+            return True
         return failed['identity'] == failed.get('host') and origin[0] == failed.get('host')
     return old['identity'] == failed['identity']
 
@@ -255,7 +266,11 @@ def snapshot(config, findings, previous, now):
                 # Collection by systemd is not evidence of recovery or success.
                 item = dict(old['finding'], unresolved=True)
             # A missing host/source is not evidence that its old problems recovered.
-            elif old.get('active') and not explicitly_classified(config, old['finding']) and any(coverage_blocks(old['finding'], f) for f in findings.values()):
+            elif old.get('active') and not explicitly_classified(config, old['finding']) and any(
+                    coverage_blocks(old['finding'], f,
+                                    covers_observed=config.get('bbInventoryCoversObserved') is True,
+                                    bb_inventory_source=config.get('bbInventorySource'))
+                    for f in findings.values()):
                 item = dict(old['finding'], unresolved=True)
             elif budget > 0 and old.get('active'):
                 runs.append(dict(taskId=key, host=old['finding'].get('host', config['host']), id=f'{key}:{now}:recovered', status='succeeded',

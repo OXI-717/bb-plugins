@@ -1,5 +1,5 @@
 import unittest
-from catalog_compliance import evaluate, snapshot, identity
+from catalog_compliance import REQUIRED, evaluate, snapshot, identity
 
 class ComplianceTests(unittest.TestCase):
     def setUp(self):
@@ -169,6 +169,121 @@ class RequiredPresenceTests(unittest.TestCase):
             _, after = snapshot(self.config, problems, state, 1002)
             self.assertTrue(after[finding_id]['active'])
         self.assertEqual(self.kinds(native), {'coverage'})  # No authoritative task payload provided.
+
+
+class BBInventoryCoverageTests(unittest.TestCase):
+    """A fresh authoritative BB inventory may stand in for observed BB registry rows."""
+
+    def setUp(self):
+        self.config = dict(host='test-host', hosts=['test-host'], sourceId='audit',
+                           name='Inventory', owner='Operator', staleAfterMs=60000,
+                           registry=[], exclusions=[],
+                           sources=['bb-main'], bbInventorySource='bb-main')
+        self.sources = {'bb-main': dict(lastSuccessAt=1000, staleAfterMs=60000, error=None)}
+        self.present = dict(scheduler='bb', sourceId='bb-main', id='auto_example',
+                            projectId='project-example', host='unknown', state='paused', missing=False)
+        self.inventory = dict(observedAt=1000,
+                              coverage=[dict(scheduler='bb', scope='project-example', ok=True)],
+                              observations=[dict(scheduler='bb', scope='project-example', unit='auto_example')])
+        self.inventories = {'test-host': self.inventory}
+
+    def kinds(self, catalog_tasks=(), **overrides):
+        config = dict(self.config, **overrides)
+        return {f['kind'] for f in evaluate(config, self.inventories, self.sources, 1000,
+                                            catalog_tasks=list(catalog_tasks)).values()}
+
+    def old_state(self):
+        finding = dict(kind='unregistered', host='test-host', summary='No registry record',
+                       classificationUnknown=True,
+                       identity=identity('test-host', 'bb', 'project-example', 'auto_example'))
+        return {'saved': dict(active=True, lastEvent=900, finding=finding)}
+
+    def test_default_keeps_unregistered_bb_duplicates(self):
+        self.assertEqual(self.kinds(), {'unregistered'})
+        self.assertEqual(self.kinds(bbInventoryCoversObserved=False), {'unregistered'})
+        self.assertEqual(self.kinds(bbInventoryCoversObserved='yes'), {'unregistered'})
+
+    def test_fresh_inventory_covers_observed_entry(self):
+        self.assertEqual(self.kinds(bbInventoryCoversObserved=True, catalog_tasks=[self.present]), set())
+
+    def test_absent_or_inconsistent_entry_stays_unregistered(self):
+        for tasks in [[], [dict(self.present, missing=True)], [dict(self.present, sourceId='other')],
+                      [dict(self.present, id='other_auto')], [dict(self.present, projectId='other')]]:
+            with self.subTest(tasks=tasks):
+                self.assertEqual(self.kinds(bbInventoryCoversObserved=True, catalog_tasks=tasks),
+                                 {'unregistered'})
+
+    def test_unavailable_or_stale_source_is_fail_closed(self):
+        stale = dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None)
+        failing = dict(lastSuccessAt=1000, staleAfterMs=60000, error='unreachable')
+        for tasks, sources in [([self.present], {'bb-main': stale}), ([self.present], {'bb-main': failing}),
+                               ([self.present], {}), (None, self.sources)]:
+            with self.subTest(tasks=tasks, sources=sources):
+                config = dict(self.config, bbInventoryCoversObserved=True)
+                findings = evaluate(config, self.inventories, sources, 1000, catalog_tasks=tasks)
+                self.assertEqual({f['kind'] for f in findings.values()}, {'coverage', 'unregistered'})
+                self.assertIn('bb-main', [f['identity'] for f in findings.values() if f['kind'] == 'coverage'])
+
+    def test_registered_rows_keep_metadata_checks(self):
+        row = dict(host='test-host', scheduler='bb', scope='project-example', unit='auto_example')
+        self.config['registry'] = [row]
+        self.assertEqual(self.kinds(bbInventoryCoversObserved=True, catalog_tasks=[self.present]),
+                         {'noncompliant'})
+        row.update({field: 'documented' for field in REQUIRED})
+        self.assertEqual(self.kinds(bbInventoryCoversObserved=True, catalog_tasks=[self.present]), set())
+
+    def test_required_bb_entries_are_unchanged(self):
+        row = dict(host='test-host', scheduler='bb', scope='project-example', unit='auto_example',
+                   expectedPresent=True,
+                   **{field: 'documented' for field in REQUIRED})
+        self.config['registry'] = [row]
+        for covers in (False, True):
+            overrides = dict(bbInventoryCoversObserved=covers) if covers else {}
+            self.assertEqual(self.kinds(catalog_tasks=[self.present], **overrides), set())
+            self.assertEqual(self.kinds(catalog_tasks=[], **overrides), {'missing-required'})
+
+    def test_covered_entry_recovers_previous_card(self):
+        config = dict(self.config, bbInventoryCoversObserved=True)
+        findings = evaluate(config, self.inventories, self.sources, 1000, catalog_tasks=[self.present])
+        self.assertEqual(findings, {})
+        result, state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertTrue(any(r['status'] == 'succeeded' for r in result['runs']))
+        self.assertFalse(state['saved']['active'])
+        self.assertTrue(any(t['state'] == 'paused' for t in result['tasks']))
+
+    def test_stale_source_keeps_observed_entry_open(self):
+        config = dict(self.config, bbInventoryCoversObserved=True)
+        stale = {'bb-main': dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None)}
+        findings = evaluate(config, self.inventories, stale, 1000, catalog_tasks=[self.present])
+        self.assertEqual({f['kind'] for f in findings.values()}, {'coverage', 'unregistered'})
+        result, state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertFalse(any(r['status'] == 'succeeded' for r in result['runs']))
+        self.assertTrue(state['saved']['active'])
+
+    def test_lost_source_or_host_holds_previous_card_unresolved(self):
+        config = dict(self.config, bbInventoryCoversObserved=True)
+        stale = {'bb-main': dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None)}
+        for inventories in ({'test-host': dict(self.inventory, observations=[])}, {}):
+            with self.subTest(inventories=inventories):
+                findings = evaluate(config, inventories, stale, 1000, catalog_tasks=[])
+                self.assertIn('coverage', {f['kind'] for f in findings.values()})
+                result, _ = snapshot(config, findings, self.old_state(), 1000)
+                self.assertFalse(any(r['status'] == 'succeeded' for r in result['runs']))
+                self.assertTrue(all(t['state'] == 'blocked' for t in result['tasks']))
+
+    def test_unrelated_stale_source_does_not_block_bb_recovery(self):
+        config = dict(self.config, bbInventoryCoversObserved=True, sources=['bb-main', 'unrelated-cron'])
+        sources = {
+            'bb-main': dict(lastSuccessAt=1000, staleAfterMs=60000, error=None),
+            'unrelated-cron': dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None),
+        }
+        findings = evaluate(config, self.inventories, sources, 1000, catalog_tasks=[self.present])
+        self.assertEqual([f['identity'] for f in findings.values()], ['unrelated-cron'])
+        result, state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertFalse(state['saved']['active'])
+        self.assertTrue(any(r['taskId'] == 'saved' and r['status'] == 'succeeded' for r in result['runs']))
+        self.assertTrue(any(t['id'] == 'saved' and t['state'] == 'paused' for t in result['tasks']))
+        self.assertTrue(any(t['id'] != 'saved' and t['state'] == 'blocked' for t in result['tasks']))
 
 
 if __name__ == '__main__':

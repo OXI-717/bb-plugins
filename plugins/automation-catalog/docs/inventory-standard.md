@@ -89,3 +89,21 @@ were durably published in a cycle. The same event and reminder limits apply.
 The cycle log records gateway acceptance, no channel, or an unconfirmed
 attempt. There is no immediate retry after an ambiguous result. A gateway
 acknowledgement does not prove the banner was shown on a device.
+
+## Observed native BB entries
+
+By default an observed native BB automation without a registry record remains
+an `unregistered` finding even when the authoritative BB inventory already
+lists it. Set `bbInventoryCoversObserved: true` to treat a fresh
+`bbInventorySource` as the registry of record for observed BB entries: an
+automation present in that source (`missing: false`) needs no duplicate
+registry row, while an absent, failed or inconsistent one is still reported.
+`bbInventorySource` must be configured and listed in `sources`. Entries with
+an explicit registry record keep their metadata checks, and required
+(`expectedPresent`) records behave exactly as before.
+
+The flag is fail-closed. When `bbInventorySource` is missing, stale or
+failing, or the task payload is unavailable, deduplication is disabled and
+observed BB entries produce findings again. A previous unknown BB card becomes
+recovered only through that fresh confirmation; losing the authoritative
+source or the host inventory holds it open as unresolved instead of closing it.

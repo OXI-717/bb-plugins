@@ -52,6 +52,12 @@ def main():
     if any('expectedPresent' in row and type(row['expectedPresent']) is not bool
            for row in config['registry']):
         raise ValueError('expectedPresent must be boolean')
+    if type(config.get('bbInventoryCoversObserved', False)) is not bool:
+        raise ValueError('bbInventoryCoversObserved must be boolean')
+    if config.get('bbInventoryCoversObserved') is True and (
+            not config.get('bbInventorySource')
+            or config['bbInventorySource'] not in config.get('sources', [])):
+        raise ValueError('Covered BB observations need an authoritative bbInventorySource')
     if any(row.get('expectedPresent') is True and row['scheduler'] == 'bb' for row in config['registry']):
         if not config.get('bbInventorySource') or config['bbInventorySource'] not in config.get('sources', []):
             raise ValueError('Required BB records need an authoritative bbInventorySource')
