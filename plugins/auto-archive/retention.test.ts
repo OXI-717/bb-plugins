@@ -20,7 +20,11 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { DAY } from "./policy.js";
 import { EXPORT_FORMAT, validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS, type RetentionConfig } from "./retention-policy.js";
-import { measureLocalThreadStorage, runRetention } from "./retention.js";
+import {
+  measureLocalThreadStorage,
+  runRetention,
+  type StorageScanLimits,
+} from "./retention.js";
 
 const NOW = 100 * DAY;
 const tempDirs: string[] = [];
@@ -286,6 +290,51 @@ describe("measureLocalThreadStorage", () => {
     await utimes(dir, old, old);
     expect(await newest()).toBe((await lstat(link)).mtimeMs);
     expect((await measureLocalThreadStorage(root, "thr_absent")).newestMtimeMs).toBeNull();
+  });
+});
+
+describe("measureLocalThreadStorage limits", () => {
+  it("gives up without a usable result when a scan exceeds a limit", async () => {
+    const dataDir = await makeTempDir("aa-scan-");
+    const root = path.join(dataDir, "thread-storage");
+    // Two entries below the root: state (depth 1) and state/job.lock.
+    await makeStorage(dataDir, "thr_big");
+    const measure = (limits?: Partial<StorageScanLimits>) =>
+      measureLocalThreadStorage(root, "thr_big", undefined, limits);
+    for (const limits of [{ timeoutMs: 0 }, { entries: 1 }, { depth: 0 }]) {
+      expect(await measure(limits)).toEqual({
+        exists: false,
+        path: null,
+        sizeBytes: 0,
+        fileCount: 0,
+        newestMtimeMs: null,
+        skippedReason: "storage-scan-limit",
+      });
+    }
+    for (const limits of [undefined, { entries: 2, depth: 1 }])
+      expect((await measure(limits)).fileCount).toBe(1);
+  });
+
+  it("notices an abort inside a single flat directory", async () => {
+    const dataDir = await makeTempDir("aa-scan-abort-");
+    const { dir } = await makeStorage(dataDir, "thr_flat");
+    await Promise.all(
+      Array.from({ length: 200 }, (_, index) => writeFile(path.join(dir, `${index}`), "")),
+    );
+    let checks = 0;
+    const signal = {
+      throwIfAborted: () => {
+        if (++checks > 3) throw new Error("aborted");
+      },
+    } as AbortSignal;
+    await expect(
+      measureLocalThreadStorage(path.join(dataDir, "thread-storage"), "thr_flat", signal),
+    ).rejects.toThrow("aborted");
+    const all = await measureLocalThreadStorage(
+      path.join(dataDir, "thread-storage"),
+      "thr_flat",
+    );
+    expect(all.fileCount).toBe(201);
   });
 });
 
@@ -848,6 +897,31 @@ describe("active storage protection", () => {
     expect(checkActiveUse).toHaveBeenCalledTimes(200);
     expect(report.truncated).toBe(true);
     expect(deleteCalls).toHaveLength(0);
+  }, 30_000);
+
+  it("keeps storage it cannot scan in time and counts it towards the active bound", async () => {
+    const dataDir = await makeTempDir("aa-scan-budget-");
+    const exportDir = await makeTempDir("aa-scan-budget-out-");
+    const ids = Array.from({ length: 103 }, (_, index) => `thr_${index}`);
+    const stored = await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(ids.map((id) => automated(id)), { dataDir });
+    const checkActiveUse = vi.fn(unused);
+    const activeDeferrals = { files: new Set<string>(), deletes: new Set<string>() };
+    const report = await runRetention(
+      bb,
+      makeConfig({
+        enableArchivedFileCleanup: true,
+        enableAutomatedExportDelete: true,
+        exportDir,
+      }),
+      { now: NOW, checkActiveUse, activeDeferrals, scanLimits: { timeoutMs: 0 } },
+    );
+    expect(report.fileCleanup.skipped["storage-scan-limit"]).toBe(100);
+    expect(report.exportDelete.skipped["storage-scan-limit"]).toBe(100);
+    expect(activeDeferrals.files.size).toBe(100);
+    expect(checkActiveUse).not.toHaveBeenCalled();
+    expect(deleteCalls).toHaveLength(0);
+    expect(stored.every(({ file }) => existsSync(file))).toBe(true);
   }, 30_000);
 
   it("continues behind active directories once they used up the inspection bound", async () => {

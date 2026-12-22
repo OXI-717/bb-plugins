@@ -152,6 +152,8 @@ under one of these reasons:
 - `active-use-check-failed`: the process check gave no definite answer. This
   includes a missing `lsof`, a check that takes too long, and platforms other
   than Linux and macOS. The files are kept.
+- `storage-scan-limit`: measuring the directory exceeded 60 seconds, 1,000,000
+  entries or 256 levels, so its state is unknown. The files are kept.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +

@@ -1,5 +1,5 @@
 // Retention execution: local archived thread-storage cleanup & verified automated export+delete.
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, opendir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -28,6 +28,19 @@ const REPORT_LIST_LIMIT = 100;
  * processed threads, so their inspection needs a bound of its own.
  */
 const MAX_ACTIVE_SKIPS = 100;
+export interface StorageScanLimits {
+  timeoutMs: number;
+  entries: number;
+  /** Levels of subdirectories below the measured directory. */
+  depth: number;
+}
+/** Work spent on measuring one directory; what exceeds a limit is kept. */
+const SCAN_LIMITS: StorageScanLimits = {
+  timeoutMs: 60_000,
+  entries: 1_000_000,
+  depth: 256,
+};
+const SCAN_BATCH_SIZE = 64;
 
 /**
  * Threads whose active storage used up MAX_ACTIVE_SKIPS. Later passes leave
@@ -112,7 +125,10 @@ export async function measureLocalThreadStorage(
   storageRootDir: string,
   threadId: string,
   signal?: AbortSignal,
+  scanLimits: Partial<StorageScanLimits> = {},
 ): Promise<LocalStorageMeasurement> {
+  const limits = { ...SCAN_LIMITS, ...scanLimits };
+  const deadline = performance.now() + limits.timeoutMs;
   if (!THREAD_ID_RE.test(threadId)) {
     return {
       exists: false,
@@ -178,36 +194,62 @@ export async function measureLocalThreadStorage(
   let sizeBytes = 0;
   let fileCount = 0;
   let newestMtimeMs = targetStat.mtimeMs;
-  const stack = [targetReal];
+  let scannedEntries = 0;
+  const stack = [{ dir: targetReal, depth: 0 }];
   while (stack.length > 0) {
-    signal?.throwIfAborted();
-    const dir = stack.pop()!;
+    const { dir, depth } = stack.pop()!;
     let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      entries = await opendir(dir);
     } catch {
       newestMtimeMs = Infinity;
       continue;
     }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      let st;
-      try {
-        st = await lstat(full);
-      } catch {
-        newestMtimeMs = Infinity;
-        continue;
-      }
-      newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
-      if (st.isSymbolicLink()) {
-        fileCount++;
-        sizeBytes += st.size;
-      } else if (st.isDirectory()) {
-        stack.push(full);
-      } else {
-        fileCount++;
-        sizeBytes += st.size;
-      }
+    try {
+      let batch: string[];
+      do {
+        signal?.throwIfAborted();
+        batch = [];
+        while (batch.length < SCAN_BATCH_SIZE) {
+          const entry = await entries.read().catch(() => undefined);
+          if (entry === undefined) newestMtimeMs = Infinity;
+          if (!entry) break;
+          batch.push(path.join(dir, entry.name));
+        }
+        scannedEntries += batch.length;
+        if (
+          performance.now() >= deadline ||
+          scannedEntries > limits.entries ||
+          depth > limits.depth
+        ) {
+          return {
+            exists: false,
+            path: null,
+            sizeBytes: 0,
+            fileCount: 0,
+            newestMtimeMs: null,
+            skippedReason: "storage-scan-limit",
+          };
+        }
+        const stats = await Promise.all(
+          batch.map((full) => lstat(full).catch(() => null)),
+        );
+        for (const [index, st] of stats.entries()) {
+          if (st === null) {
+            newestMtimeMs = Infinity;
+            continue;
+          }
+          newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
+          if (st.isDirectory()) {
+            stack.push({ dir: batch[index]!, depth: depth + 1 });
+          } else {
+            fileCount++;
+            sizeBytes += st.size;
+          }
+        }
+      } while (batch.length === SCAN_BATCH_SIZE);
+    } finally {
+      await entries.close();
     }
   }
 
@@ -417,6 +459,8 @@ export async function runRetention(
     /** Wall clock compared with file mtimes; read again for every check by default. */
     fsNow?: number;
     checkActiveUse?: ActiveStorageCheck;
+    /** Overrides of the limits for measuring one directory. */
+    scanLimits?: Partial<StorageScanLimits>;
     /** Kept by the caller between passes; previews neither read nor change it. */
     activeDeferrals?: ActiveDeferrals;
     dataDir?: string;
@@ -478,7 +522,12 @@ export async function runRetention(
   const activeStorageReason = async (threadId: string): Promise<string | null> => {
     if (!storageRootDir) return null;
     const measure = () =>
-      measureLocalThreadStorage(storageRootDir, threadId, options.signal);
+      measureLocalThreadStorage(
+        storageRootDir,
+        threadId,
+        options.signal,
+        options.scanLimits,
+      );
     const before = await measure();
     if (before.skippedReason === "storage-root-missing") return null;
     if (before.skippedReason) return before.skippedReason;
@@ -519,8 +568,13 @@ export async function runRetention(
         storageRootDir,
         candidate.id,
         options.signal,
+        options.scanLimits,
       );
       if (measured.skippedReason) {
+        if (measured.skippedReason === "storage-scan-limit") {
+          activeFileSkips++;
+          deferrals.files.add(candidate.id);
+        }
         bumpFileSkipped(measured.skippedReason);
         continue;
       }
