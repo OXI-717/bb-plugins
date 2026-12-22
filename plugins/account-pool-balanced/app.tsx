@@ -1943,6 +1943,11 @@ function AccountPoolSettings() {
                             load: (accountId, executorId) => rpc.call("native.executorCallers", { accountId, executorId }),
                             save: input => rpc.call("native.updateCallers", input),
                             saved: refreshNative,
+                          }}
+                          reserve={{
+                            load: accountId => rpc.call("native.priorityReserve", { accountId }),
+                            save: input => rpc.call("native.updatePriorityReserve", input),
+                            saved: refreshNative,
                           }} />
                       </section>
                     )}

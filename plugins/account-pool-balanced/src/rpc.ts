@@ -8,8 +8,10 @@ import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema,
 import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
 import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
-  nativeLeaseDetailSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
+  nativeLeaseDetailSchema,nativePriorityReserveInputSchema,nativePriorityReserveSchema,nativePriorityReserveUpdateInputSchema,
+  nativePriorityReserveUpdateResultSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
   type NativeCallersUpdateInput,type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,
+  type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
@@ -103,6 +105,8 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.releaseUncertain": {input: nativeReleaseUncertainInputSchema, output: nativeReleaseUncertainResultSchema},
   "native.executorCallers": {input: nativeExecutorCallersInputSchema, output: nativeExecutorCallersSchema.nullable()},
   "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
+  "native.priorityReserve": {input: nativePriorityReserveInputSchema, output: nativePriorityReserveSchema.nullable()},
+  "native.updatePriorityReserve": {input: nativePriorityReserveUpdateInputSchema, output: nativePriorityReserveUpdateResultSchema},
   "native.prefer": {input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
   "egress.registerProxy":{input:registerProxyInputSchema,output:z.object({id:z.string(),version:z.number().int().positive()}).strict()},
@@ -273,6 +277,8 @@ export interface NativeOwnerActions {
   releaseUncertain(input:NativeReleaseUncertainInput):Promise<NativeReleaseUncertainResult>;
   executorCallers(accountId:string,executorId:string):Promise<NativeExecutorCallers|null>;
   updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
+  priorityReserve(accountId:string):Promise<NativePriorityReserve|null>;
+  updatePriorityReserve(input:NativePriorityReserveUpdateInput):Promise<NativePriorityReserveUpdateResult>;
 }
 
 export function createRpcHandlers(
@@ -323,6 +329,8 @@ export function createRpcHandlers(
     "native.releaseUncertain": input => owner().releaseUncertain(input),
     "native.executorCallers": ({accountId,executorId}) => owner().executorCallers(accountId,executorId),
     "native.updateCallers": input => owner().updateCallers(input),
+    "native.priorityReserve": ({accountId}) => owner().priorityReserve(accountId),
+    "native.updatePriorityReserve": input => owner().updatePriorityReserve(input),
     "native.probe": input=>nativeProbe(input),
     "native.updateAccount": input => nativeUpdateAccount(input),
     "native.prefer": ({executorId,expectedRevision}) => nativePrefer(executorId,expectedRevision),

@@ -290,6 +290,7 @@ export function createAccountPoolPlugin(
       if(admission==='open'||(admission==='draining'&&activePoll?.()))return;
       throw new NativeSessionError(503,'POOL_MAINTENANCE');
     };
+    nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
     const verifyNativeStopped=async(hostId:string,binding:NativeTaskProcess)=>
@@ -319,6 +320,13 @@ export function createAccountPoolPlugin(
         const result=await nativeSessions.updateCallers(input);
         if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
           action:'executor-callers-update',accountId:input.accountId,executorId:input.executorId,code:result.code}));
+        return result;
+      },
+      priorityReserve:accountId=>nativeSessions.priorityReserve(accountId),
+      updatePriorityReserve:async input=>{
+        const result=await nativeSessions.updatePriorityReserve(input,'bb-client');
+        if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
+          action:'priority-reserve-update',accountId:input.accountId,code:result.code}));
         return result;
       },
     };

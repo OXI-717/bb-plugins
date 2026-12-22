@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { nativeKeptReasonSchema, type NativeKeptReason } from "./native-probe-wire.js";
 
-export const NATIVE_MAX_CONCURRENT_SESSIONS = 16;
+export const NATIVE_MAX_CONCURRENT_SESSIONS = 24;
 export const POOL_TOKEN_HEADER = "x-bb-account-pool-token";
 
 export const DEFAULT_ACCOUNT_POOL_CONFIG = {

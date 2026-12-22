@@ -89,6 +89,7 @@ const HELP = [
   '  bb pool native configure <executor-json>',
   '  bb pool native prefer <executor-id>',
   '  bb pool native mode <managed|off>',
+  '  bb pool native reserve <account-id> [JSON|off]',
   '  bb pool native check-stopped <lease-id>',
   '  bb pool native attest-stopped <lease-id> --confirmed',
   "  bb pool stream-probe --thread <id> [--interrupt-request <uuid> --confirm] [--json]",
@@ -585,6 +586,17 @@ export function registerPoolCli(
           else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!));
           else if(argv[1]==='prefer'&&argv.length===3){await nativeSessions.prefer(argv[2]!, (await nativeSessions.accounts()).selectionRevision);result={executorId:argv[2]!};}
           else if(argv[1]==='mode'&&argv.length===3&&['managed','off'].includes(argv[2]!))result=await nativeSessions.setManaged(argv[2]==='managed');
+          else if(argv[1]==='reserve'&&(argv.length===3||argv.length===4)){
+            const accountId=argv[2]!,reserve=await nativeSessions.priorityReserve(accountId);
+            if(!reserve)throw Error('Native account not found.');
+            if(argv.length===3)result=reserve;
+            else{
+              const change=argv[3]==='off'?{reservedSlots:0,priorityThreadIds:[]}:JSON.parse(argv[3]!) as object;
+              // A document that names expectedRevision insists on the version it was made from.
+              const saved=await nativeSessions.updatePriorityReserve({expectedRevision:reserve.revision,...change,accountId},'operator-cli');
+              return {exitCode:saved.state==='saved'?0:2,stdout:json(saved)};
+            }
+          }
           else if(argv[1]==='check-stopped'&&argv.length===3&&checkNativeStopped){
             const {leaseId}=nativeCheckStoppedInputSchema.parse({leaseId:argv[2]});
             const checked=await checkNativeStopped(leaseId);

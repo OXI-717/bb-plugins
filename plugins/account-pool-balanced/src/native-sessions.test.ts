@@ -5,7 +5,8 @@ import {GuardRequiredError} from './network-errors.js';
 
 const caller:NativeCaller={hostId:'mac',projectId:'project-one',threadId:'thread-one'};
 const executor={id:'mac-official',accountId:'subscription-one',hostId:'mac',callerIds:['mac'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
-function storage(){let data:unknown;return {get:async<T>()=>structuredClone(data) as T,set:async(_key:string,value:unknown)=>{data=structuredClone(value);}};}
+// Records keep separate keys, as in the real store. A read without a key means the lease record.
+function storage(){const data=new Map<string,unknown>();return {get:async<T>(key='native-agy-sessions-v1')=>structuredClone(data.get(key)) as T,set:async(key:string,value:unknown)=>{data.set(key,structuredClone(value));}};}
 async function fixture(){let now=1000;const kv=storage();const sessions=new NativeSessions(kv,()=>now);await sessions.initialize();await sessions.configure(executor);await sessions.setManaged(true);return {sessions,kv,clock:(value:number)=>now=value};}
 const acquire=(executorId='mac-official',sessionId=randomUUID())=>({action:'acquire',executorId,sessionId});
 const poll=(leaseId:string)=>({action:'poll',leaseId});
@@ -327,18 +328,20 @@ describe('official native session admission',()=>{
     expect((await restored.request(caller,acquire())).state).toBe('active');
     expect((await restored.request(secondCaller,acquire('lw-official'))).state).toBe('queued');
   });
-  it('persists higher capacity, admits eight across hosts and rejects values over sixteen',async()=>{
+  it('persists higher capacity, admits eight across hosts and rejects values over twenty-four',async()=>{
     const {sessions,kv}=await fixture();
     await sessions.configure({...executor,id:'lw-official',hostId:'lw',callerIds:['lw']});
     const setCapacity=async(maxConcurrentSessions:number)=>sessions.updateAccount({
       accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions,
     });
     expect((await sessions.accounts()).accounts[0]).not.toHaveProperty('maxConcurrentSessions');
-    await setCapacity(16);
-    const atMaximum=new NativeSessions(kv,()=>1000);
-    await atMaximum.initialize();
-    expect((await atMaximum.accounts()).accounts[0].maxConcurrentSessions).toBe(16);
-    await expect(setCapacity(17)).rejects.toThrow();
+    for(const capacity of [16,17,24]){
+      await setCapacity(capacity);
+      const restarted=new NativeSessions(kv,()=>1000);
+      await restarted.initialize();
+      expect((await restarted.accounts()).accounts[0].maxConcurrentSessions).toBe(capacity);
+    }
+    await expect(setCapacity(25)).rejects.toThrow();
     await setCapacity(8);
 
     const restored=new NativeSessions(kv,()=>1000);

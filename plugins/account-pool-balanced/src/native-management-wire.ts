@@ -1,11 +1,12 @@
 import {z} from 'zod';
-import {nativeLeaseKindSchema} from './contracts.js';
+import {nativeLeaseKindSchema,NATIVE_MAX_CONCURRENT_SESSIONS} from './contracts.js';
 import {nativeKeptReasonSchema} from './native-probe-wire.js';
 
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const revision=z.string().regex(/^[a-f0-9]{64}$/);
 export const NATIVE_CALLER_ID_PATTERN=/^[A-Za-z0-9_-]{1,80}$/;
 export const NATIVE_MAX_CALLERS=16;
+export const NATIVE_MAX_PRIORITY_THREADS=32;
 
 /** Positive signs that the process behind a lease is still running. Any of
  * them refuses a release without stop evidence. */
@@ -91,15 +92,52 @@ export const nativeCallersUpdateResultSchema=z.discriminatedUnion('state',[
 ]);
 export type NativeCallersUpdateResult=z.infer<typeof nativeCallersUpdateResultSchema>;
 
+const threadList=z.array(id).max(NATIVE_MAX_PRIORITY_THREADS);
+const slotCount=z.number().int().min(0).max(NATIVE_MAX_CONCURRENT_SESSIONS-1);
+const reserveFields={
+  /** Task sessions of the account that ordinary callers never occupy. */
+  reservedSlots:slotCount,
+  /** BB threads that may use them. Zero slots with a list only puts these threads first in the queue. */
+  priorityThreadIds:threadList.refine(unique,'Duplicate thread'),
+};
+const usable=(value:{reservedSlots:number;priorityThreadIds:string[]})=>value.reservedSlots===0||value.priorityThreadIds.length>0;
+const UNUSABLE='A reserve needs at least one priority thread';
+/** The stored policy of one account. */
+export const nativePriorityPolicySchema=z.object(reserveFields).strict().refine(usable,UNUSABLE);
+export type NativePriorityPolicy=z.infer<typeof nativePriorityPolicySchema>;
+export const nativePriorityReserveInputSchema=z.object({accountId:id}).strict();
+/** The reserve of one account as it is in force, next to the capacity it is taken from. */
+export const nativePriorityReserveSchema=z.object({
+  accountId:id,
+  maxConcurrentSessions:z.number().int().min(1).max(NATIVE_MAX_CONCURRENT_SESSIONS),
+  reservedSlots:slotCount,
+  priorityThreadIds:threadList,
+  /** Digest of the stored policy and the capacity. */
+  revision,
+}).strict();
+export type NativePriorityReserve=z.infer<typeof nativePriorityReserveSchema>;
+export const nativePriorityReserveUpdateInputSchema=z.object({accountId:id,expectedRevision:revision,...reserveFields}).strict().refine(usable,UNUSABLE);
+export type NativePriorityReserveUpdateInput=z.infer<typeof nativePriorityReserveUpdateInputSchema>;
+export const nativePriorityReserveRefusalSchema=z.enum(['account-not-found','reserve-changed','reserve-exceeds-capacity','unchanged']);
+export type NativePriorityReserveRefusal=z.infer<typeof nativePriorityReserveRefusalSchema>;
+export const nativePriorityReserveUpdateResultSchema=z.discriminatedUnion('state',[
+  z.object({state:z.literal('saved'),reserve:nativePriorityReserveSchema,added:threadList,removed:threadList}).strict(),
+  z.object({state:z.literal('refused'),code:nativePriorityReserveRefusalSchema}).strict(),
+]);
+export type NativePriorityReserveUpdateResult=z.infer<typeof nativePriorityReserveUpdateResultSchema>;
+
 /** Successful owner actions. `origin` names the entry point the server can
- * actually verify: a BB client call. It does not tell a settings page from any
- * other program that talks to the BB server as a client. */
+ * actually verify: a BB client call, or the pool CLI behind an operator grant.
+ * It does not tell a settings page from any other program that talks to the BB
+ * server as a client. */
 export const nativeManagementAuditSchema=z.discriminatedUnion('action',[
   z.object({at:z.number(),action:z.literal('lease-emergency-release'),origin:z.literal('bb-client'),
     leaseId:z.uuid(),accountId:id,executorId:id,hostId:id,callerId:id,projectId:id.nullable(),
     kind:nativeLeaseKindSchema,ageMs:z.number().int().nonnegative(),reason:nativeKeptReasonSchema}).strict(),
   z.object({at:z.number(),action:z.literal('executor-callers-update'),origin:z.literal('bb-client'),
     accountId:id,executorId:id,added:callerDiff,removed:callerDiff}).strict(),
+  z.object({at:z.number(),action:z.literal('priority-reserve-update'),origin:z.enum(['bb-client','operator-cli']),
+    accountId:id,reservedSlots:z.object({from:slotCount,to:slotCount}).strict(),added:threadList,removed:threadList}).strict(),
 ]);
 export type NativeManagementAudit=z.infer<typeof nativeManagementAuditSchema>;
 

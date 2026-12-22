@@ -14,7 +14,7 @@ export const EXECUTOR={id:'executor-one',accountId:'subscription-one',hostId:'ho
 export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hostId:'host-two',label:'Second Google',
   callerIds:['host-two'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR]){
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
@@ -33,11 +33,12 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     Object.assign(contracts,contract);
     return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
   }) as typeof host.bb.rpc.register;
+  if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
   await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
   const key=(await fs.readFile(path.join(dataDir,'plugins','account-pool','secrets','accounts','management','operator.env'),'utf8')).trim().split('=')[1]!;
   /** A pool CLI command under an operator grant, as an administrator session runs it. */
-  const operator=async(argv:string[])=>{
-    const grant=await registrations['management.unlock']!({key,scope:'manage',ttlSeconds:60}) as {token:string};
+  const operator=async(argv:string[],scope:'read'|'manage'='manage')=>{
+    const grant=await registrations['management.unlock']!({key,scope,ttlSeconds:60}) as {token:string};
     try{return await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({token:grant.token,argv})]);}
     finally{await registrations['management.lock']!({token:grant.token});}
   };

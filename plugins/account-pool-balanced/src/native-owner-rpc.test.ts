@@ -8,12 +8,13 @@ import {ManagementAccess,PoolManagementLocked} from './management-access.js';
 import {clientOnlyRpcMethods,registerManagementRpc} from './management-boundary.js';
 import {accountPoolRpcContract} from './rpc.js';
 import {NATIVE_LEASE_MS,NATIVE_OWNER_QUIET_MS} from './native-sessions.js';
-import {NATIVE_RELEASE_ACKNOWLEDGEMENT,type NativeExecutorCallers,type NativeLeaseDetail} from './native-management-wire.js';
+import {NATIVE_RELEASE_ACKNOWLEDGEMENT,type NativeExecutorCallers,type NativeLeaseDetail,type NativePriorityReserve} from './native-management-wire.js';
 import {CLIENT,EXECUTOR,startNativeOwnerPool,type NativeOwnerPool} from './native-owner-test-fixture.js';
 
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
-const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers','remoteCodex.set',
+const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers',
+  'native.priorityReserve','native.updatePriorityReserve','remoteCodex.set',
   'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear'];
 
 describe('who may call the owner actions',()=>{
@@ -218,6 +219,107 @@ describe('owner actions on the real plugin',()=>{
       await expect(target.host.harness.behavior.callRpc('native.updateCallers',{...input,...patch})).rejects.toThrow();
     // The account summary the page already reads did not gain the lists.
     expect(JSON.stringify(await target.client('native.accounts',null))).not.toContain('host-three');
+  });
+
+  const setCapacity=async(target:NativeOwnerPool,maxConcurrentSessions:number)=>{
+    const {selectionRevision}=await target.client('native.accounts',null) as {selectionRevision:string};
+    return target.client('native.updateAccount',{accountId:'subscription-one',maxConcurrentSessions,expectedRevision:selectionRevision});
+  };
+
+  it('keeps six of 24 sessions for priority threads, from a client call to the launcher',async()=>{
+    const target=await pool();
+    await setCapacity(target,24);
+    const current=await target.client('native.priorityReserve',{accountId:'subscription-one'}) as NativePriorityReserve;
+    expect(current).toEqual({accountId:'subscription-one',maxConcurrentSessions:24,reservedSlots:0,priorityThreadIds:[],revision:expect.any(String)});
+    const input={accountId:'subscription-one',expectedRevision:current.revision,reservedSlots:6,priorityThreadIds:['thread-priority-1']};
+    expect(await target.client('native.updatePriorityReserve',input)).toEqual({state:'saved',added:['thread-priority-1'],removed:[],
+      reserve:{accountId:'subscription-one',maxConcurrentSessions:24,reservedSlots:6,priorityThreadIds:['thread-priority-1'],revision:expect.any(String)}});
+    const accounts=await target.client('native.accounts',null);
+    expect(accounts).toMatchObject({accounts:[{maxConcurrentSessions:24,reservedSlots:6},{}]});
+    // The summary the page already reads carries the number, never the list.
+    expect(JSON.stringify(accounts)).not.toContain('thread-priority-1');
+    const on=(threadId:string)=>target.admit({hostId:'host-one',projectId:'project-one',threadId});
+    const ordinary:Array<Awaited<ReturnType<typeof on>>>=[];
+    for(let index=1;index<=19;index++)ordinary.push(await on(`thread-ordinary-${index}`));
+    expect(ordinary.map(lease=>lease.state)).toEqual([...Array(18).fill('active'),'queued']);
+    const full={state:'queued',wait:{reason:'account-capacity',active:18,capacity:18,uncertain:0,diagnostic:0}};
+    expect(await (await ordinary[18]!.poll()).json()).toMatchObject(full);
+    // Only the pool token names the thread. Whatever else the client sends changes nothing.
+    const claimed=await target.host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{'x-bb-account-pool-token':ordinary[18]!.token,'x-bb-thread-id':'thread-priority-1','x-thread-id':'thread-priority-1','x-bb-native-priority':'1'},
+      body:JSON.stringify({action:'poll',leaseId:ordinary[18]!.leaseId})});
+    expect(await claimed.json()).toMatchObject(full);
+    expect((await on('thread-priority-1')).state).toBe('active');
+    expect(await (await ordinary[18]!.poll()).json()).toMatchObject(full);
+  });
+
+  it('refuses the reserve to everyone but a client, refuses stale and invalid edits and logs the outcome',async()=>{
+    const target=await pool();
+    await setCapacity(target,8);
+    const {revision}=await target.client('native.priorityReserve',{accountId:'subscription-one'}) as NativePriorityReserve;
+    const input={accountId:'subscription-one',expectedRevision:revision,reservedSlots:2,priorityThreadIds:['thread-priority-1']};
+    for(const context of [undefined,{},{experimental_caller:{kind:'plugin',pluginId:'model-connections'}},{experimental_caller:{kind:'plugin',pluginId:'account-pool'}}]){
+      await expect(target.call('native.updatePriorityReserve',input,context)).rejects.toThrow(PoolManagementLocked);
+      await expect(target.call('native.priorityReserve',{accountId:'subscription-one'},context)).rejects.toThrow(PoolManagementLocked);
+    }
+    // The SDK's own dispatch attaches no caller and is refused as well, valid input or not.
+    for(const patch of [{},{reservedSlots:24},{priorityThreadIds:[]},{priorityThreadIds:['thread one']},{secret:'x'}])
+      await expect(target.host.harness.behavior.callRpc('native.updatePriorityReserve',{...input,...patch})).rejects.toThrow();
+    expect(await target.client('native.priorityReserve',{accountId:'subscription-one'})).toMatchObject({revision,reservedSlots:0});
+    expect(await target.client('native.priorityReserve',{accountId:'subscription-none'})).toBeNull();
+    expect(await target.client('native.updatePriorityReserve',{...input,reservedSlots:8})).toEqual({state:'refused',code:'reserve-exceeds-capacity'});
+    expect(await target.client('native.updatePriorityReserve',input)).toMatchObject({state:'saved'});
+    expect(await target.client('native.updatePriorityReserve',input)).toEqual({state:'refused',code:'reserve-changed'});
+    await expect(setCapacity(target,2)).rejects.toThrow('native-reserve-exceeds-capacity');
+    const lines=target.logs().map(entry=>JSON.stringify(entry)).filter(line=>line.includes('priority-reserve-update'));
+    expect(lines).toHaveLength(3);
+    expect(lines.filter(line=>line.includes('native owner action refused')).map(line=>/reserve-(exceeds-capacity|changed)/.exec(line)?.[0])).toEqual(['reserve-exceeds-capacity','reserve-changed']);
+    const snapshot=JSON.parse((await target.operator(['native','status','--json'])).stdout) as Record<string,unknown>;
+    expect(snapshot).toMatchObject({priorityReserve:{'subscription-one':{reservedSlots:2,priorityThreadIds:['thread-priority-1']}},
+      managementAudit:[{action:'priority-reserve-update',origin:'bb-client',accountId:'subscription-one',reservedSlots:{from:0,to:2},added:['thread-priority-1'],removed:[]}]});
+  });
+
+  it('reads and sets the reserve from the pool CLI, under an operator grant only',async()=>{
+    const target=await pool();
+    await setCapacity(target,24);
+    const command=['native','reserve','subscription-one'];
+    for(const argv of [command,[...command,'off'],[...command,'{}']]){
+      const locked=await target.host.harness.behavior.runCli(argv);
+      expect(locked.exitCode).toBe(1);
+      expect(locked.stderr).toContain('operator-issued access grant');
+    }
+    const cli=async(value?:object|string,scope?:'read')=>{
+      const result=await target.operator([...command,...(value===undefined?[]:[typeof value==='string'?value:JSON.stringify(value)])],scope);
+      return {exitCode:result.exitCode,value:result.stdout?JSON.parse(result.stdout) as Record<string,unknown>:null};
+    };
+    const policy={reservedSlots:6,priorityThreadIds:['thread-priority-1','thread-priority-2']};
+    const {value:empty}=await cli();
+    expect(empty).toMatchObject({maxConcurrentSessions:24,reservedSlots:0,priorityThreadIds:[]});
+    expect(await cli(policy)).toMatchObject({exitCode:0,value:{state:'saved',reserve:policy,added:policy.priorityThreadIds}});
+    // A read grant shows the policy and changes nothing.
+    expect(await cli(undefined,'read')).toMatchObject({exitCode:0,value:policy});
+    for(const value of ['off',policy])expect(await cli(value,'read')).toEqual({exitCode:1,value:null});
+    // A script may insist on the version it has read. Exit code 2 means the server refused and changed nothing.
+    expect(await cli({...policy,reservedSlots:5,expectedRevision:empty!.revision})).toEqual({exitCode:2,value:{state:'refused',code:'reserve-changed'}});
+    expect(await cli({...policy,priorityThreadIds:[...policy.priorityThreadIds].reverse()})).toEqual({exitCode:2,value:{state:'refused',code:'unchanged'}});
+    for(const invalid of ['{','[]','"off"',{reservedSlots:6,priorityThreadIds:[]},{reservedSlots:24,priorityThreadIds:['thread-priority-1']},{...policy,extra:1}])
+      expect((await cli(invalid)).exitCode).toBe(1);
+    // The account always comes from the argument, never from the document.
+    expect(await cli({...policy,accountId:'subscription-two',reservedSlots:4})).toMatchObject({exitCode:0,value:{reserve:{accountId:'subscription-one',reservedSlots:4}}});
+    expect((await target.operator(['native','reserve','subscription-none'])).stderr).toContain('Native account not found');
+    expect((await target.operator([...command,'off','extra'])).exitCode).toBe(1);
+    expect(await cli('off')).toMatchObject({exitCode:0,value:{state:'saved',reserve:{reservedSlots:0,priorityThreadIds:[]},removed:policy.priorityThreadIds}});
+    const {managementAudit}=JSON.parse((await target.operator(['native','status','--json'])).stdout) as {managementAudit:object[]};
+    expect(managementAudit).toMatchObject([{reservedSlots:{from:0,to:6}},{reservedSlots:{from:6,to:4}},{reservedSlots:{from:4,to:0}}].map(entry=>({
+      ...entry,action:'priority-reserve-update',origin:'operator-cli',accountId:'subscription-one'})));
+  });
+
+  it('says once at startup that the slot settings cannot be read, and starts anyway',async()=>{
+    const target=await startNativeOwnerPool(undefined,{slots:{later:true}});
+    cleanups.push(()=>target.dispose());
+    const warnings=target.logs().map(entry=>JSON.stringify(entry)).filter(line=>line.includes('slot settings'));
+    expect(warnings).toHaveLength(1);
+    expect((await target.admit()).state).toBe('active');
   });
 
   it('refuses a caller edit while the executor holds a session',async()=>{

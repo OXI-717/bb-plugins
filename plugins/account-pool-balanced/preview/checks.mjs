@@ -81,6 +81,27 @@ export async function checks(page, {name, expect}, check) {
 
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
+  if (name === 'priority-threads') {
+    const summary = await row.innerText();
+    check(summary.includes('18 / 24') && summary.includes('Приоритетным тредам: 6'), 'row does not explain the free sessions');
+    await row.click();
+    await page.getByRole('button', {name: 'Приоритетные треды', exact: true}).click();
+    const form = page.getByRole('region', {name: 'Приоритетные треды'});
+    const slots = form.getByLabel('Сколько сеансов держать свободными');
+    await visible(slots);
+    check(await slots.inputValue() === '6' && await slots.locator('option').count() === 24, 'wrong numbers offered');
+    await slots.selectOption('8');
+    await form.getByLabel('Новый приоритетный тред').fill('thread-' + 'a'.repeat(73));
+    await form.getByRole('button', {name: 'Добавить', exact: true}).click();
+    await visible(form.getByText('Остальным доступно не больше 16 из 24.', {exact: true}));
+    await visible(form.getByText('Держать свободными: было 6, станет 8', {exact: true}));
+    await form.getByRole('button', {name: 'Сохранить', exact: true}).click();
+    await visible(form.getByRole('status').filter({hasText: expect}));
+    check(await form.getByRole('listitem').count() === 3 && await slots.inputValue() === '8', 'saved settings not shown');
+    await visible(page.getByText('Держим свободными: 8 из 24', {exact: true}));
+    await form.scrollIntoViewIfNeeded();
+    return;
+  }
   await row.scrollIntoViewIfNeeded();
   const text = await row.innerText();
   check(text.includes(expect), name + ': missing ' + expect);
