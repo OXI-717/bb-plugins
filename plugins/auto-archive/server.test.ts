@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { it, expect, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import plugin from "./server.js";
@@ -315,3 +318,51 @@ it("manages permanent metadata through the registered CLI without changing other
   expect(partial.exitCode).toBe(1);
   expect(JSON.parse(partial.stdout)).toMatchObject({ updated: [ids[0]], failed: ids[1] });
 });
+
+it("carries deferred active storage over to the next retention run", async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "aa-server-"));
+  try {
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: `thr_${String(index).padStart(3, "0")}`, title: "old", titleFallback: null,
+      parentThreadId: null, lifecycleOwnerThreadId: null, sourceThreadId: null,
+      visibility: "visible", originKind: null, originPluginId: null,
+      archivedAt: 1, deletedAt: null, pinnedAt: null, status: "idle",
+      queuedWork: "none", queuedMessageCount: 0, activeBackgroundAgentCount: 0,
+      hasPendingInteraction: false, activity: {}, environmentId: null, environmentHostId: null,
+    }));
+    const dirOf = (id: string) => path.join(dataDir, "thread-storage", id);
+    for (const { id } of rows) {
+      mkdirSync(dirOf(id), { recursive: true });
+      writeFileSync(path.join(dirOf(id), "file"), "x");
+    }
+    const cold = dirOf("thr_100");
+    for (const entry of [path.join(cold, "file"), cold]) utimesSync(entry, 1, 1);
+    const register = vi.fn();
+    const bb = {
+      server: { experimental_dataDir: dataDir },
+      settings: { define: (defs: Record<string, { default: unknown }>) => ({
+        get: async () => ({
+          ...Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])),
+          dryRun: false, enableArchivedFileCleanup: true,
+        }),
+      }) },
+      storage: { kv: { get: async () => 1, set: async () => {} } },
+      background: { service: vi.fn() }, cli: { register },
+      sdk: { threads: {
+        list: async ({ archived, offset, limit }: { archived: boolean; offset: number; limit: number }) =>
+          archived ? rows.slice(offset, offset + limit) : [],
+        get: async ({ threadId }: { threadId: string }) => rows.find((r) => r.id === threadId),
+        getPluginMetadata: async () => ({}),
+        experimental_listPluginMetadata: async () => ({ threads: [] }),
+      } },
+    } as unknown as BbPluginApi;
+    await plugin(bb);
+    const run = () => register.mock.calls[0][0].run(["retention"], { signal: new AbortController().signal });
+    expect(JSON.parse((await run()).stdout).fileCleanup.skipped["recently-modified"]).toBe(100);
+    expect(existsSync(cold)).toBe(true);
+    expect(JSON.parse((await run()).stdout).fileCleanup.clearedCount).toBe(1);
+    expect(existsSync(cold)).toBe(false);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);

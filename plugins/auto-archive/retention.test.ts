@@ -315,7 +315,7 @@ describe("runRetention", () => {
         enableArchivedFileCleanup: false,
         enableAutomatedExportDelete: false,
       }),
-      { now: NOW },
+      { now: NOW, checkActiveUse: async () => "unused" },
     );
 
     expect(report.fileCleanup.candidateCount).toBe(1);
@@ -372,7 +372,7 @@ describe("runRetention", () => {
         dryRun: false,
         enableArchivedFileCleanup: true,
       }),
-      { now: NOW },
+      { now: NOW, checkActiveUse: async () => "unused" },
     );
 
     expect(report.fileCleanup.clearedCount).toBe(1);
@@ -848,7 +848,68 @@ describe("active storage protection", () => {
     expect(checkActiveUse).toHaveBeenCalledTimes(200);
     expect(report.truncated).toBe(true);
     expect(deleteCalls).toHaveLength(0);
-  });
+  }, 30_000);
+
+  it("continues behind active directories once they used up the inspection bound", async () => {
+    const dataDir = await makeTempDir("aa-defer-");
+    const exportDir = await makeTempDir("aa-defer-out-");
+    const ids = Array.from(
+      { length: 103 },
+      (_, index) => `thr_${String(index).padStart(3, "0")}`,
+    );
+    const cold = ids.slice(100);
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(
+      [
+        ...ids.map((id) =>
+          automated(id, { parentThreadId: id === "thr_000" ? "thr_owner" : null }),
+        ),
+        automated("thr_owner"),
+      ],
+      { dataDir },
+    );
+    let jobsRunning = true;
+    const activeDeferrals = { files: new Set<string>(), deletes: new Set<string>() };
+    const run = (dryRun = false) =>
+      runRetention(
+        bb,
+        makeConfig({
+          enableArchivedFileCleanup: true,
+          enableAutomatedExportDelete: true,
+          exportDir,
+        }),
+        {
+          now: NOW,
+          dryRun,
+          limit: 4,
+          activeDeferrals,
+          checkActiveUse: async (target) =>
+            jobsRunning && !cold.includes(path.basename(target))
+              ? "in-use-by-process"
+              : "unused",
+        },
+      );
+
+    await run(true);
+    expect(activeDeferrals.files.size).toBe(0);
+    expect((await run()).fileCleanup.clearedCount).toBe(0);
+    expect(deleteCalls).toHaveLength(0);
+
+    const second = await run();
+    expect(second.fileCleanup.items.map((i) => i.id)).toEqual(cold);
+    expect(second.fileCleanup.skipped["active-check-deferred"]).toBe(100);
+    expect(second.exportDelete.skipped).toMatchObject({
+      "active-check-deferred": 100,
+      "descendant-failed": 1,
+    });
+    expect(deleteCalls.map((c) => c.threadId)).toEqual(cold);
+
+    // The deferred directories are inspected again and cleared after their jobs end.
+    jobsRunning = false;
+    const third = await run();
+    expect(third.fileCleanup.items.map((i) => i.id)).toEqual(ids.slice(0, 4));
+    expect(third.fileCleanup.skipped["active-check-deferred"]).toBeUndefined();
+  }, 30_000);
 
   it.each([
     ["process", "recheck-in-use-by-process"],

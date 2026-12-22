@@ -29,6 +29,16 @@ const REPORT_LIST_LIMIT = 100;
  */
 const MAX_ACTIVE_SKIPS = 100;
 
+/**
+ * Threads whose active storage used up MAX_ACTIVE_SKIPS. Later passes leave
+ * them out until one pass gets by without reaching the bound, so permanently
+ * active directories cannot hide the candidates behind them.
+ */
+export interface ActiveDeferrals {
+  files: Set<string>;
+  deletes: Set<string>;
+}
+
 export interface LocalStorageMeasurement {
   exists: boolean;
   path: string | null;
@@ -407,6 +417,8 @@ export async function runRetention(
     /** Wall clock compared with file mtimes; read again for every check by default. */
     fsNow?: number;
     checkActiveUse?: ActiveStorageCheck;
+    /** Kept by the caller between passes; previews neither read nor change it. */
+    activeDeferrals?: ActiveDeferrals;
     dataDir?: string;
     signal?: AbortSignal;
   } = {},
@@ -439,6 +451,9 @@ export async function runRetention(
     (bb.server as { experimental_dataDir?: string } | undefined)
       ?.experimental_dataDir;
   const storageRootDir = dataDir ? path.join(dataDir, "thread-storage") : null;
+  const deferrals: ActiveDeferrals =
+    (dryRun ? undefined : options.activeDeferrals) ??
+    { files: new Set(), deletes: new Set() };
   const checkActiveUse = options.checkActiveUse ?? checkActiveStorage;
   const isRecentlyModified = ({ newestMtimeMs }: LocalStorageMeasurement) =>
     newestMtimeMs !== null &&
@@ -496,6 +511,10 @@ export async function runRetention(
         break;
       }
       options.signal?.throwIfAborted();
+      if (deferrals.files.has(candidate.id)) {
+        bumpFileSkipped("active-check-deferred");
+        continue;
+      }
       const measured = await measureLocalThreadStorage(
         storageRootDir,
         candidate.id,
@@ -533,6 +552,7 @@ export async function runRetention(
         : await processUse(measured.path);
       if (active) {
         activeFileSkips++;
+        deferrals.files.add(candidate.id);
         bumpFileSkipped(active);
         continue;
       }
@@ -560,6 +580,7 @@ export async function runRetention(
           const activeNow = await activeStorageReason(candidate.id);
           if (activeNow) {
             activeFileSkips++;
+            deferrals.files.add(candidate.id);
             bumpFileSkipped(`recheck-${activeNow}`);
             continue;
           }
@@ -584,6 +605,7 @@ export async function runRetention(
         cleared,
       });
     }
+    if (activeFileSkips < MAX_ACTIVE_SKIPS) deferrals.files.clear();
   }
 
   // 2. Automated/child thread export + verified delete (bottom-up leaves first).
@@ -599,20 +621,11 @@ export async function runRetention(
   let deletedCount = 0;
 
   const snapshotById = new Map(snapshots.map((s) => [s.id, s]));
-  const failedOrSkippedIds = new Set<string>();
-  const hasBlockedDescendant = (ownerId: string): boolean => {
-    for (const failedId of failedOrSkippedIds) {
-      const child = snapshotById.get(failedId);
-      if (!child) continue;
-      if (
-        child.parentThreadId === ownerId ||
-        child.lifecycleOwnerThreadId === ownerId ||
-        (child.visibility === "hidden" && child.sourceThreadId === ownerId)
-      ) {
-        return true;
-      }
-    }
-    return false;
+  const blockedOwnerIds = new Set<string>();
+  /** A failed or skipped thread stays, so its owners must stay as well. */
+  const blockOwnersOf = (threadId: string) => {
+    const snapshot = snapshotById.get(threadId);
+    if (snapshot) for (const id of ownerIds(snapshot)) blockedOwnerIds.add(id);
   };
 
   let validatedExportDir = "";
@@ -650,8 +663,14 @@ export async function runRetention(
       continue;
     }
 
-    if (hasBlockedDescendant(candidate.id)) {
-      failedOrSkippedIds.add(candidate.id);
+    if (deferrals.deletes.has(candidate.id)) {
+      blockOwnersOf(candidate.id);
+      bumpDeleteSkipped("active-check-deferred");
+      continue;
+    }
+
+    if (blockedOwnerIds.has(candidate.id)) {
+      blockOwnersOf(candidate.id);
       bumpDeleteSkipped("descendant-failed");
       continue;
     }
@@ -661,8 +680,9 @@ export async function runRetention(
       // the order is stable, so they would hold back later candidates every pass.
       const active = await activeStorageReason(candidate.id);
       if (active) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         activeDeleteSkips++;
+        deferrals.deletes.add(candidate.id);
         bumpDeleteSkipped(active);
         continue;
       }
@@ -677,7 +697,7 @@ export async function runRetention(
         options.signal,
       );
       if (!preCheck.ok) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`recheck-${preCheck.reason}`);
         continue;
       }
@@ -689,7 +709,7 @@ export async function runRetention(
         options.signal,
       );
       if (preOwners) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`recheck-${preOwners}`);
         continue;
       }
@@ -698,7 +718,7 @@ export async function runRetention(
         signal: options.signal,
       });
       if (preChildren.nonDeletedChildCount > 0) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("has-non-deleted-children");
         continue;
       }
@@ -729,7 +749,7 @@ export async function runRetention(
         !postCheck.ok ||
         postCheck.meta.unarchiveCount !== preCheck.meta.unarchiveCount
       ) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("changed-during-export");
         continue;
       }
@@ -741,7 +761,7 @@ export async function runRetention(
         options.signal,
       );
       if (postOwners) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`owner-changed-during-export`);
         continue;
       }
@@ -750,7 +770,7 @@ export async function runRetention(
         signal: options.signal,
       });
       if (postChildren.nonDeletedChildCount > 0) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("child-added-during-export");
         continue;
       }
@@ -758,7 +778,7 @@ export async function runRetention(
       // Deleting a thread may take its local storage directory with it.
       const activeNow = await activeStorageReason(candidate.id);
       if (activeNow) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`recheck-${activeNow}`);
         continue;
       }
@@ -781,12 +801,14 @@ export async function runRetention(
         eventCount: exported.eventCount,
       });
     } catch (error) {
-      failedOrSkippedIds.add(candidate.id);
+      blockOwnersOf(candidate.id);
       errors.push(
         `export-delete ${candidate.id}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
+
+  if (activeDeleteSkips < MAX_ACTIVE_SKIPS) deferrals.deletes.clear();
 
   return {
     dryRun,

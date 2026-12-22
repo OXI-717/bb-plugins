@@ -15,7 +15,7 @@ import {
 } from "./runtime.js";
 import { validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS } from "./retention-policy.js";
-import { runRetention } from "./retention.js";
+import { runRetention, type ActiveDeferrals } from "./retention.js";
 import { msUntilNextHour, sleep } from "./upstream-timing.js";
 
 const DEFAULT_AUTOMATED_PLUGINS_JSON = JSON.stringify(
@@ -186,6 +186,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
+  const activeDeferrals: ActiveDeferrals = { files: new Set(), deletes: new Set() };
   const executeRetention = async (options: {
     dryRun?: boolean;
     limit?: number;
@@ -196,7 +197,7 @@ export default async function plugin(bb: BbPluginApi) {
     running = true;
     try {
       const config = await resolve();
-      const report = await runRetention(bb, config, options);
+      const report = await runRetention(bb, config, { ...options, activeDeferrals });
       await bb.storage.kv.set("last-retention", { at: Date.now(), ...report });
       return report;
     } finally {
