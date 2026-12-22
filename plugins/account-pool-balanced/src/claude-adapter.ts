@@ -20,6 +20,7 @@ import {
 } from "./quota.js";
 import { parseRequestBody } from "./request-body.js";
 import { quotaFromUsage } from "./usage.js";
+import { usageReadings } from "./account-remaining.js";
 import { claudeResetCredits } from "./claude-reset-credits.js";
 
 const OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -188,6 +189,7 @@ export function createClaudeAdapter(options: {
         const resets = claudeResetCredits(payload, context.now());
         if (resets === null) context.quotas.clearResetCredits(context.account.id);
         else context.quotas.putResetCredits(context.account.id, resets);
+        context.quotas.observeRemaining(context.account.id, usageReadings(payload, context.now()), context.now());
         if (typeof payload === "object" && payload !== null) {
           const quota = quotaFromUsage(
             context.account.id,

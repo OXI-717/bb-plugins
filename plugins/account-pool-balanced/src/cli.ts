@@ -104,6 +104,8 @@ const HELP = [
   "  bb pool client add <name> --output <new-private-file-on-server> [--project <project-id>] [--purpose autopilot] [--account-scope-json <json>]",
   "  bb pool client revoke <name>",
   "  bb pool client codex-quota <name> [--change-json <json>]",
+  "  bb pool client scope <name> [--change-json <json>]",
+  "  bb pool client limits <name> [--change-json <json>]",
   "  bb pool bypass <thread-id> [--off]",
   "  bb pool browser open <id|email|label> [--url <url>]",
   "  bb pool browser list [--json]",
@@ -1066,10 +1068,10 @@ export function registerPoolCli(
           };
         }
         if (argv[0] === "client" && externalClients) {
-          if (argv[1] === "codex-quota" && argv[2] &&
-              (argv.length === 3 || (argv.length === 5 && argv[3] === "--change-json"))) {
+          const policy = argv[1] === "codex-quota" ? "quotaPolicy" : argv[1] === "scope" ? "scopePolicy" : argv[1] === "limits" ? "limitsPolicy" : null;
+          if (policy && argv[2] && (argv.length === 3 || (argv.length === 5 && argv[3] === "--change-json"))) {
             const change = argv.length === 5 ? JSON.parse(argv[4]!) : undefined;
-            const result = await externalClients.quotaPolicy(argv[2], change);
+            const result = await externalClients[policy](argv[2], change);
             return { exitCode: 0, stdout: JSON.stringify(result) + "\n" };
           }
           if (argv[1] === "add" && argv[2]) {

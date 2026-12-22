@@ -20,18 +20,28 @@ function window(id:string,percent:unknown,reset:unknown,durationMinutes:number|n
   if(resetAt===null||!Number.isSafeInteger(resetAt)||resetAt<=now)return null;
   return {id,remainingPercent:100-used,resetAt,durationMinutes};
 }
+const statusAllowed=(status:unknown)=>status==null||status==='allowed'||status==='ok';
+function claudeBucket(id:string,value:unknown,duration:number,now:number) {
+  const b=object(value),reset=b.resets_at??b.reset_at??b.resetAt;
+  if(!statusAllowed(b.status))return null;
+  const values=[b.used_percentage,b.utilization,b.usedPercentage].filter(x=>x!=null);
+  if(values.some(x=>number(x)===null)||new Set(values.map(number)).size>1)return null;
+  // A window nobody has started has no reset yet. The complete evidence below keeps refusing it.
+  if(reset==null)return number(values[0])===0?{id,remainingPercent:100,resetAt:null,durationMinutes:duration}:null;
+  return window(id,b.used_percentage??b.utilization??b.usedPercentage,reset,duration,now);
+}
+/** The two account-wide Claude windows, each on its own. */
+export function claudeUsageWindows(payload:unknown,now:number):Window[] {
+  const p=object(payload);
+  return ([['fiveHour',p.five_hour,300],['weekly',p.seven_day,10080]] as const).flatMap(([id,value,duration])=>claudeBucket(id,value,duration,now)??[]);
+}
 /** New, complete provider payloads only. No legacy-cache or header promotion. */
 export function providerEvidenceFromUsage(provider:PoolProvider,payload:unknown,now:number):ProviderBudgetEvidence|undefined {
   const p=object(payload),windows:Array<Window|null>=[];
   let chatRequests: ProviderBudgetEvidence['chatRequests'];
   if(p.error!=null||p.success===false)return undefined;
-  const statusAllowed=(status:unknown)=>status==null||status==='allowed'||status==='ok';
   if(provider==='claude') {
-    const bucket=(id:string,v:unknown,duration:number)=>{const b=object(v);
-      if(!statusAllowed(b.status))return null;
-      const values=[b.used_percentage,b.utilization,b.usedPercentage].filter(x=>x!=null);
-      if(values.some(x=>number(x)===null)||new Set(values.map(number)).size>1)return null;
-      return window(id,b.used_percentage??b.utilization??b.usedPercentage,b.resets_at??b.reset_at??b.resetAt,duration,now);};
+    const bucket=(id:string,v:unknown,duration:number)=>{const read=claudeBucket(id,v,duration,now);return read?.resetAt==null?null:read;};
     windows.push(bucket('fiveHour',p.five_hour,300),bucket('weekly',p.seven_day,10080));
     for(const family of ['fable','sonnet','opus','haiku'] as const)if(p[`seven_day_${family}`]!=null)windows.push(bucket(`family:${family}`,p[`seven_day_${family}`],10080));
     if(p.limits!==undefined) {

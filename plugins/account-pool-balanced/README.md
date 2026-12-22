@@ -103,7 +103,9 @@ servers can still read and save their settings. Older servers ignore these
 rules and scoped exceptions. Reload open panels after a version change and
 review saved policies when upgrading again.
 
-See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions).
+See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions),
+[changing the accounts behind an issued client key](CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
+and [limits of one client key](CLIENT-ACCOUNT-SCOPE.md#limits-of-one-client-key).
 
 ## Codex model discovery
 
