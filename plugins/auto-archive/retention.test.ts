@@ -794,6 +794,39 @@ describe("active storage protection", () => {
     expect(existsSync(busy.file)).toBe(true);
   });
 
+  it("does not let active storage use up the deletion limit", async () => {
+    const dataDir = await makeTempDir("aa-del-limit-");
+    const exportDir = await makeTempDir("aa-del-limit-out-");
+    await makeStorage(dataDir, "thr_a", 10_000);
+    const rows = [
+      automated("thr_a", { parentThreadId: "thr_b" }),
+      automated("thr_b"),
+      automated("thr_c", { parentThreadId: "thr_d" }),
+      automated("thr_d", { parentThreadId: "thr_e" }),
+      automated("thr_e"),
+    ];
+    const { bb, deleteCalls } = makeHarness(rows, { dataDir });
+    const run = () =>
+      runRetention(bb, makeConfig({ enableAutomatedExportDelete: true, exportDir }), {
+        now: NOW,
+        limit: 1,
+        checkActiveUse: unused,
+      });
+    for (const remaining of [["thr_c"], ["thr_c", "thr_d"], ["thr_c", "thr_d", "thr_e"]]) {
+      const report = await run();
+      expect(deleteCalls.map((c) => c.threadId)).toEqual(remaining);
+      expect(report.exportDelete.skipped["recently-modified"]).toBe(1);
+      expect(report.exportDelete.candidateCount).toBe(1);
+    }
+    const last = await run();
+    expect(last.exportDelete.skipped).toMatchObject({
+      "recently-modified": 1,
+      "descendant-failed": 1,
+    });
+    expect(last.truncated).toBe(false);
+    expect(deleteCalls).toHaveLength(3);
+  });
+
   it.each([
     ["process", "recheck-in-use-by-process"],
     ["mtime", "recheck-recently-modified"],

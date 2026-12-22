@@ -156,8 +156,9 @@ under one of these reasons:
 File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +
 delete applies them before the export and again right before deletion; an active
-thread also blocks deletion of its owners. A reason found by the second check
-has the `recheck-` prefix. Export + delete also skips a thread whose storage path
+thread also blocks deletion of its owners. Threads skipped by the first check do
+not use up `retentionMaxPerRun`. A reason found by the second check has the
+`recheck-` prefix. Export + delete also skips a thread whose storage path
 is not a readable regular directory (`not-a-directory`, `storage-unreadable`).
 
 The process check sees only processes that the BB server's user may inspect on

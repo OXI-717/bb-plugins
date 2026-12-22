@@ -583,7 +583,8 @@ export async function runRetention(
   const bumpDeleteSkipped = (reason: string) => {
     deleteSkipped[reason] = (deleteSkipped[reason] ?? 0) + 1;
   };
-  const selectedDeletes = deletePlan.candidates.slice(0, limit);
+  let processedDeletes = 0;
+  let deleteLoopHitLimit = false;
   const deleteItems: ExportDeleteItemReport[] = [];
   let exportedCount = 0;
   let deletedCount = 0;
@@ -621,9 +622,14 @@ export async function runRetention(
     }
   }
 
-  for (const candidate of selectedDeletes) {
+  for (const candidate of deletePlan.candidates) {
+    if (processedDeletes >= limit) {
+      deleteLoopHitLimit = true;
+      break;
+    }
     options.signal?.throwIfAborted();
     if (dryRun || !config.enableAutomatedExportDelete || !validatedExportDir) {
+      processedDeletes++;
       deleteItems.push({
         id: candidate.id,
         title: candidate.title.slice(0, 200),
@@ -642,6 +648,16 @@ export async function runRetention(
     }
 
     try {
+      // Active storage and the owners it blocks do not count towards the limit:
+      // the order is stable, so they would hold back later candidates every pass.
+      const active = await activeStorageReason(candidate.id);
+      if (active) {
+        failedOrSkippedIds.add(candidate.id);
+        bumpDeleteSkipped(active);
+        continue;
+      }
+      processedDeletes++;
+
       const preCheck = await revalidateArchivedThread(
         bb,
         candidate.id,
@@ -674,13 +690,6 @@ export async function runRetention(
       if (preChildren.nonDeletedChildCount > 0) {
         failedOrSkippedIds.add(candidate.id);
         bumpDeleteSkipped("has-non-deleted-children");
-        continue;
-      }
-
-      const active = await activeStorageReason(candidate.id);
-      if (active) {
-        failedOrSkippedIds.add(candidate.id);
-        bumpDeleteSkipped(active);
         continue;
       }
 
@@ -798,6 +807,6 @@ export async function runRetention(
       fileItems.length > REPORT_LIST_LIMIT ||
       deleteItems.length > REPORT_LIST_LIMIT ||
       errors.length > REPORT_LIST_LIMIT ||
-      deletePlan.candidates.length > limit,
+      deleteLoopHitLimit,
   };
 }
