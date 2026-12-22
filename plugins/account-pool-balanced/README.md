@@ -63,12 +63,12 @@ one available Codex credit detail counts as one unit, up to the reported total.
 
 ## Provider weekly defaults
 
-In **Общие недельные правила** choose Codex or Claude, then edit the shared
+In **Shared weekly rules** choose Codex or Claude, then edit the shared
 rule. Both start off. Each account uses its own reported seven-day reset,
 including a Codex window of 10,080 minutes in either slot. Without a known
 reset, the initial ceiling applies. A personal weekly rule (including its
 active temporary override) takes precedence. Remove the personal rule to
-inherit again. Select **Снять общее правило** and save to restore the previous
+inherit again. Select **Clear shared rule** and save to restore the previous
 fixed thresholds, account reserves and progressive caps for inheriting accounts.
 Short windows, model quotas, other periods and actual provider limits remain
 independent. The overview shows the range of inherited ceilings on enabled

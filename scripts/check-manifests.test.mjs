@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { globSync, mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join, basename, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -52,7 +52,7 @@ function check(mutate = () => {}, env = {}) {
       fn(data);
       writeFileSync(file, JSON.stringify(data));
     };
-    mutate(edit);
+    mutate(edit, root);
     return spawnSync(process.execPath, [checker, root], { env: { ...process.env, GITHUB_REF_TYPE: 'branch', ...env }, encoding: 'utf8', timeout: 10000 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -85,4 +85,20 @@ test('rejects unknown and stale release tags', () => {
   for (const tag of ['unknown/v1.0.0', 'federation-pilot/v0.2.5']) {
     assert.notEqual(check(undefined, { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: tag }).status, 0);
   }
+});
+test('rejects crawler-excluded fork inside .bb/plugins.json', () => {
+  const res = check(edit => edit('.bb/plugins.json', c => {
+    c.plugins.push({ name: 'auto-archive', source: './plugins/auto-archive' });
+  }));
+  assert.notEqual(res.status, 0);
+});
+test('rejects missing or invalid bbMarketplace category', () => {
+  assert.notEqual(check(edit => edit('plugins/vpn-guard/package.json', d => { delete d.bbMarketplace; })).status, 0);
+  assert.notEqual(check(edit => edit('plugins/vpn-guard/package.json', d => { d.bbMarketplace.category = 'not-a-category'; })).status, 0);
+});
+test('rejects oversized, non-English, or relative-link PLUGIN_OVERVIEW.md and missing README.md', () => {
+  assert.notEqual(check((_edit, root) => writeFileSync(join(root, 'plugins/vpn-guard/PLUGIN_OVERVIEW.md'), 'a'.repeat(4001))).status, 0);
+  assert.notEqual(check((_edit, root) => writeFileSync(join(root, 'plugins/vpn-guard/PLUGIN_OVERVIEW.md'), '# OXI VPN Guard\n\nSee [docs](docs/operations.md).\n')).status, 0);
+  assert.notEqual(check((_edit, root) => writeFileSync(join(root, 'plugins/vpn-guard/PLUGIN_OVERVIEW.md'), '# OXI VPN Guard\n\nОписание на русском.\n')).status, 0);
+  assert.notEqual(check((_edit, root) => unlinkSync(join(root, 'plugins/model-connections/README.md'))).status, 0);
 });

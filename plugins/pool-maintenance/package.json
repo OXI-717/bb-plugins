@@ -41,5 +41,18 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "bb plugin build ."
+  },
+  "keywords": [
+    "maintenance",
+    "queue",
+    "account-pool",
+    "upgrades",
+    "pause"
+  ],
+  "bbMarketplace": {
+    "category": "utilities",
+    "secondaryCategories": [
+      "token-usage-and-limits"
+    ]
   }
 }

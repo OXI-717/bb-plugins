@@ -52,5 +52,19 @@
     "test": "vitest run",
     "build": "bb plugin build .",
     "preview:build": "esbuild preview/main.tsx --bundle --format=esm --platform=browser --jsx=automatic --alias:@get-bb/plugin-sdk/app=./preview/sdk.ts --outfile=preview/main.js"
+  },
+  "keywords": [
+    "vpn",
+    "security",
+    "admission-control",
+    "guard",
+    "privacy",
+    "routing"
+  ],
+  "bbMarketplace": {
+    "category": "security",
+    "secondaryCategories": [
+      "agents-and-providers"
+    ]
   }
 }

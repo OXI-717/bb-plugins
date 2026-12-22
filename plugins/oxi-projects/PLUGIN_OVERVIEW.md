@@ -1,10 +1,22 @@
 # OXI Projects
 
-Project-scoped GitHub, Linear and Jira tasks; repository/account connections;
-side-panel task links; and native agent-session preparation with explicit model
-and environment choice. Optional memory, autopilot and TaskNotes integrations
-start disabled and are enabled through settings.
+Bring project tasks, repositories, and agent sessions together inside BB. Connect GitHub Issues, Linear, and Jira independently per project and launch structured agent sessions directly from task cards.
 
-Plugin ID: `oxi-projects`. Distribution: immutable `oxi-projects/vX.Y.Z` tags in
-this public repository. Requires BB 0.46+. See [README](./README.md) for setup,
-CLI commands, integration requirements and development checks.
+## Key features
+
+- **Multi-tracker task boards:** View and manage GitHub, Linear, and Jira issues per project or across all projects in a unified Kanban/list view, with side-panel task drawers right beside active conversations.
+- **Per-repository GitHub accounts:** Bind each repository to its own GitHub account cleanly without toggling global CLI credentials.
+- **Guided session launcher:** Prepare native agent sessions directly from a task with explicit model, provider, and host environment selection.
+- **Optional modular integrations:** Thread machine marks, project health checks, memory, autopilot, and TaskNotes integrations start disabled and opt in through plugin settings.
+
+## Requirements
+
+- Requires BB 0.46+ and Node/npm. GitHub, Linear, and Jira credentials are configured per project only for the trackers you choose to connect.
+
+Full setup, CLI commands, and tracker configuration: [OXI Projects README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/oxi-projects/README.md).
+
+## Recommended Stack
+
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — display project threads grouped by machine with shared machine marks and thread roles.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring project jobs and execution history alongside task boards.
+- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — store per-project API credentials safely outside repository files and agent prompts.

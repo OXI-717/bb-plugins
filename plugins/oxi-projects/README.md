@@ -146,7 +146,7 @@ is not used to bypass an authorization failure.
 
 ## Thread machine marks
 
-In plugin settings, open **Значки машин**, enable marks and assign each enrolled machine a role (local computer, primary server or other) and an optional icon from the fixed palette. Roles are bound to BB host IDs; names may change. Unconfigured machines use the other-server mark; threads without a known machine are never classified as local. Settings retain absent host assignments and reject concurrent stale saves. Marks start disabled.
+In plugin settings, open **Machine marks**, enable marks and assign each enrolled machine a role (local computer, primary server or other) and an optional icon from the fixed palette. Roles are bound to BB host IDs; names may change. Unconfigured machines use the other-server mark; threads without a known machine are never classified as local. Settings retain absent host assignments and reject concurrent stale saves. Marks start disabled.
 
 The thread header shows its assigned machine. Select the glyph to inspect its label. Other plugins can read these assignments with the `machineMarksRead` RPC and render their own thread lists.
 
@@ -170,14 +170,14 @@ as an alternative to CLI account storage. It must be an owner-only directory
 containing owner-only regular files named for the selected logins. The server
 checks each selected identity with GitHub before accessing the repository.
 
-### Контроль проекта
+### Project Control tab
 
-Вкладка «Контроль» доступна в выбранном проекте. Открытие читает сохранённые
-срезы. Кнопка проверки запускает только диагностику, а отправка из редактора
-создаёт видимый тред с выбранным навыком.
+The **Control** tab is available inside a selected project. Opening the tab
+reads saved snapshots. The check button runs diagnostics only, while submitting
+from the editor creates a visible thread with the selected skill.
 
-Для проверки правил задайте настройку `catalogHost` и переменную окружения
-`OXI_CTX_LIB_DIR` у процесса хоста: абсолютный каталог доверенной установки
-oxi-ctx с `ctx-lint.py` и `ctx-audit-rules.py`. Требуются Python 3 с
-зависимостями oxi-ctx и Git. На выбранном хосте у проекта должен быть один
-источник. Для проверки памяти включите интеграцию памяти и привяжите проект.
+For rule checks, configure `catalogHost` and set `OXI_CTX_LIB_DIR` in the host
+process environment to the trusted `oxi-ctx` directory containing `ctx-lint.py`
+and `ctx-audit-rules.py` (requires Python 3 with `oxi-ctx` dependencies and
+Git, plus a single configured source on that host). For memory checks, enable
+the optional memory integration and bind the project.

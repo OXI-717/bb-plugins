@@ -51,7 +51,7 @@ Permanent metadata protects a thread and its ancestors (📌 protection uses the
 Once per UTC day the sweep also checks branches at depth 3 or deeper (the root
 has depth 1). The default child threshold is one day. An active or permanent
 parent can keep working while its quiet child branch is archived. To preserve
-a child orchestrator, mark the child itself **Постоянный тред**. Each live
+a child orchestrator, mark the child itself **Permanent thread**. Each live
 thread in a child archive must be idle or in error, have a clean workspace
 and pass the protection, activity and unarchive-grace checks. A child archive
 leaves active work attached. An ambiguous ownership path is skipped. Every live
@@ -113,7 +113,7 @@ bb auto-archive retention --dry-run --limit 200
    archived, stopped, unprotected threads older than
    `clearArchivedFilesAfterDays`, removes only their local
    `thread-storage/<threadId>` directory on the server host. Conversation
-   history in `bb.db` stays intact. Permanent threads (**Постоянный тред**),
+   history in `bb.db` stays intact. Permanent threads (**Permanent thread**),
    pinned threads, `📌`-prefixed threads, `keepThreadIds`, symlinks, and
    remote-host directories are skipped.
 2. **Verified automated export + delete (`enableAutomatedExportDelete`):**
@@ -270,7 +270,7 @@ explicit commands apply even in preview mode. They validate the entire list
 before writing. If a write fails, the result lists confirmed updates and the
 failed ID. Repeating the requested setting is safe.
 
-The thread header contains a **Постоянный тред** checkbox. Its boolean value is
+The thread header contains a **Permanent thread** checkbox. Its boolean value is
 stored in this plugin's thread metadata. Permanent threads protect their ancestors
 from both the hourly sweep and manual prune. Pinning and 📌 title prefixes remain
 independent protection; explicit `keepThreadIds` remains supported too.

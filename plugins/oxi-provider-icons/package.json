@@ -22,7 +22,11 @@
     ]
   },
   "keywords": [
-    "bb-plugin"
+    "icons",
+    "providers",
+    "theme",
+    "ui",
+    "model-picker"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -45,5 +49,11 @@
     "playwright": "1.58.2",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
+  },
+  "bbMarketplace": {
+    "category": "themes-and-appearance",
+    "secondaryCategories": [
+      "agents-and-providers"
+    ]
   }
 }

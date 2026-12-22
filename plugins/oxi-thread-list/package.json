@@ -22,7 +22,12 @@
     ]
   },
   "keywords": [
-    "bb-plugin"
+    "sidebar",
+    "session-tree",
+    "threads",
+    "machines",
+    "projects",
+    "roles"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -64,5 +69,11 @@
     "tailwind-merge": "^3.7.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
+  },
+  "bbMarketplace": {
+    "category": "thread-management",
+    "secondaryCategories": [
+      "utilities"
+    ]
   }
 }

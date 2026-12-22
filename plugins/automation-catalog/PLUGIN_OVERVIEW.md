@@ -1,15 +1,23 @@
-## What you get
+# OXI Automation Catalog
 
-See personal and team automations from different hosts in one BB panel. Filter by source, host, scope, project or state, and inspect execution history without moving jobs between schedulers.
+Inspect all personal and team automations across hosts in one read-only BB panel. Filter by source, host, scope, project, or status and review execution history without migrating jobs between schedulers.
 
-The catalog separates live state, declared state and source freshness. Failed collection retains the last successful snapshot. Missing outcomes and timestamps remain explicitly unavailable.
+## Key features
 
-## How it works
+- **Unified inventory & freshness:** Separates live execution state, declared config state, and collector freshness. If a collector fails, the last verified snapshot is retained and missing timestamps stay explicitly marked unavailable.
+- **Multi-scheduler collectors:** Accepts validated JSON snapshots from BB schedules, macOS `launchd`, Linux `systemd` timers, `cron`, JSON registries, and optional external CLI sources. Collection and viewing never invoke an LLM.
+- **Actionable triage:** Separates one-off `systemd` executions from recurring schedule failures so the attention view focuses on real outages, registry drift, and coverage gaps.
+- **CLI & audit log:** Query the inventory via `bb automation-catalog list` and inspect individual run histories via `bb automation-catalog detail`.
 
-Sources publish validated JSON snapshots into plugin-owned storage. Optional Python collectors support BB schedules, selected macOS launchd and cron jobs, JSON registries and the external aim-auto CLI. Collection and display never invoke a model.
+## Requirements & boundaries
 
-Inspect entries with `bb automation-catalog list` and history with `bb automation-catalog detail`. The panel starts empty until you connect a source. No jobs are started or rescheduled.
+- Requires BB 0.43.3+ (Plugin SDK `>=0.4.104`) and Node/npm. Optional collectors require Python 3 (`launchd` on macOS, `systemd` on Linux).
+- Starts empty until you connect a collector source. The catalog is observational and never starts, edits, or reschedules jobs on its own.
 
-## Requirements
+Full setup, collector schemas, and CLI usage: [Automation Catalog README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/automation-catalog/README.md).
 
-BB 0.43.3 with Plugin SDK 0.4.104 or compatible later versions within the declared ranges. Git installs require Node/npm. Optional collectors require Python 3; launchd collection requires macOS, and aim-auto collection requires that separately installed CLI. Configure collection frequency in your own scheduler. No hosted service or paid account is required by the catalog itself.
+## Recommended Stack
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — track project issues, repositories, and automation follow-ups in one place.
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — group automation and monitoring threads cleanly by project and host machine.
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — keep scheduled agent runs resilient across multiple provider accounts.

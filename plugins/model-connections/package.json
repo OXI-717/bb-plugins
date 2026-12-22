@@ -52,5 +52,18 @@
     "type": "git",
     "url": "git+https://github.com/OXI-717/bb-plugins.git",
     "directory": "plugins/model-connections"
+  },
+  "keywords": [
+    "models",
+    "model-picker",
+    "providers",
+    "routing",
+    "account-pool"
+  ],
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": [
+      "token-usage-and-limits"
+    ]
   }
 }
