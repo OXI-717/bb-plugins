@@ -343,15 +343,17 @@ describe('keeping sessions free for priority threads', () => {
     await setCapacity(target, 4);
     await setReserve(target, 2, ['thread-priority-1']);
     const original = target.pool.registrations['native.priorityReserve']!;
+    let requests = 0;
     let answer = () => {};
     const held = new Promise<void>(resolve => { answer = resolve; });
-    target.pool.registrations['native.priorityReserve'] = async (...args) => { await held; return original(...args); };
+    target.pool.registrations['native.priorityReserve'] = async (...args) => { requests++; await held; return original(...args); };
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
     await slot.findByText('Загружаю настройки…');
     fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '8'}});
-    await slot.findByText('Держим свободными: 2 из 8');
+    // Answer only after the form has asked again for the new capacity.
+    await waitFor(() => expect(requests).toBe(2));
     answer();
     const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
     await form.findByText('thread-priority-1');
