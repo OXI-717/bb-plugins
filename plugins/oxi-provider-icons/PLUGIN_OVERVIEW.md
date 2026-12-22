@@ -24,8 +24,12 @@ Optional companion in **Stack A · 24/7 Resilient Pool**:
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install model-connections@oxi-public account-pool-balanced@oxi-public vpn-guard@oxi-public
-# Optional: bb plugin install pool-maintenance@oxi-public oxi-provider-icons@oxi-public
+bb plugin install model-connections@oxi-public
+bb plugin install account-pool-balanced@oxi-public
+bb plugin install vpn-guard@oxi-public
+# Optional:
+# bb plugin install pool-maintenance@oxi-public
+# bb plugin install oxi-provider-icons@oxi-public
 ```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

@@ -27,7 +27,9 @@ Used in **Stack A · 24/7 Resilient Pool** and **Stack B · Zero-Secret-Leak Aut
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install oxi-projects@oxi-public oxi-op@oxi-public vpn-guard@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-op@oxi-public
+bb plugin install vpn-guard@oxi-public
 ```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

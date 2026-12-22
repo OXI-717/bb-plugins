@@ -50,9 +50,12 @@ bb plugin update <plugin-id>
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install model-connections@oxi-public account-pool-balanced@oxi-public vpn-guard@oxi-public
+bb plugin install model-connections@oxi-public
+bb plugin install account-pool-balanced@oxi-public
+bb plugin install vpn-guard@oxi-public
 # Optional companions:
-bb plugin install pool-maintenance@oxi-public oxi-provider-icons@oxi-public
+bb plugin install pool-maintenance@oxi-public
+bb plugin install oxi-provider-icons@oxi-public
 ```
 
 ### Stack B · Zero-Secret-Leak Autonomous Ops
@@ -67,7 +70,9 @@ Permission and failure boundaries: `oxi-op` separates unattended routine service
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install oxi-projects@oxi-public oxi-op@oxi-public vpn-guard@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-op@oxi-public
+bb plugin install vpn-guard@oxi-public
 ```
 
 ### Stack C · Multi-Host Federation & Automation Control
@@ -82,7 +87,10 @@ bb plugin install oxi-projects@oxi-public oxi-op@oxi-public vpn-guard@oxi-public
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install oxi-projects@oxi-public oxi-thread-list@oxi-public federation-pilot@oxi-public automation-catalog@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
 # Optional (oxi-public only):
 bb plugin install auto-archive@oxi-public
 ```

@@ -24,7 +24,9 @@ Part of **Stack B · Zero-Secret-Leak Autonomous Ops** (project -> approved secr
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install oxi-projects@oxi-public oxi-op@oxi-public vpn-guard@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-op@oxi-public
+bb plugin install vpn-guard@oxi-public
 ```
 
 Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

@@ -26,7 +26,10 @@ Optional companion in **Stack C · Multi-Host Federation & Automation Control** 
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
-bb plugin install oxi-projects@oxi-public oxi-thread-list@oxi-public federation-pilot@oxi-public automation-catalog@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
 # Optional (oxi-public only): bb plugin install auto-archive@oxi-public
 ```
 
