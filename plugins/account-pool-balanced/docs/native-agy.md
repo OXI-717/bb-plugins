@@ -296,7 +296,7 @@ or use the CLI as an operator:
 
 ```sh
 bb pool native reserve subscription-one
-bb pool native reserve subscription-one '{"reservedSlots":6,"priorityThreadIds":["thread-priority-1","thread-priority-2"]}'
+bb pool native reserve subscription-one '{"reservedSlots":2,"priorityThreadIds":["thread-priority-1","thread-priority-2"]}'
 bb pool native reserve subscription-one off
 ```
 
