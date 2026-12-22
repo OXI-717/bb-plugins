@@ -18,3 +18,5 @@ Icon registry, licensing, and development checks: [OXI Provider Icons README](ht
 
 - **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair custom multi-provider pool adapters with recognizable icons in every picker.
 - **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — visually scan local and pooled provider routes at a glance.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

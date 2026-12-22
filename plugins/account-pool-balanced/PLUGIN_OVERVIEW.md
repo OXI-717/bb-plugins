@@ -23,3 +23,5 @@ Full setup, standalone clients, VPN policy, and upgrade scripts: [Account Pool R
 - **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — hold protected provider turns automatically whenever your host VPN drops.
 - **[OXI Pool Maintenance](https://github.com/OXI-717/bb-plugins/tree/main/plugins/pool-maintenance)** — pause and queue BB turns cleanly during pool upgrades without losing history.
 - **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** — render crisp theme-aware marks for custom pooled providers in BB's pickers.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

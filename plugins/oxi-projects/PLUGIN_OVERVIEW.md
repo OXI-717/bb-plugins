@@ -20,3 +20,5 @@ Full setup, CLI commands, and tracker configuration: [OXI Projects README](https
 - **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — display project threads grouped by machine with shared machine marks and thread roles.
 - **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring project jobs and execution history alongside task boards.
 - **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — store per-project API credentials safely outside repository files and agent prompts.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

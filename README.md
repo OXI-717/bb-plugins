@@ -6,6 +6,16 @@ Every plugin lives in its own directory under `plugins/` with independent tests,
 
 ## Quick Install
 
+### Option 1 — Built-in BB Store (10 original OXI plugins)
+
+Open **Settings -> Plugins -> Browse** in BB and search for **OXI**, or install directly by plugin ID via CLI:
+
+```sh
+bb plugin install account-pool-balanced
+```
+
+### Option 2 — Full `oxi-public` Git Marketplace (all 11 plugins, including `auto-archive`)
+
 Add the OXI public marketplace once, then install any plugin by ID:
 
 ```sh
@@ -36,6 +46,11 @@ Run long coding sessions across multiple provider accounts without hitting silen
 - **[OXI Pool Maintenance](plugins/pool-maintenance/README.md)** (`pool-maintenance`) — Bounded exclusive maintenance leases that hold BB dispatches in the native queue during pool upgrades.
 - **[OXI Provider Icons](plugins/oxi-provider-icons/README.md)** (`oxi-provider-icons`) — Theme-aware local vector icons for custom OXI provider IDs in BB's model picker and usage header.
 
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install account-pool-balanced@oxi-public model-connections@oxi-public vpn-guard@oxi-public pool-maintenance@oxi-public oxi-provider-icons@oxi-public
+```
+
 ### 2. Workspace & Task Control Stack
 
 Organize multi-host threads, connect issue trackers beside conversations, inspect background automations, and keep the sidebar clean automatically.
@@ -45,12 +60,22 @@ Organize multi-host threads, connect issue trackers beside conversations, inspec
 - **[OXI Automation Catalog](plugins/automation-catalog/README.md)** (`automation-catalog`) — Read-only inventory and execution audit log across BB schedules, `launchd`, `systemd`, and `cron`.
 - **[OXI Auto Archive](plugins/auto-archive/README.md)** (`auto-archive`) — Whole-tree auto-archiving with preview-first `dryRun`, dirty-workspace guards, and permanent thread protection (MIT fork of Shane Logsdon's Auto Archive; distributed via `oxi-public` marketplace).
 
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public oxi-thread-list@oxi-public automation-catalog@oxi-public auto-archive@oxi-public
+```
+
 ### 3. Security & Multi-Server Federation Stack
 
 Keep credentials out of prompts and connect threads across independent BB servers over SSH bridges.
 
 - **[OXI 1Password](plugins/oxi-op/README.md)** (`oxi-op`) — Project-scoped 1Password CLI access with native BB credential forms, separated routine vs. administrative profiles, and approval cards for critical items.
 - **[OXI Federation (experimental)](plugins/federation-pilot/README.md)** (`federation-pilot`) — Browse projects and attach remote threads across independent BB servers over configured SSH bridges while keeping sessions and permissions on their owning server.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-op@oxi-public federation-pilot@oxi-public
+```
 
 ---
 

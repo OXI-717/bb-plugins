@@ -20,3 +20,5 @@ Full setup, profile configuration, and security boundaries: [OXI 1Password READM
 - **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — combine scoped secret access with host-level VPN admission control for protected providers.
 - **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — align per-project 1Password profiles with per-project repositories and GitHub accounts.
 - **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep secrets bound strictly to their owning server in multi-server setups.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

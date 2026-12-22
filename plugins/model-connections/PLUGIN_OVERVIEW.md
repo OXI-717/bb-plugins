@@ -21,3 +21,5 @@ Full setup, RPC reference, and development guide: [Model Connections README](htt
 - **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — populate the Pooler group with quota-balanced multi-account routes.
 - **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** — display crisp local provider artwork across the chooser and usage bar.
 - **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — protect chosen provider routes automatically when host VPN connectivity changes.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

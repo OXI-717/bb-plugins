@@ -21,3 +21,5 @@ Full configuration, CLI flags, and safety notes: [Auto Archive README](https://g
 - **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — organize remaining active threads by project, machine, and thread role.
 - **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — link active issue trackers and repositories directly beside live threads.
 - **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring schedules and audit history alongside your thread workspace.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

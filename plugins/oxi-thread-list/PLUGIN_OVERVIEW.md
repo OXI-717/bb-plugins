@@ -20,3 +20,5 @@ Full controls, role styling, and upgrade notes: [OXI Session Tree README](https:
 - **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — share custom machine marks and open project task panels next to organized thread trees.
 - **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep threads from remote BB servers neatly grouped alongside local hosts.
 - **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** — automatically prune stale branches while protecting permanent orchestrator and conductor threads.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

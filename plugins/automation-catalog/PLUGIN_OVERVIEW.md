@@ -21,3 +21,5 @@ Full setup, collector schemas, and CLI usage: [Automation Catalog README](https:
 - **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — track project issues, repositories, and automation follow-ups in one place.
 - **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — group automation and monitoring threads cleanly by project and host machine.
 - **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — keep scheduled agent runs resilient across multiple provider accounts.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

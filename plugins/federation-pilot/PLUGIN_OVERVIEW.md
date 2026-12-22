@@ -21,3 +21,5 @@ Full setup, bridge architecture, and permission model: [Federation Pilot README]
 - **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — keep multi-machine and federated threads organized under per-project machine groups.
 - **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — isolate credentials cleanly per project when operating across multiple servers.
 - **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — pair cross-server sessions with unified GitHub, Linear, and Jira issue boards.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

@@ -21,3 +21,5 @@ Full operations, guarantees, and limits: [VPN Guard README](https://github.com/O
 - **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — enforce fail-closed VPN policy on pooled provider requests and account refreshes.
 - **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — switch quickly to non-VPN providers when protected routes are paused.
 - **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — keep host credentials and tokens protected alongside VPN admission control.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

@@ -20,3 +20,5 @@ Full lifecycle, CLI usage, and recovery details: [Pool Maintenance README](https
 
 - **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair with the pool updater (`--pause-sessions`) for zero-surprise upgrades.
 - **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — keep network admission checks active while maintenance holds manage upgrade boundaries.
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)
