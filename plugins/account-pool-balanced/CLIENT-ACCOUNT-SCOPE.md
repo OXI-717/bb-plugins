@@ -117,10 +117,11 @@ one line to the server log, for example
 The reasons are `concurrency`, `window_5h`, `window_24h`, `account_reserve_5h`,
 `account_reserve_weekly`, `account_quota_unavailable` and `policy_unreadable`.
 
-**Counting.** A request counts once it is sent to a provider, whatever the answer is.
-Retries of the same request inside the pool count once, and a request refused earlier
-does not count. The counts survive a restart. A request occupies its concurrent slot
-until the whole answer has been delivered or the client has disconnected.
+**Counting.** A request counts from the moment it is sent to a provider, whatever the
+answer is. While it waits for an account it already holds its place. Retries of the same
+request inside the pool count once, and a request refused earlier does not count. The
+counts survive a restart. A request occupies its concurrent slot until the whole answer
+has been delivered or the client has disconnected.
 
 **Reserve.** An account serves the client only while a quota reading that is at most ten
 minutes old shows at least the given share left. Readings come from the regular quota
@@ -128,9 +129,9 @@ checks and from the answers to anybody's requests through that account. An accou
 without a current reading counts as unavailable to this client. This happens:
 
 - after a window has reset, until the next quota check or answer, normally within minutes;
-- for API-key accounts and for providers that do not report the window. Claude and Codex
-  subscriptions, Z.ai, Kimi and OpenCode Go report both windows, NeuralDeep only the
-  weekly one, and the other providers neither.
+- for API-key accounts, for a plan that has no such window, and for providers that do not
+  report it. Claude and Codex subscriptions normally have both windows, as do Z.ai, Kimi
+  and OpenCode Go. NeuralDeep reports only the weekly one, the other providers neither.
 
 The weekly reserve also covers the separate weekly window of the requested Claude model
 family. If the scope has several accounts, the client moves to one that has enough left,

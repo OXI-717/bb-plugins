@@ -31,6 +31,7 @@ export class ClientUsage {
   admit(hostId: string, limits: ClientLimits): ClientLease | ClientLimitRefusal {
     if (limits.maxConcurrentRequests !== null && this.activeRequests(hostId) >= limits.maxConcurrentRequests)
       return { reason: "concurrency" };
+    // The place taken on arrival. It is given back if the request is never sent.
     let second: number | null = null;
     try {
       const counted = this.db.transaction(() => this.count(hostId, limits)).immediate();
@@ -41,7 +42,6 @@ export class ClientUsage {
       if (limits.maxRequestsPer5h !== null || limits.maxRequestsPer24h !== null) return { reason: "policy_unreadable" };
     }
     let holders = 0;
-    let sent = false;
     const hold = () => {
       if (holders++ === 0) this.active.set(hostId, this.activeRequests(hostId) + 1);
       let held = true;
@@ -52,11 +52,15 @@ export class ClientUsage {
         const left = this.activeRequests(hostId) - 1;
         if (left > 0) this.active.set(hostId, left);
         else this.active.delete(hostId);
-        if (!sent && second !== null) this.refund(hostId, second);
+        if (second !== null) this.settle(hostId, second, false);
         second = null;
       };
     };
-    return { hold, sent: () => { sent = true; }, release: hold() };
+    const sent = () => {
+      if (second !== null) this.settle(hostId, second, true);
+      second = null;
+    };
+    return { hold, sent, release: hold() };
   }
 
   snapshot(hostId: string) {
@@ -114,12 +118,17 @@ export class ClientUsage {
     return second;
   }
 
-  private refund(hostId: string, second: number): void {
+  /** Gives the place taken on arrival back, or moves it to now: a request may have waited before it was sent. */
+  private settle(hostId: string, reserved: number, sent: boolean): void {
+    const second = Math.floor(this.now() / 1_000);
+    if (sent && second === reserved) return;
     try {
       this.db.transaction(() => {
-        this.db.prepare("UPDATE client_request_usage SET requests = requests - 1 WHERE host_id = ? AND second = ?").run(hostId, second);
-        this.db.prepare("DELETE FROM client_request_usage WHERE host_id = ? AND second = ? AND requests <= 0").run(hostId, second);
+        const { changes } = this.db.prepare("UPDATE client_request_usage SET requests = requests - 1 WHERE host_id = ? AND second = ?").run(hostId, reserved);
+        this.db.prepare("DELETE FROM client_request_usage WHERE host_id = ? AND second = ? AND requests <= 0").run(hostId, reserved);
+        // The place is gone if the key was revoked meanwhile or the clock was moved back.
+        if (sent && changes > 0) this.add(hostId, second, 1);
       }).immediate();
-    } catch { /* The request stays counted, which can only make the limit stricter. */ }
+    } catch { /* The request stays counted from its arrival. */ }
   }
 }

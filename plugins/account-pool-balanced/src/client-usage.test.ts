@@ -84,13 +84,16 @@ it("never lets more than the limit through any five hours, whatever the timing",
   const random = (max: number) => (seed = (seed * 48_271) % 2_147_483_647) % max;
   for (let index = 0; index < 1_500; index++) {
     f.advance(random(400_000));
-    const result = f.send({ maxRequestsPer5h: 20 });
-    const inside = sent.filter(at => at > f.now() - 5 * HOUR).length;
+    const result = f.admit({ maxRequestsPer5h: 20 });
     if ("reason" in result) {
       // A refusal is never more than one second stricter than the exact window.
       expect(sent.filter(at => at > f.now() - 5 * HOUR - 1_000).length).toBe(20);
     } else {
-      expect(inside).toBeLessThan(20);
+      // Some requests wait for an account before they leave.
+      f.advance(random(3) * random(120_000));
+      result.sent();
+      result.release();
+      expect(sent.filter(at => at > f.now() - 5 * HOUR).length).toBeLessThan(20);
       sent.push(f.now());
     }
   }
@@ -138,6 +141,32 @@ it("returns the place of a request that never reached a provider", () => {
   again.release();
   again.hold()();
   expect(f.usage.snapshot(client)).toEqual({ activeRequests: 0, requestsLast5h: 1, requestsLast24h: 1 });
+});
+
+it("counts a request from the moment it is sent, not from its arrival", () => {
+  const f = setup();
+  const limit = { maxRequestsPer5h: 1 };
+  const waiting = f.admit(limit) as ClientLease;
+  f.advance(60_000);
+  // It has its place while it waits.
+  expect(f.admit(limit)).toMatchObject({ reason: "window_5h" });
+  waiting.sent();
+  f.advance(60_000);
+  // Another attempt of the same request changes nothing.
+  waiting.sent();
+  waiting.release();
+  expect(f.rows()).toEqual([{ host_id: client, second: 1_900_000_060, requests: 1 }]);
+  f.advance(5 * HOUR - 60_000);
+  expect(f.send(limit)).toEqual({ reason: "window_5h", retryAfterSeconds: 1 });
+  f.advance(1_000);
+  expect(f.send(limit)).not.toHaveProperty("reason");
+  // A key revoked while its request waits leaves nothing behind.
+  const late = f.admit() as ClientLease;
+  f.usage.forget(client);
+  f.advance(1_000);
+  late.sent();
+  late.release();
+  expect(f.rows()).toEqual([]);
 });
 
 it("does not block a client for longer than its window after the clock was moved back", () => {
