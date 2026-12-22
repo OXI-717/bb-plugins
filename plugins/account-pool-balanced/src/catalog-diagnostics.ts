@@ -1,6 +1,6 @@
 type Stage = 'access' | 'routing' | 'queue' | 'guard' | 'headers' | 'body' | 'validate' | 'shared' | 'delivery';
 type Failure = 'too-large' | 'partial' | 'invalid' | 'empty' | 'incomplete' | 'transport' | 'timeout' |
-  'backoff' | 'canceled' | 'expired' | 'policy' | 'upstream' | 'unavailable';
+  'backoff' | 'canceled' | 'expired' | 'policy' | 'project-restricted' | 'upstream' | 'unavailable';
 
 /** A single bounded record per catalog request. Never accept arbitrary attributes or error strings. */
 export class CatalogTrace {
@@ -40,6 +40,7 @@ export class CatalogTrace {
   finish(status: number) {
     this.mark(this.stage);
     const failure = status === 499 ? 'canceled' : this.failure === 'upstream' ? 'upstream' :
+      status === 403 && this.policyReason === 'project' ? 'project-restricted' :
       status === 401 || status === 403 ? 'policy' :
       this.failure ?? (status >= 400 ? 'unavailable' : null);
     return {status, failure, stage: this.stage, durationMs: Math.round(this.since - this.start),

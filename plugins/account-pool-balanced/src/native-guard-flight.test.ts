@@ -399,3 +399,40 @@ it('aborts an unfinished exact enrollment read at its short deadline and admits 
     expect(f.catalog).not.toHaveBeenCalled();
   } finally {vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
 });
+
+const pollLines=(f:Awaited<ReturnType<typeof fixture>>)=>f.host.harness.inspection.logEntries
+  .map(entry=>JSON.stringify(entry)).filter(line=>/native (poll|Guard|admission)/.test(line));
+
+it('replaces a line per ordinary successful poll with a minute summary',async()=>{
+  const f=await fixture(async request=>v4(request,{allowed:true,reason:'connected',hostConfirmed:true}));
+  try{
+    vi.useFakeTimers();
+    for(let index=0;index<30;index++)expect((await f.poll()).status).toBe(200);
+    expect(pollLines(f)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const lines=pollLines(f);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('native poll summary');
+    expect(lines[0]!.replaceAll('\\','')).toContain('"polls":30');
+  }finally{vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});
+
+it('still writes refusals, changed decisions and recovery at once',async()=>{
+  let decision:Record<string,unknown>={allowed:true,reason:'connected',hostConfirmed:true};
+  const f=await fixture(async request=>v4(request,decision));
+  try{
+    expect((await f.poll()).status).toBe(200);
+    expect(pollLines(f)).toEqual([]);
+    decision={allowed:true,reason:'direct',hostConfirmed:true};
+    expect((await f.poll()).status).toBe(200);
+    expect(pollLines(f)).toEqual([expect.stringContaining('previousDecision')]);
+    decision={allowed:false,reason:'manual_block'};
+    const refused=await f.poll();
+    expect(refused.status).toBe(403);
+    expect(pollLines(f).filter(line=>line.includes('native admission rejected')&&line.includes(refused.headers.get('x-request-id')!))).toHaveLength(1);
+    decision={allowed:true,reason:'direct',hostConfirmed:true};
+    const recovered=await f.poll();
+    expect(recovered.status).toBe(200);
+    expect(pollLines(f).filter(line=>line.includes('native poll correlation')&&line.includes(recovered.headers.get('x-request-id')!))).toHaveLength(1);
+  }finally{await f.host.harness.lifecycle.dispose();}
+});
