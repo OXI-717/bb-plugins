@@ -164,7 +164,14 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'management-server-'));
   cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
   const upstream = vi.fn(async () => { throw Error('Unexpected upstream request'); });
-  const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: { hosts: { list: async () => [] } } });
+  const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: {
+    hosts:{list:async()=>[]},plugins:{list:async()=>({plugins:[]})},system:{config:async()=>({primaryHostId:'host-one'})},
+  }});
+  const registered:Record<string,(input:unknown,context?:unknown)=>unknown>={};
+  const register=host.bb.rpc.register.bind(host.bb.rpc);
+  vi.spyOn(host.bb.rpc,'register').mockImplementation(((contract:unknown,handlers:typeof registered)=>{
+    Object.assign(registered,handlers);return register(contract as never,handlers as never);
+  }) as typeof host.bb.rpc.register);
   cleanups.push(() => host.harness.lifecycle.dispose());
   await createAccountPoolPlugin({ fetch: upstream })(host.bb);
   const call = host.harness.behavior.callRpc;
@@ -178,6 +185,25 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   await expect(call('provider-usage.v1.listResources', [])).rejects.toThrow();
   const key = (await fs.readFile(path.join(dataDir, 'plugins', 'pool-test', 'secrets', 'accounts', 'management', 'operator.env'), 'utf8')).trim().split('=')[1]!;
   const grant = await call('management.unlock', { key, scope: 'manage', ttlSeconds: 60 }) as { token: string };
+  const operationId = '11111111-1111-4111-8111-111111111111';
+  for (const bad of [{mode:'force'}, {mode:'pause',path:'x'}, {}])
+    await expect(call('update.start',bad)).rejects.toThrow();
+  for (const bad of [null,{operationId:'bad'},{operationId,force:true}])
+    await expect(call('update.cancel',bad)).rejects.toThrow();
+  await expect(call('update.cancel',{operationId})).rejects.toThrow();
+  await expect(call('update.start',{mode:'pause'})).rejects.toThrow();
+  const reader = await call('management.unlock',{key,scope:'read',ttlSeconds:60}) as {token:string};
+  const client={experimental_caller:{kind:'client'}};
+  expect(await registered['update.cancel']!({operationId},client)).toEqual({requested:false});
+  expect(await registered['update.start']!({mode:'pause'},client)).toEqual({error:'server-unavailable'});
+  for(const input of [null,{mode:'drain'}])expect(await call('update.start',input)).toEqual({error:'server-unavailable'});
+  const drainStatus=(token:string)=>host.harness.behavior.runCli(['management','execute','--request',
+    JSON.stringify({token,argv:['native','drain-status','--json']})]);
+  expect((await drainStatus(reader.token)).exitCode).toBe(1);
+  expect(JSON.parse((await drainStatus(grant.token)).stdout)).toEqual({leases:[]});
+  for (const [method,input] of [['update.start',{mode:'pause'}],['update.cancel',{operationId}]])
+    for(const token of [reader.token,grant.token])
+      expect(await call('management.call',{token,method,input})).toEqual({ok:false,code:'pool-management-locked'});
   const created = await call('management.call', { token: grant.token, method: 'account.add', input: {
     provider: 'claude', source: { kind: 'api-key', apiKey: 'synthetic-upstream-input' }, label: 'Private operator account', priority: 100,
   } }) as { ok: boolean; result: { id: string } };

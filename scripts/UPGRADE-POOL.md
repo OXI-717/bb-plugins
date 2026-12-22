@@ -56,7 +56,7 @@ with the current CLI; a different resulting SHA fails post-update verification.
 After update, version/SHA, account policies, priorities, roles, routing, previous
 configuration values and database integrity are checked. Live quota counters are
 not compared. Quota refresh is not an update gate. The run directory contains a
-final `PASS`, `PREFLIGHT_PASS`, `ALREADY_CURRENT` or `FAILED`. Errors appear in the
+final `PASS`, `PREFLIGHT_PASS`, `ALREADY_CURRENT`, `CANCELLED` or `FAILED`. Errors appear in the
 terminal; command diagnostics stay in the private log. Never publish backups.
 
 ## Recovery
@@ -115,10 +115,13 @@ single new matching release event. Missing evidence, manual attestation
 or a conflicting event prevents activation. Use natural drain if that
 launcher contract cannot be established.
 
-### Active session pause without warm shutdown
+### Active session pause and verified warm shutdown
 
 After release/server preflight and model-pause API validation, hold new BB
 dispatches across **all projects and hosts** and acquire the model upgrade hold.
+Refuse an uncertain native lease before stopping any thread. Recheck after
+active stops, then apply the same verified idle-only shutdown described above
+to remaining warm tasks. An unresolved binding aborts the update.
 Snapshot active/starting sessions through the unpaginated public threads.listRunning
 API and stop current turns with history and provider settings retained. The
 dispatch hook queues starts, follow-ups, steers and retries. Queue cards and
@@ -179,6 +182,33 @@ so removal of the previous checkout cannot break verification or recovery.
 The browser supplies no command, host, version or file path. The installed Git
 source must retain this repository's scripts, and `pool-maintenance` must be enabled.
 An unchanged immutable release performs only preflight and leaves work running.
+
+Immediate update and cancellation use two clicks in the web and mobile
+settings. Select the action, read the warning, then confirm or go back.
+The panel rechecks the displayed operation before submitting. Neither action
+requires entering credentials or using a terminal. The operator file stays
+on the server.
+
+The owner chose to trust any admitted BB client for these two actions.
+The server requires explicit BB client attribution without a plugin identity.
+Missing caller context, plugins and `management.call` are refused even with
+a valid management grant. This identifies the caller class only. The prompt
+guards against accidental use in settings. A trusted client can call the
+RPC directly. Natural drain still accepts both a null input and an explicit
+drain request.
+
+A stopped turn is interrupted. Continuation starts another turn in the same
+history when safe. Idle sessions stay cold until needed.
+
+During both natural drain phases the settings page shows elapsed time,
+running BB sessions, warm task leases, background and uncertain AGY leases,
+and model requests. The transport barrier can include the same activity, so
+the page shows it separately. The browser only receives validated counters
+and operation state. An uncertain stop aborts the wait without attestation.
+Cancellation targets the displayed operation. The updater and server compete
+to rename one private wait marker before sealing. A request only becomes
+`CANCELLED` after hold cleanup, with terminal exit code 20. In-flight CLI
+calls can delay observation. No process signal is sent.
 
 A durable operation receipt prevents double-clicks and survives reopening the UI.
 After an uncertain terminal-create response, the controller searches only the
