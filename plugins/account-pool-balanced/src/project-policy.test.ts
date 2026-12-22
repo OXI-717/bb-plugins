@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectTier, projectRole } from './project-policy.js';
+import { projectTier, projectRole, admittedByDrainOnly } from './project-policy.js';
 import { accountProjectsSchema } from './contracts.js';
 const primary = { role: 'primary' as const };
 const reserve = { role: 'reserve' as const };
@@ -29,5 +29,36 @@ describe('project routing', () => {
  it('rejects duplicate project IDs and invalid roles', () => {
   expect(accountProjectsSchema.safeParse({onlySelected:true,rules:[...projects.rules,...projects.rules]}).success).toBe(false);
   expect(accountProjectsSchema.safeParse({onlySelected:false,rules:[{projectId:'a',role:'unknown'}]}).success).toBe(false);
+ });
+ const armed = { ...reserve, projects, drainOnce: true, drainAllProjects: true };
+ it('keeps drain alone inside the allowed projects and behind their assigned accounts', () => {
+  expect(projectTier({...primary,projects,drainOnce:true,drainAllProjects:false},'project-b')).toBeNull();
+  expect(projectTier({...primary,projects,drainOnce:true},null)).toBeNull();
+  const assigned = {...primary,projects:{onlySelected:true,rules:[{projectId:'project-b',role:'inherit' as const}]}};
+  expect(projectTier({...primary,drainOnce:true},'project-b')!).toBeGreaterThan(projectTier(assigned,'project-b')!);
+ });
+ it('admits every project and requests without one above all assigned accounts when both flags are on', () => {
+  expect([projectTier(armed,'project-a'),projectTier(armed,'project-b'),projectTier(armed,null)]).toEqual([-1,-1,-1]);
+  const assigned = {...primary,projects:{onlySelected:true,rules:[{projectId:'project-b',role:'primary' as const}]}};
+  expect(projectTier(armed,'project-b')!).toBeLessThan(projectTier(assigned,'project-b')!);
+  expect(projectTier(armed,'project-b')!).toBeLessThan(projectTier({...assigned,drainOnce:true},'project-b')!);
+  expect(projectRole(armed,'project-b')).toBe('reserve');
+ });
+ it('admits nothing from the second flag without the first', () => {
+  for (const drainOnce of [false, undefined]) {
+   const leftover = {...armed, drainOnce};
+   expect(projectTier(leftover,'project-b')).toBeNull();
+   expect(projectTier(leftover,null)).toBeNull();
+   expect(projectTier(leftover,'project-a')).toBe(2);
+   expect(admittedByDrainOnly(leftover,'project-b')).toBe(false);
+  }
+ });
+ it('names the projects that only the temporary flag lets in', () => {
+  expect(admittedByDrainOnly(armed,'project-b')).toBe(true);
+  expect(admittedByDrainOnly(armed,null)).toBe(true);
+  expect(admittedByDrainOnly(armed,'project-a')).toBe(false);
+  expect(admittedByDrainOnly({...armed,drainAllProjects:false},'project-b')).toBe(false);
+  expect(admittedByDrainOnly({...armed,projects:{onlySelected:false,rules:projects.rules}},'project-b')).toBe(false);
+  expect(admittedByDrainOnly({...armed,projects:undefined},'project-b')).toBe(false);
  });
 });

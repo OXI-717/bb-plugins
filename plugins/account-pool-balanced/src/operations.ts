@@ -320,8 +320,8 @@ export class PoolOperations {
     return account;
   }
 
-  async setDrainOnce(id: string, enabled: boolean): Promise<Account | null> {
-    const account = await this.accounts.setDrainOnce(id, enabled);
+  async setDrainOnce(id: string, enabled: boolean, allProjects = false): Promise<Account | null> {
+    const account = await this.accounts.setDrainOnce(id, enabled, allProjects);
     if (account !== null) this.onAccountsChanged();
     return account;
   }

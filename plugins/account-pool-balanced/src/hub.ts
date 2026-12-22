@@ -23,7 +23,7 @@ import { observeUpstreamFetch } from "./transport-diagnostics.js";
 import { AccountAuthorizationRequiredError, mountedPathSuffix } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
-import { projectTier, projectRole, projectRule } from "./project-policy.js";
+import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
@@ -1215,7 +1215,10 @@ export class AccountPoolHub {
         if (widenedByRule.has(selected.account.id)) ruleFallbackActive = true;
         let acquired: AccountRoute;
         try {
-          const openingRoute = this.acquireRoute(selected.account, detour ? null : routeSessionKey);
+          // A temporary all-projects admission saves no home for the conversation: it would stay
+          // pinned to an account its project may no longer use once draining ends.
+          const openingRoute = this.acquireRoute(selected.account,
+            detour || admittedByDrainOnly(selected.account, projectId) ? null : routeSessionKey);
           acquired = replayTarget === null ? await openingRoute : await abortable(openingRoute, signal);
           if (detour) {
             assertReserve();

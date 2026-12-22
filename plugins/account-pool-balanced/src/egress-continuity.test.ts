@@ -198,6 +198,42 @@ it.each([true,false])('returns home after quota recovery; fallback assigned=%s',
  expect((await f.request()).status).toBe(200);
  expect(f.sends.at(-1)).toMatchObject({key:'fixture-a',assigned:true});
 });
+async function lentFixture(projectId: string, pinnedFailover: boolean) {
+  const f = await fixture(); f.settings.pinnedFailover = pinnedFailover;
+  await f.egress().configure(profile); await f.egress().bind(f.a.id, { id: profile.id, version: 1 });
+  await f.accounts.setProjects(f.a.id, { onlySelected: true, rules: [{ projectId, role: 'inherit' }] });
+  await f.accounts.setDrainOnce(f.a.id, true, true);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.at(-1)).toMatchObject({ key: 'fixture-a', assigned: true });
+  return f;
+}
+
+it.each([false, true])('keeps no saved home from a temporary all-projects admission (pinnedFailover=%s)', async pinnedFailover => {
+  const f = await lentFixture('other-project', pinnedFailover);
+  expect(f.egress().snapshot().pins).toEqual({});
+  await f.accounts.setDrainOnce(f.a.id, false);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.at(-1)?.key).toBe('fixture-b');
+});
+
+it('still saves the home of a project the account serves without the temporary admission', async () => {
+  const f = await lentFixture('project-one', false);
+  expect(f.egress().pinnedAccount(f.sessionKey)).toBe(f.a.id);
+});
+
+it.each([false, true])('refuses a manual choice that outlived the temporary admission until it changes (pinnedFailover=%s)', async pinnedFailover => {
+  const f = await lentFixture('other-project', pinnedFailover);
+  await f.manual.set(f.sessionKey, f.a.id);
+  expect((await f.request()).status).toBe(200);
+  await f.accounts.setDrainOnce(f.a.id, false);
+  const sent = f.sends.length;
+  expect((await f.request()).status).not.toBe(200);
+  expect(f.sends).toHaveLength(sent);
+  await f.manual.set(f.sessionKey, null);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.at(-1)?.key).toBe('fixture-b');
+});
+
 it('uses ordinary no-eligible response when all accounts are disabled',async()=>{
  const f=await fixture();await f.seedAssigned();
  await f.accounts.setEnabled(f.a.id,false);await f.accounts.setEnabled(f.b.id,false);

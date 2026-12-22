@@ -99,6 +99,13 @@ class UpgradeTests(unittest.TestCase):
         pool['accounts'][0]['projects'] = {'onlySelected': True, 'rules': [{'projectId': 'project-b', 'role': 'reserve'}]}
         self.assertNotEqual(before, u.inventory(pool))
 
+    def test_inventory_detects_a_changed_temporary_drain_admission(self):
+        pool = {'accounts': [{'id': 'account-test', 'drainOnce': True, 'drainGeneration': 'synthetic', 'drainAllProjects': True}],
+                'routing': {}, 'enabledAccountCount': 1}
+        before = u.inventory(pool)
+        del pool['accounts'][0]['drainAllProjects']
+        self.assertNotEqual(before, u.inventory(pool))
+
     def test_bash_entrypoint_empty_and_explicit_arguments(self):
         script = Path(__file__).with_name('upgrade-pool.sh')
         for flags in (['--help'], ['--version', 'bad'], ['--unknown']):

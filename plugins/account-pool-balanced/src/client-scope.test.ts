@@ -148,6 +148,21 @@ it('ignores client claims and personal active/parent affinity; leaves legacy act
 it.each([{ids:[]},{ids:['22222222-2222-4222-8222-222222222222']}])('denies empty or nonexistent accounts without fallback (%j)',async ({ids})=>{
   const f=await fixture('claude',ids);expect((await f.request()).status).not.toBe(200);expect(f.seen).toEqual([]);expect(f.fallback).not.toHaveBeenCalled();
 });
+it.each([false,true])('lending an account to all projects never adds it to a client account scope (proxy=%s)',async proxyScope=>{
+  const f=await fixture('claude',undefined,proxyScope);
+  await f.accounts.setProjects(f.personal.id,{onlySelected:true,rules:[{projectId:'elsewhere',role:'inherit'}]});
+  await f.accounts.setDrainOnce(f.personal.id,true,true);
+  expect((await f.request()).status).toBe(200);
+  // A project client without a scope is admitted by the flag, above the accounts of its own project.
+  expect((await f.request(f.legacy)).status).toBe(200);
+  await f.accounts.setEnabled(f.allowed.id,false);
+  // The lent account stays invisible to the scoped client, which finds nothing exactly as without the flag.
+  const refused=await f.request();
+  expect(refused.status).toBe(503);
+  expect(refused.text).toContain('POOL_NO_ACCOUNTS');
+  expect(f.seen).toEqual(['fixture-permitted','fixture-personal']);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
 it.each(['disabled','project','quota','purpose'] as const)('retains the %s gate on permitted accounts',async gate=>{
   const f=await fixture();
   if(gate==='disabled')await f.accounts.setEnabled(f.allowed.id,false);
