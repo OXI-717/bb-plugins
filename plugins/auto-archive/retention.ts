@@ -1,7 +1,12 @@
 // Retention execution: local archived thread-storage cleanup & verified automated export+delete.
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, opendir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  checkActiveStorage,
+  type ActiveStorageCheck,
+  type ActiveStorageStatus,
+} from "./active-storage.js";
 import { DAY, effectiveRetentionDays } from "./policy.js";
 import { loadThreadProtectionMeta, type ThreadProtectionMeta } from "./permanent.js";
 import { exportAndVerifyThread, validateExportDir } from "./export.js";
@@ -18,12 +23,46 @@ import {
 
 const THREAD_ID_RE = /^thr_[a-zA-Z0-9_-]+$/;
 const REPORT_LIST_LIMIT = 100;
+/**
+ * Active directories inspected per pass and action. They are not counted as
+ * processed threads, so their inspection needs a bound of its own.
+ */
+const MAX_ACTIVE_SKIPS = 100;
+export interface StorageScanLimits {
+  timeoutMs: number;
+  entries: number;
+  /** Levels of subdirectories below the measured directory. */
+  depth: number;
+}
+/** Work spent on measuring one directory; what exceeds a limit is kept. */
+const SCAN_LIMITS: StorageScanLimits = {
+  timeoutMs: 60_000,
+  entries: 1_000_000,
+  depth: 256,
+};
+const SCAN_BATCH_SIZE = 64;
+
+/**
+ * Threads whose active storage used up MAX_ACTIVE_SKIPS. Later passes leave
+ * them out until one pass gets by without reaching the bound, so permanently
+ * active directories cannot hide the candidates behind them.
+ */
+export interface ActiveDeferrals {
+  files: Set<string>;
+  deletes: Set<string>;
+}
 
 export interface LocalStorageMeasurement {
   exists: boolean;
   path: string | null;
   sizeBytes: number;
   fileCount: number;
+  /**
+   * Latest mtime of the directory and everything below it; null when there is
+   * no such directory. Infinity when an entry vanished or could not be read
+   * during the scan, so an incomplete scan never looks quiet.
+   */
+  newestMtimeMs: number | null;
   skippedReason?: string;
 }
 
@@ -77,39 +116,55 @@ export interface RetentionReport {
   truncated: boolean;
 }
 
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
 /** Measure a thread's local storage directory without ever following symlinks. */
 export async function measureLocalThreadStorage(
   storageRootDir: string,
   threadId: string,
   signal?: AbortSignal,
+  scanLimits: Partial<StorageScanLimits> = {},
 ): Promise<LocalStorageMeasurement> {
+  const limits = { ...SCAN_LIMITS, ...scanLimits };
+  const deadline = performance.now() + limits.timeoutMs;
   if (!THREAD_ID_RE.test(threadId)) {
     return {
       exists: false,
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "invalid-thread-id",
     };
   }
   let baseReal: string;
   try {
     baseReal = await realpath(storageRootDir);
-  } catch {
+  } catch (error) {
     return {
       exists: false,
       path: null,
       sizeBytes: 0,
       fileCount: 0,
-      skippedReason: "storage-root-missing",
+      newestMtimeMs: null,
+      skippedReason: isMissing(error) ? "storage-root-missing" : "storage-unreadable",
     };
   }
   const targetPath = path.join(baseReal, threadId);
   let targetStat;
   try {
     targetStat = await lstat(targetPath);
-  } catch {
-    return { exists: false, path: targetPath, sizeBytes: 0, fileCount: 0 };
+  } catch (error) {
+    return {
+      exists: false,
+      path: targetPath,
+      sizeBytes: 0,
+      fileCount: 0,
+      newestMtimeMs: null,
+      ...(isMissing(error) ? {} : { skippedReason: "storage-unreadable" }),
+    };
   }
   if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
     return {
@@ -117,6 +172,7 @@ export async function measureLocalThreadStorage(
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "not-a-directory",
     };
   }
@@ -130,39 +186,70 @@ export async function measureLocalThreadStorage(
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "path-escape",
     };
   }
 
   let sizeBytes = 0;
   let fileCount = 0;
-  const stack = [targetReal];
+  let newestMtimeMs = targetStat.mtimeMs;
+  let scannedEntries = 0;
+  const stack = [{ dir: targetReal, depth: 0 }];
   while (stack.length > 0) {
-    signal?.throwIfAborted();
-    const dir = stack.pop()!;
+    const { dir, depth } = stack.pop()!;
     let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      entries = await opendir(dir);
     } catch {
+      newestMtimeMs = Infinity;
       continue;
     }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      let st;
-      try {
-        st = await lstat(full);
-      } catch {
-        continue;
-      }
-      if (st.isSymbolicLink()) {
-        fileCount++;
-        sizeBytes += st.size;
-      } else if (st.isDirectory()) {
-        stack.push(full);
-      } else {
-        fileCount++;
-        sizeBytes += st.size;
-      }
+    try {
+      let batch: string[];
+      do {
+        signal?.throwIfAborted();
+        batch = [];
+        while (batch.length < SCAN_BATCH_SIZE) {
+          const entry = await entries.read().catch(() => undefined);
+          if (entry === undefined) newestMtimeMs = Infinity;
+          if (!entry) break;
+          batch.push(path.join(dir, entry.name));
+        }
+        scannedEntries += batch.length;
+        if (
+          performance.now() >= deadline ||
+          scannedEntries > limits.entries ||
+          depth > limits.depth
+        ) {
+          return {
+            exists: false,
+            path: null,
+            sizeBytes: 0,
+            fileCount: 0,
+            newestMtimeMs: null,
+            skippedReason: "storage-scan-limit",
+          };
+        }
+        const stats = await Promise.all(
+          batch.map((full) => lstat(full).catch(() => null)),
+        );
+        for (const [index, st] of stats.entries()) {
+          if (st === null) {
+            newestMtimeMs = Infinity;
+            continue;
+          }
+          newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
+          if (st.isDirectory()) {
+            stack.push({ dir: batch[index]!, depth: depth + 1 });
+          } else {
+            fileCount++;
+            sizeBytes += st.size;
+          }
+        }
+      } while (batch.length === SCAN_BATCH_SIZE);
+    } finally {
+      await entries.close();
     }
   }
 
@@ -171,6 +258,7 @@ export async function measureLocalThreadStorage(
     path: targetReal,
     sizeBytes,
     fileCount,
+    newestMtimeMs,
   };
 }
 
@@ -368,6 +456,13 @@ export async function runRetention(
     dryRun?: boolean;
     limit?: number;
     now?: number;
+    /** Wall clock compared with file mtimes; read again for every check by default. */
+    fsNow?: number;
+    checkActiveUse?: ActiveStorageCheck;
+    /** Overrides of the limits for measuring one directory. */
+    scanLimits?: Partial<StorageScanLimits>;
+    /** Kept by the caller between passes; previews neither read nor change it. */
+    activeDeferrals?: ActiveDeferrals;
     dataDir?: string;
     signal?: AbortSignal;
   } = {},
@@ -400,6 +495,51 @@ export async function runRetention(
     (bb.server as { experimental_dataDir?: string } | undefined)
       ?.experimental_dataDir;
   const storageRootDir = dataDir ? path.join(dataDir, "thread-storage") : null;
+  const deferrals: ActiveDeferrals =
+    (dryRun ? undefined : options.activeDeferrals) ??
+    { files: new Set(), deletes: new Set() };
+  const checkActiveUse = options.checkActiveUse ?? checkActiveStorage;
+  const isRecentlyModified = ({ newestMtimeMs }: LocalStorageMeasurement) =>
+    newestMtimeMs !== null &&
+    (options.fsNow ?? Date.now()) - newestMtimeMs <
+      config.activeStorageGraceMinutes * 60_000;
+  const processUse = async (
+    targetReal: string,
+  ): Promise<Exclude<ActiveStorageStatus, "unused"> | null> => {
+    try {
+      const status = await checkActiveUse(targetReal, { signal: options.signal });
+      return status === "unused" ? null : status;
+    } catch {
+      options.signal?.throwIfAborted();
+      return "active-use-check-failed";
+    }
+  };
+  /**
+   * Why a thread's local directory must not be removed right now, or null.
+   * The directory is measured after the slower process check, so anything
+   * created while processes were being inspected is noticed as well.
+   */
+  const activeStorageReason = async (threadId: string): Promise<string | null> => {
+    if (!storageRootDir) return null;
+    const measure = () =>
+      measureLocalThreadStorage(
+        storageRootDir,
+        threadId,
+        options.signal,
+        options.scanLimits,
+      );
+    const before = await measure();
+    if (before.skippedReason === "storage-root-missing") return null;
+    if (before.skippedReason) return before.skippedReason;
+    if (before.newestMtimeMs === null || !before.path) return null;
+    if (isRecentlyModified(before)) return "recently-modified";
+    const inUse = await processUse(before.path);
+    if (inUse) return inUse;
+    const after = await measure();
+    return (
+      after.skippedReason ?? (isRecentlyModified(after) ? "recently-modified" : null)
+    );
+  };
   const fileItems: FileCleanupItemReport[] = [];
   let reclaimableBytes = 0;
   let reclaimedBytes = 0;
@@ -409,22 +549,32 @@ export async function runRetention(
     fileSkipped[reason] = (fileSkipped[reason] ?? 0) + 1;
   };
   let fileLoopHitLimit = false;
+  let activeFileSkips = 0;
 
   if (!storageRootDir) {
     bumpFileSkipped("server-data-dir-unavailable");
   } else {
     for (const candidate of filePlan.candidates) {
-      if (fileItems.length >= limit) {
+      if (fileItems.length >= limit || activeFileSkips >= MAX_ACTIVE_SKIPS) {
         fileLoopHitLimit = true;
         break;
       }
       options.signal?.throwIfAborted();
+      if (deferrals.files.has(candidate.id)) {
+        bumpFileSkipped("active-check-deferred");
+        continue;
+      }
       const measured = await measureLocalThreadStorage(
         storageRootDir,
         candidate.id,
         options.signal,
+        options.scanLimits,
       );
       if (measured.skippedReason) {
+        if (measured.skippedReason === "storage-scan-limit") {
+          activeFileSkips++;
+          deferrals.files.add(candidate.id);
+        }
         bumpFileSkipped(measured.skippedReason);
         continue;
       }
@@ -451,7 +601,16 @@ export async function runRetention(
         }
       }
 
-      reclaimableBytes += measured.sizeBytes;
+      const active = isRecentlyModified(measured)
+        ? "recently-modified"
+        : await processUse(measured.path);
+      if (active) {
+        activeFileSkips++;
+        deferrals.files.add(candidate.id);
+        bumpFileSkipped(active);
+        continue;
+      }
+
       let cleared = false;
       if (!dryRun && config.enableArchivedFileCleanup) {
         try {
@@ -472,6 +631,13 @@ export async function runRetention(
             bumpFileSkipped("not-a-directory");
             continue;
           }
+          const activeNow = await activeStorageReason(candidate.id);
+          if (activeNow) {
+            activeFileSkips++;
+            deferrals.files.add(candidate.id);
+            bumpFileSkipped(`recheck-${activeNow}`);
+            continue;
+          }
           await rm(measured.path, { recursive: true, force: true });
           cleared = true;
           clearedCount++;
@@ -482,6 +648,7 @@ export async function runRetention(
           );
         }
       }
+      reclaimableBytes += measured.sizeBytes;
       fileItems.push({
         id: candidate.id,
         title: candidate.title.slice(0, 200),
@@ -492,6 +659,7 @@ export async function runRetention(
         cleared,
       });
     }
+    if (activeFileSkips < MAX_ACTIVE_SKIPS) deferrals.files.clear();
   }
 
   // 2. Automated/child thread export + verified delete (bottom-up leaves first).
@@ -499,26 +667,19 @@ export async function runRetention(
   const bumpDeleteSkipped = (reason: string) => {
     deleteSkipped[reason] = (deleteSkipped[reason] ?? 0) + 1;
   };
-  const selectedDeletes = deletePlan.candidates.slice(0, limit);
+  let processedDeletes = 0;
+  let activeDeleteSkips = 0;
+  let deleteLoopHitLimit = false;
   const deleteItems: ExportDeleteItemReport[] = [];
   let exportedCount = 0;
   let deletedCount = 0;
 
   const snapshotById = new Map(snapshots.map((s) => [s.id, s]));
-  const failedOrSkippedIds = new Set<string>();
-  const hasBlockedDescendant = (ownerId: string): boolean => {
-    for (const failedId of failedOrSkippedIds) {
-      const child = snapshotById.get(failedId);
-      if (!child) continue;
-      if (
-        child.parentThreadId === ownerId ||
-        child.lifecycleOwnerThreadId === ownerId ||
-        (child.visibility === "hidden" && child.sourceThreadId === ownerId)
-      ) {
-        return true;
-      }
-    }
-    return false;
+  const blockedOwnerIds = new Set<string>();
+  /** A failed or skipped thread stays, so its owners must stay as well. */
+  const blockOwnersOf = (threadId: string) => {
+    const snapshot = snapshotById.get(threadId);
+    if (snapshot) for (const id of ownerIds(snapshot)) blockedOwnerIds.add(id);
   };
 
   let validatedExportDir = "";
@@ -537,9 +698,14 @@ export async function runRetention(
     }
   }
 
-  for (const candidate of selectedDeletes) {
+  for (const candidate of deletePlan.candidates) {
+    if (processedDeletes >= limit || activeDeleteSkips >= MAX_ACTIVE_SKIPS) {
+      deleteLoopHitLimit = true;
+      break;
+    }
     options.signal?.throwIfAborted();
     if (dryRun || !config.enableAutomatedExportDelete || !validatedExportDir) {
+      processedDeletes++;
       deleteItems.push({
         id: candidate.id,
         title: candidate.title.slice(0, 200),
@@ -551,13 +717,31 @@ export async function runRetention(
       continue;
     }
 
-    if (hasBlockedDescendant(candidate.id)) {
-      failedOrSkippedIds.add(candidate.id);
+    if (deferrals.deletes.has(candidate.id)) {
+      blockOwnersOf(candidate.id);
+      bumpDeleteSkipped("active-check-deferred");
+      continue;
+    }
+
+    if (blockedOwnerIds.has(candidate.id)) {
+      blockOwnersOf(candidate.id);
       bumpDeleteSkipped("descendant-failed");
       continue;
     }
 
     try {
+      // Active storage and the owners it blocks do not count towards the limit:
+      // the order is stable, so they would hold back later candidates every pass.
+      const active = await activeStorageReason(candidate.id);
+      if (active) {
+        blockOwnersOf(candidate.id);
+        activeDeleteSkips++;
+        deferrals.deletes.add(candidate.id);
+        bumpDeleteSkipped(active);
+        continue;
+      }
+      processedDeletes++;
+
       const preCheck = await revalidateArchivedThread(
         bb,
         candidate.id,
@@ -567,7 +751,7 @@ export async function runRetention(
         options.signal,
       );
       if (!preCheck.ok) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`recheck-${preCheck.reason}`);
         continue;
       }
@@ -579,7 +763,7 @@ export async function runRetention(
         options.signal,
       );
       if (preOwners) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`recheck-${preOwners}`);
         continue;
       }
@@ -588,7 +772,7 @@ export async function runRetention(
         signal: options.signal,
       });
       if (preChildren.nonDeletedChildCount > 0) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("has-non-deleted-children");
         continue;
       }
@@ -619,7 +803,7 @@ export async function runRetention(
         !postCheck.ok ||
         postCheck.meta.unarchiveCount !== preCheck.meta.unarchiveCount
       ) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("changed-during-export");
         continue;
       }
@@ -631,7 +815,7 @@ export async function runRetention(
         options.signal,
       );
       if (postOwners) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped(`owner-changed-during-export`);
         continue;
       }
@@ -640,8 +824,16 @@ export async function runRetention(
         signal: options.signal,
       });
       if (postChildren.nonDeletedChildCount > 0) {
-        failedOrSkippedIds.add(candidate.id);
+        blockOwnersOf(candidate.id);
         bumpDeleteSkipped("child-added-during-export");
+        continue;
+      }
+
+      // Deleting a thread may take its local storage directory with it.
+      const activeNow = await activeStorageReason(candidate.id);
+      if (activeNow) {
+        blockOwnersOf(candidate.id);
+        bumpDeleteSkipped(`recheck-${activeNow}`);
         continue;
       }
 
@@ -663,12 +855,14 @@ export async function runRetention(
         eventCount: exported.eventCount,
       });
     } catch (error) {
-      failedOrSkippedIds.add(candidate.id);
+      blockOwnersOf(candidate.id);
       errors.push(
         `export-delete ${candidate.id}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
+
+  if (activeDeleteSkips < MAX_ACTIVE_SKIPS) deferrals.deletes.clear();
 
   return {
     dryRun,
@@ -699,6 +893,6 @@ export async function runRetention(
       fileItems.length > REPORT_LIST_LIMIT ||
       deleteItems.length > REPORT_LIST_LIMIT ||
       errors.length > REPORT_LIST_LIMIT ||
-      deletePlan.candidates.length > limit,
+      deleteLoopHitLimit,
   };
 }

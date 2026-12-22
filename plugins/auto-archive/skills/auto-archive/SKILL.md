@@ -56,5 +56,10 @@ Use `bb auto-archive retention --dry-run [--limit 200]` to preview:
   `false`; `exportDeleteAfterDays`, default `30`; requires `exportDir`). Manual
   visible root threads and permanent/pinned/📌/kept threads are never deleted.
 
+Both actions skip local storage that a running process uses
+(`in-use-by-process`), that changed within `activeStorageGraceMinutes` (default
+`15`, `recently-modified`), or whose use cannot be determined
+(`active-use-check-failed`). Skipped storage is retried on a later pass.
+
 Use `plugins/auto-archive/scripts/pull-exports.py` on a host with an external
 archive drive to pull, SHA-256/gzip-verify, and safely prune offloaded exports.

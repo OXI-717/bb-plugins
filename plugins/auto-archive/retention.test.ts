@@ -1,4 +1,17 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -7,7 +20,11 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { DAY } from "./policy.js";
 import { EXPORT_FORMAT, validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS, type RetentionConfig } from "./retention-policy.js";
-import { measureLocalThreadStorage, runRetention } from "./retention.js";
+import {
+  measureLocalThreadStorage,
+  runRetention,
+  type StorageScanLimits,
+} from "./retention.js";
 
 const NOW = 100 * DAY;
 const tempDirs: string[] = [];
@@ -24,6 +41,46 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const MINUTE = 60_000;
+
+/** Backdate every entry below (and including) `target`, deepest first. */
+async function ageTree(target: string, ageMs: number): Promise<void> {
+  if ((await lstat(target)).isDirectory())
+    for (const name of await readdir(target))
+      await ageTree(path.join(target, name), ageMs);
+  const at = new Date(Date.now() - ageMs);
+  await utimes(target, at, at);
+}
+
+async function makeStorage(
+  dataDir: string,
+  threadId: string,
+  ageMs = 60 * MINUTE,
+): Promise<{ dir: string; file: string }> {
+  const dir = path.join(dataDir, "thread-storage", threadId);
+  const file = path.join(dir, "state", "job.lock");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, "data");
+  await ageTree(dir, ageMs);
+  return { dir, file };
+}
+
+async function startProcess(code: string, cwd: string): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ["-e", code], {
+    cwd,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await once(child.stdout!, "data");
+  return child;
+}
+
+async function stopProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+}
 
 interface MockRow {
   id: string;
@@ -185,6 +242,7 @@ function makeConfig(
     exportDir: "",
     automatedOriginPluginIds: [...DEFAULT_AUTOMATED_ORIGIN_PLUGINS],
     retentionMaxPerRun: 50,
+    activeStorageGraceMinutes: 15,
     ...overrides,
   };
 }
@@ -211,6 +269,72 @@ describe("measureLocalThreadStorage", () => {
     const m = await measureLocalThreadStorage(tsRoot, "thr_symlink");
     expect(m.exists).toBe(false);
     expect(m.skippedReason).toBe("not-a-directory");
+    expect(m.newestMtimeMs).toBeNull();
+  });
+
+  it("reports the newest mtime across the directory, subdirectories, files and symlinks", async () => {
+    const dataDir = await makeTempDir("aa-mtime-");
+    const root = path.join(dataDir, "thread-storage");
+    const { dir, file } = await makeStorage(dataDir, "thr_m", 100 * MINUTE);
+    const newest = async () =>
+      (await measureLocalThreadStorage(root, "thr_m")).newestMtimeMs;
+    const base = Date.now();
+    for (const [index, entry] of [dir, path.dirname(file), file].entries()) {
+      const at = new Date(base - (50 - index) * MINUTE);
+      await utimes(entry, at, at);
+      expect(await newest()).toBe((await lstat(entry)).mtimeMs);
+    }
+    const link = path.join(dir, "link");
+    await symlink("missing-target", link);
+    const old = new Date(base - 90 * MINUTE);
+    await utimes(dir, old, old);
+    expect(await newest()).toBe((await lstat(link)).mtimeMs);
+    expect((await measureLocalThreadStorage(root, "thr_absent")).newestMtimeMs).toBeNull();
+  });
+});
+
+describe("measureLocalThreadStorage limits", () => {
+  it("gives up without a usable result when a scan exceeds a limit", async () => {
+    const dataDir = await makeTempDir("aa-scan-");
+    const root = path.join(dataDir, "thread-storage");
+    // Two entries below the root: state (depth 1) and state/job.lock.
+    await makeStorage(dataDir, "thr_big");
+    const measure = (limits?: Partial<StorageScanLimits>) =>
+      measureLocalThreadStorage(root, "thr_big", undefined, limits);
+    for (const limits of [{ timeoutMs: 0 }, { entries: 1 }, { depth: 0 }]) {
+      expect(await measure(limits)).toEqual({
+        exists: false,
+        path: null,
+        sizeBytes: 0,
+        fileCount: 0,
+        newestMtimeMs: null,
+        skippedReason: "storage-scan-limit",
+      });
+    }
+    for (const limits of [undefined, { entries: 2, depth: 1 }])
+      expect((await measure(limits)).fileCount).toBe(1);
+  });
+
+  it("notices an abort inside a single flat directory", async () => {
+    const dataDir = await makeTempDir("aa-scan-abort-");
+    const { dir } = await makeStorage(dataDir, "thr_flat");
+    await Promise.all(
+      Array.from({ length: 200 }, (_, index) => writeFile(path.join(dir, `${index}`), "")),
+    );
+    let checks = 0;
+    const signal = {
+      throwIfAborted: () => {
+        if (++checks > 3) throw new Error("aborted");
+      },
+    } as AbortSignal;
+    await expect(
+      measureLocalThreadStorage(path.join(dataDir, "thread-storage"), "thr_flat", signal),
+    ).rejects.toThrow("aborted");
+    const all = await measureLocalThreadStorage(
+      path.join(dataDir, "thread-storage"),
+      "thr_flat",
+    );
+    expect(all.fileCount).toBe(201);
   });
 });
 
@@ -220,6 +344,7 @@ describe("runRetention", () => {
     const tsDir = path.join(dataDir, "thread-storage", "thr_manual_old");
     await mkdir(tsDir, { recursive: true });
     await writeFile(path.join(tsDir, "blob.bin"), Buffer.alloc(1024, 1));
+    await ageTree(tsDir, 60 * MINUTE);
 
     const { bb, deleteCalls } = makeHarness(
       [
@@ -239,7 +364,7 @@ describe("runRetention", () => {
         enableArchivedFileCleanup: false,
         enableAutomatedExportDelete: false,
       }),
-      { now: NOW },
+      { now: NOW, checkActiveUse: async () => "unused" },
     );
 
     expect(report.fileCleanup.candidateCount).toBe(1);
@@ -263,6 +388,7 @@ describe("runRetention", () => {
     await writeFile(path.join(localDir, "artifact.dat"), Buffer.alloc(2048, 2));
     await writeFile(path.join(permDir, "keep.dat"), Buffer.alloc(512, 3));
     await writeFile(path.join(remoteDir, "other.dat"), Buffer.alloc(512, 4));
+    for (const dir of [localDir, permDir, remoteDir]) await ageTree(dir, 60 * MINUTE);
 
     const { bb } = makeHarness(
       [
@@ -295,7 +421,7 @@ describe("runRetention", () => {
         dryRun: false,
         enableArchivedFileCleanup: true,
       }),
-      { now: NOW },
+      { now: NOW, checkActiveUse: async () => "unused" },
     );
 
     expect(report.fileCleanup.clearedCount).toBe(1);
@@ -481,5 +607,426 @@ describe("runRetention", () => {
     const rD = await runRetention(hD.bb, config, { now: NOW });
     expect(rD.exportDelete.deletedCount).toBe(1);
     expect(hD.deleteCalls.map((c) => c.threadId)).toEqual(["thr_child_d"]);
+  });
+});
+
+describe("active storage protection", () => {
+  const cleanup = makeConfig({ enableArchivedFileCleanup: true });
+  const unused = async () => "unused" as const;
+  const archived = (id: string) => makeRow(id, { archivedAt: NOW - 20 * DAY });
+  const automated = (id: string, overrides: Partial<MockRow> = {}) =>
+    makeRow(id, {
+      originPluginId: "workflows",
+      archivedAt: NOW - 45 * DAY,
+      ...overrides,
+    });
+  const realProcesses = it.runIf(["linux", "darwin"].includes(process.platform));
+
+  realProcesses("keeps files a live process has open and clears them once it exits", async () => {
+    const dataDir = await makeTempDir("aa-live-fd-");
+    const { dir, file } = await makeStorage(dataDir, "thr_active");
+    const { bb } = makeHarness([archived("thr_active")], { dataDir });
+    const child = await startProcess(
+      `const fs = require("fs"); fs.writeSync(fs.openSync(${JSON.stringify(file)}, "w"), "busy"); console.log("ready"); setInterval(() => {}, 1000);`,
+      dataDir,
+    );
+    try {
+      // Cold timestamps: only the open descriptor can protect the directory.
+      await ageTree(dir, 60 * MINUTE);
+      const busy = await runRetention(bb, cleanup, { now: NOW });
+      expect(busy.fileCleanup.skipped["in-use-by-process"]).toBe(1);
+      expect(busy.fileCleanup).toMatchObject({
+        clearedCount: 0,
+        reclaimableBytes: 0,
+        items: [],
+      });
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      await stopProcess(child);
+    }
+
+    const finishedAt = new Date();
+    await utimes(file, finishedAt, finishedAt);
+    const quiet = await runRetention(bb, cleanup, { now: NOW });
+    expect(quiet.fileCleanup.skipped["recently-modified"]).toBe(1);
+    expect(existsSync(file)).toBe(true);
+
+    await ageTree(dir, 16 * MINUTE);
+    const idle = await runRetention(bb, cleanup, { now: NOW });
+    expect(idle.errors).toEqual([]);
+    expect(idle.fileCleanup.clearedCount).toBe(1);
+    expect(existsSync(dir)).toBe(false);
+  }, 30_000);
+
+  realProcesses("keeps the working directory of a live process", async () => {
+    const dataDir = await makeTempDir("aa-live-cwd-");
+    const { dir, file } = await makeStorage(dataDir, "thr_cwd");
+    const { bb } = makeHarness([archived("thr_cwd")], { dataDir });
+    const child = await startProcess(
+      `console.log("ready"); setInterval(() => {}, 1000);`,
+      dir,
+    );
+    try {
+      const report = await runRetention(bb, cleanup, { now: NOW });
+      expect(report.fileCleanup.skipped["in-use-by-process"]).toBe(1);
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      await stopProcess(child);
+    }
+  }, 30_000);
+
+  it("skips recently modified storage and clears it after the grace window", async () => {
+    const dataDir = await makeTempDir("aa-fresh-");
+    const fresh = await makeStorage(dataDir, "thr_fresh", 10_000);
+    const cold = await makeStorage(dataDir, "thr_cold", 16 * MINUTE);
+    const { bb } = makeHarness([archived("thr_fresh"), archived("thr_cold")], { dataDir });
+    const report = await runRetention(bb, cleanup, { now: NOW, checkActiveUse: unused });
+    expect(report.fileCleanup.skipped["recently-modified"]).toBe(1);
+    expect(report.fileCleanup.items.map((i) => i.id)).toEqual(["thr_cold"]);
+    expect([existsSync(fresh.file), existsSync(cold.dir)]).toEqual([true, false]);
+
+    const later = await runRetention(bb, cleanup, {
+      now: NOW,
+      fsNow: Date.now() + 16 * MINUTE,
+      checkActiveUse: unused,
+    });
+    expect(later.fileCleanup.clearedCount).toBe(1);
+    expect(existsSync(fresh.dir)).toBe(false);
+  });
+
+  it("honours the configured window and treats changes after the clock reading as fresh", async () => {
+    const dataDir = await makeTempDir("aa-window-");
+    const { dir } = await makeStorage(dataDir, "thr_w", 16 * MINUTE);
+    const mtime = (await lstat(dir)).mtimeMs;
+    const { bb } = makeHarness([archived("thr_w")], { dataDir });
+    const run = async (activeStorageGraceMinutes: number, fsNow: number) =>
+      (
+        await runRetention(
+          bb,
+          { ...cleanup, dryRun: true, activeStorageGraceMinutes },
+          { now: NOW, fsNow, checkActiveUse: unused },
+        )
+      ).fileCleanup;
+    expect((await run(20, Date.now())).skipped["recently-modified"]).toBe(1);
+    expect((await run(1, mtime - 5 * MINUTE)).skipped["recently-modified"]).toBe(1);
+    expect((await run(1, mtime + 10 * MINUTE)).candidateCount).toBe(1);
+  });
+
+  it("excludes active storage from dry-run totals and only checks processes for existing files", async () => {
+    const dataDir = await makeTempDir("aa-dry-");
+    const { file } = await makeStorage(dataDir, "thr_busy");
+    const { bb } = makeHarness([archived("thr_busy"), archived("thr_nofiles")], { dataDir });
+    const checkActiveUse = vi.fn(async () => "in-use-by-process" as const);
+    const report = await runRetention(
+      bb,
+      { ...cleanup, dryRun: true },
+      { now: NOW, checkActiveUse },
+    );
+    expect(report.fileCleanup).toMatchObject({
+      reclaimableBytes: 0,
+      candidateCount: 0,
+      items: [],
+    });
+    expect(report.fileCleanup.skipped["in-use-by-process"]).toBe(1);
+    expect(checkActiveUse).toHaveBeenCalledTimes(1);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it.each([
+    ["reports a failure", async () => "active-use-check-failed" as const],
+    [
+      "throws",
+      async () => {
+        throw new Error("unexpected");
+      },
+    ],
+  ])("keeps files when the process check %s", async (_name, checkActiveUse) => {
+    const dataDir = await makeTempDir("aa-closed-");
+    const { file } = await makeStorage(dataDir, "thr_unknown");
+    const { bb } = makeHarness([archived("thr_unknown")], { dataDir });
+    const report = await runRetention(bb, cleanup, { now: NOW, checkActiveUse });
+    expect(report.fileCleanup.skipped["active-use-check-failed"]).toBe(1);
+    expect(report.fileCleanup.clearedCount).toBe(0);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("rechecks freshness after revalidation, right before removal", async () => {
+    const dataDir = await makeTempDir("aa-toctou-mtime-");
+    const { dir, file } = await makeStorage(dataDir, "thr_race");
+    const { bb } = makeHarness([archived("thr_race")], {
+      dataDir,
+      onBeforeGet: () => {
+        mkdirSync(path.join(dir, "run"));
+        writeFileSync(path.join(dir, "run", "job.lock"), "");
+      },
+    });
+    const report = await runRetention(bb, cleanup, { now: NOW, checkActiveUse: unused });
+    expect(report.fileCleanup.skipped["recheck-recently-modified"]).toBe(1);
+    expect(report.fileCleanup).toMatchObject({ clearedCount: 0, reclaimableBytes: 0 });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("notices files created while the final process check is running", async () => {
+    const dataDir = await makeTempDir("aa-toctou-scan-");
+    const { dir, file } = await makeStorage(dataDir, "thr_race");
+    const { bb } = makeHarness([archived("thr_race")], { dataDir });
+    let calls = 0;
+    const report = await runRetention(bb, cleanup, {
+      now: NOW,
+      checkActiveUse: async () => {
+        if (++calls === 2) writeFileSync(path.join(dir, "new.lock"), "");
+        return "unused";
+      },
+    });
+    expect(report.fileCleanup.skipped["recheck-recently-modified"]).toBe(1);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it.each(["in-use-by-process", "active-use-check-failed"] as const)(
+    "rechecks processes after revalidation, right before removal: %s",
+    async (status) => {
+      const dataDir = await makeTempDir("aa-toctou-proc-");
+      const { file } = await makeStorage(dataDir, "thr_race");
+      let opened = false;
+      const { bb } = makeHarness([archived("thr_race")], {
+        dataDir,
+        onBeforeGet: () => {
+          opened = true;
+        },
+      });
+      const report = await runRetention(bb, cleanup, {
+        now: NOW,
+        checkActiveUse: async () => (opened ? status : "unused"),
+      });
+      expect(report.fileCleanup.skipped[`recheck-${status}`]).toBe(1);
+      expect(report.fileCleanup.clearedCount).toBe(0);
+      expect(existsSync(file)).toBe(true);
+    },
+  );
+
+  it("does not export or delete threads whose local storage is active, nor their owners", async () => {
+    const dataDir = await makeTempDir("aa-del-");
+    const exportDir = await makeTempDir("aa-del-out-");
+    const busy = await makeStorage(dataDir, "thr_busy");
+    await makeStorage(dataDir, "thr_fresh", 10_000);
+    await makeStorage(dataDir, "thr_cold");
+    // A directory without files can still be in use.
+    await mkdir(path.join(dataDir, "thread-storage", "thr_empty"));
+    const { bb, deleteCalls } = makeHarness(
+      [
+        automated("thr_parent"),
+        automated("thr_busy", { parentThreadId: "thr_parent" }),
+        automated("thr_fresh"),
+        automated("thr_empty"),
+        automated("thr_cold"),
+        automated("thr_nostorage"),
+      ],
+      { dataDir },
+    );
+    const report = await runRetention(
+      bb,
+      makeConfig({ enableAutomatedExportDelete: true, exportDir }),
+      {
+        now: NOW,
+        checkActiveUse: async (target) =>
+          path.basename(target) === "thr_busy" ? "in-use-by-process" : "unused",
+      },
+    );
+    expect(report.errors).toEqual([]);
+    expect(deleteCalls.map((c) => c.threadId).sort()).toEqual(["thr_cold", "thr_nostorage"]);
+    expect(report.exportDelete.exportedCount).toBe(2);
+    expect(report.exportDelete.skipped).toMatchObject({
+      "in-use-by-process": 1,
+      "recently-modified": 2,
+      "descendant-failed": 1,
+    });
+    expect(existsSync(busy.file)).toBe(true);
+  });
+
+  it("does not let active storage use up the deletion limit", async () => {
+    const dataDir = await makeTempDir("aa-del-limit-");
+    const exportDir = await makeTempDir("aa-del-limit-out-");
+    await makeStorage(dataDir, "thr_a", 10_000);
+    const rows = [
+      automated("thr_a", { parentThreadId: "thr_b" }),
+      automated("thr_b"),
+      automated("thr_c", { parentThreadId: "thr_d" }),
+      automated("thr_d", { parentThreadId: "thr_e" }),
+      automated("thr_e"),
+    ];
+    const { bb, deleteCalls } = makeHarness(rows, { dataDir });
+    const run = () =>
+      runRetention(bb, makeConfig({ enableAutomatedExportDelete: true, exportDir }), {
+        now: NOW,
+        limit: 1,
+        checkActiveUse: unused,
+      });
+    for (const remaining of [["thr_c"], ["thr_c", "thr_d"], ["thr_c", "thr_d", "thr_e"]]) {
+      const report = await run();
+      expect(deleteCalls.map((c) => c.threadId)).toEqual(remaining);
+      expect(report.exportDelete.skipped["recently-modified"]).toBe(1);
+      expect(report.exportDelete.candidateCount).toBe(1);
+    }
+    const last = await run();
+    expect(last.exportDelete.skipped).toMatchObject({
+      "recently-modified": 1,
+      "descendant-failed": 1,
+    });
+    expect(last.truncated).toBe(false);
+    expect(deleteCalls).toHaveLength(3);
+  });
+
+  it("bounds how many active directories one pass inspects per action", async () => {
+    const dataDir = await makeTempDir("aa-budget-");
+    const exportDir = await makeTempDir("aa-budget-out-");
+    const ids = Array.from({ length: 103 }, (_, index) => `thr_${index}`);
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(ids.map((id) => automated(id)), { dataDir });
+    const checkActiveUse = vi.fn(async () => "in-use-by-process" as const);
+    const report = await runRetention(
+      bb,
+      makeConfig({
+        enableArchivedFileCleanup: true,
+        enableAutomatedExportDelete: true,
+        exportDir,
+      }),
+      { now: NOW, limit: 1, checkActiveUse },
+    );
+    expect(report.fileCleanup.skipped["in-use-by-process"]).toBe(100);
+    expect(report.exportDelete.skipped["in-use-by-process"]).toBe(100);
+    expect(checkActiveUse).toHaveBeenCalledTimes(200);
+    expect(report.truncated).toBe(true);
+    expect(deleteCalls).toHaveLength(0);
+  }, 30_000);
+
+  it("keeps storage it cannot scan in time and counts it towards the active bound", async () => {
+    const dataDir = await makeTempDir("aa-scan-budget-");
+    const exportDir = await makeTempDir("aa-scan-budget-out-");
+    const ids = Array.from({ length: 103 }, (_, index) => `thr_${index}`);
+    const stored = await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(ids.map((id) => automated(id)), { dataDir });
+    const checkActiveUse = vi.fn(unused);
+    const activeDeferrals = { files: new Set<string>(), deletes: new Set<string>() };
+    const report = await runRetention(
+      bb,
+      makeConfig({
+        enableArchivedFileCleanup: true,
+        enableAutomatedExportDelete: true,
+        exportDir,
+      }),
+      { now: NOW, checkActiveUse, activeDeferrals, scanLimits: { timeoutMs: 0 } },
+    );
+    expect(report.fileCleanup.skipped["storage-scan-limit"]).toBe(100);
+    expect(report.exportDelete.skipped["storage-scan-limit"]).toBe(100);
+    expect(activeDeferrals.files.size).toBe(100);
+    expect(checkActiveUse).not.toHaveBeenCalled();
+    expect(deleteCalls).toHaveLength(0);
+    expect(stored.every(({ file }) => existsSync(file))).toBe(true);
+  }, 30_000);
+
+  it("continues behind active directories once they used up the inspection bound", async () => {
+    const dataDir = await makeTempDir("aa-defer-");
+    const exportDir = await makeTempDir("aa-defer-out-");
+    const ids = Array.from(
+      { length: 103 },
+      (_, index) => `thr_${String(index).padStart(3, "0")}`,
+    );
+    const cold = ids.slice(100);
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(
+      [
+        ...ids.map((id) =>
+          automated(id, { parentThreadId: id === "thr_000" ? "thr_owner" : null }),
+        ),
+        automated("thr_owner"),
+      ],
+      { dataDir },
+    );
+    let jobsRunning = true;
+    const activeDeferrals = { files: new Set<string>(), deletes: new Set<string>() };
+    const run = (dryRun = false) =>
+      runRetention(
+        bb,
+        makeConfig({
+          enableArchivedFileCleanup: true,
+          enableAutomatedExportDelete: true,
+          exportDir,
+        }),
+        {
+          now: NOW,
+          dryRun,
+          limit: 4,
+          activeDeferrals,
+          checkActiveUse: async (target) =>
+            jobsRunning && !cold.includes(path.basename(target))
+              ? "in-use-by-process"
+              : "unused",
+        },
+      );
+
+    await run(true);
+    expect(activeDeferrals.files.size).toBe(0);
+    expect((await run()).fileCleanup.clearedCount).toBe(0);
+    expect(deleteCalls).toHaveLength(0);
+
+    const second = await run();
+    expect(second.fileCleanup.items.map((i) => i.id)).toEqual(cold);
+    expect(second.fileCleanup.skipped["active-check-deferred"]).toBe(100);
+    expect(second.exportDelete.skipped).toMatchObject({
+      "active-check-deferred": 100,
+      "descendant-failed": 1,
+    });
+    expect(deleteCalls.map((c) => c.threadId)).toEqual(cold);
+
+    // The deferred directories are inspected again and cleared after their jobs end.
+    jobsRunning = false;
+    const third = await run();
+    expect(third.fileCleanup.items.map((i) => i.id)).toEqual(ids.slice(0, 4));
+    expect(third.fileCleanup.skipped["active-check-deferred"]).toBeUndefined();
+  }, 30_000);
+
+  it.each([
+    ["process", "recheck-in-use-by-process"],
+    ["mtime", "recheck-recently-modified"],
+  ])("refuses deletion when storage becomes active during export: %s", async (kind, reason) => {
+    const dataDir = await makeTempDir("aa-del-race-");
+    const exportDir = await makeTempDir("aa-del-race-out-");
+    const { file } = await makeStorage(dataDir, "thr_race");
+    let opened = false;
+    const { bb, deleteCalls } = makeHarness([automated("thr_race")], {
+      dataDir,
+      onBeforeGet: (_id, callIndex) => {
+        if (callIndex !== 2) return;
+        if (kind === "process") opened = true;
+        else writeFileSync(file, "changed");
+      },
+    });
+    const report = await runRetention(
+      bb,
+      makeConfig({ enableAutomatedExportDelete: true, exportDir }),
+      {
+        now: NOW,
+        checkActiveUse: async () => (opened ? "in-use-by-process" : "unused"),
+      },
+    );
+    expect(report.exportDelete.skipped[reason]).toBe(1);
+    expect(report.exportDelete).toMatchObject({ exportedCount: 1, deletedCount: 0 });
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it("refuses deletion when the storage path is not a directory it can inspect", async () => {
+    const dataDir = await makeTempDir("aa-del-link-");
+    const exportDir = await makeTempDir("aa-del-link-out-");
+    const outside = await makeTempDir("aa-del-link-target-");
+    await mkdir(path.join(dataDir, "thread-storage"));
+    await symlink(outside, path.join(dataDir, "thread-storage", "thr_link"));
+    const { bb, deleteCalls } = makeHarness([automated("thr_link")], { dataDir });
+    const report = await runRetention(
+      bb,
+      makeConfig({ enableAutomatedExportDelete: true, exportDir }),
+      { now: NOW, checkActiveUse: unused },
+    );
+    expect(report.exportDelete.skipped["not-a-directory"]).toBe(1);
+    expect(deleteCalls).toHaveLength(0);
   });
 });

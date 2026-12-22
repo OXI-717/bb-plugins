@@ -9,12 +9,13 @@ import {
   parseChildMinDepth,
   parseMultiplier,
   parseMaxPerRun,
+  parseGraceMinutes,
   parseOriginPluginIds,
   summarize,
 } from "./runtime.js";
 import { validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS } from "./retention-policy.js";
-import { runRetention } from "./retention.js";
+import { runRetention, type ActiveDeferrals } from "./retention.js";
 import { msUntilNextHour, sleep } from "./upstream-timing.js";
 
 const DEFAULT_AUTOMATED_PLUGINS_JSON = JSON.stringify(
@@ -93,6 +94,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Max archived threads processed per retention pass (1-500)",
       default: "50",
     },
+    activeStorageGraceMinutes: {
+      type: "string",
+      label: "Keep archived thread files modified within (minutes, 1-1440)",
+      default: "15",
+    },
   });
   let installedAt = await bb.storage.kv.get<number>("installed-at");
   if (
@@ -132,6 +138,9 @@ export default async function plugin(bb: BbPluginApi) {
         s.automatedOriginPluginIds ?? DEFAULT_AUTOMATED_PLUGINS_JSON,
       ),
       retentionMaxPerRun: parseMaxPerRun(s.retentionMaxPerRun ?? "50"),
+      activeStorageGraceMinutes: parseGraceMinutes(
+        s.activeStorageGraceMinutes ?? "15",
+      ),
     };
   };
   // No archive operation is registered until legacy protection is persisted.
@@ -177,6 +186,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
+  const activeDeferrals: ActiveDeferrals = { files: new Set(), deletes: new Set() };
   const executeRetention = async (options: {
     dryRun?: boolean;
     limit?: number;
@@ -187,7 +197,7 @@ export default async function plugin(bb: BbPluginApi) {
     running = true;
     try {
       const config = await resolve();
-      const report = await runRetention(bb, config, options);
+      const report = await runRetention(bb, config, { ...options, activeDeferrals });
       await bb.storage.kv.set("last-retention", { at: Date.now(), ...report });
       return report;
     } finally {

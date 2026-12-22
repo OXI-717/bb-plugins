@@ -20,6 +20,7 @@ const baseConfig: RetentionConfig = {
   exportDir: "/tmp/example-exports",
   automatedOriginPluginIds: [...DEFAULT_AUTOMATED_ORIGIN_PLUGINS],
   retentionMaxPerRun: 50,
+  activeStorageGraceMinutes: 15,
 };
 
 function snap(
