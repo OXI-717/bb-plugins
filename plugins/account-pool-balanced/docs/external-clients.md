@@ -12,12 +12,16 @@ bb pool client add orca --output /secure/client.token
 
 The output file is created on the **BB server**, exclusively with mode 0600. Transfer it privately to the client machine. It contains only a pool credential, never a provider login. The base URL is `https://YOUR_BB_SERVER/api/v1/plugins/account-pool-balanced/http`. Verify the BB server is reachable from the client; this command does not expose ports or configure TLS. External credentials survive BB host inventory pruning. Revoke with `bb pool client revoke orca`; subsequent requests are rejected immediately. Already accepted requests can finish.
 
-Pool credentials are for trusted clients belonging to the operator. Their server-side project and purpose binding, account policies and quota rules determine access; this is not a tenant billing or per-client spending isolation system. Use a separate pool for untrusted tenants.
+Pool credentials are for trusted clients belonging to the operator. Their server-side project and purpose binding, account policies and quota rules determine access; this is not a tenant billing or isolation system. Use a separate pool for untrusted tenants.
+
+An operator can [limit what one key may spend](../CLIENT-ACCOUNT-SCOPE.md#limits-of-one-client-key): its simultaneous requests, its requests over 5 and 24 hours, and the share of the account's quota that it must leave for other work.
 
 For an external pilot restricted to specific accounts and a dedicated exit, see
 [server-owned account scope](../CLIENT-ACCOUNT-SCOPE.md). The BB issuance command
 accepts `--account-scope-json`; scope requires a project and survives rotation.
-This is an account allowlist, not a per-client spending budget.
+The scope is an account allowlist, not a spending budget. An operator can later
+[change the accounts](../CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
+while the client keeps its credential.
 
 ### What a credential may use
 

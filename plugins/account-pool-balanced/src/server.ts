@@ -45,6 +45,9 @@ import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerPoolCli } from "./cli.js";
 import { ExternalClients, combinedTokens } from "./external-clients.js";
+import { isLimitedClient } from "./client-limits.js";
+import { assertClientScopeRoutable } from "./client-scope.js";
+import { ClientUsage } from "./client-usage.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
@@ -415,7 +418,9 @@ export function createAccountPoolPlugin(
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
-    const externalClients = new ExternalClients(path.join(secretDir, "external-clients"));
+    const clientUsage = new ClientUsage(db, now);
+    const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
+      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress) });
     await externalClients.tokens.initialize();
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
@@ -489,6 +494,8 @@ export function createAccountPoolPlugin(
       journal,
       affinity: new PoolAffinityStore(db),
       hubTokens: combinedTokens(hubTokens, externalClients.tokens),
+      clientUsage,
+      onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
       isMachineToken: token => hubTokens.validatesCredential(token),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
       getSettings: () => currentSettings,
@@ -883,7 +890,12 @@ export function createAccountPoolPlugin(
     });
     bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
-      async token=>{const caller=await combinedTokens(hubTokens,externalClients.tokens).authenticateContext(token);return caller?.accountScope?null:caller;},
+      async token=>{
+        const tokens=combinedTokens(hubTokens,externalClients.tokens);
+        const caller=await tokens.authenticateContext(token);
+        // A native executor works outside the hub, where neither an account scope nor limits would hold.
+        return caller?.accountScope||isLimitedClient(tokens.clientPolicy(token))?null:caller;
+      },
       event=>nativePollLog.poll(event)),{auth:'none'});
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{
       if(nativeSessions.managed()){

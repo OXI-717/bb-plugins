@@ -42,6 +42,10 @@ privately, never print its contents. Client credentials follow their server-side
 project binding and account policies. Use `--project <project-id>` when creating
 a project-bound client token. See [external clients](../../docs/external-clients.md)
 for standalone startup, process-scoped CLI setup and the separate Devin cloud API.
+`bb pool client limits <name>` and `bb pool client scope <name>` read, and with
+`--change-json` change, the spending limits of one key and the accounts behind it
+without replacing its token. Read
+[client account scope](../../CLIENT-ACCOUNT-SCOPE.md) before writing either.
 
 For VPN-only provider switches, local status-writer requirements, and temporary
 network recovery, see [VPN policy](../../docs/vpn-policy.md). Protected

@@ -52,14 +52,111 @@ purpose restrictions and network checks still apply. An explicit usage
 denial stays authoritative for up to five minutes from observation or until
 replaced. Actual window exhaustion and holds have independent lifetimes.
 
+## Changing the accounts behind an issued key
+
+An operator can point a scoped key at other accounts, at another egress profile, or at
+both. The client keeps its token, project, purpose and limits, so nothing has to be
+handed over again. The commands need the same **manage** grant as above.
+
+1. Bind every account to the egress profile first.
+2. Read `["client","scope","example"]`. The answer is
+   `{ hostId, projectId, purpose, accountScope, revision }`. It never contains the token.
+3. Write `["client","scope","example","--change-json",change]`, where `change` is the
+   JSON string encoding `{ "expected": snapshot, "accountScope": next }`. `next` is a
+   complete scope like the examples in this document.
+4. Read back. If the server reports that the scope changed, look at a fresh snapshot
+   before deciding again. A restart of the pool also makes an older snapshot invalid.
+
+The change is refused, and nothing is written, if an account does not exist, the exact
+profile version is not registered or does not fit the scope mode, or an account is bound
+to another exit. An empty list is refused too: revoke the key to stop it. The scope mode
+itself cannot change, and a key issued without a scope cannot receive one.
+
+The next request with the same token uses the new accounts for model calls, the model
+list and `/v1/subscription`. A request that was admitted under the old accounts and has
+not left yet gets `403 POOL_ACCOUNT_POLICY`. A request already sent may finish. A Codex
+quota exception ends with the change and does not return when the old accounts do. Grant
+it again if it is still wanted. In `client-account-scope` mode an HTTP CONNECT exit still
+needs its own acceptance for each account.
+
+## Limits of one client key
+
+Limits protect the owner's work on a shared account from one issued client. They apply
+only to that client's model requests. Its model list, `/v1/subscription`, token counting
+and control calls stay available. BB threads and other clients are not affected. Any
+external client can have limits, with or without an account scope.
+
+| Limit | Range | Meaning |
+| --- | --- | --- |
+| `maxConcurrentRequests` | 1–16 | Requests running at the same time |
+| `maxRequestsPer5h` | 1–100000 | Requests sent in the last five hours |
+| `maxRequestsPer24h` | 1–1000000 | Requests sent in the last 24 hours |
+| `minAccountRemaining5hPercent` | 1–99 | Share of the account's five-hour quota that must stay unused |
+| `minAccountRemainingWeeklyPercent` | 1–99 | Share of the account's weekly quota that must stay unused |
+
+1. Read `["client","limits","example"]`. The answer is
+   `{ hostId, projectId, purpose, limits, usage, revision }`. `usage` describes this
+   client alone: `activeRequests`, `requestsLast5h` and `requestsLast24h`.
+2. Write `["client","limits","example","--change-json",change]`, where `change` encodes
+   `{ "expected": snapshot, "limits": { "maxConcurrentRequests": 2, "minAccountRemaining5hPercent": 30 } }`.
+   A limit left out keeps its value, and `null` removes it.
+3. Read back. New requests follow the new limits at once.
+
+A new key has no limits. Set them before handing the token over.
+
+| Answer | Code |
+| --- | --- |
+| `429 Client concurrency limit reached.` | `POOL_CLIENT_CONCURRENCY_LIMIT` |
+| `429 Client request limit reached.` with `Retry-After` | `POOL_CLIENT_REQUEST_LIMIT` |
+| `429 Client account quota reserve reached.` | `POOL_CLIENT_QUOTA_RESERVE` |
+| `403 Client limits could not be checked.` | `POOL_CLIENT_POLICY_UNREADABLE` |
+
+The answers name no account, owner, quota share or reset time. Each refusal also writes
+one line to the server log, for example
+`Account Pooler client limit {"hostId":"external_example","provider":"codex","reason":"window_5h"}`.
+The reasons are `concurrency`, `window_5h`, `window_24h`, `account_reserve_5h`,
+`account_reserve_weekly`, `account_quota_unavailable` and `policy_unreadable`.
+
+**Counting.** A request counts once it is sent to a provider, whatever the answer is.
+Retries of the same request inside the pool count once, and a request refused earlier
+does not count. The counts survive a restart. A request occupies its concurrent slot
+until the whole answer has been delivered or the client has disconnected.
+
+**Reserve.** An account serves the client only while a quota reading that is at most ten
+minutes old shows at least the given share left. Readings come from the regular quota
+checks and from the answers to anybody's requests through that account. An account
+without a current reading counts as unavailable to this client. This happens:
+
+- after a window has reset, until the next quota check or answer, normally within minutes;
+- for API-key accounts and for providers that do not report the window. Claude and Codex
+  subscriptions, Z.ai, Kimi and OpenCode Go report both windows, NeuralDeep only the
+  weekly one, and the other providers neither.
+
+The weekly reserve also covers the separate weekly window of the requested Claude model
+family. If the scope has several accounts, the client moves to one that has enough left,
+and its conversation moves with it. A session with an assigned egress moves only to an
+account behind the same exit. The check is repeated right before a request leaves.
+Requests already running may finish and can take the account slightly below the reserve,
+so combine it with `maxConcurrentRequests`. A Codex quota exception does not lift it.
+
+**Failure and removal.** Limits are kept in a private file next to the token. If that file
+is damaged, only this client is refused, until the operator writes all five limits again
+with `null` for the ones not needed. Revoking the key deletes its limits and counts.
+Rotation keeps them. An older plugin version ignores the file, so a downgrade suspends
+the limits.
+
+Native executor endpoints refuse a key with limits, because their sessions do not pass
+through the pool. Do not set limits while a native task of this client is running.
+
 ## Scope enforcement
 
 Only operator issuance supplies this authority. Request bodies, headers, model
 names, client names and affinity cannot grant it. The namespace includes the
 server-owned client identity, project, purpose and scope. Scoped clients never
-write the legacy persisted active-account cursor. Scope changes require revoke
-and new issuance. Rotation and grace credentials preserve scope. Malformed
-stored scope is a load failure, never an unscoped credential.
+write the legacy persisted active-account cursor. Only an operator can
+[change the scope](#changing-the-accounts-behind-an-issued-key) of an issued key.
+Rotation and grace credentials preserve scope. Malformed stored scope is a load
+failure, never an unscoped credential.
 
 Model calls and enumeration use the same selection and final dispatch fence.
 Token revocation is checked synchronously inside the account metadata snapshot
@@ -158,5 +255,4 @@ the pilot scope and no personal fallback. Review and accept final code and
 public checks before installation. Only then authorize issuance into a new
 private server file and a separately authorized minimal client smoke test.
 Installation, network configuration, live key issuance and live inference are
-outside this code preparation change. No Team Access UI or new resource/session
-budget system is included.
+outside this code preparation change. No Team Access UI is included.

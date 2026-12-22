@@ -1,5 +1,8 @@
 import type {cursorUsageDetails} from './provider-budget.js';
+import type { RemainingReading } from "./account-remaining.js";
 import { clientAccountScopeSchema, type ClientAccountScope } from "./client-scope.js";
+import { changeClientLimits, clientLimitsSchema, NO_CLIENT_LIMITS, savedClientLimitsSchema, type ClientLimits, type ClientPolicy } from "./client-limits.js";
+import { clientUsageMigration } from "./client-usage.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -501,8 +504,39 @@ function quotaBinding(token: StoredHubToken) {
   ])).digest("hex");
 }
 
+const scopeChangeSchema = z.object({
+  expected: z.object({
+    hostId: z.string(), projectId: z.string(), purpose: z.literal("autopilot").nullable(),
+    accountScope: clientAccountScopeSchema, revision: z.uuid(),
+  }).strict(),
+  accountScope: clientAccountScopeSchema,
+}).strict();
+
+// Limits belong to the credential and not to its accounts, so a rebind keeps them.
+const limitsRecordSchema = z.object({
+  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: z.uuid(),
+  limits: savedClientLimitsSchema,
+}).strict();
+const limitsChangeSchema = z.object({
+  expected: z.object({
+    hostId: z.string(), projectId: z.string().nullable(), purpose: z.literal("autopilot").nullable(),
+    limits: savedClientLimitsSchema.nullable(), usage: z.unknown().optional(), revision: z.uuid(),
+  }).strict(),
+  limits: clientLimitsSchema,
+}).strict();
+
+function limitsBinding(token: StoredHubToken) {
+  return createHash("sha256").update(JSON.stringify([token.hostId, token.value])).digest("hex");
+}
+
+const isExternalClient = (hostId: string) => hostId.startsWith("external_");
+
 export class HubTokenStore {
   private readonly quotaRecords = new Map<string, z.infer<typeof quotaRecordSchema>>();
+  // Null limits mean a saved policy this process could not read.
+  private readonly limitRecords = new Map<string, { revision: string; limits: ClientLimits | null }>();
+  private readonly scopeRevisions = new Map<string, string>();
   private readonly hostLocks = new Map<string, Promise<void>>();
   private readonly groupLocks = new Map<string, Promise<void>>();
   private readonly tokens = new Map<string, StoredHubToken>();
@@ -539,6 +573,8 @@ export class HubTokenStore {
           if (record.binding === quotaBinding(token)) this.quotaRecords.set(token.hostId, record);
         }
       }
+      if (isExternalClient(token.hostId) && names.includes(path.basename(this.limitsPath(token.hostId))))
+        this.limitRecords.set(token.hostId, await this.readLimits(token));
       this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
     }
   }
@@ -594,6 +630,8 @@ export class HubTokenStore {
       }
       if (issued.length) return issued[0]!.value;
       const value = storedHubTokenSchema.parse({ ...this.create(hostId), ...(projectId === null ? {} : {projectId}), ...(purpose ? {purpose} : {}), ...(accountScope ? {accountScope} : {}) });
+      // A file left by an earlier client of this name must not make the new one unreadable.
+      if (isExternalClient(hostId)) await this.removeLimits(hostId);
       await this.write(hostId, value);
       return value.value;
     }), this.groupLocks);
@@ -622,13 +660,109 @@ export class HubTokenStore {
       const { expected, enabled } = quotaChangeSchema.parse(input);
       if (JSON.stringify(expected) !== JSON.stringify(snapshot)) throw Error("Client policy changed. Read it again.");
       const next = { binding, enabled, revision: randomUUID() };
-      const destination = this.quotaPath(hostId);
-      const temporary = destination + "." + randomUUID() + ".tmp";
-      await fs.writeFile(temporary, JSON.stringify(next), { mode: 0o600, flag: "wx" });
-      await fs.rename(temporary, destination);
+      await this.replaceSidecar(this.quotaPath(hostId), next);
       this.quotaRecords.set(hostId, next);
       return { ...snapshot, enabled, revision: next.revision };
     });
+  }
+
+  /** Point an issued client at other accounts. Its secret, project and limits stay; a quota exception does not. */
+  async clientScopePolicy(hostId: string, input?: unknown, validate?: (scope: ClientAccountScope) => Promise<void>) {
+    await this.initialize();
+    return this.serialized(hostId, async () => {
+      const token = this.read(hostId);
+      if (!token?.accountScope || !token.projectId || token.threadId) throw Error("A scoped external client is required.");
+      const snapshot = {
+        hostId, projectId: token.projectId, purpose: token.purpose ?? null,
+        accountScope: structuredClone(token.accountScope), revision: this.scopeRevision(hostId),
+      };
+      if (input === undefined) return snapshot;
+      const { expected, accountScope } = scopeChangeSchema.parse(input);
+      if (JSON.stringify(expected) !== JSON.stringify(snapshot)) throw Error("Client scope changed. Read it again.");
+      if (!accountScope.accountIds.length) throw Error("Name at least one account. Revoke the client to stop it.");
+      if (accountScope.schema !== snapshot.accountScope.schema) throw Error("Switching the scope mode requires revoke and new issuance.");
+      if (!validate) throw Error("The account scope cannot be verified here.");
+      await validate(accountScope);
+      if (JSON.stringify(accountScope) === JSON.stringify(snapshot.accountScope)) return snapshot;
+      // Approval to pass the quota thresholds was given for the old accounts. Drop it before
+      // the new ones apply, so it neither reaches them nor returns with a later rebind.
+      this.quotaRecords.delete(hostId);
+      await fs.rm(this.quotaPath(hostId), { force: true });
+      await this.write(hostId, { ...token, accountScope });
+      this.scopeRevisions.delete(hostId);
+      return { ...snapshot, accountScope: structuredClone(accountScope), revision: this.scopeRevision(hostId) };
+    });
+  }
+
+  /** Spending limits of an issued client. Reading writes nothing; a client without a file has none. */
+  async clientLimitsPolicy(hostId: string, input?: unknown) {
+    await this.initialize();
+    return this.serialized(hostId, async () => {
+      const token = this.read(hostId);
+      if (!token || !isExternalClient(hostId)) throw Error("An issued external client is required.");
+      // Older project clients keep the project in linked records, beside the one that names the client.
+      const linked = this.readAll().filter(item => item.machineHostId === hostId);
+      const projects = new Set((linked.length ? linked : [token]).map(item => item.projectId ?? null));
+      const record = this.limitRecords.get(hostId) ?? { revision: randomUUID(), limits: NO_CLIENT_LIMITS };
+      const snapshot = {
+        hostId, projectId: projects.size === 1 ? [...projects][0]! : null, purpose: token.purpose ?? null,
+        limits: record.limits, revision: record.revision,
+      };
+      if (input === undefined) {
+        this.limitRecords.set(hostId, record);
+        return snapshot;
+      }
+      const { expected: { usage: _usage, ...expected }, limits: change } = limitsChangeSchema.parse(input);
+      if (JSON.stringify(expected) !== JSON.stringify(snapshot)) throw Error("Client limits changed. Read them again.");
+      const next = { revision: randomUUID(), limits: changeClientLimits(record.limits, change) };
+      await this.replaceSidecar(this.limitsPath(hostId), { binding: limitsBinding(token), ...next });
+      this.limitRecords.set(hostId, next);
+      return { ...snapshot, ...next };
+    });
+  }
+
+  /** Synchronous, so admission and the last check before dispatch both see the limits that hold now. */
+  clientPolicy(presented: string | null): ClientPolicy | undefined {
+    const token = this.dispatchCredential(presented);
+    const hostId = token && (token.machineHostId ?? token.hostId);
+    if (!hostId || !isExternalClient(hostId)) return undefined;
+    const record = this.limitRecords.get(hostId);
+    return { hostId, limits: record ? record.limits : NO_CLIENT_LIMITS };
+  }
+
+  private limitsPath(hostId: string) {
+    return path.join(this.secretsDir, "limits-" + this.tokenDigest(hostId) + ".json");
+  }
+
+  private async readLimits(token: StoredHubToken) {
+    try {
+      const { binding, ...record } = limitsRecordSchema.parse(JSON.parse(await fs.readFile(this.limitsPath(token.hostId), "utf8")));
+      if (binding === limitsBinding(token)) return record;
+    } catch { /* Damaged limits stop this one client. They never lift its limits or stop the pool. */ }
+    return { revision: randomUUID(), limits: null };
+  }
+
+  private async removeLimits(hostId: string) {
+    this.limitRecords.delete(hostId);
+    await fs.rm(this.limitsPath(hostId), { force: true });
+  }
+
+  /** Random and process-local: an operator's earlier copy never matches after a restart or a rebind. */
+  private scopeRevision(hostId: string) {
+    const revision = this.scopeRevisions.get(hostId) ?? randomUUID();
+    this.scopeRevisions.set(hostId, revision);
+    return revision;
+  }
+
+  private async replaceSidecar(destination: string, record: object) {
+    const temporary = destination + "." + randomUUID() + ".tmp";
+    try {
+      await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+      await fs.rename(temporary, destination);
+    } catch (error) {
+      await fs.rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   allowsQuotaException(presented: string | null, scope: ClientAccountScope): boolean {
@@ -684,6 +818,8 @@ export class HubTokenStore {
         ];
       }
       await this.write(hostId, next);
+      const limits = this.limitRecords.get(hostId);
+      if (limits?.limits) await this.replaceSidecar(this.limitsPath(hostId), { binding: limitsBinding(next), ...limits });
       return this.summary(next);
     });
   }
@@ -692,11 +828,12 @@ export class HubTokenStore {
     return (await this.authenticateContext(presented))?.hostId ?? null;
   }
 
-  /** Bind grace credentials to the current issuance and quota authority. */
+  /** Bind grace credentials to the current issuance, quota authority and account scope. */
   catalogRevision(presented: string | null): string | undefined {
     const token = this.dispatchCredential(presented);
     if (!token) return undefined;
-    return this.tokenDigest(JSON.stringify([token.value, this.quotaRecords.get(token.hostId)?.revision]));
+    return this.tokenDigest(JSON.stringify([token.value, this.quotaRecords.get(token.hostId)?.revision,
+      ...(token.accountScope ? [this.scopeRevision(token.hostId)] : [])]));
   }
 
   /** Synchronous dispatch fence, with no await between validation and transport. */
@@ -795,7 +932,9 @@ export class HubTokenStore {
       if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
       this.tokens.delete(hostId);
       this.quotaRecords.delete(hostId);
+      this.scopeRevisions.delete(hostId);
       this.persistedLastUsedAt.delete(hostId);
+      if (isExternalClient(hostId)) await this.removeLimits(hostId);
       if (old?.accountScope) await fs.rm(this.quotaPath(hostId), { force: true });
     });
   }
@@ -1097,6 +1236,24 @@ export class QuotaStore {
     return cached?.observedAt===observedAt ? cached.details : undefined;
   }
 
+  // The latest complete reading of each window, for clients that must leave part of the quota.
+  // The saved row cannot hold them, and the first usage check after a restart brings new ones.
+  private readonly readings = new Map<string, readonly RemainingReading[]>();
+
+  remaining(accountId: string): readonly RemainingReading[] { return this.readings.get(accountId) ?? []; }
+
+  observeRemaining(accountId: string, readings: readonly RemainingReading[], now: number): void {
+    let latest = this.remaining(accountId);
+    for (const reading of readings) {
+      const previous = latest.find(item => item.window === reading.window);
+      // A reading dated ahead comes from before the clock was moved back and must not hide a new one.
+      if (previous && previous.observedAt <= now && (previous.observedAt > reading.observedAt ||
+          previous.observedAt === reading.observedAt && previous.remainingPercent <= reading.remainingPercent)) continue;
+      latest = previous ? latest.map(item => item === previous ? reading : item) : [...latest, reading];
+    }
+    if (latest.length) this.readings.set(accountId, latest);
+  }
+
   put(quota: AccountQuota, cursorDetails?:ReturnType<typeof cursorUsageDetails>): void {
     const value = quotaSchema.parse(quota);
     this.db
@@ -1152,6 +1309,7 @@ export class QuotaStore {
 
   remove(accountId: string): void {
     this.cursorDetails.delete(accountId);
+    this.readings.delete(accountId);
     this.db
       .prepare("DELETE FROM account_quota WHERE account_id = ?")
       .run(accountId);
@@ -1314,4 +1472,5 @@ export const QUOTA_MIGRATIONS = [
     state_json TEXT NOT NULL
   )`,
   codexResetSignalsMigration,
+  clientUsageMigration,
 ];

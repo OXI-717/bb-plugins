@@ -63,6 +63,13 @@ it("reads reset offers with quota windows in one GET and persists only display f
   expect(f.quotas.resetCredits(f.account.id)).toBeNull();
 });
 
+it("records what is left of each window, also of one that nobody has started", async () => {
+  const f = await fixture();
+  await f.refresh(async () => Response.json({ five_hour: { utilization: 0, resets_at: null }, seven_day: { utilization: 40, resets_at: "2030-04-05T12:00:00Z" } }));
+  expect(f.quotas.remaining(f.account.id)).toMatchObject([
+    { window: "fiveHour", remainingPercent: 100, resetAt: null }, { window: "weekly", remainingPercent: 60 }]);
+});
+
 it.each([400, 404, 422])("falls back once on unsupported usage query (HTTP %s)", async (status) => {
   const f = await fixture();
   const urls: string[] = [];
