@@ -5,15 +5,18 @@ import {taskContract,assignmentSchema} from './task-contract.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import { CodedError, errorCode, opReason } from './errors.js';
+import {parseInput, parseJson} from './validation.js';
 import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, type Route } from './contract.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
+const routeFields = Object.keys(routeSchema.shape);
+const tidyFields = ['kind','a','b','vaultId','item','toVaultId','text','expectedId','expectedVersion'];
 const approvalTimeoutMs = 600_000;
 // Intake needs time for copying a credential; no credential is used before submission.
 const intakeTimeoutMs = 600_000;
 // Setup cards change structure, never reveal or use a password: they wait ten minutes.
 const setupTimeoutMs = 600_000;
-export const deliveryContract = defineRpcContract({formReceipt: {input: z.object({threadId:z.string().min(1).max(100),interactionId:z.string().min(1).max(100),visible:z.boolean(),phase:z.enum(['submit-started','submit-failed']).optional(),formRequestId:z.string().uuid().optional()}).strict(),output:z.object({recorded:z.literal(true)})}});
+export const deliveryContract = defineRpcContract({formReceipt: {input: z.object({threadId:z.string().min(1).max(100),interactionId:z.string().min(1).max(100),visible:z.boolean(),phase:z.enum(['submit-started','submit-failed']).optional(),formRequestId:z.string().uuid().optional()}).strict(),output:z.union([z.object({recorded:z.literal(true)}).strict(),z.object({recorded:z.literal(false),status:z.literal('closed')}).strict()])}});
 export default function plugin(bb: BbPluginApi) {
     const settings = bb.settings.define({ routes: { type: 'string', label: 'Project vault routes (JSON)', default: '[]', experimental_multiline: true }, serviceAccountToken: { type: 'string', label: 'Legacy scoped service account token', secret: true, default: '' }, projectServiceAccounts: {type: 'string', label: 'Project and profile service accounts (encrypted JSON)', secret: true, default: '{}'} });
     const rawHost = bb.hosts.experimental_client({ contract });
@@ -42,16 +45,21 @@ export default function plugin(bb: BbPluginApi) {
     bb.background.service('journal-maintenance', {start:signal=>repeat(signal, 3_600_000, journal.maintain)});
     const activeForms=new Map<string,{threadId:string;projectId:string;progress:Progress;visible:boolean}>();
     bb.rpc.register(deliveryContract,{async formReceipt({threadId,interactionId,visible,phase,formRequestId}) {
-        const requests = await bb.sdk.threads.interactions.list({threadId});
-        const interaction=requests.find(r => r.id===interactionId && r.origin?.kind==='plugin' && r.origin.pluginId===bb.pluginId);
-        if (!interaction) throw new Error('This form is not pending for this plugin');
+        // Receipts are diagnostics and often arrive just after the owner answers. A closed form of this
+        // plugin is a normal outcome that records nothing; BB itself refuses a second submission.
+        const closed = {recorded:false as const,status:'closed' as const};
+        const interaction = await bb.sdk.threads.interactions.get({threadId,interactionId});
+        if (interaction.origin?.kind!=='plugin' || interaction.origin.pluginId!==bb.pluginId) throw new Error('This form does not belong to this plugin');
         if(formRequestId) {
             const binding=z.object({formRequestId:z.string().uuid()}).safeParse(interaction.payload?.kind==='plugin'?interaction.payload.data:undefined);
             if(!binding.success || binding.data.formRequestId!==formRequestId) throw new Error('Form request does not match this interaction');
         }
+        if (interaction.status==='resolved' || interaction.status==='interrupted') return closed;
         const thread=await bb.sdk.threads.get({threadId});
         const tracked=formRequestId?activeForms.get(formRequestId):undefined;
-        if(formRequestId && (!tracked || tracked.threadId!==threadId || tracked.projectId!==thread.projectId)) throw new Error('Unknown form request');
+        // The request ID matched this plugin's own form, so an untracked one has already settled here.
+        if(formRequestId && !tracked) return closed;
+        if(tracked && (tracked.threadId!==threadId || tracked.projectId!==thread.projectId)) throw new Error('Unknown form request');
         await journal.recordDisplay({projectId:thread.projectId,threadId},interactionId,visible);
         if(tracked && activeForms.get(formRequestId!)===tracked) {tracked.visible ||= visible;await tracked.progress(undefined,false,tracked.visible?'visible':'mounted',phase==='submit-started'?'started':phase==='submit-failed'?'failed':undefined);}
         return {recorded:true as const};
@@ -81,9 +89,10 @@ export default function plugin(bb: BbPluginApi) {
         try {return await work();}
         catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
     };
+    const configuredRoutes = (raw: string) => parseJson(z.array(routeSchema), raw, 'routes setting', routeFields);
     const accessFor = async (projectId: string, profile: string) => {
         const values = await settings.get();
-        const route = resolveRoute(JSON.parse(values.routes), projectId, profile);
+        const route = resolveRoute(configuredRoutes(values.routes), projectId, profile);
         if (route.tokenSetting === 'projectServiceAccounts') {
             let tokens: Record<string, Record<string, string>>;
             try {tokens = z.record(z.string(), z.record(z.string(), z.string().min(1))).parse(JSON.parse(values.projectServiceAccounts));}
@@ -216,7 +225,7 @@ export default function plugin(bb: BbPluginApi) {
             const route = await credentialTarget(configured, ctx);
             const project = await bb.sdk.projects.get({projectId, signal: ctx.signal});
             if (project.id !== projectId || !project.name?.trim()) throw new Error('Target project could not be verified');
-            const routes = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+            const routes = configuredRoutes((await settings.get()).routes);
             if (routes.some(r => r.projectId === projectId && r.profile === 'default')) throw new Error('Project already has a default route; no changes made');
             const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
             return await journal.run('connect', profile, ctx, async progress => {
@@ -225,22 +234,22 @@ export default function plugin(bb: BbPluginApi) {
                 if (decision.outcome !== 'submitted' || !z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
                 await progress('running', true);
                 const vault = await host.call('provisionVault',{route,projectId,name:project.name},{hostId:credentialHost(route),signal:ctx.signal});
-                const latest = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+                const latest = configuredRoutes((await settings.get()).routes);
                 if (latest.some(r=>r.projectId===projectId && r.profile==='default')) throw new CodedError('routes-changed', 'Routing changed during setup; vault preserved for recovery');
                 const target = routeSchema.parse({projectId,profile:'default',label:project.name,hostId:route.hostId,...ownerHosts(configured,route),vaultId:vault.vaultId,vaultLabel:vault.name,authentication:'desktop',accountId:route.accountId,requireApproval:true,operations:[]});
                 await settings.experimental_set({routes:JSON.stringify([...latest,target])});
-                const saved=resolveRoute(JSON.parse((await settings.get()).routes),projectId);
+                const saved=resolveRoute(configuredRoutes((await settings.get()).routes),projectId);
                 if (saved.vaultId!==vault.vaultId) throw new Error('Saved route differs');
                 return JSON.stringify({configured:true,projectId,vaultId:vault.vaultId});
             }, 'Подключить проект '+project.name);
         } finally {connecting=false;}
     }
-    const targetsSchema = z.array(z.object({projectId:z.string().min(1),existingVaultId:z.string().min(1).optional(),vaultName:z.string().min(1).max(160).optional()}).strict()).min(1).max(50).refine(xs=>new Set(xs.map(x=>x.projectId)).size===xs.length,'Duplicate target projects');
+    const targetsSchema = z.array(z.object({projectId:z.string().min(1),existingVaultId:z.string().min(1).optional(),vaultName:z.string().min(1).max(160).optional()}).strict()).min(1).max(50).refine(xs=>new Set(xs.map(x=>x.projectId)).size===xs.length,'duplicate target projects');
     async function connectMany(raw: string, profile: string, ctx: OperationContext) {
         if (connecting) throw new Error('Project setup is already pending');
         connecting=true;
         try {
-            const targets=targetsSchema.parse(JSON.parse(raw));
+            const targets=parseJson(targetsSchema, raw, '--projects', ['projectId','existingVaultId','vaultName']);
             const {route:configured}=await accessFor(ctx.projectId,profile);
             if(configured.authentication!=='desktop'||!configured.requireApproval)throw new Error('Project setup requires approved desktop access');
             const route=await credentialTarget(configured,ctx);
@@ -249,7 +258,7 @@ export default function plugin(bb: BbPluginApi) {
                 if(project.id!==target.projectId||!project.name?.trim())throw new Error('Target identity differs');
                 return {...target,name:project.name,vault:target.vaultName??project.name};
             }));
-            const routes=z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+            const routes=configuredRoutes((await settings.get()).routes);
             const pending=projects.filter(p=>!routes.some(r=>r.projectId===p.projectId&&r.profile==='default'));
             const rows:{projectId:string;state:'configured'|'already-configured'|'needs-review';vaultId?:string}[]=projects.filter(p=>!pending.includes(p)).map(p=>({projectId:p.projectId,state:'already-configured'}));
             if(!pending.length)return JSON.stringify({projects:rows});
@@ -268,12 +277,12 @@ export default function plugin(bb: BbPluginApi) {
                         const existing=project.existingVaultId??shared.get(project.vault)?.vaultId;
                         const vault=await host.call('provisionVault',{route,projectId:project.projectId,name:project.vault,...(existing?{existingVaultId:existing}:{})},{hostId:credentialHost(route),signal:ctx.signal});
                         if(!shared.has(project.vault))shared.set(project.vault,vault);
-                        const latest=z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+                        const latest=configuredRoutes((await settings.get()).routes);
                         if(latest.some(r=>r.projectId===project.projectId&&r.profile==='default'))throw new CodedError('routes-changed', 'Routing changed during setup');
                         if(ctx.signal?.aborted)throw new Error('Project setup interrupted');
                         const target=routeSchema.parse({projectId:project.projectId,profile:'default',label:project.name,hostId:route.hostId,...ownerHosts(configured,route),vaultId:vault.vaultId,vaultLabel:vault.name,authentication:'desktop',accountId:route.accountId,requireApproval:true,operations:[]});
                         await settings.experimental_set({routes:JSON.stringify([...latest,target])});
-                        if(resolveRoute(JSON.parse((await settings.get()).routes),project.projectId).vaultId!==vault.vaultId)throw new Error('Saved route differs');
+                        if(resolveRoute(configuredRoutes((await settings.get()).routes),project.projectId).vaultId!==vault.vaultId)throw new Error('Saved route differs');
                         rows.push({projectId:project.projectId,state:'configured',vaultId:vault.vaultId});
                     }catch{rows.push({projectId:project.projectId,state:'needs-review'});}
                 }
@@ -281,7 +290,7 @@ export default function plugin(bb: BbPluginApi) {
             },'Подключение хранилищ проектов');
         }finally{connecting=false;}
     }
-    const tokenMapSchema = z.record(z.string(), z.record(z.string(), z.string().min(1)));
+    const storedTokens = (raw: string) => parseJson(z.record(z.string(), z.record(z.string(), z.string().min(1))), raw, 'projectServiceAccounts setting');
     // One owner approval issues, for each listed project, a read-only agent account and a
     // write-capable intake account for a dedicated automation vault. A project's routes become
     // active only after both scopes are proven from the default execution machine; tokens live
@@ -294,7 +303,7 @@ export default function plugin(bb: BbPluginApi) {
         if (error instanceof OperationFailure) return error.code;
         return errorCode(error) ?? 'unclassified';
     };
-    const sessionHostsSchema = z.record(z.string().min(1), z.string().regex(/^\/[^\0]*$/)).refine(x => Object.keys(x).length > 0 && Object.keys(x).length <= 6, 'List one to six machines');
+    const sessionHostsSchema = z.record(z.string().min(1), z.string().regex(/^\/[^\0]*$/)).refine(x => Object.keys(x).length > 0 && Object.keys(x).length <= 6, 'list one to six machines');
     async function automate(projectIds: string[], profile: string, executionHostId: string, sessionHosts: Record<string, string>, ctx: OperationContext, resumeOnly = false, options: {reissue?: boolean; expiresIn?: string} = {}) {
         const {reissue = false, expiresIn} = options;
         if (connecting) throw new Error('Project setup is already pending');
@@ -304,7 +313,7 @@ export default function plugin(bb: BbPluginApi) {
             if (!Object.hasOwn(sessionHosts, executionHostId)) throw new Error('The default execution machine must be one of the session machines');
             const {route: configured} = await accessFor(ctx.projectId, profile);
             if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Automatic access setup requires approved owner desktop access');
-            const routes = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+            const routes = configuredRoutes((await settings.get()).routes);
             const projects = await Promise.all(projectIds.map(async projectId => {
                 const project = await bb.sdk.projects.get({projectId, signal: ctx.signal});
                 if (project.id !== projectId || !project.name?.trim()) throw new Error('Target project could not be verified');
@@ -330,7 +339,7 @@ export default function plugin(bb: BbPluginApi) {
                 // First setup keeps tokens right away (inert without routes) so a fixed later step can
                 // resume without another approval; a reissue must not touch working tokens yet.
                 const saveTokens = async () => {
-                    const stored = tokenMapSchema.parse(JSON.parse((await settings.get()).projectServiceAccounts));
+                    const stored = storedTokens((await settings.get()).projectServiceAccounts);
                     return {...stored, [project.projectId]: {...(stored[project.projectId] ?? {}), ...Object.fromEntries(tokens)}};
                 };
                 if (!reissue) {
@@ -351,14 +360,14 @@ export default function plugin(bb: BbPluginApi) {
                 await host.call('verify', {route: intake, serviceAccountToken: tokens.get('intake')!}, {hostId: executionHostId, signal: ctx.signal});
                 setStage('save-routes');
                 const values = await settings.get();
-                const latest = z.array(routeSchema).parse(JSON.parse(values.routes));
+                const latest = configuredRoutes(values.routes);
                 const own = (r: Route) => r.projectId === project.projectId && (r.profile === 'routine' || r.profile === 'intake');
                 if (!reissue && latest.some(own)) throw new CodedError('routes-changed', 'Routing changed during setup');
                 await settings.experimental_set({routes: JSON.stringify([...latest.filter(r => !own(r)), ...targets]), projectServiceAccounts: JSON.stringify(await saveTokens())});
                 const after = await settings.get();
-                const saved = tokenMapSchema.parse(JSON.parse(after.projectServiceAccounts))[project.projectId] ?? {};
+                const saved = storedTokens(after.projectServiceAccounts)[project.projectId] ?? {};
                 if (project.accounts.some(a => saved[a.profile] !== tokens.get(a.profile))) throw new CodedError('tokens-not-saved', 'Saved service tokens differ');
-                const current = JSON.parse(after.routes);
+                const current = configuredRoutes(after.routes);
                 if (targets.some(t => resolveRoute(current, project.projectId, t.profile).vaultId !== vault.vaultId)) throw new CodedError('routes-not-saved', 'Saved routes differ');
             };
             // An earlier approval may already have produced and saved tokens before a later step failed.
@@ -366,7 +375,7 @@ export default function plugin(bb: BbPluginApi) {
             // Resuming may use only the machines and op paths the owner saw and approved on the card.
             const planKey = (projectId: string) => 'automation-plan:' + encodeURIComponent(projectId);
             const plan = JSON.stringify({executionHostId, sessionHosts: Object.fromEntries(Object.entries(sessionHosts).sort(([a], [b]) => a.localeCompare(b)))});
-            const saved = tokenMapSchema.parse(JSON.parse((await settings.get()).projectServiceAccounts));
+            const saved = storedTokens((await settings.get()).projectServiceAccounts);
             // Saved tokens without a matching approved plan go through the card again; issuance
             // then recovers the backed-up tokens instead of creating new accounts.
             const plans = new Map(await Promise.all(projects.map(async p => [p.projectId, (await bb.storage.kv.get<{plan: string}>(planKey(p.projectId)))?.plan] as const)));
@@ -430,7 +439,7 @@ export default function plugin(bb: BbPluginApi) {
         const {route: configured} = await accessFor(ctx.projectId, profile);
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Vault overview requires approved owner desktop access');
         const revision=(await settings.get()).routes;
-        const routes=z.array(routeSchema).parse(JSON.parse(revision));
+        const routes=configuredRoutes(revision);
         const sameAccount=(r:Route)=>r.authentication==='desktop' && r.accountId===configured.accountId;
         const current=async()=>revision===(await settings.get()).routes &&
             JSON.stringify(resolveRoute(routes,ctx.projectId,profile))===JSON.stringify(configured);
@@ -476,13 +485,13 @@ export default function plugin(bb: BbPluginApi) {
     // Owner-approved structural clean-up in one card: compare two entries by value without showing
     // them, move an entry, archive it (recoverable), or delete an empty vault no route still uses.
     async function tidy(profile: string, rawPlan: string, ctx: OperationContext) {
-        const steps = z.array(tidyStepSchema).min(1).max(20).parse(JSON.parse(rawPlan));
+        const steps = parseJson(z.array(tidyStepSchema).min(1).max(20), rawPlan, '--plan', tidyFields);
         if (connecting) throw new Error('Project setup is already pending');
         connecting = true;
         try {
         const {route: configured} = await accessFor(ctx.projectId, profile);
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Clean-up requires approved owner desktop access');
-        const routes = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+        const routes = configuredRoutes((await settings.get()).routes);
         for (const step of steps) if (step.kind === 'delete-vault' && routes.some(r => r.vaultId === step.vaultId)) throw new CodedError('vault-in-use', 'A route still uses this vault; move its routes first');
         const label = (vaultId: string) => '«' + (routes.find(r => r.vaultId === vaultId)?.vaultLabel ?? vaultId) + '»';
         const describe = (step: z.infer<typeof tidyStepSchema>) => step.kind === 'same' ? 'Сравнить ' + label(step.a.vaultId) + ' / ' + step.a.item + ' и ' + label(step.b.vaultId) + ' / ' + step.b.item + ' по значению (без показа); при различии — остановиться'
@@ -499,7 +508,7 @@ export default function plugin(bb: BbPluginApi) {
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
             // Routes may have changed while the card waited; check again right before acting.
-            const current = z.array(routeSchema).parse(JSON.parse((await settings.get()).routes));
+            const current = configuredRoutes((await settings.get()).routes);
             if (steps.some(step=>step.kind==='note') && JSON.stringify(routes)!==JSON.stringify(current))
                 throw new CodedError('registry-unverified','Routes changed during approval');
             for (const step of steps) if (step.kind === 'delete-vault' && current.some(r => r.vaultId === step.vaultId)) throw new CodedError('vault-in-use', 'A route now uses this vault; nothing was changed');
@@ -539,9 +548,9 @@ export default function plugin(bb: BbPluginApi) {
     // as one item and compares every value; the reference run then replaces imported values in
     // the files with op:// references and moves imported documents to the approved archive.
     async function migrate(profile: string, mode: 'import' | 'reference', rawPlan: string, ctx: OperationContext, rawArchiveDir?: string) {
-        const archiveDir = rawArchiveDir === undefined ? undefined : z.string().regex(/^\/[^\0]*[^/]$/).parse(rawArchiveDir);
+        const archiveDir = rawArchiveDir === undefined ? undefined : parseInput(z.string().regex(/^\/[^\0]*[^/]$/), rawArchiveDir, '--archive-dir');
         if (archiveDir && mode !== 'reference') throw new Error('An archive folder applies to reference mode only');
-        const entries = z.array(z.object({file: z.string().regex(/^\/[^\0]*$/), title: z.string().min(1).max(160), kind: z.enum(['env', 'document']), vaultId: z.string().regex(/^[a-z0-9]{26}$/), vaultLabel: z.string().min(1).max(160)}).strict()).min(1).max(200).parse(JSON.parse(rawPlan));
+        const entries = parseJson(z.array(z.object({file: z.string().regex(/^\/[^\0]*$/), title: z.string().min(1).max(160), kind: z.enum(['env', 'document']), vaultId: z.string().regex(/^[a-z0-9]{26}$/), vaultLabel: z.string().min(1).max(160)}).strict()).min(1).max(200), rawPlan, '--plan', ['file','title','kind','vaultId','vaultLabel']);
         const vaults = [...new Map(entries.map(e => [e.vaultId, e.vaultLabel]))];
         for (const [vaultId] of vaults) {
             const part = entries.filter(e => e.vaultId === vaultId);
@@ -583,7 +592,8 @@ export default function plugin(bb: BbPluginApi) {
         description:'Save through a private BB form. Never supply values in tool arguments. Use public title and field IDs only. For LOGIN use password and optional username, API_CREDENTIAL credential, PASSWORD password, SECURE_NOTE notesPlain. Additional fields need a section ID. Omit category and fields for legacy Login with optional public username.',
         parameters:z.object({title:z.string().min(1).max(160), username:z.string().max(200).optional(), profile:profileParameter,
             category:z.union([planShape.category,z.literal('Login').transform(()=>'LOGIN' as const)]).optional(), fields:planShape.fields.optional()}).strict()
-            .refine(x=>x.category && x.fields ? x.username===undefined && validPlan({category:x.category,fields:x.fields}) : !x.category && !x.fields),
+            .refine(x=>x.category && x.fields ? x.username===undefined && validPlan({category:x.category,fields:x.fields}) : !x.category && !x.fields,
+                {path:['fields'],message:'pass category and fields together, with the primary field of that category and unique IDs; username is only for the legacy Login form'}),
         execute:({title,username,profile,category,fields},ctx)=>toolOutcome(()=>store(title,username??'',profile,ctx,category&&fields?{category,fields}:undefined)),
     });
     async function runConfigured(operation: string, profile: string, ctx: OperationContext) {
@@ -629,7 +639,7 @@ export default function plugin(bb: BbPluginApi) {
         const {route, serviceAccountToken} = await agentAccess(profile, ctx);
         return JSON.stringify(await host.call('listKeys', {route, serviceAccountToken}, {hostId: route.hostId, signal: ctx.signal}));
     }
-    const keysSchema = z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/).refine(x => !x.startsWith('OP_'), 'OP_ variables are reserved'), keyReferenceSchema).refine(x => Object.keys(x).length >= 1 && Object.keys(x).length <= 20, 'Request one to twenty keys');
+    const keysSchema = z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/).refine(x => !x.startsWith('OP_'), 'OP_ variables are reserved'), keyReferenceSchema).refine(x => Object.keys(x).length >= 1 && Object.keys(x).length <= 20, 'request one to twenty keys');
     // The machine and folder of the requesting session, whatever access profile is used.
     async function sessionMachine(ctx: OperationContext) {
         let environment;
@@ -649,7 +659,7 @@ export default function plugin(bb: BbPluginApi) {
         const session = await sessionMachine(ctx);
         await requireHost(session.hostId, 'execution', ctx);
         // Refuse before the card: approving a command that cannot start would read the password for nothing.
-        if (!(await host.call('programAvailable', {program: argv[0], ...(session.cwd ? {cwd: session.cwd} : {})}, {hostId: session.hostId, signal: ctx.signal})).available) throw new CodedError('command-not-found', 'The program ' + argv[0].slice(0, 80) + ' was not found on the session machine; no card was shown and no password was read');
+        if (!(await host.call('programAvailable', {program: argv[0], ...(session.cwd ? {cwd: session.cwd} : {})}, {hostId: session.hostId, signal: ctx.signal})).available) throw new CodedError('command-not-found', 'The program in argv[0] was not found on the session machine; no card was shown and no password was read');
         // The owner must see exactly what receives the password: the full command or nothing.
         const commandLine = argv.map(a => /[\s"'\\]/.test(a) ? JSON.stringify(a) : a).join(' ');
         if (commandLine.length > 1500) throw new CodedError('command-too-long', 'A command with a critical password must fit on the approval card (1500 characters); put longer logic in a reviewed script file');
@@ -717,7 +727,7 @@ export default function plugin(bb: BbPluginApi) {
     bb.agents.registerTool({name: 'oxi_op_inventory', description: 'Ask the owner to approve reading the configured service registry before desktop CLI authorization. Returns only vault metadata. Completion resumes this session through the native BB tool lifecycle.', parameters: z.object({profile: profileParameter, title: z.string().min(1).max(160)}).strict(), execute: ({profile, title}, ctx) => toolOutcome(() => inspectVault('inventory', profile, title, ctx))});
     async function diagnose(projectId:string,profile:string) {
         const values=await settings.get();
-        const route=resolveRoute(JSON.parse(values.routes),projectId,profile);
+        const route=resolveRoute(configuredRoutes(values.routes),projectId,profile);
         const candidates=route.desktopHosts?.map(x=>x.hostId)??[credentialHost(route)];
         const sources=await Promise.all(candidates.map(hostId=>bb.sdk.hosts.get({hostId})));
         const source=sources.find(x=>x.status==='connected')??sources[0];
@@ -755,7 +765,8 @@ export default function plugin(bb: BbPluginApi) {
         let result: {exitCode: number; stdout: string; stderr?: string};
         try {result = {exitCode: 0, stdout: await work()};}
         catch (error) {
-            if (!notify) throw error;
+            // Rejected input starts nothing, so history has no record to point to.
+            if (!notify || errorCode(error) === 'invalid-input') throw error;
             result = {exitCode: 1, stdout: JSON.stringify({completed: false, message: 'Operation failed; inspect oxi-op history before retrying.'})};
         }
         return result;
@@ -768,7 +779,7 @@ export default function plugin(bb: BbPluginApi) {
                     budget:{type:'string',description:'1 for vault access, 2 to include rate limits',required:true}},
                 async run(input,ctx){
                     if (!ctx.projectId || !ctx.threadId) throw new Error('Run from a BB thread');
-                    const budget=z.enum(['1','2']).parse(input.options.budget)==='1'?1:2;
+                    const budget=parseInput(z.enum(['1','2']), input.options.budget, '--budget')==='1'?1:2;
                     const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};
                     const configured=await accessFor(ctx.projectId,input.options.profile);
                     if (configured.route.authentication!=='service-account') throw new Error('Service account required');
@@ -792,15 +803,15 @@ export default function plugin(bb: BbPluginApi) {
                 },
             }),
             diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile))};}}),
-            automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=sessionHostsSchema.parse(JSON.parse(input.options['session-hosts']));const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/).parse(input.options['expires-in'])}));}}),
+            automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=parseJson(sessionHostsSchema, input.options['session-hosts'], '--session-hosts');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:parseInput(z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/), input.options['expires-in'], '--expires-in')}));}}),
             keys:cliCommand({summary:'List agent key titles and field names for this project; never values',options:{profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await listAgentKeys(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
-            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=z.array(z.string()).min(1).max(200).parse(JSON.parse(input.options.argv));const keys=keysSchema.parse(JSON.parse(input.options.keys));const seconds=z.coerce.number().int().min(1).max(600).parse(input.options.timeout);const result=JSON.parse(await execAgentCommand(argv,keys,input.options.profile,seconds,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal}));return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
+            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const result=JSON.parse(await execAgentCommand(argv,keys,input.options.profile,seconds,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal}));return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
             selftest:cliCommand({summary:'Prove agent keys of this session project end to end on listed machines with one synthetic key; never opens a form',options:{hosts:{type:'string',description:'Comma-separated machine IDs from the agent route',required:true}},async run(input,ctx){
                 if(!ctx.projectId)throw new Error('Run in a BB project');
                 const projectId=ctx.projectId;
-                const values=await settings.get();const routes=JSON.parse(values.routes);
+                const values=await settings.get();const routes=configuredRoutes(values.routes);
                 const reader=resolveRoute(routes,projectId,'routine');const intake=resolveRoute(routes,projectId,'intake');
-                const tokens=tokenMapSchema.parse(JSON.parse(values.projectServiceAccounts))[projectId]??{};
+                const tokens=storedTokens(values.projectServiceAccounts)[projectId]??{};
                 if(!tokens.routine||!tokens.intake||!reader.allowAgentCommands||!reader.sessionHosts)throw new Error('Agent access is not configured for this project');
                 const hosts=input.options.hosts.split(',').map(x=>x.trim()).filter(Boolean);
                 if(!hosts.length||hosts.some(h=>!Object.hasOwn(reader.sessionHosts!,h)))throw new Error('List machines from the agent route');
@@ -828,7 +839,7 @@ export default function plugin(bb: BbPluginApi) {
             overview:cliCommand({summary:'Approve a metadata-only map of service vaults; prints it after approval',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},registry:{type:'string',description:'Service registry item title in the setup vault'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>overview(input.options.profile,input.options.registry,context));}}),
             doctor:cliCommand({summary:'Check vault structure against the Oxi Op scheme after one approval; prints findings first',options:{profile:{type:'string',description:'Owner desktop setup profile',required:true},registry:{type:'string',description:'Service registry item title in the setup vault'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const result=await interactiveCli({projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal},false,()=>overview(input.options.profile,input.options.registry,{projectId:ctx.projectId!,threadId:ctx.threadId!,signal:ctx.signal}));if(result.stdout.startsWith('{')){const report=JSON.parse(result.stdout);result.stdout=JSON.stringify({ok:report.findings.length===0&&report.complete,findings:report.findings,complete:report.complete});}return result;}}),
             tidy:cliCommand({summary:'Approve an ordered clean-up plan: compare by value, move, archive, delete empty unused vaults',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},plan:{type:'string',description:'JSON array of steps (same, move, archive, delete-vault)',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>tidy(input.options.profile,input.options.plan,context));}}),
-            migrate:cliCommand({summary:'Approve importing local secret files into vaults, or replacing imported values with op:// references',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},mode:{type:'string',description:'import or reference',required:true},plan:{type:'string',description:'JSON array of {file, title, kind: env|document, vaultId, vaultLabel}',required:true},'archive-dir':{type:'string',description:'Reference mode: absolute folder that receives imported key files (never deleted); without it they stay in place'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const mode=z.enum(['import','reference']).parse(input.options.mode);const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>migrate(input.options.profile,mode,input.options.plan,context,input.options['archive-dir']));}}),
+            migrate:cliCommand({summary:'Approve importing local secret files into vaults, or replacing imported values with op:// references',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},mode:{type:'string',description:'import or reference',required:true},plan:{type:'string',description:'JSON array of {file, title, kind: env|document, vaultId, vaultLabel}',required:true},'archive-dir':{type:'string',description:'Reference mode: absolute folder that receives imported key files (never deleted); without it they stay in place'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const mode=parseInput(z.enum(['import','reference']), input.options.mode, '--mode');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>migrate(input.options.profile,mode,input.options.plan,context,input.options['archive-dir']));}}),
             'connect-many':cliCommand({summary:'Approve a bounded explicit list of project vault connections',options:{notify:notifyOption,projects:{type:'string',description:'JSON array of projectId and optional exact existingVaultId',required:true},profile:{type:'string',description:'Existing owner desktop setup profile',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectMany(input.options.projects,input.options.profile,context));}}),
             connect: cliCommand({summary:'Approve creating a dedicated vault and default project route',options:{notify:notifyOption,project:{type:'string',description:'Exact target BB project ID',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectProject(input.options.project,input.options.profile,context));}}),
             'display-status':cliCommand({summary:'Read form rendering receipts for this session; never contacts 1Password',async run(_,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:JSON.stringify(await journal.displayStatus({projectId:ctx.projectId,threadId:ctx.threadId}))};}}),
