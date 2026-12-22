@@ -241,7 +241,7 @@ generates one, so every response and rejection stays attributable.
   allowed checks slower than 1 second.
 
 Registry: at most 32 executors, 128 leases, 256 events retained for 14 days.
-Reserved slots that no priority thread holds yet keep their places among the 128
+Reserved slots that priority threads can still take keep their places among the 128
 leases, up to 64, so a full queue of ordinary waiters cannot turn such a thread away.
 Metadata serialization is bounded independently of request history. No additional
 scheduler, account policy toggle or model request is introduced.
@@ -289,8 +289,10 @@ still gets one session per account, and Guard still decides about its host. The
 catalog slot is outside the reserve.
 
 An account keeps 0 to 23 slots for at most 32 threads, always leaves at least one
-slot to ordinary tasks, and needs a listed thread for a reserve above zero. Open
-**Приоритетные треды** in the account settings, or use the CLI as an operator:
+slot to ordinary tasks, and needs a listed thread for a reserve above zero. Because
+a thread gets one session, slots beyond the number of listed threads stay idle; the
+settings page points that out. Open **Приоритетные треды** in the account settings,
+or use the CLI as an operator:
 
 ```sh
 bb pool native reserve subscription-one

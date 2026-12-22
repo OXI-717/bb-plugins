@@ -632,13 +632,13 @@ export class NativeSessions {
     if(!reserved||active.length>=total||this.isPriority(lease))return {active:active.length,capacity:total};
     return {active:active.filter(l=>!this.isPriority(l)).length,capacity:total-reserved};
   }
-  /** Places in the lease table kept for reserved slots that no priority thread
-   * holds yet: a full queue of ordinary waiters must not turn such a thread away. */
+  /** Places in the lease table kept for reserved slots that priority threads can
+   * still claim, one per thread: a full queue of ordinary waiters must not turn them away. */
   private unclaimedReserve(){
     let places=0;
-    for(const accountId of this.reserve.keys()){
+    for(const [accountId,{priorityThreadIds}] of this.reserve){
       const claimed=this.state.leases.filter(l=>l.executor.accountId===accountId&&this.isPriority(l)).length;
-      places+=Math.max(0,this.reservedSlots(accountId)-claimed);
+      places+=Math.max(0,Math.min(this.reservedSlots(accountId),priorityThreadIds.length)-claimed);
     }
     return Math.min(places,MAX_LEASES/2);
   }

@@ -373,6 +373,13 @@ describe('admission with a reserve',()=>{
     await expect(target.start(PRIORITY[6]!)).rejects.toThrow('native-queue-full');
   });
 
+  it('keeps no more places in the lease table than the listed threads can take',async()=>{
+    const target=await fixture({capacity:24,reserved:6,priority:PRIORITY.slice(0,2)});
+    await target.fill(126);
+    await expect(target.start('thread-ordinary-last')).rejects.toThrow('native-queue-full');
+    for(const id of PRIORITY.slice(0,2))expect((await target.start(id)).state).toBe('active');
+  });
+
   it('never leaves ordinary threads without room in the lease table, however large the reserves are',async()=>{
     const target=await fixture({capacity:24,reserved:23,priority:PRIORITY});
     for(let index=0;index<8;index++){

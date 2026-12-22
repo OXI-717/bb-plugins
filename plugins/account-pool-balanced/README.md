@@ -295,14 +295,15 @@ Pooler requires explicit client attribution for `native.leaseDetail`,
 Plugin callers and `management.call` cannot invoke these methods.
 
 The CLI still requires an operator grant for manual attestation, executor
-configuration, the priority reserve and the full status snapshot. Existing read-only summaries
-and verified stop checks remain available. Egress declarations, proxy
-registration, prepared-native unlock and external credentials retain their
-existing controls.
+configuration, the priority reserve and the full status snapshot. Existing
+read-only summaries and verified stop checks remain available. Egress
+declarations, proxy registration, prepared-native unlock and external
+credentials retain their existing controls.
 
 Emergency releases, caller edits and reserve changes are logged with bounded
-metadata and recorded in `managementAudit` in the operator's `bb pool native status --json`
-snapshot. The trail holds up to 64 entries for 14 days within 96 KiB.
+metadata and recorded in `managementAudit` in the operator's
+`bb pool native status --json` snapshot. The trail holds up to 64 entries for
+14 days within 96 KiB.
 `origin` identifies the access path: `bb-client`, or `operator-cli` for a reserve
 changed with `bb pool native reserve`. Application refusals are
 logged with their reason code. A failed trail write leaves the stored action

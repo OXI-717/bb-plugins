@@ -86,6 +86,8 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
   const moved = stored ? stored.reservedSlots !== draft.reservedSlots : false;
   const changed = moved || added.length + removed.length > 0;
   const needsThread = draft.reservedSlots > 0 && draft.priorityThreadIds.length === 0;
+  // The pool admits one session of a thread per account, so nobody could use the rest.
+  const idle = !needsThread && draft.reservedSlots > draft.priorityThreadIds.length;
   const add = () => {
     const value = entry.trim();
     const error = callerEntryError(value, draft.priorityThreadIds, NATIVE_MAX_PRIORITY_THREADS);
@@ -140,6 +142,7 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
                       : draft.reservedSlots === 0 ? 'Ничего не держим. Треды из списка только идут первыми в очереди.'
                         : `Остальным доступно не больше ${stored.maxConcurrentSessions - draft.reservedSlots} из ${stored.maxConcurrentSessions}.`
                   }</p>
+                  {idle ? <p className="pool-settings-help">Сеансов больше, чем тредов в списке. У треда один сеанс на аккаунт, поэтому лишние будут простаивать.</p> : null}
                 </div>
                 <div role="group" aria-label="Треды" className="grid min-w-0 gap-1.5">
                   <p className="text-sm font-medium">Треды</p>

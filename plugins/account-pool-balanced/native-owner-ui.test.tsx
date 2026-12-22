@@ -250,6 +250,12 @@ describe('keeping sessions free for priority threads', () => {
     add(form, 'thread-priority-2');
     expect(form.queryByText('Чтобы держать сеансы свободными, добавьте хотя бы один тред.')).toBeNull();
     expect(form.getByText('Остальным доступно не больше 18 из 24.')).toBeTruthy();
+    // A thread gets one session per account: two threads never fill six.
+    const idle = 'Сеансов больше, чем тредов в списке. У треда один сеанс на аккаунт, поэтому лишние будут простаивать.';
+    expect(form.getByText(idle)).toBeTruthy();
+    choose(form, 2);
+    expect(form.queryByText(idle)).toBeNull();
+    choose(form, 6);
     const pending = within(form.getByRole('status', {name: 'Несохранённые изменения'}));
     expect(pending.getByText('Держать свободными: было 0, станет 6')).toBeTruthy();
     expect(pending.getByText('Добавлено: thread-priority-1, thread-priority-2')).toBeTruthy();
