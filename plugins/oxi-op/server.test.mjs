@@ -486,7 +486,7 @@ function setup(t, overrides = {}, callHost, send, listInteractions = async () =>
     pluginId: 'oxi-op', settings: {routes: JSON.stringify([{...route, ...overrides}])},
     sdk: {
       projects: {get: async ({projectId}) => ({id: projectId, name: 'Example workspace'})},
-      threads: {get: async ({threadId}) => ({id: threadId, projectId: route.projectId, title: 'Example session'}), send: send ?? (async () => ({delivery: 'sent'})), interactions: {list: listInteractions}},
+      threads: {get: async ({threadId}) => ({id: threadId, projectId: route.projectId, title: 'Example session'}), send: send ?? (async () => ({delivery: 'sent'})), interactions: {get: async ({interactionId}) => {const found = (await listInteractions()).find(x => x.id === interactionId); if (!found) throw new Error('Pending interaction not found'); return {status: 'pending', ...found};}}},
       hosts: {get: async ({hostId}) => ({id: hostId, name: 'Example machine', status: typeof hostStatus === 'function' ? hostStatus(hostId) : hostStatus})},
     },
     experimental_callHostRpc: callHost ?? (({method}) => method === 'store'
@@ -1396,7 +1396,10 @@ test('a one-off critical command needs the owner card, reads on the owner Mac an
  assert.deepEqual(calls.map(c=>[c.method,c.hostId]),[['programAvailable','linux-server'],['resolveKeys','mac-max'],['execResolved','linux-server']]);
  assert.equal(calls[2].input.cwd,'/work/example');
  const missing=JSON.parse(await h.behavior.callAgentTool('oxi_op_exec',{argv:['missing-program'],keys:{K:{item:'a',field:'b'}},profile:'default'},context));
- assert.equal(missing.code,'command-not-found');assert.equal(h.inspection.pendingInteractions.length,0,'no card for a program that cannot start');
+ assert.equal(missing.code,'command-not-found');
+ const cli=await h.behavior.runCli(['exec','--profile','default','--argv','["missing-program"]','--keys','{"K":{"item":"a","field":"b"}}'],context);
+ assert.equal(cli.exitCode,1);assert(cli.stderr.includes('[command-not-found]'));assert(!cli.stderr.includes('missing-program'));
+ assert.equal(h.inspection.pendingInteractions.length,0,'no card for a program that cannot start');
  assert(!(await h.behavior.runCli(['history'],context)).stdout.includes('synthetic-root-password'));
  const cancelled=h.behavior.callAgentTool('oxi_op_exec',{argv:['true'],keys:{K:{item:'a',field:'b'}},profile:'default'},context);await setImmediate();await setImmediate();
  h.behavior.cancelInteraction(h.inspection.pendingInteractions[0].id);await cancelled;
@@ -1742,4 +1745,130 @@ test('private service health respects approval without notifications',async t=>{
   assert.equal(h.inspection.experimental_hostRpcCalls.length,approve?1:0);
   assert.equal(sent,0);
  }
+});
+
+function formHost(t) {
+  const known = new Map();
+  let h;
+  h = setup(t, {}, undefined, undefined, async () => {
+    for (const form of h.inspection.pendingInteractions)
+      known.set(form.id, {id:form.id, status:'pending', origin:{kind:'plugin',pluginId:'oxi-op'}, payload:{kind:'plugin',data:form.payload}});
+    return [...known.values()];
+  });
+  const receipt = (form, extra = {}) => h.behavior.callRpc('formReceipt', {threadId:context.threadId, interactionId:form.id,
+    formRequestId:form.payload.formRequestId, visible:true, ...extra});
+  const history = async () => JSON.parse((await h.behavior.runCli(['history'],context)).stdout);
+  const displayed = async () => JSON.parse((await h.behavior.runCli(['display-status'],context)).stdout);
+  return {h, known, receipt, history, displayed};
+}
+const closedReceipt = {recorded:false, status:'closed'};
+
+test('a receipt for a closed form reports its status and changes nothing', async t => {
+  for (const [status, close] of [['resolved','submitInteraction'],['interrupted','cancelInteraction']]) {
+    const {h, known, receipt, history, displayed} = formHost(t);
+    const pending = h.behavior.callAgentTool('oxi_op_run', {operation:'example-operation'}, context);
+    await setImmediate();
+    const form = h.inspection.pendingInteractions[0];
+    assert.deepEqual(await receipt(form, {visible:false}), {recorded:true});
+    h.behavior[close](form.id, {approved:true});
+    await pending;
+    const before = [await history(), await displayed()];
+    const calls = h.inspection.experimental_hostRpcCalls.length;
+    // The plugin has settled the form; BB may still report the previous status for a moment.
+    for (const seen of ['pending', 'resolving', status]) {
+      known.get(form.id).status = seen;
+      for (const phase of [undefined, 'submit-started', 'submit-failed'])
+        assert.deepEqual(await receipt(form, phase ? {phase} : {}), closedReceipt);
+    }
+    // Forms without a request ID, such as the display test, rely on the BB status alone.
+    assert.deepEqual(await receipt(form, {formRequestId:undefined}), closedReceipt);
+    assert.deepEqual([await history(), await displayed()], before);
+    assert.equal(h.inspection.experimental_hostRpcCalls.length, calls);
+    await assert.rejects(receipt(form, {formRequestId:'00000000-0000-4000-8000-000000000000'}));
+    known.get(form.id).origin.pluginId = 'another-plugin';
+    await assert.rejects(receipt(form));
+    await assert.rejects(receipt({...form, id:'unknown-form'}));
+  }
+});
+
+test('a closed form cannot be submitted or applied again', async t => {
+  const {h, known, receipt, history} = formHost(t);
+  const pending = h.behavior.callAgentTool('oxi_op_store', {title:'Example'}, context);
+  await setImmediate();
+  const form = h.inspection.pendingInteractions[0];
+  await receipt(form);
+  h.behavior.submitInteraction(form.id, {password:'synthetic-sensitive-value'});
+  await pending;
+  known.get(form.id).status = 'resolved';
+  const before = await history();
+  assert.throws(() => h.behavior.submitInteraction(form.id, {password:'synthetic-second-value'}));
+  assert.deepEqual(await receipt(form, {phase:'submit-started'}), closedReceipt);
+  await assert.rejects(receipt(form, {password:'synthetic-second-value'}));
+  assert.deepEqual(await history(), before);
+  assert.equal(h.inspection.experimental_hostRpcCalls.filter(x => x.method === 'store').length, 1);
+});
+
+const refusal = async (h, argv) => {
+  const {exitCode, stdout, stderr} = await h.behavior.runCli(argv, context);
+  assert.equal(exitCode, 1);
+  assert.equal(stdout, '');
+  return stderr;
+};
+test('input errors name the field and never repeat what was supplied', async t => {
+  const secret = 'synthetic-sensitive-value';
+  const exec = {argv:'["true"]', keys:'{"K":{"item":"a","field":"b"}}', timeout:'5'};
+  const command = (name, options) => [name, ...Object.entries(options).flatMap(([key, value]) => ['--' + key, value])];
+  const cases = [
+    [command('exec', {...exec, timeout:'900'}), '--timeout must be at most 600'],
+    [command('exec', {...exec, timeout:secret}), '--timeout must be a number'],
+    [command('exec', {...exec, argv:secret}), '--argv must be valid JSON'],
+    [command('exec', {...exec, argv:'["' + secret + '" ' + secret}), '--argv must be valid JSON'],
+    [command('exec', {...exec, argv:'[]'}), '--argv must have at least 1 item'],
+    [command('exec', {...exec, argv:JSON.stringify([secret, {[secret]:secret}])}), '--argv[1] must be a string'],
+    [command('exec', {...exec, keys:secret}), '--keys must be valid JSON'],
+    [command('exec', {...exec, keys:JSON.stringify({['K=' + secret]:{item:'a',field:'b'}})}), '--keys.* is not an accepted name'],
+    [command('exec', {...exec, keys:'{"OP_TOKEN":{"item":"a","field":"b"}}'}), '--keys.*: OP_ variables are reserved'],
+    [command('exec', {...exec, keys:JSON.stringify({K:{item:'a/' + secret,field:'b'}})}), '--keys.*.item has an invalid format'],
+    [command('exec', {...exec, keys:JSON.stringify({K:{item:secret.repeat(9),field:'b'}})}), '--keys.*.item must have at most 160 characters'],
+    [command('exec', {...exec, keys:JSON.stringify({K:{item:'a',field:'b',[secret]:secret}})}), '--keys.* has an unknown field'],
+    [command('exec', {...exec, keys:'{}'}), '--keys: request one to twenty keys'],
+    [command('service-health', {budget:secret}), '--budget must be one of: 1, 2'],
+    [command('tidy', {profile:'default', plan:JSON.stringify([{kind:secret}])}), '--plan[0].kind has an unsupported value'],
+    [command('tidy', {profile:'default', plan:'[{"kind":"same","b":{}}]'}), '--plan[0].a must be an object'],
+    [command('tidy', {profile:'default', plan:secret}), '--plan must be valid JSON'],
+    [[...command('tidy', {profile:'default', plan:secret}), '--notify'], '--plan must be valid JSON'],
+    [command('migrate', {profile:'default', mode:secret, plan:'[]'}), '--mode must be one of: import, reference'],
+    [command('migrate', {profile:'default', mode:'import', plan:JSON.stringify([{file:secret}])}), '--plan[0].file has an invalid format'],
+    [command('migrate', {profile:'default', mode:'reference', plan:'[]', 'archive-dir':secret}), '--archive-dir has an invalid format'],
+    [command('connect-many', {profile:'default', projects:JSON.stringify([{projectId:'p',[secret]:1}])}), '--projects[0] has an unknown field'],
+    [command('automate', {profile:'default', projects:'p', host:'h', 'session-hosts':JSON.stringify({[secret]:secret})}), '--session-hosts.* has an invalid format'],
+    [command('automate', {profile:'default', projects:'p', host:'h', 'session-hosts':'{"h":"/op"}', 'expires-in':secret}), '--expires-in has an invalid format'],
+  ];
+  const h = setup(t);
+  for (const [argv, expected] of cases) {
+    const text = await refusal(h, argv);
+    assert(text.includes('[invalid-input] ' + expected), argv[0] + ': ' + expected + ' missing from ' + text);
+    assert(!text.includes(secret) && !text.includes('synthetic'), argv[0] + ': value repeated');
+    assert(!text.includes('"code"'), argv[0] + ': raw validator output');
+    assert(text.length < 160 && !text.includes('\n'), argv[0] + ': long text');
+  }
+  assert.equal(h.inspection.pendingInteractions.length, 0);
+  assert.equal(h.inspection.experimental_hostRpcCalls.length, 0);
+  assert(!JSON.stringify(h.inspection.logEntries).includes('synthetic'));
+});
+
+test('damaged settings never quote stored tokens', async t => {
+  const secret = 'synthetic-sensitive-value';
+  for (const projectServiceAccounts of [secret, JSON.stringify({[route.projectId]:{routine:'',[secret]:7}})]) {
+    const h = setup(t);
+    await h.behavior.setSettings({projectServiceAccounts});
+    const text = await refusal(h, ['selftest','--hosts','example-host']);
+    assert(!text.includes('synthetic'), text);
+    assert(!text.includes('"code"'), text);
+  }
+  const h = setup(t);
+  await h.behavior.setSettings({routes:secret});
+  const text = await refusal(h, ['status']);
+  assert(text.includes('routes setting must be valid JSON'), text);
+  assert(!text.includes('synthetic'), text);
 });
