@@ -149,6 +149,17 @@ test('no general HTTP endpoint can forward a remote write',async()=>{
   assert.deepEqual(h.calls,[]);
  }finally{await h.dispose();}
 });
+test('the read proxy still refuses provider CLI and machine management routes of a remote machine',async()=>{
+ const h=harness();try{
+  h.remotes[0].permissions=['list','read','send','stop','spawn','archive'];h.config.servers=JSON.stringify(h.remotes);
+  const routes=['provider-clis/status','provider-clis/status?refresh=true','provider-clis/install-jobs','provider-clis/install-jobs/job_one','enrollment-command','retry-update'];
+  for(const [method,route] of [...routes.map(route=>['GET',route]),['HEAD','provider-clis/status'],['POST','provider-clis/install'],['POST','provider-clis/install-jobs']]){
+   const response=await h.request('/proxy',{serverId:'alpha',method,path:`/api/v1/hosts/host_alpha/${route}`,body:method==='POST'?'{}':null});
+   assert.equal(response.status,403,`${method} ${route}`);assert.equal((await response.json()).error.code,'federation_scope');
+  }
+  assert.deepEqual(h.calls,[]);
+ }finally{await h.dispose();}
+});
 test('fresh list is never stale and a newly visible thread can be subscribed',async()=>{
  const h=harness();try{
   const envelope={serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap',body:null};const first=await(await h.request('/proxy',envelope)).json();h.next();const next=await(await h.request('/proxy',envelope)).json();assert.notEqual(first.projects[0].threads[0].title,next.projects[0].threads[0].title);
