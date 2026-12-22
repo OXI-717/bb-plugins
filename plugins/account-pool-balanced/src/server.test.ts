@@ -9464,6 +9464,33 @@ describe('server-owned account egress dispatch',()=>{
     clock+=30*60*1000+1; await send(fixture.key);
     expect(routed).toHaveBeenCalledTimes(2); expect(direct).not.toHaveBeenCalled();
   });
+  it('logs why an assigned egress failed once, without addresses, secrets or a changed response',async()=>{
+    const direct=vi.fn(async()=>Response.json({direct:true}));
+    const fixture=await createFixture({upstreamUrl:'https://model.example',apiKey:'fixture-a',options:{fetch:direct}});
+    fixture.host.harness.sdk.stub('system.config',async()=>({primaryHostId:'host-one'}));
+    const rpc=fixture.host.harness.behavior.callRpc;
+    await rpc('egress.configure',routeProfile);
+    await rpc('egress.bind',{accountId:fixture.account.id,ref:{id:'exit-one',version:1}});
+    direct.mockClear();
+    const routed=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>{
+      throw new TypeError('fetch failed http://127.0.0.1:19081/private-value',{cause:Object.assign(new Error('private-value'),{code:'ECONNRESET'})});
+    });
+    const response=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),
+      body:JSON.stringify({model:'claude-supported-fixture',messages:[]})});
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-bb-pool-error')).toBe('POOL_EGRESS_UNAVAILABLE');
+    expect(await response.json()).toMatchObject({error:{message:'[POOL_EGRESS_UNAVAILABLE] Assigned account egress unavailable; no fallback or replay.'}});
+    const entries=fixture.host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry));
+    const lines=entries.filter(line=>line.includes('Account Pooler egress unavailable'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('"level":"warn"');
+    const line=lines[0]!.replaceAll('\\','');
+    for(const field of ['"provider":"claude"','"operation":"model"','"requestId":"','"reason":"upstream_request_failed"',
+      '"phase":"egress_headers"','"elapsedMs":','"errorCode":"ECONNRESET"','"errorCategory":"socket"'])expect(line).toContain(field);
+    expect(entries.join('\n')).not.toMatch(/private-value|19081/);
+    expect(routed).toHaveBeenCalledOnce();
+    expect(direct).not.toHaveBeenCalled();
+  });
   it('binds model and usage after account selection, ignores client profile headers, and never replays 429',async()=>{
     const direct=vi.fn(async()=>Response.json({direct:true}));
     const fixture=await createFixture({upstreamUrl:'https://model.example',source:'import',options:{fetch:direct,importCredentials:async()=>importedCredentials(),usageUrl:'https://usage.example'}});
@@ -10274,6 +10301,12 @@ describe('catalog admission', () => {
     const blocked=await send(machine);
     expect(blocked.status).toBe(403);
     expect(blocked.headers.get('x-bb-pool-error')).toBe('POOL_PROJECT_RESTRICTED');
+    if(provider==='codex'){
+      const restricted=f.host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).filter(line=>line.includes('project restricted'));
+      expect(restricted).toHaveLength(1);
+      expect(restricted[0]).toContain('"level":"info"');
+      expect(restricted[0]!.replaceAll('\\','')).toContain('"failure":"project-restricted"');
+    }
     expect(await statusOf(send(await catalogKey(f,id,name,'project-one')))).toBe(200);
     const expected=provider==='codex'?'GET /models?client_version=1.2.3':'GET /models';
     expect(calls).toEqual([expected,expected]);

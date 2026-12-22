@@ -84,6 +84,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const authority:ClientAccountScope={...scope(ids??[allowed.id]),...(proxyScope?{schema:'bb-account-pool/client-proxy-scope/1' as const}:{})};const token=await tokens.forIssuedClient('external_fixture','project',undefined,authority);
   const legacy=await tokens.forIssuedClient('external_fixture_legacy','project');
   const egressErrors = vi.fn();
+  const egressUnavailable = vi.fn();
   const diagnostics = vi.fn();
   const enrolled = vi.fn(async (_id: string) => true);
   let status=200;
@@ -115,13 +116,13 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
     isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
     quotaRouteMatches:()=>true,
-    accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
+    accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,onEgressUnavailable:egressUnavailable,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
 }
 
@@ -689,6 +690,30 @@ it('proxy scope refuses proxy transport failure without replay',async()=>{
   f.transport.mockRejectedValueOnce(new EgressUnavailable());
   expect((await f.request()).status).toBe(503);
   expect(f.transport).toHaveBeenCalledTimes(1);expect(f.seen).toEqual([]);expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it('reports why an assigned egress failed without changing the client response',async()=>{
+  const f=await fixture('codex',undefined,true);
+  f.transport.mockRejectedValueOnce(new EgressUnavailable('proxy_connect_failed',{phase:'egress_connect',elapsedMs:41.6,
+    cause:Object.assign(new Error('http://user:private-value@proxy.example:8080/'),{code:'ECONNREFUSED',address:'192.0.2.9'})}))
+    .mockRejectedValueOnce(new EgressUnavailable());
+  const reply=await f.request();
+  expect(reply.status).toBe(503);
+  expect(JSON.parse(reply.text)).toEqual({error:{type:'api_error',code:'POOL_EGRESS_UNAVAILABLE',
+    message:'[POOL_EGRESS_UNAVAILABLE] Assigned account egress unavailable; no fallback or replay.'}});
+  expect(f.egressUnavailable).toHaveBeenCalledExactlyOnceWith({provider:'codex',operation:'model',requestId:expect.any(String),
+    requestMs:expect.any(Number),reason:'proxy_connect_failed',phase:'egress_connect',elapsedMs:42,errorCode:'ECONNREFUSED',errorCategory:'connect'});
+  expect(JSON.stringify(f.egressUnavailable.mock.calls)).not.toMatch(/private|proxy\.example|192\.0\.2/);
+  // The same response, whatever the reason.
+  expect(await f.request()).toEqual(reply);
+  expect(f.egressUnavailable.mock.calls[1]![0]).toMatchObject({reason:'unspecified'});
+});
+
+it('keeps the refusal when the egress reporter fails',async()=>{
+  const f=await fixture('codex',undefined,true);
+  f.egressUnavailable.mockImplementation(()=>{throw new Error('logger failed');});
+  f.transport.mockRejectedValueOnce(new EgressUnavailable('binding_changed',{phase:'dispatch'}));
+  expect((await f.request()).status).toBe(503);
 });
 
 it.each([false, true])('refuses a revoked legacy key at dispatch (assigned route: %s)', async assigned => {
@@ -2402,7 +2427,7 @@ it('requires explicit machine discovery delegation and never delegates inference
   await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
   const machine = await f.tokens.forHost('host');
   expect((await f.get('1',undefined,machine)).status).toBe(403);
-  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({policyReason:'project',scope:'host'});
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure:'project-restricted',policyReason:'project',scope:'host',status:403});
   f.settings.codexHostCatalogs = [{hostId:'host',projectId:'project'}];
   expect((await f.get('1',undefined,await f.tokens.forHost('other'))).status).toBe(403);
   expect((await f.get('1',undefined,await f.tokens.forThread('host','other','thread'))).status).toBe(403);
@@ -2447,6 +2472,33 @@ it('keeps upstream denials distinct from project policy and discards arbitrary h
   expect((await f.get()).status).toBe(403);
   expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure:'upstream'});
   expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain('opaque');
+});
+
+it('never lets an upstream header claim the local project restriction', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => new Response(null, {status:403,headers:{
+    'x-bb-pool-error':'POOL_PROJECT_RESTRICTED',
+  }}));
+  expect((await f.get()).status).toBe(403);
+  expect(f.diagnostics.mock.calls[0]![0]).toMatchObject({failure:'upstream'});
+});
+
+it.each([
+  ['POOL_PROJECT_RESTRICTED', 'project-restricted', 'project'],
+  ['POOL_SCHEDULE_RESTRICTED', 'policy', 'schedule'],
+  ['POOL_ACCOUNT_POLICY', 'policy', 'purpose'],
+  [null, 'policy', undefined],
+])('reports the catalog refusal %s as %s', (code, failure, policyReason) => {
+  const trace = new CatalogTrace(0);
+  trace.refused(code);
+  expect(trace.finish(403)).toMatchObject({status: 403, failure, policyReason});
+});
+
+it('keeps an upstream refusal upstream even if it names the local project restriction', () => {
+  const trace = new CatalogTrace(0);
+  trace.failure = 'upstream';
+  trace.refused('POOL_PROJECT_RESTRICTED');
+  expect(trace.finish(403)).toMatchObject({failure: 'upstream'});
 });
 
 it('holds gzip capacity until compression settles even after readers disconnect', async () => {

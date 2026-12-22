@@ -178,8 +178,8 @@ export class NativeSessionError extends Error {constructor(readonly status:numbe
 
 /** Bounded queue view for admission diagnostics: fixed enum and integers only. */
 export interface NativeAdmissionView {reason:NativeWaitReason;active:number;capacity:number;uncertain:number;diagnostic:number;}
-export interface NativeRejectionDetail {sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
-export interface NativeHttpRejection {status:number;code:string;action:string|null;hostId:string|null;requestId?:string;checkId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
+export interface NativeRejectionDetail {durationMs?:number;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
+export interface NativeHttpRejection {status:number;code:string;durationMs?:number;action:string|null;hostId:string|null;requestId?:string;checkId?:string;sessionId?:string;admission?:NativeAdmissionView;guard?:'timeout'|'invalid_decision'|'rpc_failed';guardDecision?:NativeGuardDenial;}
 
 /** Admission for official processes, not an OAuth or model proxy.
  * Expiry never frees an active slot: a disconnected process could still run.
@@ -1301,6 +1301,7 @@ export async function nativeHttp(
     const correlatedSessionId=detail?.sessionId??correlationSessionId;
     try{observe?.({status,code,action,hostId:callerHostId,requestId,
       ...(checkId===undefined?{}:{checkId}),
+      ...(detail?.durationMs===undefined?{}:{durationMs:detail.durationMs}),
       ...(correlatedSessionId!==undefined?{sessionId:correlatedSessionId}:{}),
       ...(detail?.admission?{admission:detail.admission}:{}),
       ...(detail?.guard?{guard:detail.guard}:{}),
@@ -1353,7 +1354,7 @@ export async function nativeHttp(
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,started,
       onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
-    else if(checkId!==undefined)emit(200,'native-guard-check');
+    else if(checkId!==undefined)emit(200,'native-guard-check',{durationMs:Math.max(0,Math.round(performance.now()-started))});
     return Response.json(reply,{headers});
   }catch(error){
     let status=400,code='native-invalid-request';

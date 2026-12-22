@@ -138,6 +138,10 @@ The model catalog log reports stage durations, remaining dispatch budget,
 cache outcome, bypass or local policy reason, request scope, age when
 applicable, decoded and outgoing byte counts, HTTP status and
 failure class. It excludes request and response data, keys and identities.
+A 403 because no account is allowed for the project is logged separately as
+`Account Pooler model catalog: project restricted`, at info level with failure
+`project-restricted`. Other refusals keep `policy`, and provider refusals keep
+`upstream`. The restriction itself is unchanged.
 Errors, invalid payloads and expired entries never supply fallback data.
 The cache stores body bytes and reconstructs fresh responses with JSON
 content type and `Cache-Control: no-store`. Upstream cookies, request IDs

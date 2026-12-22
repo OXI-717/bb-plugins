@@ -44,11 +44,34 @@ Transport warnings retain the `Account Pooler <provider> transport failed: <code
 
 `elapsedMs` measures one actual fetch attempt until response headers or failure, using a monotonic clock. It excludes admission checks, account selection and response-body reads. `transport` describes the selected Pooler fetch (`ipv4` or `default`), not the actual VPN node or proxy route. `operation` separates model calls from auxiliary calls such as quota and OAuth requests. Auxiliary failures now use the same diagnostic boundary; compare counters by operation when analyzing old and new logs.
 
-`category` comes only from recognized error codes: `dns`, `connect`, `socket`, `tls`, `headers`, `body`, `session`, `abort`, `timeout`, or `unknown`. A generic timeout does not establish a connection stage. Only a bounded error/aggregate cause traversal is inspected; unknown codes, error messages, URLs, headers, account identifiers and tokens are never included. The existing prefix may remain `unclassified transport error` while the JSON supplies a recognized TLS or abort category.
+`category` comes only from recognized error codes: `dns`, `connect`, `socket`, `tls`, `headers`, `body`, `session`, `abort`, `timeout`, `storage`, `policy`, or `unknown`. A generic timeout does not establish a connection stage. Only a bounded error/aggregate cause traversal is inspected; unknown codes, error messages, URLs, headers, account identifiers and tokens are never included. The existing prefix may remain `unclassified transport error` while the JSON supplies a recognized TLS or abort category.
 
 Policy refusals before fetch and owner cancellations do not generate transport warnings. A native `AbortSignal.timeout` expiration is reported as a request deadline (`REQUEST_DEADLINE`, category `timeout`), rather than being suppressed as a cancellation. Stream failures after headers are outside this diagnostic scope. These records provide evidence about a failed attempt, not proof that VPN, DNS, the provider or Pooler caused it. Diagnostics alone do not retry or change admission; recovery is a separate policy below.
 
 В журнал добавляются безопасная категория, длительность отдельной попытки, выбранный транспорт и тип вызова. Отказы Guard и отмена владельцем не считаются сетевыми сбоями. Запись не раскрывает адреса и секреты и сама по себе не устанавливает причину отказа.
+
+## Assigned egress diagnostics / Диагностика назначенного выхода
+
+Every `POOL_EGRESS_UNAVAILABLE` refusal keeps HTTP 503 and the same client message. The server log explains it in one line, `Account Pooler egress unavailable`, followed by a bounded JSON object:
+
+```json
+{"provider":"codex","operation":"model","requestId":"00000000-0000-4000-8000-000000000001","requestMs":5012,"reason":"proxy_connect_failed","phase":"egress_connect","elapsedMs":5003,"errorCode":"UND_ERR_CONNECT_TIMEOUT","errorCategory":"connect"}
+```
+
+`operation` is `model`, `catalog`, `usage` or `login`. Quota refreshes and logins have no request ID. `elapsedMs` covers the failed step where it was measured, and `requestMs` covers the whole request. `errorCode` comes from the transport vocabulary above and is present only when an underlying error exists.
+
+| Reason | Meaning |
+| --- | --- |
+| `secret_storage_missing`, `secret_unreadable`, `secret_mismatch` | The saved proxy credential is unavailable, cannot be read (`ENOENT`, `EACCES`) or parsed, or does not match its profile |
+| `profile_missing`, `host_mismatch`, `binding_changed`, `route_invalid`, `transport_missing`, `target_rejected` | The profile, server machine, assignment or destination does not permit this route |
+| `proxy_agent_failed`, `proxy_connect_failed`, `upstream_request_failed`, `retry_exhausted` | Transport setup, the proxy CONNECT, the request after it, or the single permitted CONNECT retry |
+| `scope_denied`, `account_changed`, `credential_busy`, `credential_failed`, `quota_route_mismatch` | Client scope, account or credential state refused the route |
+| `reserve_denied`, `reserve_unavailable`, `health_blocked`, `deadline_expired` | Scoped Codex replay could not continue |
+| `canceled` | The caller left or a request deadline aborted the attempt; logged at debug level |
+
+Addresses, URLs, account and profile identifiers, credentials and original error text are never included. The diagnostics add no retry and do not change admission.
+
+Ответ клиенту не меняется. В журнале сервера появляется одна строка с причиной, этапом, длительностью и безопасным кодом ошибки. Адреса, секреты и исходный текст ошибки не записываются.
 
 ## Automatic recovery / Автоматическое продолжение
 

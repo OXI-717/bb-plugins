@@ -113,6 +113,11 @@ transaction. Once dispatched, an acquire or release runs to completion.
   check and does not renew the lease. The request correlation ID and the shared
   Guard check ID are recorded together in server diagnostics; neither carries
   client payloads or credentials.
+  Ordinary successful polls are counted in one debug line a minute,
+  `native poll summary`, with the number of polls, the longest one and the last
+  Guard decision per machine. Refusals, polls and checks of one second or more,
+  a changed Guard decision and the first poll admitted after a Guard refusal
+  are written at once with their IDs and are not part of the summary.
 - `release`: leaseId and exactly one of stopped=true or completed=true.
   Completion acknowledges an ACP response; stopped acknowledges process cleanup.
 

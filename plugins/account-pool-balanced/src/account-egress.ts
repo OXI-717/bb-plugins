@@ -5,6 +5,7 @@ import { HttpScopeAcceptances, httpScopeAcceptInputSchema, profileFingerprint, t
 import { z } from 'zod';
 import { Pool, ProxyAgent, type Dispatcher } from 'undici';
 import { describeTransportError } from './transport-diagnostics.js';
+import { egressDiagnostic, type EgressDiagnostic, type EgressPhase, type EgressReason } from './egress-diagnostics.js';
 import type { PoolKvStorage } from './core-storage.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
@@ -112,7 +113,13 @@ function requireRegistrySpace(state:Registry){
 }
 export class EgressUnavailable extends Error {
   readonly code = 'POOL_EGRESS_UNAVAILABLE';
-  constructor(){super('Assigned account egress unavailable; no fallback or replay.');}
+  /** Safe to log. The cause is reduced to a fixed code here and never retained. */
+  readonly diagnostic:Readonly<EgressDiagnostic>;
+  constructor(reason:EgressReason='unspecified',detail:{phase?:EgressPhase;elapsedMs?:number;cause?:unknown}={}){
+    // Clients see the same message for every reason.
+    super('Assigned account egress unavailable; no fallback or replay.');
+    this.diagnostic=egressDiagnostic(reason,detail);
+  }
 }
 export interface ScopedEgressAttempt {
   reserveRetry(): boolean;
@@ -284,7 +291,7 @@ export class AccountEgress {
     const profile=this.state.profiles.find(p=>p.id===input.profile.id&&p.version===input.profile.version);
     if(!profile||profile.transport!=='http-connect'||profileFingerprint(profile)!==input.profileFingerprint||
       !profile.hostIds.includes(input.hostId)||await this.hostId()!==input.hostId||!await this.accountExists(input.accountId))
-      throw new EgressUnavailable();
+      throw new EgressUnavailable('scope_denied',{phase:'configure'});
     return this.scopeAcceptances.accept(input);
   }
   revokeScope(value:unknown){return this.scopeAcceptances.revoke(value);}
@@ -311,7 +318,8 @@ export class AccountEgress {
   }
   validateNativeProfile(ref:{id:string;version:number},hostId:string):void{
     const profile=this.state.profiles.find(p=>p.id===ref.id&&p.version===ref.version);
-    if(!profile||profile.transport!=='ssh-connect'||!profile.hostIds.includes(hostId))throw new EgressUnavailable();
+    if(!profile||profile.transport!=='ssh-connect')throw new EgressUnavailable('profile_missing',{phase:'native'});
+    if(!profile.hostIds.includes(hostId))throw new EgressUnavailable('host_mismatch',{phase:'native'});
   }
   private update<T>(change:()=>Promise<T>){
     const next=this.mutation.then(change);this.mutation=next.then(()=>undefined,()=>undefined);return next;
@@ -381,50 +389,67 @@ export class AccountEgress {
     if(ref!==null)requireRegistrySpace(next);
     await this.persist(next);
   });}
+  /** Read the full proxy URL and require it to match the immutable profile. */
+  private async readProxy(profile:Extract<EgressProfile,{transport:'http-connect'}>):Promise<URL>{
+    const began=performance.now();
+    const fail=(reason:EgressReason,detail:{cause?:unknown}={})=>
+      new EgressUnavailable(reason,{phase:'proxy_secret',elapsedMs:performance.now()-began,...detail});
+    if(!this.proxySecrets)throw fail('secret_storage_missing');
+    let url:URL,clean:URL;
+    try{
+      url=parseProxyUrl(await this.proxySecrets.read(profile.secretRef));
+      clean=new URL(url);clean.username='';clean.password='';
+    }catch(cause){throw fail('secret_unreadable',{cause});}
+    if(clean.href!==profile.endpoint)throw fail('secret_mismatch');
+    return url;
+  }
   async acquire(accountId:string,sessionKey?:string|null):Promise<AccountRoute>{
+    const began=performance.now();
+    const fail=(reason:EgressReason,phase:EgressPhase,detail:{cause?:unknown}={})=>
+      new EgressUnavailable(reason,{phase,elapsedMs:performance.now()-began,...detail});
     if(sessionKey&&(this.state.pins[sessionKey]||this.state.unassigned[sessionKey]))this.lastSeen.set(sessionKey,this.now());
     await this.cleanup();
     const old=sessionKey?this.sessions.get(sessionKey):undefined;
-    if(old?.accountId===accountId){if( old.route.profile && !old.route.profile.hostIds.includes(await this.hostId()))throw new EgressUnavailable();return old.route;}
+    if(old?.accountId===accountId){if( old.route.profile && !old.route.profile.hostIds.includes(await this.hostId()))throw fail('host_mismatch','acquire');return old.route;}
     const pin=sessionKey?this.state.pins[sessionKey]:undefined;
     const ref=pin?.accountId===accountId?pin.ref:this.state.bindings[accountId];
     let route:AccountRoute={assigned:false,profile:null,fetch:()=>undefined};
     if(ref){
       const value=this.state.profiles.find(p=>p.id===ref.id&&p.version===ref.version);
       const routeHost=await this.hostId();
-      if(!value || !value.hostIds.includes(routeHost))throw new EgressUnavailable();
+      if(!value)throw fail('profile_missing','acquire');
+      if(!value.hostIds.includes(routeHost))throw fail('host_mismatch','acquire');
       const profile=Object.freeze(structuredClone(value));
       const key=JSON.stringify(profile);
       let agent=this.agents.get(key);
       if(!agent){
-        let uri=profile.endpoint,token:string|undefined;
+        const uri=profile.endpoint;let token:string|undefined;
         if(profile.transport==='http-connect'){
-          try{
-            if(!this.proxySecrets)throw new EgressUnavailable();
-            const u=parseProxyUrl(await this.proxySecrets.read(profile.secretRef));
-            if(u.username||u.password)token='Basic '+Buffer.from(decodeURIComponent(u.username)+':'+decodeURIComponent(u.password)).toString('base64');
-            u.username='';u.password='';
-            if(u.href!==profile.endpoint)throw new EgressUnavailable();
-          }catch{throw new EgressUnavailable();}
+          const u=await this.readProxy(profile);
+          if(u.username||u.password)token='Basic '+Buffer.from(decodeURIComponent(u.username)+':'+decodeURIComponent(u.password)).toString('base64');
         }
         const options = { uri, token };
         try { agent = { dispatcher: createProxyAgent(options), options }; }
-        catch { throw new EgressUnavailable(); }
+        catch (cause) { throw fail('proxy_agent_failed', 'proxy_agent', { cause }); }
         this.agents.set(key, agent);
       }
       const { dispatcher, options } = agent;
       const send = (beforeSend?: (send: () => Promise<Response>) => Promise<Response>, scoped?: ScopedEgressAttempt): typeof fetch => async (input, init) => {
+        const sendBegan = performance.now();
         const url = new URL(input instanceof Request ? input.url : String(input));
         const assertHost = async () => {
           const currentHost = await this.hostId();
-          if (!profile.hostIds.includes(currentHost) || beforeSend && currentHost !== routeHost ||
-              url.protocol !== 'https:' || url.hostname.includes(':')) throw new EgressUnavailable();
+          if (!profile.hostIds.includes(currentHost) || beforeSend && currentHost !== routeHost)
+            throw new EgressUnavailable('host_mismatch', { phase: 'dispatch' });
+          if (url.protocol !== 'https:' || url.hostname.includes(':'))
+            throw new EgressUnavailable('target_rejected', { phase: 'dispatch' });
         };
         await assertHost();
         const assertSameProfile = () => {
           const pin = sessionKey ? this.state.pins[sessionKey] : undefined;
           const current = pin?.accountId === accountId ? pin.ref : this.state.bindings[accountId];
-          if (current?.id !== profile.id || current.version !== profile.version) throw new EgressUnavailable();
+          if (current?.id !== profile.id || current.version !== profile.version)
+            throw new EgressUnavailable('binding_changed', { phase: 'dispatch' });
         };
         const start = (proxy: ProxyAgent, attempt: 1 | 2) => async () => {
           init?.signal?.throwIfAborted();
@@ -439,29 +464,36 @@ export class AccountEgress {
           const began = performance.now();
           try { return await fetch(input, { ...init, redirect: 'error', dispatcher: tracked } as RequestInit); }
           catch (error) {
+            const elapsedMs = performance.now() - began;
             const connect = connectFailure(error);
-            try { scoped?.onFailure(error, connect ? 'egress_connect' : 'egress_headers', attempt, performance.now() - began); }
+            const phase = connect ? 'egress_connect' : 'egress_headers';
+            try { scoped?.onFailure(error, phase, attempt, elapsedMs); }
             catch { /* Diagnostics cannot change admission. */ }
             // Only a failure returned by the CONNECT dispatcher can establish that
             // this POST was never sent. A socket/timeout code alone cannot.
             if (scoped && attempt === 1 && !originStarted && !init?.signal?.aborted &&
                 init?.method === 'POST' && init.body instanceof ArrayBuffer && connect &&
                 TRANSIENT_CONNECT_CODES.has(describeTransportError(connect).code)) throw connect;
-            throw new EgressUnavailable();
+            // A request timeout is a failure of this egress. Any other abort comes from
+            // the caller or from a hub deadline, which the hub reports itself.
+            const canceled = init?.signal?.aborted && describeTransportError(init.signal.reason).category !== 'timeout';
+            throw new EgressUnavailable(canceled ? 'canceled' : connect ? 'proxy_connect_failed' : 'upstream_request_failed',
+              { phase, elapsedMs, cause: error });
           }
         };
         const admit = (run: () => Promise<Response>) => beforeSend ? beforeSend(run) : run();
         try { return await admit(start(dispatcher, 1)); }
         catch (error) {
           if (!scoped || !(error instanceof ProxyConnectFailure)) throw error;
-          if (!scoped.reserveRetry()) throw new EgressUnavailable();
+          if (!scoped.reserveRetry())
+            throw new EgressUnavailable('retry_exhausted', { phase: 'egress_connect', elapsedMs: performance.now() - sendBegan, cause: error });
           await scoped.recheck();
           await assertHost();
           init?.signal?.throwIfAborted();
           assertSameProfile();
           let fresh: ProxyAgent;
           try { fresh = createProxyAgent(options, true); }
-          catch { throw new EgressUnavailable(); }
+          catch (cause) { throw new EgressUnavailable('proxy_agent_failed', { phase: 'proxy_agent', cause }); }
           this.freshAgents.add(fresh);
           try { return await admit(start(fresh, 2)); }
           finally {
@@ -480,7 +512,8 @@ export class AccountEgress {
     route.assertCurrent = () => {
       const home = sessionKey ? this.state.pins[sessionKey] : undefined;
       const current = home?.accountId === accountId ? home.ref : this.state.bindings[accountId];
-      if (current?.id !== ref?.id || current?.version !== ref?.version) throw new EgressUnavailable();
+      if (current?.id !== ref?.id || current?.version !== ref?.version)
+        throw new EgressUnavailable('binding_changed', { phase: 'dispatch' });
     };
     // Pins survive settings edits. Capacity only limits new bookkeeping.
     // Providers outside central egress retain their policy even at capacity.
@@ -515,13 +548,8 @@ export class AccountEgress {
     const route=await this.acquire(accountId);
     if(!route.assigned)return undefined;
     const profile=route.profile;
-    if(!profile||profile.transport!=='http-connect'||!this.proxySecrets)throw new EgressUnavailable();
-    try{
-      const u=parseProxyUrl(await this.proxySecrets.read(profile.secretRef));
-      const clean=new URL(u);clean.username='';clean.password='';
-      if(clean.href!==profile.endpoint)throw new EgressUnavailable();
-      return u.href;
-    }catch{throw new EgressUnavailable();}
+    if(!profile||profile.transport!=='http-connect')throw new EgressUnavailable('profile_missing',{phase:'acquire'});
+    return (await this.readProxy(profile)).href;
   }
   async close() {
     await Promise.all([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.destroy()));
