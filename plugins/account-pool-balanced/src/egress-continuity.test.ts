@@ -216,6 +216,17 @@ it.each([false, true])('keeps no saved home from a temporary all-projects admiss
   expect(f.sends.at(-1)?.key).toBe('fixture-b');
 });
 
+it.each([false, true])('keeps an earlier saved exit when only the temporary admission now lets the project in (restart=%s)', async restart => {
+  const f = await fixture();
+  await f.seedAssigned(); // Saved home on account a with exit version 1; the account is bound to version 2 now.
+  if (restart) await f.restart();
+  await f.accounts.setProjects(f.a.id, { onlySelected: true, rules: [{ projectId: 'other-project', role: 'inherit' }] });
+  await f.accounts.setDrainOnce(f.a.id, true, true);
+  expect((await f.request()).status).toBe(200);
+  expect(f.sends.at(-1)).toMatchObject({ key: 'fixture-a', assigned: true });
+  expect(f.versions).toEqual([1]);
+});
+
 it('still saves the home of a project the account serves without the temporary admission', async () => {
   const f = await lentFixture('project-one', false);
   expect(f.egress().pinnedAccount(f.sessionKey)).toBe(f.a.id);

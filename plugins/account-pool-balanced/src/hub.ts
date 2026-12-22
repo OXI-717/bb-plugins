@@ -1215,10 +1215,12 @@ export class AccountPoolHub {
         if (widenedByRule.has(selected.account.id)) ruleFallbackActive = true;
         let acquired: AccountRoute;
         try {
-          // A temporary all-projects admission saves no home for the conversation: it would stay
-          // pinned to an account its project may no longer use once draining ends.
-          const openingRoute = this.acquireRoute(selected.account,
-            detour || admittedByDrainOnly(selected.account, projectId) ? null : routeSessionKey);
+          // A temporary all-projects admission saves no new home for the conversation: it would stay
+          // pinned to an account its project may no longer use once draining ends. A home saved on
+          // this account before still decides the exit, so the route is looked up with the key.
+          const savesNoHome = admittedByDrainOnly(selected.account, projectId) && (routeSessionKey === null ||
+            this.options.pinnedRouteAccount?.(routeSessionKey) !== selected.account.id);
+          const openingRoute = this.acquireRoute(selected.account, detour || savesNoHome ? null : routeSessionKey);
           acquired = replayTarget === null ? await openingRoute : await abortable(openingRoute, signal);
           if (detour) {
             assertReserve();

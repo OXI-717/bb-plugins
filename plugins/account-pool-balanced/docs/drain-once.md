@@ -23,8 +23,9 @@ client account under an NDA.
 
 - The autopilot permission, client account scopes, disabled and draft accounts,
   authentication errors, model rules and provider limits still apply.
-- A conversation admitted only by this switch saves no home account, so it returns to
-  its own project's accounts once the switch is off.
+- The switch saves no new home account, so a conversation it let in returns to its own
+  project's accounts once the switch is off. A home saved earlier keeps its recorded
+  outgoing route.
 - A manual thread choice made while the switch is on remains. After the switch is off,
   that thread is refused until the choice is changed.
 - Turning draining off turns this switch off too. The RPC
