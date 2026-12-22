@@ -225,7 +225,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
             <h1 className="text-xl font-semibold">Автоматизации</h1>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog/audits")}>Журнал аудитов</Button>
+            <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: "audits" })}>Журнал аудитов</Button>
             <span title="Черновик разбора по выбранным фильтрам, во всех разделах состояний. Агент запустится только после отправки.">
             <Button size="sm" variant="outline" disabled={!data || triage.length === 0}
               onClick={() => { if (data) setCompose(triageIntent(data, triage, filters, Date.now())); }}>
