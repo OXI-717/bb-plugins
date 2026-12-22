@@ -271,6 +271,20 @@ class BBInventoryCoverageTests(unittest.TestCase):
                 self.assertFalse(any(r['status'] == 'succeeded' for r in result['runs']))
                 self.assertTrue(all(t['state'] == 'blocked' for t in result['tasks']))
 
+    def test_unrelated_stale_source_does_not_block_bb_recovery(self):
+        config = dict(self.config, bbInventoryCoversObserved=True, sources=['bb-main', 'unrelated-cron'])
+        sources = {
+            'bb-main': dict(lastSuccessAt=1000, staleAfterMs=60000, error=None),
+            'unrelated-cron': dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None),
+        }
+        findings = evaluate(config, self.inventories, sources, 1000, catalog_tasks=[self.present])
+        self.assertEqual([f['identity'] for f in findings.values()], ['unrelated-cron'])
+        result, state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertFalse(state['saved']['active'])
+        self.assertTrue(any(r['taskId'] == 'saved' and r['status'] == 'succeeded' for r in result['runs']))
+        self.assertTrue(any(t['id'] == 'saved' and t['state'] == 'paused' for t in result['tasks']))
+        self.assertTrue(any(t['id'] != 'saved' and t['state'] == 'blocked' for t in result['tasks']))
+
 
 if __name__ == '__main__':
     unittest.main()
