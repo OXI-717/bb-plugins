@@ -82,6 +82,8 @@ export class AccountStore {
   constructor(
     private readonly kv: PoolKvStorage,
     private readonly secretsDir: string,
+    /** Throws while a new account of this provider may not appear. Called under the mutation lock. */
+    private readonly assertNewAccount: (provider: PoolProvider) => void = () => {},
   ) {}
 
   async initialize(): Promise<void> {
@@ -118,6 +120,7 @@ export class AccountStore {
     secret: AccountSecret,
   ): Promise<Account> {
     return this.serialized(async () => {
+      this.assertNewAccount(input.provider);
       const account = accountMetadataSchema.parse({
         ...input,
         id: randomUUID(),
@@ -140,6 +143,7 @@ export class AccountStore {
 
   async addDraft(input: {provider:'claude'|'codex';label:string;email:string;priority:number}):Promise<Account> {
     return this.serialized(async()=>{
+      this.assertNewAccount(input.provider);
       const accounts=await this.listMetadata();
       const title=input.provider==='codex'?'Codex':'Claude';
       if(accounts.some(a=>a.provider===input.provider&&a.email?.toLowerCase()===input.email.toLowerCase()))throw Error(`Этот аккаунт ${title} уже добавлен.`);

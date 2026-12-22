@@ -34,3 +34,20 @@ export function codexCatalogModels(payload: unknown): string[] | null {
   const ids = parsed.data.models.map(row => row.slug).filter(id => MODEL_ID.test(id));
   return [...new Set(ids)].slice(0, SUBSCRIPTION_MAX_MODELS);
 }
+
+/** What the settings page sends. Strict checks and their messages belong to the handler. */
+export const remoteSubscriptionInputSchema = z.object({ url: z.string().max(2048), token: z.string().max(256) }).strict();
+/**
+ * What this BB tells its own page about its subscription. The credential is never part of it.
+ * `conflict`: local Codex accounts were found next to a saved subscription, so it is not in force.
+ */
+export const remoteSubscriptionStatusSchema = z.object({
+  state: z.enum(["none", "active", "unavailable", "unauthorized", "conflict", "damaged"]),
+  url: z.string().nullable(),
+  checkedAt: z.number().nullable(),
+  providers: z.array(z.object({
+    id: z.enum(SUBSCRIPTION_PROVIDERS), available: z.boolean(), models: z.array(z.string()),
+  }).strict()),
+}).strict();
+export type RemoteSubscriptionInput = z.infer<typeof remoteSubscriptionInputSchema>;
+export type RemoteSubscriptionStatus = z.infer<typeof remoteSubscriptionStatusSchema>;
