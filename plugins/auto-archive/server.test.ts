@@ -43,6 +43,7 @@ it("starts observation-only and preserves install timestamp across reloads", asy
   expect(definitions.exportDeleteAfterDays.default).toBe("30");
   expect(definitions.exportDir.default).toBe("");
   expect(definitions.retentionMaxPerRun.default).toBe("50");
+  expect(definitions.activeStorageGraceMinutes.default).toBe("15");
   const first = data.get("installed-at");
   await plugin(bb);
   expect(data.get("installed-at")).toBe(first);
@@ -124,6 +125,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
       "aim-growth",
     ],
     retentionMaxPerRun: 50,
+    activeStorageGraceMinutes: 15,
   });
   expect(set).not.toHaveBeenCalled();
   expect(archive).not.toHaveBeenCalled();

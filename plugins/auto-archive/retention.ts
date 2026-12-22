@@ -2,6 +2,11 @@
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  checkActiveStorage,
+  type ActiveStorageCheck,
+  type ActiveStorageStatus,
+} from "./active-storage.js";
 import { DAY, effectiveRetentionDays } from "./policy.js";
 import { loadThreadProtectionMeta, type ThreadProtectionMeta } from "./permanent.js";
 import { exportAndVerifyThread, validateExportDir } from "./export.js";
@@ -24,6 +29,12 @@ export interface LocalStorageMeasurement {
   path: string | null;
   sizeBytes: number;
   fileCount: number;
+  /**
+   * Latest mtime of the directory and everything below it; null when there is
+   * no such directory. Infinity when an entry vanished or could not be read
+   * during the scan, so an incomplete scan never looks quiet.
+   */
+  newestMtimeMs: number | null;
   skippedReason?: string;
 }
 
@@ -77,6 +88,10 @@ export interface RetentionReport {
   truncated: boolean;
 }
 
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
 /** Measure a thread's local storage directory without ever following symlinks. */
 export async function measureLocalThreadStorage(
   storageRootDir: string,
@@ -89,27 +104,36 @@ export async function measureLocalThreadStorage(
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "invalid-thread-id",
     };
   }
   let baseReal: string;
   try {
     baseReal = await realpath(storageRootDir);
-  } catch {
+  } catch (error) {
     return {
       exists: false,
       path: null,
       sizeBytes: 0,
       fileCount: 0,
-      skippedReason: "storage-root-missing",
+      newestMtimeMs: null,
+      skippedReason: isMissing(error) ? "storage-root-missing" : "storage-unreadable",
     };
   }
   const targetPath = path.join(baseReal, threadId);
   let targetStat;
   try {
     targetStat = await lstat(targetPath);
-  } catch {
-    return { exists: false, path: targetPath, sizeBytes: 0, fileCount: 0 };
+  } catch (error) {
+    return {
+      exists: false,
+      path: targetPath,
+      sizeBytes: 0,
+      fileCount: 0,
+      newestMtimeMs: null,
+      ...(isMissing(error) ? {} : { skippedReason: "storage-unreadable" }),
+    };
   }
   if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
     return {
@@ -117,6 +141,7 @@ export async function measureLocalThreadStorage(
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "not-a-directory",
     };
   }
@@ -130,12 +155,14 @@ export async function measureLocalThreadStorage(
       path: null,
       sizeBytes: 0,
       fileCount: 0,
+      newestMtimeMs: null,
       skippedReason: "path-escape",
     };
   }
 
   let sizeBytes = 0;
   let fileCount = 0;
+  let newestMtimeMs = targetStat.mtimeMs;
   const stack = [targetReal];
   while (stack.length > 0) {
     signal?.throwIfAborted();
@@ -144,6 +171,7 @@ export async function measureLocalThreadStorage(
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
+      newestMtimeMs = Infinity;
       continue;
     }
     for (const entry of entries) {
@@ -152,8 +180,10 @@ export async function measureLocalThreadStorage(
       try {
         st = await lstat(full);
       } catch {
+        newestMtimeMs = Infinity;
         continue;
       }
+      newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
       if (st.isSymbolicLink()) {
         fileCount++;
         sizeBytes += st.size;
@@ -171,6 +201,7 @@ export async function measureLocalThreadStorage(
     path: targetReal,
     sizeBytes,
     fileCount,
+    newestMtimeMs,
   };
 }
 
@@ -368,6 +399,9 @@ export async function runRetention(
     dryRun?: boolean;
     limit?: number;
     now?: number;
+    /** Wall clock compared with file mtimes; read again for every check by default. */
+    fsNow?: number;
+    checkActiveUse?: ActiveStorageCheck;
     dataDir?: string;
     signal?: AbortSignal;
   } = {},
@@ -400,6 +434,43 @@ export async function runRetention(
     (bb.server as { experimental_dataDir?: string } | undefined)
       ?.experimental_dataDir;
   const storageRootDir = dataDir ? path.join(dataDir, "thread-storage") : null;
+  const checkActiveUse = options.checkActiveUse ?? checkActiveStorage;
+  const isRecentlyModified = ({ newestMtimeMs }: LocalStorageMeasurement) =>
+    newestMtimeMs !== null &&
+    (options.fsNow ?? Date.now()) - newestMtimeMs <
+      config.activeStorageGraceMinutes * 60_000;
+  const processUse = async (
+    targetReal: string,
+  ): Promise<Exclude<ActiveStorageStatus, "unused"> | null> => {
+    try {
+      const status = await checkActiveUse(targetReal, { signal: options.signal });
+      return status === "unused" ? null : status;
+    } catch {
+      options.signal?.throwIfAborted();
+      return "active-use-check-failed";
+    }
+  };
+  /**
+   * Why a thread's local directory must not be removed right now, or null.
+   * The directory is measured after the slower process check, so anything
+   * created while processes were being inspected is noticed as well.
+   */
+  const activeStorageReason = async (threadId: string): Promise<string | null> => {
+    if (!storageRootDir) return null;
+    const measure = () =>
+      measureLocalThreadStorage(storageRootDir, threadId, options.signal);
+    const before = await measure();
+    if (before.skippedReason === "storage-root-missing") return null;
+    if (before.skippedReason) return before.skippedReason;
+    if (before.newestMtimeMs === null || !before.path) return null;
+    if (isRecentlyModified(before)) return "recently-modified";
+    const inUse = await processUse(before.path);
+    if (inUse) return inUse;
+    const after = await measure();
+    return (
+      after.skippedReason ?? (isRecentlyModified(after) ? "recently-modified" : null)
+    );
+  };
   const fileItems: FileCleanupItemReport[] = [];
   let reclaimableBytes = 0;
   let reclaimedBytes = 0;
@@ -451,7 +522,14 @@ export async function runRetention(
         }
       }
 
-      reclaimableBytes += measured.sizeBytes;
+      const active = isRecentlyModified(measured)
+        ? "recently-modified"
+        : await processUse(measured.path);
+      if (active) {
+        bumpFileSkipped(active);
+        continue;
+      }
+
       let cleared = false;
       if (!dryRun && config.enableArchivedFileCleanup) {
         try {
@@ -472,6 +550,11 @@ export async function runRetention(
             bumpFileSkipped("not-a-directory");
             continue;
           }
+          const activeNow = await activeStorageReason(candidate.id);
+          if (activeNow) {
+            bumpFileSkipped(`recheck-${activeNow}`);
+            continue;
+          }
           await rm(measured.path, { recursive: true, force: true });
           cleared = true;
           clearedCount++;
@@ -482,6 +565,7 @@ export async function runRetention(
           );
         }
       }
+      reclaimableBytes += measured.sizeBytes;
       fileItems.push({
         id: candidate.id,
         title: candidate.title.slice(0, 200),
@@ -593,6 +677,13 @@ export async function runRetention(
         continue;
       }
 
+      const active = await activeStorageReason(candidate.id);
+      if (active) {
+        failedOrSkippedIds.add(candidate.id);
+        bumpDeleteSkipped(active);
+        continue;
+      }
+
       const exported = await exportAndVerifyThread(
         bb,
         preCheck.thread as unknown as Record<string, unknown> & {
@@ -642,6 +733,14 @@ export async function runRetention(
       if (postChildren.nonDeletedChildCount > 0) {
         failedOrSkippedIds.add(candidate.id);
         bumpDeleteSkipped("child-added-during-export");
+        continue;
+      }
+
+      // Deleting a thread may take its local storage directory with it.
+      const activeNow = await activeStorageReason(candidate.id);
+      if (activeNow) {
+        failedOrSkippedIds.add(candidate.id);
+        bumpDeleteSkipped(`recheck-${activeNow}`);
         continue;
       }
 

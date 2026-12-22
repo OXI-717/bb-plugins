@@ -9,6 +9,7 @@ import {
   parseChildMinDepth,
   parseMultiplier,
   parseMaxPerRun,
+  parseGraceMinutes,
   parseOriginPluginIds,
   summarize,
 } from "./runtime.js";
@@ -93,6 +94,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Max archived threads processed per retention pass (1-500)",
       default: "50",
     },
+    activeStorageGraceMinutes: {
+      type: "string",
+      label: "Keep archived thread files modified within (minutes, 1-1440)",
+      default: "15",
+    },
   });
   let installedAt = await bb.storage.kv.get<number>("installed-at");
   if (
@@ -132,6 +138,9 @@ export default async function plugin(bb: BbPluginApi) {
         s.automatedOriginPluginIds ?? DEFAULT_AUTOMATED_PLUGINS_JSON,
       ),
       retentionMaxPerRun: parseMaxPerRun(s.retentionMaxPerRun ?? "50"),
+      activeStorageGraceMinutes: parseGraceMinutes(
+        s.activeStorageGraceMinutes ?? "15",
+      ),
     };
   };
   // No archive operation is registered until legacy protection is persisted.

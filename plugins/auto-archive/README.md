@@ -77,6 +77,7 @@ bb plugin config auto-archive set enableAutomatedExportDelete false
 bb plugin config auto-archive set exportDeleteAfterDays 30
 bb plugin config auto-archive set exportDir /path/to/bb-exports
 bb plugin config auto-archive set retentionMaxPerRun 50
+bb plugin config auto-archive set activeStorageGraceMinutes 15
 bb auto-archive status
 ```
 
@@ -85,6 +86,8 @@ closed. `childMinDepth` must be an integer of at least 2.
 `childInactivityDays`, `inactivityDays`, `clearArchivedFilesAfterDays`, and
 `exportDeleteAfterDays` accept finite numbers from 1 through 36500.
 `unarchiveGraceMultiplier` accepts 1 through 10 (default `2`).
+`activeStorageGraceMinutes` accepts whole minutes from 1 through 1440
+(default `15`).
 
 ## Unarchive grace extension
 
@@ -132,6 +135,36 @@ bb auto-archive retention --dry-run --limit 200
      compressed file back to verify gzip integrity, event count, and SHA-256,
      writes `<threadId>.jsonl.gz.sha256`, and revalidates the thread state.
      Any export or verification failure aborts deletion.
+
+### Active storage protection
+
+A background job can keep using `thread-storage/<threadId>` after its thread
+was archived. Both retention actions leave such a directory alone and pick it
+up again on a later pass, once the job has finished and the directory has been
+quiet for `activeStorageGraceMinutes`. A skipped thread is counted in `skipped`
+under one of these reasons:
+
+- `recently-modified`: the directory or anything below it changed within the
+  grace window, or changed or could not be read while it was being scanned.
+- `in-use-by-process`: a process has its working directory or an open file
+  (including a held file lock) inside the directory. Linux reads `/proc`;
+  macOS runs `lsof`.
+- `active-use-check-failed`: the process check gave no definite answer. This
+  includes a missing or timed-out `lsof` and platforms other than Linux and
+  macOS. The files are kept.
+
+File cleanup applies the checks before counting reclaimable bytes, so previews
+exclude active directories, and repeats them right before removal. Export +
+delete applies them before the export and again right before deletion; an active
+thread also blocks deletion of its owners. A reason found by the second check
+has the `recheck-` prefix. Export + delete also skips a thread whose storage path
+is not a readable regular directory (`not-a-directory`, `storage-unreadable`).
+
+The process check sees only processes that the BB server's user may inspect on
+the server host. Processes of other users, or in containers that mount the
+directory under another path, are covered only by the grace window. The checks
+narrow the race but cannot remove it: a job may still start between the last
+check and the removal.
 
 ## Offloading exports to an external drive
 

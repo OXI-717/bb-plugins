@@ -7,6 +7,7 @@ import {
   parseKeep,
   parseDays,
   parseChildMinDepth,
+  parseGraceMinutes,
   summarize,
 } from "./runtime.js";
 import { DAY } from "./policy.js";
@@ -211,6 +212,11 @@ it("rejects malformed settings before destructive actions", () => {
   expect(parseKeep('["thr_example"]')).toEqual(["thr_example"]);
   for (const value of ["{}", "[1]", '["anything"]'])
     expect(() => parseKeep(value)).toThrow();
+});
+it("accepts only whole grace minutes from 1 through 1440", () => {
+  for (const value of ["0", "-5", "abc", "", "1.5", "1441", "Infinity"])
+    expect(() => parseGraceMinutes(value)).toThrow("activeStorageGraceMinutes");
+  expect(["1", "15", "1440"].map(parseGraceMinutes)).toEqual([1, 15, 1440]);
 });
 it("unrelated active thread changes do not prevent an old independent root archive", async () => {
   const h = host();

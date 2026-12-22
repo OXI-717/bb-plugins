@@ -297,6 +297,14 @@ export function parseMaxPerRun(raw: string): number {
     throw new Error("retentionMaxPerRun must be an integer between 1 and 500");
   return value;
 }
+export function parseGraceMinutes(raw: string): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 1440)
+    throw new Error(
+      "activeStorageGraceMinutes must be an integer between 1 and 1440",
+    );
+  return value;
+}
 export function parseOriginPluginIds(raw: string): string[] {
   if (raw.length > 65536)
     throw new Error("automatedOriginPluginIds exceeds 64 KiB");
