@@ -103,6 +103,9 @@ try {
     const data = env.XDG_DATA_HOME || path.join(homedir(), '.local', 'share');
     if (!path.isAbsolute(data)) refuse();
     env.XDG_DATA_HOME = path.join(data, 'bb-pool-opencode-go');
+    // BB uses the OpenCode v2 API to read and update ACP session permissions.
+    // A shared background server still sees the interactive session database.
+    if (args[2] === 'api' && !args.includes('--standalone')) args.push('--standalone');
   }
   // Refuse duplicated credentials (for example in inherited inline config).
   if ([cli, ...args, ...Object.values(env)].some(value => value?.includes(token))) refuse();

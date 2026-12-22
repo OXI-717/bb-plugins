@@ -64,7 +64,10 @@ paths and start a fresh session.
 
 The OpenCode Go bridge gives the child a dedicated, persistent
 `XDG_DATA_HOME` under the user's data directory. This keeps interactive
-saved connections from overriding the fresh loopback key. Sessions created
+saved connections from overriding the fresh loopback key. For OpenCode v2,
+the bridge runs Go `api` calls with `--standalone` so BB reads and updates
+session permissions in that same database even when an interactive background
+server is running. The ACP launch command itself is unchanged. Sessions created
 in the interactive profile are outside this profile. Keep the pooled profile
 free of manual logins. A stale key still gets a local 401. The bridge refuses
 to launch if the parent pool key is duplicated in the child environment or
