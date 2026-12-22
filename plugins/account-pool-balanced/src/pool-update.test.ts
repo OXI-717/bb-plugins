@@ -1,3 +1,5 @@
+import {chmod,rename,symlink} from 'node:fs/promises';
+import {ManagementAccess} from './management-access.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
@@ -129,4 +131,95 @@ it('reports an incomplete package without creating a launch receipt or a termina
   expect(await f.controller.start()).toEqual({error:'updater-unavailable'});
   expect(await f.controller.status()).toBeNull();
   expect(f.create).not.toHaveBeenCalled();
+});
+
+it('freezes pause with only the fixed operator key and refuses cancellation',async()=>{
+  const f=await fixture({packaged:true});
+  const result=await f.controller.start({mode:'pause'});
+  if ('error' in result) throw Error(result.error);
+  const input=f.create.mock.calls[0]![0] as {scope:{cwd:string};start:{command:string}};
+  expect(input.start.command).toContain('--pause-sessions --operator-key-file');
+  expect(input.start.command).not.toContain('--drain-sessions');
+  expect(result.mode).toBe('pause');
+  expect(await f.controller.cancel(result.operationId)).toEqual({requested:false});
+});
+
+it('binds wait cancellation to a private per-operation file across reloads, never to log text',async()=>{
+  const f=await fixture();
+  const result=await f.controller.start(null);
+  if ('error' in result) throw Error(result.error);
+  const root=(f.create.mock.calls[0]![0] as {scope:{cwd:string}}).scope.cwd;
+  const progress={phase:'sessions',activeBB:2,warmAGY:1,backgroundAGY:1,transportBusy:true,uncertainAGY:0,modelRequests:3,seconds:9};
+  const save=(name:string,text:string)=>writeFile(path.join(root,name),text,{mode:0o600});
+  await save('update.log','private');
+  await save('progress.json',JSON.stringify({...progress,detail:'private'}));
+  await save('waiting','');
+  expect(await f.controller.cancel(result.operationId)).toEqual({requested:false});
+  await save('progress.json',JSON.stringify(progress));
+  const file=path.join(root,'progress.json');
+  await chmod(file,0o644);
+  expect(await f.controller.cancel(result.operationId)).toEqual({requested:false});
+  await chmod(file,0o600);
+  await rename(file,path.join(root,'sample'));
+  await symlink('sample',file);
+  expect(await f.controller.cancel(result.operationId)).toEqual({requested:false});
+  await rename(path.join(root,'sample'),file);
+  const other=new PoolUpdate(f.host.bb);
+  expect(await other.status()).toMatchObject({progress,cancellable:true});
+  expect(await other.cancel('11111111-1111-4111-8111-111111111111')).toEqual({requested:false});
+  const requests=await Promise.all([f.controller.cancel(result.operationId),other.cancel(result.operationId)]);
+  expect(requests.filter(r=>r.requested)).toHaveLength(1);
+  expect(await other.status()).toMatchObject({state:'running',cancellable:false,cancelRequested:true});
+  f.exit(1);
+  expect(await other.status()).toMatchObject({state:'failed'});
+});
+
+it.each(['cancel','seal'] as const)('uses the frozen Python control protocol and management file for %s',async winner=>{
+  const f=await fixture({packaged:true});
+  const data=path.join(f.dataDir,'plugins',f.host.bb.pluginId);
+  const management=path.join(data,'secrets','accounts','management');
+  const access=new ManagementAccess(management);
+  await access.initialize();
+  cleanup.push(async()=>access.close());
+  const result=await f.controller.start({mode:'drain'});
+  if ('error' in result) throw Error(result.error);
+  const input=f.create.mock.calls[0]![0] as {scope:{cwd:string};start:{command:string}};
+  const root=input.scope.cwd;
+  expect(input.start.command).toContain('BB_POOL_UPDATE_ID='+result.operationId);
+  expect(input.start.command).toContain(path.join(management,'operator.env'));
+  await rename(f.checkout,f.checkout+'-moved');
+  const python=(code:string)=>promisify(execFile)('python3',['-c',code],{
+    cwd:root,env:{...process.env,BB_POOL_UPDATE_ID:result.operationId},timeout:5000,
+  });
+  await python(`
+from pathlib import Path
+import upgrade_pool as u
+data=Path.cwd().parents[1]
+def rpc(method, payload):
+    assert method=='management.unlock' and payload['scope']=='manage'
+    return {'token':'fixture'}
+u.management_rpc=rpc
+assert u.issue_grant(data/'secrets'/'accounts'/'management'/'operator.env')=='fixture'
+gate=u.UpdateWait(u.frozen_root(data),lambda _:None)
+gate.report('models',[],[{'kind':'catalog','state':'active'}],1,2)
+if '${winner}'=='seal': gate.seal()
+`);
+  expect((await stat(path.join(root,'progress.json'))).mode&0o777).toBe(0o600);
+  expect(await f.controller.status()).toMatchObject({progress:{backgroundAGY:1,modelRequests:1,transportBusy:true}});
+  expect(await f.controller.cancel(result.operationId)).toEqual({requested:winner==='cancel'});
+  if(winner==='cancel'){
+    await python(`
+import upgrade_pool as u
+from pathlib import Path
+gate=u.UpdateWait(Path.cwd(),print)
+gate.opened=True
+try: gate.seal()
+except u.WaitCancelled: pass
+else: raise AssertionError()
+`);
+    await rename(path.join(root,'progress.json'),path.join(root,'unavailable'));
+    f.exit(20);
+    expect(await f.controller.status()).toMatchObject({state:'cancelled'});
+    expect(f.output).not.toHaveBeenCalled();
+  }
 });

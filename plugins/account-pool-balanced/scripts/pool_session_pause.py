@@ -92,7 +92,9 @@ class SessionPause:
         value = self.bb('pool-maintenance', 'status')
         lease = value.get('lease')
         if lease is not None and lease.get('owner') == self.state['operationId']:
-            self.bb('pool-maintenance', 'release', '--owner', self.state['operationId'])
+            result = self.bb('pool-maintenance', 'release', '--owner', self.state['operationId'])
+            if result.get('lease', False) is not None:
+                raise RuntimeError('Dispatch release unconfirmed')
             self.state['admission'] = 'released'
         else:
             self.state['admission'] = 'not-owned-or-expired'
@@ -119,7 +121,9 @@ class SessionPause:
         value = self.bb('pool', 'maintenance', 'status')
         lease = value.get('lease')
         if lease is not None and lease.get('owner') == self.state['operationId']:
-            self.bb('pool', 'maintenance', 'release', '--owner', self.state['operationId'])
+            result = self.bb('pool', 'maintenance', 'release', '--owner', self.state['operationId'])
+            if result.get('lease', False) is not None:
+                raise RuntimeError('Model release unconfirmed')
             self.state['modelAdmission'] = 'released'
         else:
             self.state['modelAdmission'] = 'not-owned-or-expired'
@@ -137,7 +141,8 @@ class SessionPause:
         while self.clock() < deadline:
             verify_hold(self.bb('pool-maintenance', 'status'), self.state['operationId'])
             rows = self.running()
-            stable = stable + 1 if not rows and idle() else 0
+            native_idle = idle(rows)  # uncertain stops must surface even during a BB turn
+            stable = stable + 1 if not rows and native_idle else 0
             now = self.clock()
             if now >= deadline:
                 break
@@ -235,6 +240,9 @@ class SessionPause:
         initial = self.warm_status(legacy)['leases']
         if not isinstance(initial, list) or len(initial)>128:
             raise RuntimeError('Missing warm session inventory')
+        stopped = {entry['before']['id'] for entry in self.state['sessions']}
+        if any(row.get('threadId') in stopped for row in initial):
+            raise RuntimeError('Active session binding still present after stop')
         snapshots = [self.warm_thread(row) for row in initial]
         if len({r['threadId'] for r in initial}) != len(initial):
             raise RuntimeError('Ambiguous native session')

@@ -1057,6 +1057,7 @@ it('requires a released lease and proof from its exact host process before a war
   const active=await sessions.request(caller,acquire(),undefined,process);
   const verify=vi.fn(async()=>false);
   const owner=randomUUID();
+  expect(await sessions.drainStatus()).toEqual({leases:[{threadId:caller.threadId,state:'active',kind:'task'}]});
   const before=await sessions.warmStatus(owner,verify);
   expect(before.leases[0]).toMatchObject({id:active.leaseId,threadId:caller.threadId});
   expect(before.verified).toEqual([]);

@@ -9,6 +9,7 @@ import {Button} from './ui/components/ui/button';
 
 const labels = {
   starting:'Запускаю обновление…', running:'Подготовка и обновление выполняются. Работа возобновится автоматически.',
+  cancelled:'Ожидание отменено. Очередь разблокирована, обновление не запускалось.',
   succeeded:'Операция завершена. Pooler готов к работе.',
   failed:'Обновление не завершено. Подробности — в терминале «Pool update» на машине сервера.',
   unknown:'Проверяется состояние запуска. Не запускайте обновление повторно; проверьте терминал «Pool update».',
@@ -37,6 +38,7 @@ export function PoolUpdatePanel() {
       const next=await rpc.call('update.status',null);
       if(current!==generation.current)return;
       setOperation(next);
+      if(next?.state==='cancelled'||next?.cancelRequested)setError(null);
       setStatusError(null);
       if(unconfirmed.current){
         const foundNewOperation=next!==null&&next.operationId!==unconfirmed.current.previousId;
@@ -51,14 +53,24 @@ export function PoolUpdatePanel() {
     }
   },[rpc]);
   useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),3000);return()=>{window.clearInterval(timer);generation.current++;};},[refresh]);
-  const busy=starting||loading||statusError!==null||(operation!==null&&!['succeeded','failed'].includes(operation.state));
-  return <PoolUpdateView operation={operation} busy={busy} error={statusError??error} statusUnavailable={statusError!==null} onStart={()=>{
+  const busy=starting||loading||statusError!==null||(operation!==null&&!['succeeded','failed','cancelled'].includes(operation.state));
+  return <PoolUpdateView operation={operation} busy={busy} error={statusError??error} statusUnavailable={statusError!==null} onCancel={()=>{
+    if(!operation?.cancellable||startPending.current)return;
+    startPending.current=true;
+    generation.current++;
+    setStarting(true);setError(null);
+    void rpc.call('update.cancel',{operationId:operation.operationId}).then(result=>{
+      if(!result.requested)setError('Отмена не подтверждена. Проверяю состояние обновления.');
+    }).catch(()=>setError('Отмена не подтверждена. Проверяю состояние обновления.'))
+      .finally(()=>{startPending.current=false;setStarting(false);void refresh();});
+  }} onStart={mode=>{
     if(busy||startPending.current)return;
+    if(mode==='pause'&&!window.confirm('Остановить все активные и тёплые сессии на всех хостах? История сохранится. Текущий ход прервётся. После обновления BB возобновит очередь. Для остановленных задач без новых сообщений Pooler попытается отправить просьбу продолжить. Это новый ход, точное продолжение не гарантировано. Тёплые сессии запустятся по мере необходимости.'))return;
     startPending.current=true;
     generation.current++;
     setStarting(true);setError(null);
     const previousId=operation?.operationId??null;
-    void rpc.call('update.start',null).then(result=>{
+    void rpc.call('update.start',{mode}).then(result=>{
       if('error' in result)setError(startErrors[result.error]);
       else setOperation(result);
     }).catch(()=>{
@@ -68,20 +80,43 @@ export function PoolUpdatePanel() {
   }}/>;
 }
 
-export function PoolUpdateView({operation,busy,error,statusUnavailable=false,onStart}:{
-  operation:z.infer<typeof updateStatusSchema>;busy:boolean;error:string|null;statusUnavailable?:boolean;onStart:()=>void;
+export function PoolUpdateView({operation,busy,error,statusUnavailable=false,onStart,onCancel}:{
+  operation:z.infer<typeof updateStatusSchema>;busy:boolean;error:string|null;statusUnavailable?:boolean;onStart:(mode:'drain'|'pause')=>void;onCancel?:()=>void;
 }) {
+  const progress=operation?.progress;
+  const waiting=operation?.state==='running'&&operation.mode==='drain'&&progress&&['sessions','models'].includes(progress.phase);
   return <section aria-label="Обновление Pooler" className="space-y-2 rounded-lg border border-border p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="space-y-1">
         <h2 className="text-sm font-medium">Обновление Pooler</h2>
         <p className="text-xs text-muted-foreground">Версия Pooler {version}</p>
       </div>
-      <Button size="sm" disabled={busy} onClick={onStart}>{busy&&!statusUnavailable?'Проверяю обновление…':'Обновить Pooler'}</Button>
+      <Button size="sm" disabled={busy} onClick={()=>onStart('drain')}>{busy&&!statusUnavailable?'Проверяю обновление…':'Обновить Pooler'}</Button>
     </div>
-    <p className="text-xs text-muted-foreground">Новые сообщения подождут в очереди. Обновление начнётся после завершения текущей работы и освобождения допусков Antigravity.</p>
-    {operation?<p role="status" className="text-xs text-muted-foreground">
-      {operation.alreadyCurrent ? 'Уже установлена последняя версия.' : labels[operation.state]}
+    <p className="text-xs text-muted-foreground">{operation?.mode==='pause'&&busy?
+      'Обновление с остановкой сессий на всех хостах. История сохранится.':
+      'Новые сообщения подождут в очереди. Обновление начнётся после завершения текущей работы и освобождения допусков Antigravity.'}</p>
+    <Button size="sm" variant="outline" className="h-auto max-w-full whitespace-normal py-2" disabled={busy} onClick={()=>onStart('pause')}>
+      Остановить все сессии и обновить сейчас
+    </Button>
+    {progress&&(waiting||progress.uncertainAGY>0)?<div role="status" className="space-y-1 text-xs">
+      <p>{progress.uncertainAGY?'Остановка AGY не подтверждена. Обновление заблокировано.':
+        operation?.cancelRequested?'Отмена запрошена. Жду снятия блокировок…':
+        progress.phase==='sessions'?'Жду завершения сессий':'Жду завершения запросов'} · {progress.seconds} с</p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+        <span>Активные BB · {progress.activeBB}</span>
+        <span>Тёплые AGY · {progress.warmAGY}</span>
+        <span>Фоновые AGY · {progress.backgroundAGY}</span>
+        <span>Неподтверждённые AGY · {progress.uncertainAGY}</span>
+        <span>Запросы моделей · {progress.modelRequests}</span>
+      </div>
+      {progress.transportBusy?<p>Транспорт Pooler ещё занят.</p>:null}
+    </div>:null}
+    {waiting&&operation?.cancellable&&onCancel&&!statusUnavailable?
+      <Button size="sm" variant="outline" onClick={onCancel}>Отменить ожидание</Button>:null}
+    {operation&&!waiting?<p role="status" className="text-xs text-muted-foreground">
+      {operation.mode==='pause'&&operation.state==='running'?'После проверки Pooler попытается возобновить прерванные задачи.':
+        operation.alreadyCurrent ? 'Уже установлена последняя версия.' : labels[operation.state]}
     </p>:null}
     {error?<p role="alert" className="text-xs text-destructive-text">{error}</p>:null}
   </section>;

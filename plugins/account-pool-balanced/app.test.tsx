@@ -303,6 +303,32 @@ describe("Account Pool settings", () => {
     expect(details?.open).toBe(true);
   });
 
+  it('requires explicit confirmation to interrupt all hosts',async()=>{
+    const start=vi.fn(async()=>({error:'updater-unavailable'}));
+    const slot=render([],{'update.start':start});
+    const button=await slot.findByRole('button',{name:'Остановить все сессии и обновить сейчас'});
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      fireEvent.click(button);
+      expect(confirm.mock.calls[0]?.[0]).toMatch(/активные и тёплые сессии на всех хостах/);
+      expect(start).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'update.start',input:{mode:'pause'}}));
+    } finally {confirm.mockRestore();}
+  });
+  it('shows live counts and cancels only the displayed wait',async()=>{
+    const operationId='11111111-1111-4111-8111-111111111111';
+    const progress={phase:'models',activeBB:0,warmAGY:2,backgroundAGY:1,transportBusy:true,uncertainAGY:0,modelRequests:1,seconds:42};
+    const slot=render([],{'update.status':()=>({operationId,mode:'drain',hostId:'host-one',terminalId:'one',startedAt:1,state:'running',progress,cancellable:true}),
+      'update.cancel':()=>({requested:false})});
+    fireEvent.click(await slot.findByRole('button',{name:'Отменить ожидание'}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'update.cancel',input:{operationId}}));
+    expect(slot.getByText(/Тёплые AGY.*2/)).toBeTruthy();
+    expect(slot.getByText(/Фоновые AGY.*1/)).toBeTruthy();
+    expect(slot.getByText('Транспорт Pooler ещё занят.')).toBeTruthy();
+    await slot.findByText(/Отмена не подтверждена/);
+  });
+
   it('starts the server updater from the pool interface and blocks repeated clicks',async()=>{
     const operation={operationId:'11111111-1111-4111-8111-111111111111',hostId:'host-one',terminalId:'terminal-one',startedAt:1,state:'running'};
     const start=vi.fn(async()=>operation);
@@ -312,6 +338,7 @@ describe("Account Pool settings", () => {
     await slot.findByText('Подготовка и обновление выполняются. Работа возобновится автоматически.');
     expect(slot.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
     expect(start).toHaveBeenCalledTimes(1);
+    expect(slot.rpcCalls).toContainEqual({method:'update.start',input:{mode:'drain'}});
     expect(slot.getByText(/Новые сообщения подождут в очереди/)).toBeTruthy();
   });
   it('shows a definitive missing-updater error without waiting for an operation',async()=>{

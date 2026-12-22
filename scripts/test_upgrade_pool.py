@@ -578,5 +578,70 @@ class DurableManagementTests(unittest.TestCase):
                     self.assertIn(expected, stderr.getvalue())
 
 
+class UpdateWaitTests(unittest.TestCase):
+    def test_cancel_and_seal_are_mutually_exclusive(self):
+        for cancel_first in (True, False):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                gate = u.UpdateWait(root, lambda _: None)
+                gate.report('models', [], [], 1)
+                if cancel_first:
+                    (root/'waiting').rename(root/'cancel')
+                    with self.assertRaises(u.WaitCancelled):
+                        gate.seal()
+                else:
+                    gate.seal()
+                    with self.assertRaises(FileNotFoundError):
+                        (root/'waiting').rename(root/'cancel')
+
+    def test_seal_consumes_cancel_marker_before_rpc(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            gate = u.UpdateWait(root, lambda _: None)
+            gate.report('models', [], [], 0)
+            args = argparse.Namespace(check=False, version=None, drain_sessions=True,
+                                      interrupt_now=False, maintenance_owner='test', progress=gate,
+                                      drain_deadline=time.monotonic()+60)
+            def seal(*command):
+                self.assertEqual(command[:3], ('pool','maintenance','seal-upgrade'))
+                self.assertTrue((root/'sealed').exists())
+                self.assertFalse((root/'waiting').exists())
+                raise InterruptedError
+            with contextlib.ExitStack() as stack:
+                for name, result in {'installed':{'version':'1.0.0'}, 'source_info':{},
+                                     'release_target':('1.0.1','a'*40), 'verify_pause':None,
+                                     'wait_idle':False}.items():
+                    stack.enter_context(patch.object(u,name,return_value=result))
+                stack.enter_context(patch.object(u,'bb',side_effect=seal))
+                with self.assertRaises(InterruptedError):
+                    u.perform(args,root,root,lambda _:None)
+
+    def test_uncertain_during_active_turn_is_immediate_and_private(self):
+        messages = []
+        gate = u.UpdateWait(None, messages.append)
+        with self.assertRaisesRegex(u.UpgradeError, 'unconfirmed'):
+            gate.report('sessions', [{'id':'private'}], [{'state':'uncertain'}], 2)
+        self.assertNotIn('private', str(messages))
+        self.assertEqual(json.loads(messages[0])['uncertainAGY'], 1)
+
+    def test_activity_breakdown_never_sums_transport_into_requests(self):
+        messages = []
+        gate = u.UpdateWait(None, messages.append)
+        leases = [{'kind': kind, 'state': 'active'} for kind in ('catalog', 'diagnostic')]
+        leases += [{'kind':'task','state':'active','threadId': name} for name in ('busy','idle')]
+        gate.report('sessions', [{'id':'busy'}], leases, 1)
+        self.assertEqual(gate.progress['backgroundAGY'], 2)
+        self.assertEqual(gate.progress['warmAGY'], 1)
+        with patch.object(u, 'pool_status', return_value={'inFlight': 1}), \
+                patch.object(u, 'native_blockers', return_value=[]), \
+                patch('pool_session_pause.running_threads', return_value=[]), \
+                patch.object(u, 'model_activity', return_value=3), \
+                patch.object(u.time, 'sleep', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                u.wait_idle(messages.append, include_native=True, progress=gate)
+        self.assertEqual(gate.progress['transportBusy'], True)
+        self.assertEqual(gate.progress['modelRequests'], 1)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -35,6 +35,10 @@ class FakeBB:
 
     def __call__(self, *args):
         self.calls.append(args)
+        if args == ('pool', 'status'):
+            return {'inFlight': 0}
+        if args == ('pool', 'native', 'status'):
+            return {'leases': []}
         if args[:2] == ('pool', 'maintenance'):
             if args[2] in ('acquire', 'acquire-upgrade'):
                 self.model_lease = {'owner': args[4], 'expiresAt': time.time()*1000+1_800_000}
@@ -321,6 +325,38 @@ class SessionPauseTests(unittest.TestCase):
 
 
 class MaintenanceIntegrationTests(unittest.TestCase):
+    def test_uncertain_pause_before_stop_and_race_after_stop(self):
+        for initially_uncertain in (True, False):
+            with self.subTest(initial=initially_uncertain), tempfile.TemporaryDirectory() as directory:
+                data = Path(directory) / 'plugins' / upgrade.PLUGIN
+                data.mkdir(parents=True)
+                (data / 'data.db').touch()
+                fake = FakeBB()
+                def bb(*args):
+                    if args == ('status',):
+                        return {'dataDir':directory}
+                    if args == ('pool','native','status'):
+                        self.assertEqual(fake.lease['owner'], fake.model_lease['owner'])
+                        blocked = initially_uncertain or not fake.running()
+                        return {'leases':[{'state':'uncertain'}] if blocked else []}
+                    return fake(*args)
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(upgrade,'bb',side_effect=bb))
+                    install = stack.enter_context(patch.object(upgrade,'perform',return_value='PREFLIGHT_PASS'))
+                    stack.enter_context(patch.object(upgrade.sys,'argv',['upgrade','--pause-sessions']))
+                    stack.enter_context(patch.dict(upgrade.os.environ,{'BB_SERVER_URL':'http://127.0.0.1'}))
+                    stack.enter_context(patch('pool_session_pause.running_threads',fake.running))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                    self.assertEqual(upgrade.main(),1)
+                    self.assertEqual(install.call_count,1)
+                self.assertIsNone(fake.lease)
+                self.assertIsNone(fake.model_lease)
+                actions = [c[1] for c in fake.calls if c[:2] in [('thread','stop'),('thread','tell')]]
+                self.assertEqual(actions, [] if initially_uncertain else ['stop','tell'])
+                self.assertIn('"uncertainAGY":1',next((Path(directory)/'backups').glob('*/update.log')).read_text())
+
     def test_update_failure_still_continues_stopped_sessions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -502,7 +538,7 @@ class GracefulDrainTests(unittest.TestCase):
             self.bb.threads['thread-a']['status'] = 'idle'
         self.pause.sleep = sleep
         self.pause.clock = lambda: ticks[0]
-        self.pause.drain(lambda: True, 10)
+        self.pause.drain(lambda rows: True, 10)
         self.pause.release_hold()
         self.assertFalse(any(c[:2] in [('thread', 'stop'), ('thread', 'tell')] for c in self.bb.calls))
         self.assertEqual(self.pause.state['sessions'], [])
@@ -513,7 +549,7 @@ class GracefulDrainTests(unittest.TestCase):
         self.pause.sleep = lambda _: ticks.__setitem__(0, ticks[0]+1)
         self.pause.clock = lambda: ticks[0]
         with self.assertRaisesRegex(RuntimeError, 'drain expired'):
-            self.pause.drain(lambda: True, 4)
+            self.pause.drain(lambda rows: True, 4)
         self.assertFalse(any(c[:2] == ('thread', 'stop') or c[:3] == ('pool', 'maintenance', 'acquire') for c in self.bb.calls))
         self.pause.release_hold()
 
@@ -530,6 +566,64 @@ class GracefulDrainTests(unittest.TestCase):
 
 
 class GracefulMainTests(unittest.TestCase):
+    def test_frozen_wait_cleanup_and_uncertain_refusal(self):
+        for phase in ('sessions', 'models', 'uncertain', 'cleanup-error'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                data = Path(directory) / 'plugins' / upgrade.PLUGIN
+                operation = '11111111-1111-4111-8111-111111111111'
+                control = data / 'updates' / operation
+                control.mkdir(parents=True, mode=0o700)
+                (data / 'data.db').touch()
+                fake = FakeBB()
+                second = phase in ('models', 'cleanup-error')
+                if second:
+                    fake.threads['thread-a']['status'] = 'idle'
+
+                def bb(*args):
+                    if args == ('status',):
+                        return {'dataDir':directory}
+                    if args == ('pool','native','drain-status'):
+                        return {'leases':[{'state':'uncertain'}] if phase=='uncertain' else []}
+                    if args[:3] == ('pool','maintenance','release') and phase=='cleanup-error':
+                        raise RuntimeError('release failed')
+                    if args == ('pool','status'):
+                        return {'inFlight':0, 'accounts':[]}
+                    return fake(*args)
+
+                def tick(_):
+                    self.assertNotEqual(phase, 'uncertain')
+                    progress = json.loads((control/'progress.json').read_text())
+                    if progress['phase'] == ('models' if second else 'sessions'):
+                        (control/'waiting').rename(control/'cancel')
+
+                with contextlib.ExitStack() as stack:
+                    for name, value in {
+                        '__file__':str(control/'upgrade_pool.py'), 'bb':bb,
+                        'installed':lambda:{'version':'1.0.0'}, 'source_info':lambda:{},
+                        'release_target':lambda *_:('1.0.1','a'*40),
+                    }.items():
+                        stack.enter_context(patch.object(upgrade,name,value))
+                    run = stack.enter_context(patch.object(upgrade,'run',side_effect=AssertionError))
+                    stack.enter_context(patch.object(upgrade.sys,'argv',['upgrade','--drain-sessions']))
+                    stack.enter_context(patch.dict(upgrade.os.environ,{'BB_SERVER_URL':'http://127.0.0.1',
+                                                                       'BB_POOL_UPDATE_ID':operation}))
+                    stack.enter_context(patch('pool_session_pause.running_threads',fake.running))
+                    stack.enter_context(patch.object(upgrade.time,'sleep',side_effect=tick))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                    self.assertEqual(upgrade.main(),1 if phase in ('uncertain','cleanup-error') else 20)
+                    run.assert_not_called()
+                self.assertIsNone(fake.lease)
+                if phase != 'cleanup-error':
+                    self.assertIsNone(fake.model_lease)
+                self.assertEqual(any(c[:3]==('pool','maintenance','acquire-upgrade') for c in fake.calls),second)
+                self.assertFalse(any('seal-upgrade' in c or 'stop' in c or 'attest-stopped' in c for c in fake.calls))
+                receipt = json.loads((control/'progress.json').read_text())
+                self.assertEqual(receipt['phase'], {'uncertain':'uncertain','cleanup-error':'models'}.get(phase,'cancelled'))
+                log = next((Path(directory)/'backups').glob('*/update.log')).read_text()
+                self.assertIn('"activeBB":' + str(int(not second)), log)
+                self.assertFalse((control/'waiting').exists())
+
     def run_drain(self, *, legacy=False):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory) / 'plugins' / upgrade.PLUGIN
@@ -585,7 +679,7 @@ class GracefulMainTests(unittest.TestCase):
 
 
 class WarmUpdateTests(unittest.TestCase):
-    def simulate(self, fault=None, repeats=1):
+    def simulate(self, fault=None, repeats=1, mixed=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             data = root / 'plugins' / upgrade.PLUGIN
@@ -596,6 +690,8 @@ class WarmUpdateTests(unittest.TestCase):
             fake.threads['thread-a'].update(status='idle', providerId='acp-agy',
                 queuedMessageCount=0, activeBackgroundAgentCount=0, archivedAt=None, deletedAt=None,
                 runtime={'displayStatus':'idle'})
+            if mixed:
+                fake.threads['thread-b'].update(status='active',providerId='acp-agy')
             calls = []
             target = ('1.0.1','b'*40)
             state = dict(accepting=True, inFlight=0, accounts=[], routing={}, enabledAccountCount=0)
@@ -631,7 +727,7 @@ class WarmUpdateTests(unittest.TestCase):
                 if args[:3] == ('thread','background-tasks','list') and reads==2:
                     if fault=='unknown-background': return {}
                     if fault=='command': return {'backgroundTasks':[{}]}
-                if args[:2] == ('thread','stop'):
+                if args[:3] == ('thread','stop','thread-a'):
                     self.assertEqual(fake.lease['owner'],fake.model_lease['owner'])
                     released=True
                 if args[:3] == ('pool','maintenance','seal-upgrade'):
@@ -663,7 +759,7 @@ class WarmUpdateTests(unittest.TestCase):
                 ci=mock(upgrade,'verify_ci')
                 mock(upgrade,'verify_selection',side_effect=upgrade.UpgradeError('selection changed') if fault=='selection' else None)
                 mock(upgrade,'backup_state',side_effect=backup)
-                mock(upgrade.sys,'argv',new=['upgrade','--pause-sessions','--stop-warm-native'])
+                mock(upgrade.sys,'argv',new=['upgrade','--pause-sessions']+([] if mixed else ['--stop-warm-native']))
                 mock(upgrade.time,'sleep',side_effect=AssertionError('unexpected wait'))
                 stack.enter_context(patch('pool_session_pause.running_threads',fake.running))
                 stack.enter_context(patch.dict(upgrade.os.environ,{'BB_SERVER_URL':'http://127.0.0.1'}))
@@ -689,7 +785,11 @@ class WarmUpdateTests(unittest.TestCase):
                     self.assertRegex(log,r'bb plugin update [0-9]+\.[0-9]s')
             if fault not in ('selection','no-proof',None):
                 self.assertFalse(any(c[:2]==('thread','stop') for c in calls))
-            self.assertFalse(any(c[:2]==('thread','tell') for c in calls))
+            if mixed:
+                self.assertEqual([c[2] for c in calls if c[:2]==('thread','stop')],['thread-b','thread-a'])
+                self.assertEqual([c[2] for c in calls if c[:2]==('thread','tell')],['thread-b'])
+            else:
+                self.assertFalse(any(c[:2]==('thread','tell') for c in calls))
             self.assertEqual(calls.count(('pool-maintenance','status'))>=1,True)
 
     def test_previous_cli_requires_one_matched_release_with_stable_identity(self):
@@ -770,6 +870,9 @@ class WarmUpdateTests(unittest.TestCase):
                 upgrade.revoke_batch()
                 upgrade.managed_pool(['status'],key)
             self.assertEqual([c.args[0] for c in grants.call_args_list],['management.unlock','management.lock']*2)
+
+    def test_active_then_separate_warm_session(self):
+        self.simulate(mixed=True)
 
     def test_three_unique_warm_updates(self):
         self.simulate(repeats=3)
