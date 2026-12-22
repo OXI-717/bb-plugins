@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.40
+
+- Routine active polls no longer write one debug line each. Quick allowed polls that repeat the machine's previous decision appear in one `VPN Guard poll summary` line per minute of activity, so rotated logs keep a longer history. Denials, decision changes and polls that spend at least 250 ms before entry or in the handler still log immediately. Admission decisions are unchanged (#462).
+- Update `zod` to 4.6.6 (#462).
+
 ## 0.1.39
 
 - Standard V4 checks now allow up to four seconds for policy, host and VPN evidence. Active task polls can use the remaining deadline up to 7.5 seconds, including on machines that require VPN. Dispatch and V3 retain their 2.5-second limit (#452).
