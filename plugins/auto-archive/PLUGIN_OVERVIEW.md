@@ -56,3 +56,6 @@ off (`enableArchivedFileCleanup=false`, `enableAutomatedExportDelete=false`):
   atomically to `.jsonl.gz` + `.sha256`, verifies checksum and event count on
   disk, and deletes leaves first with `childThreadsConfirmed: false`. Manual
   visible root threads and permanent/pinned/kept threads are never deleted.
+- **Active storage protection:** both actions skip a local storage directory
+  that a running process uses or that changed within
+  `activeStorageGraceMinutes` (default `15`), and retry on a later pass.

@@ -19,6 +19,8 @@ export interface RetentionConfig {
   exportDir: string;
   automatedOriginPluginIds: string[];
   retentionMaxPerRun: number;
+  /** Local storage modified within this window is treated as active. */
+  activeStorageGraceMinutes: number;
 }
 
 export interface RetentionSnapshot {
