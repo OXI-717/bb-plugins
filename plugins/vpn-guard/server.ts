@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
 import { abortableDelay } from './delay.js';
 import {eventJournal,type GuardEvent} from './event-journal.js';
+import {pollLog} from './poll-log.js';
 import {automaticStopRecovery} from './auto-recovery.js';
 import { protectedProvider, PROTECTED_PROVIDERS, type VpnState } from './state.js';
 import {actsOnRunningWork,observationTracker,type Reading,type Verdict} from './observation.js';
@@ -66,6 +67,8 @@ export default async function plugin(bb: BbPluginApi) {
   bb.onDispose(()=>{disposed=true;lifetime.abort();coordinationRequested=false;});
   const journal=eventJournal(await bb.storage.kv.get(EVENTS),events=>bb.storage.kv.set(EVENTS,events),()=>{if(!disposed)bb.log.warn('VPN Guard event journal write failed');});
   bb.onDispose(()=>journal.close());
+  const pollLines=pollLog(summary=>bb.log.debug(`VPN Guard poll summary ${JSON.stringify(summary)}`));
+  bb.onDispose(()=>pollLines.close());
   automationFailed=journal.snapshot().slice().reverse().find(e=>e.kind==='automation_failed'||e.kind==='automation_recovered')?.kind==='automation_failed';
   const observedVpn=new Map<string,string>();
   const observations=observationTracker();
@@ -649,8 +652,11 @@ export default async function plugin(bb: BbPluginApi) {
     const entered=performance.now();
     const remainingMs=Math.min(POLL_RPC_MAX_MS,Math.max(0,deadlineAt-Date.now()));
     const {decision,hostConfirmed,timings}=await freshAdmission(hostId,provider,'native',context.experimental_signal,true,entered+remainingMs);
-    if(!disposed){
-      const slow=POLL_RPC_MAX_MS-remainingMs>=SLOW_ADMISSION_LOG_MS||timings.totalMs>=SLOW_ADMISSION_LOG_MS;
+    const queuedMs=POLL_RPC_MAX_MS-remainingMs;
+    // Counted polls appear in the periodic summary instead of a line of their own.
+    const line=disposed?null:pollLines.record({hostId,allowed:decision.allowed,reason:decision.reason,elapsedMs:timings.totalMs,queuedMs});
+    if(line){
+      const slow=queuedMs>=SLOW_ADMISSION_LOG_MS||timings.totalMs>=SLOW_ADMISSION_LOG_MS;
       const severity=decision.reason==='cancelled'?null:!decision.allowed?'warn':slow?'info':null;
       const completed=performance.now();
       let level:'debug'|'info'|'warn'='debug';
@@ -658,7 +664,7 @@ export default async function plugin(bb: BbPluginApi) {
         lastPollRpcLog[severity]=completed;
         level=severity;
       }
-      try{bb.log[level](`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs:remainingMs,reason:decision.reason,elapsedMs:timings.totalMs})}`);}catch{}
+      try{bb.log[level](`VPN Guard poll RPC ${JSON.stringify({checkId,remainingMs,budgetMs:remainingMs,reason:decision.reason,elapsedMs:timings.totalMs,...line})}`);}catch{}
     }
     return {schema:'bb-vpn-guard/network-decision/4',hostId,checkId,...decision,...(hostConfirmed?{hostConfirmed:true as const}:{}),timings};
   }
