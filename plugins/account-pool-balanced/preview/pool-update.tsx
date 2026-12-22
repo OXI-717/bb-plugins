@@ -10,6 +10,10 @@ const content=<main data-bb-plugin="account-pool-balanced" className="space-y-6"
   <PoolUpdateView operation={{...base,state:'running',mode:'drain',cancellable:true,
     progress:{phase:'models',activeBB:0,warmAGY:2,uncertainAGY:0,backgroundAGY:1,modelRequests:1,seconds:42,transportBusy:true}}}
     busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
+  <PoolUpdateView operation={null} confirmation="pause" onClose={()=>{}} onConfirm={()=>{}} busy={false} error={null} onStart={()=>{}}/>
+  <PoolUpdateView operation={{...base,state:'running',mode:'drain',cancellable:true,
+    progress:{phase:'models',activeBB:0,warmAGY:2,uncertainAGY:0,backgroundAGY:1,modelRequests:1,seconds:42,transportBusy:true}}}
+    confirmation="cancel" onClose={()=>{}} onConfirm={()=>{}} busy={true} error={null} onStart={()=>{}} onCancel={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'succeeded'}} busy={false} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'succeeded',alreadyCurrent:true}} busy={false} error={null} onStart={()=>{}}/>
   <PoolUpdateView operation={{...base,state:'unknown'}} busy={true} error={null} onStart={()=>{}}/>

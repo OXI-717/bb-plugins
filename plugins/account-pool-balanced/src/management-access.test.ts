@@ -89,6 +89,16 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
   registerManagementRpc(bb, access, handlers);
   const legacy = registrations[0]!.handlers;
   for (const [method, handler] of Object.entries(legacy)) {
+    if(method==='update.cancel'){
+      const input={operationId:'11111111-1111-4111-8111-111111111111'};
+      for(const context of [undefined,{experimental_caller:{kind:'client'}},{experimental_caller:{kind:'plugin'}}])
+        expect(()=>handler(input,context)).toThrow(PoolManagementLocked);
+      continue;
+    }
+    if(method==='update.start'){
+      for(const context of [undefined,{experimental_caller:{kind:'client'}},{experimental_caller:{kind:'plugin'}}])
+        expect(()=>handler({mode:'pause'},context)).toThrow(PoolManagementLocked);
+    }
     if(['readiness.get','status.readOnly','egress.scopeAccept','egress.scopeRevoke','egress.registerProxy'].includes(method)){
       expect(()=>handler(null)).toThrow(PoolManagementLocked);
       continue;
@@ -270,4 +280,17 @@ it('rotates a private read grant before expiry without interrupting monitor read
   expect(JSON.parse((await read(second)).stdout!)).toEqual(sample);
   expect((await command('lock',{token:second})).exitCode).toBe(0);
   expect((await read(second)).exitCode).toBe(1);
+});
+
+it('consumes manage authority before invoking an all-host pause even on failure',async()=>{
+  const {access,key}=await setup();
+  const grant=access.unlock(key,'manage',60);
+  const pause=vi.fn(async()=>{
+    expect(()=>access.assert(grant.token,'manage')).toThrow(PoolManagementLocked);
+    throw Error('Synthetic loss');
+  });
+  const invoke=managementInvoke(access,handlerFixture({'update.start':pause}));
+  await expect(invoke(grant.token,'update.start',{mode:'pause'})).rejects.toThrow('Synthetic loss');
+  await expect(invoke(grant.token,'update.start',{mode:'pause'})).rejects.toThrow(PoolManagementLocked);
+  expect(pause).toHaveBeenCalledOnce();
 });

@@ -2,7 +2,8 @@ import { modelRulesSchema } from "./model-rules.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
-import {updateInputSchema, updateStartSchema, updateStatusSchema, type PoolUpdate} from './pool-update.js';
+import type {PoolUpdate} from './pool-update.js';
+import {updateCancelSchema, updateInputSchema, updateStartSchema, updateStatusSchema} from './pool-update-wire.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
 import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
@@ -85,7 +86,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "remoteCodex.set": { input: remoteInput, output: z.null() },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
   "update.status": {input:z.null(), output:updateStatusSchema},
-  "update.cancel": {input:z.object({operationId:z.uuid()}).strict(),output:z.object({requested:z.boolean()}).strict()},
+  "update.cancel": {input:z.object({operationId:z.uuid()}).strict(),output:updateCancelSchema},
   "update.start": {input:updateInputSchema, output:updateStartSchema},
   "native.setProjects": {input:z.object({accountId:z.string().min(1).max(80),projects:nativeProjectsSchema,expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "native.probe": {input:nativeProbeInputSchema,output:nativeProbeResultSchema},

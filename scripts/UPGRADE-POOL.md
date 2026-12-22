@@ -183,6 +183,14 @@ The browser supplies no command, host, version or file path. The installed Git
 source must retain this repository's scripts, and `pool-maintenance` must be enabled.
 An unchanged immutable release performs only preflight and leaves work running.
 
+Both immediate update and cancellation require a previously issued, short-lived
+`manage` grant. Paste the grant JSON in the masked confirmation field. Never
+enter the administrator key. The panel clears the field on submission and
+sends only the temporary token with the requested action via `management.call`.
+The server validates and consumes the grant before dispatch, including on
+refusal after dispatch. Ordinary settings and the natural update button
+require no grant. Direct client pause and cancellation RPCs are refused.
+
 The immediate button asks for confirmation before starting `--pause-sessions`.
 A stopped turn is interrupted. Continuation starts another turn in the same
 history when safe. Idle sessions stay cold until needed.

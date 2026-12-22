@@ -183,8 +183,13 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
     await expect(call('update.start',bad)).rejects.toThrow();
   for (const bad of [null,{operationId:'bad'},{operationId,force:true}])
     await expect(call('update.cancel',bad)).rejects.toThrow();
-  expect(await call('update.cancel',{operationId})).toEqual({requested:false});
+  await expect(call('update.cancel',{operationId})).rejects.toThrow();
+  await expect(call('update.start',{mode:'pause'})).rejects.toThrow();
   const reader = await call('management.unlock',{key,scope:'read',ttlSeconds:60}) as {token:string};
+  const once = await call('management.unlock',{key,scope:'manage',ttlSeconds:60}) as {token:string};
+  const cancel = () => call('management.call',{token:once.token,method:'update.cancel',input:{operationId}});
+  expect(await cancel()).toEqual({ok:true,result:{requested:false}});
+  expect(await cancel()).toEqual({ok:false,code:'pool-management-locked'});
   const drainStatus=(token:string)=>host.harness.behavior.runCli(['management','execute','--request',
     JSON.stringify({token,argv:['native','drain-status','--json']})]);
   expect((await drainStatus(reader.token)).exitCode).toBe(1);
