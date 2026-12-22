@@ -19,7 +19,98 @@ For an external pilot restricted to specific accounts and a dedicated exit, see
 accepts `--account-scope-json`; scope requires a project and survives rotation.
 This is an account allowlist, not a per-client spending budget.
 
+### What a credential may use
+
+`GET /v1/subscription` under the same base URL tells the holder of a credential what it
+can use through the gateway:
+
+```json
+{
+  "schema": "bb-account-pool/subscription/1",
+  "providers": [{ "id": "codex", "available": true, "models": ["gpt-example"] }]
+}
+```
+
+The answer is computed for the presented credential from its account scope, project,
+purpose, provider routing and enabled accounts. A provider that the credential cannot
+use is absent. This version describes Codex only. `available: false` with an empty list
+means that a permitted account exists but the pool cannot offer a model now. An optional
+`client_version` query selects the Codex release whose models are listed.
+
+The answer never names accounts, owners, quotas, exits, machines or provider errors.
+A missing, unknown or revoked credential gets `401`. Every reply is `no-store`.
+Readers should skip providers and fields that they do not know. The standalone server
+and earlier versions have no such route and answer `404`.
+
+## Connect this BB to an external pool
+
+A BB server without its own Codex accounts can work through a pool on another server.
+The owner connects it in Pooler settings, in the **Подписка на внешний пул** section.
+No startup variables are needed. This version subscribes to Codex only. Other providers
+keep using local accounts. The BB and Codex requirements are the same as for the
+[pinned client](#use-an-external-codex-pool-from-a-dedicated-bb-client).
+
+1. Get the pool address and a separate client credential from the owner of that pool.
+2. Enter both and press **Подключить**. The server checks the pool with this credential
+   and saves nothing if the check fails.
+3. Start a fresh Codex thread in any project on any machine of this BB.
+
+**Проверить и обновить** repeats the check and refreshes the model list without
+interrupting running work. **Обновить токен** replaces the credential. **Отключить** asks
+for a confirmation, deletes the credential and ends current Codex connections. Codex then
+follows the ordinary settings of this BB, which may include a local login.
+
+**Address.** `https://pool.example` and `https://pool.example/v1` name the same pool and
+are saved as `https://pool.example/v1`. A path before `/v1` is kept, so a BB-hosted pool is
+`https://bb.example/api/v1/plugins/account-pool-balanced/http`. Only `https` with a DNS
+name is accepted. IP addresses, `localhost`, credentials in the address, a query, a
+fragment, and dots or escapes in the path are refused. Redirects fail the check. The
+server does not judge where the name resolves: connect only to a pool that you trust with
+your Codex conversations.
+
+**Check.** The server asks for `GET /v1/subscription`. Only after a `404` it asks for
+`GET /v1/models` and accepts a native Codex catalog with at least one model. This covers
+the standalone server, an earlier Pooler and a narrow Codex-only gateway. Each request
+gets five seconds. The provider lists models for a stated Codex release, so both requests
+carry `client_version`: the one that a local Codex last reported, or a built-in public
+release before that.
+
+**Fail closed.** While the subscription is in force, every Codex thread of this BB goes
+only to that pool. The Codex routing switch and a per-thread bypass do not return it to a
+local login. A refused credential, an unreachable pool, and a damaged or exposed settings
+file keep Codex closed, and the page shows the reason. A `401` from the pool, on a check or
+on a request, revokes all temporary handles at once. The pool is asked again before each
+Codex turn, so an outage ends without any action here. Local VPN and maintenance checks
+still apply.
+
+**Local accounts.** A subscription never takes over a pool that has its own Codex accounts.
+Connecting is refused while this BB has one in any state, including a disabled account and
+an unfinished sign-in. Adding one is refused while the subscription is in force. If a saved
+subscription meets local Codex accounts at startup, the accounts keep working and the page
+says that the subscription is not in force. To apply it, remove the accounts and press
+**Проверить и обновить**. A restart that finds no local Codex accounts applies it too.
+
+**Credential and handles.** The server keeps the address, the credential and the last
+verified model list in one private file with its account secrets. The credential is not
+returned by any method and is not logged. Codex gets the same temporary handles as the
+pinned client: five minutes, for one machine, project and thread, and catalog access only
+outside a thread. If a long turn needs another request after its handle expires, start a
+fresh turn.
+
+**Who can manage it.** Only a BB client can connect, check or disconnect. The server refuses
+`remoteSubscription.set`, `remoteSubscription.refresh` and `remoteSubscription.clear` without
+a caller, from any plugin, and through `management.call` even with a manage grant. It cannot
+tell the settings page from another program that has client access to this BB. See
+[management access](management-access.md).
+
+The pinned client below takes precedence. If any of its startup variables is set, or a
+credential was saved for it, the page shows the pinned connection. A subscription then
+neither starts nor changes.
+
 ## Use an external Codex pool from a dedicated BB client
+
+This mode belongs to the server administrator: startup variables pin one pool to one
+project on one machine, and the settings page cannot change the destination.
 
 Use the Codex bridge in BB 0.52 with a Codex CLI that supports a custom model catalog.
 The client BB server needs a trusted HTTPS endpoint that accepts a pool bearer directly.
