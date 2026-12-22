@@ -37,7 +37,8 @@ async function normalizedCursorFailure(bb:BbPluginApi,failure:PluginTurnFailedEv
   return failure;
 }
 export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:string,providerId:string)=>Promise<boolean>,now=Date.now,random=Math.random,
-  remoteCodexReady?: (ctx: {projectId: string; hostId: string; threadId: string}) => Promise<boolean>) {
+  /** The external pool that serves Codex on this BB right now, if any. */
+  remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}): Promise<boolean>; refusal(): string} | null = () => null) {
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -78,11 +79,13 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   // before a late row appears, after event/startup cancellation already ran.
   const dispatchReads=new Map<string,Promise<{requestId:string|null;eligible:boolean}>>();
    bb.experimental_hooks.on('message.dispatch',async context=>{
-     if (remoteCodexReady && context.requestedExecution.providerId === 'codex') {
-       const ready = context.host && await remoteCodexReady({
-         hostId: context.host.id, projectId: context.project.id, threadId: context.thread.id,
+     const external = context.requestedExecution.providerId === 'codex' ? remoteCodex() : null;
+     if (external) {
+       // A thread may have no machine yet. An empty ID never matches a pinned machine.
+       const ready = await external.ready({
+         hostId: context.host?.id ?? '', projectId: context.project.id, threadId: context.thread.id,
        }).catch(() => false);
-       if (!ready) return { action: 'reject', message: 'Remote Codex unavailable for this project or machine.' };
+       if (!ready) return { action: 'reject', message: external.refusal() };
      }
      // The pinned SDK (0.4.x) types only `queuedMessage`; newer hosts pass the
      // whole dispatch group as `queuedMessages`. Read both, prefer the group.

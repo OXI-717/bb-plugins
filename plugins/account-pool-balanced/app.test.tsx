@@ -211,6 +211,81 @@ it("shows only the remote credential panel for a pinned Codex client", async () 
   expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
 });
 
+const externalPool = { state: "active", url: "https://pool.example/v1", checkedAt: 1_800_000_000_000,
+  providers: [{ id: "codex", available: true, models: ["gpt-one", "gpt-two"] }] };
+
+it("connects an external pool from an empty page, next to the ordinary sign-in", async () => {
+  // The server reports a subscription only when there is one.
+  let current: object = {};
+  const connect = vi.fn(() => { current = { remoteSubscription: externalPool }; return externalPool; });
+  const disconnect = vi.fn(() => { current = {}; return { state: "none", url: null, checkedAt: null, providers: [] }; });
+  const view = render([], { "status.get": () => ({ ...status([]), ...current }),
+    "remoteSubscription.set": connect, "remoteSubscription.clear": disconnect });
+  await view.findByText("В пуле нет аккаунтов");
+  for (const name of ["Войти в Claude", "Войти в Codex"]) expect(view.getByRole("button", { name })).toBeTruthy();
+  const block = within(view.getByRole("region", { name: "Подписка на внешний пул" }));
+  fireEvent.change(block.getByLabelText("Адрес внешнего пула"), { target: { value: "https://pool.example" } });
+  fireEvent.change(block.getByLabelText("Клиентский токен"), { target: { value: "synthetic-token" } });
+  fireEvent.click(block.getByRole("button", { name: "Подключить" }));
+  await block.findByText("Внешний пул подключён.");
+  expect(connect).toHaveBeenCalledExactlyOnceWith({ url: "https://pool.example", token: "synthetic-token" });
+  // Codex now belongs to the external pool: nothing on the page suggests a local account for it.
+  expect(view.queryByText("В пуле нет аккаунтов")).toBeNull();
+  const codex = providerSection("codex");
+  expect(codex.getByText("pool.example")).toBeTruthy();
+  expect(codex.getByText("gpt-one, gpt-two")).toBeTruthy();
+  expect(codex.getByText(/Локальный вход Codex.*не используется/)).toBeTruthy();
+  for (const gone of [codex.queryByLabelText(/Направлять треды/), codex.queryByRole("button", { name: /Добавить аккаунт/ }),
+    codex.queryByText("Аккаунтов пока нет."), codex.queryByRole("group", { name: "Публичные сбросы Codex" })]) expect(gone).toBeNull();
+  expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
+  expect(block.getByText(/^Проверено .* МСК$/)).toBeTruthy();
+  const overview = view.getByRole("region", { name: "Обзор пула" });
+  expect(overview.textContent).toContain("Активных провайдеров1из 1 настр.");
+  expect(overview.textContent).toContain("всё в норме");
+  fireEvent.click(block.getByRole("button", { name: "Отключить" }));
+  expect(disconnect).not.toHaveBeenCalled();
+  fireEvent.click(block.getByRole("button", { name: "Да, отключить" }));
+  await view.findByText("В пуле нет аккаунтов");
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith(null);
+  expect(providerSection("codex").getByLabelText(/Направлять треды/)).toBeTruthy();
+});
+
+it("rereads the page after a refused check and shows what the server holds", async () => {
+  let current: object = externalPool;
+  const view = render([account()], { "status.get": () => ({ ...status(), remoteSubscription: current }),
+    "remoteSubscription.refresh": () => { current = { ...externalPool, state: "unauthorized" }; throw new Error("Внешний пул не принял токен."); } });
+  const block = within(await view.findByRole("region", { name: "Подписка на внешний пул" }));
+  fireEvent.click(await block.findByRole("button", { name: "Проверить и обновить" }));
+  expect(await block.findByRole("alert")).toHaveProperty("textContent", "Внешний пул не принял токен.");
+  expect(block.getByText("Токен не принят")).toBeTruthy();
+  expect(providerSection("codex").getByText("Токен не принят")).toBeTruthy();
+  expect(view.getByRole("button", { name: /Внимание \(перейти\).*Codex/ })).toBeTruthy();
+});
+
+it.each([{ accepting: false }, { vpn: { blockedProviders: ["codex"] } }])(
+  "asks for attention when this BB itself keeps the external pool closed: %o", async closed => {
+    const view = render([account()], { "status.get": () => ({ ...status(), ...closed, remoteSubscription: externalPool }) });
+    expect(await view.findByRole("button", { name: /Внимание \(перейти\).*Codex/ })).toBeTruthy();
+  });
+
+it("keeps local Codex accounts in charge while a saved subscription is not in force", async () => {
+  const local = account({ provider: "codex", email: "codex@example.com" });
+  const view = render([local], { "status.get": () => ({ ...status([local]), remoteSubscription: { ...externalPool, state: "conflict" } }) });
+  const block = within(await view.findByRole("region", { name: "Подписка на внешний пул" }));
+  expect(block.getByText(/подписка не действует/)).toBeTruthy();
+  expect(block.queryByRole("button", { name: "Проверить и обновить" })).toBeNull();
+  expect(providerSection("codex").getByLabelText(/Направлять треды/)).toBeTruthy();
+  expect(providerSection("codex").getByRole("button", { name: "Открыть codex@example.com" })).toBeTruthy();
+  expect(providerSection("codex").queryByText(/Локальный вход Codex/)).toBeNull();
+});
+
+it("shows no subscription block next to the administrator's pin", async () => {
+  const pin = { url: "https://pool.example/v1", projectId: "project-one", hostId: "host-one" };
+  const view = render([], { "status.get": () => ({ ...status([]), remoteCodex: { pin, configured: true } }) });
+  await view.findByText("Внешний пул Codex");
+  expect(view.queryByText("Подписка на внешний пул")).toBeNull();
+});
+
 const resetObservation: CodexResetObservation = {
   generatedAt: "2030-01-03T03:04:05.000Z", checkedAt: "2030-01-03T03:05:00.000Z",
   latestReset: { id: "confirmed-test", resetType: "regular", announcedAt: "2030-01-01T04:30:45.000Z", source: "observed" },

@@ -33,7 +33,10 @@ import { describeTransportError } from "./transport-diagnostics.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { NativePollLog } from "./native-poll-log.js";
 import { registerNetworkRetry } from "./network-retry.js";
+import { RELAY_PREFIX, RELAY_ROUTES } from "./codex-relay.js";
 import { remoteCodexClient, remotePinFromEnv } from "./remote-codex.js";
+import { remoteSubscriptionClient, type RemoteSubscriptionClient } from "./remote-subscription.js";
+import type { RemoteSubscriptionStatus } from "./subscription-wire.js";
 import {
   createUpstreamTransport,
   transportErrorCode,
@@ -201,7 +204,8 @@ export function createAccountPoolPlugin(
       "secrets",
       "accounts",
     );
-    const accounts = new AccountStore(bb.storage.kv, secretDir);
+    let subscription: RemoteSubscriptionClient | null = null;
+    const accounts = new AccountStore(bb.storage.kv, secretDir, provider => subscription?.assertAccountAllowed(provider));
     await accounts.initialize();
     const now = options.now ?? Date.now;
     const monitorCodexResets = process.env.BB_POOL_CODEX_RESET_MONITOR === "1";
@@ -562,13 +566,26 @@ export function createAccountPoolPlugin(
     );
     const remote = await remoteCodexClient(options.remoteCodex ?? remotePinFromEnv(), secretDir,
       hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now, maintenance);
-    if (remote) {
-      bb.onDispose(() => remote.dispose());
-      for (const route of ["/models", "/responses", "/responses/compact"] as const) {
-        bb.http.route(route === "/models" ? "GET" : "POST", "/remote-codex/v1" + route,
-          context => remote.relay(context.req.raw, route), { auth: "none" });
-      }
+    const reportSubscription = (state: RemoteSubscriptionStatus["state"]) => {
+      const healthy = state === "active" || state === "none";
+      bb.log[healthy ? "info" : "warn"](`Account Pooler external pool subscription: ${state}.`);
+      try { bb.realtime.publish(ACCOUNT_POOL_ACCOUNTS_CHANGED, {}); }
+      catch { bb.log.warn("Account Pooler realtime notification unavailable."); }
+    };
+    // The administrator's pin decides alone. The page's own subscription does not even start next to it.
+    if (!remote) {
+      subscription = await remoteSubscriptionClient({ directory: secretDir, base: hubBasePath(bb.pluginId),
+        send: hub.outboundFetch("codex"), now, maintenance, accounts, changed: reportSubscription });
+      if (subscription.status().state !== "none") reportSubscription(subscription.status().state);
     }
+    const relayClient = remote ?? subscription!;
+    bb.onDispose(() => relayClient.dispose());
+    for (const route of RELAY_ROUTES) {
+      bb.http.route(route === "/models" ? "GET" : "POST", RELAY_PREFIX + route,
+        context => relayClient.relay(context.req.raw, route), { auth: "none" });
+    }
+    /** The external pool that serves Codex here now: pinned, or connected on the settings page. */
+    const externalCodex = () => remote ?? (subscription?.engaged() ? subscription : null);
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
@@ -581,7 +598,7 @@ export function createAccountPoolPlugin(
       if (remote && provider === "codex") return false;
       return !!provider && !await routing.isBypassed(threadId) &&
         await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
-    },now, Math.random, remote?.ready);
+    },now, Math.random, externalCodex);
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -639,7 +656,7 @@ export function createAccountPoolPlugin(
       args: options.grokLoginArgs,
       addAccount: (credentials) => operations.addGrokOAuth(credentials),
     });
-    if ((await accounts.list()).every((account) => !account.enabled)) {
+    if (!subscription?.engaged() && (await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
         "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
       );
@@ -655,7 +672,7 @@ export function createAccountPoolPlugin(
       localOpen:async(query,url)=>openAccountBrowser({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),query,url,proxyUrl:await egress.browserProxy(query),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId,vpnStatusFile:config.get().vpnStatusFile}),
       localList:async()=>listBrowserProfiles({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId}),
     });
-    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers()+(remote?.admitting() ?? 0);
+    maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers()+relayClient.admitting();
     bb.onDispose(startLoopDelay((level,message)=>bb.log[level](message),()=>hub.inFlightCount()));
     const maintenanceApi = {
       warmStatus:async(owner:string)=>{
@@ -734,6 +751,8 @@ export function createAccountPoolPlugin(
         const provider:PoolProvider|null = ({codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai','acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi','acp-grok':'grok'} as Record<string,PoolProvider>)[thread.providerId]??null;
         const empty = { account: null, lastUsedAt: null };
         if (provider === null) return { state: "unsupported", ...empty };
+        // The external pool picks the account and does not name it. No local switch or bypass applies.
+        if (provider === "codex" && subscription?.engaged()) return { state: "unobserved", ...empty };
         if (await routing.isBypassed(threadId) || !(await operations.isRoutingEnabled(provider)))
           return { state: "bypassed", ...empty };
         const hostId = "environment" in thread ? thread.environment?.hostId : undefined;
@@ -759,7 +778,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote,()=>codexResetMonitor.snapshot()),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote,()=>codexResetMonitor.snapshot(),subscription),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
@@ -824,7 +843,8 @@ export function createAccountPoolPlugin(
       proxiedHealth("claude", context),
     );
     bb.providers.experimental_contributeEnv("codex", async (context) => {
-      if (remote) return remote.env(context);
+      const external = externalCodex();
+      if (external) return external.env(context);
       if (
         !(await operations.isRoutingEnabled("codex")) ||
         (await isThreadBypassed(context))
@@ -846,10 +866,12 @@ export function createAccountPoolPlugin(
       ];
     });
     bb.providers.experimental_contributeEnvHealth("codex", async context => {
-      if (!remote) return proxiedHealth("codex", context);
-      return await remote.ready(context)
-        ? { label: "Ready", statusMessage: "Remote Codex catalog available." }
-        : null; // BB treats any non-null health contribution as ready.
+      const external = externalCodex();
+      if (!external) return proxiedHealth("codex", context);
+      if (await external.ready(context)) return { label: "Ready", statusMessage: "Remote Codex catalog available." };
+      // An older BB treats any non-null health contribution as ready. A newer one passes the project and reads the status.
+      return remote || !("projectId" in context) ? null
+        : { status: "unavailable" as const, label: "Unavailable", statusMessage: "External Codex pool is unavailable." };
     });
     bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
@@ -1204,6 +1226,12 @@ export function createAccountPoolPlugin(
       "GET",
       "/v1/models",
       (context) => hub.handle(context.req.raw, "codex"),
+      { auth: "none" },
+    );
+    bb.http.route(
+      "GET",
+      "/v1/subscription",
+      (context) => hub.subscription(context.req.raw, provider => routing.isProviderEnabled(provider)),
       { auth: "none" },
     );
     for (const route of [

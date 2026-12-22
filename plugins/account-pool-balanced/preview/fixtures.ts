@@ -39,6 +39,16 @@ function nativeAccount(name: string) {
   };
 }
 
+const subscribed = {
+  state: "active", url: "https://pool.example/v1", checkedAt: now,
+  providers: [{id: "codex", available: true, models: ["gpt-example", "gpt-example-codex", "gpt-example-mini"]}],
+};
+// A pool behind another BB has a long address. It must wrap on a phone.
+const rejected = {
+  ...subscribed, state: "unauthorized",
+  url: `https://team-pool.${"department-".repeat(4)}one.example/api/v1/plugins/account-pool-balanced/http/v1`,
+};
+
 export function fixture(name: string) {
   const native = ["fresh", "stale", "never", "quota-error"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
@@ -49,7 +59,9 @@ export function fixture(name: string) {
       inFlight: 0,
       activeAccounts: Object.fromEntries(providerSchema.options.map(id => [id, null])),
       routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
+      ...(name === "subscription-error" ? {remoteSubscription: rejected} : {}),
     }),
+    "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: native ? [nativeAccount(name)] : [],
     }),

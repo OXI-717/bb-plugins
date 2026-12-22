@@ -18,12 +18,15 @@ if (scenario.startsWith("__canary_")) {
   const app = await loadPluginApp(() => import("../app"));
   const data = __PREVIEW_RESPONSES__[scenario];
   let reads = 0;
+  let subscription = data["status.get"].remoteSubscription;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
     rpc: {
       "status.get": () => {
         if (++reads > 1 && scenario === "status-fail") throw new Error("Ошибка обновления статуса");
-        return data["status.get"];
+        return {...data["status.get"], ...(subscription ? {remoteSubscription: subscription} : {})};
       },
+      "remoteSubscription.set": () => subscription = data["remoteSubscription.set"],
+      "remoteSubscription.refresh": () => { throw new Error("Внешний пул не принял токен."); },
       "config.get": () => data["config.get"],
       "update.status": () => data["update.status"],
       "native.accounts": () => data["native.accounts"],

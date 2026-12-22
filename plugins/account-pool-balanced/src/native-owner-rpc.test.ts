@@ -13,7 +13,8 @@ import {CLIENT,EXECUTOR,startNativeOwnerPool,type NativeOwnerPool} from './nativ
 
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
-const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers','remoteCodex.set'];
+const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers','remoteCodex.set',
+  'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear'];
 
 describe('who may call the owner actions',()=>{
   async function boundary(){

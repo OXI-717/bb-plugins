@@ -21,6 +21,8 @@
     {"name": "quota-error", "expect": "Не удалось получить свежие квоты"},
     {"name": "status-fail", "expect": "Данные устарели · показан последний снимок в карточках"},
     {"name": "empty", "expect": "В пуле нет аккаунтов"},
+    {"name": "subscribed", "expect": "Внешний пул подключён."},
+    {"name": "subscription-error", "expect": "Внешний пул не принял токен."},
     {"name": "many-long", "expect": 12}
   ]
 }

@@ -27,6 +27,7 @@ const pluginReads = new Map<string, ReadonlySet<string>>([
 // BB server without a plugin identity; this does not tell a settings page from the rest.
 export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'remoteCodex.set',
+  'remoteSubscription.set', 'remoteSubscription.refresh', 'remoteSubscription.clear',
   'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
 ]);
 const readCli = (argv: string[]) =>

@@ -10,6 +10,8 @@ const poolOutput = z.object({
     pin: z.object({ hostId: z.string(), projectId: z.string() }).nullable(),
     configured: z.boolean(),
   }).optional(),
+  // Any string: a state added by a newer pool must close Codex, not hide the whole pool.
+  remoteSubscription: z.object({ state: z.string() }).optional(),
   routing: z.object({
     codex: z.boolean(),
     claude: z.boolean(),
@@ -125,12 +127,14 @@ export default function plugin(bb: BbPluginApi) {
     );
     // The remote client does not use any of the local pool's accounts or bypasses.
     const remote = poolResult?.remoteCodex;
+    const subscription = poolResult?.remoteSubscription?.state ?? "none";
     const codex = connections.find(row => row.id === "codex");
-    if (remote && codex) {
+    if (codex && (remote || !["none", "conflict"].includes(subscription))) {
       const projectId = thread?.projectId ?? targetProject;
       codex.group = "pool";
-      codex.selectable = codex.available && remote.configured && remote.pin?.hostId === hostId &&
-        (!projectId || remote.pin.projectId === projectId) &&
+      codex.selectable = codex.available &&
+        (remote ? remote.configured && remote.pin?.hostId === hostId && (!projectId || remote.pin.projectId === projectId)
+          : subscription === "active") &&
         states.providers.some(state => state.providerId === "codex" && state.status === "ready");
       codex.detail = codex.selectable ? "Внешний пул Codex" : "Внешний пул Codex недоступен";
     }

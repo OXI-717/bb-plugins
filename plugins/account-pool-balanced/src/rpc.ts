@@ -51,6 +51,8 @@ import type {Telemetry} from './telemetry-cli.js';
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
+import { PINNED_SUBSCRIPTION, type RemoteSubscriptionClient } from "./remote-subscription.js";
+import { remoteSubscriptionInputSchema, remoteSubscriptionStatusSchema } from "./subscription-wire.js";
 
 export const threadAccountStatusSchema = z.object({
   state: z.enum(["observed", "unobserved", "bypassed", "unsupported"]),
@@ -84,6 +86,9 @@ export type RemoteCodexStatus = z.infer<typeof remoteStatus>;
 export const accountPoolRpcContract = defineRpcContract({
   "codexResets.status": { input: z.null(), output: codexResetStatusSchema },
   "remoteCodex.set": { input: remoteInput, output: z.null() },
+  "remoteSubscription.set": { input: remoteSubscriptionInputSchema, output: remoteSubscriptionStatusSchema },
+  "remoteSubscription.refresh": { input: z.null(), output: remoteSubscriptionStatusSchema },
+  "remoteSubscription.clear": { input: z.null(), output: remoteSubscriptionStatusSchema },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
   "update.status": {input:z.null(), output:updateStatusSchema},
   "update.cancel": {input:z.object({operationId:z.uuid()}).strict(),output:updateCancelSchema},
@@ -247,7 +252,7 @@ export const accountPoolRpcContract = defineRpcContract({
   },
   "status.get": {
     input: z.null(),
-    output: statusSchema.extend({ remoteCodex: remoteStatus.optional() }),
+    output: statusSchema.extend({ remoteCodex: remoteStatus.optional(), remoteSubscription: remoteSubscriptionStatusSchema.optional() }),
   },
   "status.routedThreads": {
     input: z.null(),
@@ -295,7 +300,9 @@ export function createRpcHandlers(
   telemetry?:Telemetry,
   remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
   codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
+  subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
+  const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
     "codexResets.status": () => codexResetStatus(),
@@ -303,6 +310,9 @@ export function createRpcHandlers(
       if (!remote) throw Error("Remote mode disabled.");
       return remote.save(input);
     },
+    "remoteSubscription.set": input => external().set(input),
+    "remoteSubscription.refresh": () => external().refresh(),
+    "remoteSubscription.clear": () => external().clear(),
     "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
     "update.status":()=>update?.status()??null,
     "update.cancel":({operationId})=>{if(!update)throw Error('Updater unavailable');return update.cancel(operationId);},
@@ -416,7 +426,10 @@ export function createRpcHandlers(
     }),
     "status.get": async () => {
       const status = await operations.status();
-      return remote ? { ...status, remoteCodex: remote.status() } : status;
+      const connected = subscription?.status();
+      // An ordinary pool answers as before: some readers accept no new fields.
+      return { ...status, ...(remote ? { remoteCodex: remote.status() } : {}),
+        ...(connected && connected.state !== "none" ? { remoteSubscription: connected } : {}) };
     },
     "status.routedThreads": () => operations.routedThreadsWithoutLocalLogin(),
     "token.rotate": ({ machine }) => operations.rotateToken(machine),
