@@ -18,6 +18,20 @@ Full setup, bridge architecture, and permission model: [Federation Pilot README]
 
 ## Recommended Stack
 
-- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — keep multi-machine and federated threads organized under per-project machine groups.
-- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — isolate credentials cleanly per project when operating across multiple servers.
-- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — pair cross-server sessions with unified GitHub, Linear, and Jira issue boards.
+Part of **Stack C · Multi-Host Federation & Automation Control** (project -> thread tree -> federation & automations):
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — pair cross-server sessions with GitHub, Linear, and Jira issue boards.
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — organize multi-machine and federated threads under per-project machine groups.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — inspect scheduled automations across every host in one panel.
+- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** *(optional, `oxi-public` only)* — keep long-running workspaces clean safely.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

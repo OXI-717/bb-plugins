@@ -17,6 +17,20 @@ Full controls, role styling, and upgrade notes: [OXI Session Tree README](https:
 
 ## Recommended Stack
 
-- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — share custom machine marks and open project task panels next to organized thread trees.
-- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep threads from remote BB servers neatly grouped alongside local hosts.
-- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** — automatically prune stale branches while protecting permanent orchestrator and conductor threads.
+Part of **Stack C · Multi-Host Federation & Automation Control** (project -> thread tree -> federation & automations):
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — share custom machine marks and open project task drawers next to organized trees.
+- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep threads from independent BB servers neatly grouped alongside local hosts.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring schedules and audit history across hosts.
+- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** *(optional, `oxi-public` only)* — prune stale branches while protecting permanent role threads.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)

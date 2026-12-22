@@ -17,6 +17,20 @@ Full setup, CLI commands, and tracker configuration: [OXI Projects README](https
 
 ## Recommended Stack
 
-- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — display project threads grouped by machine with shared machine marks and thread roles.
-- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring project jobs and execution history alongside task boards.
-- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — store per-project API credentials safely outside repository files and agent prompts.
+Anchor of **Stack B · Zero-Secret-Leak Autonomous Ops** and **Stack C · Multi-Host Federation & Automation Control**:
+
+- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** *(Stack B)* — keep project API credentials out of agent prompts and git files.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** *(Stack B)* — pause protected provider turns automatically on VPN loss.
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** *(Stack C)* — group project threads by machine with shared machine marks and roles.
+- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** & **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** *(Stack C)* — connect remote BB servers and cross-host schedules.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
+
+Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)
