@@ -1,9 +1,22 @@
 # OXI Session Tree
 
-Optional project-first machine groups for BB's session tree. Includes a global
-switch, per-project overrides and independent collapse state. Children remain
-under their parent even when they run on a different host.
+Enhance BB's sidebar with project-first machine grouping, thread role badges, and safe session recovery controls — built purely on BB's public sidebar provider SDK with one-click fallback to the built-in list.
 
-Plugin ID: `oxi-thread-list`. Requires BB 0.49+. The bundled list remains
-available as a fallback. See [README](./README.md) for selection, settings,
-preference import, performance boundaries and development checks.
+## Key features
+
+- **Project-first machine groups:** Toggle machine grouping globally or override it per project (inherit, group by machine, or flat). Child threads stay nested under their parent even when executing on another host.
+- **Thread roles & starting prompts:** Tag threads as Standard, Orchestrator, or Conductor with calm, accessible color accents (while keeping failed/stopped sessions clearly marked in destructive red) and trigger role prompts safely on idle threads.
+- **Safe session recovery:** Restart stuck sessions with bounded stop-wait-clear flow, verify Antigravity execution admission with Account Pool, and resume failed/stopped turns directly from row or header menus.
+- **Zero-polling efficiency:** Reorganizes BB's existing sidebar feed without extra polling, history reads, or model calls, and imports your existing list preferences on first load.
+
+## Requirements
+
+- Requires BB 0.49+. Select **OXI Session Tree** under BB Settings -> Sidebar -> Thread list; BB's bundled list remains available at any time.
+
+Full controls, role styling, and upgrade notes: [OXI Session Tree README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/oxi-thread-list/README.md).
+
+## Recommended Stack
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — share custom machine marks and open project task panels next to organized thread trees.
+- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep threads from remote BB servers neatly grouped alongside local hosts.
+- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** — automatically prune stale branches while protecting permanent orchestrator and conductor threads.

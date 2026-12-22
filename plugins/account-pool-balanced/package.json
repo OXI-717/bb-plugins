@@ -68,5 +68,21 @@
   "homepage": "https://github.com/OXI-717/bb-plugins",
   "bugs": {
     "url": "https://github.com/OXI-717/bb-plugins/issues"
+  },
+  "keywords": [
+    "account-pool",
+    "quota",
+    "routing",
+    "multi-account",
+    "claude",
+    "codex",
+    "antigravity",
+    "rate-limits"
+  ],
+  "bbMarketplace": {
+    "category": "token-usage-and-limits",
+    "secondaryCategories": [
+      "agents-and-providers"
+    ]
   }
 }

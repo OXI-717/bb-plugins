@@ -36,5 +36,18 @@
     "test": "node --experimental-strip-types policy.test.ts && node --test tests/*.test.mjs"
   },
   "private": true,
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "federation",
+    "multi-server",
+    "ssh",
+    "remote-threads",
+    "bridges"
+  ],
+  "bbMarketplace": {
+    "category": "cloud-and-remote",
+    "secondaryCategories": [
+      "thread-management"
+    ]
+  }
 }

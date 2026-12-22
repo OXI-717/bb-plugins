@@ -1,30 +1,23 @@
 # OXI Model Connections
 
-A separate model chooser for BB. It adds a **Модели** button to a thread header, a side panel and a navigation page. It does not replace, patch or hide BB's native model menu.
+A dedicated model and route chooser for BB that groups local provider logins and active OXI Account Pool routes side by side, with instant search and per-machine visibility controls.
 
-- **Локальные подключения** contains provider-owned authentication reported ready on the selected execution machine.
-- **Pooler** contains the supported Account Pooler routes with enabled routing and an enabled account. This is configuration evidence, not a network health check or a promise about the next selected account.
-- Missing installations, unknown authentication and hidden entries are under **Скрытые и недоступные**. Hiding affects this chooser on this machine only. It does not disable providers, change Pooler routing or stop existing work.
-- Native provider artwork is used when available. Known custom pooled connections have compact letter/symbol fallback marks.
+## Key features
 
-Selecting a model for the current provider updates the thread's sticky model and reasoning through BB's public SDK. The current response is not interrupted. A non-default service tier requires a new thread because the SDK thread-update method does not set that field.
+- **Clear route grouping:** Separates **Local connections** (provider logins ready on the selected host), **Pooler** (enabled Account Pool routes with active accounts), and **Hidden & unavailable** entries without patching or hiding BB's native model menu.
+- **Safe in-thread model switching:** Selecting another model on the current provider updates the thread's sticky model and reasoning via BB's public SDK without interrupting the active turn.
+- **Explicit cross-provider handoff:** Choosing a different provider opens BB's native new-thread composer pre-linked to the source thread and workspace so you can review prompt, environment, and permissions before starting.
+- **Fail-closed routing snapshots:** Revalidates routing before mutating state and never mislabels an unavailable pooled route as local. Stores only visibility preferences and creation receipts — never API keys or emails.
 
-Selecting another provider opens BB's own new-thread composer after an explicit click. It seeds a reference to the source thread and reuses its workspace. The user can review the prompt, attachments, environment and permission mode before submission. This is a new provider session, not an in-memory transfer of agent state; the source is not stopped. New threads are parented to the source. Source and target must be in the same project.
+## CLI & requirements
 
-Model catalog loading, reasoning reconciliation, draft handling and submission controls remain BB-owned. Confirmed selections are validated again before mutation. If a request's execution routing changes, the operation is rejected instead of silently switching connection groups. No background retry or model request is sent by discovery. Creation uses a bounded persistent journal: an uncertain spawn is not resent automatically, including after plugin reload.
+- Requires BB 0.50.1+ and Node/npm. Works standalone for local providers and integrates read-only with OXI Account Pool (`status.get`, `thread.account`).
+- Inspect available routes via `bb model-connections list --host <MACHINE_ID> --json` or `bb model-connections list --thread <THREAD_ID> --json`.
 
-The connection group is a fresh configuration snapshot, not an independent network protection mechanism. Existing threads bypassing the pool are labeled local; creating a new thread from that source rechecks the new thread's actual global routing and may require returning to the connection list. Authentication stays with BB and Account Pooler; this plugin stores visibility preferences and creation receipts only.
+Full setup, RPC reference, and development guide: [Model Connections README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/model-connections/README.md).
 
-The chooser uses a read-only subset of Account Pooler's existing `status.get` and `thread.account` RPCs. It never receives API keys or tokens and does not return account emails in its catalog. If Pooler is unavailable, known pooled routes remain unavailable rather than being relabeled local.
+## Recommended Stack
 
-## CLI and RPC
-
-`bb model-connections list --host MACHINE_ID --json`
-
-`bb model-connections list --thread THREAD_ID --json`
-
-Inspect `catalog`, `visibility`, `apply` and `create` with `bb plugin rpc inspect model-connections`. Mutation inputs use the same validated contract as the panel. The `create` method accepts the host composer's request, an expected provider/group and a UUID request ID. BB's spawn API performs canonical validation of environment, attachments, mentions and execution policy; the plugin validates its envelope and forwards it unchanged.
-
-## Development
-
-Run `npm ci`, `npm run typecheck`, focused Vitest files, and `bb plugin build .` from this plugin directory. Full repository suites run in CI. Test fixtures are synthetic. Visual checks must include narrow and wide viewports, loading/error states and keyboard navigation. Core BB and Account Pooler do not need to be reloaded to install this separate plugin.
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — populate the Pooler group with quota-balanced multi-account routes.
+- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** — display crisp local provider artwork across the chooser and usage bar.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — protect chosen provider routes automatically when host VPN connectivity changes.

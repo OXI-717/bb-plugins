@@ -1,0 +1,66 @@
+# OXI Model Connections
+
+A standalone model and connection chooser for [BB](https://github.com/get-bb/bb) that presents local provider authentications and supported [OXI Account Pool](../account-pool-balanced/README.md) routes in one searchable view. It adds a **Models** button to the thread header, a side panel, and a navigation page without patching or hiding BB's native model menu.
+
+## Install
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public
+```
+
+Or install a tagged release directly:
+
+```sh
+bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.1 --subdirectory plugins/model-connections --tag-prefix model-connections/
+```
+
+Requires BB 0.50.1+ and Node/npm.
+
+## How connections are grouped
+
+- **Local connections:** Provider-owned authentication reported ready on the selected execution machine.
+- **Pooler:** Supported OXI Account Pool routes with enabled routing and at least one enabled account. This reflects current configuration state, not a live network health check or a guarantee about which account handles the next request.
+- **Hidden & unavailable:** Missing installations, unknown authentication states, and entries you chose to hide on the current machine. Hiding affects only this chooser on that machine; it does not disable providers, alter Pooler routing, or interrupt running work.
+
+Native provider artwork is shown when available, with compact letter/symbol fallbacks for custom pooled connections.
+
+## Switching models and providers
+
+- **Same provider:** Selecting a model updates the thread's sticky model and reasoning through BB's public SDK without interrupting an active response. Selecting a non-default service tier opens a new thread because BB's thread-update SDK method does not modify service tiers.
+- **Different provider:** Opens BB's native new-thread composer after an explicit click, pre-seeded with a reference to the source thread and its workspace inside the same project. You can review prompt, attachments, environment, and permission mode before sending. The source thread is not stopped; the new thread is created as its child.
+
+## Safety and data boundaries
+
+- Model catalog loading, reasoning reconciliation, draft handling, and submission controls remain BB-owned. Confirmed selections are revalidated before mutation: if execution routing changes between open and submit, the action fails closed instead of silently switching groups.
+- Thread creation uses a bounded persistent journal so an uncertain spawn is never resent automatically, even across plugin reloads.
+- The chooser reads only a read-only subset of OXI Account Pool's `status.get` and `thread.account` RPCs. It never receives API keys, tokens, or account emails. If Account Pool is unavailable, known pooled routes stay unavailable rather than being relabeled as local.
+
+## CLI and RPC
+
+```sh
+bb model-connections list --host <MACHINE_ID> --json
+bb model-connections list --thread <THREAD_ID> --json
+```
+
+Inspect the `catalog`, `visibility`, `apply`, and `create` RPC methods with:
+
+```sh
+bb plugin rpc inspect model-connections
+```
+
+## Development
+
+```sh
+cd plugins/model-connections
+npm ci
+npm run typecheck
+npm test
+bb plugin build .
+```
+
+All test fixtures are synthetic. Visual checks cover narrow and wide viewports, loading/error states, and keyboard navigation.
+
+## License
+
+MIT. See [LICENSE](../../LICENSE).

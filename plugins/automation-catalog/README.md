@@ -1,6 +1,6 @@
 # OXI Automation Catalog
 
-External service cards offer **Подготовить отключение**. This opens an editable,
+External service cards offer **Prepare disable**. This opens an editable,
 parent-bound request; it does not send the request, start a model or change a
 scheduler. The request requires fresh source identity and dependency checks,
 reversible source-side disabling and a durable audit. Inventory findings carry
@@ -13,11 +13,11 @@ An independent BB inventory and management-entry plugin. No BB fork or patched d
 
 The table puts blocked tasks and failed executions first. Needs attention includes missing tasks, connection problems, stale data and tasks without live monitoring. Paused schedules have their own view; a previous failure remains visible even when paused. An enabled schedule is not proof of a successful execution.
 
-Verified one-off systemd invocations appear in **Разовые исполнения** instead of the current schedules view. Their run history is retained, and a failed outcome keeps its error state in that section. A one-off outcome is retained evidence, not a recurring or systemic incident: it does not enter **Требуют внимания**, which keeps real schedule failures, registry and coverage problems actionable. An evidence-queue overflow on a one-off execution still demands attention.
+Verified one-off systemd invocations appear in **One-off runs** instead of the current schedules view. Their run history is retained, and a failed outcome keeps its error state in that section. A one-off outcome is retained evidence, not a recurring or systemic incident: it does not enter **Needs attention**, which keeps real schedule failures, registry and coverage problems actionable. An evidence-queue overflow on a one-off execution still demands attention.
 
 Create automation selects personal/team ownership and BB/local/server execution, then opens BB's native composer inside the panel with the corresponding setup request and a separate draft for each destination/ownership. Nothing is executed until the user sends that request. Diagnose and Edit use the same explicit handoff to the original scheduler. Optional local/server integrations require their creation skills or clients to be installed; the agent checks availability.
 
-Every such discussion is a child of the thread named in the **Родительский тред каталога** setting. When that setting is empty, or its thread is missing or archived, the main screen warns before any click and offers the plugin's settings page; if opening or sending a discussion fails for that reason, the error offers the same action. Nothing can be launched until a live thread is selected.
+Every such discussion is a child of the thread named in the **Catalog parent thread** setting. When that setting is empty, or its thread is missing or archived, the main screen warns before any click and offers the plugin's settings page; if opening or sending a discussion fails for that reason, the error offers the same action. Nothing can be launched until a live thread is selected.
 
 Schedules are human-readable with timezone context. Next execution is shown only when supplied by the scheduler. An overdue indication requires a fresh source and a missed supplied next-run time beyond the source freshness window; it is not inferred from incomplete history. Execution history is compact; source observations are distinguished from execution timestamps. Technical data is expandable.
 
@@ -98,7 +98,7 @@ The project selector includes unlinked tasks. An external project name without a
 
 ### Durable audit and decision journal
 
-Each detail card contains **История проверок и решений**. The **Журнал аудитов**
+Each detail card contains **Check & decision history**. The **Audit log**
 button opens a searchable, paginated archive at
 `/plugins/automation-catalog/catalog/audits`. Records preserve the task identity,
 actual check time, recording time, outcome, checks, changes, decision, remaining
@@ -140,7 +140,7 @@ contents out of notes; the journal has the same access boundary as the catalog.
 
 When a test or one-time inventory is complete, archive its stale source in the
 catalog. This retains its records and history and stops asking for a refresh.
-The panel shows its records under «Архив источников».
+The panel shows its records under **Source archive**.
 
 Read the exact source ID and current `checkedAt` from `catalog_list`, then pass
 `{"sourceId":"example-inspection","checkedAt":1700000000000,"archived":true}`

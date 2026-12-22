@@ -10,14 +10,14 @@ Automatic when this is the only third-party list provider. The bundled **Thread
 list** provider stays installed and can be selected again at any time.
 
 In a sidebar header menu, choose **Organize → By project**, then toggle
-**Машины внутри проектов**. In a project's menu, **Машины в этом проекте** offers
+**Machines inside projects**. In a project's menu, **Machines in this project** offers
 three choices: inherit the global setting, group by machine, or show no machine
 groups. Other projects keep their own choices. These settings are shared between
 clients of the same BB server, like the original list preferences.
 
 Only root branches are assigned to a machine group. A child on another host stays
 under its parent, with its own existing machine icon. Roots with no host appear
-under **Без машины**. Host identity comes from the sidebar feed, never a folder
+under **No machine**. Host identity comes from the sidebar feed, never a folder
 name. Group headings can collapse independently per project. Opening a thread
 through navigation reveals its machine group and ancestors. Pinned branches keep
 their separate pinned section. Chronological and top-level machine modes retain
@@ -45,20 +45,20 @@ a manual stop. The same action appears in the thread header. BB can fold header
 actions into its menu on narrow screens.
 
 For a native Antigravity (`acp-agy`) thread, open its actions menu and choose
-**Проверить допуск исполнителя**. Session Tree checks the selected thread,
+**Check executor admission**. Session Tree checks the selected thread,
 project and environment host with Account Pooler. For an uncertain admission,
 Pooler checks the specific lease and can release it after verifying the stop.
 An absent admission leaves process status unknown. The action reports the
 result even when the sidebar is closed.
 
-When a session hangs in Thinking or Working, choose **Перезапустить сессию** in
+When a session hangs in Thinking or Working, choose **Restart session** in
 its actions menu: the sidebar row menu, its right-click menu, the compact
 long-press drawer, or the open thread's header menu at any width. After a short
 confirmation, Session Tree stops the thread and releases its runtime. It waits
 up to 12 seconds for the thread to become idle or failed, then clears the model
 context of the same thread. It never clears context on a thread that did not
 settle. Child threads, history and bindings are kept. The optional
-**Сразу попросить восстановить контекст** checkbox is off by default; when
+**Immediately ask to restore context** checkbox is off by default; when
 checked, Session Tree sends one short recovery prompt after the context is
 cleared, which starts a new model turn. A second restart of the same thread is
 ignored while one runs.
@@ -71,8 +71,8 @@ rows. Restore the previous renderer together with the old tree on rollback.
 
 ## Thread roles
 
-A thread has one of three roles: **Обычная** (none, the default),
-**Оркестратор** (orchestrator) or **Дирижёр** (conductor). The open thread's
+A thread has one of three roles: **Standard** (none, the default),
+**Orchestrator** or **Conductor**. The open thread's
 header has a compact role menu that shows the current role and changes it;
 choosing a role only saves the mark and never sends anything into the thread.
 The title is never changed.
@@ -87,8 +87,8 @@ in its role colour, so a failure is never masked. Provider icons stay as they
 are.
 
 Below the roles, the same menu sends the role's short starting prompt into the
-thread as a new turn: **Отправить промпт роли** for a thread that has a role, or
-**Назначить … и отправить промпт** to assign a role and send its prompt in one
+thread as a new turn: **Send role prompt** for a thread that has a role, or
+**Assign ... and send prompt** to assign a role and send its prompt in one
 click. The prompt is never sent to an archived, deleted or running thread or
 while its machine is offline; each call is bounded to 15 seconds, a second click
 is ignored while one is in flight, and a toast reports the result. While a

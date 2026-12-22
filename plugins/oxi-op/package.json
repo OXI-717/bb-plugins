@@ -53,5 +53,19 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsc --outDir dist/test --noEmit false && node --test core.test.mjs server.test.mjs task.test.mjs"
+  },
+  "keywords": [
+    "1password",
+    "secrets",
+    "credentials",
+    "security",
+    "cli",
+    "approvals"
+  ],
+  "bbMarketplace": {
+    "category": "security",
+    "secondaryCategories": [
+      "utilities"
+    ]
   }
 }

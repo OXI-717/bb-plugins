@@ -70,5 +70,20 @@
     "type": "git",
     "url": "git+https://github.com/OXI-717/bb-plugins.git",
     "directory": "plugins/automation-catalog"
+  },
+  "keywords": [
+    "automations",
+    "schedules",
+    "cron",
+    "launchd",
+    "systemd",
+    "monitoring",
+    "audit"
+  ],
+  "bbMarketplace": {
+    "category": "tasks-and-workflows",
+    "secondaryCategories": [
+      "utilities"
+    ]
   }
 }

@@ -1,10 +1,22 @@
 # OXI 1Password
 
-Save credentials through a native BB form and use them in owner-configured operations. The agent chooses a project access profile and operation, while passwords stay out of model arguments and conversation history.
+Give BB agents controlled, project-scoped access to 1Password secrets while keeping raw passwords and tokens out of model arguments, prompts, and conversation transcripts.
 
-- Private forms support Login, API Credential, Password and Secure Note. Writes use private JSON template files and a separate verification read.
-- Routine API access can run unattended with a scoped service account.
-- Administrative access can require a BB confirmation and 1Password desktop authorization.
-- Configured operations use owner-defined commands. With `oxi_op_exec`, agents supply a command using routine keys; critical credentials additionally require an approval card naming the command and requested entries.
+## Key features
 
-Install 1Password CLI on the enrolled host and configure project routes in BB settings. Service tokens use a native secret setting or a host environment variable. No direct Keychain access is used. See [setup and security boundaries](README.md).
+- **Native credential intake:** Collect Login, API Credential, Password, and Secure Note entries through native BB forms backed by private JSON templates and separate read-back verification.
+- **Separated routine vs. admin profiles:** Run routine API operations unattended with a scoped 1Password Service Account while gating administrative or critical credentials behind BB approval cards and 1Password desktop authorization.
+- **Safe command execution:** Agents run owner-configured operations or `oxi_op_exec` referencing key aliases rather than plaintext secrets; critical entries require explicit operator approval naming the command and requested items.
+- **No Keychain scraping:** Uses only the official 1Password CLI (`op`), native BB secret storage, or host environment variables — never direct OS Keychain reads.
+
+## Requirements
+
+- Requires BB 0.50+ and the 1Password CLI (`op`) installed on the target enrolled host. Configure per-project access profiles in BB plugin settings.
+
+Full setup, profile configuration, and security boundaries: [OXI 1Password README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/oxi-op/README.md).
+
+## Recommended Stack
+
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — combine scoped secret access with host-level VPN admission control for protected providers.
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — align per-project 1Password profiles with per-project repositories and GitHub accounts.
+- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep secrets bound strictly to their owning server in multi-server setups.

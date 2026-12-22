@@ -1,5 +1,23 @@
-Use projects on independent BB servers from the ordinary thread tree.
+# OXI Federation (experimental)
 
-Configure each connection with a label, remote project, existing bridge machine and SSH profile. Remote chats retain their original provider and environment. A standard Network icon shows connectivity. New threads use the selected remote project and environment.
+Browse and follow projects from independent BB servers inside a single thread tree over configured SSH bridges, while keeping every chat, provider runtime, and permission check on its owning server.
 
-Disabled and read-only by default. Experimental: tested with BB 0.46.0/0.46.1. Files, attachments, terminals and other plugins' actions are not federated. Ordinary agent tools and the BB CLI still address their own server. See README for setup, permissions and limitations.
+## Key features
+
+- **Unified multi-server sidebar:** Displays projects and remote machines from linked BB servers alongside local projects in the standard thread tree and Settings -> Machines view.
+- **Remote thread attach picker:** Attach relevant remote threads to any local discussion directly from the right panel so cross-server context stays one click away.
+- **Strict server ownership:** Native sessions, thread creation, and permission approvals remain on the remote server that owns the project. Files, attachments, terminals, and unrelated plugin actions are not federated.
+- **Safe defaults:** Disabled and read-only until explicitly configured with server labels, remote project IDs, bridge machine IDs, and SSH targets.
+
+## Requirements & boundaries
+
+- Requires BB 0.50.1+ (Plugin SDK `>=0.6.157`). Experimental; requires SSH bridge reachability between enrolled hosts.
+- Ordinary agent tools and the local `bb` CLI continue addressing their own server unless invoked through the federation bridge CLI.
+
+Full setup, bridge architecture, and permission model: [Federation Pilot README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/federation-pilot/README.md).
+
+## Recommended Stack
+
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — keep multi-machine and federated threads organized under per-project machine groups.
+- **[OXI 1Password](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-op)** — isolate credentials cleanly per project when operating across multiple servers.
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — pair cross-server sessions with unified GitHub, Linear, and Jira issue boards.

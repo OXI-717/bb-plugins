@@ -1,12 +1,20 @@
 # OXI Provider Icons
 
-Local theme-aware marks for seven public-safe OXI agent provider ids, drawn
-through BB's shared provider icon resolver in the model picker and the
-builtin provider usage header. Every mark uses the native BB mask-span
-pattern, so it never disturbs the host's touch hit-testing.
+Draw crisp, theme-aware local vector marks for custom OXI agent provider IDs across BB's model picker and built-in provider usage header — with zero network calls or runtime overhead.
 
-Plugin ID: `oxi-provider-icons`. Requires BB 0.50.1+. Built-ins
-(`codex`, `claude-code`, `acp-cursor`), Grok and unknown ids keep the host
-artwork; disabling the plugin restores it everywhere. Presentation-only: no
-settings, storage, network or backend surface. See [README](./README.md) for
-the registry, licensing and development checks.
+## Key features
+
+- **Native BB rendering:** Uses BB's shared provider icon resolver and native mask-span pattern so light/dark themes stay sharp and touch/click hit-testing is never disturbed.
+- **Non-intrusive coverage:** Supplies local artwork for custom OXI provider IDs while preserving BB's built-in marks (`codex`, `claude-code`, `acp-cursor`), Grok, and unknown IDs unchanged.
+- **Zero backend footprint:** Presentation-only plugin with no settings, storage, network access, or background workers. Disabling the plugin immediately restores default host artwork everywhere.
+
+## Requirements
+
+- Requires BB 0.50.1+. Install and enable; no configuration is needed.
+
+Icon registry, licensing, and development checks: [OXI Provider Icons README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/oxi-provider-icons/README.md).
+
+## Recommended Stack
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair custom multi-provider pool adapters with recognizable icons in every picker.
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — visually scan local and pooled provider routes at a glance.
