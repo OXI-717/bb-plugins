@@ -3,6 +3,9 @@
 ## 0.4.148
 
 - Usage now shows live daily and weekly quotas for Devin Local via `GetUserStatus`. Quota checks fail closed if account egress or VPN requirements cannot be met. Protobuf decoding is bounded (#458).
+- The Pooler update panel lets you stop all sessions and update immediately or cancel a wait before the updater seals admission. Confirm either action in the panel without entering a terminal grant. Both drain stages show what is blocking the update and how long you have waited (#460).
+- Egress refusal logs use fixed reason codes, stages and timings without secrets or raw error messages. Model catalog diagnostics now distinguish HTTP 403 responses caused by project restrictions (#463).
+- Pooler summarizes routine native polls once a minute per host and still logs refusals, slow checks, Guard decision changes and recovery immediately. Updated `undici` to 7.30.5 and `zod` to 4.6.7 (#463).
 
 ## 0.4.147
 
