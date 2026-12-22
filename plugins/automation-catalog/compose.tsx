@@ -5,6 +5,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { Button } from "./components/ui/button";
+import { ParentRecovery } from "./parent-notice";
 import type { catalogRpcContract } from "./src/catalog";
 export type ComposeIntent = { title: string; prompt: string; draftKey: string; taskKey?: string };
 export function AutomationComposer({
@@ -44,9 +45,12 @@ export function AutomationComposer({
         </p>
       </div>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
-          Не удалось начать настройку. Черновик сохранён. {error}
-        </p>
+        <>
+          <p role="alert" className="text-sm text-destructive">
+            Не удалось начать настройку. Черновик сохранён. {error}
+          </p>
+          <ParentRecovery />
+        </>
       )}
       {!context && !error && <p role="status">Проверяем привязку обсуждения…</p>}
       {context && <NewThreadComposer

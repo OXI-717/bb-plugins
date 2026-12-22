@@ -17,6 +17,8 @@ Verified one-off systemd invocations appear in **Разовые исполнен
 
 Create automation selects personal/team ownership and BB/local/server execution, then opens BB's native composer inside the panel with the corresponding setup request and a separate draft for each destination/ownership. Nothing is executed until the user sends that request. Diagnose and Edit use the same explicit handoff to the original scheduler. Optional local/server integrations require their creation skills or clients to be installed; the agent checks availability.
 
+Every such discussion is a child of the thread named in the **Родительский тред каталога** setting. When that setting is empty, or its thread is missing or archived, the main screen warns before any click and offers the plugin's settings page; if opening or sending a discussion fails for that reason, the error offers the same action. Nothing can be launched until a live thread is selected.
+
 Schedules are human-readable with timezone context. Next execution is shown only when supplied by the scheduler. An overdue indication requires a fresh source and a missed supplied next-run time beyond the source freshness window; it is not inferred from incomplete history. Execution history is compact; source observations are distinguished from execution timestamps. Technical data is expandable.
 
 ## Development

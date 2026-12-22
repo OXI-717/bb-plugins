@@ -31,6 +31,9 @@
     "detail.test.tsx",
     "stop-action.test.tsx",
     "app.test.tsx",
-    "compose.tsx"
+    "compose.tsx",
+    "parent-notice.tsx",
+    "parent-notice.test.tsx",
+    "preview"
   ]
 }

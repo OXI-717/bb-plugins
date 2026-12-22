@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect } from "vitest";
-import { fireEvent, cleanup } from "@testing-library/react";
+import { fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 const source = {
   id: "example",
@@ -55,6 +55,7 @@ async function mount(options: { managedHere?: boolean; refreshError?: Error } = 
     {
       rpc: {
         catalog_compose_context: () => ({ parentThreadId: "thread_catalog", parentTitle: "Automation discussions", projectId: "project_catalog" }),
+        catalog_parent_status: () => ({ status: "ok" }),
         catalog_list: () => ({ tasks: [task], sources: [{ ...source, managedHere: options.managedHere ?? false }] }),
         catalog_refresh: () => {
           if (options.refreshError) throw options.refreshError;
@@ -84,6 +85,20 @@ describe("automation workflows", () => {
     expect(await slot.findByRole("button", { name: "Daily report" })).toBeTruthy();
     expect(await slot.findByText("Задание: Check team messages")).toBeTruthy();
     expect(slot.getByRole("button", { name: "Разобрать проблемы (1)" })).toBeTruthy();
+  });
+  it("warns about an archived parent before any click and clears the warning once it is fixed", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    let status = "archived";
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "" }, { rpc: {
+      catalog_list: () => ({ tasks: [task], sources: [source] }),
+      catalog_parent_status: () => ({ status }),
+    } });
+    expect((await slot.findByRole("alert")).textContent).toContain("Родительский тред каталога архивирован");
+    expect(slot.inspection.rpcCalls.map(call => call.method)).not.toContain("catalog_compose_context");
+    status = "ok";
+    await slot.emitRealtime("automation-catalog", { parent: true });
+    await waitFor(() => expect(slot.queryByRole("alert")).toBeNull());
+    slot.lifecycle.unmount();
   });
   it("opens a catalog deep link and displays relay origin without starting a task", async () => {
     const app = await loadPluginApp(() => import("./app"));
@@ -289,7 +304,7 @@ describe("automation workflows", () => {
     ).toContain("личную автоматизацию");
     expect(
       slot.inspection.rpcCalls.every((call) =>
-        ["catalog_list", "catalog_detail", "catalog_compose_context", "catalog_display_names"].includes(call.method),
+        ["catalog_list", "catalog_detail", "catalog_compose_context", "catalog_display_names", "catalog_parent_status"].includes(call.method),
       ),
     ).toBe(true);
     slot.lifecycle.unmount();
