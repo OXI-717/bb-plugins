@@ -99,7 +99,8 @@ def bb(*args):
         if result.returncode:
             raise UpgradeError('Operator-authorized pool command failed; no fallback')
         return json.loads(result.stdout)
-    if args and args[0] == 'pool' and MANAGEMENT_KEY_FILE is not None and MANAGEMENT_KEY_FILE.exists():
+    if args and args[0] == 'pool' and MANAGEMENT_KEY_FILE is not None and (
+            os.environ.get('BB_POOL_UPDATE_ID') or MANAGEMENT_KEY_FILE.exists()):
         return managed_pool(args[1:], MANAGEMENT_KEY_FILE)
     return json.loads(run('bb', *args, '--json'))
 
@@ -286,7 +287,114 @@ def confirm_interrupt():
     return False
 
 
-def wait_idle(say, prompt_now=False, *, offer_interrupt=True, deadline_seconds=900, include_native=False, deadline=None):
+# Distinct terminal outcome even if the private progress file becomes unavailable.
+CANCELLED_EXIT = 20
+
+
+class WaitCancelled(Exception):
+    pass
+
+
+def frozen_root(data):
+    operation = os.environ.get('BB_POOL_UPDATE_ID')
+    if operation is None:
+        return None
+    if not re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', operation):
+        raise UpgradeError('Invalid update identity')
+    root = data / 'updates' / operation
+    if (root != Path(__file__).resolve().parent or root.stat().st_mode & 0o077
+            or root.stat().st_uid != os.getuid()):
+        raise UpgradeError('Unsafe update directory')
+    return root
+
+
+class UpdateWait:
+    """Only the frozen UI operation has a control directory. Never reuse its marker."""
+    def __init__(self, root, say):
+        self.root, self.say = root, say
+        self.start = time.monotonic()
+        self.opened = False
+        self.progress = {}
+
+    def publish(self, phase):
+        self.progress.update(phase=phase, seconds=int(time.monotonic() - self.start))
+        text = json.dumps(self.progress, separators=(',', ':'))
+        self.say(text)
+        if self.root:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.root, delete=False) as stream:
+                stream.write(text)
+            os.replace(stream.name, self.root / 'progress.json')
+
+    def check(self):
+        if self.root and self.opened and not (self.root / 'waiting').exists():
+            if (self.root / 'cancel').is_file():
+                raise WaitCancelled()
+            raise UpgradeError('Update wait marker lost')
+
+    def sleep(self, seconds):
+        if not self.root:
+            return time.sleep(seconds)
+        while seconds > 0:
+            self.check()
+            delay = min(seconds, 0.25)
+            time.sleep(delay)
+            seconds -= delay
+        self.check()
+
+    def report(self, phase, rows, leases, requests, transport=0):
+        self.check()
+        running = {row['id'] for row in rows}
+        uncertain = sum(row['state'] == 'uncertain' for row in leases)
+        warm = sum(row['state'] == 'active' and row.get('kind', 'task') == 'task'
+                   and row.get('threadId') not in running for row in leases)
+        background = sum(row['state'] == 'active' and row.get('kind', 'task') != 'task'
+                         for row in leases)
+        self.progress = dict(activeBB=len(rows), warmAGY=warm, uncertainAGY=uncertain,
+                             backgroundAGY=background, modelRequests=requests, transportBusy=transport > 0)
+        if uncertain:
+            self.close()
+            self.publish('uncertain')
+            raise UpgradeError('Native stop unconfirmed; update refused' + uncertain_lease_details(leases))
+        self.publish(phase)
+        if self.root and not self.opened and phase in ('sessions', 'models'):
+            (self.root / 'waiting').touch(mode=0o600, exist_ok=False)
+            self.opened = True
+
+    def close(self):
+        if self.root and self.opened:
+            try:
+                (self.root / 'waiting').rename(self.root / 'closed')
+            except FileNotFoundError:
+                pass
+
+    def seal(self):
+        if self.root:
+            # Competes with update.cancel on one source inode, before the BB seal RPC.
+            try:
+                (self.root / 'waiting').rename(self.root / 'sealed')
+            except FileNotFoundError:
+                self.check()
+                raise
+        self.publish('sealed')
+
+    def pause_inventory(self, pause):
+        leases = native_blockers()
+        if any(row['state'] == 'uncertain' for row in leases):
+            self.report('pause', pause.running(), leases, pool_status(('inFlight',))['inFlight'])
+        return leases
+
+    def sessions(self, rows):
+        self.check()
+        leases = native_blockers(drain=self.root is not None)
+        self.check()
+        requests = pool_status(('inFlight',))['inFlight']
+        if type(requests) is not int or requests < 0:
+            raise UpgradeError('Invalid in-flight request count')
+        self.report('sessions', rows, leases, requests)
+        return not leases
+
+
+def wait_idle(say, prompt_now=False, *, offer_interrupt=True, deadline_seconds=900, include_native=False, deadline=None, progress=None):
     start = time.monotonic()
     until = start + deadline_seconds if deadline is None else min(start + deadline_seconds, deadline)
     next_report = start
@@ -294,14 +402,30 @@ def wait_idle(say, prompt_now=False, *, offer_interrupt=True, deadline_seconds=9
     asked = False
     native_leases_waiting = []
     while time.monotonic() < until:
+        if progress:
+            progress.check()
         pool = pool_status(('inFlight',))
         count = pool['inFlight']
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise UpgradeError('Invalid in-flight request count')
-        native_leases_waiting = native_blockers() if include_native else []
+        native_leases_waiting = native_blockers(drain=bool(progress and progress.root)) if include_native else []
+        uncertain = any(row['state'] == 'uncertain' for row in native_leases_waiting)
+        if uncertain and not progress:
+            raise UpgradeError('Native stop unconfirmed' + uncertain_lease_details(native_leases_waiting))
         native_count = len(native_leases_waiting)
-        transport_count = model_activity() if include_native else 0
-        count += native_count + transport_count
+        if progress:
+            progress.check()
+        transport_count = model_activity() if include_native and not uncertain else 0
+        if progress:
+            from pool_session_pause import running_threads
+            progress.check()
+            rows = running_threads()
+            progress.report('models', rows, native_leases_waiting, count, transport_count)
+            count += len(rows)
+        # Transport includes native and HTTP activity. It is a barrier, not a request count.
+        if progress:
+            progress.check()
+        count = count or native_count or transport_count
         stable = stable + 1 if count == 0 else 0
         now = time.monotonic()
         if now >= until:
@@ -311,7 +435,8 @@ def wait_idle(say, prompt_now=False, *, offer_interrupt=True, deadline_seconds=9
             return False
         if now >= next_report:
             say(f'Idle wait: {int(now - start)} / {int(until - start)} seconds')
-            report_pool(pool, say)
+            if not progress:
+                report_pool(pool, say)
             if native_count:
                 say(f'Native processes awaiting confirmed stop: {native_count}')
             next_report = now + 60
@@ -321,7 +446,7 @@ def wait_idle(say, prompt_now=False, *, offer_interrupt=True, deadline_seconds=9
                 say('Explicit interruption confirmed; remaining pool requests may be aborted by BB.')
                 return True
             say('No interruption approved; continuing to wait up to 15 minutes.')
-        time.sleep(min(3, until - now))
+        (progress.sleep if progress else time.sleep)(min(3, until - now))
     raise UpgradeError('Idle wait expired; nothing updated' + uncertain_lease_details(native_leases_waiting))
 
 
@@ -368,8 +493,10 @@ def native_leases(*, read_pool=None):
     return leases
 
 
-def native_blockers():
-    leases = native_leases()
+def native_blockers(*, drain=False):
+    leases = bb('pool', 'native', 'drain-status').get('leases') if drain else native_leases()
+    if not isinstance(leases, list):
+        raise UpgradeError('Invalid native inventory')
     if any(not isinstance(lease, dict) or lease.get('state') not in ('queued', 'active', 'uncertain')
            for lease in leases):
         raise UpgradeError('Invalid native executor state; update refused')
@@ -447,6 +574,8 @@ def fast_idle(args):
             raise UpgradeError('Invalid in-flight count')
         leases = native_leases(read_pool=read_pool)
         if any(row['state'] not in ('active','queued') for row in leases):
+            if getattr(args, 'progress', None):
+                args.progress.report('pause', [], leases, count)
             raise UpgradeError('Native stop unconfirmed')
         idle = not count and not leases and not model_activity(read_pool=read_pool)
         if time.monotonic() >= deadline:
@@ -495,11 +624,14 @@ def perform(args, data, output, say):
     with timed(say, 'drain'):
         forced = fast_idle(args) if prepared else wait_idle(
             say, args.interrupt_now, offer_interrupt=not paused,
-            deadline_seconds=90 if paused else 900, include_native=paused, deadline=drain_deadline)
+            deadline_seconds=90 if paused else 900, include_native=paused, deadline=drain_deadline,
+            progress=getattr(args, 'progress', None))
     if drain_deadline is not None and time.monotonic() >= drain_deadline:
         raise UpgradeError('Natural session drain expired; nothing updated')
     if paused:
         from pool_session_pause import verify_model_hold
+        if drain_deadline is not None:
+            args.progress.seal()
         with timed(say, 'seal'):
             sealed = bb('pool', 'maintenance', 'seal-upgrade', '--owner', args.maintenance_owner)
         verify_model_hold(sealed, args.maintenance_owner)
@@ -627,6 +759,7 @@ def main():
         MANAGEMENT_KEY_FILE = explicit_private_file(args.operator_key_file, 'private management key file') if args.operator_key_file else None
         MANAGEMENT_GRANT_FILE = explicit_private_file(args.grant_file, 'management grant file') if args.grant_file else None
         data = root / 'plugins' / PLUGIN
+        control = frozen_root(data)
         if not (data / 'data.db').is_file():
             raise UpgradeError('Local plugin database not found; run on the BB server host')
         backups = root / 'backups'
@@ -667,20 +800,27 @@ def main():
                             if not isinstance(maintenance, dict) or maintenance.get('nativeDrain') is not True:
                                 raise UpgradeError('Native drain API unavailable; use a coordinated idle window for first installation')
                             pause = SessionPause(output / 'sessions.json', bb, say)
+                            args.progress = UpdateWait(control, say)
+                            pause.sleep = args.progress.sleep
                             try:
                                 pause.acquire_hold(drain_timeout=args.drain_timeout)
                                 args.maintenance_owner = pause.state['operationId']
                                 # Existing BB turns may still need to start model requests.
                                 # Let them finish and let BB reap warm idle runtimes first.
                                 args.drain_deadline = time.monotonic() + args.drain_timeout
-                                pause.drain(lambda: not native_blockers(), deadline=args.drain_deadline)
+                                pause.drain(args.progress.sessions, deadline=args.drain_deadline)
+                                args.progress.check()
                                 pause.acquire_model_hold('acquire-upgrade')
+                                args.progress.check()
                                 result = perform(args, data, output, say)
                             finally:
                                 try:
-                                    pause.release_model_hold()
+                                    args.progress.close()
                                 finally:
-                                    pause.release_hold()
+                                    try:
+                                        pause.release_model_hold()
+                                    finally:
+                                        pause.release_hold()
                     elif args.pause_sessions:
                         from pool_session_pause import SessionPause
                         # Prepare once outside the dispatch hold.
@@ -707,10 +847,19 @@ def main():
                                         args.maintenance_owner = pause.state['operationId']
                                         pause.acquire_model_hold('acquire-upgrade')
                                     with timed(say, 'stop sessions'):
-                                        if args.stop_warm_native:
-                                            pause.stop_warm(legacy=args.prepared[0]['version']=='0.4.129')
-                                        else:
+                                        args.progress = UpdateWait(control, say)
+                                        # Refuse known blockers before interrupting anyone. A stop
+                                        # can itself leave an uncertain lease, so recheck afterwards.
+                                        leases = args.progress.pause_inventory(pause)
+                                        if not args.stop_warm_native:
                                             pause.stop()
+                                            leases = args.progress.pause_inventory(pause)
+                                        if leases or args.stop_warm_native:
+                                            try:
+                                                pause.stop_warm(legacy=args.prepared[0]['version']=='0.4.129')
+                                            except (RuntimeError, UpgradeError):
+                                                args.progress.pause_inventory(pause)
+                                                raise
                                     result = perform(args, data, output, say)
                                 except (Exception, KeyboardInterrupt) as refusal:
                                     say('Update failed before recovery: ' + str(refusal))
@@ -737,6 +886,12 @@ def main():
                         result = 'IDLE_PASS'
                     else:
                         result = perform(args, data, output, say)
+                except WaitCancelled:
+                    if (pause.state.get('admission') != 'released'
+                            or pause.state.get('modelAdmission', 'released') != 'released'):
+                        raise UpgradeError('Cannot confirm maintenance cleanup')
+                    args.progress.publish('cancelled')
+                    result = 'CANCELLED'
                 except (Exception, KeyboardInterrupt) as error:
                     message = 'Cancelled by user' if isinstance(error, KeyboardInterrupt) else str(error)
                     say('FAILED: ' + type(error).__name__ + ': ' + message)
@@ -747,7 +902,7 @@ def main():
                         log.flush()
                     raise
                 (output / 'result').write_text(result + '\n')
-        return 0
+        return CANCELLED_EXIT if result == 'CANCELLED' else 0
     except (Exception, KeyboardInterrupt) as error:
         if output:
             (output / 'result').write_text('FAILED\n')

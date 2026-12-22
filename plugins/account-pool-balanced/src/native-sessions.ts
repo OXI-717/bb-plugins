@@ -641,6 +641,14 @@ export class NativeSessions {
     return {leases,verified};
   }
 
+  // Operator-only drain inventory. Match running BB turns without exporting
+  // account configuration or treating a diagnostic as an idle task.
+  drainStatus() {
+    return this.serial(()=>({leases:this.state.leases.map(({state,kind,caller})=>({
+      state,kind,threadId:caller.threadId,
+    }))}));
+  }
+
   async snapshot(){return this.serial(()=>({managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,executors:this.state.executors,
     ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
     leases:this.state.leases.map(({id,executor,caller,kind,state,deadline,createdAt})=>({id,executorId:executor.id,accountId:executor.accountId,hostId:executor.hostId,projectId:caller.projectId,kind,state,deadline,createdAt})),
