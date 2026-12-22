@@ -8304,6 +8304,105 @@ describe('project subscription routing', () => {
     await fixture.host.harness.behavior.runCli(['client','revoke','bound']);const revoked=await request(bound);expect(revoked.status).toBe(401);
     const edited=await fixture.host.harness.behavior.runCli(['account','projects',fixture.account.id,'off']);expect(edited.exitCode).toBe(0);const all=await request(unknown);expect(all.status).toBe(200);await all.text();
   });
+
+  it.each(['sequential','balanced'] as const)('lends a restricted account to another project only while both drain switches are on (%s)', async strategy => {
+    const attempts:Array<string|null>=[];
+    let used='0.5';
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',apiKey:'sk-lent',options:{fetch:async(_input,init)=>{
+      const key=new Headers(init?.headers).get('x-api-key');attempts.push(key);
+      return Response.json({},{headers:{'anthropic-ratelimit-unified-7d-utilization':key==='sk-lent'?used:'0.1',
+        'anthropic-ratelimit-unified-7d-reset':String(Math.floor(Date.now()/1000)+86400)}});
+    }}});
+    const rpc=fixture.host.harness.behavior.callRpc,lent=fixture.account.id;
+    await rpc('config.set',{routingStrategy:strategy});
+    const own=await addApiAccount(fixture,'sk-own',200);
+    await rpc('account.setProjects',{accountId:lent,projects:{onlySelected:true,rules:[{projectId:'project-two',role:'primary'}]}});
+    await rpc('account.setProjects',{accountId:own.id,projects:{onlySelected:true,rules:[{projectId:'project-one',role:'primary'}]}});
+    const request=(session:string)=>fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(fixture.key),body:JSON.stringify({metadata:{user_id:JSON.stringify({session_id:session})}})});
+    const send=async(session:string)=>{const response=await request(session);expect(response.status).toBe(200);await response.text();return attempts.at(-1);};
+    const current=async()=>(await rpc('account.list',null) as AccountSummary[]).find(a=>a.id===lent)!;
+
+    expect(await send('warm')).toBe('sk-own');
+    await rpc('account.setDrainOnce',{accountId:lent,enabled:true});
+    expect(await send('drain-only')).toBe('sk-own');
+    expect((await current()).drainAllProjects).toBeUndefined();
+
+    await rpc('account.setDrainOnce',{accountId:lent,enabled:true,allProjects:true});
+    expect(await current()).toMatchObject({drainOnce:true,drainAllProjects:true});
+    expect(await send('new')).toBe('sk-lent');
+    expect(await send('warm')).toBe('sk-lent');
+
+    // Switching drain off takes the admission with it.
+    await rpc('account.setDrainOnce',{accountId:lent,enabled:false});
+    expect(await send('new')).toBe('sk-own');
+    expect(await send('warm')).toBe('sk-own');
+    expect(await current()).toMatchObject({drainOnce:false,drainGeneration:null});
+    expect((await current()).drainAllProjects).toBeUndefined();
+
+    // The first exhausted limit does the same without the owner.
+    await rpc('account.setDrainOnce',{accountId:lent,enabled:true,allProjects:true});
+    used='1';
+    expect(await send('exhausting')).toBe('sk-lent');
+    expect(await current()).toMatchObject({drainOnce:false,drainGeneration:null});
+    expect((await current()).drainAllProjects).toBeUndefined();
+    expect(await send('exhausting')).toBe('sk-own');
+    await rpc('account.disable',{id:own.id});
+    const refused=await request('after');
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('x-bb-pool-error')).toBe('POOL_PROJECT_RESTRICTED');
+    await refused.text();
+  });
+
+  it('accepts the all-projects switch only together with drain', async () => {
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:async()=>Response.json({})}});
+    const rpc=fixture.host.harness.behavior.callRpc,accountId=fixture.account.id;
+    const current=async()=>(await rpc('account.list',null) as AccountSummary[])[0]!;
+    await expect(rpc('account.setDrainOnce',{accountId,enabled:false,allProjects:true})).rejects.toThrow();
+    await expect(rpc('account.setDrainOnce',{accountId,enabled:true,allProjects:'yes'})).rejects.toThrow();
+    expect((await current()).drainOnce).toBeUndefined();
+    expect(await rpc('account.setDrainOnce',{accountId,enabled:true,allProjects:true})).toMatchObject({account:{drainOnce:true,drainAllProjects:true}});
+    // Omitting the field means off, as for callers that predate it.
+    expect(await rpc('account.setDrainOnce',{accountId,enabled:true})).toMatchObject({account:{drainOnce:true}});
+    expect((await current()).drainAllProjects).toBeUndefined();
+    await rpc('account.setDrainOnce',{accountId,enabled:false,allProjects:false});
+    expect(await current()).toMatchObject({drainOnce:false,drainGeneration:null});
+  });
+
+  it('lending to all projects does not replace the autopilot permission', async () => {
+    const outbound=vi.fn<typeof fetch>(async()=>Response.json({}));
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',options:{fetch:outbound}}),rpc=fixture.host.harness.behavior.callRpc;
+    await rpc('account.setProjects',{accountId:fixture.account.id,projects:{onlySelected:true,rules:[{projectId:'project-two',role:'primary'}]}});
+    await rpc('account.setDrainOnce',{accountId:fixture.account.id,enabled:true,allProjects:true});
+    const file=path.join(fixture.dataDir,'autopilot.token');
+    expect((await fixture.host.harness.behavior.runCli(['client','add','worker','--output',file,'--project','project-one','--purpose','autopilot'])).exitCode).toBe(0);
+    const worker=(await fs.readFile(file,'utf8')).trim();
+    const send=(key:string)=>fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(key),body:'{}'});
+    outbound.mockClear();
+    const refused=await send(worker);
+    expect(refused.status).toBe(403);expect(refused.headers.get('x-bb-pool-error')).toBe('POOL_ACCOUNT_POLICY');
+    await refused.text();expect(outbound).not.toHaveBeenCalled();
+    const ordinary=await send(fixture.key);expect(ordinary.status).toBe(200);await ordinary.text();
+    await rpc('account.setAutopilotAllowed',{accountId:fixture.account.id,allowed:true,expectedAllowed:false});
+    const permitted=await send(worker);expect(permitted.status).toBe(200);await permitted.text();
+  });
+
+  it.each(['codex','zai'] as const)('counts a lent account in %s budget and inference of another project',async provider=>{
+    const outbound=vi.fn(async()=>Response.json({}));
+    const fixture=await createFixture({upstreamUrl:'https://upstream.example',provider,source:provider==='codex'?'import':undefined,options:{fetch:outbound,
+      importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'synthetic-refresh',idToken:null,accountId:'fixture-account',email:'fixture@example.com',expiresAt:Date.now()+3600000})}});
+    const rpc=fixture.host.harness.behavior.callRpc;
+    await rpc('account.setProjects',{accountId:fixture.account.id,projects:{onlySelected:true,rules:[{projectId:'foreign',role:'primary'}]}});
+    await rpc('account.setDrainOnce',{accountId:fixture.account.id,enabled:true,allProjects:true});
+    const listed=async()=>{
+      const budget=await fixture.host.harness.behavior.fetchHttp('GET',`/budget/${provider}?projectId=project-one`,{headers:authHeaders(fixture.key)});
+      return (await budget.json() as {accounts:Array<{accountId:string}>}).accounts.map(a=>a.accountId);
+    };
+    expect(await listed()).toEqual([fixture.account.id]);
+    const response=await fixture.host.harness.behavior.fetchHttp('POST',provider==='codex'?'/v1/responses':'/zai/v1/chat/completions',{headers:authHeaders(fixture.key),body:'{}'});
+    expect(response.status).toBe(200);await response.text();
+    await rpc('account.setDrainOnce',{accountId:fixture.account.id,enabled:false});
+    expect(await listed()).toEqual([]);
+  });
 });
 it('denies a project-bound client revoked while reading its body',async()=>{
  const attempts:Array<string|null>=[];

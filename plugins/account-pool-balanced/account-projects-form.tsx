@@ -72,7 +72,7 @@ export function AccountProjectsForm({ account, loadProjects, save, onUnsavedChan
         <option value="">Выберите проект</option>{catalog.filter(project => !draft.rules.some(rule => rule.projectId === project.id)).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select></label>
     </fieldset>
-    {showRoles && <p className="pool-settings-help">Порядок: основной проекта → резерв проекта → общий основной → общий резерв.{showQuotaHelp?' «До исчерпания» временно разрешает использование везде.':''}</p>}
+    {showRoles && <p className="pool-settings-help">Порядок: основной проекта → резерв проекта → общий основной → общий резерв.{showQuotaHelp?' «До исчерпания» поднимает аккаунт внутри своей группы; ограничение снимает только отдельная временная галка «во все проекты».':''}</p>}
     {catalogError && <p role="alert" className="text-sm">Не удалось загрузить список проектов. Сохранённые привязки остаются в силе.</p>}
     <p role="status" className="pool-settings-status">{pending ? "Сохраняем…" : saved ? "Сохранено" : ""}</p>
     {error && <div role="alert" className="pool-settings-error">{error} {conflict

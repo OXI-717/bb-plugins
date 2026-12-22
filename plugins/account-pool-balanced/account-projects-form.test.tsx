@@ -19,6 +19,11 @@ it('loads projects, autosaves scope and per-project role, preserving account def
  await waitFor(()=>expect(save.mock.calls.at(-1)?.[0]).toEqual({onlySelected:true,rules:[{projectId:'project-a',role:'primary'}]}));
  expect(account.role).toBe('reserve');await waitFor(()=>expect(guard).toHaveBeenLastCalledWith(false));
 });
+it('does not promise that draining alone opens a selected-project account',()=>{
+ const ui=render(<AccountProjectsForm account={account} loadProjects={async()=>[]} save={async()=>{}}/>);
+ expect(ui.queryByText(/разрешает использование везде/)).toBeNull();
+ expect(ui.getByText(/Порядок: основной проекта/).textContent).toMatch(/отдельная временная галка «во все проекты»/);
+});
 it('retains unknown projects and failed edits until retry succeeds',async()=>{
  const save=vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined),guard=vi.fn();
  const ui=render(<AccountProjectsForm account={{...account,projects:{onlySelected:true,rules:[{projectId:'missing',role:'reserve'}]}}} loadProjects={async()=>[]} save={save} onUnsavedChange={guard}/>);

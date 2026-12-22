@@ -81,6 +81,13 @@ it('keeps dismissal guarded until save succeeds or edits are explicitly discarde
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('does not claim that draining alone lifts project restrictions', () => {
+  render(<AccountPolicyForm account={account} thresholds={{ fiveHour: .98, weekly: .98 }} drainHours={24} save={async () => {}} />);
+  expect(screen.queryByText(/расписание и ограничения по проектам/)).toBeNull();
+  expect(screen.getByText(/временно отменяет общий и индивидуальный запас квоты и расписание\./).textContent)
+    .toMatch(/Ограничения по проектам сохраняются, пока отдельно не включён временный допуск во все проекты/);
+});
+
 it('autosaves schedule time edits without losing timezone or selected days', async () => {
   const save = vi.fn().mockResolvedValue(undefined);
   const scheduled = { ...account, policy: accountPolicySchema.parse({ enabled: true, weeklyKeep: 50,

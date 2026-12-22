@@ -178,6 +178,78 @@ describe("AccountStore", () => {
     expect((await reloaded.get(legacy.id))?.drainOnce).toBe(false);
   });
 
+  it("keeps the all-projects admission outside the strict account list and drops both flags in one write", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-drain-all-"));
+    const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
+    cleanups.push(async () => {
+      await host.harness.lifecycle.dispose();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    });
+    const open = () => new AccountStore(host.bb.storage.kv, path.join(dataDir, "secrets"));
+    const raw = async () => (await host.bb.storage.kv.get<Array<Record<string, unknown>>>("accounts:v1"))!;
+    const store = open();
+    const added = await store.add({
+      provider: "claude", kind: "api-key", label: "fixture", email: null, accountUuid: null,
+      subscriptionType: null, rateLimitTier: null, enabled: true, priority: 1,
+    }, { kind: "api-key", apiKey: "synthetic-key" });
+    const admitted = async () => (await open().get(added.id))!.drainAllProjects === true;
+
+    const armed = (await store.setDrainOnce(added.id, true, true))!;
+    expect(armed).toMatchObject({ drainOnce: true, drainAllProjects: true });
+    expect(await admitted()).toBe(true);
+    // Older builds parse the account list strictly; a new key there would hide every account.
+    expect((await raw())[0]).not.toHaveProperty("drainAllProjects");
+    // Unrelated writes keep it.
+    await store.setPriority(added.id, 2);
+    await store.recordUsed(added.id, Date.now(), "host-one");
+    expect((await store.setRole(added.id, "reserve"))!.drainAllProjects).toBe(true);
+
+    // Exhaustion clears both, and the state survives a restart.
+    await store.finishDrain(armed);
+    expect(await open().get(added.id)).toMatchObject({ drainOnce: false, drainGeneration: null });
+    expect(await admitted()).toBe(false);
+
+    // Manual disable clears both; enabling plain drain again does not bring the admission back.
+    await store.setDrainOnce(added.id, true, true);
+    expect((await store.setDrainOnce(added.id, false))!.drainAllProjects).toBeUndefined();
+    expect(await admitted()).toBe(false);
+    expect((await store.setDrainOnce(added.id, true))!.drainAllProjects).toBeUndefined();
+    expect(await admitted()).toBe(false);
+
+    // Switching the admission off keeps plain drain armed.
+    await store.setDrainOnce(added.id, true, true);
+    expect(await store.setDrainOnce(added.id, true, false)).toMatchObject({ drainOnce: true });
+    expect(await admitted()).toBe(false);
+
+    // Without drain there is nothing to admit, whatever the caller passes.
+    expect((await store.setDrainOnce(added.id, false, true))!.drainAllProjects).toBeUndefined();
+    expect(await admitted()).toBe(false);
+
+    // A build that does not know the record re-arms drain: the admission stays off.
+    await store.setDrainOnce(added.id, true, true);
+    const [current] = await raw();
+    await host.bb.storage.kv.set("accounts:v1", [{ ...current, drainGeneration: "33333333-3333-4333-8333-333333333333" }]);
+    expect(await open().get(added.id)).toMatchObject({ drainOnce: true });
+    expect(await admitted()).toBe(false);
+
+    // A record that matches while drain is off admits nothing.
+    const stored = (await raw())[0]!;
+    await host.bb.storage.kv.set("drain-all-projects:v1", { [added.id]: stored.drainGeneration });
+    expect(await admitted()).toBe(true);
+    await host.bb.storage.kv.set("accounts:v1", [{ ...stored, drainOnce: false }]);
+    expect(await admitted()).toBe(false);
+
+    // An unreadable record admits nobody and hides no account.
+    await host.bb.storage.kv.set("drain-all-projects:v1", "damaged");
+    expect(await open().list()).toHaveLength(1);
+    expect(await admitted()).toBe(false);
+    await store.setDrainOnce(added.id, true, true);
+    expect(await admitted()).toBe(true);
+
+    await store.remove(added.id);
+    expect(await host.bb.storage.kv.get("drain-all-projects:v1")).toEqual({});
+  });
+
   it("preserves both accounts added concurrently", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
     const host = createFakePluginHost({ pluginId: "account-pool", dataDir });

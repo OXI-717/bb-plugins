@@ -417,7 +417,11 @@ export const accountMetadataSchema = z
   })
   .strict();
 
-export const accountSchema = accountMetadataSchema.extend({ weeklyBudget: weeklyBudgetSchema.optional() });
+export const accountSchema = accountMetadataSchema.extend({
+  weeklyBudget: weeklyBudgetSchema.optional(),
+  /** Present only while on: the armed drain also admits every project. Stored beside the account list. */
+  drainAllProjects: z.boolean().optional(),
+});
 export type Account = z.infer<typeof accountSchema>;
 
 export const oauthSecretSchema = z
@@ -732,8 +736,9 @@ export const accountRoleInputSchema = z
   .strict();
 
 export const accountDrainInputSchema = z
-  .object({ accountId: z.string().uuid(), enabled: z.boolean() })
-  .strict();
+  .object({ accountId: z.string().uuid(), enabled: z.boolean(), allProjects: z.boolean().optional() })
+  .strict()
+  .refine(input => input.enabled || input.allProjects !== true, "Access to all projects requires draining to be enabled");
 
 export const accountCapInputSchema = z
   .object({ accountId: z.string().uuid(), cap: accountCapSchema })

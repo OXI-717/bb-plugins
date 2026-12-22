@@ -383,8 +383,8 @@ export function createRpcHandlers(
     "account.setRole": async ({ accountId, role }) => ({
       account: await operations.setRole(accountId, role),
     }),
-    "account.setDrainOnce": async ({ accountId, enabled }) => ({
-      account: await operations.setDrainOnce(accountId, enabled),
+    "account.setDrainOnce": async ({ accountId, enabled, allProjects }) => ({
+      account: await operations.setDrainOnce(accountId, enabled, allProjects),
     }),
     "account.setCap": async ({ accountId, cap }) => ({
       account: await operations.setCap(accountId, cap),
