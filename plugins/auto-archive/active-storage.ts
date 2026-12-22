@@ -1,6 +1,6 @@
 // Detects whether a live process of this host still uses a thread-storage directory.
 import { execFile as nodeExecFile } from "node:child_process";
-import { readdir, readlink } from "node:fs/promises";
+import { opendir, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 
 export type ActiveStorageStatus =
@@ -21,6 +21,9 @@ export type ExecFileRunner = (
 ) => Promise<{ code: number | string | null; stdout: string; stderr: string }>;
 
 const LSOF_TIMEOUT_MS = 5000;
+const PROC_TIMEOUT_MS = 10_000;
+/** Descriptor links read at once; one process can hold a great many of them. */
+const FD_BATCH_SIZE = 64;
 const DELETED_SUFFIX = " (deleted)";
 /** The process exited meanwhile, or belongs to a user this server cannot inspect. */
 const SKIPPED_PROC_ERRORS = new Set(["ENOENT", "ESRCH", "EACCES", "EPERM"]);
@@ -53,8 +56,14 @@ async function skipVanished<T>(operation: Promise<T>): Promise<T | null> {
 async function usedOnLinux(
   targetReal: string,
   procRoot: string,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<boolean> {
+  const deadline = performance.now() + timeoutMs;
+  const checkBudget = () => {
+    signal?.throwIfAborted();
+    if (performance.now() >= deadline) throw new Error("procfs scan timed out");
+  };
   const isInside = (link: string | null) => {
     if (link === null) return false;
     const target = link.endsWith(DELETED_SUFFIX)
@@ -65,15 +74,30 @@ async function usedOnLinux(
   const pids = (await readdir(procRoot)).filter((name) => /^\d+$/.test(name));
   if (pids.length === 0) throw new Error("No processes visible in procfs");
   for (const pid of pids) {
-    signal?.throwIfAborted();
+    checkBudget();
     if (isInside(await skipVanished(readlink(path.join(procRoot, pid, "cwd")))))
       return true;
     const fdDir = path.join(procRoot, pid, "fd");
-    const fds = (await skipVanished(readdir(fdDir))) ?? [];
-    const links = await Promise.all(
-      fds.map((fd) => skipVanished(readlink(path.join(fdDir, fd)))),
-    );
-    if (links.some(isInside)) return true;
+    const fds = await skipVanished(opendir(fdDir));
+    if (fds === null) continue;
+    try {
+      let batch: string[];
+      do {
+        checkBudget();
+        batch = [];
+        while (batch.length < FD_BATCH_SIZE) {
+          const entry = await skipVanished(fds.read());
+          if (entry === null) break;
+          batch.push(entry.name);
+        }
+        const links = await Promise.all(
+          batch.map((fd) => skipVanished(readlink(path.join(fdDir, fd)))),
+        );
+        if (links.some(isInside)) return true;
+      } while (batch.length === FD_BATCH_SIZE);
+    } finally {
+      await fds.close();
+    }
   }
   return false;
 }
@@ -105,6 +129,7 @@ export async function checkActiveStorage(
     signal?: AbortSignal;
     platform?: NodeJS.Platform;
     procRoot?: string;
+    procTimeoutMs?: number;
     execFile?: ExecFileRunner;
   } = {},
 ): Promise<ActiveStorageStatus> {
@@ -113,7 +138,12 @@ export async function checkActiveStorage(
   try {
     let used: boolean;
     if (platform === "linux")
-      used = await usedOnLinux(targetReal, options.procRoot ?? "/proc", signal);
+      used = await usedOnLinux(
+        targetReal,
+        options.procRoot ?? "/proc",
+        options.procTimeoutMs ?? PROC_TIMEOUT_MS,
+        signal,
+      );
     else if (platform === "darwin")
       used = await usedOnMac(targetReal, options.execFile ?? runExecFile, signal);
     else return "active-use-check-failed";

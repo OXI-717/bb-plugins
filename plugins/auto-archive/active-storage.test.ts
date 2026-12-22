@@ -6,6 +6,23 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkActiveStorage, type ExecFileRunner } from "./active-storage.js";
 
+/** Counts concurrent readlink calls without changing their behaviour. */
+const links = vi.hoisted(() => ({ active: 0, peak: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readlink: async (target: string) => {
+      links.peak = Math.max(links.peak, ++links.active);
+      try {
+        return await actual.readlink(target);
+      } finally {
+        links.active--;
+      }
+    },
+  };
+});
+
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
@@ -69,6 +86,31 @@ describe("checkActiveStorage on linux", () => {
     const broken = await makeProc({ "10": { cwd: "/" } });
     await writeFile(path.join(broken, "10", "fd", "3"), "not a symlink");
     expect(await check(broken)).toBe("active-use-check-failed");
+  });
+
+  it("reads the descriptors of one process in small batches", async () => {
+    const fds = Array.from({ length: 300 }, () => "/dev/null");
+    const idle = await makeProc({ "10": { cwd: "/", fds } });
+    links.peak = 0;
+    expect(await check(idle)).toBe("unused");
+    expect(links.peak).toBeGreaterThan(1);
+    expect(links.peak).toBeLessThanOrEqual(64);
+    // Every descriptor is still inspected, wherever it is listed.
+    for (const index of [0, 150, 299]) {
+      const mixed = [...fds];
+      mixed[index] = `${TARGET}/job.lock`;
+      const busy = await makeProc({ "10": { cwd: "/", fds: mixed } });
+      expect(await check(busy)).toBe("in-use-by-process");
+    }
+  });
+
+  it("fails closed when the scan exceeds its time budget", async () => {
+    const proc = await makeProc({ "10": { cwd: "/", fds: ["/dev/null"] } });
+    const options = { platform: "linux", procRoot: proc } as const;
+    expect(await checkActiveStorage(TARGET, { ...options, procTimeoutMs: 0 })).toBe(
+      "active-use-check-failed",
+    );
+    expect(await checkActiveStorage(TARGET, options)).toBe("unused");
   });
 
   it("propagates abort instead of reporting a status", async () => {

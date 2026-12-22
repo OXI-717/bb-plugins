@@ -150,8 +150,8 @@ under one of these reasons:
   (including a held file lock) inside the directory. Linux reads `/proc`;
   macOS runs `lsof`.
 - `active-use-check-failed`: the process check gave no definite answer. This
-  includes a missing or timed-out `lsof` and platforms other than Linux and
-  macOS. The files are kept.
+  includes a missing `lsof`, a check that takes too long, and platforms other
+  than Linux and macOS. The files are kept.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +
