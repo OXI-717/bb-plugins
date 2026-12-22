@@ -10,6 +10,7 @@ it.each([
   ["ERR_TLS_CERT_ALTNAME_INVALID", "tls"], ["CERT_HAS_EXPIRED", "tls"],
   ["UND_ERR_HEADERS_TIMEOUT", "headers"], ["UND_ERR_BODY_TIMEOUT", "body"],
   ["ERR_HTTP2_INVALID_SESSION", "session"], ["ABORT_ERR", "abort"],
+  ["EHOSTUNREACH", "connect"], ["ENETUNREACH", "connect"], ["ENOENT", "storage"], ["EACCES", "storage"],
 ])("classifies the safe cause code %s", (code, category) => {
   const cause = Object.assign(new Error("secret request URL"), { code });
   expect(describeTransportError(new TypeError("secret", { cause }))).toEqual({ code, category });

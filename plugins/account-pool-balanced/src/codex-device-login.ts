@@ -8,6 +8,7 @@ import {
 } from "./credentials.js";
 import { EgressUnavailable } from "./account-egress.js";
 import type { AccountSummary } from "./contracts.js";
+import type { EgressDiagnostic } from "./egress-diagnostics.js";
 
 const LOGIN_SESSION_TTL_MS = 10 * 60 * 1_000;
 const DEVICE_CALLBACK_PATH = "/deviceauth/callback";
@@ -100,6 +101,8 @@ export interface CodexDeviceLoginOptions {
   accountFetch?: (accountId: string) => Promise<typeof fetch>;
   /** Email of a target that is still awaiting its first sign-in, read when the sign-in starts. */
   draftEmail?: (accountId: string) => Promise<string | undefined>;
+  /** Fixed diagnostic fields only. The operator still sees the unchanged message. */
+  onEgressUnavailable?: (diagnostic: EgressDiagnostic) => void;
   now?: () => number;
   authBaseUrl?: string;
   addAccount: (authenticated: CodexDeviceAccount, targetAccountId?: string, draftEmail?: string) => Promise<AccountSummary>;
@@ -182,6 +185,24 @@ export class CodexDeviceLogin {
   }
 
   async start(targetAccountId?: string): Promise<CodexDeviceLoginStart> {
+    try {
+      return await this.begin(targetAccountId);
+    } catch (error) {
+      this.reportEgress(error);
+      throw error;
+    }
+  }
+
+  private reportEgress(error: unknown): void {
+    if (!(error instanceof EgressUnavailable)) return;
+    try {
+      this.options.onEgressUnavailable?.(error.diagnostic);
+    } catch {
+      // Diagnostics cannot change the sign-in result.
+    }
+  }
+
+  private async begin(targetAccountId?: string): Promise<CodexDeviceLoginStart> {
     const pruneBefore = this.now();
     for (const [sessionId, session] of this.sessions) {
       if (pruneBefore >= session.expiresAt) this.deleteSession(sessionId);
@@ -192,7 +213,7 @@ export class CodexDeviceLogin {
     const send = targetAccountId === undefined
       ? this.fetch
       : await this.options.accountFetch?.(targetAccountId);
-    if (!send) throw new EgressUnavailable();
+    if (!send) throw new EgressUnavailable("transport_missing", { phase: "login" });
     const response = await send(
       `${this.authBaseUrl}/api/accounts/deviceauth/usercode`,
       {
@@ -333,6 +354,7 @@ export class CodexDeviceLogin {
       return await this.exchange(parsed.data, session);
     } catch (error) {
       if (error instanceof EgressUnavailable) {
+        this.reportEgress(error);
         this.deleteSession(session.sessionId);
         return { status: "error", message: error.message };
       }

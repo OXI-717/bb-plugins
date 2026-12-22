@@ -3,6 +3,7 @@ const CATEGORIES = new Map<string, string>([
   ["VPN_GUARD_UNAVAILABLE", "policy"], ["VPN_GUARD_BLOCKED", "policy"], ["VPN_REQUIRED", "policy"],
   ["ENOTFOUND", "dns"], ["EAI_AGAIN", "dns"],
   ["UND_ERR_CONNECT_TIMEOUT", "connect"], ["ECONNREFUSED", "connect"],
+  ["EHOSTUNREACH", "connect"], ["ENETUNREACH", "connect"],
   ["ETIMEDOUT", "timeout"], // A generic timeout does not establish the stage.
   ["ECONNRESET", "socket"], ["UND_ERR_SOCKET", "socket"],
   ["ERR_TLS_CERT_ALTNAME_INVALID", "tls"], ["CERT_HAS_EXPIRED", "tls"],
@@ -12,6 +13,7 @@ const CATEGORIES = new Map<string, string>([
   ["ERR_HTTP2_INVALID_SESSION", "session"], ["ERR_HTTP2_GOAWAY_SESSION", "session"],
   ["UND_ERR_DESTROYED", "session"], ["UND_ERR_CLOSED", "session"],
   ["ABORT_ERR", "abort"], ["UND_ERR_ABORTED", "abort"],
+  ["ENOENT", "storage"], ["EACCES", "storage"],
 ]);
 
 /** Only fixed vocabulary leaves this boundary; never messages, URLs or arbitrary codes. */

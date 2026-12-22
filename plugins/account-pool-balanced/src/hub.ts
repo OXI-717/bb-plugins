@@ -6,6 +6,7 @@ import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccoun
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
 import {CURSOR_RPC_PATH_HEADER} from './cursor-rpc.js';
+import type { EgressEvent } from "./egress-diagnostics.js";
 import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./account-egress.js";
 import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
 import {AccountStartPacing, RECOVERY_WINDOW_MS} from "./account-start-pacing.js";
@@ -163,6 +164,7 @@ interface HubOptions {
   now: () => number;
   drainTimeoutMs: number;
   onAccountsChanged: () => void;
+  onEgressUnavailable?: (event: EgressEvent) => void;
   onUpstreamError: (provider: PoolProvider, error: unknown, context: { elapsedMs: number; transport: "ipv4" | "default"; stage: "fetch_headers" | "response_body" | "egress_connect" | "egress_headers"; egressAttempt?: 1 | 2; requestId?: string; bytesRead?: number; guardReason?: "timeout" | "invalid_decision" | "rpc_failed"; operation: "model" | "auxiliary" }) => void;
 }
 
@@ -392,13 +394,19 @@ export class AccountPoolHub {
     return this.options.accountRoute?.(account.id,sessionKey) ?? {assigned:false,profile:null,fetch:()=>undefined};
   }
 
+  private reportEgress(error: EgressUnavailable, provider: PoolProvider, operation: EgressEvent["operation"],
+    request: Pick<EgressEvent, "requestId" | "requestMs"> = {}): void {
+    try { this.options.onEgressUnavailable?.({provider, operation, ...request, ...error.diagnostic}); }
+    catch { /* Diagnostics cannot change the refusal. */ }
+  }
+
   private accountFetch(account: Account, route: AccountRoute, beforeSend?: (send: () => Promise<Response>) => Promise<Response>): typeof fetch {
     const admit = route.assigned ? undefined : beforeSend;
     const observe = (send: () => Promise<Response>) =>
       this.catalogs.observe(account.id, admit ? admit(send) : send());
     return (input, init) => {
       const transport = route.fetch(this.requiresIpv4(account.provider), beforeSend);
-      if (account.provider === "devin" && route.assigned && !transport) throw new EgressUnavailable();
+      if (account.provider === "devin" && route.assigned && !transport) throw new EgressUnavailable('transport_missing', { phase: 'dispatch' });
       return this.networkFlights.fetch(account.provider, input, init, false,
         account.provider === 'codex' ? observe : admit, undefined, transport);
     };
@@ -714,7 +722,7 @@ export class AccountPoolHub {
             const next = await this.acquireRoute(account);
             route?.assertCurrent?.();
             if (route && (route.assigned !== next.assigned || route.profile?.id !== next.profile?.id ||
-                route.profile?.version !== next.profile?.version)) throw new EgressUnavailable();
+                route.profile?.version !== next.profile?.version)) throw new EgressUnavailable('binding_changed', { phase: 'quota' });
             route = next;
             beforeSend = send => admit(() => {
               route.assertCurrent?.();
@@ -752,6 +760,7 @@ export class AccountPoolHub {
       })
       .catch(async error => {
         if (!superseded()) this.quotaCollection.set(account.id, "error");
+        if (error instanceof EgressUnavailable) this.reportEgress(error, account.provider, 'usage');
         if (error instanceof AccountAuthorizationRequiredError) {
           const rejected = this.authorizationFailures.get(error) ?? usageSecret;
           const marked = rejected === undefined ? false : await this.markAuthError(account, rejected, error.accountMessage, this.stopped.signal);
@@ -1148,7 +1157,7 @@ export class AccountPoolHub {
           const healthy = primaries.filter(({account})=>!blocked(account.id));
           if (blocked(home) && (pinnedRouteAccountId || bound || !healthy.length)) {
             const reserve = reserveFor(home);
-            if (!reserve) throw new EgressUnavailable();
+            if (!reserve) throw new EgressUnavailable('reserve_unavailable', { phase: 'replay' });
             previousAccountId=home;
             replayTarget={accountId:reserve.account.id,profile:null};
           } else {
@@ -1162,7 +1171,7 @@ export class AccountPoolHub {
         const detour = replayTarget?.profile === null;
         const home: string | null = previousAccountId;
         const assertReserve = () => {
-          if (home === null || !reserveAllowed(home)) throw new EgressUnavailable();
+          if (home === null || !reserveAllowed(home)) throw new EgressUnavailable('reserve_denied', { phase: 'replay' });
         };
         if (replayTarget !== null) {
           this.assertClientCredential(credential ?? null, accountScope);
@@ -1171,7 +1180,7 @@ export class AccountPoolHub {
           else if (routeSessionKey !== null) {
             const manual = this.options.manualRouteAccount?.(routeSessionKey);
             const pin = (manual ? await abortable(manual, signal) : null) ?? this.options.pinnedRouteAccount?.(routeSessionKey);
-            if (pin != null && pin !== replayTarget.accountId) throw new EgressUnavailable();
+            if (pin != null && pin !== replayTarget.accountId) throw new EgressUnavailable('binding_changed', { phase: 'replay' });
           }
         }
         const selected = await this.select(
@@ -1207,21 +1216,22 @@ export class AccountPoolHub {
           acquired = replayTarget === null ? await openingRoute : await abortable(openingRoute, signal);
           if (detour) {
             assertReserve();
-            if (!projectReserve(selected.account) || acquired.assigned !== (acquired.profile !== null)) throw new EgressUnavailable();
+            if (!projectReserve(selected.account)) throw new EgressUnavailable('reserve_denied', { phase: 'replay' });
+            if (acquired.assigned !== (acquired.profile !== null)) throw new EgressUnavailable('route_invalid', { phase: 'replay' });
           }
           selected.checkQuotaRoute?.(acquired);
           if (catalog && (acquired.assigned !== (acquired.profile !== null) ||
-              (acquired.assigned && !acquired.assertCurrent))) throw new EgressUnavailable();
+              (acquired.assigned && !acquired.assertCurrent))) throw new EgressUnavailable('route_invalid', { phase: 'acquire' });
           if ((catalog || replayTarget !== null || selected.checkQuotaRoute) && acquired.assigned && acquired.fetch(this.requiresIpv4(adapter.provider)) === undefined)
-            throw new EgressUnavailable();
+            throw new EgressUnavailable('transport_missing', { phase: 'acquire' });
           if (replayTarget?.profile && (!acquired.assigned || acquired.profile?.id !== replayTarget.profile.id ||
-              acquired.profile.version !== replayTarget.profile.version)) throw new EgressUnavailable();
+              acquired.profile.version !== replayTarget.profile.version)) throw new EgressUnavailable('binding_changed', { phase: 'replay' });
         } catch (error) {
           selected.placed();
           throw error;
         }
         const assertScope=()=>{
-          if(!clientRouteAllowed(acquired,accountScope,selected.account.id,this.options.now()))throw new EgressUnavailable();
+          if(!clientRouteAllowed(acquired,accountScope,selected.account.id,this.options.now()))throw new EgressUnavailable('scope_denied', { phase: 'admission' });
         };
         try {
           if (requiresClientVpn(accountScope)) await acquired.prepareScope?.();
@@ -1235,7 +1245,7 @@ export class AccountPoolHub {
           signal.throwIfAborted();
           assertReplayEnabled();
           acquired.assertCurrent?.();
-          if (performance.now() >= deliveryDeadline) throw new EgressUnavailable();
+          if (performance.now() >= deliveryDeadline) throw new EgressUnavailable('deadline_expired', { phase: 'replay' });
           if (accountScope === undefined && !trustedThread()) throw new ClientPolicyDenied();
           if (detour) {
             assertReserve();
@@ -1283,7 +1293,7 @@ export class AccountPoolHub {
           ...acquired, prepareScope:requiresClientVpn(accountScope) ? acquired.prepareScope : undefined,
           assertScope, fetch:(ipv4,beforeSend,scoped)=>{
             const send = acquired.fetch(ipv4, beforeSend ?? admitCredential, scoped);
-            if (catalog && acquired.assigned && !send) throw new EgressUnavailable();
+            if (catalog && acquired.assigned && !send) throw new EgressUnavailable('transport_missing', { phase: 'dispatch' });
             return send === undefined ? undefined : async (...args) => {
               if (requiresClientVpn(accountScope)) await acquired.prepareScope?.();
               return send(...args);
@@ -1310,7 +1320,7 @@ export class AccountPoolHub {
         } catch (error) {
           selected.placed();
           if (error instanceof EgressUnavailable || error instanceof VpnRequiredError || error instanceof ClientPolicyDenied || error instanceof AdmissionUnavailable) throw error;
-          if(route.assigned || replayTarget !== null)throw new EgressUnavailable();
+          if(route.assigned || replayTarget !== null)throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
           if (pacing !== null) {
             this.releasePacing(selected.account.id, pacing);
             pacing = null;
@@ -1642,6 +1652,8 @@ export class AccountPoolHub {
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
       }
+      if (error instanceof EgressUnavailable) this.reportEgress(error, adapter.provider, catalog ? 'catalog' : 'model',
+        {requestId:trace.requestId,requestMs:Math.max(0,this.options.now()-startedAt)});
       if (error instanceof EgressUnavailable)return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code}));
       if (error instanceof ClientPolicyDenied && error.quotaAccount && accountScope &&
           this.options.hubTokens.validatesAccountScope?.(credential ?? null, accountScope) &&
@@ -2164,7 +2176,7 @@ export class AccountPoolHub {
       ...selected,
       checkQuotaRoute: quotaRoute && (route => {
         route.assertCurrent?.();
-        if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable();
+        if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable('quota_route_mismatch', { phase: 'quota' });
       }),
       keepAffinity: selected.account.id === routing.pinnedAccountId,
       placed: catalog ? () => {} : this.place(selected.account.id),
@@ -2209,7 +2221,7 @@ export class AccountPoolHub {
         }
         // Never join credential refresh started through another egress (or an
         // operator authorization replacement). Refuse until that flight ends.
-        if (route.assigned && existing.routeKey !== JSON.stringify(route.profile)) throw new EgressUnavailable();
+        if (route.assigned && existing.routeKey !== JSON.stringify(route.profile)) throw new EgressUnavailable('credential_busy', { phase: 'credential' });
         let secret: AccountSecret;
         try {
           secret = await existing.result;
@@ -2517,7 +2529,7 @@ export class AccountPoolHub {
               lifetime.throwIfAborted();
               this.assertClientCredential(admission.credential ?? null, admission.accountScope);
               if (admission.accountScope) {
-                if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable();
+                if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable('scope_denied', { phase: 'admission' });
               }
               const current = this.eligibleEntries(adapter.provider, admission.projectId,
                 accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier, admission.quotaException()).eligible;
@@ -2534,7 +2546,7 @@ export class AccountPoolHub {
                 if (admission.health) {
                   const {projectId,model,enforce}=admission.health;
                   finishHealth=this.codexHealth.begin(projectId,account.id,model,enforce);
-                  if (!finishHealth) throw new EgressUnavailable();
+                  if (!finishHealth) throw new EgressUnavailable('health_blocked', { phase: 'admission' });
                 }
                 admission.onDispatch?.();
                 upstreamStarted = true;
@@ -2585,7 +2597,7 @@ export class AccountPoolHub {
           });
         },
       } : undefined);
-      if (admission.requireAssignedRoute && routeFetch === undefined) throw new EgressUnavailable();
+      if (admission.requireAssignedRoute && routeFetch === undefined) throw new EgressUnavailable('transport_missing', { phase: 'dispatch' });
       const opening = this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
@@ -2956,6 +2968,7 @@ export function createHub(options: {
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
   onCatalog?: HubOptions["onCatalog"];
+  onEgressUnavailable?: HubOptions["onEgressUnavailable"];
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
@@ -3049,6 +3062,7 @@ export function createHub(options: {
     quotas: options.quotas,
     journal:options.journal,
     onCatalog: options.onCatalog,
+    onEgressUnavailable: options.onEgressUnavailable,
     onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,

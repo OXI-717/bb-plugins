@@ -30,6 +30,8 @@ import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,na
 import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
+import type { EgressEvent } from "./egress-diagnostics.js";
+import { NativePollLog } from "./native-poll-log.js";
 import { registerNetworkRetry } from "./network-retry.js";
 import { remoteCodexClient, remotePinFromEnv } from "./remote-codex.js";
 import {
@@ -129,7 +131,6 @@ interface ProviderEnvScope {
 }
 
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
-const SLOW_NATIVE_GUARD_LOG_MS = 1_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 function hubBasePath(pluginId: string): string {
   return `/api/v1/plugins/${pluginId}/http`;
@@ -230,15 +231,16 @@ export function createAccountPoolPlugin(
           : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
       v4:rpcAvailability(),poll:rpcAvailability(),
     };
+    const nativePollLog=new NativePollLog((level,line)=>bb.log[level](line));
+    bb.onDispose(()=>nativePollLog.close());
     const nativeGuardCheckFor=(hostId:string,active:boolean,generation:number)=>{
       const key=JSON.stringify([hostId,active,generation]);
       let check=nativeGuardChecks.get(key);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
         check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
-          // Successful checks stay quiet unless slow; stage timings explain the delay.
-          if((event.outcome==='allowed'||event.outcome==='direct')&&event.durationMs<SLOW_NATIVE_GUARD_LOG_MS)return;
-          bb.log.debug('Account Pooler native Guard permission '+JSON.stringify(event));
+          // Successful checks stay quiet unless slow or changed; stage timings explain the delay.
+          nativePollLog.guard(hostId,event);
         },active?'active-poll':'native');
         nativeGuardChecks.set(key,check);
       }
@@ -456,6 +458,8 @@ export function createAccountPoolPlugin(
       serverHost:async(signal)=>(await bb.sdk.system.config({signal})).primaryHostId,
       decision:(hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal}),
     };
+    const logEgress = (event: EgressEvent) =>
+      bb.log[event.reason === 'canceled' ? 'debug' : 'warn']('Account Pooler egress unavailable ' + JSON.stringify(event));
     const hub = createHub({
       maintenance,
       codexResetSignals: resetSignals,
@@ -500,12 +504,18 @@ export function createAccountPoolPlugin(
       drainTimeoutMs: options.drainTimeoutMs,
       maxAffinityBindings: options.maxAffinityBindings,
       onCatalog: event => {
+        // The project has no allowed account: a setting to review, not an outage.
+        if (event.failure === 'project-restricted') {
+          bb.log.info('Account Pooler model catalog: project restricted ' + JSON.stringify(event));
+          return;
+        }
         const line = 'Account Pooler model catalog ' + JSON.stringify(event);
         if (event.failure) bb.log.warn(line);
         else if (event.durationMs >= 1000) bb.log.info(line);
         else bb.log.debug(line);
       },
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
+      onEgressUnavailable: logEgress,
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
         const code = context.egressAttempt || diagnostic.category === 'policy' ? diagnostic.code : transportErrorCode(error);
@@ -605,14 +615,15 @@ export function createAccountPoolPlugin(
         const original = await egress.acquire(accountId);
         return async (input, init) => {
           const current = await accounts.get(accountId);
-          if (current?.provider !== "codex" || current.kind !== "oauth") throw new EgressUnavailable();
+          if (current?.provider !== "codex" || current.kind !== "oauth") throw new EgressUnavailable("account_changed", { phase: "login" });
           const route = await egress.acquire(accountId);
-          if (JSON.stringify(route.profile) !== JSON.stringify(original.profile)) throw new EgressUnavailable();
+          if (JSON.stringify(route.profile) !== JSON.stringify(original.profile)) throw new EgressUnavailable("binding_changed", { phase: "login" });
           const send = route.fetch(true);
-          if (route.assigned && !send) throw new EgressUnavailable();
+          if (route.assigned && !send) throw new EgressUnavailable("transport_missing", { phase: "login" });
           return hub.outboundFetch("codex", send)(input, init);
         };
       },
+      onEgressUnavailable: diagnostic => logEgress({provider: "codex", operation: "login", ...diagnostic}),
       now,
       authBaseUrl: options.codexAuthBaseUrl,
       draftEmail: async accountId => {
@@ -843,9 +854,7 @@ export function createAccountPoolPlugin(
     bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
       async token=>{const caller=await combinedTokens(hubTokens,externalClients.tokens).authenticateContext(token);return caller?.accountScope?null:caller;},
-      event=>bb.log[event.status===200?'debug':'warn'](
-        (event.status!==200?'Account Pooler native admission rejected ':event.code==='native-guard-check'
-          ?'Account Pooler native poll correlation ':'Account Pooler native admission waiting ')+JSON.stringify(event))),{auth:'none'});
+      event=>nativePollLog.poll(event)),{auth:'none'});
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
