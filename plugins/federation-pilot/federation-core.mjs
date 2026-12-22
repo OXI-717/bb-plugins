@@ -42,6 +42,17 @@ const NON_JSON = Symbol("non-json-body");
 const LIST_KINDS = new Set(["thread-list", "project-list", "environment-list", "host-list"]);
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
+// The BB 0.52 machine record. Its web app reads these fields without checking
+// for absence (a missing route or lifecycle takes the whole screen down), and
+// older remote servers omit many of them. Each gets a neutral value: no route,
+// no warnings, the narrowest permission mode.
+const HOST_DEFAULTS = Object.freeze({
+  type: "persistent", status: "disconnected", machineProviderId: null, ownerThreadId: null,
+  kind: null, detectedKind: null, kindOverride: null, os: null, model: null,
+  notifyWhenOffline: null, warnWhenOffline: false, maxPermissionMode: "accept-edits",
+  lastSeenAt: null, route: null, lastRejectedProtocolVersion: null, createdAt: 0, updatedAt: 0,
+});
+const LIFECYCLE_DEFAULTS = Object.freeze({ phase: "active", suspendedAt: null, message: null, pendingLog: "", teardown: null });
 
 export class FederationError extends Error {
   constructor(code, status, message) { super(message); this.code = code; this.status = status; }
@@ -193,9 +204,11 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     state.counters.remote++;
     return r;
   }
-  // Older peers omit OS metadata. Newer sidebar and settings renderers expect null.
+  // Reported values are kept; only missing ones are filled.
   function presentHost(host, peer) {
-    return { ...host, name: remoteMachineName(host, peer), os: host.os ?? null };
+    const shown = { ...host, name: remoteMachineName(host, peer), lifecycle: { ...LIFECYCLE_DEFAULTS, ...host.lifecycle } };
+    for (const [key, value] of Object.entries(HOST_DEFAULTS)) shown[key] ??= value;
+    return shown;
   }
   async function viaBridge(peer, method, path, body, {navigationProjectId, signal} = {}) {
     let r;
@@ -393,11 +406,21 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       return imageFetch(target,{signal:init?.signal??req?.signal});
     }
     if(!READ_METHODS.has(method) && /^\/api\/v1\/hosts\/host_/.test(url.pathname))throw new FederationError('federation_machine_management',403,'Manage this machine on its remote BB server.');
+    // The read proxy does not forward provider CLI routes, yet BB asks for them
+    // for every listed machine. Remote CLIs are managed on their own server, so
+    // answer with the empty result of each contract.
+    const providerCli = method === "GET" && /^\/api\/v1\/hosts\/host_[a-z0-9]+\/provider-clis\/(status|install-jobs)$/u.exec(url.pathname);
+    if (providerCli) return json(providerCli[1] === "status" ? {} : { jobs: [] });
     if (url.pathname.startsWith("/api/v1/system/") && !SYSTEM_SELECTOR_ROUTES.has(url.pathname)) {
       throw new FederationError("federation_system_unsupported", 409, `${url.pathname} is not federated for "${label}".`);
     }
     if (!READ_METHODS.has(method)) refuseWrite();
-    return viaBridge(owner,method, path, null);
+    const response = await viaBridge(owner, method, path, null);
+    // A machine list narrowed by a remote id skips the merge: present it here.
+    if (method === "GET" && url.pathname === "/api/v1/hosts" && response.ok) {
+      return json((await response.json()).map((host) => presentHost(host, owner)), response.status);
+    }
+    return response;
   }
   function refuseWrite() {
     throw new FederationError("federation_read_only", 403, "Remote writes are unavailable through the browser federation proxy.");

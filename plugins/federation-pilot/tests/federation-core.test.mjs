@@ -494,3 +494,110 @@ test("remote host list and detail supply nullable OS metadata for older peers", 
     assert.deepEqual(detail.os, os ?? null);
   }
 });
+
+// The BB 0.52 machine record. Its web app reads these fields without checking
+// for absence: without `route` Settings → Machines crashes, and without
+// `lifecycle` so do the sidebar and the machine picker.
+const NEUTRAL_HOST = {
+  type: "persistent", status: "disconnected", machineProviderId: null, ownerThreadId: null,
+  kind: null, detectedKind: null, kindOverride: null, os: null, model: null,
+  notifyWhenOffline: null, warnWhenOffline: false,
+  lifecycle: { phase: "active", suspendedAt: null, message: null, pendingLog: "", teardown: null },
+  maxPermissionMode: "accept-edits", lastSeenAt: null, route: null,
+  lastRejectedProtocolVersion: null, createdAt: 0, updatedAt: 0,
+};
+const BRANDED_HOST_NAME = "🌐 Remote · Remote BB: Remote Alpha (default)";
+
+async function presentedHost(host) {
+  const t = setup({ primary: { "GET /api/v1/hosts": [] }, remote: {
+    "GET /api/v1/hosts": [host], "GET /api/v1/hosts/host_remote01": host,
+  } });
+  const [listed] = await (await t.fetch("/api/v1/hosts")).json();
+  const detail = await (await t.fetch("/api/v1/hosts/host_remote01")).json();
+  return [listed, detail];
+}
+
+test("an older peer's machine reaches bb with the full host record and neutral values", async () => {
+  for (const host of await presentedHost({ id: "host_remote01", name: "Remote" })) {
+    assert.strictEqual(host.route, null);
+    assert.deepStrictEqual(host, { ...NEUTRAL_HOST, id: "host_remote01", name: BRANDED_HOST_NAME });
+  }
+});
+
+test("reported machine values are never replaced, falsy ones included", async () => {
+  const reported = {
+    id: "host_remote01", name: "Remote", type: "ephemeral", status: "connected",
+    machineProviderId: "remote-cloud", ownerThreadId: "thr_remoteowner", kind: "cloud",
+    detectedKind: "server", kindOverride: "cloud", model: "Virtual",
+    os: { family: "linux", id: null, idLike: [], name: null, version: null },
+    notifyWhenOffline: false, warnWhenOffline: true,
+    lifecycle: { phase: "suspended", suspendedAt: 0, message: "", pendingLog: "log", teardown: null },
+    maxPermissionMode: "full", lastSeenAt: 0,
+    route: { providerId: "relay", kind: "relay", displayName: "Relay" },
+    lastRejectedProtocolVersion: 1, createdAt: 5, updatedAt: 6,
+  };
+  for (const host of await presentedHost(reported)) assert.deepStrictEqual(host, { ...reported, name: BRANDED_HOST_NAME });
+});
+
+test("a missing or partial lifecycle keeps what was reported and gains the rest", async () => {
+  for (const lifecycle of [null, { phase: "suspending" }]) {
+    const [listed] = await presentedHost({ id: "host_remote01", name: "Remote", lifecycle });
+    assert.deepStrictEqual(listed.lifecycle, { ...NEUTRAL_HOST.lifecycle, ...lifecycle });
+  }
+});
+
+test("a machine list scoped to a remote thread is presented like the merged list", async () => {
+  const t = setup({ remote: { "GET /api/v1/hosts": [{ id: "host_remote01", name: "Remote" }] } });
+  await boot(t);
+  t.env.calls.length = 0;
+  const [host] = await (await t.fetch("/api/v1/hosts?ownerThreadId=thr_remote01")).json();
+  assert.deepStrictEqual(host, { ...NEUTRAL_HOST, id: "host_remote01", name: BRANDED_HOST_NAME });
+  assert.deepEqual(t.env.calls.map((c) => [c.to, c.path]), [["bridge", "/api/v1/hosts?ownerThreadId=thr_remote01"]]);
+});
+
+// The remote BB manages the provider CLIs of its machines. BB asks for them for
+// every listed machine, and the read proxy does not forward these routes.
+async function remoteMachine() {
+  const t = setup({
+    primary: { "GET /api/v1/hosts": [{ id: "host_local01", name: "Local" }] },
+    remote: { "GET /api/v1/hosts": [{ id: "host_remote01", name: "Remote" }] },
+  });
+  await t.fetch("/api/v1/hosts");
+  t.env.calls.length = 0;
+  return t;
+}
+
+test("provider CLI reads of a remote machine answer empty without reaching any server", async () => {
+  const t = await remoteMachine();
+  for (const [route, body] of [["status", {}], ["status?refresh=true", {}], ["install-jobs", { jobs: [] }]]) {
+    const r = await t.fetch(`/api/v1/hosts/host_remote01/provider-clis/${route}`);
+    assert.equal(r.status, 200, route);
+    assert.deepStrictEqual(await r.json(), body, route);
+  }
+  assert.deepEqual(t.env.calls, []);
+});
+
+test("the empty answers cover only those two reads of a remote machine", async () => {
+  const t = await remoteMachine();
+  for (const [method, route] of [["POST", "install"], ["POST", "install-jobs"], ["DELETE", "install-jobs"], ["PUT", "status"]]) {
+    const r = await t.fetch(`/api/v1/hosts/host_remote01/provider-clis/${route}`, { method, body: "{}" });
+    assert.equal(r.status, 403, `${method} ${route}`);
+    assert.equal((await r.json()).error.code, "federation_machine_management");
+  }
+  assert.deepEqual(t.env.calls, []);
+  // Every other read still goes to the proxy, which decides; a local machine stays local.
+  const reads = [
+    "/api/v1/hosts/host_remote01/provider-clis",
+    "/api/v1/hosts/host_remote01/provider-clis/status/raw",
+    "/api/v1/hosts/host_remote01/provider-clis/install-jobs/job_one",
+    "/api/v1/hosts/host_remote01/enrollment-command",
+    "/api/v1/hosts/host_local01/provider-clis/status",
+    "/api/v1/hosts/host_local01/provider-clis/install-jobs",
+  ];
+  for (const path of reads) await t.fetch(path);
+  // Only GET is answered here.
+  const head = "/api/v1/hosts/host_remote01/provider-clis/status";
+  await t.fetch(head, { method: "HEAD" });
+  assert.deepEqual(t.env.calls.map((c) => `${c.to} ${c.path}`),
+    [...reads.map((path, n) => `${n < 4 ? "bridge" : "primary"} ${path}`), `bridge ${head}`]);
+});

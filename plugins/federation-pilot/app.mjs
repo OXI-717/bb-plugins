@@ -1,4 +1,5 @@
 import { definePluginApp } from '@get-bb/plugin-sdk/app';
+import './app.css';
 import { mountFederation } from './lifecycle.mjs';
 import {FederationCardRows,FederationInfoRows} from './attachment-card.mjs';
 import {SendApprovalCard, StopApprovalCard} from './approval-card.mjs';

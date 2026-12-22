@@ -2,7 +2,7 @@ import {createElement as h} from 'react';
 import {createRoot} from 'react-dom/client';
 import {FederationCardRows,FederationInfoRows} from '../attachment-card.mjs';
 const scenario=new URL(location.href).searchParams.get('scenario')||'supported';
-if(new URL(location.href).searchParams.get('open')==='1')setTimeout(()=>{for(const button of document.querySelectorAll('button'))if(button.textContent.includes('Привязать'))button.click();},250);
+if(new URL(location.href).searchParams.get('open')==='1')setTimeout(()=>{for(const button of document.querySelectorAll('button'))if(button.textContent.includes('Attach'))button.click();},250);
 if(new URL(location.href).searchParams.get('failDetach')==='1')setTimeout(()=>document.querySelector('[aria-label^="Detach"]')?.click(),350);
 const longTitle='Synthetic analysis of a deliberately long remote run title that wraps safely across a narrow thread card without exposing private project data';
 const rows={

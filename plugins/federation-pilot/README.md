@@ -3,7 +3,7 @@
 ## Remote threads in the context card and Info tab
 
 When federation is enabled and a server permits agent reads, a live local
-thread shows **Remote threads** even with no bindings. **+ Привязать** opens a
+thread shows **Remote threads** even with no bindings. **+ Attach** opens a
 page-limited picker. Search checks at most four remote pages per request;
 **More** continues at the next remote offset, up to the read API's offset limit.
 At that limit the picker asks for a narrower search. Selection attaches an existing
@@ -84,7 +84,7 @@ The legacy single-server fields remain readable for existing pilot installations
 
 Remote project names include their configured label. Healthy connections leave native BB thread indicators unchanged: running, pending interaction and unread attention remain visible. A connection override appears only while connecting or offline; idle alone does not mean the task is complete. Open the conversation for saved messages and live timeline updates. Interact with approvals and compose on the original BB server.
 
-Remote machine names carry a globe and their remote server label/ID in native selectors. Machine settings show separate **Machines on remote BB servers** groups, without local machine management controls. **Permissions on remote server: Full Access** describes execution permissions on that remote machine, not a grant to primary. Remote machine detail links return to these read-only groups. No machine records, provider IDs or host types are fabricated. Host mutations are refused by both the client transport and backend policy.
+Remote machine names carry a globe and their remote server label/ID in native selectors. Machine settings show separate **Machines on remote BB servers** groups, without local machine management controls. **Permissions on remote server: Full Access** describes execution permissions on that remote machine, not a grant to primary. Remote machine detail links return to these read-only groups. No machine records or provider IDs are fabricated. When an older remote server omits fields of BB's machine record, the browser copy gets neutral values (no route or warnings, an active lifecycle, the narrowest permission mode); reported values are never replaced. Provider CLI status and install job reads for remote machines are answered in the browser with empty results, and installs stay refused. Host mutations are refused by both the client transport and backend policy.
 
 Machine grouping uses the content-script DOM seam (`data-machine-row` and exact settings links), because this BB version has no machine-row extension slot. It is version-sensitive like the transport; verify the machine page and disable cleanup after upgrades.
 

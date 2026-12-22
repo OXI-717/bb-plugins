@@ -1,0 +1,51 @@
+/* Remote thread rows and the attach picker, in the thread context card and the
+   Info tab. Colours are BB theme variables only, so light, dark and custom
+   palettes follow. Buttons are styled by class: the host's own row button also
+   sits inside this container. Sizes fit the 26px card row, 36px on touch. */
+.federation-attachments { min-width: 0; font-size: 12px; line-height: 16px; }
+
+.federation-toggle, .federation-more, .federation-detach, .federation-open, .federation-candidates button {
+  box-sizing: border-box; max-width: 100%; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--background); color: var(--foreground); font: inherit; cursor: pointer;
+}
+.federation-toggle, .federation-more { min-height: 22px; padding: 2px 8px; white-space: nowrap; }
+.federation-detach { min-width: 22px; min-height: 22px; padding: 0 6px; border-color: transparent; background: transparent; font-size: 14px; }
+.federation-open { display: block; padding: 0; border-color: transparent; background: transparent; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.federation-toggle:hover:not(:disabled), .federation-more:hover:not(:disabled), .federation-detach:hover:not(:disabled), .federation-candidates button:hover:not(:disabled) { background: var(--state-hover); }
+.federation-open:hover { text-decoration: underline; }
+.federation-toggle:focus-visible, .federation-more:focus-visible, .federation-detach:focus-visible, .federation-open:focus-visible, .federation-candidates button:focus-visible,
+.federation-picker select:focus-visible, .federation-picker input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+.federation-detach:disabled, .federation-candidates button:disabled { cursor: default; opacity: .5; }
+
+.federation-picker {
+  box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0;
+  margin: 4px 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised);
+}
+.federation-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; color: var(--muted-foreground); }
+.federation-picker select, .federation-picker input {
+  box-sizing: border-box; width: 100%; min-width: 0; height: 28px; padding: 2px 8px;
+  border: 1px solid var(--input); border-radius: 6px; background: var(--background); color: var(--foreground); font: inherit;
+}
+.federation-picker input::placeholder { color: var(--muted-foreground); }
+.federation-candidates { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; max-height: 240px; overflow-y: auto; }
+.federation-candidates:empty { display: none; }
+.federation-candidates button { display: block; width: 100%; min-width: 0; padding: 6px 8px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.federation-more { justify-self: start; }
+.federation-note { margin: 0; color: var(--muted-foreground); }
+.federation-error { margin: 4px 0; color: var(--destructive-text); overflow-wrap: anywhere; }
+
+/* Info tab: BB's detail row gives its label a narrow column, and the label here
+   is the thread's name. Give it the row, and keep the buttons at the end. */
+.federation-info { --detail-label-width: calc(100% - 88px); }
+.federation-info .federation-toggle, .federation-info .federation-detach { display: block; margin-left: auto; }
+
+/* Touch: larger targets, and 16px fields so iOS does not zoom on focus. */
+@media (pointer: coarse) {
+  .federation-picker { font-size: 14px; line-height: 20px; }
+  .federation-picker select, .federation-picker input { height: 40px; font-size: 16px; }
+  .federation-candidates button, .federation-more { min-height: 40px; }
+}
+@media (max-width: 767px) and (pointer: coarse) {
+  .federation-toggle, .federation-detach { min-height: 32px; }
+  .federation-detach { min-width: 32px; }
+}

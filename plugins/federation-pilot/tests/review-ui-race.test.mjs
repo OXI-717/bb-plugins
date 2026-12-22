@@ -41,7 +41,7 @@ test('503 renders an unavailable row in Card and Info; explicit ineligibility st
    slot=renderSlot({component},{threadId:'thr_owner',projectId:'proj_owner'});
    await act(async()=>{await flush();});
    assert.match(document.body.textContent,/Remote threads.*Unavailable: Synthetic unavailable/);
-   assert.doesNotMatch(document.body.textContent,/Привязать/);
+   assert.doesNotMatch(document.body.textContent,/Attach/);
    slot.unmount();slot=null;
   }
   fail=false;slot=renderSlot({component:FederationInfoRows},{threadId:'thr_owner',projectId:'proj_owner'});
