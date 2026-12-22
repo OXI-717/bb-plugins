@@ -13,7 +13,8 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const dispose of cleanups.splice(0)) await dispose();
 });
-async function setup(remoteCodex?: { pin: { hostId: string; projectId: string }; configured: boolean }) {
+async function setup(remoteCodex?: { pin: { hostId: string; projectId: string }; configured: boolean },
+  subscription?: { state: string; accounts: { provider: string; enabled: boolean }[] }) {
   const fake = createFakePluginHost({ pluginId: "model-connections" });
   cleanups.push(() => fake.harness.lifecycle.dispose());
   const { harness } = fake;
@@ -62,11 +63,13 @@ async function setup(remoteCodex?: { pin: { hostId: string; projectId: string };
       .object({
         pluginId: z.literal("account-pool-balanced"),
         method: z.enum(["thread.account", "status.get"]),
+        outputSchema: z.custom<z.ZodType>(),
       })
       .parse(raw[0]);
+    // Like the SDK, check the answer against the caller's schema.
     if (args.method === "thread.account")
-      return { state: bypassed ? "bypassed" : "unobserved" };
-    return {
+      return args.outputSchema.parse({ state: bypassed ? "bypassed" : "unobserved" });
+    return args.outputSchema.parse({
       routing: {
         codex: pooled,
         claude: true,
@@ -76,9 +79,10 @@ async function setup(remoteCodex?: { pin: { hostId: string; projectId: string };
         zai: true,
         "opencode-go": true,
       },
-      accounts: remoteCodex ? [] : [{ provider: "codex", enabled: true }],
+      accounts: subscription?.accounts ?? (remoteCodex ? [] : [{ provider: "codex", enabled: true }]),
       remoteCodex,
-    };
+      ...(subscription ? { remoteSubscription: { state: subscription.state, url: null } } : {}),
+    });
   });
   harness.sdk.stub("threads.update", async () => ({ ok: true }));
   harness.sdk.stub("threads.spawn", async () =>
@@ -144,6 +148,30 @@ describe("model connections RPC", () => {
       const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
       expect(result.connections.find(row => row.id === "codex")).toMatchObject({ group: "pool", selectable: false });
     }
+  });
+  it.each([
+    ["active", "ready", true],
+    ["active", "unauthenticated", false],
+    ["unavailable", "ready", false],
+    ["unauthorized", "ready", false],
+    ["damaged", "ready", false],
+    ["state-of-a-newer-pool", "ready", false],
+  ])("follows the pool's own subscription for any machine and project: %s, provider %s", async (state, status, selectable) => {
+    const f = await setup(undefined, { state, accounts: [] });
+    f.harness.sdk.stub("system.providerStates", async () => ({ providers: [{ providerId: "codex", status }] }));
+    f.setPooled(false);
+    f.setBypassed(true);
+    for (const input of [{ threadId: "thread-one" }, { hostId: "host-one" }]) {
+      const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", input));
+      expect(result.connections.find(row => row.id === "codex")).toMatchObject({
+        group: "pool", selectable, detail: selectable ? "Внешний пул Codex" : "Внешний пул Codex недоступен",
+      });
+    }
+  });
+  it.each(["none", "conflict"])("keeps local accounts in charge while a subscription is not in force (%s)", async state => {
+    const f = await setup(undefined, { state, accounts: [{ provider: "codex", enabled: true }] });
+    const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
+    expect(result.connections.find(row => row.id === "codex")).toMatchObject({ group: "pool", selectable: true, detail: "Через пул" });
   });
   it("routes discovery by the thread environment and reports confirmed missing CLI", async () => {
     const f = await setup();
