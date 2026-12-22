@@ -77,7 +77,7 @@ export function AuditPanel({ taskKey, archive = false, taskTitle }: { taskKey?: 
     <header className="flex flex-wrap justify-between gap-2">
       <h3 className="font-semibold">История проверок и решений</h3>
       <div className="flex flex-wrap gap-2">
-        {!archive && <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel(`catalog/audits/${taskKey}`)}>Открыть журнал задачи</Button>}
+        {!archive && <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: `audits/${taskKey}` })}>Открыть журнал задачи</Button>}
         {taskKey && <Button size="sm" variant="outline" onClick={() => setEditing(v => !v)} aria-expanded={editing}>Добавить запись</Button>}
       </div>
     </header>
@@ -93,7 +93,7 @@ export function AuditPanel({ taskKey, archive = false, taskTitle }: { taskKey?: 
       <Button type="submit" size="sm" disabled={pending}>{pending ? "Сохраняем…" : "Сохранить запись"}</Button>
     </fieldset></form>}
     {data && !data.total && <p className="text-sm text-muted-foreground">Записей аудита пока нет. Это не подтверждение работоспособности.</p>}
-    {data?.records.map(record => <AuditCard key={record.id} record={record} taskTitle={taskTitle?.(record.key)} presentInCatalog={record.presentInCatalog} onSelect={!taskKey ? () => navigate.toPluginPanel(`catalog/audits/${record.key}`) : undefined} />)}
+    {data?.records.map(record => <AuditCard key={record.id} record={record} taskTitle={taskTitle?.(record.key)} presentInCatalog={record.presentInCatalog} onSelect={!taskKey ? () => navigate.toPluginPanel("catalog", { subPath: `audits/${record.key}` }) : undefined} />)}
     {data && data.total > pageSize && <div className="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="outline" disabled={!offset} onClick={() => setOffset(v => Math.max(0, v - pageSize))}>Назад</Button>
       <span className="text-xs">{offset + 1}–{Math.min(offset + pageSize, data.total)} из {data.total}</span>

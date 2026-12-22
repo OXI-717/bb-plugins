@@ -4,9 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { AuditCard, AuditPanel } from "./audit";
 import type { AuditRecord } from "./src/audit-types";
 const call = vi.hoisted(() => vi.fn());
+const navigateCalls = vi.hoisted(() => [] as { path: string; options?: { subPath?: string; replace?: boolean } }[]);
 const rpc = { call };
-vi.mock("@get-bb/plugin-sdk/app", () => ({ useRpc: () => rpc, useRealtime: () => {}, useBbNavigate: () => ({ toThread: vi.fn(), toPluginPanel: vi.fn() }) }));
-afterEach(() => { cleanup(); call.mockReset(); });
+vi.mock("@get-bb/plugin-sdk/app", () => ({ useRpc: () => rpc, useRealtime: () => {}, useBbNavigate: () => ({ toThread: vi.fn(), toPluginPanel: (path: string, options?: { subPath?: string; replace?: boolean }) => { navigateCalls.push({ path, options }); } }) }));
+afterEach(() => { cleanup(); call.mockReset(); navigateCalls.length = 0; });
 it("shows retained history and escapes imported content and unsafe evidence links", () => {
   const record: AuditRecord = { id: "entry", key: "ext_example", recordedAt: 2000, checkedAt: 1000, kind: "audit",
     task: { id: "daily", name: "Daily", sourceId: "example", host: "example", projectId: null },
@@ -36,4 +37,21 @@ it("keeps the same request identity after an uncertain save and preserves the fo
   const attempts = call.mock.calls.filter(c => c[0] === "catalog_audit_append");
   expect(attempts[0][1]).toEqual(attempts[1][1]);
   expect(attempts[0][1]).toMatchObject({ outcome: "not-run", decision: "undecided", checks: "Read inputs" });
+});
+it("routes audit journal navigation through the panel subPath", async () => {
+  const record: AuditRecord = { id: "entry", key: "ext_example", recordedAt: 2000, checkedAt: 1000, kind: "audit",
+    task: { id: "daily", name: "Daily", sourceId: "example", host: "example", projectId: null },
+    outcome: "passed", decision: "keep", summary: "Checked", checks: "Static only", changes: "", remaining: "", evidence: [], authorThreadId: null };
+  call.mockImplementation(async (name: string) => {
+    if (name === "catalog_audit_list") return { records: [record], total: 1 };
+    throw new Error("Unexpected call");
+  });
+  render(<AuditPanel />);
+  fireEvent.click(await screen.findByText("Daily"));
+  expect(navigateCalls.at(-1)).toEqual({ path: "catalog", options: { subPath: "audits/ext_example" } });
+  cleanup();
+  navigateCalls.length = 0;
+  render(<AuditPanel taskKey="ext_other" />);
+  fireEvent.click(screen.getByText("Открыть журнал задачи"));
+  expect(navigateCalls.at(-1)).toEqual({ path: "catalog", options: { subPath: "audits/ext_other" } });
 });

@@ -6,7 +6,7 @@ Every plugin lives in its own directory under `plugins/` with independent tests,
 
 ## Quickstart
 
-### Option 1 — Full `oxi-public` Git Marketplace (all 11 plugins, works immediately, includes `auto-archive`)
+### Option 1 — Full `oxi-public` Git Marketplace (all 12 plugins, works immediately, includes `auto-archive`)
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
@@ -16,7 +16,7 @@ bb plugin list
 
 Expected result: `bb plugin list` reports `account-pool-balanced@<version>  running`.
 
-### Option 2 — Built-in BB Store (10 original OXI plugins, once indexed)
+### Option 2 — Built-in BB Store (11 original OXI plugins, once indexed)
 
 Open **Settings -> Plugins -> Browse** in BB and search for **OXI**, or install directly by plugin ID via CLI:
 
@@ -60,18 +60,20 @@ bb plugin install oxi-provider-icons@oxi-public
 
 ### Stack B · Zero-Secret-Leak Autonomous Ops
 
-**Flow:** Project context -> Approved secret access -> Network check (`oxi-projects` -> `oxi-op` -> `vpn-guard`).
+**Flow:** Project context -> Approved secret access -> Scoped browser profiles -> Network check (`oxi-projects` -> `oxi-op` -> `oxi-browser` -> `vpn-guard`).
 
 Permission and failure boundaries: `oxi-op` separates unattended routine service-account profiles from critical credentials gated by BB approval cards and 1Password desktop authorization, keeping plaintext values out of model arguments; `vpn-guard` fails closed on protected Account Pool calls when unavailable or blocked, while operating at the BB dispatch layer (not as an OS firewall or absolute kill switch).
 
 - **[OXI Projects](plugins/oxi-projects/README.md)** (`oxi-projects`) — Project-scoped GitHub, Linear, and Jira boards, per-repository GitHub accounts, side-panel task drawers, and guided agent-session launch.
 - **[OXI 1Password](plugins/oxi-op/README.md)** (`oxi-op`) — Project-scoped 1Password CLI access with native BB credential forms, separated routine vs. administrative profiles, and approval cards for critical items.
+- **[OXI Browser](plugins/oxi-browser/README.md)** (`oxi-browser`) — Explicitly bound per-project or per-thread BrowserOS Chromium profiles over local loopback MCP, blocking privileged `run`, raw CDP, and saved credential tools locally.
 - **[OXI VPN Guard](plugins/vpn-guard/README.md)** (`vpn-guard`) — Host-local VPN admission control for protected providers, starting safely in Observe mode.
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
 bb plugin install oxi-projects@oxi-public
 bb plugin install oxi-op@oxi-public
+bb plugin install oxi-browser@oxi-public
 bb plugin install vpn-guard@oxi-public
 ```
 
@@ -97,9 +99,9 @@ bb plugin install auto-archive@oxi-public
 
 ---
 
-## Full Plugin Catalog (11 Open-Source Plugins)
+## Full Plugin Catalog (12 Open-Source Plugins)
 
-10 original OXI plugins are published to both `oxi-public` and the official BB community marketplace manifest (`.bb/plugins.json`). `auto-archive` preserves its upstream ID inside `oxi-public` (`marketplace.json`) only to avoid colliding with upstream `slogsdon/bb-plugin-auto-archive`.
+11 original OXI plugins are published to both `oxi-public` and the official BB community marketplace manifest (`.bb/plugins.json`). `auto-archive` preserves its upstream ID inside `oxi-public` (`marketplace.json`) only to avoid colliding with upstream `slogsdon/bb-plugin-auto-archive`.
 
 | Plugin | ID | Category | Stack | Docs & Releases |
 |---|---|---|---|---|
@@ -109,6 +111,7 @@ bb plugin install auto-archive@oxi-public
 | **OXI Pool Maintenance** | `pool-maintenance` | Utilities | A *(opt)* | [README](plugins/pool-maintenance/README.md) · [Overview](plugins/pool-maintenance/PLUGIN_OVERVIEW.md) |
 | **OXI Provider Icons** | `oxi-provider-icons` | Themes & Appearance | A *(opt)* | [README](plugins/oxi-provider-icons/README.md) · [Overview](plugins/oxi-provider-icons/PLUGIN_OVERVIEW.md) |
 | **OXI 1Password** | `oxi-op` | Security | B | [README](plugins/oxi-op/README.md) · [Overview](plugins/oxi-op/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/oxi-op/CHANGELOG.md) |
+| **OXI Browser** | `oxi-browser` | Agents & Providers | B | [README](plugins/oxi-browser/README.md) · [Overview](plugins/oxi-browser/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/oxi-browser/CHANGELOG.md) |
 | **OXI Projects** | `oxi-projects` | Tasks & Workflows | B, C | [README](plugins/oxi-projects/README.md) · [Overview](plugins/oxi-projects/PLUGIN_OVERVIEW.md) |
 | **OXI Session Tree** | `oxi-thread-list` | Thread Management | C | [README](plugins/oxi-thread-list/README.md) · [Overview](plugins/oxi-thread-list/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/oxi-thread-list/CHANGELOG.md) |
 | **OXI Federation (experimental)** | `federation-pilot` | Environments & Cloud | C | [README](plugins/federation-pilot/README.md) · [Overview](plugins/federation-pilot/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/federation-pilot/CHANGELOG.md) |

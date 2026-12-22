@@ -114,6 +114,12 @@ describe("automation workflows", () => {
     fireEvent.click(slot.getByRole("button", { name: "← Автоматизации" }));
     expect(slot.navigateCalls.at(-1)).toMatchObject({ method: "toPluginPanel", path: "catalog", options: { replace: true } });
   });
+  it("opens the audit journal through the panel subPath", async () => {
+    const slot = await mount();
+    await slot.findByRole("button", { name: /Все записи/ });
+    fireEvent.click(slot.getByRole("button", { name: "Журнал аудитов" }));
+    expect(slot.navigateCalls.at(-1)).toMatchObject({ method: "toPluginPanel", path: "catalog", options: { subPath: "audits" } });
+  });
   it("requires a reason, reviews an incident, and updates both attention counts", async () => {
     const app = await loadPluginApp(() => import("./app"));
     let current = { ...task, review: null as null | { fingerprint: string; note: string; at: number } };

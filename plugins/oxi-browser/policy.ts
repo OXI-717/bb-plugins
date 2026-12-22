@@ -1,0 +1,65 @@
+import { pursueArguments } from './tool-contract.ts';
+
+export const allowedTools = new Set(['tabs','tab_groups','history','navigate','snapshot','diff','act','download','upload','read','grep','screenshot','pdf','wait','windows','evaluate_in_page','pursue']);
+
+export function cleanToolReply(reply: unknown): unknown {
+  if (!reply || typeof reply !== 'object') return reply;
+  const result=reply as Record<string,unknown>;
+  if (!Array.isArray(result.content)) return reply;
+  // This vendor-generated hint advertises an intentionally unavailable tool.
+  // Match the complete standalone block; preserve page text and all other data.
+  const tip=/^Tip: this session is "[^\r\n]+" — rename it with name_session name="<2-3 word task label>"$/;
+  return {...result,content:result.content.filter(item=>!(item?.type==='text' && typeof item.text==='string' && tip.test(item.text)))};
+}
+
+export function projectBinding(raw: string, projectId: string): string | null {
+  const bindings = JSON.parse(raw);
+  if (!bindings || Array.isArray(bindings) || typeof bindings !== 'object') throw new Error('Invalid project bindings');
+  for (const value of Object.values(bindings)) if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new Error('Invalid profile name');
+  return Object.hasOwn(bindings, projectId) ? bindings[projectId] : null;
+}
+export function browserBinding(projects: string, threads: string, projectId: string, threadId: string): string | null {
+  const bindings=JSON.parse(threads);
+  if (!bindings || Array.isArray(bindings) || typeof bindings!=='object') throw new Error('Invalid thread bindings');
+  for (const entry of Object.values(bindings)) {
+    const value=entry as {projectId?:unknown;profile?:unknown}|null;
+    if (!value || typeof value!=='object' || Array.isArray(value) || typeof value.projectId!=='string' || !value.projectId || typeof value.profile!=='string' || !value.profile.trim() || value.profile.length>200) throw new Error('Invalid thread profile');
+  }
+  if (Object.hasOwn(bindings,threadId)) {
+    const entry=bindings[threadId];
+    // A moved thread must be deliberately rebound, never inherit its old grant.
+    return entry.projectId===projectId ? entry.profile : null;
+  }
+  return projectBinding(projects,projectId);
+}
+export function cleanArguments(tool: string, input: unknown): Record<string, unknown> {
+  if (!allowedTools.has(tool)) throw new Error('Tool is not exposed by BB');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected tool arguments');
+  if (tool === 'pursue') {
+    if (JSON.stringify(input).length > 256_000) throw new Error('Input too large');
+    const parsed = pursueArguments.safeParse(input);
+    if (!parsed.success) throw new Error('Invalid pursue arguments');
+    // Recognize explicit secret labels. The caller must supply only non-sensitive text.
+    for (const label of Object.keys(parsed.data.values ?? {})) {
+      const normalized = label.replace(/[^a-z0-9]/gi,'').toLowerCase();
+      if (normalized === 'otp' || /password|passphrase|token|apikey|privatekey|secret|cardnumber|carddetails|paymentcard|securitycode|cvv|cvc|onetimecode/.test(normalized)) {
+        throw new Error('Invalid pursue arguments');
+      }
+    }
+    return parsed.data;
+  }
+  const {session: _session, ...rest} = input as Record<string, unknown>;
+  if (JSON.stringify(rest).length > 256_000) throw new Error('Input too large');
+  return rest;
+}
+export function parseReply(body: string, id: number): unknown {
+  const frames = body.trim().startsWith('{') ? [body] : body.split(/\r?\n\r?\n/).map(frame => frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')).filter(Boolean);
+  for (const frame of frames) {
+    const message = JSON.parse(frame);
+    if (message.id !== id) continue;
+    if (message.error) throw new Error('BrowserOS RPC rejected the request');
+    if (!Object.hasOwn(message, 'result')) throw new Error('BrowserOS result missing');
+    return message.result;
+  }
+  throw new Error('BrowserOS response did not match request');
+}
