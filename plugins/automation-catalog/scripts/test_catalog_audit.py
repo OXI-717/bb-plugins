@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -65,3 +66,63 @@ class AuditPublicationTests(unittest.TestCase):
                              {'status': 'unconfirmed'})
             self.assertEqual(send.call_count, 2)
             self.assertIsNone(catalog_audit.notify_required_findings('bb', findings, []))
+
+
+class CoveredBBInventoryTests(unittest.TestCase):
+    def write_config(self, directory, **extra):
+        config = Path(directory) / 'inventory.json'
+        config.write_text(json.dumps(dict(
+            host='host', hosts=['host'], sourceId='audit', name='Inventory',
+            owner='Operator', staleAfterMs=60000, registry=[], **extra)))
+        return config
+
+    def test_covered_observations_need_an_authoritative_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.write_config(directory, bbInventoryCoversObserved=True)
+            with patch('sys.argv', ['audit', '--config', str(config)]):
+                with self.assertRaisesRegex(ValueError, 'authoritative'):
+                    catalog_audit.main()
+
+    def test_non_boolean_flag_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.write_config(directory, bbInventorySource='bb-main', sources=['bb-main'],
+                                       bbInventoryCoversObserved='yes')
+            with patch('sys.argv', ['audit', '--config', str(config)]):
+                with self.assertRaisesRegex(ValueError, 'boolean'):
+                    catalog_audit.main()
+
+    def test_live_catalog_deduplicates_only_covered_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.write_config(directory, bbInventoryCoversObserved=True,
+                                       bbInventorySource='bb-main', sources=['bb-main'])
+            fresh = int(time.time() * 1000)
+            covered = dict(scheduler='bb', sourceId='bb-main', id='auto_one', projectId='proj',
+                           host='host', state='paused', missing=False)
+            foreign = dict(scheduler='bb', sourceId='other', id='auto_two', projectId='proj',
+                           host='host', state='paused', missing=False)
+            catalog = dict(sources=[dict(id='bb-main', name='BB', lastSuccessAt=fresh,
+                                         staleAfterMs=60000, error=None)], tasks=[covered, foreign])
+            published = []
+
+            def command(argv, **kwargs):
+                if 'catalog_list' in argv:
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(catalog))
+                published.append(json.loads(Path(argv[argv.index('--input-file') + 1]).read_text()))
+                return subprocess.CompletedProcess(argv, 0, '{"ok":true}')
+
+            inventory = dict(coverage=[dict(scheduler='bb', scope='proj', ok=True)], observations=[])
+            stdout = io.StringIO()
+            with patch('sys.argv', ['audit', '--config', str(config), '--publish']), \
+                    patch('catalog_audit.discover', return_value=inventory), \
+                    patch('catalog_audit.subprocess.run', side_effect=command), \
+                    contextlib.redirect_stdout(stdout):
+                self.assertEqual(catalog_audit.main(), 0)
+                self.assertEqual(catalog_audit.main(), 0)
+            reports = [json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertEqual([report['findings'] for report in reports], [1, 1])
+            for payload in published:
+                self.assertEqual(len(payload['tasks']), 1)
+                self.assertTrue(payload['tasks'][0]['name'].startswith('OXI · unregistered ·'))
+                self.assertIn('"auto_two"', payload['tasks'][0]['description'])
+                # The covered entry never becomes a duplicate card.
+                self.assertNotIn('"auto_one"', payload['tasks'][0]['description'])
