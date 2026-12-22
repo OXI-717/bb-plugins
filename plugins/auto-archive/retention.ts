@@ -23,6 +23,11 @@ import {
 
 const THREAD_ID_RE = /^thr_[a-zA-Z0-9_-]+$/;
 const REPORT_LIST_LIMIT = 100;
+/**
+ * Active directories inspected per pass and action. They are not counted as
+ * processed threads, so their inspection needs a bound of its own.
+ */
+const MAX_ACTIVE_SKIPS = 100;
 
 export interface LocalStorageMeasurement {
   exists: boolean;
@@ -480,12 +485,13 @@ export async function runRetention(
     fileSkipped[reason] = (fileSkipped[reason] ?? 0) + 1;
   };
   let fileLoopHitLimit = false;
+  let activeFileSkips = 0;
 
   if (!storageRootDir) {
     bumpFileSkipped("server-data-dir-unavailable");
   } else {
     for (const candidate of filePlan.candidates) {
-      if (fileItems.length >= limit) {
+      if (fileItems.length >= limit || activeFileSkips >= MAX_ACTIVE_SKIPS) {
         fileLoopHitLimit = true;
         break;
       }
@@ -526,6 +532,7 @@ export async function runRetention(
         ? "recently-modified"
         : await processUse(measured.path);
       if (active) {
+        activeFileSkips++;
         bumpFileSkipped(active);
         continue;
       }
@@ -552,6 +559,7 @@ export async function runRetention(
           }
           const activeNow = await activeStorageReason(candidate.id);
           if (activeNow) {
+            activeFileSkips++;
             bumpFileSkipped(`recheck-${activeNow}`);
             continue;
           }
@@ -584,6 +592,7 @@ export async function runRetention(
     deleteSkipped[reason] = (deleteSkipped[reason] ?? 0) + 1;
   };
   let processedDeletes = 0;
+  let activeDeleteSkips = 0;
   let deleteLoopHitLimit = false;
   const deleteItems: ExportDeleteItemReport[] = [];
   let exportedCount = 0;
@@ -623,7 +632,7 @@ export async function runRetention(
   }
 
   for (const candidate of deletePlan.candidates) {
-    if (processedDeletes >= limit) {
+    if (processedDeletes >= limit || activeDeleteSkips >= MAX_ACTIVE_SKIPS) {
       deleteLoopHitLimit = true;
       break;
     }
@@ -653,6 +662,7 @@ export async function runRetention(
       const active = await activeStorageReason(candidate.id);
       if (active) {
         failedOrSkippedIds.add(candidate.id);
+        activeDeleteSkips++;
         bumpDeleteSkipped(active);
         continue;
       }

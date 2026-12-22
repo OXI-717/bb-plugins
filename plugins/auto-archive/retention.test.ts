@@ -827,6 +827,29 @@ describe("active storage protection", () => {
     expect(deleteCalls).toHaveLength(3);
   });
 
+  it("bounds how many active directories one pass inspects per action", async () => {
+    const dataDir = await makeTempDir("aa-budget-");
+    const exportDir = await makeTempDir("aa-budget-out-");
+    const ids = Array.from({ length: 103 }, (_, index) => `thr_${index}`);
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const { bb, deleteCalls } = makeHarness(ids.map((id) => automated(id)), { dataDir });
+    const checkActiveUse = vi.fn(async () => "in-use-by-process" as const);
+    const report = await runRetention(
+      bb,
+      makeConfig({
+        enableArchivedFileCleanup: true,
+        enableAutomatedExportDelete: true,
+        exportDir,
+      }),
+      { now: NOW, limit: 1, checkActiveUse },
+    );
+    expect(report.fileCleanup.skipped["in-use-by-process"]).toBe(100);
+    expect(report.exportDelete.skipped["in-use-by-process"]).toBe(100);
+    expect(checkActiveUse).toHaveBeenCalledTimes(200);
+    expect(report.truncated).toBe(true);
+    expect(deleteCalls).toHaveLength(0);
+  });
+
   it.each([
     ["process", "recheck-in-use-by-process"],
     ["mtime", "recheck-recently-modified"],

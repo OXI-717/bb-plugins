@@ -157,7 +157,8 @@ File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +
 delete applies them before the export and again right before deletion; an active
 thread also blocks deletion of its owners. Threads skipped by the first check do
-not use up `retentionMaxPerRun`. A reason found by the second check has the
+not use up `retentionMaxPerRun`; instead, each action stops its pass after 100
+active directories and reports `truncated`. A reason found by the second check has the
 `recheck-` prefix. Export + delete also skips a thread whose storage path
 is not a readable regular directory (`not-a-directory`, `storage-unreadable`).
 
