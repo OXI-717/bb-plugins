@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+Standardized English marketplace overview with HTTPS links, category/keywords metadata, and English README cleanup (#476).
+
 ## 0.1.8
 
 The sidebar keeps the last known machine marks when a refresh fails or times out. A successful response still updates the marks or clears them when the setting is disabled (#422).
