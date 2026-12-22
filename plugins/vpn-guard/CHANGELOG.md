@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.41
+
+Standardized English marketplace overview (under 4000 chars with HTTPS links), English README cleanup, category metadata, and search keywords (#476).
+
 ## 0.1.40
 
 - Routine active polls no longer write one debug line each. Quick allowed polls that repeat the machine's previous decision appear in one `VPN Guard poll summary` line per minute of activity, so rotated logs keep a longer history. Denials, decision changes and polls that spend at least 250 ms before entry or in the handler still log immediately. Admission decisions are unchanged (#462).

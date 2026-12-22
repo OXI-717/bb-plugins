@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.149
+
+Standardized English marketplace overview, category/keywords metadata, and README cleanup (#476); includes OpenCode Go pooled session permission checks (#475), issued client key spend limits/rebinding (#472), draining-account cross-project admission switch (#471), 24 native Antigravity sessions with priority reserves (#469), and external Codex pool connection from settings (#468).
+
 ## 0.4.148
 
 - Usage now shows live daily and weekly quotas for Devin Local via `GetUserStatus`. Quota checks fail closed if account egress or VPN requirements cannot be met. Protobuf decoding is bounded (#458).

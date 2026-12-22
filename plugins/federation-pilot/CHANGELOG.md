@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.19
+
+Standardized English marketplace overview with Recommended Stack, category metadata, and search keywords (#476).
+
 ## 0.2.18
 
 Remote machine listings now supply null route metadata, default lifecycle fields and `maxPermissionMode` so BB Settings → Machines stays stable without crashing on older peer data. Remote provider CLI checks now return an empty list instead of failing with 403 proxy errors, and the attach picker ships its compiled stylesheet so it follows the active BB theme.

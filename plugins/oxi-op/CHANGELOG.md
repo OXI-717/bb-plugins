@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22
+
+Standardized English marketplace overview with HTTPS links and category/keywords metadata (#476); includes closed-form receipt handling, sanitized errors, and Zod 4.6.6 update (#467).
+
 ## 0.1.21
 
 - Check the pending delivery index with one lookup when idle (O(1) storage calls), instead of scanning the entire operation history. Pending notifications survive upgrades and restarts (#444).
