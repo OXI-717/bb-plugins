@@ -1,5 +1,5 @@
 import { CatalogTrace, type CatalogDiagnostic } from './catalog-diagnostics.js';
-import { acceptsCatalogGzip, CATALOG_CONCURRENCY, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { acceptsCatalogGzip, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -294,6 +294,8 @@ export class AccountPoolHub {
   private readonly networkFlights:NetworkFlights;
   private readonly admission: AccountAdmission;
   private readonly catalogAdmission: AccountAdmission;
+  /** Upstream catalog downloads. Sharing one of them takes no slot here. */
+  private readonly catalogFills: AccountAdmission;
   private readonly catalogs: CodexModels;
   private readonly cursorControlAdmission: AccountAdmission;
   private readonly claudeStarts: AccountStartPacing;
@@ -307,7 +309,8 @@ export class AccountPoolHub {
     // interval then bounds the sustained start rate.
     this.claudeStarts = new AccountStartPacing(() => options.getSettings().claudeRequestStartIntervalMs, options.now,
       () => options.getSettings().maxConcurrentRequestsPerAccount);
-    this.catalogAdmission = new AccountAdmission(() => CATALOG_CONCURRENCY, options.now, CATALOG_TIMEOUT_MS, 20, 64);
+    this.catalogAdmission = new AccountAdmission(() => CATALOG_READERS, options.now, CATALOG_TIMEOUT_MS, 0, 0);
+    this.catalogFills = new AccountAdmission(() => CATALOG_FILLS, options.now, CATALOG_TIMEOUT_MS, 20, 64);
     this.catalogs = new CodexModels(options.now);
     this.admission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.cursorControlAdmission = new AccountAdmission(id => this.accountLimit(id), options.now);
@@ -2572,7 +2575,7 @@ export class AccountPoolHub {
     const auxiliary = control || counting || catalog;
     const gate = catalog ? this.catalogAdmission : auxiliary ? this.cursorControlAdmission : this.admission;
     const queuedAt = this.options.now();
-    const waiting = gate.waiting(account.id)>0 || gate.reserved(account.id)>=(catalog ? CATALOG_CONCURRENCY : this.accountLimit(account.id)) || (cooldown() ?? 0)>queuedAt;
+    const waiting = gate.waiting(account.id)>0 || gate.reserved(account.id)>=(catalog ? CATALOG_READERS : this.accountLimit(account.id)) || (cooldown() ?? 0)>queuedAt;
     this.options.maintenance?.assertAllowed();
     // acquire() enters the lane synchronously: from here the lane itself carries the load.
     catalogTrace?.mark('queue');
@@ -2647,6 +2650,7 @@ export class AccountPoolHub {
       const transport = catalog ? new AbortController() : undefined;
       const lifetime = controller.signal;
       let catalogRead: CatalogRead | undefined;
+      let fillSlot: (() => void) | null = null;
       const revision = catalog ? this.options.accounts.catalogRevision(account.id) : 0;
       // Use the store's canonical field order for newly refreshed OAuth credentials too.
       const catalogSecret = catalog ? accountSecretSchema.parse(secret) : undefined;
@@ -2666,16 +2670,18 @@ export class AccountPoolHub {
       };
       // Scoped requests and assigned routes with model rules admit after host
       // preparation, immediately before starting the transport.
-      const admit= async (send:()=>Promise<Response>, delivery = false) => {
+      const admitOnce = async (send:()=>Promise<Response>, delivery: boolean) => {
+          let queuedForFill = false;
           while (true) {
             const waited = await gate.waitCooldown(AbortSignal.any([lifetime, this.stopped.signal]), cooldown, deadline);
             if (waited) {const previous=phase;phase='cooldown';try{await check();}finally{phase=previous;}}
             if (catalog && !delivery) {
               const latest = await this.options.accounts.readSecret(account.id).catch(() => null);
               if (JSON.stringify(latest) !== JSON.stringify(catalogSecret)) throw new ClientPolicyDenied();
-              if (route.assigned) await check();
+              if (route.assigned || queuedForFill) await check();
             }
             if (admission.checkEnrollment) await admission.checkEnrollment();
+            let fillsBusy = false;
             const started = await this.options.accounts.withSnapshot(accounts => {
               lifetime.throwIfAborted();
               this.assertClientCredential(admission.credential ?? null, admission.accountScope);
@@ -2718,15 +2724,40 @@ export class AccountPoolHub {
                 }
                 if (!catalogTrace) throw new ClientPolicyDenied();
                 catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
-                catalogRead = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
-                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal), acceptsCatalogGzip(request.headers));
-                return {response: catalogRead.response};
+                const read = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal), acceptsCatalogGzip(request.headers), () => {
+                    // The download owns the slot from here on.
+                    const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id);
+                    fillSlot = null;
+                    return slot;
+                  });
+                if (!read) { fillsBusy = true; phase = 'before-dispatch'; return null; }
+                catalogRead = read;
+                // Waited for a slot, then found a download to share.
+                fillSlot?.();
+                fillSlot = null;
+                return {response: read.response};
               }
               return {response: account.provider === 'codex' ? this.catalogs.observe(account.id, send()) : send()};
             });
             if (started.value !== null) return started.value.response;
+            if (fillsBusy) {
+              // Every access check above, Guard included, runs again after this wait.
+              queuedForFill = true;
+              catalogTrace?.mark('queue');
+              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline);
+              catalogTrace?.mark('guard');
+            }
           }
         };
+      const admit = async (send:()=>Promise<Response>, delivery = false) => {
+        try { return await admitOnce(send, delivery); }
+        catch (error) {
+          fillSlot?.();
+          fillSlot = null;
+          throw error;
+        }
+      };
       const admitOnRoute = admission.accountScope !== undefined ||
         (route.assigned && (catalog || admission.assertModelRule !== undefined || admission.client?.reserve !== undefined));
       const routeAdmission = admitOnRoute ? admit : async (send: () => Promise<Response>) => {
@@ -2752,16 +2783,21 @@ export class AccountPoolHub {
         },
       } : undefined);
       if (admission.requireAssignedRoute && routeFetch === undefined) throw new EgressUnavailable('transport_missing', { phase: 'dispatch' });
+      // An assigned catalog route reads Guard in admit(), after its host is prepared and
+      // right before the transport starts. A second read just before it proves nothing more.
+      const flightCheck = catalog && route.assigned && admitOnRoute
+        ? async () => { if (phase === 'after-headers') await check(); } : check;
       const opening = this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
           // Keep credentials and catalog identity on the configured origin.
           ...(account.provider === "claude" || catalog ? { redirect: "error" as const } : {}),
+          ...(catalog ? { keepEncoding: true } : {}),
           ...(method === "GET" || method === "HEAD"
             ? {}
             : { body: upstreamBody }),
           signal: transport?.signal ?? controller.signal,
-        },true, admitOnRoute?undefined:admit,check,routeFetch,(error,bytesRead)=>{
+        },true, admitOnRoute?undefined:admit,flightCheck,routeFetch,(error,bytesRead)=>{
           this.options.onUpstreamError(account.provider,error,{
             elapsedMs:Math.max(0,this.options.now()-openedAt),transport:this.requiresIpv4(account.provider)?"ipv4":"default",
             stage:"response_body",operation:"model",requestId:trace.requestId,bytesRead,
