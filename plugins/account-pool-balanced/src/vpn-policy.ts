@@ -99,7 +99,7 @@ export function createVpnPolicy(
         let direct=false;
         try {
           if(!guardCheck)throw new GuardRequiredError(provider,true);
-          direct=await guardCheck(provider,undefined,link)==='direct';outcome=direct?'direct':'allowed';
+          direct=await (link?guardCheck(provider,undefined,link):guardCheck(provider))==='direct';outcome=direct?'direct':'allowed';
           if (remember) lastGuardRoute.set(provider,direct?'direct':'allowed');
         }catch(error){
           if(error instanceof GuardRequiredError)outcome=error.code==='VPN_GUARD_BLOCKED'?'blocked':error.failureReason??'unavailable';
