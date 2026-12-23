@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.152
+
+- Pooler recognizes a Codex Responses event stream that arrives without `Content-Type` by its SSE framing, not by provider event fields. Extra fields and new event names no longer cause an HTTP 502 at older relays. Existing media types and replay rules are unchanged (#494).
+- Codex model catalog reads take fewer event-loop turns. Readers with the same credential, account, request and route share a download in progress, with up to four downloads and 24 readers per account. Truncated or oversized gzip and Brotli catalogs are refused. Guard is still checked on entry, right before dispatch and after the response, and `no-store` catalogs are still never cached (#494).
+- When a remote account browser does not open, Pooler now names the cause, such as a proxy timeout, rejected proxy credentials or a missing VPN. Messages contain no addresses, credentials or raw errors. The exit timezone lookup tries up to four services through the same account proxy and still refuses to open the browser without a valid timezone (#492).
+
 ## 0.4.151
 
 - Pooler now sets a missing `Content-Type` on verified Codex Responses event streams. This prevents gateways from defaulting to plain text and older relays from rejecting a successful stream with HTTP 502. Existing media types and retry rules are preserved.
