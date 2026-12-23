@@ -532,7 +532,8 @@ class WorkflowContractTests(unittest.TestCase):
         for job in re.split(r'^  [\w-]+:\n', jobs, flags=re.MULTILINE)[1:]:
             self.assertTrue(job.startswith("    if: inputs.ui_plugins == ''\n"))
         self.assertIn("if: inputs.ui_plugins != ''", browser)
-        self.assertIn('timeout-minutes: 2', browser)
+        self.assertIn('    timeout-minutes: 6\n', browser)
+        self.assertIn('      - name: Exercise the synthetic preview\n        timeout-minutes: 2\n', browser)
         self.assertIn("if: matrix.plugin == 'account-pool-balanced'\n"
                       "        working-directory: plugins/account-pool-balanced\n"
                       "        run: npm exec --yes --package=bb-app@", browser)

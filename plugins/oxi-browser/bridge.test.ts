@@ -1,7 +1,7 @@
 import {browserTools} from './tool-contract.ts';
 import manifest from './package.json' with { type: 'json' };
 import lock from './package-lock.json' with { type: 'json' };
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedTools, browserBinding, cleanArguments, cleanToolReply, parseReply, projectBinding } from './policy.ts';
 import { BrowserTransport } from './transport.ts';
@@ -45,7 +45,7 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
     let body=''; for await(const chunk of req)body+=chunk;
     const msg=JSON.parse(body); calls.push({...msg,session:req.headers['mcp-session-id']});
     if(msg.method==='notifications/initialized'){res.writeHead(202).end();return;}
-    if(expire && msg.params?.name==='tabs'){res.writeHead(404).end();return;}
+    if(expire && msg.params?.name==='act'){res.writeHead(404).end();return;}
     if(pinError && msg.params?.name==='browser_target') {
       res.end(JSON.stringify({id:msg.id,result:{isError:true,content:[{type:'text',text:pinError}],structuredContent:{private:'synthetic-private'}}}));
       return;
@@ -94,8 +94,8 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
     }
     pinError=null;
     expire=true;
-    await assert.rejects(new BrowserTransport(endpoint).call(input,dir,AbortSignal.timeout(5000)),/No action retried/);
-    assert.equal(calls.filter(c=>c.params?.name==='tabs').length,3);
+    await assert.rejects(new BrowserTransport(endpoint).call({...input,tool:'act',args:{page:1,kind:'click'}},dir,AbortSignal.timeout(5000)),/No action retried/);
+    assert.equal(calls.filter(c=>c.params?.name==='act').length,1);
     expire=false;
     await new BrowserTransport(endpoint).call({...input,threadId:'another-thread'},dir,AbortSignal.timeout(5000));
     assert.equal(sessions,3);
@@ -163,6 +163,99 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
     });
   }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true});}
 });
+/** Answers like BrowserOS: it knows a session until it drops it, then sends HTTP 404. */
+async function browserOs(t:TestContext) {
+  const known=new Set<string>(); const sent:string[]=[]; let count=0;
+  const upstream={known,sent,dropBefore:'',pinned:'Example',found:true};
+  const server=createServer(async(req,res)=>{
+    let body=''; for await(const chunk of req)body+=chunk;
+    const {id,method,params}=JSON.parse(body); const name=params?.name ?? method;
+    let session=req.headers['mcp-session-id'] as string|undefined;
+    sent.push([session ?? '-',name,name==='browser_target' && params.arguments.name].filter(Boolean).join(' '));
+    if(name===upstream.dropBefore)known.clear();
+    if(method==='initialize' && upstream.found){known.add(session='s'+(++count));res.setHeader('mcp-session-id',session);}
+    if(!session || !known.has(session)){res.writeHead(404).end();return;}
+    if(id===undefined){res.writeHead(202).end();return;}
+    const result=method==='initialize'?{protocolVersion:'2025-03-26',serverInfo:{name:'browseros-neo'}}
+      :name==='browser_target'?{structuredContent:{action:'set',binding:{browserProfileId:'example-profile',name:upstream.pinned}}}
+      :{content:[{type:'text',text:'reply in '+session}],structuredContent:{pages:[]}};
+    res.end(JSON.stringify({id,result}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const dir=await mkdtemp(join(tmpdir(),'bb-browser-test-'));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true});});
+  const transport=new BrowserTransport(`http://127.0.0.1:${(server.address() as {port:number}).port}/mcp`);
+  return {upstream,
+    call:(tool:string,args:Record<string,unknown>)=>transport.call(
+      {threadId:'example-thread',projectId:'example-project',profile:'Example',tool,args},dir,AbortSignal.timeout(5000)) as Promise<any>,
+    sessionFiles:()=>readdir(join(dir,'sessions'))};
+}
+const expired={message:'Browser session expired. No action retried. List tabs next and reclaim only your groupId.'};
+const opened=(session:string)=>['- initialize',session+' notifications/initialized',
+  session+' browser_target Example',session+' browser_target Example'];
+
+test('listing tabs continues in a new session with the same profile', async (t) => {
+  const {upstream,call,sessionFiles}=await browserOs(t);
+  assert.deepEqual((await call('tabs',{action:'list'})).content,[{type:'text',text:'reply in s1'}]);
+  let session=1;
+  for(const args of [{action:'list'},{},{action:null},{action:'list',groupId:null,toolSummary:'Listing tabs'}]) {
+    upstream.known.clear(); upstream.sent.length=0;
+    const old='s'+session; const renewed='s'+(++session);
+    const reply=await call('tabs',args);
+    assert.deepEqual(upstream.sent,[old+' browser_target Example',...opened(renewed),renewed+' tabs']);
+    assert.match(reply.content[0].text,/^Browser session expired and was renewed\. .*reclaim only your groupId/);
+    assert.deepEqual({...reply,content:reply.content.slice(1)},{content:[{type:'text',text:'reply in '+renewed}],structuredContent:{pages:[]}});
+    // The new session stays, and its later replies are passed on as they are.
+    assert.deepEqual((await call('tabs',args)).content,[{type:'text',text:'reply in '+renewed}]);
+    assert.equal((await sessionFiles()).length,1);
+  }
+});
+
+test('listing tabs is repeated only once', async (t) => {
+  const {upstream,call,sessionFiles}=await browserOs(t);
+  await call('history',{});
+  upstream.sent.length=0; upstream.dropBefore='tabs';
+  await assert.rejects(call('tabs',{}),expired);
+  assert.deepEqual(upstream.sent,['s1 browser_target Example','s1 tabs',...opened('s2'),'s2 tabs']);
+  assert.deepEqual(await sessionFiles(),[]);
+});
+
+test('no other call continues after its session expired', async (t) => {
+  const {upstream,call,sessionFiles}=await browserOs(t);
+  const calls:Array<[string,Record<string,unknown>]>=[
+    ['tabs',{action:'new',url:'https://example.com'}],['tabs',{action:'new',groupId:'example-group'}],
+    ['tabs',{action:'list',groupId:'example-group'}],['tabs',{action:'active'}],['tabs',{action:'close',page:1}],
+    ['tab_groups',{action:'list'}],['windows',{action:'list'}],['read',{page:1}],['act',{page:1,kind:'click'}],
+    ['pursue',{page:1,goal:'Open results'}],
+  ];
+  for(const [tool,args] of calls) {
+    await call('tabs',{});
+    upstream.known.clear(); upstream.sent.length=0;
+    await assert.rejects(call(tool,args),expired);
+    assert.equal(upstream.sent.length,1,JSON.stringify([tool,args]));
+    assert.match(upstream.sent[0]!,/^s\d+ browser_target Example$/);
+    assert.deepEqual(await sessionFiles(),[]);
+  }
+});
+
+test('a new session that does not confirm the profile lists nothing', async (t) => {
+  const {upstream,call,sessionFiles}=await browserOs(t);
+  await call('history',{});
+  upstream.known.clear(); upstream.pinned='Default';
+  // The agent also learns here that its earlier tabs are gone: no later reply will say so.
+  await assert.rejects(call('tabs',{}),
+    {message:'Browser session expired, and listing tabs in a new one failed: Project profile could not be selected (profile_selection_failed)'});
+  assert.ok(!upstream.sent.some(call=>call.endsWith(' tabs')));
+  assert.deepEqual(await sessionFiles(),[]);
+});
+
+test('HTTP 404 before any session exists is not an expired session', async (t) => {
+  const {upstream,call}=await browserOs(t);
+  upstream.found=false;
+  await assert.rejects(call('tabs',{}),{message:'BrowserOS HTTP 404'});
+  assert.deepEqual(upstream.sent,['- initialize']);
+});
+
 test('agents cannot select sessions or profiles or access stored secrets', async () => {
   const transport = new BrowserTransport('http://127.0.0.1:1/mcp');
   assert.deepEqual(cleanArguments('tabs', { action: 'list', session: 'foreign' }), {action:'list'});
@@ -311,18 +404,34 @@ test('pursue advertises the five wire fields and validates all entry paths', asy
   const valid={page:1,goal:'Open results',values:{query:'example'},destinations:[{label:'Results',url:'https://example.com'}],maxSteps:40};
   assert.deepEqual(cleanArguments('pursue',valid),valid);
   assert.deepEqual(cleanArguments('pursue',{page:1,goal:'Open results'}),{page:1,goal:'Open results'});
+  // Only the whole label "OTP" is reserved: "Hot plate" contains the same letters.
+  assert.deepEqual(cleanArguments('pursue',{...valid,values:{'Hot plate':'example'}}).values,{'Hot plate':'example'});
   const transport=new BrowserTransport('http://127.0.0.1:1/mcp');
-  for (const override of [
-    {page:undefined}, {page:1.5}, {page:'1'}, {goal:'   '}, {goal:null}, {values:{query:3}},
-    {values:{api_token:'synthetic-private'}}, {values:null}, {destinations:[{url:3,label:'Results'}]},
-    {destinations:[{label:'Results'}]}, {destinations:[{label:'Results',url:'https://example.com',newTab:true}]},
-    {maxSteps:41}, {maxSteps:0}, {maxSteps:2.5}, {maxSteps:null},
-    {session:'foreign'}, {taskName:'foreign'}, {profile:'foreign'},
-  ]) {
+  // Reasons name our own fields and rules. Values, labels and unknown names stay out: they may be private.
+  const page='page must be the ID of an owned page (integer, 0 or more)';
+  const goal='goal must be text and not empty';
+  const values='values must be an object with text values';
+  const destinations='destinations must be a list of {label, url}, both text, without other fields';
+  const maxSteps='maxSteps must be an integer from 1 to 40';
+  const unknown='only page, goal, values, destinations and maxSteps are accepted';
+  const reserved=(word:string)=>`a label in values contains "${word}"; pursue accepts no passwords, tokens or card details, and other text needs a different label`;
+  const invalid:Array<[Record<string,unknown>,string]>=[
+    [{page:undefined},page], [{page:1.5},page], [{page:'1'},page], [{goal:'   '},goal], [{goal:null},goal],
+    [{values:{query:3}},values], [{values:null},values], [{destinations:[{url:3,label:'Results'}]},destinations],
+    [{destinations:[{label:'Results'}]},destinations], [{destinations:[{label:'Results',url:'https://example.com',newTab:true}]},destinations],
+    [{maxSteps:41},maxSteps], [{maxSteps:0},maxSteps], [{maxSteps:2.5},maxSteps], [{maxSteps:null},maxSteps],
+    [{session:'foreign'},unknown], [{taskName:'foreign'},unknown], [{profile:'foreign'},unknown],
+    [{maxSteps:0,'synthetic-private':1,goal:'',values:{first:1,second:2}},[goal,values,maxSteps,unknown].join('; ')],
+    [{values:{api_token:'synthetic-private'}},reserved('token')],
+    [{values:{query:'example','Card number synthetic-private':'example'}},reserved('cardnumber')],
+    [{values:{OTP:'synthetic-private'}},reserved('otp')],
+  ];
+  for (const [override,reason] of invalid) {
     const args={...valid,...override};
-    assert.throws(()=>cleanArguments('pursue',args),{message:'Invalid pursue arguments'});
+    const error={message:'Invalid pursue arguments: '+reason};
+    assert.throws(()=>cleanArguments('pursue',args),error);
     await assert.rejects(transport.call({threadId:'synthetic',projectId:'example',profile:'Example',tool:'pursue',args},
-      '/unused',AbortSignal.timeout(1000)),{message:'Invalid pursue arguments'});
+      '/unused',AbortSignal.timeout(1000)),error);
   }
 });
 

@@ -127,6 +127,26 @@ check includes a fresh Guard read, and another follows the response. A
 missing dispatcher or changed route fails closed. Guard, scope, credential
 and account checks also protect delivery after asynchronous work.
 
+A read without a session prepares its route while its entry Guard check is still
+running. Until that check allows it, Pooler sends nothing upstream, refreshes no
+token and records no account choice. The dispatch check may join the entry check
+only while that one is still running; otherwise it asks Guard again. Reads that
+belong to a session wait for the entry check before an account is chosen.
+
+Callers of one provider share a running Guard check for one second after it
+starts. A later caller starts its own, with at most two running at a time. A
+permission also settles an older check. A refusal, or evidence that the server
+machine changed, disconnected or was removed, closes every running check of the
+provider, including later ones. A call that only failed closes no other check.
+
+Before and after each Guard decision, and for each assigned route, Pooler
+observes which machine the server runs on. It reads the name from the `host-id`
+file in the BB data directory, then the live machine record. BB's system configuration
+gives the same name but waits for every remote access provider, so Pooler asks
+it only until it has confirmed the name in the file. A disconnected machine gets
+no Guard permission. A removed machine, a name that changes during the lookup
+or an unusable file also closes assigned routes. No answer is cached.
+
 Each hub holds up to 32 entries including in-progress reads. Only complete
 HTTP 200 JSON catalogs with model metadata are reusable, for at most
 30 seconds from upstream dispatch. Transfer, validation and upstream Age
@@ -148,6 +168,19 @@ The model catalog log reports stage durations, remaining dispatch budget,
 cache outcome, bypass or local policy reason, request scope, age when
 applicable, decoded and outgoing byte counts, HTTP status and
 failure class. It excludes request and response data, keys and identities.
+A failed read or one that took at least a second also lists the Guard checks it
+waited for: random check ID, whether it joined a running check and how old that
+was, waiting time, outcome, and the attempt and stage of a check still running.
+The same ID appears in the `Account Pooler Guard permission` log line, which is
+written for failures, repeated attempts and answers slower than a second.
+`arrivedAt` is the time Pooler received the request; time that BB's event loop was
+blocked before that is not visible to Pooler.
+
+A gateway can add a label for matching its own log. Pooler accepts only an
+`X-Request-Id` of exactly 32 lowercase hexadecimal characters, such as nginx
+`$request_id`, and logs `gateway`, the first 16 hexadecimal characters of its
+SHA-256. The gateway must overwrite any incoming value and use a new one per
+request. The label is unverified, decides nothing and is not sent upstream.
 A 403 because no account is allowed for the project is logged separately as
 `Account Pooler model catalog: project restricted`, at info level with failure
 `project-restricted`. Other refusals keep `policy`, and provider refusals keep

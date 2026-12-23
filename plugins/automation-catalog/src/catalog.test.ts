@@ -397,3 +397,87 @@ describe("bounded per-task run history and indexed queries", () => {
     expect(latestPlan.map((row) => row.detail).join("\n")).not.toContain("TEMP B-TREE");
   });
 });
+
+describe("task visibility by source taskIds", () => {
+  type Catalog = ReturnType<typeof createCatalog>;
+  const ids = (catalog: Catalog) => catalog.list().tasks.map(row => row.id).sort();
+  const task = (id: string, state = "active") => ({ ...snapshot().tasks[0], id, name: id, state });
+  const inventory = (observedAt: number, tasks: ReturnType<typeof task>[], taskIds?: string[], source = "test") => ({
+    source: { id: source, name: source, staleAfterMs: 3600000, ...(taskIds ? { taskIds } : {}) },
+    observedAt, error: null, tasks, runs: [],
+  });
+
+  it("shows every task of a source without taskIds, including missing ones", () => {
+    const { catalog } = setup();
+    catalog.publish(inventory(1000, [task("a"), task("b")]));
+    catalog.publish(inventory(2000, [task("a")]));
+    expect(ids(catalog)).toEqual(["a", "b"]);
+  });
+
+  it("shows only listed tasks and none for an empty list", () => {
+    const { catalog } = setup();
+    catalog.publish(inventory(1000, [task("a"), task("b"), task("c")]));
+    catalog.publish(inventory(2000, [task("a")], ["a", "c", "never-seen"]));
+    expect(ids(catalog)).toEqual(["a", "c"]);
+    catalog.publish(inventory(3000, [], []));
+    expect(ids(catalog)).toEqual([]);
+  });
+
+  it("applies each source's list only to its own tasks", () => {
+    const { catalog } = setup();
+    catalog.publish(inventory(1000, [task("a"), task("b")], ["a"], "listed"));
+    catalog.publish(inventory(1000, [task("a"), task("b")], undefined, "open"));
+    catalog.publish(inventory(1000, [task("a"), task("b")], [], "empty"));
+    expect(catalog.list().tasks.map(row => `${row.sourceId}:${row.id}`).sort())
+      .toEqual(["listed:a", "open:a", "open:b"]);
+  });
+
+  it("hides a task whose source is absent", () => {
+    const { db, catalog } = setup();
+    catalog.publish(inventory(1000, [task("a")], undefined, "gone"));
+    catalog.publish(inventory(1000, [task("b")], undefined, "kept"));
+    db.pragma("foreign_keys = OFF");
+    db.prepare("DELETE FROM automation_catalog_sources WHERE id = 'gone'").run();
+    expect(ids(catalog)).toEqual(["b"]);
+  });
+
+  it("keeps the order by key across sources", () => {
+    const { catalog } = setup();
+    const names = Array.from({ length: 20 }, (_, i) => `task-${i}`);
+    catalog.publish(inventory(1000, names.map(id => task(id)), names.slice(5), "listed"));
+    catalog.publish(inventory(1000, names.map(id => task(id)), undefined, "open"));
+    const keys = catalog.list().tasks.map(row => row.key);
+    expect(keys).toHaveLength(35);
+    expect(keys).toEqual([...keys].sort());
+  });
+
+  it.each([
+    ["visible tasks only when taskIds is a list", ["listed"], { listed: null, unlisted: "Checked" }],
+    ["no task when taskIds is empty", [], { listed: "Checked", unlisted: "Checked" }],
+    ["every task when taskIds is absent", undefined, { listed: null, unlisted: null }],
+  ] as const)("retires a stale review for %s", (_name, taskIds, expected) => {
+    const { catalog } = setup();
+    catalog.publish(inventory(1000, [task("listed", "failed"), task("unlisted", "failed")]));
+    const rows = catalog.list().tasks;
+    for (const row of rows) catalog.review(row.key, attentionFingerprint(row), "Checked");
+    // Both tasks leave the inventory, so both saved fingerprints become stale.
+    catalog.publish(inventory(2000, [], taskIds && [...taskIds]));
+    expect(Object.fromEntries(rows.map(row => [row.id, catalog.entry(row.key).review?.note ?? null])))
+      .toEqual(expected);
+  });
+
+  it("does not rescan taskIds for every task", () => {
+    const names = Array.from({ length: 2000 }, (_, i) => `task-${i}`);
+    function fastest(taskIds?: string[]) {
+      const { catalog } = setup();
+      catalog.publish(inventory(1000, names.map(id => task(id)), taskIds));
+      return Math.min(...[1, 2, 3].map(() => {
+        const start = performance.now();
+        expect(catalog.list().tasks).toHaveLength(names.length);
+        return performance.now() - start;
+      }));
+    }
+    // Relative to the same list without taskIds, so the machine's speed cancels out.
+    expect(fastest(names) / fastest()).toBeLessThan(4);
+  }, 30_000);
+});

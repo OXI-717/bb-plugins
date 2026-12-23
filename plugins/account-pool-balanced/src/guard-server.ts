@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {providerSchema} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import {sharedFlight} from './shared-flight.js';
-import {bindGuardNetworkDecision,createGuardNetworkCheck,guardStageSchema,type GuardRead,type GuardDiagnostic} from './guard-network.js';
+import {bindGuardNetworkDecision,createGuardNetworkCheck,guardStageSchema,GuardHostLostError,type GuardRead,type GuardDiagnostic} from './guard-network.js';
 
 export interface GuardServerAccess {
   serverHost:(signal:AbortSignal)=>Promise<string|null>;
@@ -11,10 +11,13 @@ export interface GuardServerAccess {
 }
 type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
 type BeforeGuardStage=(stage:GuardServerStage,signal:AbortSignal,attempt:1|2)=>Promise<void>|undefined;
+const absent=z.object({status:z.union([z.literal(404),z.literal(410)])});
 export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuardStage):GuardRead {
   // A routing hint only. The authoritative read still happens after each
   // decision, even on a direct host, and no permission is cached here.
   let hint:string|null=null;
+  // The latest observation. Unlike the hint it is not dropped after a failed call.
+  let seen:string|null=null;
   let nextLookup=0,lastObserved=0;
   // Close the batch BEFORE issuing system.config. In particular a decision
   // arriving during an older lookup needs a new, post-decision observation.
@@ -27,13 +30,15 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
   });
   async function lookup(signal:AbortSignal) {
     const sequence=++nextLookup;
-    const {value:hostId}=await bindings.run('primary',{generation:batch,signal});
+    const {value:hostId}=await bindings.run('primary',{generation:batch,signal}).catch(error=>{
+      throw absent.safeParse(error).success?new GuardHostLostError('Pool server machine removed'):error;
+    });
     signal.throwIfAborted();
     if(sequence>lastObserved){
-      hint=hostId;
+      hint=seen=hostId;
       lastObserved=sequence;
-    }else if(hint!==hostId){
-      throw Error('Pool server machine changed');
+    }else if(seen!==hostId){
+      throw new GuardHostLostError('Pool server machine changed');
     }
     return hostId;
   }
@@ -44,8 +49,10 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
       if(beforeStage)await beforeStage('server-host',signal,trace.attempt);
       signal.throwIfAborted();
       hostId=await lookup(signal);
+      // A blocked event loop may resume here past the deadline. Do not ask Guard in vain.
+      trace.checkDeadline?.();
     }
-    if(!hostId)throw Error('Pool server machine unknown');
+    if(!hostId)throw new GuardHostLostError('Pool server machine unknown');
     trace.host(hostId);trace.stage('guard-rpc');
     if(beforeStage)await beforeStage('guard-rpc',signal,trace.attempt);
     signal.throwIfAborted();
@@ -70,7 +77,7 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
     signal.throwIfAborted();
     const current=await lookup(signal);
     trace.stage('validate-host');
-    if(current!==hostId)throw Error('Pool server machine changed');
+    if(current!==hostId)throw new GuardHostLostError('Pool server machine changed');
     return bound;
   };
 }

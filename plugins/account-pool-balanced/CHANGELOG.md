@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.154
+
+- Codex model catalog reads without a session prepare their route while the first Guard check is still running, so older relays with a 4-second limit lose fewer reads when Guard answers slowly. Nothing is sent upstream, no token is refreshed and no account choice is recorded before Guard allows the read. The check after the response stays, permissions are not cached, and time limits are unchanged (#510).
+- Callers join a running Guard check only during its first second, so a stalled check no longer holds later reads. A refusal, or a server machine that changed, disconnected or was removed, closes every running check of that provider (#510).
+- The catalog log lists the Guard checks that a slow or failed read waited for. A gateway can add an `X-Request-Id` of 32 lowercase hexadecimal characters to match its own log. Pooler records only a short hash of it (#510).
+
+## 0.4.153
+
+- Codex model catalog reads, Guard checks and assigned routes no longer wait for BB to check every remote access provider. Pooler identifies the server machine from BB's local `host-id` file, after BB has confirmed it, and from the live machine record. This prevents 4-second timeouts at older relays when that BB answer is slow (#505).
+- Guard now requires the server machine to be connected and active both before and after each decision. Pooler refuses a removed machine, a machine name that changes during the check, and an unusable `host-id` file. No answers or permissions are cached, and time limits are unchanged (#505).
+
 ## 0.4.152
 
 - Pooler recognizes a Codex Responses event stream that arrives without `Content-Type` by its SSE framing, not by provider event fields. Extra fields and new event names no longer cause an HTTP 502 at older relays. Existing media types and replay rules are unchanged (#494).

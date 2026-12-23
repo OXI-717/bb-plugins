@@ -26,7 +26,8 @@ import { combinedTokens } from './external-clients.js';
 import { AccountEgress, EgressUnavailable, type AccountRoute } from './account-egress.js';
 import { ProxySecrets } from './proxy-secrets.js';
 import { GuardRequiredError } from './network-errors.js';
-import { createGuardNetworkCheck } from './guard-network.js';
+import { createGuardNetworkCheck,type GuardLink } from './guard-network.js';
+import {codexRelay} from './codex-relay.js';
 import { CURSOR_EXCHANGE_PATH, CURSOR_MOUNT_PREFIX } from './cursor-adapter.js';
 
 const cleanups: Array<()=>Promise<unknown>>=[];
@@ -104,7 +105,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   });
   let route:AccountRoute={assigned:true,assertCurrent:()=>{},profile:proxyScope?httpProfile:profile,fetch:(_ipv4,beforeSend)=>(...args)=>beforeSend?beforeSend(()=>direct(...args)):direct(...args)};
   const fallback=vi.fn<typeof fetch>(async()=>{throw Error('Unexpected personal transport');});
-  let guardAction=async()=>{};
+  let guardAction:(link?:(value:GuardLink)=>void)=>Promise<void>=async()=>{};
   let pinnedAccount: string | null = null;
   let manual: string | null = null;
   const routes = new Map<string, AccountRoute>();
@@ -117,14 +118,14 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
     isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
     quotaRouteMatches:()=>true,
-    accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,onEgressUnavailable:egressUnavailable,guardCheck:async()=>{await guardAction();return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
+    accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,onEgressUnavailable:egressUnavailable,guardCheck:async(_provider,_waiter,link)=>{await guardAction(link);return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
   return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
-    status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:()=>Promise<void>)=>guardAction=fn};
+    status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:typeof guardAction)=>guardAction=fn};
 }
 
 it('cannot widen an exhausted scoped pin even when another account uses the same exit',async()=>{
@@ -2238,6 +2239,9 @@ it.each(['access', 'guard'] as const)('ends catalog %s at the HTTP deadline even
   const request = f.get().then(completed);
   try {
     await started.result;
+    // Preparation reads real files, which do not follow the fake clock.
+    while (stage === 'guard' && !f.prepare.mock.calls.length) await new Promise(resolve => setImmediate(resolve));
+    for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
     await vi.advanceTimersByTimeAsync(4999);
     expect(completed).not.toHaveBeenCalled();
     if (stage === 'guard') expect(read).toHaveBeenCalledTimes(2);
@@ -2251,8 +2255,164 @@ it.each(['access', 'guard'] as const)('ends catalog %s at the HTTP deadline even
     await request;
   }
   expect(f.diagnostics).toHaveBeenCalledTimes(1);
-  expect(f.acquire).not.toHaveBeenCalled();
+  // A sessionless read prepares its route while Guard is pending. It never uses it.
+  if (stage === 'access') expect(f.acquire).not.toHaveBeenCalled();
   expect(f.send).not.toHaveBeenCalled();
+});
+
+/** Answers each Guard check by hand, in the order they were asked. */
+function manualGuard(f: Awaited<ReturnType<typeof catalogFixture>>) {
+  const checks: Array<{allow: () => void; refuse: () => void}> = [];
+  f.onGuard(() => new Promise<void>((resolve, reject) => {
+    checks.push({allow: resolve, refuse: () => reject(new GuardRequiredError('codex'))});
+  }));
+  return checks;
+}
+const untouched = async (f: Awaited<ReturnType<typeof catalogFixture>>) => {
+  expect(f.send).not.toHaveBeenCalled();
+  expect((await f.accounts.list()).every(account => account.lastUsedAt === null)).toBe(true);
+  expect(f.affinity.loadProjectActiveAccounts().size).toBe(0);
+};
+
+it('prepares a sessionless catalog while the entry check runs, but sends and records nothing before both checks', async () => {
+  const f = await catalogFixture();
+  const checks = manualGuard(f), read = f.get();
+  // The route is ready and the dispatch check is asked before the entry check has answered.
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
+  expect(f.prepare).toHaveBeenCalledTimes(1);
+  checks[1]!.allow();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await untouched(f);
+  checks[0]!.allow();
+  await vi.waitFor(() => expect(checks).toHaveLength(3));
+  expect(f.send).toHaveBeenCalledTimes(1);
+  checks[2]!.allow();
+  expect((await read).status).toBe(200);
+  expect((await f.accounts.list()).find(account => account.id === f.id)!.lastUsedAt).not.toBeNull();
+});
+
+it.each([0, 1])('sends and records nothing when Guard check %i refuses, whatever the other one says', async refused => {
+  const f = await catalogFixture();
+  const checks = manualGuard(f), read = f.get();
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
+  checks[1 - refused]!.allow();
+  checks[refused]!.refuse();
+  const response = await read;
+  expect(response.status).toBe(503);
+  expect(response.headers.get('x-bb-pool-error')).toBe('VPN_GUARD_BLOCKED');
+  await untouched(f);
+});
+
+it('asks Guard again at the dispatch when the entry check finished during preparation', async () => {
+  const f = await catalogFixture();
+  let prepared!: () => void;
+  f.prepare.mockImplementationOnce(() => new Promise<void>(resolve => { prepared = resolve; }));
+  const checks = manualGuard(f), read = f.get();
+  await vi.waitFor(() => expect(f.prepare).toHaveBeenCalledTimes(1));
+  checks[0]!.allow();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  prepared();
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
+  expect(f.send).not.toHaveBeenCalled();
+  checks[1]!.refuse();
+  expect((await read).status).toBe(503);
+  await untouched(f);
+});
+
+it('does not refresh a token or change the account before the entry check answers', async () => {
+  const f = await catalogFixture();
+  f.advance(86_400_000 - 1000);
+  const checks = manualGuard(f), read = f.get();
+  await vi.waitFor(() => expect(f.acquire).toHaveBeenCalled());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(checks).toHaveLength(1);
+  await untouched(f);
+  checks[0]!.refuse();
+  expect((await read).headers.get('x-bb-pool-error')).toBe('VPN_GUARD_BLOCKED');
+  await untouched(f);
+  f.onGuard(async () => {});
+  await f.get();
+  expect(String(f.send.mock.calls[0]![0])).toContain('/oauth/token');
+});
+
+it('waits for the entry check before a session may gain a route', async () => {
+  const f = await catalogFixture();
+  const checks = manualGuard(f);
+  const key = await f.tokens.forThread('host', 'project', 'thread');
+  const read = f.get('1', undefined, key);
+  await vi.waitFor(() => expect(checks).toHaveLength(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(f.acquire).not.toHaveBeenCalled();
+  checks[0]!.refuse();
+  expect((await read).headers.get('x-bb-pool-error')).toBe('VPN_GUARD_BLOCKED');
+  expect(f.acquire).not.toHaveBeenCalled();
+  await untouched(f);
+});
+
+it('reports the Guard refusal rather than a local one that was found first', async () => {
+  const f = await catalogFixture();
+  await f.accounts.setEnabled(f.id, false);
+  const checks = manualGuard(f);
+  const read = f.get();
+  await vi.waitFor(() => expect(checks).toHaveLength(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  checks[0]!.refuse();
+  expect((await read).headers.get('x-bb-pool-error')).toBe('VPN_GUARD_BLOCKED');
+  f.onGuard(async () => {});
+  expect((await f.get()).headers.get('x-bb-pool-error')).not.toBe('VPN_GUARD_BLOCKED');
+});
+
+it('ties a canceled read to the Guard check it was waiting for and to a gateway label', async () => {
+  const f = await catalogFixture();
+  const events: string[] = [];
+  let answer!: (value: unknown) => void, asked = () => {};
+  const guard = createGuardNetworkCheck((_provider, _signal, trace) => {
+    trace.stage('guard-rpc');
+    return new Promise(resolve => { answer = resolve; });
+  }, undefined, event => events.push(event.checkId));
+  f.onGuard(async link => { const check = guard('codex', undefined, link); asked(); await check; });
+  const other = guard('codex').catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const id = 'ab'.repeat(16);
+  const send = async (label: string) => {
+    const gone = new AbortController();
+    // The caller leaves as soon as its read has asked Guard.
+    const read = f.hub.handle(new Request('https://pool.example/v1/models?client_version=1', {signal: gone.signal,
+      headers: {authorization: 'Bearer ' + f.token, 'x-request-id': label}}), 'codex');
+    asked = () => gone.abort();
+    expect((await read).status).toBe(499);
+    return f.diagnostics.mock.lastCall![0];
+  };
+  const event = await send(id);
+  expect(event).toMatchObject({failure: 'canceled', arrivedAt: 1900000000000, gateway: 'd2f9fa9d99bb30b2', loopLagMs: expect.any(Number),
+    guard: expect.arrayContaining([{phase: 'entry', checkId: expect.any(String), joined: true, ageMs: expect.any(Number), atMs: expect.any(Number),
+      waitMs: expect.any(Number), outcome: 'pending', attempt: 1, stage: 'guard-rpc'}])});
+  expect(event.guard[0].ageMs).toBeGreaterThanOrEqual(20);
+  expect(JSON.stringify(event)).not.toContain(id);
+  for (const label of ['private', id.toUpperCase(), id + '0', id.slice(1)]) expect((await send(label)).gateway).toBeUndefined();
+  answer({schema: 'bb-vpn-guard/network-decision/1', allowed: true, reason: 'connected'});
+  await other;
+  // The shared check outlived its reader and is logged under the same identifier.
+  expect(events).toContain(event.guard[0].checkId);
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it('answers the next ready() of a 0.4.150 relay after one timed-out read, while the lost check still runs', {timeout: 15_000}, async () => {
+  const f = await catalogFixture();
+  let lost: string | undefined;
+  const read = vi.fn(async (_provider: unknown, _signal: AbortSignal, trace: {checkId: string}) =>
+    trace.checkId === (lost ??= trace.checkId) ? new Promise(() => {}) :
+      {schema: 'bb-vpn-guard/network-decision/1', allowed: true, reason: 'connected'});
+  const guard = createGuardNetworkCheck(read);
+  f.onGuard(async link => { await guard('codex', undefined, link); });
+  const relay = codexRelay({base: '', now: () => 0, maintenance: {nativeAdmission: 'open'} as never, permits: () => true,
+    target: () => ({url: 'https://pool.example/v1', token: f.token}), catalogVersion: '1.0.0',
+    send: (url, init) => f.hub.handle(new Request(String(url), {signal: init!.signal, headers: init!.headers}), 'codex')});
+  expect(await relay.ready({hostId: 'host'})).toBe(false);
+  expect(f.send).not.toHaveBeenCalled();
+  const began = performance.now();
+  expect(await relay.ready({hostId: 'host'})).toBe(true);
+  expect(performance.now() - began).toBeLessThan(1000);
 });
 
 it('preserves a prompt Guard refusal but classifies a late refusal as catalog timeout', async () => {
@@ -2264,7 +2424,7 @@ it('preserves a prompt Guard refusal but classifies a late refusal as catalog ti
     throw new GuardRequiredError('codex', true, 'timeout');
   });
   expect((await f.get()).headers.get('x-bb-pool-error')).toBe('POOL_QUEUE_TIMEOUT');
-  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({stage: 'guard', failure: 'timeout'}));
+  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({failure: 'timeout'}));
   expect(f.send).not.toHaveBeenCalled();
 });
 
