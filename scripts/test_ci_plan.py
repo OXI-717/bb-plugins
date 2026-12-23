@@ -23,8 +23,9 @@ class PlanTests(unittest.TestCase):
         for path in ('app.tsx', 'pool-overview-strip.tsx', 'preview/smoke.json',
                      'preview/fixtures.ts', 'preview/build.mjs', 'preview/settings-smoke.tsx',
                      'preview/theme.css', 'ui/components/ui/motion.ts', 'reset-credit-status.ts',
-                     'src/account-policy.ts', 'src/balancer.ts', 'src/model-rules.ts',
-                     'src/project-policy.ts', 'src/quota.ts', 'src/native-quota-wire.ts',
+                     'src/account-policy.ts', 'src/balancer.ts', 'src/codex-budget.ts',
+                     'src/model-rules.ts', 'src/project-policy.ts', 'src/quota.ts',
+                     'src/weekly-budget.ts', 'src/native-quota-wire.ts',
                      'src/contracts.ts', 'src/rpc.ts', 'src/realtime.ts',
                      'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
                      'src/pool-update-wire.ts', 'src/agy-wire.ts',
@@ -78,7 +79,7 @@ class PlanTests(unittest.TestCase):
 
     def test_runtime_ui_imports_are_covered_by_smoke_selector(self):
         root = Path(__file__).resolve().parent.parent
-        imp_line = re.compile(r"""^\s*import\s+(?!type\b)(.+?)\s+from\s+["'](\.[^"']+)["']""", re.M)
+        imp_line = re.compile(r"""^\s*(?:import|export)\s+(?!type\b)(.+?)\s+from\s+["'](\.[^"']+)["']""", re.M)
 
         def resolve(base_file, spec):
             target = (base_file.parent / spec).resolve()
@@ -89,26 +90,42 @@ class PlanTests(unittest.TestCase):
                      if target.suffix == '' else [target])
             return next((c for c in cands if c.is_file()), None)
 
+        def runtime_imports(source_file):
+            results = []
+            for match in imp_line.finditer(source_file.read_text(encoding='utf-8')):
+                clause = match.group(1).strip()
+                if clause.startswith('{') and clause.endswith('}'):
+                    items = [x.strip() for x in clause[1:-1].split(',') if x.strip()]
+                    if items and all(x.startswith('type ') for x in items):
+                        continue
+                resolved = resolve(source_file, match.group(2))
+                if resolved is not None:
+                    results.append(resolved)
+            return results
+
         for plugin in SMOKE_PLUGINS:
             pdir = root / 'plugins' / plugin
-            ui_files = [f for f in pdir.rglob('*') if f.is_file() and (
+            # Browser bundle entrypoints (TSX UI modules and browser preview shims):
+            # traverse their full transitive runtime dependency graph.
+            queue = [f.resolve() for f in pdir.rglob('*') if f.is_file() and (
                 (f.suffix == '.tsx' and not f.name.endswith('.test.tsx'))
-                or 'preview' in f.relative_to(pdir).parts
+                or (f.relative_to(pdir).as_posix() == 'preview/sdk.ts')
             )]
-            for ui_file in ui_files:
-                for match in imp_line.finditer(ui_file.read_text(encoding='utf-8')):
-                    clause = match.group(1).strip()
-                    if clause.startswith('{') and clause.endswith('}'):
-                        items = [x.strip() for x in clause[1:-1].split(',') if x.strip()]
-                        if items and all(x.startswith('type ') for x in items):
-                            continue
-                    resolved = resolve(ui_file, match.group(2))
-                    if resolved is None or not resolved.is_relative_to(pdir):
+            seen = set()
+            while queue:
+                current = queue.pop(0)
+                if current in seen:
+                    continue
+                seen.add(current)
+                for dep in runtime_imports(current):
+                    if not dep.is_relative_to(pdir):
                         continue
-                    rel = f'plugins/{plugin}/{resolved.relative_to(pdir).as_posix()}'
+                    rel = f'plugins/{plugin}/{dep.relative_to(pdir).as_posix()}'
                     with self.subTest(plugin=plugin, imported=rel):
                         self.assertIn(plugin, plan([rel])['ui_smoke'],
-                                      f'Runtime UI dependency {rel} imported by {ui_file.relative_to(root)} must trigger ui_smoke')
+                                      f'Transitive runtime UI dependency {rel} imported by {current.relative_to(root)} must trigger ui_smoke')
+                    if dep not in seen:
+                        queue.append(dep)
 
     def test_event_plan_gates_browser_smoke_by_ui_changes(self):
         from unittest.mock import patch
