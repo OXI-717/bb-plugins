@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.24
+
+- Make `bb oxi-op diagnose` tolerate offline or unavailable secondary hosts by reporting per-host availability instead of aborting the whole report with HTTP 404 (#495).
+- Add `--source-host session|credential` to `bb oxi-op migrate` so cross-host desktop profiles can explicitly choose whether source files are read from the requesting session host or the credential host, with both hosts shown on the approval card (#495).
+- Clarify vault inspection failure diagnostics and harden all approval-card fields and multiline tidy notes against control characters, line breaks, and bidirectional override injection (#495).
+
 ## 0.1.23
 
 - Support cross-host `bb oxi-op migrate` when the requesting session runs on a different machine (`sourceHost`) than the owner 1Password desktop machine (`credentialHost`), showing both machines on the approval card and keeping the direct local path when they match (#489).
