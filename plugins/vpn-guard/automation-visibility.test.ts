@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {deferred,guardWithController} from './automation-test-host.js';
+import {deferred,guardWithController,guardWithDirectScheduler} from './automation-test-host.js';
+import {OBSERVATION_GRACE_MS} from './observation.js';
 
 let s:Awaited<ReturnType<typeof guardWithController>>;
 beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});});
@@ -88,6 +89,32 @@ it('does not blame a new policy for an earlier failure',async()=>{
   const finish=deferred();
   s.answer(async(_call,reply)=>{await finish.promise;return reply();});
   await s.rpc('setManualBlock',{blocked:true});await s.reached('hold');
+  expect((await s.status()).automations).toMatchObject({busy:true,needsReconcile:true,error:null});
+  finish.resolve();
+  expect(await s.settle()).toMatchObject({held:true,error:null});
+});
+
+it('does not blame a corrected setting for the failure that it fixes',async()=>{
+  s=await guardWithController();refuse('status','identity_unconfirmed');
+  await s.connect();
+  expect((await s.settle()).error).toContain('code=identity_unconfirmed');
+  const finish=deferred();
+  s.answer(async(_call,reply)=>{await finish.promise;return reply();});
+  await s.rpc('setAutomationCoordination',{enabled:true,executable:'/corrected/oxi-auto'});await s.reached('status',2);
+  expect((await s.status()).automations).toMatchObject({busy:true,error:null});
+  finish.resolve();
+  expect(await s.settle()).toMatchObject({error:null});
+});
+
+it('does not blame a hold that becomes necessary without any setting for an earlier failure',async()=>{
+  s=await guardWithDirectScheduler();
+  s.offline.add('scheduler');await s.cycle();await s.settle();
+  refuse('status','busy');
+  s.advance(OBSERVATION_GRACE_MS-1_000);await s.cycle();
+  expect((await s.settle()).error).toContain('code=busy');
+  const finish=deferred();
+  s.answer(async(_call,reply)=>{await finish.promise;return reply();});
+  s.advance(1_001);await s.cycle();await s.reached('hold');
   expect((await s.status()).automations).toMatchObject({busy:true,needsReconcile:true,error:null});
   finish.resolve();
   expect(await s.settle()).toMatchObject({held:true,error:null});

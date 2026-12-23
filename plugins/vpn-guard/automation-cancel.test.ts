@@ -132,6 +132,20 @@ it('lets a running recovery finish when the new policy needs no hold',async()=>{
   expect(s.actions().filter(action=>action==='resume')).toHaveLength(1);
 });
 
+it('lets a running recovery finish when the operator asks to resume',async()=>{
+  const s=await guard({recoveryPending:true});
+  const finish=deferred();
+  s.answer(async(call,reply)=>{if(call.action==='resume')await finish.promise;return reply();});
+  await s.connect();
+  const recovery=await s.reached('resume');
+  const resume=s.rpc('automationAction',{action:'resume'});
+  // By the time another request is answered, this one has reached Guard.
+  await s.status();
+  expect(recovery.signal?.aborted).toBe(false);
+  finish.resolve();await resume;
+  expect(await s.settle()).toMatchObject({error:null,held:false,needsReconcile:false});
+});
+
 describe('when a direct scheduler disappears without any policy change',()=>{
   beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});});
   afterEach(()=>{vi.useRealTimers();});
