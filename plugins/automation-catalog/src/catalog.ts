@@ -186,6 +186,12 @@ function sameLocalServer(configured?: string, actual?: string) {
       && !selected.search && !selected.hash;
   } catch { return false; }
 }
+/** A source without taskIds shows all its tasks; an explicit list shows only its members. */
+function taskSelection(taskIds: readonly string[] | null | undefined) {
+  if (taskIds == null) return () => true;
+  const selected = new Set(taskIds);
+  return (id: string) => selected.has(id);
+}
 export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
   const maxRunsPerTask = options?.maxRunsPerTask ?? MAX_RUNS_PER_TASK;
   function decodeTaskRow(row: unknown) {
@@ -390,18 +396,15 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
         // Once the observed incident changes, an old review must never revive.
         const reviewedRows = db
           .prepare(
-            `SELECT data, missing, ${LAST_RUN_SUBQUERY} AS last_run
+            `SELECT json_extract(data, '$.id') AS task_id, data, missing, ${LAST_RUN_SUBQUERY} AS last_run
              FROM automation_catalog_tasks
              WHERE source_id = ?
-               AND json_extract(data, '$.review') IS NOT NULL
-               AND EXISTS (
-                 SELECT 1 FROM automation_catalog_sources AS source
-                 WHERE source.id = automation_catalog_tasks.source_id
-                   AND (json_extract(source.data, '$.taskIds') IS NULL OR json_extract(automation_catalog_tasks.data, '$.id') IN (SELECT value FROM json_each(source.data, '$.taskIds')))
-               )`,
+               AND json_extract(data, '$.review') IS NOT NULL`,
           )
-          .all(status.id);
+          .all(status.id) as Array<{ task_id: string }>;
+        const isSelected = taskSelection(status.taskIds);
         for (const row of reviewedRows) {
+          if (!isSelected(row.task_id)) continue;
           const task = decodeTaskRow(row);
           if (task.review && task.review.fingerprint !== attentionFingerprint(task)) {
             db.prepare("UPDATE automation_catalog_tasks SET data = ? WHERE key = ?").run(
@@ -412,23 +415,24 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
       })();
     },
     list() {
-      const tasks = db
-        .prepare(
-          `SELECT data, missing, ${LAST_RUN_SUBQUERY} AS last_run
-           FROM automation_catalog_tasks
-           WHERE EXISTS (
-             SELECT 1 FROM automation_catalog_sources AS source
-             WHERE source.id = automation_catalog_tasks.source_id
-               AND (json_extract(source.data, '$.taskIds') IS NULL OR json_extract(automation_catalog_tasks.data, '$.id') IN (SELECT value FROM json_each(source.data, '$.taskIds')))
-           )
-           ORDER BY key`,
-        )
-        .all()
-        .map(decodeTaskRow);
       const sources = db
         .prepare("SELECT data FROM automation_catalog_sources ORDER BY id")
         .all()
         .map((row) => decode(row, catalogSourceStatusSchema));
+      // Build each selection once: expanding taskIds in SQL repeats per task row.
+      const selections = new Map(
+        sources.map((item) => [item.id, taskSelection(item.taskIds)]),
+      );
+      const rows = db
+        .prepare(
+          `SELECT source_id, json_extract(data, '$.id') AS task_id, data, missing, ${LAST_RUN_SUBQUERY} AS last_run
+           FROM automation_catalog_tasks
+           ORDER BY key`,
+        )
+        .all() as Array<{ source_id: string; task_id: string }>;
+      const tasks = rows
+        .filter((row) => selections.get(row.source_id)?.(row.task_id) ?? false)
+        .map(decodeTaskRow);
       return catalogListSchema.parse({ tasks, sources });
     },
     detail(input: z.input<typeof catalogDetailInputSchema>) {

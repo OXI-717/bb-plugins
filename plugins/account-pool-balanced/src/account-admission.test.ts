@@ -73,3 +73,13 @@ it('wakes existing lanes on a live limit increase without releasing active strea
  first();other();for(const release of releases)release();
  expect(gate.reserved('a')).toBe(0);expect(gate.waiting('a')).toBe(0);
 });
+
+it('takes a free slot without waiting, never overtakes the queue and releases once',async()=>{
+ const gate=new AccountAdmission(()=>1);
+ const first=gate.tryAcquire('a')!;
+ expect(first).not.toBeNull();expect(gate.tryAcquire('a')).toBeNull();expect(gate.tryAcquire('b')).not.toBeNull();
+ const queued=gate.acquire('a',signal(),()=>null);
+ first();first();const second=await queued;
+ expect(gate.reserved('a')).toBe(1);expect(gate.tryAcquire('a')).toBeNull();
+ second();expect(gate.reserved('a')).toBe(0);
+});

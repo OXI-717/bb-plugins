@@ -15,34 +15,47 @@ it.each([
   ['in progress', data({...created,type:'response.in_progress'}), true],
   ['queued', data({...created,type:'response.queued',response:{...response,status:'queued'}}), true],
   ['multiline', ': ping\r\n\r\nevent: response.created\r\n'+start.replace(',"response"',',\ndata: "response"'), true],
+  ['data only',data({}),true],
+  ['extended',data({...created,extra:{revision:2,tags:['one','two']}}),true],
+  ['new schema',data({version:3,headers:{extension:42},id:'x'.repeat(2048)}),true],
+  ['many fields',data(Object.fromEntries(Array.from({length:600},(_,n)=>[n,n]))),true],
+  ['new event','event: vendor.future\ndata: {"v":2}\n\n',true],
+  ['joined JSON','event: next\ndata: {\ndata: "value":1\ndata: }\n\n',true],
+  ['event without data','event: next\n\n',false],
+  ['invalid multiline','data: {}\ndata: {}\n\n',false],
+  ['null',data(null),false],
+  ['array',data([{}]),false],
+  ['string',data('ok'),false],
+  ['number',data(42),false],
+  ['binary','data: {}\0\n\n',false],
   ['empty', '', false],
   ...[24,32,40].map(n=>['opaque '+n,'data: '+'a'.repeat(n)+'\n\n',false] as const),
-  ['vendor event',data({...created,type:'vendor.response.created'}),false],
-  ['camel case',data({...created,type:'responseCreated'}),false],
-  ['mixed envelope',data({...created,delta:'x'}),false],
-  ['conflicting delta',data({...created,response:{...response,delta:'x'}}),false],
+  ['vendor event',data({...created,type:'vendor.response.created'}),true],
+  ['camel case',data({...created,type:'responseCreated'}),true],
+  ['mixed envelope',data({...created,delta:'x'}),true],
+  ['conflicting delta',data({...created,response:{...response,delta:'x'}}),true],
   ['arbitrary data', 'data: anything\n\n', false],
   ['JSON',JSON.stringify(created),false],
   ['HTML','<html>\n\n'+start,false],
   ['malformed first','data: {bad}\n\n'+start,false],
   ['duplicate type',start.replace('{"type"', '{"type":"other","type"'),false],
-  ['unknown',data({...created,type:'response.unknown'}),false],
-  ['case',data({...created,type:'Response.Created'}),false],
-  ['delta without identity',data({type:'response.output_text.delta',delta:'text'}),false],
-  ['mismatch','event: response.in_progress\n'+start,false],
+  ['unknown',data({...created,type:'response.unknown'}),true],
+  ['case',data({...created,type:'Response.Created'}),true],
+  ['delta without identity',data({type:'response.output_text.delta',delta:'text'}),true],
+  ['mismatch','event: response.in_progress\n'+start,true],
   ['duplicate event','event: response.created\nevent: response.created\n'+start,false],
   ['bare CR',': x\rdata: ignored\n'+start,false],
   ['missing boundary',start.slice(0,-1),false],
-  ['missing response',data({type:'response.created',sequence_number:0}),false],
-  ['missing sequence',data({...created,sequence_number:undefined}),false],
-  ['negative sequence',data({...created,sequence_number:-1}),false],
-  ['wrong object',data({...created,response:{...response,object:'chat.completion'}}),false],
-  ['blank id',data({...created,response:{...response,id:' '}}),false],
-  ['wrong output',data({...created,response:{...response,output:{}}}),false],
-  ['conflicting output',data({...created,response:{...response,output:[{}]}}),false],
-  ['wrong status',data({...created,response:{...response,status:'failed'}}),false],
-  ['error',data({...created,response:{...response,error:{code:'bad'}}}),false],
-  ['terminal failure',data({type:'response.failed',response:{error:{code:'server_is_overloaded'}}}),false],
+  ['missing response',data({type:'response.created',sequence_number:0}),true],
+  ['missing sequence',data({...created,sequence_number:undefined}),true],
+  ['negative sequence',data({...created,sequence_number:-1}),true],
+  ['wrong object',data({...created,response:{...response,object:'chat.completion'}}),true],
+  ['blank id',data({...created,response:{...response,id:' '}}),true],
+  ['wrong output',data({...created,response:{...response,output:{}}}),true],
+  ['conflicting output',data({...created,response:{...response,output:[{}]}}),true],
+  ['wrong status',data({...created,response:{...response,status:'failed'}}),true],
+  ['error',data({...created,response:{...response,error:{code:'bad'}}}),true],
+  ['terminal failure',data({type:'response.failed',response:{error:{code:'server_is_overloaded'}}}),true],
   ['done','data: [DONE]\n\n',false],
   ['comment only',': keepalive\n\n',false],
 ] as const)('checks the first Responses event: %s',async(_name,text,expected)=>{
@@ -178,4 +191,22 @@ it('does not stall on an open HTML response without a type',async()=>{
     expect(result.eventStream).toBe(false);
     await result.response.body!.cancel();
   } finally {vi.useRealTimers();}
+});
+
+it.each([
+  ['new event','event: future.v2\n',data({version:2})],
+  ['mismatch','event: response.in_progress\n',start],
+  ['output','event: response.output_text.delta\n',data({type:'response.output_text.delta',delta:'text'})],
+  ['different schema','',data({headers:{extension:42}})],
+  ['nested effect','',data({...created,extra:{action:'run'}})],
+  ['missing fields','',data({type:'response.created'})],
+  ['multiline','event: changed\r\n','data: {\r\ndata: "type":"other"\r\ndata: }\r\n\r\n'],
+])('recognizes split transport without granting replay: %s',async(_name,event,payload)=>{
+  const failed=data({type:'response.failed',response:{...response,status:'failed',error:{code:'server_is_overloaded'}}});
+  const text=event+payload+failed;
+  const bytes=Buffer.from(text);
+  const out=await inspectCodexSse(wire(...Array.from(bytes,b=>Uint8Array.of(b))),{...missing,maxWaitMs:12000});
+  expect(out.eventStream).toBe(true);
+  expect(out.overload).toBeNull();
+  expect(await out.response.text()).toBe(text);
 });

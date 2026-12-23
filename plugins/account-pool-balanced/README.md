@@ -109,8 +109,12 @@ and [limits of one client key](CLIENT-ACCOUNT-SCOPE.md#limits-of-one-client-key)
 
 ## Codex model discovery
 
-Only Codex `GET /v1/models` uses the catalog queue. Each account can serve
-four readers and queue twenty more, with 64 queued across the hub. Authentication,
+Only Codex `GET /v1/models` uses the catalog queue. Each account can serve 24
+readers at a time. Readers with the same credential, account, request and route
+share a download already in progress. Each account runs at most four upstream
+downloads and queues twenty more, with 64 queued across the hub. A reader that
+waited for a download slot repeats every access check, including Guard, before
+the download starts. Authentication,
 Guard, admission and transport share five seconds from HTTP arrival. Discovery does not
 reserve inference capacity, participate in inference retry pacing, or feed
 cached usage headers back into quota accounting. Account eligibility,
@@ -118,9 +122,18 @@ provider quota denials, other holds and maintenance still apply.
 
 Every reader authenticates, selects an eligible account, obtains its current
 credentials and passes network policy. For assigned routes the lookup runs
-after host preparation inside the assigned transport's dispatch check. A
+after host preparation inside the assigned transport's dispatch check. That
+check includes a fresh Guard read, and another follows the response. A
 missing dispatcher or changed route fails closed. Guard, scope, credential
 and account checks also protect delivery after asynchronous work.
+
+Before and after each Guard decision, and for each assigned route, Pooler
+observes which machine the server runs on. It reads the name from the `host-id`
+file in the BB data directory, then the live machine record. BB's system configuration
+gives the same name but waits for every remote access provider, so Pooler asks
+it only until it has confirmed the name in the file. A disconnected machine gets
+no Guard permission. A removed machine, a name that changes during the lookup
+or an unusable file also closes assigned routes. No answer is cached.
 
 Each hub holds up to 32 entries including in-progress reads. Only complete
 HTTP 200 JSON catalogs with model metadata are reusable, for at most
@@ -131,6 +144,9 @@ expiry suppress reuse. A list of IDs or a catalog without any explicit context
 windows passes through uncached. Mixed catalogs retain optional fields exactly.
 Full model instructions can exceed 512 KiB; the buffer grows on
 demand up to 2 MiB of decoded bytes. Larger catalogs fail closed.
+Pooler inflates a gzip or Brotli catalog in one pass after the last byte, because
+stepwise decoding waits for the event loop at every step. A stream that ends
+early is refused even if the decoded part is complete JSON.
 Identical failed reads (transport, invalid catalog, 429 or server error)
 back off for one second, up to five seconds for numeric Retry-After. Only
 a deadline is retained. Discovery does not cycle through accounts on a

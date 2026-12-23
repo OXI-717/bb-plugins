@@ -25,6 +25,7 @@ import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativ
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
+import {serverHostReader} from "./server-host.js";
 import {GuardRequiredError} from "./network-errors.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
 import {sharedFlight} from "./shared-flight.js";
@@ -435,7 +436,16 @@ export function createAccountPoolPlugin(
     const journal=new RequestJournal(path.join(bb.server.experimental_dataDir,'plugins',bb.pluginId,'request-metadata','recent.json'),now);
     await journal.initialize();
     bb.onDispose(()=>journal.close());
-    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=(await bb.sdk.system.config()).primaryHostId;if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
+    const hostLifetime=new AbortController();
+    bb.onDispose(()=>hostLifetime.abort());
+    const serverHost=serverHostReader({
+      config:async signal=>(await bb.sdk.system.config({signal})).primaryHostId,
+      host:(hostId,signal)=>bb.sdk.hosts.get({hostId,signal}),
+      dataDir:()=>bb.server.experimental_dataDir,
+      lifetime:hostLifetime.signal,
+    });
+    void serverHost.warm();
+    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
       let observationKey=key;try{const value=JSON.parse(key);if(Array.isArray(value)&&value.length===4)observationKey=JSON.stringify(["thread",value[3],value[0],value[1],value[2]]);}catch{}
       return new PoolAffinityStore(db).observation(observationKey)?.lastUsedAt??null;
     },async key=>{
@@ -472,7 +482,7 @@ export function createAccountPoolPlugin(
     };
     await registerAgyModels((await bb.storage.kv.get<string[]>('agy-model-ids-v1'))??[]);
     const guardAccess:GuardServerAccess={
-      serverHost:async(signal)=>(await bb.sdk.system.config({signal})).primaryHostId,
+      serverHost:signal=>serverHost.connected(signal),
       decision:(hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal}),
     };
     const logEgress = (event: EgressEvent) =>

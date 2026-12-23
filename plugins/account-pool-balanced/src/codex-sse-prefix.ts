@@ -117,28 +117,13 @@ type Frame = { kind: Kind; opening?: boolean; sequence?:number; responseId?:stri
 const stop: Frame = {kind:'stop'};
 const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 
-// A replay-safe frame is not necessarily a Responses stream opener, and
-// server-side tool configurations may be legitimate even when replay is unsafe.
-function isResponsesOpening(event:string|undefined, value:unknown):boolean {
-  if (!record(value) || (event !== undefined && event !== value.type) ||
-      !Number.isSafeInteger(value.sequence_number) || Number(value.sequence_number)<0 ||
-      !Object.keys(value).every(key=>['type','response','sequence_number'].includes(key))) return false;
-  const r=value.response;
-  if (!record(r) || r.object!=='response' || typeof r.id!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(r.id) ||
-      !Array.isArray(r.output) || r.output.length!==0 || r.error!=null || r.completed_at!=null ||
-      r.incomplete_details!=null) return false;
-  return (value.type==='response.created' && (r.status==='in_progress' || r.status==='queued')) ||
-    (value.type==='response.in_progress' && r.status==='in_progress') ||
-    (value.type==='response.queued' && r.status==='queued');
-}
-
-function classify(event: string | undefined, data: Uint8Array, checkOpening:boolean): Frame {
+function classify(event: string | undefined, data: Uint8Array): Frame {
   if (data.length === 6 && decoder.decode(data) === '[DONE]' && !event) return {kind:'done'};
   const value = frameJson(data) as Record<string,unknown>;
   const generated=hasOutput(value);
   const parsed=classifyEnvelope(event,value);
   const id=record(value?.response)?value.response.id:value?.response_id;
-  return {...parsed, opening:checkOpening && !generated && isResponsesOpening(event,value), generated, sequence:value?.sequence_number as number|undefined,
+  return {...parsed, generated, sequence:value?.sequence_number as number|undefined,
     responseId:typeof id==='string'?id:undefined,
     unsafe:parsed.unsafe || generated || id!==undefined && typeof id!=='string'};
 }
@@ -203,7 +188,14 @@ function parseFrame(bytes: Uint8Array, checkOpening:boolean): Frame {
       }
     } else return stop;
   }
-  return data ? classify(event,data,checkOpening) : event === undefined ? {kind:'comment'} : stop;
+  if (!data) return event === undefined ? {kind:'comment'} : stop;
+  if (!checkOpening) return classify(event,data);
+
+  // MIME needs one complete SSE frame carrying a JSON object. The stricter
+  // projection may reject that same frame for replay or observation.
+  frameJson(data,'syntax');
+  try { return {...classify(event,data), opening:true}; }
+  catch { return {kind:'stop',opening:true}; }
 }
 
 export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{
@@ -344,8 +336,9 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   try {
     const inspecting=()=>state==='PRE_OUTPUT'||state==='RETRY_ALLOWED';
     while (!options.signal?.aborted) {
-      if (!mimeOnly && (!inspecting() || size>=limit)) break;
-      if (!mimeOnly && (expired || performance.now()>=deadline)) {
+      if (!mimeOnly && size>=limit) break;
+      // An unfamiliar event line can end replay before its data arrives.
+      if (!mimeOnly && (!inspecting() || expired || performance.now()>=deadline)) {
         // Never extend replay. A partial first event can still prove its MIME
         // within the independent bound, reusing any outstanding read.
         commit('deadline');

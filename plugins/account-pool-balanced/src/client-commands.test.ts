@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { NO_CLIENT_LIMITS } from "./client-limits.js";
 import { accountA, cleanup, directory, exit, onCleanup, proxyScope } from "./client-policy-test-fixture.js";
 import type { ClientAccountScope } from "./client-scope.js";
@@ -13,7 +13,7 @@ afterEach(cleanup);
 /** The installed plugin with its own stores, egress registry and command line. */
 async function plugin() {
   const dataDir = await directory();
-  const host = createFakePluginHost({ pluginId: "account-pool-balanced", dataDir, sdk: { hosts: { list: async () => [] },
+  const host = createFakePluginHost({ pluginId: "account-pool-balanced", dataDir, sdk: { hosts: { list: async () => [], get: async ({ hostId }: { hostId: string }) => makeHostResponse({ id: hostId }) },
     system: { config: async () => ({ primaryHostId: "fixture-host" }), providerStates: async () => ({ providers: [] }) } } });
   onCleanup(() => host.harness.lifecycle.dispose());
   const upstream = vi.fn<typeof fetch>(async () => Response.json({ id: "fixture-response" }));
