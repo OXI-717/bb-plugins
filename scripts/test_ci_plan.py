@@ -30,7 +30,7 @@ class PlanTests(unittest.TestCase):
                      'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
                      'src/pool-update-wire.ts', 'src/agy-wire.ts',
                      'src/native-management-wire.ts', 'src/native-probe-wire.ts',
-                     'package.json'):
+                     'package.json', 'tsconfig.json'):
             with self.subTest(path=path):
                 self.assertEqual(plan([POOL + path])['ui_smoke'], [pool])
         for path in ('app.test.tsx', 'ui/example.test.ts', 'src/hub.ts', 'src/server.ts',
@@ -51,7 +51,8 @@ class PlanTests(unittest.TestCase):
         catalog = 'plugins/automation-catalog/'
         for path in ('app.tsx', 'audit.tsx', 'preview/main.tsx', 'components/ui/motion.ts',
                      'components/ui/coarse-pointer-sizing.ts', 'lib/presentation.ts',
-                     'lib/triage.ts', 'src/catalog-types.ts', 'src/audit-types.ts', 'package.json'):
+                     'lib/triage.ts', 'src/catalog-types.ts', 'src/audit-types.ts',
+                     'package.json', 'tsconfig.json', 'components.json'):
             with self.subTest(path=path):
                 self.assertEqual(plan([catalog + path])['ui_smoke'], ['automation-catalog'])
         for path in ('src/server.ts', 'src/catalog.ts', 'src/audit.ts', 'src/discovery.ts',

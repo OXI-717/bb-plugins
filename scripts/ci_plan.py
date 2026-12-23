@@ -68,9 +68,11 @@ def smoke_plugins(paths, version_paths=()):
         pool_ui = file in POOL_UI or (file.startswith('ui/') and file.endswith('.ts') and not is_test)
         catalog_ui = file in CATALOG_UI or (file.startswith(('components/', 'lib/')) and file.endswith('.ts') and not is_test)
         dep_change = file in ('package.json', 'package-lock.json') and path not in version_set
+        build_config = (file in ('tsconfig.json', 'components.json')
+                        or bool(re.fullmatch(r'(?:tsconfig|tailwind\.config|postcss\.config)\.[^/]+', file)))
         if (file.startswith(('preview/', 'app/', 'playwright')) or file.endswith('.css')
                 or (file.endswith('.tsx') and not is_test)
-                or dep_change
+                or dep_change or build_config
                 or (plugin == 'account-pool-balanced' and pool_ui)
                 or (plugin == 'automation-catalog' and catalog_ui)
                 or (plugin == 'vpn-guard' and file in GUARD_UI)):
