@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import http from "node:http";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import http2 from "node:http2";
 import { once } from "node:events";
 import type { Dispatcher } from "undici";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createUpstreamTransport,
+  KEPT_ENCODING_HEADER,
+  type KeepEncodingInit,
   transportErrorCode,
 } from "./upstream-transport.js";
 
@@ -205,4 +208,39 @@ it("does not expose arbitrary error messages or unrecognized codes", () => {
   expect(transportErrorCode(error)).toBe("unclassified transport error");
   error.cause = error;
   expect(transportErrorCode(error)).toBe("unclassified transport error");
+});
+
+it.each(["fetch", "fetchIpv4"] as const)("%s hands over compressed bytes only on request and drops an upstream marker", async name => {
+  const wire = "synthetic ".repeat(20_000);
+  const coded = { gzip: gzipSync(wire), br: brotliCompressSync(wire), deflate: deflateSync(wire), identity: Buffer.from(wire) };
+  const server = http.createServer((request, response) => {
+    const coding = request.url!.slice(1) as keyof typeof coded;
+    response.writeHead(200, { "content-type": "application/json", [KEPT_ENCODING_HEADER.toUpperCase()]: "br",
+      ...(coding === "identity" ? {} : { "content-encoding": coding }) });
+    response.end(coded[coding]);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanups.push(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const { port } = server.address() as { port: number };
+  const transport = createUpstreamTransport();
+  cleanups.push(() => transport.destroy());
+  const get = async (coding: keyof typeof coded, keep: boolean) => {
+    const init: KeepEncodingInit = keep ? { keepEncoding: true } : {};
+    const response = await transport[name](`http://127.0.0.1:${port}/${coding}`, init);
+    return { body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+  };
+  for (const coding of ["gzip", "br"] as const) {
+    const kept = await get(coding, true);
+    expect(kept.body.equals(coded[coding])).toBe(true);
+    expect(kept.headers.get(KEPT_ENCODING_HEADER)).toBe(coding);
+    expect(kept.headers.has("content-encoding")).toBe(false);
+    expect((await get(coding, false)).body.toString()).toBe(wire);
+  }
+  // Any other coding is left to fetch, and the upstream cannot name one through the marker.
+  for (const coding of ["deflate", "identity"] as const) {
+    const plain = await get(coding, true);
+    expect(plain.body.toString()).toBe(wire);
+    expect(plain.headers.has(KEPT_ENCODING_HEADER)).toBe(false);
+  }
 });

@@ -1,10 +1,14 @@
-import { gzip } from 'node:zlib';
+import { brotliDecompress, gunzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { CatalogTrace } from './catalog-diagnostics.js';
 import { createHash } from 'node:crypto';
 import { AdmissionUnavailable } from './account-admission.js';
+import { KEPT_ENCODING_HEADER } from './upstream-transport.js';
 
-export const CATALOG_CONCURRENCY = 4;
+/** Upstream catalog downloads per account. Readers of the same catalog share one. */
+export const CATALOG_FILLS = 4;
+/** Catalog requests one account may carry at a time, whether they download or share. */
+export const CATALOG_READERS = 24;
 export const CATALOG_TIMEOUT_MS = 5_000;
 const MAX_ENTRIES = 32;
 // Full catalogs carry per-model instructions. Bound decoded bytes, not compressed wire size.
@@ -13,6 +17,10 @@ const BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 5_000;
 const TTL_MS = 30_000;
 const compress = promisify(gzip);
+const inflate = {gzip: promisify(gunzip), br: promisify(brotliDecompress)};
+// One output buffer means one step on the thread pool. Keep the strict default ending:
+// a stream cut inside its trailer can already decode to complete JSON.
+const inflateOptions = {chunkSize: MAX_BYTES, maxOutputLength: MAX_BYTES};
 const MAX_COMPRESSIONS = 2;
 const gzipCatalog = async (body: Uint8Array) => new Uint8Array(await compress(body, {level: 1}));
 
@@ -47,7 +55,7 @@ function catalogEtag(headers: Headers): string | null {
   const tag = headers.get('etag');
   if (!tag || !/^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]{0,256}"$/.test(tag)) return null;
   // Fetch decodes content codings. A strong validator belongs to the original bytes.
-  if (!tag.startsWith('W/') && headers.has('content-encoding')) return null;
+  if (!tag.startsWith('W/') && (headers.has('content-encoding') || headers.has(KEPT_ENCODING_HEADER))) return null;
   return tag;
 }
 
@@ -136,7 +144,18 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
   if (!size) return invalid('empty');
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
     return invalid('invalid');
-  const body = buffer.slice(0, size);
+  const coding = response.headers.get(KEPT_ENCODING_HEADER);
+  let body = buffer.slice(0, size);
+  if (coding === 'gzip' || coding === 'br') {
+    try {
+      body = new Uint8Array(await inflate[coding](body, inflateOptions));
+    } catch (error) {
+      return invalid((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? 'too-large' : 'invalid');
+    }
+    signal.throwIfAborted();
+    size = trace.bytes = body.byteLength;
+    if (!size) return invalid('empty');
+  }
   try {
     const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body));
     if ('error' in value || 'errors' in value) return invalid('invalid');
@@ -233,33 +252,59 @@ export class CodexModels {
     }
   }
 
-  read(accountId: string, key: string, signal: AbortSignal, transport: AbortController,
-       trace: CatalogTrace, send: () => Promise<Response>, allowGzip = false): CatalogRead {
-    signal.throwIfAborted();
-    const now = this.now();
+  private expire(now: number) {
     for (const [id, entry] of this.entries) {
       if (entry.expires !== null && (now >= entry.expires || now < entry.sentAt)) this.entries.delete(id);
     }
+  }
+
+  /**
+   * `takeFill` is asked for an upstream slot only once this lookup has found nothing to share.
+   * Without a slot no download starts and the answer is null: wait, pass admission, ask again.
+   */
+  read(accountId: string, key: string, signal: AbortSignal, transport: AbortController,
+       trace: CatalogTrace, send: () => Promise<Response>, allowGzip = false, takeFill: () => (() => void) | null = () => () => {}): CatalogRead | null {
+    signal.throwIfAborted();
+    const now = this.now();
+    this.expire(now);
     for (const [id, until] of this.pauses) if (now >= until || now < until - MAX_BACKOFF_MS) this.pauses.delete(id);
     const existing = this.entries.get(key);
     // Capture this per reader: the shared entry settles before any postflight.
     const reuse = existing?.settled === true;
     const paused = this.pauses.has(key);
-    trace.cache = paused ? 'backoff' : !existing ? 'miss' : existing.settled ? 'hit' : 'joined';
-    if (existing?.settled) trace.ageMs = now - existing.sentAt;
-    trace.mark(existing || paused ? 'shared' : 'headers');
     if (!existing && this.entries.size >= MAX_ENTRIES) {
       const oldest = [...this.entries].find(([, entry]) => entry.published && !entry.consumers);
       if (!oldest) throw new AdmissionUnavailable('POOL_QUEUE_FULL');
       this.entries.delete(oldest[0]);
     }
-    const entry: Entry = existing ?? {
-      accountId, transport, consumers: 0, sentAt: now, expires: null, invalid: false, published: false, settled: false,
-      result: paused ? Promise.resolve({...invalid('backoff'), status: 503, retryAfter: '1'}) :
-        send().then(response => snapshot(response, transport.signal, trace)),
-    };
+    // A backed-off key answers by itself and downloads nothing.
+    const fill = existing || paused ? undefined : takeFill();
+    if (fill === null) return null;
+    trace.cache = paused ? 'backoff' : !existing ? 'miss' : existing.settled ? 'hit' : 'joined';
+    if (existing?.settled) trace.ageMs = now - existing.sentAt;
+    trace.mark(existing || paused ? 'shared' : 'headers');
+    let entry = existing;
+    if (!entry) {
+      let result: Promise<Snapshot>;
+      try {
+        result = paused ? Promise.resolve({...invalid('backoff'), status: 503, retryAfter: '1'}) :
+          send().then(response => snapshot(response, transport.signal, trace));
+      } catch (error) {
+        // The transport refused before returning a promise. No entry exists that could free the slot.
+        fill?.();
+        throw error;
+      }
+      if (fill) void result.then(fill, fill);
+      entry = {accountId, transport, consumers: 0, sentAt: now, expires: null, invalid: false, published: false, settled: false, result};
+    }
+    return this.attach(entry, !existing, paused, reuse, key, signal, trace, allowGzip);
+  }
+
+  private attach(entry: Entry, created: boolean, paused: boolean, reuse: boolean, key: string, signal: AbortSignal,
+                 trace: CatalogTrace, allowGzip: boolean): CatalogRead {
     const remove = () => { if (this.entries.get(key) === entry) this.entries.delete(key); };
-    if (!existing) {
+    if (created) {
+      const {transport} = entry;
       this.entries.set(key, entry);
       const pause = (delay: number) => {
         if (this.entries.get(key) !== entry || paused || entry.invalid) return;
