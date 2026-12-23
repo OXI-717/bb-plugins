@@ -151,7 +151,7 @@ export interface ProviderAdapter {
 }
 
 export function oauthSecretDueForRefresh(
-  context: AdapterSecretContext,
+  context: Pick<AdapterSecretContext, "secret" | "now" | "forceRefresh">,
 ): Extract<AccountSecret, { kind: "oauth" }> | null {
   const secret = context.secret;
   if (

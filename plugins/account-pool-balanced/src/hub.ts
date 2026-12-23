@@ -1,4 +1,4 @@
-import { CatalogTrace, type CatalogDiagnostic } from './catalog-diagnostics.js';
+import { CatalogTrace, gatewayLabel, type CatalogDiagnostic } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
@@ -21,9 +21,10 @@ import { upstreamContentType, RequestJournal, newTrace, observationSchema, type 
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import type { CodexResetSignals } from "./codex-reset-signals.js";
 import type { CodexResetSignal, CodexResetStatus } from "./codex-reset-wire.js";
+import type { GuardLink } from './guard-network.js';
 import { NetworkFlights } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
-import { AccountAuthorizationRequiredError, mountedPathSuffix } from "./provider-adapter.js";
+import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueForRefresh } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
@@ -166,7 +167,7 @@ interface HubOptions {
   onClientLimit?: (event: ClientLimitEvent) => void;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
-  guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;
+  guardCheck?: (provider:PoolProvider,waiter?:undefined,link?:(value:GuardLink)=>void)=>Promise<void|'direct'>;
   adapters: ReadonlyMap<PoolProvider, ProviderAdapter>;
   fetch: typeof fetch;
   fetchIpv4?:typeof fetch;
@@ -185,6 +186,8 @@ interface SelectedAccount {
   accept: () => void;
   /** The request reached this account's admission lane (or gave up): drop its placement. */
   placed: () => void;
+  /** Remembers the first choice for this caller group. Already done, except for a catalog. */
+  commit: () => void;
 }
 
 interface ActiveAccount {
@@ -407,7 +410,7 @@ export class AccountPoolHub {
   }
 
   private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.some(value=>value===provider)||(settings.vpnGuardEnabled&&provider!=="kimi"&&provider!=="zai");}
-  async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void, remember = true): Promise<void> { await this.vpn.assert(provider,observeGuard,remember);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
+  async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void, remember = true, link?: (value:GuardLink)=>void): Promise<void> { await this.vpn.assert(provider,observeGuard,remember,link);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
 
   private admissionRefusal(): PoolMaintenanceError | Error | undefined {
     if (this.options.maintenance?.status().lease) return new PoolMaintenanceError();
@@ -519,7 +522,8 @@ export class AccountPoolHub {
     if (provider !== 'codex' || request.method !== 'GET' ||
         !['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname))
       return this.handleRequest(request, provider);
-    const trace = new CatalogTrace(this.options.now());
+    const trace = new CatalogTrace(this.options.now(), gatewayLabel(request.headers));
+    const stopWatching = trace.watchLoop();
     // Bound the reader from HTTP entry, including credential lookup and the
     // first Guard read. Other readers may still own the shared transport.
     const deadline = new AbortController();
@@ -551,6 +555,7 @@ export class AccountPoolHub {
         {'x-bb-pool-error': 'POOL_QUEUE_TIMEOUT', 'retry-after': '1'});
     } finally {
       clearTimeout(timer);
+      stopWatching();
       try { this.options.onCatalog?.(trace.finish(status)); } catch { /* Diagnostics are optional. */ }
     }
   }
@@ -589,12 +594,16 @@ export class AccountPoolHub {
     const client = this.admitClient(adapter, request, token);
     if (client instanceof Response) return client;
     this.admittedModelRequests++;
+    const forward = (body: Uint8Array, entry?: Promise<void>) =>
+      this.forward(request, body, adapter, context.hostId!, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
     try {
       try {
-        catalogTrace?.mark('guard');
-        const check = this.assertNetworkAllowed(provider);
-        // Guard reads can be shared with inference. Detach this reader only.
-        await (catalogTrace ? abortable(check, request.signal) : check);
+        if (catalogTrace) return await this.serveCatalog(request, provider, catalogTrace, async entry => {
+          const body = new Uint8Array(await request.arrayBuffer());
+          const refusal = adapter.guardRequest?.(request, body);
+          return refusal ?? await forward(body, entry);
+        });
+        await this.assertNetworkAllowed(provider);
       }
       catch (error) {
         if (error instanceof VpnRequiredError) return this.errorResponse(adapter, request, 503, error.message, { 'x-bb-pool-error': error.code, 'retry-after': '10' });
@@ -603,11 +612,34 @@ export class AccountPoolHub {
       const body = new Uint8Array(await request.arrayBuffer());
       const refusal = adapter.guardRequest?.(request, body);
       if (refusal !== null && refusal !== undefined) return refusal;
-      return await this.forward(request, body, adapter, context.hostId, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client);
+      return await forward(body);
     } finally {
       this.admittedModelRequests--;
       // An answer that is still being delivered keeps its own hold on the slot.
       client?.lease?.release();
+    }
+  }
+
+  /**
+   * Local preparation of a catalog runs while its entry Guard check is pending. Nothing leaves
+   * the server meanwhile: every dispatch waits for this check and for one that finishes at the
+   * dispatch itself. A refusal on entry also replaces any other local answer.
+   */
+  private async serveCatalog(request: Request, provider: PoolProvider, trace: CatalogTrace,
+    prepare: (entry: Promise<void>) => Promise<Response>): Promise<Response> {
+    const {link, observe} = trace.guard('entry');
+    const entry = this.assertNetworkAllowed(provider, observe, true, link);
+    entry.catch(() => undefined);
+    let response: Response | undefined;
+    try {
+      response = await prepare(entry);
+      // Guard reads can be shared with inference. Detach this reader only.
+      await abortable(entry, request.signal);
+      return response;
+    } catch (error) {
+      void response?.body?.cancel().catch(() => undefined);
+      await abortable(entry, request.signal);
+      throw error;
     }
   }
 
@@ -1047,6 +1079,7 @@ export class AccountPoolHub {
     ruleRetry = false,
     catalogTrace?: CatalogTrace,
     client?: ClientAdmission,
+    entryCheck?: Promise<void>,
   ): Promise<Response> {
     const catalog = catalogTrace !== undefined;
     catalogTrace?.mark('routing');
@@ -1235,6 +1268,8 @@ export class AccountPoolHub {
           }
         }
       }
+      // A session may gain a home or an egress while routing. That needs the permission first.
+      if (entryCheck && routeSessionKey !== null) await abortable(entryCheck, signal);
       routeLoop: while (attempted.size < candidateIds.size || deferredByRule.length > 0) {
         signal.throwIfAborted();
         this.options.maintenance?.assertAllowed();
@@ -1380,21 +1415,22 @@ export class AccountPoolHub {
         let pacing: PacingFlight | null = null;
         previousAccountId = selected.account.id;
         attempted.add(selected.account.id);
-        const changed = await this.options.accounts.recordUsed(
-          selected.account.id,
-          this.options.now(),
-          hostId,
-        );
-        if (changed) this.options.onAccountsChanged();
+        const recordUse = async () => {
+          if (await this.options.accounts.recordUsed(selected.account.id, this.options.now(), hostId)) this.options.onAccountsChanged();
+        };
+        // A catalog is still waiting for its permission here. It records the choice at dispatch.
+        if (!catalog) await recordUse();
         let secret: AccountSecret;
         try {
           signal.throwIfAborted();
           secret = await abortable(
-            this.freshSecret(selected.account, adapter, { kind: "normal" }, route, accountScope ? undefined : recheckCredential),
+            this.freshSecret(selected.account, adapter, { kind: "normal" }, route, accountScope ? undefined : recheckCredential, entryCheck),
             signal,
           );
         } catch (error) {
           selected.placed();
+          // Without a permission a failure must not change the account either.
+          if (entryCheck) await abortable(entryCheck, signal);
           if (error instanceof EgressUnavailable || error instanceof VpnRequiredError || error instanceof ClientPolicyDenied || error instanceof AdmissionUnavailable) throw error;
           if(route.assigned || replayTarget !== null)throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
           if (pacing !== null) {
@@ -1456,12 +1492,17 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,catalogTrace,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
                 requireAssignedRoute:(catalog || replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,
                 deadline:admissionDeadline,onQueued:selected.placed,onDispatch:()=>{
+                if (catalog) {
+                  selected.commit();
+                  // Bookkeeping must not fail a catalog that is already on its way.
+                  void recordUse().catch(() => undefined);
+                }
                 switched = lastDispatchedAccount !== null && lastDispatchedAccount !== selected.account.id;
                 if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'dispatched'});
                 lastDispatchedAccount = selected.account.id;
@@ -1743,7 +1784,7 @@ export class AccountPoolHub {
       if (deliveryTimeout.signal.aborted && !parentLifetime.aborted)
         return result(this.errorResponse(adapter, request, 504, 'Codex response delivery deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
-        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace, client);
+        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace, client, entryCheck);
         return result(this.errorResponse(adapter, request, 503,
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
@@ -2302,9 +2343,11 @@ export class AccountPoolHub {
         this.options.affinity.removeBinding(oldest.value);
       }
     }
+    let commit = () => {};
     if (active === undefined) {
-      active = { accountId: selected.account.id };
-      this.activeAccounts.set(activeKey, active);
+      const first = active = { accountId: selected.account.id };
+      commit = () => { if (!this.activeAccounts.has(activeKey)) this.activeAccounts.set(activeKey, first); };
+      if (!catalog) commit();
     }
     routing.binding ??= binding ?? null;
     routing.active ??= active;
@@ -2335,6 +2378,7 @@ export class AccountPoolHub {
       }),
       keepAffinity: selected.account.id === routing.pinnedAccountId,
       placed: catalog ? () => {} : this.place(selected.account.id),
+      commit,
       accept: () => {
         if (affinityKey !== null) this.options.affinity.recordObservation(affinityKey, selected.account.id, this.options.now());
         if (rebind && this.affinityBindings.get(affinityKey) === binding) {
@@ -2363,6 +2407,7 @@ export class AccountPoolHub {
     use: SecretUse,
     route?:AccountRoute,
     beforeSend?: (send: () => Promise<Response>) => Promise<Response>,
+    permission?: Promise<void>,
   ): Promise<AccountSecret> {
     route ??= await this.acquireRoute(account);
     while (true) {
@@ -2460,6 +2505,7 @@ export class AccountPoolHub {
                 durationMs:Math.max(0,this.options.now()-refreshStartedAt),authOutcome,oauthCode:parsed.success?parsed.data:null});
             };
             try {
+              if (permission && oauthSecretDueForRefresh({secret, now: this.options.now, forceRefresh})) await permission;
               const result = await adapter.refreshSecret({
                 account,
                 secret,
@@ -2539,7 +2585,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;catalogTrace?:CatalogTrace;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2644,7 +2690,16 @@ export class AccountPoolHub {
       const headers = adapter.requestHeaders(request.headers, account, secret);
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
-      const check=()=>this.assertNetworkAllowed(account.provider,result=>this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase}));
+      const check=async()=>{
+        const waited=catalogTrace?.guard(phase==='after-headers'?'response':'dispatch');
+        const current=this.assertNetworkAllowed(account.provider,result=>{
+          waited?.observe(result);
+          this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase});
+        },true,waited?.link);
+        // Joins the entry check only while that one is still running. A finished one is read
+        // again, and its refusal stands.
+        await Promise.all([current,admission.entryCheck]);
+      };
       // A shared transport belongs to all admitted readers, never to the first
       // request alone. NetworkFlights still owns Guard and maintenance cancellation.
       const transport = catalog ? new AbortController() : undefined;
@@ -3143,7 +3198,7 @@ export function createHub(options: {
   onClientLimit?: HubOptions["onClientLimit"];
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
-  guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>;
+  guardCheck?: (provider:PoolProvider,waiter?:undefined,link?:(value:GuardLink)=>void)=>Promise<void|'direct'>;
   fetch?: typeof fetch;
   fetchIpv4?:typeof fetch;
   now?: () => number;

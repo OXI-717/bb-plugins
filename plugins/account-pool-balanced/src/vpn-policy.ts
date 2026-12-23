@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {evaluateVpnEvidence,type VpnEvidence} from './vpn-evidence.js';
-import { requiresGuardCheck } from './guard-network.js';
+import { requiresGuardCheck, type GuardLink } from './guard-network.js';
 import {GuardRequiredError,VpnRequiredError} from './network-errors.js';
 import type { AccountPoolConfig, PoolProvider } from './contracts.js';
 
@@ -61,7 +61,7 @@ export function createVpnPolicy(
   settings: () => AccountPoolConfig,
   now: () => number,
   injectedPayload?: (nowMs:number) => Promise<unknown>,
-  guardCheck?: (provider:PoolProvider)=>Promise<void|'direct'>,
+  guardCheck?: (provider:PoolProvider,waiter?:undefined,link?:(value:GuardLink)=>void)=>Promise<void|'direct'>,
 ) {
   const evidence=async():Promise<VpnEvidence>=>{
     try {
@@ -93,13 +93,13 @@ export function createVpnPolicy(
       if(route==='direct') return;
       await assertEvidence(provider);
     },
-    async assert(provider: PoolProvider, observeGuard?:(result:GuardObservation)=>void, remember = true) {
+    async assert(provider: PoolProvider, observeGuard?:(result:GuardObservation)=>void, remember = true, link?:(value:GuardLink)=>void) {
       if(settings().vpnGuardEnabled && requiresGuardCheck(provider)) {
         const started=performance.now();let outcome:GuardObservation['outcome']='unavailable';
         let direct=false;
         try {
           if(!guardCheck)throw new GuardRequiredError(provider,true);
-          direct=await guardCheck(provider)==='direct';outcome=direct?'direct':'allowed';
+          direct=await (link?guardCheck(provider,undefined,link):guardCheck(provider))==='direct';outcome=direct?'direct':'allowed';
           if (remember) lastGuardRoute.set(provider,direct?'direct':'allowed');
         }catch(error){
           if(error instanceof GuardRequiredError)outcome=error.code==='VPN_GUARD_BLOCKED'?'blocked':error.failureReason??'unavailable';

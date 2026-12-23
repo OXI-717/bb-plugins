@@ -512,9 +512,10 @@ export function createAccountPoolPlugin(
       fetch: upstreamFetch,fetchIpv4:options.fetchIpv4??transport?.fetchIpv4,
       vpnPayload: options.vpnPayload,
       guardCheck:createGuardNetworkCheck(serverGuardRead(guardAccess),undefined,event=>{
-        if(event.attempt===1&&(event.outcome==='allowed'||event.outcome==='direct'))return;
-        const recovered=event.outcome==='allowed'||event.outcome==='direct';
-        const level=recovered||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
+        const answered=event.outcome==='allowed'||event.outcome==='direct';
+        // A slow answer is kept too: catalog reads name the check they waited for.
+        if(event.attempt===1&&answered&&event.durationMs<1000)return;
+        const level=answered||event.outcome==='superseded'||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
         bb.log[level]('Account Pooler Guard permission '+JSON.stringify(event));
       }),
       now,
