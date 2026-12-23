@@ -2474,7 +2474,20 @@ describe("thread subscription indicator", () => {
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: false }, {
       rpc: { "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null }) },
     });
-    expect(await ui.findByText("Пул: ещё нет данных")).toBeTruthy();
+    const button = await ui.findByRole("button", { name: "Подписка треда: Пул: ещё нет данных" });
+    expect(button.textContent).toBe("Пул: ещё нет данных");
+    expect(button.className).toContain("max-w-36");
+  });
+  it("renders a compact icon-only header button on narrow viewports without losing accessible label", async () => {
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {
+      rpc: { "thread.account": () => ({ state: "observed", account: account({ eligible: true }), lastUsedAt: 1800000000000 }) },
+    });
+    const button = await ui.findByRole("button", { name: /Подписка треда: person@example.com · доступен/ });
+    expect(button.dataset.compact).toBe("true");
+    expect(button.textContent?.trim()).toBe("");
+    expect(button.querySelector("svg")).toBeTruthy();
+    fireEvent.click(button);
+    expect(await ui.findByText(/Последний подтверждённый запрос/)).toBeTruthy();
   });
 });
 it('does not label an armed draining account as outside its closed schedule',async()=>{

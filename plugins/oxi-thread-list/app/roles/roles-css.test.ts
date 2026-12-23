@@ -66,6 +66,12 @@ describe("thread role accents", () => {
     const toggle = rule(".session-tree-role-toggle");
     expect(toggle).toContain("height: 28px;");
     expect(toggle).toContain("white-space: nowrap;");
+    const compact = rule('.session-tree-role-toggle[data-compact="true"]');
+    expect(compact).toContain("width: 28px;");
+    expect(compact).toContain("padding: 0;");
+    expect(rule('.session-tree-role-toggle[data-compact="true"][data-error]')).toContain(
+      "width: auto;",
+    );
   });
 
   it("meets WCAG contrast on light and dark sidebars", () => {

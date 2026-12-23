@@ -131,6 +131,44 @@ describe("thread role header menu", () => {
     ).toHaveLength(1);
   });
 
+  it("renders compact icon-only triggers on narrow viewports while keeping aria-label and menu", async () => {
+    const rpc = serverRpc({ thr_cond_1: "conductor" });
+    const get = vi.fn(async ({ threadId }: { threadId: string }) => threadState(threadId));
+    const send = vi.fn(async () => ({ delivery: "sent" }));
+    renderSlot(
+      {
+        component: () => (
+          <>
+            <span data-test-thread="thr_cond_1">
+              <HeaderAction threadId="thr_cond_1" projectId="proj_a" isCompactViewport />
+            </span>
+            <span data-test-thread="thr_regular_2">
+              <HeaderAction threadId="thr_regular_2" projectId="proj_a" isCompactViewport />
+            </span>
+          </>
+        ),
+      },
+      {},
+      {
+        rpc: rpc as never,
+        pluginId: "oxi-thread-list",
+        sdk: { threads: { get, send } } as never,
+      },
+    );
+    await waitFor(() => expect(trigger("thr_cond_1").disabled).toBe(false));
+    expect(trigger("thr_cond_1").dataset.compact).toBe("true");
+    expect(trigger("thr_cond_1").getAttribute("aria-label")).toBe("Роль треда: Дирижёр");
+    expect(trigger("thr_cond_1").textContent?.trim()).toBe("");
+    expect(trigger("thr_regular_2").dataset.compact).toBe("true");
+    expect(trigger("thr_regular_2").getAttribute("aria-label")).toBe("Роль треда: Обычная");
+    expect(trigger("thr_regular_2").textContent?.trim()).toBe("");
+    fireEvent.click(trigger("thr_regular_2"));
+    const sheet = await screen.findByRole("dialog");
+    expect(sheet.textContent).toContain("Дирижёр");
+    expect(sheet.textContent).toContain("Оркестратор");
+    expect(sheet.textContent).toContain("Обычная");
+  });
+
   it("switches none, orchestrator and conductor without sending anything", async () => {
     const { slot, send, get } = renderHeaders(serverRpc({}));
     await waitFor(() => expect(trigger("thr_regular_2").disabled).toBe(false));
