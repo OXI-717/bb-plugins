@@ -246,7 +246,35 @@ def aim_collect(host, scope, team, include_results):
     return tasks, runs
 
 
-def bb_collect(server, host):
+MAX_SNAPSHOT_RUNS = 5000
+
+
+def budget_runs(runs_by_task, limit=MAX_SNAPSHOT_RUNS):
+    """Cap total snapshot runs via fair round-robin while keeping each task's latest run."""
+    if limit <= 0:
+        return []
+    total = sum(len(group) for group in runs_by_task)
+    if total <= limit:
+        return [run for group in runs_by_task for run in group]
+    kept = [0] * len(runs_by_task)
+    remaining = limit
+    index = 0
+    while remaining > 0:
+        progressed = False
+        for slot, group in enumerate(runs_by_task):
+            if index < len(group):
+                kept[slot] += 1
+                remaining -= 1
+                progressed = True
+                if remaining == 0:
+                    break
+        if not progressed:
+            break
+        index += 1
+    return [run for group, count in zip(runs_by_task, kept) for run in group[:count]]
+
+
+def bb_collect(server, host, *, max_runs=MAX_SNAPSHOT_RUNS):
     env = dict(os.environ, BB_SERVER_URL=server)
     def read(argv):
         return json.loads(command(['bb', *argv, '--json'], env=env))
@@ -302,19 +330,19 @@ def bb_collect(server, host):
         return task, runs, history_failed
 
     entries = overview['automations']
-    tasks, runs = [], []
+    tasks, runs_by_task = [], []
     failed_history = 0
     # Bound CLI/network pressure while avoiding one process round-trip per row
     # on the critical path. map preserves the original inventory order.
     with ThreadPoolExecutor(max_workers=4) as pool:
         for task, history, history_failed in pool.map(collect_entry, entries):
             tasks.append(task)
-            runs.extend(history)
+            runs_by_task.append(history)
             if history_failed:
                 failed_history += 1
     if entries and failed_history == len(entries):
         raise RuntimeError('Automation run history unavailable for all BB entries')
-    return tasks, runs
+    return tasks, budget_runs(runs_by_task, limit=max_runs)
 
 
 def main():

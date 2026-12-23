@@ -49,6 +49,9 @@ def main():
         raise ValueError('Invalid freshness or reminder bound')
     if not 1 <= config.get('maxEventsPerCycle', 20) <= 100:
         raise ValueError('Invalid event rate bound')
+    if 'resolvedRetentionMs' in config and (
+            type(config['resolvedRetentionMs']) is not int or config['resolvedRetentionMs'] < 60_000):
+        raise ValueError('Invalid resolved retention bound')
     if any('expectedPresent' in row and type(row['expectedPresent']) is not bool
            for row in config['registry']):
         raise ValueError('expectedPresent must be boolean')
