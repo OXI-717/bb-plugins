@@ -342,9 +342,9 @@ it('serves 4 parallel catalog reads in time while BB answers its configuration i
   expect(rows.map(row=>row.status)).toEqual([200,200,200,200]);
   expect(Math.max(...rows.map(row=>row.ms))).toBeLessThan(2702);
   expect(config).not.toHaveBeenCalled();
-  // Every Guard decision was still followed by its own live observation of the machine.
-  expect(callRpc.mock.calls.length).toBeGreaterThanOrEqual(3);
-  expect(get.mock.calls.length).toBeGreaterThanOrEqual(3);
+  // At the dispatch and after the response, each followed by its own live observation of the machine.
+  expect(callRpc.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(get.mock.calls.length).toBeGreaterThanOrEqual(2);
   expect(get.mock.invocationCallOrder.at(-1)).toBeGreaterThan(callRpc.mock.invocationCallOrder.at(-1)!);
 
   // Guard needs a connected machine, not only a known one.

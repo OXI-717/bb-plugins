@@ -1,5 +1,6 @@
 import {expect,it,vi} from 'vitest';
-import {createGuardNetworkCheck} from './guard-network.js';
+import {createGuardNetworkCheck,type GuardDiagnostic,type GuardLink} from './guard-network.js';
+import {serverGuardRead} from './guard-server.js';
 import {createVpnPolicy} from './vpn-policy.js';
 import {accountPoolConfigSchema} from './contracts.js';
 
@@ -143,18 +144,24 @@ it('shares only a pending read per provider and reads fresh after settlement',as
  await expect(fresh).rejects.toMatchObject({code:'VPN_GUARD_BLOCKED'});
 });
 
-it('shares the two-attempt deadline without extending it for later waiters',async()=>{
+it('ends a stuck check after two attempts and runs at most two checks at a time',async()=>{
  vi.useFakeTimers();
  try {
   const read=vi.fn(()=>new Promise(()=>{}));const check=createGuardNetworkCheck(read);
   const first=check('cursor').catch(e=>e);
-  await vi.advanceTimersByTimeAsync(7000);
+  await vi.advanceTimersByTimeAsync(1500);
+  // Neither the later wave nor the one after it adds more than one check.
   const later=Array.from({length:12},()=>check('cursor').catch(e=>e));
-  await vi.advanceTimersByTimeAsync(1000);
-  for(const error of await Promise.all([first,...later]))expect(error).toMatchObject({failureReason:'timeout'});
-  expect(read).toHaveBeenCalledTimes(2);expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(1500);
+  later.push(...Array.from({length:12},()=>check('cursor').catch(e=>e)));
+  expect(read).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await first).toMatchObject({failureReason:'timeout'});
+  await vi.advanceTimersByTimeAsync(1500);
+  for(const error of await Promise.all(later))expect(error).toMatchObject({failureReason:'timeout'});
+  expect(read).toHaveBeenCalledTimes(4);expect(vi.getTimerCount()).toBe(0);
   const fresh=check('cursor').catch(e=>e);await vi.advanceTimersByTimeAsync(8000);await fresh;
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(6);
  }finally{vi.useRealTimers();}
 });
 
@@ -196,4 +203,122 @@ it('keeps concurrent host/RPC/host reads within a serialized SDK budget',async()
   await vi.advanceTimersByTimeAsync(1000);
   expect(await results).toEqual(Array(12).fill(true));expect(read).toHaveBeenCalledTimes(1);
  }finally{vi.useRealTimers();}
+});
+
+const answer=(allowed:boolean)=>({schema:'bb-vpn-guard/network-decision/1',allowed,reason:allowed?'connected':'manual_block'});
+/** Two overlapping checks of one provider, 1100 ms apart. Each read is answered by hand. */
+async function overlapping(){
+ vi.useFakeTimers();
+ const reads:Array<{resolve:(value:unknown)=>void;reject:(error:unknown)=>void;signal:AbortSignal}>=[],events:GuardDiagnostic[]=[];
+ const check=createGuardNetworkCheck((_provider,signal)=>new Promise((resolve,reject)=>{reads.push({resolve,reject,signal});}),undefined,event=>events.push(event));
+ const settled=(work:Promise<unknown>)=>work.then(()=>'allowed',error=>error.code as string);
+ const older=settled(check('codex'));await vi.advanceTimersByTimeAsync(1100);
+ const newer=settled(check('codex'));await vi.advanceTimersByTimeAsync(0);
+ expect(reads).toHaveLength(2);
+ return {check,reads,events,older,newer,settled};
+}
+it('lets a later check settle an older stalled one and cancels its read',async()=>{
+ try{
+  const {reads,events,older,newer,check}=await overlapping();
+  reads[1]!.resolve(answer(true));
+  expect(await Promise.all([older,newer])).toEqual(['allowed','allowed']);
+  expect(reads[0]!.signal.aborted).toBe(true);
+  // The stalled read answers too late: nothing listens and nothing is retried.
+  reads[0]!.resolve(answer(false));await vi.advanceTimersByTimeAsync(0);
+  expect(events.map(event=>event.outcome).sort()).toEqual(['allowed','superseded']);
+  expect(vi.getTimerCount()).toBe(0);
+  // The answer is not kept.
+  void check('codex').catch(()=>{});await vi.advanceTimersByTimeAsync(0);expect(reads).toHaveLength(3);
+  reads[2]!.resolve(answer(true));
+ }finally{vi.useRealTimers();}
+});
+it.each(['older','newer'] as const)('closes both checks when the %s one is refused, whatever the other answers later',async first=>{
+ try{
+  const {reads,older,newer}=await overlapping();
+  const [refused,late]=first==='older'?[reads[0]!,reads[1]!]:[reads[1]!,reads[0]!];
+  refused.resolve(answer(false));await vi.advanceTimersByTimeAsync(0);
+  late.resolve(answer(true));
+  expect(await Promise.all([older,newer])).toEqual(['VPN_GUARD_BLOCKED','VPN_GUARD_BLOCKED']);
+  expect(late.signal.aborted).toBe(true);expect(vi.getTimerCount()).toBe(0);
+ }finally{vi.useRealTimers();}
+});
+it('never admits a later caller by the permission of an older check',async()=>{
+ try{
+  const {reads,older,newer}=await overlapping();
+  reads[0]!.resolve(answer(true));expect(await older).toBe('allowed');
+  expect(reads[1]!.signal.aborted).toBe(false);
+  reads[1]!.resolve(answer(false));expect(await newer).toBe('VPN_GUARD_BLOCKED');
+ }finally{vi.useRealTimers();}
+});
+it('does not let a failed call speak for another check',async()=>{
+ try{
+  const {reads,older,newer}=await overlapping();
+  reads[1]!.reject(Error('no answer'));
+  expect(await newer).toBe('VPN_GUARD_UNAVAILABLE');
+  reads[0]!.resolve(answer(true));expect(await older).toBe('allowed');
+ }finally{vi.useRealTimers();}
+});
+it('names the shared check, its age and where it is now, and survives a failing observer',async()=>{
+ vi.useFakeTimers();
+ try{
+  const events:GuardDiagnostic[]=[],links:GuardLink[]=[];
+  const check=createGuardNetworkCheck((_provider,_signal,trace)=>{trace.stage('guard-rpc');return new Promise(()=>{});},undefined,event=>events.push(event));
+  const note=(link:GuardLink)=>{links.push(link);throw Error('observer');};
+  const waits=[check('codex',undefined,note).catch(()=>{})];
+  await vi.advanceTimersByTimeAsync(900);waits.push(check('codex',undefined,note).catch(()=>{}));
+  expect(links).toMatchObject([{joined:false,ageMs:0},{joined:true,ageMs:900}]);
+  expect(links[0]!.checkId).toBe(links[1]!.checkId);
+  expect(links[1]!.progress()).toEqual({attempt:1,stage:'guard-rpc'});
+  await vi.advanceTimersByTimeAsync(3200);expect(links[1]!.progress()).toEqual({attempt:2,stage:'guard-rpc'});
+  await vi.advanceTimersByTimeAsync(4000);await Promise.all(waits);
+  expect(events.map(event=>event.checkId)).toEqual([links[0]!.checkId,links[0]!.checkId]);
+ }finally{vi.useRealTimers();}
+});
+
+// The order found in review: the later check already has its decision and waits only for the machine.
+const HOST='host_poolserver';
+async function overlappingServer(){
+ vi.useFakeTimers();
+ const decisions:Array<(value:unknown)=>void>=[],lookups:Array<{resolve:(id:string|null)=>void;reject:(error:unknown)=>void}>=[];
+ let direct=true;
+ const read=serverGuardRead({
+  serverHost:()=>direct?Promise.resolve(HOST):new Promise((resolve,reject)=>{lookups.push({resolve,reject});}),
+  decision:()=>new Promise(resolve=>{decisions.push(resolve);}),
+ });
+ const check=createGuardNetworkCheck(read);
+ const settled=(work:Promise<unknown>)=>work.then(()=>'allowed',error=>error.code as string);
+ const turn=async()=>{for(let i=0;i<5;i++){await vi.advanceTimersByTimeAsync(0);await new Promise(resolve=>setImmediate(resolve));}};
+ vi.useRealTimers();vi.useFakeTimers({toFake:['setTimeout','clearTimeout','performance']});
+ const decide=(at:number,allowed=true)=>decisions[at]!({schema:'bb-vpn-guard/network-decision/2',hostId:HOST,allowed,reason:allowed?'connected':'manual_block'});
+ const older=settled(check('codex'));await turn();
+ await vi.advanceTimersByTimeAsync(1100);
+ const newer=settled(check('codex'));await turn();
+ expect(decisions).toHaveLength(2);
+ direct=false;
+ return {decide,lookups,older,newer,turn};
+}
+it('keeps a manual block against a later check that was already allowed and only confirms the machine',async()=>{
+ try{
+  const f=await overlappingServer();
+  f.decide(1);await f.turn();expect(f.lookups).toHaveLength(1);
+  f.decide(0,false);await f.turn();
+  f.lookups[0]!.resolve(HOST);
+  expect(await Promise.all([f.older,f.newer])).toEqual(['VPN_GUARD_BLOCKED','VPN_GUARD_BLOCKED']);
+ }finally{vi.useRealTimers();}
+});
+it.each([
+ ['disconnected',(lookup:{resolve:(id:string|null)=>void})=>lookup.resolve(null)],
+ ['replaced',(lookup:{resolve:(id:string|null)=>void})=>lookup.resolve('host_different')],
+ ['removed',(lookup:{reject:(error:unknown)=>void})=>lookup.reject(Object.assign(Error('gone'),{status:404}))],
+] as const)('refuses both checks once either finds the machine %s',async(_kind,lose)=>{
+ for(const first of [0,1]){
+  try{
+   const f=await overlappingServer();
+   // Separate confirmations: each check asks after its own decision.
+   f.decide(0);await f.turn();f.decide(1);await f.turn();expect(f.lookups).toHaveLength(2);
+   lose(f.lookups[first]! as never);await f.turn();
+   f.lookups[1-first]!.resolve(HOST);
+   expect(await Promise.all([f.older,f.newer])).toEqual(['VPN_GUARD_UNAVAILABLE','VPN_GUARD_UNAVAILABLE']);
+  }finally{vi.useRealTimers();}
+ }
 });
