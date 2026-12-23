@@ -1,3 +1,4 @@
+import { readInventory } from "./inventory.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -12,7 +13,6 @@ import {
   type Snapshot,
 } from "./policy.js";
 
-type Row = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 export interface Report extends Plan {
   config: { childMinDepth: number; childInactivityDays: number };
   dryRun: boolean;
@@ -70,28 +70,8 @@ export async function collect(
   signal?: AbortSignal,
   childRootId?: string,
 ): Promise<Snapshot[]> {
-  const rows = new Map<string, Row>();
   // Archived intermediaries still carry cascade edges to live descendants.
-  for (const archived of [false, true])
-    for (let offset = 0; ; offset += 100) {
-      signal?.throwIfAborted();
-      const page = await bb.sdk.threads.list({
-        archived,
-        includeHidden: true,
-        limit: 100,
-        offset,
-        signal,
-      });
-      for (const t of page) {
-        if (rows.has(t.id)) throw new Error("Duplicate thread in inventory; retry preview");
-        rows.set(t.id, t);
-      }
-      if (page.length < 100) break;
-      if (offset >= 100_000)
-        throw new Error(
-          "Thread inventory exceeds safety limit; no actions performed",
-        );
-    }
+  const { rows, changed } = await readInventory(bb, {}, signal);
   const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
     id: t.id,
     title: t.title,
@@ -105,53 +85,53 @@ export async function collect(
     pinnedAt: t.pinnedAt,
     workspace: "unknown",
     archived: t.archivedAt !== null,
-    busy: t.queuedWork !== "none" || t.hasPendingInteraction ||
+    busy: changed.has(t.id) || t.queuedWork !== "none" || t.hasPendingInteraction ||
       Object.values(t.activity).some((count) => count > 0),
   }));
   const statuses = new Map<string, Promise<Snapshot["workspace"]>>();
   async function probe(probes: Snapshot[]) {
-    const protection = await loadThreadProtectionMeta(bb, probes.map(t => t.id), signal);
-    await mapBatches(probes, async (snapshot) => {
+    // Archived threads only link live ones: no plan reads their state.
+    const live = probes.filter(t => !t.archived);
+    const protection = await loadThreadProtectionMeta(bb, live.map(t => t.id), signal);
+    await mapBatches(live, async (snapshot) => {
       signal?.throwIfAborted();
       const t = rows.get(snapshot.id)!;
       let at = t.latestAttentionAt;
       let workspace: Snapshot["workspace"] = "clean";
-      if (t.archivedAt === null) {
-        // Child completions may not advance latestAttentionAt. Read actual turn
-        // events as well; reads and metadata edits are excluded from activity.
-        try {
-          const events = await bb.sdk.threads.events.list({
-            threadId: t.id,
-            order: "desc",
-            limit: "1",
-            types: ["turn/started", "turn/completed", "turn/input/accepted"],
-            signal,
-          });
-          if (events.length) at = Math.max(at, events[0].createdAt);
-        } catch {
-          at = NaN;
-        } // Unknown activity protects the tree.
-        if (t.environmentId) {
-          let status = statuses.get(t.environmentId);
-          if (!status) {
-            status = bb.sdk.environments
-              .status({ environmentId: t.environmentId, signal })
-              .then((result) => {
-                if (result.outcome === "available")
-                  return result.workspace.workingTree.hasUncommittedChanges
-                    ? ("dirty" as const)
-                    : ("clean" as const);
-                return result.outcome === "not_applicable" &&
-                  t.environmentIsWorktree === false
-                  ? ("clean" as const)
-                  : ("unknown" as const);
-              })
-              .catch(() => "unknown" as const);
-            statuses.set(t.environmentId, status);
-          }
-          workspace = await status;
-        } else if (t.environmentIsWorktree) workspace = "unknown";
-      }
+      // Child completions may not advance latestAttentionAt. Read actual turn
+      // events as well; reads and metadata edits are excluded from activity.
+      try {
+        const events = await bb.sdk.threads.events.list({
+          threadId: t.id,
+          order: "desc",
+          limit: "1",
+          types: ["turn/started", "turn/completed", "turn/input/accepted"],
+          signal,
+        });
+        if (events.length) at = Math.max(at, events[0].createdAt);
+      } catch {
+        at = NaN;
+      } // Unknown activity protects the tree.
+      if (t.environmentId) {
+        let status = statuses.get(t.environmentId);
+        if (!status) {
+          status = bb.sdk.environments
+            .status({ environmentId: t.environmentId, signal })
+            .then((result) => {
+              if (result.outcome === "available")
+                return result.workspace.workingTree.hasUncommittedChanges
+                  ? ("dirty" as const)
+                  : ("clean" as const);
+              return result.outcome === "not_applicable" &&
+                t.environmentIsWorktree === false
+                ? ("clean" as const)
+                : ("unknown" as const);
+            })
+            .catch(() => "unknown" as const);
+          statuses.set(t.environmentId, status);
+        }
+        workspace = await status;
+      } else if (t.environmentIsWorktree) workspace = "unknown";
       const meta = protection.get(t.id);
       snapshot.latestAttentionAt = at;
       snapshot.workspace = workspace;
@@ -384,30 +364,9 @@ export async function liveThreadProtection(
   bb: BbPluginApi,
   signal?: AbortSignal,
 ) {
-  const rows = new Map<
-    string,
-    {
-      id: string;
-      title: string | null;
-      titleFallback?: string | null;
-      pinnedAt: number | null;
-    }
-  >();
-  for (let offset = 0; ; offset += 100) {
-    signal?.throwIfAborted();
-    const page = await bb.sdk.threads.list({
-      archived: false,
-      includeHidden: true,
-      limit: 100,
-      offset,
-      signal,
-    });
-    for (const t of page)
-      if (t.archivedAt === null && t.deletedAt === null) rows.set(t.id, t);
-    if (page.length < 100) break;
-    if (offset >= 100_000)
-      throw new Error("Thread inventory exceeds safety limit");
-  }
+  const { rows } = await readInventory(bb, { archived: false }, signal);
+  for (const t of rows.values())
+    if (t.archivedAt !== null || t.deletedAt !== null) rows.delete(t.id);
   const permanent = await permanentIds(bb, [...rows.keys()], signal);
   return { rows, permanent };
 }

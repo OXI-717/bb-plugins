@@ -7,6 +7,7 @@ import {
   permanentIds,
   recordThreadUnarchived,
 } from "./permanent.js";
+import { INVENTORY_PAGE } from "./inventory.js";
 
 function host() {
   const rows = [
@@ -59,6 +60,18 @@ it("partial migration is retryable and must complete before archive can start", 
     await migratePermanentThreads(h.bb, ["thr_kept"]);
     expect(h.values.get("thr_kept")?.permanent).toBe(true);
   } finally { await h.harness.lifecycle.dispose(); }
+});
+it("migrates every live thread even if another one is archived while the list is read", async () => {
+  const h = host();
+  const rows = Array.from({length: INVENTORY_PAGE + 1}, (_, index) =>
+    makeThreadResponse({id: `thr_${index}`, title: "📌 old"}));
+  h.bb.sdk.threads.list = (async ({offset = 0, limit = 0}: {offset?: number; limit?: number}) => {
+    const page = rows.filter(row => row.archivedAt === null).slice(offset, offset + limit);
+    rows[0] = makeThreadResponse({id: "thr_0", archivedAt: 1});
+    return page;
+  }) as unknown as typeof h.bb.sdk.threads.list;
+  await migratePermanentThreads(h.bb, []);
+  expect(rows.slice(1).filter(row => !h.values.get(row.id)?.permanent)).toEqual([]);
 });
 it("invalid permanent metadata fails closed", async () => {
   const h = host(); h.values.set("thr_upper", {permanent: "true"});

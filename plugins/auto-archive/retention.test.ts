@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdtemp,
   mkdir,
+  opendir,
   readdir,
   readFile,
   rm,
@@ -163,12 +165,12 @@ function makeHarness(
     server: { experimental_dataDir: options.dataDir },
     sdk: {
       threads: {
-        list: vi.fn(async ({ archived, offset = 0 }: { archived?: boolean; offset?: number }) => {
-          if (offset > 0) return [];
-          return [...rowMap.values()].filter((r) =>
-            archived ? r.archivedAt !== null : r.archivedAt === null,
-          );
-        }),
+        list: vi.fn(
+          async ({ archived, limit, offset }: { archived?: boolean; limit: number; offset: number }) =>
+            [...rowMap.values()]
+              .filter((r) => archived === undefined || archived === (r.archivedAt !== null))
+              .slice(offset, offset + limit),
+        ),
         get: vi.fn(async ({ threadId }: { threadId: string }) => {
           const count = (getCalls.get(threadId) ?? 0) + 1;
           getCalls.set(threadId, count);
@@ -335,6 +337,25 @@ describe("measureLocalThreadStorage limits", () => {
       "thr_flat",
     );
     expect(all.fileCount).toBe(201);
+  });
+
+  it("takes a directory that vanishes during the scan as a change, not as blocked", async () => {
+    const dataDir = await makeTempDir("aa-scan-vanish-");
+    const { dir } = await makeStorage(dataDir, "thr_busy");
+    await mkdir(path.join(dir, "other"));
+    // The scan opens the last listed directory first, the other one is waiting.
+    const listing = await opendir(dir);
+    const waiting = path.join(dir, (await listing.read())!.name);
+    await listing.close();
+    let checks = 0;
+    const signal = {
+      throwIfAborted: () => {
+        if (++checks === 2) rmSync(waiting, { recursive: true });
+      },
+    } as AbortSignal;
+    expect(
+      await measureLocalThreadStorage(path.join(dataDir, "thread-storage"), "thr_busy", signal),
+    ).toMatchObject({ newestMtimeMs: Infinity, blockedBy: undefined });
   });
 });
 
@@ -1028,5 +1049,132 @@ describe("active storage protection", () => {
     );
     expect(report.exportDelete.skipped["not-a-directory"]).toBe(1);
     expect(deleteCalls).toHaveLength(0);
+  });
+});
+
+describe("storage with restricted directories", () => {
+  const unused = async () => "unused" as const;
+  const archived = (id: string) =>
+    makeRow(id, { originPluginId: "workflows", archivedAt: NOW - 45 * DAY });
+  const isRoot = process.geteuid?.() === 0;
+
+  /** Restricts `dirs` while `run` works; `foreign` makes them look like another user's. */
+  async function withMode(
+    dirs: string[],
+    { mode, foreign = false }: { mode: number; foreign?: boolean },
+    run: () => Promise<void>,
+  ): Promise<void> {
+    const user = vi.spyOn(process, "geteuid");
+    if (foreign) user.mockReturnValue(process.geteuid!() + 1);
+    for (const dir of dirs) await chmod(dir, mode);
+    try {
+      await run();
+    } finally {
+      user.mockRestore();
+      for (const dir of dirs) if (existsSync(dir)) await chmod(dir, 0o755);
+    }
+  }
+
+  it("clears read-only directories of its own user", async () => {
+    const dataDir = await makeTempDir("aa-readonly-");
+    const { dir, file } = await makeStorage(dataDir, "thr_cache");
+    const state = path.dirname(file);
+    const nested = path.join(state, "module");
+    await mkdir(nested);
+    await writeFile(path.join(nested, "file"), "data");
+    await ageTree(dir, 60 * MINUTE);
+    const { bb } = makeHarness([archived("thr_cache")], { dataDir });
+    await withMode([state, nested], { mode: 0o555 }, async () => {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        { now: NOW, checkActiveUse: unused },
+      );
+      expect(report.errors).toEqual([]);
+      expect(report.fileCleanup).toMatchObject({ clearedCount: 1, notRemovable: [] });
+      expect(existsSync(dir)).toBe(false);
+    });
+  });
+
+  it.skipIf(isRoot)("keeps all files of a thread if some belong to another user", async () => {
+    const dataDir = await makeTempDir("aa-foreign-");
+    const { dir, file } = await makeStorage(dataDir, "thr_foreign");
+    const own = path.join(dir, "notes.txt");
+    await writeFile(own, "data");
+    await ageTree(dir, 60 * MINUTE);
+    const { bb } = makeHarness([archived("thr_foreign")], { dataDir });
+    await withMode([path.dirname(file)], { mode: 0o555, foreign: true }, async () => {
+      for (const dryRun of [true, false]) {
+        const report = await runRetention(
+          bb,
+          makeConfig({ enableArchivedFileCleanup: true }),
+          { now: NOW, dryRun, checkActiveUse: unused },
+        );
+        expect(report.errors).toEqual([]);
+        expect(report.fileCleanup).toMatchObject({
+          candidateCount: 0,
+          clearedCount: 0,
+          reclaimableBytes: 0,
+          skipped: { "not-removable": 1 },
+          notRemovable: [{ id: "thr_foreign", path: "state" }],
+        });
+      }
+      expect([existsSync(own), existsSync(file)]).toEqual([true, true]);
+    });
+  });
+
+  it("clears an empty directory of another user", async () => {
+    const dataDir = await makeTempDir("aa-foreign-empty-");
+    const { dir } = await makeStorage(dataDir, "thr_empty");
+    const empty = path.join(dir, "empty");
+    await mkdir(empty);
+    await ageTree(dir, 60 * MINUTE);
+    const { bb } = makeHarness([archived("thr_empty")], { dataDir });
+    await withMode([empty], { mode: 0o555, foreign: true }, async () => {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        { now: NOW, checkActiveUse: unused },
+      );
+      expect(report.fileCleanup).toMatchObject({ clearedCount: 1, notRemovable: [] });
+      expect(existsSync(dir)).toBe(false);
+    });
+  });
+
+  it.skipIf(isRoot)("reports an unreadable directory even if nothing else is left", async () => {
+    const dataDir = await makeTempDir("aa-unreadable-");
+    const { file } = await makeStorage(dataDir, "thr_closed");
+    const { bb } = makeHarness([archived("thr_closed")], { dataDir });
+    await withMode([path.dirname(file)], { mode: 0 }, async () => {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        { now: NOW, checkActiveUse: unused },
+      );
+      expect(report.errors).toEqual([]);
+      expect(report.fileCleanup.skipped).toMatchObject({ "not-removable": 1 });
+      expect(report.fileCleanup.notRemovable).toEqual([{ id: "thr_closed", path: "state" }]);
+    });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it.skipIf(isRoot)("does not delete a thread whose files cannot be removed", async () => {
+    const dataDir = await makeTempDir("aa-foreign-del-");
+    const exportDir = await makeTempDir("aa-foreign-del-out-");
+    const { file } = await makeStorage(dataDir, "thr_foreign");
+    const { bb, deleteCalls } = makeHarness([archived("thr_foreign")], { dataDir });
+    await withMode([path.dirname(file)], { mode: 0o555, foreign: true }, async () => {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableAutomatedExportDelete: true, exportDir }),
+        { now: NOW, checkActiveUse: unused },
+      );
+      expect(report.exportDelete).toMatchObject({
+        exportedCount: 0,
+        deletedCount: 0,
+        skipped: { "not-removable": 1 },
+      });
+      expect(deleteCalls).toHaveLength(0);
+    });
   });
 });
