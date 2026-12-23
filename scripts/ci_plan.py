@@ -40,13 +40,23 @@ TAG_VERSION = re.compile(r'([a-z0-9-]+)/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1
 KNOWN_PLUGINS = set(PLUGINS) | {'oxi-op', 'auto-archive', 'oxi-thread-list', 'oxi-provider-icons'}
 SMOKE_PLUGINS = sorted(p.parent.parent.name for p in
                        (Path(__file__).resolve().parents[1] / 'plugins').glob('*/preview/smoke.json'))
+UI_SMOKE_WORKFLOWS = {'.github/workflows/ci-extended.yml'}
 GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
-            'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts', 'remote-evidence.ts'}
-POOL_UI = {'reset-credit-status.ts', 'src/native-quota-wire.ts'}
+            'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts',
+            'remote-evidence.ts', 'passive-state.ts', 'vpn-evidence.ts'}
+POOL_UI = {'reset-credit-status.ts', 'src/account-policy.ts', 'src/balancer.ts',
+           'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
+           'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
+           'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
+           'src/native-management-wire.ts', 'src/native-probe-wire.ts',
+           'src/codex-reset-wire.ts', 'src/subscription-wire.ts', 'src/pool-update-wire.ts',
+           'src/agy-wire.ts'}
+CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
 
 
-def smoke_plugins(paths):
-    if any(p.startswith('scripts/ui-smoke/') for p in paths):
+def smoke_plugins(paths, version_paths=()):
+    version_set = set(version_paths)
+    if any(p.startswith('scripts/ui-smoke/') or p in UI_SMOKE_WORKFLOWS for p in paths):
         return SMOKE_PLUGINS
     selected = set()
     for path in paths:
@@ -54,11 +64,17 @@ def smoke_plugins(paths):
         plugin, _, file = rest.partition('/')
         if root != 'plugins' or plugin not in SMOKE_PLUGINS:
             continue
-        pool_ui = file in POOL_UI or (
-            file.startswith('ui/') and file.endswith('.ts') and not file.endswith('.test.ts'))
-        if (file.startswith(('preview/', 'app/')) or file.endswith('.css')
-                or (file.endswith('.tsx') and not file.endswith('.test.tsx'))
+        is_test = file.endswith(('.test.ts', '.test.tsx'))
+        pool_ui = file in POOL_UI or (file.startswith('ui/') and file.endswith('.ts') and not is_test)
+        catalog_ui = file in CATALOG_UI or (file.startswith(('components/', 'lib/')) and file.endswith('.ts') and not is_test)
+        dep_change = file in ('package.json', 'package-lock.json') and path not in version_set
+        build_config = (file in ('tsconfig.json', 'components.json')
+                        or bool(re.fullmatch(r'(?:tsconfig|tailwind\.config|postcss\.config)\.[^/]+', file)))
+        if (file.startswith(('preview/', 'app/', 'playwright')) or file.endswith('.css')
+                or (file.endswith('.tsx') and not is_test)
+                or dep_change or build_config
                 or (plugin == 'account-pool-balanced' and pool_ui)
+                or (plugin == 'automation-catalog' and catalog_ui)
                 or (plugin == 'vpn-guard' and file in GUARD_UI)):
             selected.add(plugin)
     return sorted(selected)
@@ -156,7 +172,7 @@ def plan(paths, full=False, version_paths=()):
             'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
             'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'op_mac': op,
             'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
-            'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths)}
+            'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths, version_paths)}
 
 
 def changed_paths(base, head):
@@ -204,9 +220,15 @@ def tag_baseline(ref, head):
     return None
 
 
+def full_plan_with_ui():
+    result = plan([], full=True)
+    result['ui_smoke'] = SMOKE_PLUGINS
+    return result
+
+
 def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
     result = range_plan(event, ref, head, pr_base, push_before, dispatch_full)
-    if event != 'pull_request':
+    if event == 'push' and ref == 'refs/heads/main':
         result['ui_smoke'] = SMOKE_PLUGINS
     return result
 
@@ -217,12 +239,12 @@ def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
         base = head + '^1'
         paths = linear_diff(base, head)
         if paths is None:
-            return plan([], full=True)
+            return full_plan_with_ui()
     elif event == 'push' and ref == 'refs/heads/main':
         base = push_before
         paths = linear_diff(base, head)
         if paths is None:
-            return plan([], full=True)
+            return full_plan_with_ui()
     elif event == 'pull_request':
         if not pr_base:
             raise SystemExit('Missing pull request base')
@@ -232,9 +254,9 @@ def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
         base = tag_baseline(ref, head)
         paths = linear_diff(base, head)
         if paths is None:
-            return plan([], full=True)
+            return full_plan_with_ui()
     else:
-        return plan([], full=True)
+        return full_plan_with_ui()
 
     versions = coherent_version_paths(paths, base, head, KNOWN_PLUGINS)
     full = bool(metadata_paths(paths)) and not scoped_release(paths, versions)
