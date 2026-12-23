@@ -2,6 +2,8 @@ import { isUtf8 } from 'node:buffer';
 import { frameJson } from './codex-frame-json.js';
 
 const MiB = 1024 * 1024;
+const MIME_PREFIX_BYTES = MiB;
+const MIME_WAIT_MS = 4_000;
 export const prefixLimit = (requestBytes = 0) => Math.min(16 * MiB, Math.max(4 * MiB, 4 * requestBytes));
 export type CodexSseOverload = 'server_is_overloaded' | 'service_unavailable_error';
 const hasKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
@@ -103,6 +105,7 @@ const isOutput = (type: unknown) => typeof type === 'string' &&
 
 type StopReason = 'byte_limit' | 'deadline' | 'output' | 'unknown_frame' | 'missing_terminal' | 'canceled';
 type Options = {
+  inferEventStream?: boolean;
   maxWaitMs?: number; requestBytes?: number; signal?: AbortSignal;
   onJsonCompleted?: () => void;
   onOverload?: (code: CodexSseOverload) => void;
@@ -110,17 +113,32 @@ type Options = {
   onEvent?: (event: 'output' | 'error' | 'response.failed' | 'response.completed') => void;
 };
 type Kind = 'metadata' | 'output' | 'stop' | 'done' | 'comment' | 'response.completed' | 'response.failed' | 'error';
-type Frame = { kind: Kind; sequence?:number; responseId?:string; generated?:boolean; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean };
+type Frame = { kind: Kind; opening?: boolean; sequence?:number; responseId?:string; generated?:boolean; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean };
 const stop: Frame = {kind:'stop'};
 const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 
-function classify(event: string | undefined, data: Uint8Array): Frame {
+// A replay-safe frame is not necessarily a Responses stream opener, and
+// server-side tool configurations may be legitimate even when replay is unsafe.
+function isResponsesOpening(event:string|undefined, value:unknown):boolean {
+  if (!record(value) || (event !== undefined && event !== value.type) ||
+      !Number.isSafeInteger(value.sequence_number) || Number(value.sequence_number)<0 ||
+      !Object.keys(value).every(key=>['type','response','sequence_number'].includes(key))) return false;
+  const r=value.response;
+  if (!record(r) || r.object!=='response' || typeof r.id!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(r.id) ||
+      !Array.isArray(r.output) || r.output.length!==0 || r.error!=null || r.completed_at!=null ||
+      r.incomplete_details!=null) return false;
+  return (value.type==='response.created' && (r.status==='in_progress' || r.status==='queued')) ||
+    (value.type==='response.in_progress' && r.status==='in_progress') ||
+    (value.type==='response.queued' && r.status==='queued');
+}
+
+function classify(event: string | undefined, data: Uint8Array, checkOpening:boolean): Frame {
   if (data.length === 6 && decoder.decode(data) === '[DONE]' && !event) return {kind:'done'};
   const value = frameJson(data) as Record<string,unknown>;
   const generated=hasOutput(value);
   const parsed=classifyEnvelope(event,value);
   const id=record(value?.response)?value.response.id:value?.response_id;
-  return {...parsed, generated, sequence:value?.sequence_number as number|undefined,
+  return {...parsed, opening:checkOpening && !generated && isResponsesOpening(event,value), generated, sequence:value?.sequence_number as number|undefined,
     responseId:typeof id==='string'?id:undefined,
     unsafe:parsed.unsafe || generated || id!==undefined && typeof id!=='string'};
 }
@@ -160,7 +178,7 @@ function classifyEnvelope(event:string|undefined,value:Record<string,unknown>):F
 
 // The common single data line aliases the wire buffer. Multiline data gets
 // one bounded copy, without allocating an array of lines.
-function parseFrame(bytes: Uint8Array): Frame {
+function parseFrame(bytes: Uint8Array, checkOpening:boolean): Frame {
   if (!isUtf8(bytes)) return stop;
   let event: string | undefined, data: Uint8Array | undefined, joined: Uint8Array | undefined;
   for (let i=0; i<bytes.length;) {
@@ -185,16 +203,22 @@ function parseFrame(bytes: Uint8Array): Frame {
       }
     } else return stop;
   }
-  return data ? classify(event,data) : event === undefined ? {kind:'comment'} : stop;
+  return data ? classify(event,data,checkOpening) : event === undefined ? {kind:'comment'} : stop;
 }
 
 export async function inspectCodexSse(response: Response, options: Options = {}): Promise<{
-  response: Response; overload: CodexSseOverload | null; reason?: StopReason;
+  response: Response; overload: CodexSseOverload | null; reason?: StopReason; eventStream?: boolean;
 }> {
   if (response.status !== 200 || !response.body) return {response, overload:null};
   const reader = response.body.getReader();
   const limit = prefixLimit(options.requestBytes);
-  const deadline = performance.now() + (options.maxWaitMs ?? 300);
+  const started = performance.now();
+  const wait = options.maxWaitMs ?? 300;
+  const infer = options.inferEventStream && !response.headers.has('content-type');
+  let mimeOnly = false;
+  const mimeDeadline = started + MIME_WAIT_MS;
+  const deadline = started + wait;
+  let eventStream: boolean | undefined;
   let state: 'PRE_OUTPUT' | 'RETRY_ALLOWED' | 'COMMITTED' | 'CANCELED' = 'PRE_OUTPUT';
   let reason: StopReason | undefined, overload: CodexSseOverload | null = null;
   let observed = false, output = false, reported=false;
@@ -257,10 +281,15 @@ export async function inspectCodexSse(response: Response, options: Options = {})
     // but wait for clean EOF before crediting a complete, unambiguous document.
     if (!format) {
       const first=chunk.find(byte=>byte!==32 && byte!==9 && byte!==10 && byte!==13);
-      if (first!==undefined) format=first===123 ? 'json' : 'sse';
+      if (first!==undefined) {
+        format=first===123 ? 'json' : 'sse';
+        // Only a comment, event or data line can open the supported SSE dialect.
+        if (infer && ![58,101,100].includes(first)) eventStream=false;
+      }
     }
     if (format==='oversized') return;
     if (format==='json') {
+      eventStream=false;
       commit('unknown_frame');
       if (chunk.length<=limit-size) append(chunk);
       else { format='oversized'; buffer=new Uint8Array(0); }
@@ -281,16 +310,26 @@ export async function inspectCodexSse(response: Response, options: Options = {})
         const blank=length===0 || length===1 && (skipping ? chunk[from] : buffer[line])===13;
         if (blank) {
           if (!skipping && line>frame) {
-            try { handle(parseFrame(buffer.subarray(frame,line))); } catch { commit('unknown_frame'); }
+            const checkOpening=!!infer && peek && eventStream===undefined && size<=MIME_PREFIX_BYTES;
+            try {
+              const parsed=parseFrame(buffer.subarray(frame,line),checkOpening);
+              if (checkOpening && parsed.kind!=='comment')
+                eventStream=parsed.opening===true && performance.now()<mimeDeadline;
+              handle(parsed);
+            } catch {
+              if (checkOpening) eventStream=false;
+              commit('unknown_frame');
+            }
           }
           skipping=false;
           if (!peek) size=0;
           frame=size;
-        } else if (peek && buffer[line]===101) {
+        } else if (peek && !mimeOnly && buffer[line]===101) {
           const name=length<=128 && isUtf8(buffer.subarray(line,size-1)) ? decoder.decode(buffer.subarray(line,size-1)).replace(/\r$/,'').replace(/^event: ?/,'') : '';
           if (!preludeEvents.has(name) && name!=='response.completed') handle({kind:isOutput(name)?'output':'stop'});
         }
         line=size;
+        if (peek && mimeOnly && (eventStream!==undefined || performance.now()>=mimeDeadline)) return;
       }
       from=end;
     }
@@ -298,20 +337,44 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   let pending: ReturnType<typeof reader.read> | undefined;
   let ended=false, overflow: Uint8Array | undefined;
   let wake: (()=>void) | undefined;
-  const expire=()=>wake?.();
-  const timer=setTimeout(expire,Math.max(0,deadline-performance.now()));
+  let expired=false;
+  const expire=()=>{expired=true;wake?.();};
+  let timer=setTimeout(expire,Math.max(0,deadline-performance.now()));
   options.signal?.addEventListener('abort',expire,{once:true});
   try {
     const inspecting=()=>state==='PRE_OUTPUT'||state==='RETRY_ALLOWED';
-    while (inspecting() && performance.now()<deadline && !options.signal?.aborted && size<limit) {
-      pending=reader.read();
+    while (!options.signal?.aborted) {
+      if (!mimeOnly && (!inspecting() || size>=limit)) break;
+      if (!mimeOnly && (expired || performance.now()>=deadline)) {
+        // Never extend replay. A partial first event can still prove its MIME
+        // within the independent bound, reusing any outstanding read.
+        commit('deadline');
+        if (!infer || eventStream!==undefined || size>=MIME_PREFIX_BYTES || performance.now()>=mimeDeadline) break;
+        mimeOnly=true;
+        expired=false;
+        clearTimeout(timer);
+        timer=setTimeout(expire,Math.max(0,mimeDeadline-performance.now()));
+      }
+      if (mimeOnly && (expired || eventStream!==undefined || size>=MIME_PREFIX_BYTES || performance.now()>=mimeDeadline)) break;
+      pending??=reader.read();
       const chunk=await new Promise<ReadableStreamReadResult<Uint8Array>|null>((resolve,reject)=>{
         wake=()=>resolve(null);
         pending!.then(resolve,reject);
       });
-      if (!chunk) break;
+      if (!chunk) continue; // timeout or abort; re-evaluate without starting a second read
       pending=undefined;
       if (chunk.done) { ended=true; break; }
+      if (mimeOnly) {
+        // Stop at the first event even if the transport coalesced the tail.
+        const before=size;
+        scan(chunk.value.subarray(0,MIME_PREFIX_BYTES-before),true);
+        const consumed=size-before;
+        if (consumed<chunk.value.length) {
+          overflow=chunk.value.subarray(consumed);
+          break;
+        }
+        continue;
+      }
       if (chunk.value.length>limit-size) { overflow=chunk.value; commit('byte_limit'); break; }
       scan(chunk.value,true);
     }
@@ -328,7 +391,7 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   // Continue observing after commitment. Release the large prefix as soon
   // as the consumer takes it, retaining only an unfinished frame.
   if (format==='json') frame=0;
-  else if (size-frame>64*1024) { skipping=true; frame=line=size; }
+  else if (!mimeOnly && size-frame>64*1024) { skipping=true; frame=line=size; }
   buffer=buffer.slice(frame,size);
   line-=frame; size-=frame; frame=0;
   const body=new ReadableStream<Uint8Array>({
@@ -357,7 +420,8 @@ export async function inspectCodexSse(response: Response, options: Options = {})
       try { await reader.cancel(why); } finally { reader.releaseLock(); }
     },
   },{highWaterMark:0});
-  return {response:new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),overload,reason};
+  return {response:new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),overload,reason,
+    eventStream:eventStream===true && !options.signal?.aborted};
 }
 /** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
 export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false, sameRoute = false): boolean {
