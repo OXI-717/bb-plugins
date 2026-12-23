@@ -135,23 +135,24 @@ class PlanTests(unittest.TestCase):
         with patch.object(ci_plan, 'linear_diff', return_value=[POOL + 'src/server.ts']), \
              patch.object(ci_plan, 'tag_baseline', return_value='refs/tags/account-pool-balanced/v0.0.1'), \
              patch.object(ci_plan, 'coherent_version_paths', return_value=set()):
-            # Pure server push to main and release tag must NOT run browser/WebKit smoke.
-            self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', 'base')['ui_smoke'], [])
+            # Main push always retains full browser/WebKit smoke across all registered previews.
+            self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', 'base')['ui_smoke'], SMOKE_PLUGINS)
+            # Proven server-only release tag skips browser/WebKit smoke for fast hotfix delivery.
             self.assertEqual(event_plan('push', 'refs/tags/account-pool-balanced/v0.0.2', 'HEAD', '', '')['ui_smoke'], [])
-            # Partial manual dispatch on server diff skips browser smoke; full manual dispatch runs all previews.
-            self.assertEqual(event_plan('workflow_dispatch', 'refs/heads/main', 'HEAD', '', '', dispatch_full=False)['ui_smoke'], [])
+            # Manual full dispatch always runs all previews.
             self.assertEqual(event_plan('workflow_dispatch', 'refs/heads/main', 'HEAD', '', '', dispatch_full=True)['ui_smoke'], SMOKE_PLUGINS)
 
         with patch.object(ci_plan, 'linear_diff', return_value=[POOL + 'app.tsx']), \
              patch.object(ci_plan, 'tag_baseline', return_value='refs/tags/account-pool-balanced/v0.0.1'), \
              patch.object(ci_plan, 'coherent_version_paths', return_value=set()):
-            # UI change on main push or release tag runs browser smoke for only that plugin.
-            self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', 'base')['ui_smoke'], ['account-pool-balanced'])
+            # UI change on main push keeps full browser smoke; release tag runs browser smoke for affected plugin.
+            self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', 'base')['ui_smoke'], SMOKE_PLUGINS)
             self.assertEqual(event_plan('push', 'refs/tags/account-pool-balanced/v0.0.2', 'HEAD', '', '')['ui_smoke'], ['account-pool-balanced'])
 
         with patch.object(ci_plan, 'linear_diff', return_value=None):
-            # Missing or non-linear baseline fails closed to all browser previews.
+            # Missing tag baseline or non-linear push fails closed to all browser previews.
             self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', '0' * 40)['ui_smoke'], SMOKE_PLUGINS)
+            self.assertEqual(event_plan('push', 'refs/tags/account-pool-balanced/v0.0.2', 'HEAD', '', '')['ui_smoke'], SMOKE_PLUGINS)
 
     def test_cursor_suite_is_independent_of_upgrade_rehearsal(self):
         self.assertFalse(plan(['plugins/account-pool-balanced/app.tsx']).get('cursor'))
@@ -693,19 +694,20 @@ class CliTests(unittest.TestCase):
             self.assertEqual(len(result['matrix']['include']), 4)
 
             main = 'refs/heads/main'
-            self.assertEqual(event('push', main, base)['ui_smoke'], [])
-            self.assertFalse(event('push', main, base)['cursor'])
+            main_push = event('push', main, base)
+            self.assertEqual(main_push['ui_smoke'], SMOKE_PLUGINS)
+            self.assertFalse(main_push['cursor'])
             result = event('push', main, '0' * 40)
             self.assertEqual(len(active_rows(result)), len(PLUGINS) * 2)
-            self.assertIn('vpn-guard', result['ui_smoke'])
-            self.assertIn('account-pool-balanced', result['ui_smoke'])
+            self.assertEqual(result['ui_smoke'], SMOKE_PLUGINS)
             self.assertTrue(result['cursor'])
             manual_full = event('workflow_dispatch', main, base)
             self.assertTrue(manual_full['cursor'])
-            self.assertIn('vpn-guard', manual_full['ui_smoke'])
-            self.assertIn('account-pool-balanced', manual_full['ui_smoke'])
-            self.assertEqual(event('workflow_dispatch', main, dispatch_full='false'),
-                             event('push', main, base))
+            self.assertEqual(manual_full['ui_smoke'], SMOKE_PLUGINS)
+            partial_dispatch = event('workflow_dispatch', main, dispatch_full='false')
+            self.assertEqual({k: v for k, v in partial_dispatch.items() if k != 'ui_smoke'},
+                             {k: v for k, v in main_push.items() if k != 'ui_smoke'})
+            self.assertEqual(partial_dispatch['ui_smoke'], [])
 
             before = git('rev-parse', 'HEAD')
             hub = root / POOL / 'src/hub.ts'
@@ -717,14 +719,17 @@ class CliTests(unittest.TestCase):
             self.assertEqual(active_rows(result), [
                 {'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'},
             ])
-            self.assertEqual(result['ui_smoke'], [])
+            self.assertEqual(result['ui_smoke'], SMOKE_PLUGINS)
             self.assertTrue(result['upgrade'])
             self.assertFalse(result['upgrade_mac'])
             self.assertFalse(result['cursor'])
             git('tag', 'account-pool-balanced/v0.0.3')
-            self.assertEqual(event('push', 'refs/tags/account-pool-balanced/v0.0.3'), result)
+            tag_result = event('push', 'refs/tags/account-pool-balanced/v0.0.3')
+            self.assertEqual({k: v for k, v in tag_result.items() if k != 'ui_smoke'},
+                             {k: v for k, v in result.items() if k != 'ui_smoke'})
+            self.assertEqual(tag_result['ui_smoke'], [])
 
-            # UI change on main push and release tag must deterministically select only that plugin's browser smoke.
+            # UI change on release tag selects affected plugin; main push keeps full browser smoke.
             before_ui = git('rev-parse', 'HEAD')
             ui_file = root / POOL / 'app.tsx'
             ui_file.write_text('// synthetic ui change\n')
@@ -732,7 +737,7 @@ class CliTests(unittest.TestCase):
             git('-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid',
                 'commit', '-qm', 'fixture pool ui')
             ui_push = event('push', main, before_ui)
-            self.assertEqual(ui_push['ui_smoke'], ['account-pool-balanced'])
+            self.assertEqual(ui_push['ui_smoke'], SMOKE_PLUGINS)
             git('tag', 'account-pool-balanced/v0.0.4')
             ui_tag = event('push', 'refs/tags/account-pool-balanced/v0.0.4')
             self.assertEqual(ui_tag['ui_smoke'], ['account-pool-balanced'])

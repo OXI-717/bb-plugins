@@ -227,7 +227,10 @@ def full_plan_with_ui():
 
 
 def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
-    return range_plan(event, ref, head, pr_base, push_before, dispatch_full)
+    result = range_plan(event, ref, head, pr_base, push_before, dispatch_full)
+    if event == 'push' and ref == 'refs/heads/main':
+        result['ui_smoke'] = SMOKE_PLUGINS
+    return result
 
 
 def range_plan(event, ref, head, pr_base, push_before, dispatch_full):

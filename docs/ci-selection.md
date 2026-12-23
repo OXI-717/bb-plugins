@@ -37,27 +37,29 @@ manual request.
 ## Browser checks
 
 `ui-smoke` selects only registered previews whose UI, frontend, preview,
-Playwright or shared UI-contract inputs changed in the tested range (plus
-non-version dependency edits in their `package.json`/`package-lock.json`).
+Playwright, compiler/UI build config or shared UI-contract inputs (including
+transitive runtime UI dependencies) changed in the tested range, plus
+non-version dependency edits in their `package.json`/`package-lock.json`.
 Changes under `scripts/ui-smoke/` or `.github/workflows/ci-extended.yml`
 select all registered previews (`scripts/ui-smoke/` without selecting unrelated
 package suites).
 
 Pure backend/server hotfixes (such as `src/server.ts`, `src/codex-relay.ts`,
 `src/proxy-secrets.ts`, `src/browser-profiles.ts`, `src/browser-host.ts` and
-coherent version-only release bumps without UI edits) do not trigger `ui-smoke`
-on pull requests, linear pushes to `main` or tag pushes with a verified
-baseline — they run only the fast required gate (`plan`, `public-hygiene`,
+coherent version-only release bumps without UI edits) skip `ui-smoke` on pull
+requests and on verified server-only release tags (`*/v*` with a valid prior
+tag baseline) — running only the fast required gate (`plan`, `public-hygiene`,
 `secrets`, affected package `check`/unit/integration/build, auxiliary jobs,
 CodeQL and `release-gate`).
 
 When UI/preview/UI-contract files do change, a pull request runs Chromium for
-the affected previews, while a push to `main` or release tag runs both Chromium
-and WebKit for those affected previews. A manual `CI` dispatch, or a push/tag
-without a verified linear baseline, always runs all registered previews in
-Chromium and WebKit. CI calls only the browser matrix in Extended compatibility;
-the legacy jobs do not run on this call. The release gate requires success for
-every selected browser check. The separate Provider Icons tap test is unchanged.
+the affected previews, and a verified release tag runs both Chromium and WebKit
+for those affected previews. Every push to `main`, any release tag without a
+verified baseline, and any manual `CI` dispatch always runs all registered
+previews in Chromium and WebKit. CI calls only the browser matrix in Extended
+compatibility; the legacy jobs do not run on this call. The release gate
+requires success for every selected browser check. The separate Provider Icons
+tap test is unchanged.
 
 See the [preview runner](../scripts/ui-smoke/README.md) for local reproduction.
 
