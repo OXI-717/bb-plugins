@@ -215,14 +215,50 @@ class BBInventoryCoverageTests(unittest.TestCase):
 
     def test_unavailable_or_stale_source_is_fail_closed(self):
         stale = dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None)
-        failing = dict(lastSuccessAt=1000, staleAfterMs=60000, error='unreachable')
-        for tasks, sources in [([self.present], {'bb-main': stale}), ([self.present], {'bb-main': failing}),
+        stale_failing = dict(lastSuccessAt=-60000, staleAfterMs=60000, error='unreachable')
+        never_succeeded = dict(lastSuccessAt=None, staleAfterMs=60000, error='unreachable')
+        for tasks, sources in [([self.present], {'bb-main': stale}),
+                               ([self.present], {'bb-main': stale_failing}),
+                               ([self.present], {'bb-main': never_succeeded}),
                                ([self.present], {}), (None, self.sources)]:
             with self.subTest(tasks=tasks, sources=sources):
                 config = dict(self.config, bbInventoryCoversObserved=True)
                 findings = evaluate(config, self.inventories, sources, 1000, catalog_tasks=tasks)
                 self.assertEqual({f['kind'] for f in findings.values()}, {'coverage', 'unregistered'})
                 self.assertIn('bb-main', [f['identity'] for f in findings.values() if f['kind'] == 'coverage'])
+
+    def test_transient_source_error_within_stale_window_avoids_false_unregistered_wave(self):
+        config = dict(self.config, bbInventoryCoversObserved=True)
+        transient = {'bb-main': dict(lastSuccessAt=1000, staleAfterMs=60000, error='unreachable')}
+        findings = evaluate(config, self.inventories, transient, 1000, catalog_tasks=[self.present])
+        self.assertEqual({f['kind'] for f in findings.values()}, {'coverage'})
+        self.assertEqual([f['identity'] for f in findings.values()], ['bb-main'])
+        # A genuinely absent observed BB entry is still reported as unregistered.
+        absent_inv = {
+            'test-host': dict(
+                self.inventory,
+                observations=[
+                    dict(scheduler='bb', scope='project-example', unit='auto_example'),
+                    dict(scheduler='bb', scope='project-example', unit='auto_unknown'),
+                ],
+            )
+        }
+        mixed = evaluate(config, absent_inv, transient, 1000, catalog_tasks=[self.present])
+        self.assertEqual({f['kind'] for f in mixed.values()}, {'coverage', 'unregistered'})
+        self.assertEqual([f['identity'] for f in mixed.values() if f['kind'] == 'unregistered'],
+                         [identity('test-host', 'bb', 'project-example', 'auto_unknown')])
+        # Previously open BB cards stay unresolved during a transient coverage error.
+        held_result, held_state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertTrue(held_state['saved']['active'])
+        self.assertFalse(any(r['taskId'] == 'saved' and r['status'] == 'succeeded' for r in held_result['runs']))
+        # Source recovery emits only one recovery run (for the coverage card), not an event storm.
+        after_blip, state_during_blip = snapshot(config, findings, {}, 1000)
+        self.assertEqual(len(after_blip['runs']), 1)
+        recovered = evaluate(config, self.inventories, self.sources, 1005, catalog_tasks=[self.present])
+        self.assertEqual(recovered, {})
+        recovery_snap, state_after = snapshot(config, recovered, state_during_blip, 1005)
+        self.assertEqual([r['status'] for r in recovery_snap['runs']], ['succeeded'])
+        self.assertTrue(all(not entry['active'] for entry in state_after.values()))
 
     def test_registered_rows_keep_metadata_checks(self):
         row = dict(host='test-host', scheduler='bb', scope='project-example', unit='auto_example')
