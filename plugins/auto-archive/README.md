@@ -254,9 +254,9 @@ preview after an error. Disabling/reloading aborts work between API calls.
 
 The API lists threads in pages by offset, and other threads may be created,
 archived, pinned or deleted between two pages. The pages therefore overlap by
-one thread. If the next page does not start with it, the list has moved and is
-read again, up to three times, instead of skipping a thread. If that thread
-changed in between, it counts as busy.
+one thread. If the next page does not start with it or repeats another thread,
+the list has moved and is read again, up to three times, instead of skipping a
+thread. If the shared thread changed in between, it counts as busy.
 
 CLI results are JSON and previews are bounded; summary counts describe the
 full plan, while detailed lists may be truncated. `bb plugin logs auto-archive`

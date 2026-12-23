@@ -54,6 +54,7 @@ describe("readInventory", () => {
     ["created", 2, (rows) => rows.unshift(row("new"))],
     ["removed", 2, (rows) => rows.splice(0, 1)],
     ["pinned and moves up", 2, (rows) => rows.unshift(...rows.splice(1200, 1))],
+    ["exchanged with an unread one", 2, (rows) => ([rows[0], rows[1200]] = [rows[1200], rows[0]])],
     ["archived, which moves nothing", 1, (rows) => (rows[0].archivedAt = 1)],
   ])("misses no thread when one is %s between two pages", async (_change, reads, change) => {
     const h = server(1800, (rows, request) => {

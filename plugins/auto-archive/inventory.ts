@@ -55,11 +55,15 @@ async function readOnce(
         }),
       signal,
     );
-    // Consecutive pages share a row. If it is not in its place, the list has
-    // moved: an unread thread may now be above it, where it was already read.
+    // Consecutive pages share exactly one row, the first of the next page. If
+    // it is not there or another row repeats, the list has moved: an unread
+    // thread may now be above, where it was already read. Only a thread that
+    // moves up while another leaves the list goes unnoticed, so every action
+    // checks its threads again.
     if (lastId !== undefined && page[0]?.id !== lastId) return null;
-    for (const row of page) {
+    for (const [index, row] of page.entries()) {
       const seen = rows.get(row.id);
+      if (seen && index > 0) return null;
       if (seen && !isDeepStrictEqual(seen, row)) changed.add(row.id);
       rows.set(row.id, row);
     }
