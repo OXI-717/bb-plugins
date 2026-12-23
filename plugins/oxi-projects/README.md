@@ -148,7 +148,25 @@ is not used to bypass an authorization failure.
 
 In plugin settings, open **Machine marks**, enable marks and assign each enrolled machine a role (local computer, primary server or other) and an optional icon from the fixed palette. Roles are bound to BB host IDs; names may change. Unconfigured machines use the other-server mark; threads without a known machine are never classified as local. Settings retain absent host assignments and reject concurrent stale saves. Marks start disabled.
 
-The thread header shows its assigned machine. Select the glyph to inspect its label. Other plugins can read these assignments with the `machineMarksRead` RPC and render their own thread lists.
+The thread header shows its assigned machine. Select the glyph to inspect its label. Other plugins can read these assignments with the `machineMarksConfig` RPC, which returns only `{config, revision}` and does not depend on the machine roster, and render their own thread lists. Projects versions without that method answer with HTTP 404 and code `unknown_method`; only then fall back to `machineMarksRead`.
+
+The settings editor uses `machineMarksRead`, which also returns the enrolled machines. It fails when the roster cannot be read within five seconds; it never substitutes an empty or stale list. Each failure writes one plugin log warning:
+
+```text
+Machine roster read failed: category=own_timeout durationMs=5012 loopPauseMs=4870
+```
+
+| Category | Meaning |
+|---|---|
+| `own_timeout` | The five-second deadline of this read expired |
+| `transport_timeout` | The BB client or the socket timed out first |
+| `cancelled` | Something other than the deadline cancelled the request |
+| `http_<status>` | BB answered with an HTTP error |
+| `network` | The connection failed or was dropped |
+| `invalid_response` | The answer was not valid JSON or had an unexpected shape |
+| `unknown` | None of the above |
+
+`loopPauseMs` estimates the largest timer delay observed while waiting for the roster. A large value can indicate a local stall. Correlate this sample with transport timings before attributing a cause. An allowlisted `code`, such as `ECONNREFUSED`, is added when available. Upstream messages and response bodies are never logged or returned.
 
 ## Optional project extension
 

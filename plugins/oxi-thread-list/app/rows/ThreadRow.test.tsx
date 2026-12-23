@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDefaultStore } from "jotai";
 import { DndContext, useDraggable } from "@dnd-kit/core";
 import { CompactViewportOverrideProvider } from "@/components/ui/hooks/use-compact-viewport";
@@ -1937,9 +1937,102 @@ describe("native machine and health marks", () => {
     expect(callRpc).toHaveBeenCalledWith(
       expect.objectContaining({
         pluginId: "oxi-projects",
-        method: "machineMarksRead",
+        method: "machineMarksConfig",
       }),
     );
+  });
+
+  describe("Projects version compatibility", () => {
+    // The exact public shape BB's client throws for a non-2xx RPC response.
+    const httpError = (status: number, code: string | null) =>
+      Object.assign(new Error(`HTTP ${status}: Example`), {
+        name: "BbHttpError",
+        status,
+        code,
+        body: { ok: false, error: { code, message: "Example" } },
+      });
+    const response = (icon: string) => ({
+      config: { enabled: true, hosts: { [host.id]: { kind: "primary", icon } } },
+    });
+    const methods = (callRpc: ReturnType<typeof vi.fn>) =>
+      callRpc.mock.calls.map(([args]) => args.method);
+    const glyph = () =>
+      screen
+        .queryByRole("img", { name: "Основной сервер · Example" })
+        ?.querySelector("svg")
+        ?.getAttribute("data-machine-glyph");
+    const tick = async (ms: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+
+    it("reads marks from an older Projects and switches after its upgrade", async () => {
+      let upgraded = false;
+      const callRpc = vi.fn().mockImplementation(async ({ method }: { method: string }) => {
+        if (method === "machineMarksRead") return response("terminal");
+        if (!upgraded) throw httpError(404, "unknown_method");
+        return response("chip");
+      });
+      renderThreadRow({ thread: createThread({ host }), sdk: { plugins: { callRpc } } });
+      await tick(0);
+      expect(glyph()).toBe("terminal");
+      expect(methods(callRpc)).toEqual(["machineMarksConfig", "machineMarksRead"]);
+      upgraded = true;
+      await tick(60_000);
+      expect(glyph()).toBe("chip");
+      expect(methods(callRpc).slice(2)).toEqual(["machineMarksConfig"]);
+    });
+
+    it.each([
+      ["a handler failure", () => httpError(500, "handler_error")],
+      ["a missing plugin", () => httpError(404, "plugin_not_found")],
+      ["a starting plugin", () => httpError(503, "plugin_not_running")],
+      ["a 404 without a code", () => httpError(404, null)],
+      ["the code with another status", () => httpError(500, "unknown_method")],
+      ["the code only in the text", () => new Error("HTTP 404: unknown_method")],
+      ["a timeout", () => new DOMException("Timed out", "TimeoutError")],
+      ["a network failure", () => new TypeError("Failed to fetch")],
+    ])("keeps the last marks and never falls back after %s", async (_name, failure) => {
+      const callRpc = vi.fn()
+        .mockResolvedValueOnce(response("terminal"))
+        .mockImplementationOnce(async () => { throw failure(); })
+        .mockResolvedValueOnce(response("chip"));
+      renderThreadRow({ thread: createThread({ host }), sdk: { plugins: { callRpc } } });
+      await tick(0);
+      await tick(60_000);
+      expect(glyph()).toBe("terminal");
+      expect(methods(callRpc)).toEqual(["machineMarksConfig", "machineMarksConfig"]);
+      await tick(60_000);
+      expect(glyph()).toBe("chip");
+      expect(methods(callRpc)).not.toContain("machineMarksRead");
+    });
+
+    it("shares one deadline with the fallback and starts none after it", async () => {
+      const signals: AbortSignal[] = [];
+      let refuse: ((error: unknown) => void) | undefined;
+      const callRpc = vi.fn().mockImplementation(({ method, signal }: { method: string; signal: AbortSignal }) => {
+        signals.push(signal);
+        if (signals.length === 1) return Promise.reject(httpError(404, "unknown_method"));
+        return new Promise((_resolve, reject) => {
+          if (method === "machineMarksConfig") refuse = reject;
+        });
+      });
+      renderThreadRow({ thread: createThread({ host }), sdk: { plugins: { callRpc } } });
+      await tick(0);
+      expect(methods(callRpc)).toEqual(["machineMarksConfig", "machineMarksRead"]);
+      expect(signals[1]).toBe(signals[0]);
+      await tick(8000);
+      expect(signals[1]!.aborted).toBe(true);
+      await tick(52_000);
+      expect(callRpc).toHaveBeenCalledTimes(3);
+      await tick(8000);
+      await act(async () => { refuse!(httpError(404, "unknown_method")); });
+      expect(callRpc).toHaveBeenCalledTimes(3);
+    });
   });
 
   it.each(["reject", "abort", "late"])("keeps machine marks after %s until Projects explicitly clears them", async failure => {

@@ -17,6 +17,18 @@ it('shows roster failure as an error with retry, rather than no machines',async(
  rpc.call.mockRejectedValueOnce(Error('secret upstream'));render(<MachineMarksSettings/>);
  expect(await screen.findByRole('alert')).toHaveProperty('textContent',expect.stringContaining('Не удалось загрузить'));
  expect(screen.queryByText(/secret upstream/)).toBeNull();
+ expect(screen.queryByRole('button',{name:'Сохранить значки'})).toBeNull();
+ rpc.call.mockResolvedValueOnce(view());fireEvent.click(screen.getByRole('button',{name:'Загрузить настройки заново'}));
+ await screen.findByText('Example Mac');expect(screen.queryByRole('alert')).toBeNull();
+ // The editor needs the roster and never settles for the lightweight read.
+ expect(rpc.call.mock.calls.map(([method])=>method)).toEqual(['machineMarksRead','machineMarksRead']);
+});
+it('keeps the loaded machines and draft when a reload loses the roster',async()=>{
+ rpc.call.mockResolvedValueOnce(view());render(<MachineMarksSettings/>);await screen.findByText('Example Mac');
+ fireEvent.change(screen.getByLabelText('Тип машины Example server'),{target:{value:'local'}});
+ rpc.call.mockRejectedValueOnce(Error('offline'));fireEvent.click(screen.getByRole('button',{name:'Загрузить настройки заново'}));
+ await screen.findByRole('alert');expect(screen.getByText('Example Mac')).toBeTruthy();
+ expect((screen.getByLabelText('Тип машины Example server') as HTMLSelectElement).value).toBe('local');
 });
 it('preserves unsaved selection and does not claim success when save conflicts',async()=>{
  rpc.call.mockResolvedValueOnce(view());render(<MachineMarksSettings/>);await screen.findByText('Example Mac');
