@@ -127,6 +127,14 @@ check includes a fresh Guard read, and another follows the response. A
 missing dispatcher or changed route fails closed. Guard, scope, credential
 and account checks also protect delivery after asynchronous work.
 
+Before and after each Guard decision, and for each assigned route, Pooler
+observes which machine the server runs on. It reads the name from the `host-id`
+file in the BB data directory, then the live machine record. BB's system configuration
+gives the same name but waits for every remote access provider, so Pooler asks
+it only until it has confirmed the name in the file. A disconnected machine gets
+no Guard permission. A removed machine, a name that changes during the lookup
+or an unusable file also closes assigned routes. No answer is cached.
+
 Each hub holds up to 32 entries including in-progress reads. Only complete
 HTTP 200 JSON catalogs with model metadata are reusable, for at most
 30 seconds from upstream dispatch. Transfer, validation and upstream Age

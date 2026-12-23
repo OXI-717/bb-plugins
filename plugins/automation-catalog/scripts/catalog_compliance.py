@@ -10,9 +10,17 @@ def identity(host, scheduler, scope, unit):
     return json.dumps([host, scheduler, scope, unit], separators=(',', ':'), ensure_ascii=True)
 
 
+def recent_source_snapshot(source, now):
+    if not isinstance(source, dict):
+        return False
+    last_success = source.get('lastSuccessAt')
+    stale_after = source.get('staleAfterMs')
+    return (type(last_success) in (int, float) and type(stale_after) in (int, float)
+            and 0 <= now - last_success <= stale_after)
+
+
 def fresh_source(source, now):
-    return (source is not None and not source.get('error') and source.get('lastSuccessAt') is not None
-            and 0 <= now - source['lastSuccessAt'] <= source['staleAfterMs'])
+    return recent_source_snapshot(source, now) and not source.get('error')
 
 
 def matches_exclusion(config, host, scheduler, scope, unit, *, transient):
@@ -54,15 +62,22 @@ def evaluate(config, inventories, sources, now, *, catalog_tasks=None):
     bb_present = set()
     if covers_observed or required_bb:
         source_id = config.get('bbInventorySource')
-        if catalog_tasks is None or not source_id or not fresh_source(sources.get(source_id), now):
+        source = sources.get(source_id) if source_id else None
+        is_fresh = fresh_source(source, now)
+        has_recent_snapshot = catalog_tasks is not None and recent_source_snapshot(source, now)
+        if catalog_tasks is None or not source_id or not is_fresh:
             if source_id:
                 add('coverage', source_id, 'Catalog source unavailable or stale')
-        else:
+        if source_id and has_recent_snapshot and (is_fresh or covers_observed):
             # Native IDs belong to the BB instance/project. Target-host metadata
             # can disappear or change while the schedule itself remains present.
+            # On a transient refresh error within staleAfterMs, keep using the
+            # last successful snapshot for bbInventoryCoversObserved while still
+            # holding one coverage finding open.
             bb_present = {(task.get('projectId'), task['id']) for task in catalog_tasks
                           if task.get('sourceId') == source_id and task.get('scheduler') == 'bb'
                           and task.get('missing') is False}
+        if source_id and catalog_tasks is not None and is_fresh:
             for row in required_bb:
                 if (row['scope'], row['unit']) not in bb_present:
                     add('missing-required', identity(row['host'], 'bb', row['scope'], row['unit']),
