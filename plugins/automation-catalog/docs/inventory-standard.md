@@ -39,7 +39,12 @@ The comparison publishes blocked cards through existing `catalog_publish`.
 Stable finding IDs allow the owner to revisit the same card. No raw commands,
 environment, journal messages or credentials are published. The initial event
 and bounded reminders appear in ordinary catalog history. `reminderMs` defaults
-to one day, `maxEventsPerCycle` defaults to 20. Unchanged findings retain the card
+to one day, `maxEventsPerCycle` defaults to 20, and `resolvedRetentionMs`
+defaults to 30 days (resolved cards older than this bound with no pending
+execution evidence are pruned from `audit-state.json` and omitted from
+`source.taskIds` so the snapshot stays within the 2,000-card ceiling, while
+their published run history remains in SQLite and a re-occurring finding reopens
+the same stable card ID). Unchanged findings retain the card
 without producing a new event on every poll. Dedup state advances only after
 publication acknowledgement. Unknown coverage never resolves old findings.
 Recovery is a new observation, not evidence that the underlying job executed.
