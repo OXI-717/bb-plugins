@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.151
+
+- Pooler now sets a missing `Content-Type` on verified Codex Responses event streams. This prevents gateways from defaulting to plain text and older relays from rejecting a successful stream with HTTP 502. Existing media types and retry rules are preserved.
+
 ## 0.4.149
 
 Standardized English marketplace overview, category/keywords metadata, and README cleanup (#476); includes OpenCode Go pooled session permission checks (#475), issued client key spend limits/rebinding (#472), draining-account cross-project admission switch (#471), 24 native Antigravity sessions with priority reserves (#469), and external Codex pool connection from settings (#468).
