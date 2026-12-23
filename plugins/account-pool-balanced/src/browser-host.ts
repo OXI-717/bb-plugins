@@ -6,7 +6,7 @@ import {access} from 'node:fs/promises';
 import {homedir,platform} from 'node:os';
 import path from 'node:path';
 import {providerSchema} from './contracts.js';
-import {openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo} from './browser-profiles.js';
+import {BrowserLaunchError,extractBrowserLaunchErrorCode,openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo} from './browser-profiles.js';
 import {readVpnEvidence} from './vpn-policy.js';
 
 const accountSchema=z.object({id:z.string().uuid(),provider:providerSchema,label:z.string().min(1).max(512),email:z.string().email().max(512).nullable()}).strict();
@@ -38,6 +38,37 @@ export interface BrowserRouterOptions {
  localOpen:(query:string,url?:string)=>Promise<unknown>;
  localList:()=>Promise<BrowserProfileInfo[]>;
 }
+function remoteOpenFailureMessage(error:unknown,context:{routed:boolean;signIn:boolean}):string{
+ const code=extractBrowserLaunchErrorCode(error);
+ switch(code){
+  case 'exit_geo_unavailable':
+   return context.routed
+    ? 'Account browser did not open: could not determine the exit IP timezone through the assigned proxy. Check proxy connectivity on the Mac and retry.'
+    : 'Account browser did not open: could not determine the exit IP timezone. Check VPN and network connectivity on the Mac and retry.';
+  case 'vpn_unverified':
+   return 'Account browser did not open: verified Mac VPN (verified_ipv4) is required. Check VPN on the Mac and retry.';
+  case 'helium_running':
+   return context.signIn
+    ? 'Sign-in browser did not open: Helium is already running without a live transport supervisor. Close Helium once on the Mac, then click sign-in again.'
+    : 'Account browser did not open: Helium is already running without a live transport supervisor. Close Helium once on the Mac and retry.';
+  case 'helium_missing':
+   return 'Account browser did not open: Helium browser is not installed on the selected Mac host.';
+  case 'proxy_required':
+   return 'Account browser did not open: an assigned account proxy is required for this routed account.';
+  case 'registry_missing':
+   return 'Account browser did not open: the retained Mac browser profile registry is missing.';
+  case 'unsupported_host_os':
+   return 'Account browser did not open: the selected browser host is not macOS.';
+  case 'profile_store_busy':
+   return 'Account browser did not open: the Mac browser profile store is busy. Retry shortly.';
+  case 'browser_exited':
+   return 'Account browser did not open: Helium exited during launch on the Mac. Retry or check Helium on the Mac.';
+  default:
+   return context.signIn
+    ? 'Remote sign-in browser did not confirm launch. Check the Mac before retrying. On first sign-in, close Helium once to prepare the new profile, then click sign-in again.'
+    : 'Remote account browser did not confirm launch. Check the Mac before retrying.';
+ }
+}
 export function createBrowserRouter(options:BrowserRouterOptions){
  const inventory=async()=>accountsSchema.parse((await options.accounts()).map(({id,provider,label,email})=>({id,provider,label,email})));
  async function target(id:string){
@@ -57,7 +88,7 @@ export function createBrowserRouter(options:BrowserRouterOptions){
    const input=openInput.parse({accounts:[...accounts,onboarding],...(options.routedAccountIds?{routedAccountIds:options.routedAccountIds()}:{}),accountId:onboarding.id,url});
    await target(id);
    try{return browserHostContract.open.output.parse(await options.callHost('open',input,id));}
-   catch{throw Error('Remote sign-in browser did not confirm launch. Check the Mac before retrying. On first sign-in, close Helium once to prepare the new profile, then click sign-in again.');}
+   catch(error){throw Error(remoteOpenFailureMessage(error,{routed:false,signIn:true}));}
   },
   async open(query:string,url?:string):Promise<{opened:true}>{
    const id=options.getHostId();
@@ -68,7 +99,7 @@ export function createBrowserRouter(options:BrowserRouterOptions){
    const input=openInput.parse({accounts,...(routedAccountIds?{routedAccountIds}:{}),accountId:account.id,...(url===undefined?{}:{url}),...(proxyUrl?{proxyUrl}:{})});
    await target(id);
    try{return browserHostContract.open.output.parse(await options.callHost('open',input,id));}
-   catch{throw Error('Remote account browser did not confirm launch. Check the Mac before retrying.');}
+   catch(error){throw Error(remoteOpenFailureMessage(error,{routed:Boolean(proxyUrl),signIn:false}));}
   },
   async list():Promise<BrowserProfileInfo[]>{
    const id=options.getHostId();if(id===null)return options.localList();
@@ -94,9 +125,9 @@ export function createMacBrowserHandlers(deps:{
  open:openAccountBrowser,list:listBrowserProfiles,
 }){
  async function local(){
-  if(deps.platform()!=='darwin')throw Error('Remote account browser requires the selected Mac host.');
+  if(deps.platform()!=='darwin')throw new BrowserLaunchError('unsupported_host_os','Remote account browser requires the selected Mac host.');
   const dir=deps.dataDir();
-  if(!await deps.registryExists(dir))throw Error('Retained Mac account browser registry is missing; prepare it before server migration.');
+  if(!await deps.registryExists(dir))throw new BrowserLaunchError('registry_missing','Retained Mac account browser registry is missing; prepare it before server migration.');
   return dir;
  }
  return {
@@ -104,7 +135,7 @@ export function createMacBrowserHandlers(deps:{
    signal?.throwIfAborted();
    const input=openInput.parse(raw);resolveAccount(input.accounts,input.accountId);
    const dataDir=await local();const evidence=await deps.readEvidence();
-   if(evidence.state!=='connected'||evidence.assurance!=='verified_ipv4')throw Error('Verified Mac VPN is required for the shared account browser.');
+   if(evidence.state!=='connected'||evidence.assurance!=='verified_ipv4')throw new BrowserLaunchError('vpn_unverified','Verified Mac VPN is required for the shared account browser.');
    signal?.throwIfAborted();
    await deps.open({accounts:input.accounts,routedAccountIds:input.routedAccountIds,query:input.accountId,url:input.url,proxyUrl:input.proxyUrl,dataDir,pluginId:'account-pool-balanced'});
    return {opened:true};

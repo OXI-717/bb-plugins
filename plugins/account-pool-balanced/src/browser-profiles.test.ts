@@ -4,6 +4,7 @@ import { execFile, spawn as spawnProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
+import net from "node:net";
 import dns from "node:dns";
 import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,11 @@ import {
   browserExecutableCandidates,
   browserProcessPattern,
   browserProcessUsesRoot,
+  BrowserLaunchError,
+  buildGeoProxyOptions,
+  createGeoFetcher,
+  DEFAULT_GEO_SOURCES,
+  extractBrowserLaunchErrorCode,
   listRunningHelium,
   ensureProfile,
   fetchExitGeo,
@@ -21,9 +27,11 @@ import {
   listBrowserProfiles,
   nextProfileDirectory,
   openAccountBrowser,
+  parseExitGeo,
   profileNameFor,
   resolveAccount,
   syncLocalStateProfiles,
+  type GeoAttemptDiagnostic,
 } from "./browser-profiles.js";
 import type { VpnEvidence } from "./vpn-evidence.js";
 
@@ -177,6 +185,183 @@ describe("fetchExitGeo", () => {
   }, 8000);
   it("returns null when the fetcher throws", async () => {
     expect(await fetchExitGeo(() => Promise.reject(new Error("offline")))).toBeNull();
+  });
+  it("parses nested ipwho.is timezone objects and rejects error payloads", () => {
+    expect(parseExitGeo({ success: true, timezone: { id: "Europe/Berlin" }, city: "Berlin", country_code: "DE", country: "Germany" })).toEqual({
+      timezone: "Europe/Berlin", city: "Berlin", country: "DE",
+    });
+    expect(parseExitGeo({ success: false, timezone: { id: "Europe/Berlin" } })).toBeNull();
+    expect(parseExitGeo({ error: true, timezone: "Europe/Berlin" })).toBeNull();
+    expect(parseExitGeo({ timezone: "Mars/Olympus_Mons" })).toBeNull();
+    expect(parseExitGeo({ timezone: { id: "../../etc/localtime" } })).toBeNull();
+  });
+  it("builds hardened ProxyAgent options with IPv4, no H2, clean URI and Basic token", () => {
+    const withAuth = buildGeoProxyOptions("http://user%40x:pass%3Asecret@proxy.example:18444/", 5500);
+    expect(withAuth.uri).toBe("http://proxy.example:18444/");
+    expect(withAuth.token).toBe(`Basic ${Buffer.from("user@x:pass:secret").toString("base64")}`);
+    expect(withAuth.allowH2).toBe(false);
+    expect(withAuth.connect).toEqual({ family: 4, timeout: 5500 });
+    expect(withAuth.proxyTls).toEqual({ family: 4, timeout: 5500 });
+    expect(withAuth.requestTls).toEqual({ family: 4, timeout: 5500 });
+    const userOnly = buildGeoProxyOptions("https://onlyuser@proxy.example:8443/");
+    expect(userOnly.uri).toBe("https://proxy.example:8443/");
+    expect(userOnly.token).toBe(`Basic ${Buffer.from("onlyuser:").toString("base64")}`);
+    const noAuth = buildGeoProxyOptions("http://proxy.example:3128/");
+    expect(noAuth.token).toBeUndefined();
+  });
+  it("falls back across geo sources on 429, 5xx, timeout, and invalid timezone while staying fail-closed", async () => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const server = createServer((req, res) => {
+      if (req.url === "/429") { res.writeHead(429); res.end("rate limited"); return; }
+      if (req.url === "/503") { res.writeHead(503); res.end("unavailable"); return; }
+      if (req.url === "/slow") {
+        const t = setTimeout(() => { res.end(JSON.stringify({ timezone: "UTC" })); }, 1500);
+        timers.add(t);
+        res.on("close", () => { clearTimeout(t); timers.delete(t); });
+        return;
+      }
+      if (req.url === "/bad-tz") { res.end(JSON.stringify({ timezone: "Not/A_Real_Zone" })); return; }
+      if (req.url === "/bad-json") { res.end("{not-json"); return; }
+      if (req.url === "/ok-ipwhois") {
+        res.end(JSON.stringify({ success: true, timezone: { id: "Europe/Warsaw" }, city: "Warsaw", country_code: "PL" }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const diagnostics: GeoAttemptDiagnostic[] = [];
+      const fetcher = createGeoFetcher(undefined, 250);
+      const geo = await fetchExitGeo(
+        fetcher,
+        [`${base}/429`, `${base}/503`, `${base}/slow`, `${base}/bad-tz`, `${base}/bad-json`, `${base}/ok-ipwhois`],
+        { routed: false, onDiagnostic: (entry) => diagnostics.push(entry) },
+      );
+      expect(geo).toEqual({ timezone: "Europe/Warsaw", city: "Warsaw", country: "PL" });
+      expect(diagnostics.map(d => d.outcome)).toEqual([
+        "http_429", "http_5xx", "timeout", "invalid_timezone", "invalid_json", "ok",
+      ]);
+      expect(diagnostics[0]?.httpStatus).toBe(429);
+      expect(diagnostics[1]?.httpStatus).toBe(503);
+      expect(diagnostics[5]?.httpStatus).toBe(200);
+      expect(diagnostics.every(d => d.source === "custom" && d.durationMs >= 0)).toBe(true);
+      expect(JSON.stringify(diagnostics)).not.toContain("127.0.0.1");
+      expect(JSON.stringify(diagnostics)).not.toContain(String(port));
+
+      // All failing/invalid sources must remain fail-closed (null).
+      const failedDiagnostics: GeoAttemptDiagnostic[] = [];
+      const failed = await fetchExitGeo(
+        fetcher,
+        [`${base}/429`, `${base}/503`, `${base}/bad-tz`],
+        { routed: false, onDiagnostic: (entry) => failedDiagnostics.push(entry) },
+      );
+      expect(failed).toBeNull();
+      expect(failedDiagnostics.map(d => d.outcome)).toEqual(["http_429", "http_5xx", "invalid_timezone"]);
+    } finally {
+      for (const t of timers) clearTimeout(t);
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+  it("routes geo fallback through authenticated HTTP CONNECT proxy and logs zero secrets on failure", async () => {
+    const origin = createServer((req, res) => {
+      if (req.url === "/primary") { res.writeHead(429); res.end("too many requests"); return; }
+      if (req.url === "/fallback") {
+        res.end(JSON.stringify({ timezone: "America/New_York", city: "New York", country_code: "US" }));
+        return;
+      }
+      res.writeHead(500); res.end();
+    });
+    await new Promise<void>(resolve => origin.listen(0, "127.0.0.1", resolve));
+    const originPort = (origin.address() as { port: number }).port;
+
+    const expectedAuth = `Basic ${Buffer.from("proxyuser:supersecretpass").toString("base64")}`;
+    let rejectWithStatus: number | null = null;
+    const connectAuthHeaders: (string | undefined)[] = [];
+    const connectTargets: string[] = [];
+    const proxy = createServer((_req, res) => { res.writeHead(405); res.end(); });
+    proxy.on("connect", (req, clientSocket, head) => {
+      connectAuthHeaders.push(req.headers["proxy-authorization"]);
+      connectTargets.push(req.url ?? "");
+      if (rejectWithStatus !== null) {
+        clientSocket.end(`HTTP/1.1 ${rejectWithStatus} Proxy Error\r\n\r\n`);
+        return;
+      }
+      if (req.headers["proxy-authorization"] !== expectedAuth) {
+        clientSocket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        return;
+      }
+      const [host, portStr] = (req.url ?? "").split(":");
+      const upstream = net.connect({ host: host!, port: Number(portStr), family: 4 }, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+    await new Promise<void>(resolve => proxy.listen(0, "127.0.0.1", resolve));
+    const proxyPort = (proxy.address() as { port: number }).port;
+    const proxyUrl = `http://proxyuser:supersecretpass@127.0.0.1:${proxyPort}/`;
+
+    try {
+      const diagnostics: GeoAttemptDiagnostic[] = [];
+      const fetcher = createGeoFetcher(proxyUrl, 2000);
+      const geo = await fetchExitGeo(
+        fetcher,
+        [`http://127.0.0.1:${originPort}/primary`, `http://127.0.0.1:${originPort}/fallback`],
+        { routed: true, onDiagnostic: (entry) => diagnostics.push(entry) },
+      );
+      expect(geo).toEqual({ timezone: "America/New_York", city: "New York", country: "US" });
+      expect(connectAuthHeaders).toEqual([expectedAuth, expectedAuth]);
+      expect(connectTargets).toEqual([`127.0.0.1:${originPort}`, `127.0.0.1:${originPort}`]);
+      expect(diagnostics.map(d => ({ outcome: d.outcome, routed: d.routed, httpStatus: d.httpStatus }))).toEqual([
+        { outcome: "http_429", routed: true, httpStatus: 429 },
+        { outcome: "ok", routed: true, httpStatus: 200 },
+      ]);
+
+      // Proxy 407 auth rejection is classified safely without leaking credentials or proxy host.
+      rejectWithStatus = 407;
+      const authDiag: GeoAttemptDiagnostic[] = [];
+      expect(await fetchExitGeo(fetcher, [`http://127.0.0.1:${originPort}/fallback`], {
+        routed: true,
+        onDiagnostic: (entry) => authDiag.push(entry),
+      })).toBeNull();
+      expect(authDiag[0]?.outcome).toBe("proxy_connect");
+      expect(authDiag[0]?.errorCode).toBe("PROXY_CONNECT_AUTH");
+      const serialized = JSON.stringify(authDiag);
+      expect(serialized).not.toContain("proxyuser");
+      expect(serialized).not.toContain("supersecretpass");
+      expect(serialized).not.toContain("127.0.0.1");
+      expect(serialized).not.toContain(String(proxyPort));
+    } finally {
+      proxy.closeAllConnections();
+      origin.closeAllConnections();
+      await Promise.all([
+        new Promise<void>(resolve => proxy.close(() => resolve())),
+        new Promise<void>(resolve => origin.close(() => resolve())),
+      ]);
+    }
+  });
+  it("tries all DEFAULT_GEO_SOURCES in order and uses fixed source labels", async () => {
+    const called: string[] = [];
+    const diagnostics: GeoAttemptDiagnostic[] = [];
+    const geo = await fetchExitGeo(
+      async (url) => {
+        called.push(url);
+        if (url === DEFAULT_GEO_SOURCES[2]!.url) return { timezone: "Asia/Tokyo", city: "Tokyo", country_code: "JP" };
+        return null;
+      },
+      undefined,
+      { routed: true, onDiagnostic: (entry) => diagnostics.push(entry) },
+    );
+    expect(geo).toEqual({ timezone: "Asia/Tokyo", city: "Tokyo", country: "JP" });
+    expect(called).toEqual(DEFAULT_GEO_SOURCES.slice(0, 3).map(s => s.url));
+    expect(diagnostics.map(d => d.source)).toEqual(["ipinfo", "ipwhois", "geojs"]);
+    expect(diagnostics.map(d => d.outcome)).toEqual(["invalid_timezone", "invalid_timezone", "ok"]);
   });
 });
 
@@ -417,15 +602,48 @@ describe("openAccountBrowser", () => {
   });
   it("fails closed when the exit timezone is unknown for a guarded account", async () => {
     const box = await sandbox();
-    await expect(
-      openAccountBrowser({
-        ...baseOptions(box),
-        query: "a@example.test",
-        readVpn: verifiedVpn,
-        fetcher: () => Promise.resolve(null),
-        spawnImpl: fakeSpawn().spawnImpl,
-      }),
-    ).rejects.toThrow(/timezone/);
+    const logs: string[] = [];
+    const err = await openAccountBrowser({
+      ...baseOptions(box),
+      query: "a@example.test",
+      proxyUrl: "http://secretuser:secretpass@proxy.example:18444/",
+      readVpn: verifiedVpn,
+      fetcher: () => Promise.resolve(null),
+      logGeo: (line) => logs.push(line),
+      spawnImpl: fakeSpawn().spawnImpl,
+    }).catch(e => e as Error);
+    if (!(err instanceof Error)) throw Error("Expected browser failure");
+    expect(err).toBeInstanceOf(BrowserLaunchError);
+    expect(err.message).toMatch(/timezone/);
+    expect(extractBrowserLaunchErrorCode(err)).toBe("exit_geo_unavailable");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("[account-pool:browser-geo]");
+    expect(logs[0]).toContain('"routed":true');
+    expect(logs[0]).not.toContain("secretuser");
+    expect(logs[0]).not.toContain("secretpass");
+    expect(logs[0]).not.toContain("proxy.example");
+    expect(logs[0]).not.toContain("https://");
+  });
+  it("opens routed browser when primary geo fails and fallback geo succeeds", async () => {
+    const box = await sandbox();
+    const { spawnImpl, captured } = fakeSpawn();
+    const logs: string[] = [];
+    let calls = 0;
+    const result = await openAccountBrowser({
+      ...baseOptions(box),
+      query: "a@example.test",
+      proxyUrl: "http://secretuser:secretpass@proxy.example:18444/",
+      readVpn: verifiedVpn,
+      fetcher: async () => (++calls === 1 ? null : { success: true, timezone: { id: "Europe/Berlin" }, city: "Berlin", country_code: "DE" }),
+      logGeo: (line) => logs.push(line),
+      spawnImpl,
+    });
+    expect(result.timezone).toBe("Europe/Berlin");
+    expect(captured[0]?.env?.TZ).toBe("Europe/Berlin");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('"ok":true');
+    expect(logs[0]).not.toContain("secretpass");
+    expect(logs[0]).not.toContain("proxy.example");
   });
   it("refuses an isolated browser without a live supervisor", async () => {
     const box = await sandbox();

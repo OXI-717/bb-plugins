@@ -18,8 +18,9 @@ import { homedir, platform as currentPlatform, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify, isDeepStrictEqual } from "node:util";
 import { Agent, ProxyAgent, request as httpRequest } from "undici";
-import {parseProxyUrl} from "./proxy-secrets.js";
+import { parseProxyUrl } from "./proxy-secrets.js";
 import type { BrowserAccount } from "./browser-host.js";
+import { describeTransportError } from "./transport-diagnostics.js";
 import { readVpnEvidence } from "./vpn-policy.js";
 import type { VpnEvidence } from "./vpn-evidence.js";
 
@@ -42,9 +43,117 @@ const PROVIDER_TITLE: Readonly<Record<string, string>> = {
   grok: "Grok",
 };
 
-const DEFAULT_GEO_URL = "https://ipinfo.io/json";
+export interface GeoSource {
+  readonly id: string;
+  readonly url: string;
+}
+
+/** Verified HTTPS JSON geo providers returning an IANA timezone without API keys. */
+export const DEFAULT_GEO_SOURCES: readonly GeoSource[] = [
+  { id: "ipinfo", url: "https://ipinfo.io/json" },
+  { id: "ipwhois", url: "https://ipwho.is/" },
+  { id: "geojs", url: "https://get.geojs.io/v1/ip/geo.json" },
+  { id: "ipapi", url: "https://ipapi.co/json/" },
+];
 const GEO_URL_ENV = "POOL_BROWSER_GEO_URL";
 const GEO_MAX_BYTES = 65536;
+const DIRECT_GEO_TIMEOUT_MS = 4000;
+const PROXY_GEO_TIMEOUT_MS = 6000;
+
+export type BrowserLaunchErrorCode =
+  | "exit_geo_unavailable"
+  | "vpn_unverified"
+  | "helium_running"
+  | "helium_missing"
+  | "proxy_required"
+  | "registry_missing"
+  | "unsupported_host_os"
+  | "profile_store_busy"
+  | "browser_exited";
+
+const BROWSER_LAUNCH_ERROR_CODES: ReadonlySet<string> = new Set<BrowserLaunchErrorCode>([
+  "exit_geo_unavailable",
+  "vpn_unverified",
+  "helium_running",
+  "helium_missing",
+  "proxy_required",
+  "registry_missing",
+  "unsupported_host_os",
+  "profile_store_busy",
+  "browser_exited",
+]);
+
+/** Safe, bounded reason tag preserved across host RPC error serialization. */
+export class BrowserLaunchError extends Error {
+  readonly code: BrowserLaunchErrorCode;
+  constructor(code: BrowserLaunchErrorCode, message: string) {
+    super(`${message} [browser:${code}]`);
+    this.name = "BrowserLaunchError";
+    this.code = code;
+  }
+}
+
+/** Extract only an allowlisted launch failure code; never returns arbitrary text. */
+export function extractBrowserLaunchErrorCode(error: unknown): BrowserLaunchErrorCode | null {
+  if (error instanceof BrowserLaunchError) return error.code;
+  if (error !== null && typeof error === "object") {
+    const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+    if (typeof code === "string" && BROWSER_LAUNCH_ERROR_CODES.has(code)) {
+      return code as BrowserLaunchErrorCode;
+    }
+    const message = "message" in error ? (error as { message?: unknown }).message : undefined;
+    if (typeof message === "string") {
+      const match = /\[browser:([a-z_]{1,40})\]/.exec(message);
+      if (match?.[1] && BROWSER_LAUNCH_ERROR_CODES.has(match[1])) {
+        return match[1] as BrowserLaunchErrorCode;
+      }
+    }
+  }
+  return null;
+}
+
+export type GeoAttemptOutcome =
+  | "ok"
+  | "invalid_url"
+  | "http_429"
+  | "http_4xx"
+  | "http_5xx"
+  | "http_other"
+  | "timeout"
+  | "proxy_connect"
+  | "tls"
+  | "dns"
+  | "network"
+  | "body_too_large"
+  | "invalid_json"
+  | "invalid_timezone"
+  | "fetcher_error";
+
+/** Safe structured diagnostic for a single exit-geo attempt. Never holds URLs,
+ * proxy credentials, exit IPs, response bodies, or raw error messages. */
+export interface GeoAttemptDiagnostic {
+  readonly source: string;
+  readonly index: number;
+  readonly routed: boolean;
+  readonly durationMs: number;
+  readonly outcome: GeoAttemptOutcome;
+  readonly httpStatus?: number;
+  readonly errorCode?: string;
+}
+
+export interface FetchExitGeoOptions {
+  readonly routed?: boolean;
+  readonly onDiagnostic?: (entry: GeoAttemptDiagnostic) => void;
+}
+
+export interface GeoProxyAgentOptions {
+  readonly uri: string;
+  readonly token?: string;
+  readonly allowH2: false;
+  readonly connect: { readonly family: 4; readonly timeout: number };
+  readonly proxyTls: { readonly family: 4; readonly timeout: number };
+  readonly requestTls: { readonly family: 4; readonly timeout: number };
+}
 
 /** Optional override for the Helium executable. */
 const BROWSER_PATH_ENV = "POOL_BROWSER_EXECUTABLE";
@@ -63,32 +172,176 @@ export type VpnReader = (file: string) => Promise<VpnEvidence>;
 
 const defaultVpnReader: VpnReader = (file) => readVpnEvidence(file, Date.now());
 
-const geoFetcher = async (url:string, proxyUrl?:string):Promise<unknown> => {
-  const target = new URL(url);
-  if (target.hostname.startsWith("[") || target.username || target.password || !["http:", "https:"].includes(target.protocol)) return null;
-  const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent({ connect: { family: 4, timeout: 4000 } });
+type GeoFetchResult =
+  | { readonly outcome: "ok"; readonly payload: unknown; readonly httpStatus: number }
+  | {
+      readonly outcome: Exclude<GeoAttemptOutcome, "ok">;
+      readonly payload: null;
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+    };
+
+const kGeoDetailed = Symbol("geoDetailedFetch");
+type DetailedGeoFetcher = GeoFetcher & {
+  [kGeoDetailed]?: (url: string) => Promise<GeoFetchResult>;
+};
+
+function geoSourceLabel(url: string): string {
+  const known = DEFAULT_GEO_SOURCES.find((source) => source.url === url);
+  return known ? known.id : "custom";
+}
+
+function classifyHttpStatus(statusCode: number): Exclude<GeoAttemptOutcome, "ok"> {
+  if (statusCode === 429) return "http_429";
+  if (statusCode >= 500 && statusCode < 600) return "http_5xx";
+  if (statusCode >= 400 && statusCode < 500) return "http_4xx";
+  return "http_other";
+}
+
+function proxyConnectCode(error: unknown): string | null {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let visited = 0; pending.length > 0 && visited < 8; visited++) {
+    const current = pending.shift();
+    if (!(current instanceof Error) || seen.has(current)) continue;
+    seen.add(current);
+    const statusMatch = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/.exec(current.message);
+    if (statusMatch) {
+      const status = Number(statusMatch[1]);
+      if (status === 407) return "PROXY_CONNECT_AUTH";
+      if (status === 502 || status === 503 || status === 504) return "PROXY_CONNECT_TRANSIENT";
+      return "PROXY_CONNECT_REJECTED";
+    }
+    if (current.name === "ProxyConnectionError" || current.name === "SecureProxyConnectionError") {
+      return "PROXY_CONNECT_FAILED";
+    }
+    if ("cause" in current && current.cause !== undefined) pending.push(current.cause);
+  }
+  return null;
+}
+
+function classifyGeoTransportError(
+  error: unknown,
+  timedOut: boolean,
+  routed: boolean,
+): { outcome: Exclude<GeoAttemptOutcome, "ok">; errorCode: string } {
+  if (timedOut) return { outcome: "timeout", errorCode: "REQUEST_DEADLINE" };
+  const connectCode = proxyConnectCode(error);
+  if (connectCode !== null) return { outcome: "proxy_connect", errorCode: connectCode };
+  const info = describeTransportError(error);
+  if (
+    info.category === "timeout" ||
+    info.code === "UND_ERR_CONNECT_TIMEOUT" ||
+    info.code === "UND_ERR_HEADERS_TIMEOUT" ||
+    info.code === "UND_ERR_BODY_TIMEOUT"
+  ) {
+    return { outcome: "timeout", errorCode: info.code };
+  }
+  if (info.category === "tls") return { outcome: "tls", errorCode: info.code };
+  if (info.category === "dns") return { outcome: "dns", errorCode: info.code };
+  if (info.category === "connect") return { outcome: routed ? "proxy_connect" : "network", errorCode: info.code };
+  return { outcome: "network", errorCode: info.code };
+}
+
+/** Build ProxyAgent options matching account-egress: clean origin URI, explicit
+ * Basic auth token (supporting username-only/password-only), IPv4-only TLS/TCP,
+ * and HTTP/1.1 ALPN so proxies never fail on IPv6 or HTTP/2 upgrades. */
+export function buildGeoProxyOptions(proxyUrl: string, timeoutMs = PROXY_GEO_TIMEOUT_MS): GeoProxyAgentOptions {
+  const parsed = parseProxyUrl(proxyUrl);
+  const clean = new URL(parsed.href);
+  clean.username = "";
+  clean.password = "";
+  const token = parsed.username || parsed.password
+    ? `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")}`
+    : undefined;
+  const tls = { family: 4 as const, timeout: timeoutMs };
+  return {
+    uri: clean.href,
+    ...(token ? { token } : {}),
+    allowH2: false,
+    connect: { family: 4, timeout: timeoutMs },
+    proxyTls: tls,
+    requestTls: tls,
+  };
+}
+
+async function geoFetchDetailed(
+  url: string,
+  proxyUrl?: string,
+  timeoutMs?: number,
+): Promise<GeoFetchResult> {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return { outcome: "invalid_url", payload: null };
+  }
+  if (target.hostname.startsWith("[") || target.username || target.password || !["http:", "https:"].includes(target.protocol)) {
+    return { outcome: "invalid_url", payload: null };
+  }
+  const effectiveTimeout = timeoutMs ?? (proxyUrl ? PROXY_GEO_TIMEOUT_MS : DIRECT_GEO_TIMEOUT_MS);
+  const dispatcher = proxyUrl
+    ? new ProxyAgent(buildGeoProxyOptions(proxyUrl, effectiveTimeout))
+    : new Agent({ connect: { family: 4, timeout: effectiveTimeout } });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, effectiveTimeout);
   try {
     const res = await httpRequest(url, {
-      method: "GET", dispatcher, signal: controller.signal,
-      headersTimeout: 4000, bodyTimeout: 4000,
+      method: "GET",
+      dispatcher,
+      signal: controller.signal,
+      headersTimeout: effectiveTimeout,
+      bodyTimeout: effectiveTimeout,
+      headers: {
+        accept: "application/json",
+        "user-agent": "oxi-account-pool/browser-geo",
+      },
     });
-    if (res.statusCode !== 200) { res.body.destroy(); return null; }
-    const chunks: Buffer[] = []; let size = 0;
+    if (res.statusCode !== 200) {
+      res.body.on("error", () => {});
+      res.body.destroy();
+      return { outcome: classifyHttpStatus(res.statusCode), payload: null, httpStatus: res.statusCode };
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
     for await (const chunk of res.body) {
       size += chunk.length;
-      if (size > GEO_MAX_BYTES) { res.body.destroy(); return null; }
+      if (size > GEO_MAX_BYTES) {
+        res.body.on("error", () => {});
+        res.body.destroy();
+        return { outcome: "body_too_large", payload: null, httpStatus: res.statusCode };
+      }
       chunks.push(Buffer.from(chunk));
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    try {
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      return { outcome: "ok", payload, httpStatus: res.statusCode };
+    } catch {
+      return { outcome: "invalid_json", payload: null, httpStatus: res.statusCode };
+    }
+  } catch (error) {
+    const classified = classifyGeoTransportError(error, timedOut, Boolean(proxyUrl));
+    return { outcome: classified.outcome, payload: null, errorCode: classified.errorCode };
   } finally {
     clearTimeout(timer);
     await dispatcher.destroy();
   }
-};
+}
 
-const defaultGeoFetcher:GeoFetcher=url=>geoFetcher(url);
+export function createGeoFetcher(proxyUrl?: string, timeoutMs?: number): GeoFetcher {
+  const fn: DetailedGeoFetcher = async (url: string) => {
+    const result = await geoFetchDetailed(url, proxyUrl, timeoutMs);
+    return result.outcome === "ok" ? result.payload : null;
+  };
+  fn[kGeoDetailed] = (url: string) => geoFetchDetailed(url, proxyUrl, timeoutMs);
+  return fn;
+}
+
+const defaultGeoFetcher: GeoFetcher = createGeoFetcher();
 
 const storeTails = new Map<string, Promise<void>>();
 async function withProfileStore<T>(root: string, action: () => Promise<T>): Promise<T> {
@@ -108,7 +361,7 @@ async function withProfileStore<T>(root: string, action: () => Promise<T>): Prom
         });
         break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE" || Date.now() >= deadline) throw new Error("Browser profile store is busy; retry shortly.");
+        if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE" || Date.now() >= deadline) throw new BrowserLaunchError("profile_store_busy", "Browser profile store is busy; retry shortly.");
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
@@ -145,26 +398,111 @@ export function resolveAccount(
   throw new Error(`Account not found: ${needle}`);
 }
 
-/** Fetch the current exit IP geo record; null on any failure (never throws). */
+/** Parse and strictly validate an exit geo payload (fail-closed on IANA timezone). */
+export function parseExitGeo(payload: unknown): ExitGeo | null {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  if (record.success === false || record.error === true) return null;
+  let timezone: unknown = record.timezone;
+  if (timezone !== null && typeof timezone === "object" && !Array.isArray(timezone)) {
+    timezone = (timezone as Record<string, unknown>).id;
+  }
+  if (typeof timezone !== "string" || timezone.length > 128 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)*$/.test(timezone)) return null;
+  try { new Intl.DateTimeFormat("en", { timeZone: timezone }); } catch { return null; }
+  const country = typeof record.country_code === "string"
+    ? record.country_code
+    : typeof record.country === "string"
+      ? record.country
+      : null;
+  return {
+    timezone,
+    city: typeof record.city === "string" ? record.city : null,
+    country,
+  };
+}
+
+/** Fetch the current exit IP geo record with fallback across verified HTTPS sources;
+ * returns null on failure (never throws). */
 export async function fetchExitGeo(
   fetcher: GeoFetcher = defaultGeoFetcher,
-  url: string = process.env[GEO_URL_ENV] ?? DEFAULT_GEO_URL,
+  urlOrUrls?: string | readonly string[],
+  options?: FetchExitGeoOptions,
 ): Promise<ExitGeo | null> {
-  try {
-    const payload = await fetcher(url);
-    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
-    const record = payload as Record<string, unknown>;
-    const timezone = record.timezone;
-    if (typeof timezone !== "string" || timezone.length > 128 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)*$/.test(timezone)) return null;
-    try { new Intl.DateTimeFormat("en", { timeZone: timezone }); } catch { return null; }
-    return {
-      timezone,
-      city: typeof record.city === "string" ? record.city : null,
-      country: typeof record.country === "string" ? record.country : null,
-    };
-  } catch {
-    return null;
+  const envUrl = process.env[GEO_URL_ENV]?.trim();
+  const candidates: readonly string[] =
+    typeof urlOrUrls === "string"
+      ? [urlOrUrls]
+      : Array.isArray(urlOrUrls)
+        ? urlOrUrls
+        : envUrl
+          ? [envUrl]
+          : DEFAULT_GEO_SOURCES.map((source) => source.url);
+  const routed = options?.routed ?? false;
+  const detailed = (fetcher as DetailedGeoFetcher)[kGeoDetailed];
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index]!;
+    const source = geoSourceLabel(candidate);
+    const started = Date.now();
+    try {
+      if (detailed) {
+        const result = await detailed(candidate);
+        const durationMs = Math.max(0, Date.now() - started);
+        if (result.outcome !== "ok") {
+          options?.onDiagnostic?.({
+            source,
+            index,
+            routed,
+            durationMs,
+            outcome: result.outcome,
+            ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+            ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
+          });
+          continue;
+        }
+        const parsed = parseExitGeo(result.payload);
+        if (parsed !== null) {
+          options?.onDiagnostic?.({
+            source,
+            index,
+            routed,
+            durationMs,
+            outcome: "ok",
+            httpStatus: result.httpStatus,
+          });
+          return parsed;
+        }
+        options?.onDiagnostic?.({
+          source,
+          index,
+          routed,
+          durationMs,
+          outcome: "invalid_timezone",
+          httpStatus: result.httpStatus,
+        });
+        continue;
+      }
+      const payload = await fetcher(candidate);
+      const durationMs = Math.max(0, Date.now() - started);
+      const parsed = parseExitGeo(payload);
+      if (parsed !== null) {
+        options?.onDiagnostic?.({ source, index, routed, durationMs, outcome: "ok" });
+        return parsed;
+      }
+      options?.onDiagnostic?.({ source, index, routed, durationMs, outcome: "invalid_timezone" });
+    } catch (error) {
+      const durationMs = Math.max(0, Date.now() - started);
+      const info = describeTransportError(error);
+      options?.onDiagnostic?.({
+        source,
+        index,
+        routed,
+        durationMs,
+        outcome: "fetcher_error",
+        errorCode: info.code,
+      });
+    }
   }
+  return null;
 }
 
 /** Helium executable candidates: env override, then platform defaults. */
@@ -548,6 +886,8 @@ export interface OpenAccountBrowserOptions {
   platformName?: NodeJS.Platform | undefined;
   settleMs?: number | undefined;
   transportImpl?: ((options: TransportLaunch) => Promise<void>) | undefined;
+  onGeoDiagnostic?: ((entry: GeoAttemptDiagnostic) => void) | undefined;
+  logGeo?: ((line: string) => void) | undefined;
 }
 
 export interface OpenAccountBrowserResult {
@@ -567,7 +907,7 @@ export async function openAccountBrowser(
 ): Promise<OpenAccountBrowserResult> {
   let root = options.heliumRoot ?? heliumDataRoot(options.platformName ?? currentPlatform());
   const selected=resolveAccount(options.accounts,options.query);
-  if(!options.proxyUrl&&options.routedAccountIds?.includes(selected.id))throw Error('Assigned account browser proxy is required.');
+  if(!options.proxyUrl&&options.routedAccountIds?.includes(selected.id))throw new BrowserLaunchError('proxy_required','Assigned account browser proxy is required.');
   if(!options.proxyUrl)options={...options,accounts:options.accounts.filter(a=>!options.routedAccountIds?.includes(a.id))};
   if(options.proxyUrl){
     const account=selected;
@@ -581,7 +921,7 @@ export async function openAccountBrowser(
 async function openAccountBrowserLocked(
   options: OpenAccountBrowserOptions,
 ): Promise<OpenAccountBrowserResult> {
-  if ((options.platformName ?? currentPlatform()) === "win32") throw new Error("Account browser transport currently requires macOS or Linux.");
+  if ((options.platformName ?? currentPlatform()) === "win32") throw new BrowserLaunchError("unsupported_host_os", "Account browser transport currently requires macOS or Linux.");
   const account = resolveAccount(options.accounts, options.query);
   // Native switching can reach any account without calling Pooler again.
   const guarded = true;
@@ -590,15 +930,33 @@ async function openAccountBrowserLocked(
       path.join(homedir(), ".local", "state", "vpnks", "vpn-state.json");
     const evidence = await (options.readVpn ?? defaultVpnReader)(file);
     if (evidence.state !== "connected" || evidence.assurance !== "verified_ipv4") {
-      throw new Error(
+      throw new BrowserLaunchError(
+        "vpn_unverified",
         `Refusing to open a browser for ${account.provider}: VPN evidence is "${evidence.assurance}" (${evidence.reason}). ` +
           "Bring the VPN guard to verified_ipv4 before opening the shared account browser.",
       );
     }
   }
-  const geo = await fetchExitGeo(options.fetcher ?? (options.proxyUrl ? url=>geoFetcher(url,options.proxyUrl) : defaultGeoFetcher));
+  const geoDiagnostics: GeoAttemptDiagnostic[] = [];
+  const routed = Boolean(options.proxyUrl);
+  const geo = await fetchExitGeo(
+    options.fetcher ?? (options.proxyUrl ? createGeoFetcher(options.proxyUrl) : defaultGeoFetcher),
+    undefined,
+    {
+      routed,
+      onDiagnostic: (entry) => {
+        geoDiagnostics.push(entry);
+        options.onGeoDiagnostic?.(entry);
+      },
+    },
+  );
+  if (geo === null || geoDiagnostics.some((entry) => entry.outcome !== "ok")) {
+    const log = options.logGeo ?? ((line: string) => console.warn(line));
+    log(`[account-pool:browser-geo] ${JSON.stringify({ routed, ok: geo !== null, attempts: geoDiagnostics })}`);
+  }
   if (geo === null && guarded) {
-    throw new Error(
+    throw new BrowserLaunchError(
+      "exit_geo_unavailable",
       "Cannot determine the exit IP timezone; refusing to open a guarded account with a mismatched browser timezone.",
     );
   }
@@ -609,7 +967,8 @@ async function openAccountBrowserLocked(
     options.env ?? process.env,
   ).find((candidate) => exists(candidate));
   if (executable === undefined) {
-    throw new Error(
+    throw new BrowserLaunchError(
+      "helium_missing",
       "Helium executable not found. Install it once (`brew install --cask helium-browser`) " +
         `or set ${BROWSER_PATH_ENV} to a Chromium-family binary.`,
     );
@@ -642,7 +1001,7 @@ async function openAccountBrowserLocked(
   // Never join it without the current shared supervisor capability.
   const assertClosed = async () => {
     const running = await (options.listRunning ?? (() => listRunningHelium(executable,root,!options.proxyUrl)))();
-    if (running.length) throw new Error("Helium is running without a live transport supervisor for this profile. Close Helium once before updating the shared profile list.");
+    if (running.length) throw new BrowserLaunchError("helium_running", "Helium is running without a live transport supervisor for this profile. Close Helium once before updating the shared profile list.");
   };
   await assertClosed();
   await migrateToNative({ heliumRoot, registryFile }, assertClosed);
@@ -782,7 +1141,7 @@ function waitForLaunch(
     const onError = (error: Error) => finish(error);
     const onExit = (code: number | null) => {
       if (expectHandoff && code === 0) return finish();
-      finish(new Error(`Browser exited during launch (code ${String(code)}).`));
+      finish(new BrowserLaunchError("browser_exited", `Browser exited during launch (code ${String(code)}).`));
     };
     const timer = setTimeout(() => {
       child.unref();
