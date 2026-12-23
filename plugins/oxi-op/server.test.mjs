@@ -1884,6 +1884,58 @@ test('migration cards name only the machines that were checked and refuse text t
   assert.equal(h.inspection.pendingInteractions.length + calls.length, 0);
 });
 
+test('every approval-card command refuses line breaks and control characters in dynamic inputs', async t => {
+  const h = fleet(t, {routes: [{...route, ...owner, hostId: 'mac-max'}]});
+  const secret = 'forged-card-line-synthetic';
+  for (const mark of ['\n', '\r', '\u2028', '\u202e']) {
+    const forged = mark + secret;
+    const autoBadPath = await h.behavior.runCli([
+      'automate', '--projects', route.projectId, '--profile', 'default', '--host', 'linux-server',
+      '--session-hosts', JSON.stringify({'linux-server': '/usr/bin/op' + forged}),
+    ], context);
+    assert.equal(autoBadPath.exitCode, 1, 'automate rejects control/line chars in session-hosts path');
+    assert(!autoBadPath.stderr.includes(secret), autoBadPath.stderr);
+
+    const autoBadKey = await h.behavior.runCli([
+      'automate', '--projects', route.projectId, '--profile', 'default', '--host', 'linux-server' + forged,
+      '--session-hosts', JSON.stringify({['linux-server' + forged]: '/usr/bin/op'}),
+    ], context);
+    assert.equal(autoBadKey.exitCode, 1, 'automate rejects control/line chars in session-hosts hostId');
+    assert(!autoBadKey.stderr.includes(secret), autoBadKey.stderr);
+
+    const connectBadVault = await h.behavior.runCli([
+      'connect-many', '--profile', 'default',
+      '--projects', JSON.stringify([{projectId: 'p-new', vaultName: 'Vault' + forged}]),
+    ], context);
+    assert.equal(connectBadVault.exitCode, 1, 'connect-many rejects control/line chars in vaultName');
+    assert(!connectBadVault.stderr.includes(secret), connectBadVault.stderr);
+
+    const tidyBadItem = await h.behavior.runCli([
+      'tidy', '--profile', 'default',
+      '--plan', JSON.stringify([{kind: 'archive', vaultId: vid('one'), item: 'Entry' + forged}]),
+    ], context);
+    assert.equal(tidyBadItem.exitCode, 1, 'tidy rejects control/line chars in item');
+    assert(!tidyBadItem.stderr.includes(secret), tidyBadItem.stderr);
+  }
+  assert.equal(h.inspection.pendingInteractions.length + h.inspection.experimental_hostRpcCalls.length, 0);
+  // Critical exec escapes control/line/bidi chars in commandLine so pre-wrap never renders forged lines.
+  const execWork = h.behavior.runCli([
+    'exec', '--profile', 'default',
+    '--argv', JSON.stringify(['/usr/bin/env', 'arg\nforged\u202e']),
+    '--keys', JSON.stringify({TOKEN: {item: 'App Secret', field: 'password'}}),
+  ], context);
+  await setImmediate(); await setImmediate();
+  const execCard = h.inspection.pendingInteractions.at(-1);
+  assert(execCard, 'exec card opens with safely escaped command line');
+  const firstLine = execCard.payload.purpose.split('\n')[0];
+  assert(firstLine.startsWith('Команда целиком: '), firstLine);
+  assert(!firstLine.includes('\u202e'), 'bidi control is escaped in commandLine');
+  assert(!execCard.payload.purpose.includes('\nforged'), 'newline in argv cannot forge a card line');
+  h.behavior.cancelInteraction(execCard.id);
+  await execWork;
+  assert.deepEqual(h.inspection.experimental_hostRpcCalls.map(c => c.method), ['programAvailable']);
+});
+
 test('a vault failure tells refused access from a missing vault and keeps the exit status, never the op diagnostics', async t => {
   const {writeFile, rm} = await import('node:fs/promises');
   const {join} = await import('node:path');

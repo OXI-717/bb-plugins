@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import { CodedError, errorCode, opReason } from './errors.js';
 import {parseInput, parseJson} from './validation.js';
-import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
+import { cardText, contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
 const routeFields = Object.keys(routeSchema.shape);
@@ -18,7 +18,8 @@ const intakeTimeoutMs = 600_000;
 const setupTimeoutMs = 600_000;
 // Caller values that become lines of an approval card. A line break or a direction override inside
 // one could imitate another line, such as the machine that holds the files.
-const cardText = /^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]*$/u;
+const inlineCardText = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu, ' ').trim();
+const escapeCardArg = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ch => '\\u' + ch.codePointAt(0)!.toString(16).padStart(4, '0'));
 export const deliveryContract = defineRpcContract({formReceipt: {input: z.object({threadId:z.string().min(1).max(100),interactionId:z.string().min(1).max(100),visible:z.boolean(),phase:z.enum(['submit-started','submit-failed']).optional(),formRequestId:z.string().uuid().optional()}).strict(),output:z.union([z.object({recorded:z.literal(true)}).strict(),z.object({recorded:z.literal(false),status:z.literal('closed')}).strict()])}});
 export default function plugin(bb: BbPluginApi) {
     const settings = bb.settings.define({ routes: { type: 'string', label: 'Project vault routes (JSON)', default: '[]', experimental_multiline: true }, serviceAccountToken: { type: 'string', label: 'Legacy scoped service account token', secret: true, default: '' }, projectServiceAccounts: {type: 'string', label: 'Project and profile service accounts (encrypted JSON)', secret: true, default: '{}'} });
@@ -130,7 +131,7 @@ export default function plugin(bb: BbPluginApi) {
         catch {throw new OperationFailure('host_status_unavailable');}
         if (machine.id !== hostId) throw new OperationFailure('host_status_unavailable');
         if (machine.status !== 'connected') throw new OperationFailure(kind === 'credential' ? 'credential_host_offline' : 'execution_host_offline');
-        return machine.name;
+        return inlineCardText(machine.name) || hostId;
     }
     // New project routes inherit the setup route's owner machines, so approval keeps its
     // fallback order instead of being pinned to whichever Mac approved the setup.
@@ -170,9 +171,9 @@ export default function plugin(bb: BbPluginApi) {
             bb.sdk.hosts.get({hostId: route.hostId, signal: ctx.signal}),
         ]);
         return {
-            projectName: project.status === 'fulfilled' && project.value.id === ctx.projectId ? project.value.name : 'Название проекта недоступно',
-            threadName: thread.status === 'fulfilled' && thread.value.id === ctx.threadId && thread.value.projectId === ctx.projectId ? thread.value.title || 'Сессия без названия' : 'Название сессии недоступно',
-            hostLabel: machine.status === 'fulfilled' && machine.value.id === route.hostId ? machine.value.name : route.hostLabel ?? 'Название машины недоступно',
+            projectName: project.status === 'fulfilled' && project.value.id === ctx.projectId ? inlineCardText(project.value.name) || 'Название проекта недоступно' : 'Название проекта недоступно',
+            threadName: thread.status === 'fulfilled' && thread.value.id === ctx.threadId && thread.value.projectId === ctx.projectId ? inlineCardText(thread.value.title || '') || 'Сессия без названия' : 'Название сессии недоступно',
+            hostLabel: machine.status === 'fulfilled' && machine.value.id === route.hostId ? inlineCardText(machine.value.name) || inlineCardText(route.hostLabel ?? '') || 'Название машины недоступно' : inlineCardText(route.hostLabel ?? '') || 'Название машины недоступно',
         };
     }
     async function store(title: string, username: string, profile: string, ctx: OperationContext, plan?:Plan) {
@@ -248,7 +249,7 @@ export default function plugin(bb: BbPluginApi) {
             }, 'Подключить проект '+project.name);
         } finally {connecting=false;}
     }
-    const targetsSchema = z.array(z.object({projectId:z.string().min(1),existingVaultId:z.string().min(1).optional(),vaultName:z.string().min(1).max(160).optional()}).strict()).min(1).max(50).refine(xs=>new Set(xs.map(x=>x.projectId)).size===xs.length,'duplicate target projects');
+    const targetsSchema = z.array(z.object({projectId:z.string().min(1).regex(cardText),existingVaultId:z.string().min(1).regex(cardText).optional(),vaultName:z.string().min(1).max(160).regex(cardText).optional()}).strict()).min(1).max(50).refine(xs=>new Set(xs.map(x=>x.projectId)).size===xs.length,'duplicate target projects');
     async function connectMany(raw: string, profile: string, ctx: OperationContext) {
         if (connecting) throw new Error('Project setup is already pending');
         connecting=true;
@@ -307,7 +308,7 @@ export default function plugin(bb: BbPluginApi) {
         if (error instanceof OperationFailure) return error.code;
         return errorCode(error) ?? 'unclassified';
     };
-    const sessionHostsSchema = z.record(z.string().min(1), z.string().regex(/^\/[^\0]*$/)).refine(x => Object.keys(x).length > 0 && Object.keys(x).length <= 6, 'list one to six machines');
+    const sessionHostsSchema = z.record(z.string().min(1).regex(cardText), z.string().regex(/^\/[^\0]*$/).regex(cardText)).refine(x => Object.keys(x).length > 0 && Object.keys(x).length <= 6, 'list one to six machines');
     async function automate(projectIds: string[], profile: string, executionHostId: string, sessionHosts: Record<string, string>, ctx: OperationContext, resumeOnly = false, options: {reissue?: boolean; expiresIn?: string} = {}) {
         const {reissue = false, expiresIn} = options;
         if (connecting) throw new Error('Project setup is already pending');
@@ -726,7 +727,7 @@ export default function plugin(bb: BbPluginApi) {
         // Refuse before the card: approving a command that cannot start would read the password for nothing.
         if (!(await host.call('programAvailable', {program: argv[0], ...(session.cwd ? {cwd: session.cwd} : {})}, {hostId: session.hostId, signal: ctx.signal})).available) throw new CodedError('command-not-found', 'The program in argv[0] was not found on the session machine; no card was shown and no password was read');
         // The owner must see exactly what receives the password: the full command or nothing.
-        const commandLine = argv.map(a => /[\s"'\\]/.test(a) ? JSON.stringify(a) : a).join(' ');
+        const commandLine = argv.map(a => /[\s"'\\]/.test(a) || !cardText.test(a) ? escapeCardArg(JSON.stringify(a)) : a).join(' ');
         if (commandLine.length > 1500) throw new CodedError('command-too-long', 'A command with a critical password must fit on the approval card (1500 characters); put longer logic in a reviewed script file');
         const label = 'Команда с паролем: ' + (argv[0].split('/').at(-1) ?? 'command').slice(0, 60) + ' (' + Object.keys(keys).join(', ') + ')';
         return journal.run('exec', profile, ctx, async progress => {
