@@ -22,6 +22,7 @@ import {
   toggleFilterOptionSelection,
   workflowStatusTone,
   workflowStatusGroups,
+  workflowStatusGroupCounts,
   workflowStatusLanes
 } from '../browse.ts';
 import type {
@@ -387,4 +388,21 @@ test('combines different filter fields with AND and values within a field with O
     }).map(workItem => workItem.key),
     ['NO-METADATA']
   );
+});
+
+test('computes full workflow group counts independent of render-limit slicing', () => {
+  const fullItems = [
+    ...Array.from({ length: 9 }, (_, i) => item(`B-${i}`, 'Backlog', 'backlog', null)),
+    ...Array.from({ length: 21 }, (_, i) => item(`T-${i}`, 'Todo', 'todo', null)),
+    ...Array.from({ length: 112 }, (_, i) => item(`B-more-${i}`, 'Backlog', 'backlog', null)),
+    ...Array.from({ length: 32 }, (_, i) => item(`T-more-${i}`, 'Todo', 'todo', null))
+  ];
+  const sliced = fullItems.slice(0, 30);
+  const slicedGroups = workflowStatusGroups(sliced);
+  const fullCounts = workflowStatusGroupCounts(fullItems);
+
+  assert.equal(slicedGroups.find(g => g.name === 'Backlog')?.items.length, 9);
+  assert.equal(slicedGroups.find(g => g.name === 'Todo')?.items.length, 21);
+  assert.equal(fullCounts.get('backlog:backlog'), 121);
+  assert.equal(fullCounts.get('todo:todo'), 53);
 });

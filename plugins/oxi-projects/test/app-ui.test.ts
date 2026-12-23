@@ -229,3 +229,11 @@ test('reconciles provider identity from the cached-list response', () => {
   assert.match(app, /const provider = result\.provider/u);
   assert.doesNotMatch(app, /rpc\.call\('status', \{ projectId \}\)/u);
 });
+
+test('passes full project items to ListStateGroups in Across projects so group counts ignore renderLimits slicing', () => {
+  assert.match(
+    app,
+    /<ListStateGroups\s+items=\{visibleProjectItems\(projectItems,renderLimits\[project\.id\]\?\?30\)\}\s+totalItems=\{projectItems\}/u
+  );
+  assert.match(app, /const totalCounts = totalItems\s*\?\s*workflowStatusGroupCounts\(totalItems, statusOrder\)/u);
+});
