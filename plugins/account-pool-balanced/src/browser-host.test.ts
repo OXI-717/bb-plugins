@@ -75,8 +75,21 @@ it('propagates honest allowlisted remote failure reasons without leaking raw rem
   localOpen:vi.fn(),
   localList:async()=>[],
  });
+ const proxyTimeoutErr=await expectFailure(routedRouter(Error('Remote RPC: ConnectTimeoutError 198.51.100.10 secretpass [browser:proxy_connect_timeout]')).open(account.id));
+ expect(proxyTimeoutErr.message).toContain('assigned account proxy timed out');
+ expect(proxyTimeoutErr.message).not.toContain('did not confirm launch');
+ expect(proxyTimeoutErr.message).not.toContain('198.51.100.10');
+ expect(proxyTimeoutErr.message).not.toContain('secretpass');
+
+ const proxyUnreachableErr=await expectFailure(routedRouter(new BrowserLaunchError('proxy_unreachable','ECONNREFUSED private-proxy:18444')).open(account.id));
+ expect(proxyUnreachableErr.message).toContain('assigned account proxy is unreachable');
+ expect(proxyUnreachableErr.message).not.toContain('private-proxy');
+
+ const proxyAuthErr=await expectFailure(routedRouter(Error('RPC failed [browser:proxy_auth_failed]')).open(account.id));
+ expect(proxyAuthErr.message).toContain('rejected authentication (407)');
+
  const geoErr=await expectFailure(routedRouter(Error('Remote RPC: private-host-trace secretpass [browser:exit_geo_unavailable]')).open(account.id));
- expect(geoErr.message).toContain('exit IP timezone through the assigned proxy');
+ expect(geoErr.message).toContain('exit timezone lookup services did not return a valid timezone through the assigned proxy');
  expect(geoErr.message).not.toContain('did not confirm launch');
  expect(geoErr.message).not.toContain('private-host-trace');
  expect(geoErr.message).not.toContain('secretpass');
@@ -124,4 +137,27 @@ it('surfaces honest reasons end-to-end from Mac host handlers through router',as
   localList:async()=>[],
  });
  await expect(router.open(account.id)).rejects.toThrow(/verified_ipv4/);
+
+ const proxyTimeoutHandlers=createMacBrowserHandlers({
+  platform:()=> 'darwin',
+  dataDir:()=>'/synthetic/bb',
+  registryExists:async()=>true,
+  readEvidence:async()=>({state:'connected',assurance:'verified_ipv4'}),
+  open:async()=>{throw new BrowserLaunchError('proxy_connect_timeout','internal host details');},
+  list:async()=>[],
+ });
+ const routedRouter=createBrowserRouter({
+  getHostId:()=> 'mac',
+  listHosts:async()=>[{id:'mac',status:'connected'}],
+  accounts:async()=>[account],
+  proxyForAccount:async()=> 'http://u:p@proxy.example:18444/',
+  routedAccountIds:()=>[account.id],
+  callHost:async(_m,input)=>proxyTimeoutHandlers.open(input as any),
+  localOpen:vi.fn(),
+  localList:async()=>[],
+ });
+ const err=await routedRouter.open(account.id).catch(e=>e as unknown);
+ if(!(err instanceof Error))throw Error('Expected browser failure');
+ expect(err.message).toContain('assigned account proxy timed out');
+ expect(err.message).not.toContain('internal host details');
 });

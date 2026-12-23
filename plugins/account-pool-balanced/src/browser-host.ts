@@ -41,9 +41,15 @@ export interface BrowserRouterOptions {
 function remoteOpenFailureMessage(error:unknown,context:{routed:boolean;signIn:boolean}):string{
  const code=extractBrowserLaunchErrorCode(error);
  switch(code){
+  case 'proxy_connect_timeout':
+   return 'Account browser did not open: the assigned account proxy timed out while connecting from the Mac. Check that the proxy is reachable from the Mac and retry.';
+  case 'proxy_unreachable':
+   return 'Account browser did not open: the assigned account proxy is unreachable from the Mac. Check the proxy settings and connectivity on the Mac and retry.';
+  case 'proxy_auth_failed':
+   return 'Account browser did not open: the assigned account proxy rejected authentication (407). Check the proxy credentials and retry.';
   case 'exit_geo_unavailable':
    return context.routed
-    ? 'Account browser did not open: could not determine the exit IP timezone through the assigned proxy. Check proxy connectivity on the Mac and retry.'
+    ? 'Account browser did not open: the exit timezone lookup services did not return a valid timezone through the assigned proxy. Retry shortly or check proxy egress.'
     : 'Account browser did not open: could not determine the exit IP timezone. Check VPN and network connectivity on the Mac and retry.';
   case 'vpn_unverified':
    return 'Account browser did not open: verified Mac VPN (verified_ipv4) is required. Check VPN on the Mac and retry.';

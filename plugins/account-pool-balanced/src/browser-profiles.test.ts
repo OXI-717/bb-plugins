@@ -206,6 +206,9 @@ describe("fetchExitGeo", () => {
     const userOnly = buildGeoProxyOptions("https://onlyuser@proxy.example:8443/");
     expect(userOnly.uri).toBe("https://proxy.example:8443/");
     expect(userOnly.token).toBe(`Basic ${Buffer.from("onlyuser:").toString("base64")}`);
+    expect(userOnly.connect).toEqual({ family: 4, timeout: 4000 });
+    expect(userOnly.proxyTls).toEqual({ family: 4, timeout: 4000 });
+    expect(userOnly.requestTls).toEqual({ family: 4, timeout: 4000 });
     const noAuth = buildGeoProxyOptions("http://proxy.example:3128/");
     expect(noAuth.token).toBeUndefined();
   });
@@ -323,13 +326,40 @@ describe("fetchExitGeo", () => {
         { outcome: "ok", routed: true, httpStatus: 200 },
       ]);
 
-      // Proxy 407 auth rejection is classified safely without leaking credentials or proxy host.
+      // Proxy 502 on first host falls back to second host through the same proxy.
+      let failFirstOnly = true;
+      rejectWithStatus = null;
+      const origConnect = proxy.listeners("connect")[0] as (...args: any[]) => void;
+      proxy.removeAllListeners("connect");
+      proxy.on("connect", (req, clientSocket, head) => {
+        if (failFirstOnly) {
+          failFirstOnly = false;
+          clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+          return;
+        }
+        origConnect(req, clientSocket, head);
+      });
+      const transientDiag: GeoAttemptDiagnostic[] = [];
+      const recovered = await fetchExitGeo(
+        fetcher,
+        [`http://127.0.0.1:${originPort}/fallback`, `http://127.0.0.1:${originPort}/fallback`],
+        { routed: true, onDiagnostic: (entry) => transientDiag.push(entry) },
+      );
+      expect(recovered).toEqual({ timezone: "America/New_York", city: "New York", country: "US" });
+      expect(transientDiag.map(d => ({ outcome: d.outcome, errorCode: d.errorCode }))).toEqual([
+        { outcome: "proxy_connect", errorCode: "PROXY_CONNECT_TRANSIENT" },
+        { outcome: "ok", errorCode: undefined },
+      ]);
+
+      // Proxy 407 auth rejection fails fast and is classified safely without leaking credentials or proxy host.
       rejectWithStatus = 407;
       const authDiag: GeoAttemptDiagnostic[] = [];
-      expect(await fetchExitGeo(fetcher, [`http://127.0.0.1:${originPort}/fallback`], {
-        routed: true,
-        onDiagnostic: (entry) => authDiag.push(entry),
-      })).toBeNull();
+      expect(await fetchExitGeo(
+        fetcher,
+        [`http://127.0.0.1:${originPort}/fallback`, `http://127.0.0.1:${originPort}/primary`],
+        { routed: true, onDiagnostic: (entry) => authDiag.push(entry) },
+      )).toBeNull();
+      expect(authDiag).toHaveLength(1);
       expect(authDiag[0]?.outcome).toBe("proxy_connect");
       expect(authDiag[0]?.errorCode).toBe("PROXY_CONNECT_AUTH");
       const serialized = JSON.stringify(authDiag);
@@ -644,6 +674,82 @@ describe("openAccountBrowser", () => {
     expect(logs[0]).toContain('"ok":true');
     expect(logs[0]).not.toContain("secretpass");
     expect(logs[0]).not.toContain("proxy.example");
+  });
+  it("fails fast with proxy_connect_timeout and zero Helium launches when assigned proxy hangs", async () => {
+    const box = await sandbox();
+    const openSockets = new Set<net.Socket>();
+    const blackhole = net.createServer((socket) => {
+      openSockets.add(socket);
+      socket.on("close", () => openSockets.delete(socket));
+      // Accept TCP but never reply to CONNECT (emulates hung proxy / ConnectTimeout).
+    });
+    await new Promise<void>(resolve => blackhole.listen(0, "127.0.0.1", resolve));
+    const port = (blackhole.address() as { port: number }).port;
+    const proxyUrl = `http://hanguser:hangpass@127.0.0.1:${port}/`;
+    const { spawnImpl, captured } = fakeSpawn();
+    const diagnostics: GeoAttemptDiagnostic[] = [];
+    const logs: string[] = [];
+    const started = Date.now();
+    try {
+      const err = await openAccountBrowser({
+        ...baseOptions(box),
+        query: "a@example.test",
+        proxyUrl,
+        readVpn: verifiedVpn,
+        fetcher: createGeoFetcher(proxyUrl, 250),
+        onGeoDiagnostic: (entry) => diagnostics.push(entry),
+        logGeo: (line) => logs.push(line),
+        spawnImpl,
+      }).catch(e => e as unknown);
+      const elapsedMs = Date.now() - started;
+      if (!(err instanceof Error)) throw Error("Expected proxy timeout failure");
+      expect(err).toBeInstanceOf(BrowserLaunchError);
+      expect(extractBrowserLaunchErrorCode(err)).toBe("proxy_connect_timeout");
+      expect(elapsedMs).toBeLessThan(1500);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.outcome).toBe("proxy_timeout");
+      expect(diagnostics[0]?.routed).toBe(true);
+      expect(captured).toHaveLength(0);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).not.toContain("hanguser");
+      expect(logs[0]).not.toContain("hangpass");
+      expect(logs[0]).not.toContain("127.0.0.1");
+    } finally {
+      for (const s of openSockets) s.destroy();
+      await new Promise<void>(resolve => blackhole.close(() => resolve()));
+    }
+  });
+  it("fails fast with proxy_unreachable and zero Helium launches when assigned proxy refuses connections", async () => {
+    const box = await sandbox();
+    const probe = net.createServer();
+    await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve));
+    const closedPort = (probe.address() as { port: number }).port;
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const proxyUrl = `http://refuseuser:refusepass@127.0.0.1:${closedPort}/`;
+    const { spawnImpl, captured } = fakeSpawn();
+    const diagnostics: GeoAttemptDiagnostic[] = [];
+    const logs: string[] = [];
+    const err = await openAccountBrowser({
+      ...baseOptions(box),
+      query: "a@example.test",
+      proxyUrl,
+      readVpn: verifiedVpn,
+      fetcher: createGeoFetcher(proxyUrl, 1000),
+      onGeoDiagnostic: (entry) => diagnostics.push(entry),
+      logGeo: (line) => logs.push(line),
+      spawnImpl,
+    }).catch(e => e as unknown);
+    if (!(err instanceof Error)) throw Error("Expected proxy unreachable failure");
+    expect(err).toBeInstanceOf(BrowserLaunchError);
+    expect(extractBrowserLaunchErrorCode(err)).toBe("proxy_unreachable");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.outcome).toBe("proxy_connect");
+    expect(diagnostics[0]?.errorCode).toBe("ECONNREFUSED");
+    expect(captured).toHaveLength(0);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain("refuseuser");
+    expect(logs[0]).not.toContain("refusepass");
+    expect(logs[0]).not.toContain("127.0.0.1");
   });
   it("refuses an isolated browser without a live supervisor", async () => {
     const box = await sandbox();

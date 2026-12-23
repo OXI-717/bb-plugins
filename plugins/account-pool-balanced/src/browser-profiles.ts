@@ -17,7 +17,7 @@ import { mkdir, readdir, rename, stat, writeFile, open, rm, cp, copyFile, realpa
 import { homedir, platform as currentPlatform, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify, isDeepStrictEqual } from "node:util";
-import { Agent, ProxyAgent, request as httpRequest } from "undici";
+import { Agent, Pool, ProxyAgent, request as httpRequest, type Dispatcher } from "undici";
 import { parseProxyUrl } from "./proxy-secrets.js";
 import type { BrowserAccount } from "./browser-host.js";
 import { describeTransportError } from "./transport-diagnostics.js";
@@ -58,9 +58,12 @@ export const DEFAULT_GEO_SOURCES: readonly GeoSource[] = [
 const GEO_URL_ENV = "POOL_BROWSER_GEO_URL";
 const GEO_MAX_BYTES = 65536;
 const DIRECT_GEO_TIMEOUT_MS = 4000;
-const PROXY_GEO_TIMEOUT_MS = 6000;
+const PROXY_GEO_TIMEOUT_MS = 4000;
 
 export type BrowserLaunchErrorCode =
+  | "proxy_connect_timeout"
+  | "proxy_unreachable"
+  | "proxy_auth_failed"
   | "exit_geo_unavailable"
   | "vpn_unverified"
   | "helium_running"
@@ -72,6 +75,9 @@ export type BrowserLaunchErrorCode =
   | "browser_exited";
 
 const BROWSER_LAUNCH_ERROR_CODES: ReadonlySet<string> = new Set<BrowserLaunchErrorCode>([
+  "proxy_connect_timeout",
+  "proxy_unreachable",
+  "proxy_auth_failed",
   "exit_geo_unavailable",
   "vpn_unverified",
   "helium_running",
@@ -120,6 +126,7 @@ export type GeoAttemptOutcome =
   | "http_5xx"
   | "http_other"
   | "timeout"
+  | "proxy_timeout"
   | "proxy_connect"
   | "tls"
   | "dns"
@@ -179,12 +186,61 @@ type GeoFetchResult =
       readonly payload: null;
       readonly httpStatus?: number;
       readonly errorCode?: string;
+      /** True when the proxy itself is unreachable/timed out/rejected auth before any tunnel,
+       * so retrying more geo URLs through the same broken proxy cannot succeed. */
+      readonly fatalProxy?: boolean;
     };
 
 const kGeoDetailed = Symbol("geoDetailedFetch");
 type DetailedGeoFetcher = GeoFetcher & {
   [kGeoDetailed]?: (url: string) => Promise<GeoFetchResult>;
 };
+
+class GeoProxyConnectError extends Error {
+  readonly code: string;
+  constructor(code: string, cause?: unknown) {
+    super("Proxy CONNECT failed.", cause !== undefined ? { cause } : undefined);
+    this.name = "GeoProxyConnectError";
+    this.code = code;
+  }
+}
+
+function findGeoProxyConnectError(error: unknown): GeoProxyConnectError | null {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let visited = 0; pending.length > 0 && visited < 10; visited++) {
+    const current = pending.shift();
+    if (!(current instanceof Error) || seen.has(current)) continue;
+    seen.add(current);
+    if (current instanceof GeoProxyConnectError) return current;
+    if ("cause" in current && current.cause !== undefined) pending.push(current.cause);
+  }
+  return null;
+}
+
+function withGeoDispatchHooks(
+  handler: Dispatcher.DispatchHandler,
+  hooks: Dispatcher.DispatchHandler,
+): Dispatcher.DispatchHandler {
+  return new Proxy(handler, {
+    get(target, key: keyof Dispatcher.DispatchHandler) {
+      const hook = hooks[key];
+      if (hook) return hook;
+      const member = target[key];
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+}
+
+function isTimeoutErrorCode(code: string): boolean {
+  return (
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    code === "UND_ERR_HEADERS_TIMEOUT" ||
+    code === "UND_ERR_BODY_TIMEOUT" ||
+    code === "ETIMEDOUT" ||
+    code === "REQUEST_DEADLINE"
+  );
+}
 
 function geoSourceLabel(url: string): string {
   const known = DEFAULT_GEO_SOURCES.find((source) => source.url === url);
@@ -224,28 +280,60 @@ function classifyGeoTransportError(
   error: unknown,
   timedOut: boolean,
   routed: boolean,
-): { outcome: Exclude<GeoAttemptOutcome, "ok">; errorCode: string } {
-  if (timedOut) return { outcome: "timeout", errorCode: "REQUEST_DEADLINE" };
+  tunnelEstablished: boolean,
+): { outcome: Exclude<GeoAttemptOutcome, "ok">; errorCode: string; fatalProxy?: boolean } {
+  const proxyErr = findGeoProxyConnectError(error);
+  if (proxyErr !== null) {
+    if (proxyErr.code === "PROXY_CONNECT_AUTH") {
+      return { outcome: "proxy_connect", errorCode: "PROXY_CONNECT_AUTH", fatalProxy: true };
+    }
+    if (proxyErr.code === "PROXY_CONNECT_TRANSIENT" || proxyErr.code === "PROXY_CONNECT_REJECTED") {
+      // Proxy itself responded, so another geo host may still tunnel cleanly.
+      return { outcome: "proxy_connect", errorCode: proxyErr.code, fatalProxy: false };
+    }
+    if (timedOut || isTimeoutErrorCode(proxyErr.code)) {
+      const code = isTimeoutErrorCode(proxyErr.code) ? proxyErr.code : "UND_ERR_CONNECT_TIMEOUT";
+      return { outcome: "proxy_timeout", errorCode: code, fatalProxy: true };
+    }
+    return { outcome: "proxy_connect", errorCode: proxyErr.code, fatalProxy: true };
+  }
+  if (timedOut) {
+    if (routed && !tunnelEstablished) {
+      return { outcome: "proxy_timeout", errorCode: "UND_ERR_CONNECT_TIMEOUT", fatalProxy: true };
+    }
+    return { outcome: "timeout", errorCode: "REQUEST_DEADLINE" };
+  }
   const connectCode = proxyConnectCode(error);
-  if (connectCode !== null) return { outcome: "proxy_connect", errorCode: connectCode };
+  if (connectCode !== null) {
+    return {
+      outcome: "proxy_connect",
+      errorCode: connectCode,
+      fatalProxy: connectCode === "PROXY_CONNECT_AUTH",
+    };
+  }
   const info = describeTransportError(error);
-  if (
-    info.category === "timeout" ||
-    info.code === "UND_ERR_CONNECT_TIMEOUT" ||
-    info.code === "UND_ERR_HEADERS_TIMEOUT" ||
-    info.code === "UND_ERR_BODY_TIMEOUT"
-  ) {
+  if (info.category === "timeout" || isTimeoutErrorCode(info.code)) {
+    if (routed && !tunnelEstablished) {
+      return { outcome: "proxy_timeout", errorCode: info.code, fatalProxy: true };
+    }
     return { outcome: "timeout", errorCode: info.code };
   }
   if (info.category === "tls") return { outcome: "tls", errorCode: info.code };
   if (info.category === "dns") return { outcome: "dns", errorCode: info.code };
-  if (info.category === "connect") return { outcome: routed ? "proxy_connect" : "network", errorCode: info.code };
+  if (info.category === "connect") {
+    return {
+      outcome: routed ? "proxy_connect" : "network",
+      errorCode: info.code,
+      ...(routed && !tunnelEstablished ? { fatalProxy: true } : {}),
+    };
+  }
   return { outcome: "network", errorCode: info.code };
 }
 
 /** Build ProxyAgent options matching account-egress: clean origin URI, explicit
- * Basic auth token (supporting username-only/password-only), IPv4-only TLS/TCP,
- * and HTTP/1.1 ALPN so proxies never fail on IPv6 or HTTP/2 upgrades. */
+ * Basic auth token (supporting username-only/password-only), IPv4-only TLS/TCP
+ * with bounded connect timeout (preventing undici's 10s default hang), and
+ * HTTP/1.1 ALPN so proxies never fail on IPv6 or HTTP/2 upgrades. */
 export function buildGeoProxyOptions(proxyUrl: string, timeoutMs = PROXY_GEO_TIMEOUT_MS): GeoProxyAgentOptions {
   const parsed = parseProxyUrl(proxyUrl);
   const clean = new URL(parsed.href);
@@ -265,6 +353,44 @@ export function buildGeoProxyOptions(proxyUrl: string, timeoutMs = PROXY_GEO_TIM
   };
 }
 
+function createGeoProxyAgent(
+  proxyUrl: string,
+  timeoutMs: number,
+  onTunnelEstablished?: () => void,
+): ProxyAgent {
+  const options = buildGeoProxyOptions(proxyUrl, timeoutMs);
+  return new ProxyAgent({
+    ...options,
+    clientFactory: (origin, opts) => new Pool(origin, {
+      ...opts,
+      connectTimeout: timeoutMs,
+      headersTimeout: timeoutMs,
+      bodyTimeout: timeoutMs,
+    }).compose((dispatch) => (request, handler) => {
+      if (request.method !== "CONNECT") return dispatch(request, handler);
+      return dispatch({ ...request, headersTimeout: timeoutMs }, withGeoDispatchHooks(handler, {
+        onRequestUpgrade(controller, status, headers, socket) {
+          if (status === 200) {
+            onTunnelEstablished?.();
+            return handler.onRequestUpgrade?.(controller, status, headers, socket);
+          }
+          socket.destroy();
+          const code = status === 407
+            ? "PROXY_CONNECT_AUTH"
+            : [502, 503, 504].includes(status)
+              ? "PROXY_CONNECT_TRANSIENT"
+              : "PROXY_CONNECT_REJECTED";
+          handler.onResponseError?.(controller, new GeoProxyConnectError(code));
+        },
+        onResponseError(controller, error) {
+          const code = describeTransportError(error).code;
+          handler.onResponseError?.(controller, new GeoProxyConnectError(code, error));
+        },
+      }));
+    }),
+  });
+}
+
 async function geoFetchDetailed(
   url: string,
   proxyUrl?: string,
@@ -280,14 +406,16 @@ async function geoFetchDetailed(
     return { outcome: "invalid_url", payload: null };
   }
   const effectiveTimeout = timeoutMs ?? (proxyUrl ? PROXY_GEO_TIMEOUT_MS : DIRECT_GEO_TIMEOUT_MS);
+  let tunnelEstablished = false;
   const dispatcher = proxyUrl
-    ? new ProxyAgent(buildGeoProxyOptions(proxyUrl, effectiveTimeout))
+    ? createGeoProxyAgent(proxyUrl, effectiveTimeout, () => { tunnelEstablished = true; })
     : new Agent({ connect: { family: 4, timeout: effectiveTimeout } });
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
+    void dispatcher.destroy().catch(() => {});
   }, effectiveTimeout);
   try {
     const res = await httpRequest(url, {
@@ -324,8 +452,13 @@ async function geoFetchDetailed(
       return { outcome: "invalid_json", payload: null, httpStatus: res.statusCode };
     }
   } catch (error) {
-    const classified = classifyGeoTransportError(error, timedOut, Boolean(proxyUrl));
-    return { outcome: classified.outcome, payload: null, errorCode: classified.errorCode };
+    const classified = classifyGeoTransportError(error, timedOut, Boolean(proxyUrl), tunnelEstablished);
+    return {
+      outcome: classified.outcome,
+      payload: null,
+      errorCode: classified.errorCode,
+      ...(classified.fatalProxy ? { fatalProxy: true } : {}),
+    };
   } finally {
     clearTimeout(timer);
     await dispatcher.destroy();
@@ -457,6 +590,7 @@ export async function fetchExitGeo(
             ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
             ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
           });
+          if (result.fatalProxy) return null;
           continue;
         }
         const parsed = parseExitGeo(result.payload);
@@ -955,6 +1089,26 @@ async function openAccountBrowserLocked(
     log(`[account-pool:browser-geo] ${JSON.stringify({ routed, ok: geo !== null, attempts: geoDiagnostics })}`);
   }
   if (geo === null && guarded) {
+    if (routed && geoDiagnostics.length > 0) {
+      if (geoDiagnostics.some((entry) => entry.outcome === "proxy_timeout")) {
+        throw new BrowserLaunchError(
+          "proxy_connect_timeout",
+          "Assigned account proxy timed out while determining exit IP timezone; refusing to open a guarded account browser.",
+        );
+      }
+      if (geoDiagnostics.some((entry) => entry.errorCode === "PROXY_CONNECT_AUTH")) {
+        throw new BrowserLaunchError(
+          "proxy_auth_failed",
+          "Assigned account proxy rejected authentication while determining exit IP timezone; refusing to open a guarded account browser.",
+        );
+      }
+      if (geoDiagnostics.every((entry) => entry.outcome === "proxy_connect")) {
+        throw new BrowserLaunchError(
+          "proxy_unreachable",
+          "Assigned account proxy is unreachable while determining exit IP timezone; refusing to open a guarded account browser.",
+        );
+      }
+    }
     throw new BrowserLaunchError(
       "exit_geo_unavailable",
       "Cannot determine the exit IP timezone; refusing to open a guarded account with a mismatched browser timezone.",
