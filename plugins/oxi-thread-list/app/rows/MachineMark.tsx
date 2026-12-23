@@ -37,6 +37,11 @@ const configSchema = z.object({
 });
 const responseSchema = z.object({ config: configSchema.nullable() });
 type Config = z.infer<typeof configSchema>;
+/** The BB client copies the HTTP status and the RPC error code onto its error. */
+const missingMethodSchema = z.object({
+  status: z.literal(404),
+  code: z.literal("unknown_method"),
+});
 
 function createConfigStore(sdk: PluginBrowserBbSdk) {
   let config: Config | null = null;
@@ -52,14 +57,22 @@ function createConfigStore(sdk: PluginBrowserBbSdk) {
       if (controller === request) controller = null;
       request.abort();
     }, 8000);
-    let next: Config | null;
-    try {
-      const result = await sdk.plugins.callRpc({
+    const read = (method: string) =>
+      sdk.plugins.callRpc({
         pluginId: "oxi-projects",
-        method: "machineMarksRead",
+        method,
         input: {},
         outputSchema: responseSchema,
         signal: request.signal,
+      });
+    let next: Config | null;
+    try {
+      const result = await read("machineMarksConfig").catch((error: unknown) => {
+        // Only Projects versions without the method may use the older read,
+        // which also depends on the machine roster.
+        if (controller !== request || !missingMethodSchema.safeParse(error).success)
+          throw error;
+        return read("machineMarksRead");
       });
       if (controller !== request) return;
       next = result.config;
