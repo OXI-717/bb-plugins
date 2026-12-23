@@ -204,6 +204,7 @@ interface RoutingAttempt {
 interface UpstreamResult {
   poolRequestId?: string;
   inspectedCodexResponses: boolean;
+  inferredEventStream?: boolean;
   codexEarlyOverload: CodexSseOverload | null;
   response: Response;
   controller: AbortController;
@@ -2802,7 +2803,7 @@ export class AccountPoolHub {
       }
       const inspected = responses
         ? await inspectCodexSse(forwarded, {
-            // Only replay candidates need to delay delivery for a decision.
+            inferEventStream: request.method==='POST' && mountedPathSuffix(request)==='v1/responses',
             maxWaitMs: replayPrelude ? Math.max(0, replayPrelude.deadline - performance.now()) : 0,
             onJsonCompleted: ()=>{ completed=true; },
             requestBytes:body.byteLength, signal:controller.signal,
@@ -2819,6 +2820,7 @@ export class AccountPoolHub {
       admission.retry.reason ??= inspected?.reason;
       return {
         response: inspected?.response ?? forwarded, controller, release,
+        inferredEventStream: inspected?.eventStream,
         inspectedCodexResponses: inspected !== null, codexEarlyOverload: inspected?.overload ?? null,
         ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}),
       };
@@ -2834,6 +2836,9 @@ export class AccountPoolHub {
       if (!DROPPED_RESPONSE_HEADERS.has(name.toLowerCase()))
         headers.append(name, value);
     }
+    // Repair only the outgoing header. Stream error handling and observations
+    // must continue to use the original upstream MIME.
+    if (upstream.inferredEventStream) headers.set('content-type','text/event-stream');
     headers.delete("x-bb-pool-request-id");
     if (upstream.poolRequestId) headers.set("x-bb-pool-request-id", upstream.poolRequestId);
     if (upstream.response.body === null) {

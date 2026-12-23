@@ -928,8 +928,15 @@ describe("who may manage the subscription", () => {
     });
 });
 
-it("connects a BB without local accounts to a real pool and closes when that pool revokes the key", async () => {
+it.each(["declared", "missing", "delayed"])("connects a BB without local accounts to a real pool and closes on revocation (%s MIME)", async mime => {
   const dataDir = await directory();
+  const opening = 'event: response.created\r\ndata: {"type":"response.created","sequence_number":0,' +
+    '"response":{"id":"resp_fixture","object":"response","status":"in_progress","output":[],"instructions":"' +
+    (mime === "delayed" ? "x".repeat(572812) : "café") + '"}}\r\n\r\n';
+  const tail = 'data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_fixture","object":"response","status":"completed","output":[]}}\n\n';
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  let posts = 0;
+  let invalid = false;
   const provider = vi.fn<typeof fetch>(async input => {
     const { pathname } = new URL(String(input));
     if (pathname.endsWith("/models")) return Response.json({ models: ["gpt-one", "gpt-two"].map(slug => ({ slug, display_name: slug,
@@ -937,8 +944,25 @@ it("connects a BB without local accounts to a real pool and closes when that poo
       supported_reasoning_levels: [], model_messages: { instructions_template: "fixture" }, shell_type: "unified_exec",
       truncation_policy: { mode: "tokens", limit: 10_000 }, support_verbosity: true, experimental_supported_tools: [] })) });
     if (pathname.endsWith("/responses/compact")) return Response.json({ output: [] });
-    if (pathname.endsWith("/responses")) return new Response(
-      'data: {"type":"response.completed","response":{"id":"done"}}\n\n', { headers: { "content-type": "text/event-stream" } });
+    if (pathname.endsWith("/responses")) {
+      posts++;
+      if (invalid) return new Response(Buffer.from('data: {"type":"response.created"}\n\n'));
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          source = controller;
+          const bytes = Buffer.from(opening);
+          if (mime === "delayed") {
+            controller.enqueue(bytes.subarray(0,2000));
+            const timer = setTimeout(() => controller.enqueue(bytes.subarray(2000)),580);
+            cleanups.push(async()=>clearTimeout(timer));
+            return;
+          }
+          const split = bytes.indexOf(0xc3) + 1;
+          for (const part of [bytes.subarray(0, split), bytes.subarray(split, -1), bytes.subarray(-1)])
+            controller.enqueue(part);
+        },
+      }), {headers: {"x-codex-turn-state":"fixture", ...(mime==="declared"?{"content-type":"text/event-stream"}:{})}});
+    }
     return Response.json({});
   });
   const server = createFakePluginHost({ pluginId: "account-pool-balanced", dataDir,
@@ -960,7 +984,10 @@ it("connects a BB without local accounts to a real pool and closes when that poo
   f.external.network.mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     expect(url.origin).toBe("https://pool.example");
-    return pool.fetchHttp(init?.method ?? "GET", url.pathname + url.search, init);
+    const response = await pool.fetchHttp(init?.method ?? "GET", url.pathname + url.search, init);
+    // Model a gateway's plain-text default before the existing relay checks the MIME.
+    if (!response.headers.has("content-type")) response.headers.set("content-type", "text/plain");
+    return response;
   });
   expect(await f.set(token)).toEqual(active);
   expect(await f.dispatch()).toMatchObject({ action: "proceed" });
@@ -968,7 +995,23 @@ it("connects a BB without local accounts to a real pool and closes when that poo
   expect((await (await f.send(key, "/models?client_version=0.179.0")).json()).models.map((row: { slug: string }) => row.slug))
     .toEqual(["gpt-one", "gpt-two"]);
   const stream = await f.send(key);
-  expect([stream.status, await stream.text()]).toEqual([200, expect.stringContaining("response.completed")]);
+  expect(stream.status).toBe(200);
+  expect(stream.headers.get("content-type")).toBe("text/event-stream");
+  expect(stream.headers.get("x-codex-turn-state")).toBe("fixture");
+  const reader = stream.body!.getReader();
+  const first = await reader.read();
+  expect(first.value?.length).toBeGreaterThan(0); // No EOF or terminal event yet.
+  source.enqueue(Buffer.from(tail));
+  source.close();
+  const chunks = [first.value!];
+  for (let part = await reader.read(); !part.done; part = await reader.read()) chunks.push(part.value);
+  expect(Buffer.concat(chunks).equals(Buffer.from(opening + tail))).toBe(true);
+  expect(posts).toBe(1);
+  invalid = true;
+  const rejected = await f.send(key);
+  expect(rejected.status).toBe(502);
+  await rejected.body?.cancel();
+  expect(posts).toBe(2);
   expect((await f.send(key, "/responses/compact")).status).toBe(200);
   // The provider saw the pool's own login, never the client credential or the local one.
   const logins = provider.mock.calls.map(call => new Headers(call[1]?.headers).get("authorization")).filter(Boolean);

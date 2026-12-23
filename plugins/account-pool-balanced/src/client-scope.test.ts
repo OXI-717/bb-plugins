@@ -2683,3 +2683,60 @@ it('keeps the inference model version signal separate from the catalog ETag', as
   expect(result.headers.get('x-models-etag')).toBe('W/"updated"');
   await result.text();
 });
+
+const codexOpening = replayFrame('response.created', {
+  sequence_number:0, response:{id:'resp_fixture',object:'response',status:'in_progress',output:[]},
+});
+it.each([
+  ['codex', 'responses', 200, null, 'text/event-stream'],
+  ['codex', 'responses', 200, 'text/plain', 'text/plain'],
+  ['codex', 'responses', 200, 'application/octet-stream', 'application/octet-stream'],
+  ['codex', 'responses', 200, '', ''],
+  ['codex', 'responses', 200, 'text/event-stream; charset=utf-8', 'text/event-stream; charset=utf-8'],
+  ['codex', 'responses', 201, null, null],
+  ['codex', 'responses', 503, null, null],
+  ['codex', 'responses/compact', 200, null, null],
+  ['claude', 'messages', 200, null, null],
+] as const)('limits missing MIME repair to Codex Responses: %s %s %i %s', async (provider,route,status,mime,expected)=>{
+  const f=await fixture(provider);
+  f.transport.mockResolvedValueOnce(new Response(Buffer.from(codexOpening),{
+    status,headers:mime===null?{}:{'content-type':mime},
+  }));
+  const result=await f.hub.handle(new Request('https://pool.example/v1/'+route,{
+    method:'POST',headers:{authorization:'Bearer '+f.token,'content-type':'application/json'},
+    body:JSON.stringify({model:'fixture',stream:true,store:false}),
+  }),provider);
+  expect(result.status).toBe(status);
+  expect(result.headers.get('content-type')).toBe(expected);
+  expect(await result.text()).toBe(codexOpening);
+  expect(f.transport).toHaveBeenCalledOnce();
+  expect(f.fallback).not.toHaveBeenCalled();
+  if(expected==='text/event-stream')expect(f.hub.observations()).toMatchObject({
+    rows:expect.arrayContaining([expect.objectContaining({event:'stream-end',upstream_content_type:'missing'})]),
+  });
+});
+
+it.each(['cancel','failure'] as const)('keeps upstream %s semantics after missing MIME repair', async mode=>{
+  const f=await fixture('codex');
+  const cancel=vi.fn();
+  let source!:ReadableStreamDefaultController<Uint8Array>;
+  f.transport.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    start(c){source=c;c.enqueue(Buffer.from(codexOpening));},cancel,
+  })));
+  const result=await f.hub.handle(new Request('https://pool.example/v1/responses',{
+    method:'POST',headers:{authorization:'Bearer '+f.token,'content-type':'application/json'},
+    body:JSON.stringify({model:'fixture',stream:true,store:false}),
+  }),'codex');
+  expect(result.headers.get('content-type')).toBe('text/event-stream');
+  const reader=result.body!.getReader();
+  expect(Buffer.from((await reader.read()).value!).toString()).toBe(codexOpening);
+  if(mode==='cancel'){
+    await reader.cancel();
+    expect(cancel).toHaveBeenCalledOnce();
+  }else{
+    source.error(Error('fixture disconnect'));
+    await expect(reader.read()).rejects.toThrow('fixture disconnect');
+  }
+  expect(f.hub.inFlightCount()).toBe(0);
+  expect(f.transport).toHaveBeenCalledOnce();
+});
