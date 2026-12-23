@@ -3292,7 +3292,38 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     ? `Последний подтверждённый запрос: ${label}. ${status.lastUsedAt === null ? "" : new Date(status.lastUsedAt).toLocaleString("ru-RU")}. ${choices?.pinned ? 'Тред закреплён за аккаунтом ('+(choices.mode==='manual'?'вручную':'автоматически')+').' : 'Аккаунт выбирается по правилам пула.'} Активных запросов аккаунта: ${account?.inFlight ?? 0}.`
     : "Аккаунт выбирается при запросе. Здесь отображаются только подтверждённые данные пула.";
   return <>
-    <button type="button" className="max-w-64 truncate text-xs text-muted-foreground" title={details} aria-label={`Подписка треда: ${label}`} onClick={() => setOpen(true)}>{isCompactViewport ? "Пул" : label}</button>
+    <button
+      type="button"
+      data-compact={isCompactViewport ? "true" : undefined}
+      className={
+        isCompactViewport
+          ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
+          : "max-w-36 shrink min-w-0 truncate text-xs text-muted-foreground"
+      }
+      title={details}
+      aria-label={`Подписка треда: ${label}`}
+      onClick={() => setOpen(true)}
+    >
+      {isCompactViewport ? (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M8 2.25 14 5.5 8 8.75 2 5.5 8 2.25Z" />
+          <path d="M2 8.5 8 11.75 14 8.5" />
+          <path d="M2 11.25 8 14.25 14 11.25" />
+        </svg>
+      ) : (
+        label
+      )}
+    </button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
         <p>{label}</p><p className="text-sm text-muted-foreground">{details}</p>

@@ -156,14 +156,15 @@ export function RoleHeaderMenu({
           aria-busy={saving || sending || undefined}
           data-thread-role={role}
           data-conductor={role === "conductor" ? "true" : "false"}
+          data-compact={isCompactViewport ? "true" : undefined}
           data-error={error ? "" : undefined}
           title={title}
           disabled={!ready}
         >
           <RoleGlyph role={role} />
-          <span>{role === "none" ? "Роль" : label}</span>
+          {isCompactViewport ? null : <span>{role === "none" ? "Роль" : label}</span>}
           {error ? <span aria-hidden="true">⚠</span> : null}
-          <Chevron />
+          {isCompactViewport ? null : <Chevron />}
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"

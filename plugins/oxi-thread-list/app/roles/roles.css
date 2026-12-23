@@ -69,6 +69,18 @@
   flex-shrink: 0;
 }
 
+.session-tree-role-toggle[data-compact="true"] {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  gap: 2px;
+}
+
+.session-tree-role-toggle[data-compact="true"][data-error] {
+  width: auto;
+  padding: 0 5px;
+}
+
 .session-tree-role-chevron {
   opacity: 0.7;
 }
