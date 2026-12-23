@@ -4,7 +4,7 @@ import { z } from 'zod';
 export const pursueArguments = z.strictObject({
   page: z.number().int().nonnegative().describe('Owned page ID from tabs.'),
   goal: z.string().regex(/\S/).describe('The outcome to reach on the page.'),
-  values: z.record(z.string(), z.string()).optional().describe('Named text for the task. Keep passwords, tokens, and card details out of this field.'),
+  values: z.record(z.string(), z.string()).optional().describe('Named text for the task. Keep passwords, tokens, and card details out of this field. Labels with words like password or token are refused.'),
   destinations: z.array(z.strictObject({label:z.string(),url:z.string()})).optional().describe('Labeled URLs the task may navigate to.'),
   maxSteps: z.number().int().min(1).max(40).meta({default:12}).optional().describe('Action limit. Defaults to 12.'),
 });

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { cleanArguments, cleanToolReply, parseReply } from './policy.ts';
 
 type State = {session:string; profile:string; projectId:string; protocol:string};
+const sessionRenewed='Browser session expired and was renewed. Tabs opened earlier are no longer yours: reclaim only your groupId before you act on them.';
+// Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
+const listsTabs=(tool:string,args:Record<string,unknown>)=>tool==='tabs' && (args.action ?? 'list')==='list' && args.groupId==null;
 export class BrowserTransport {
   private nextId = 1;
   private queues = new Map<string,Promise<unknown>>();
@@ -15,7 +18,7 @@ export class BrowserTransport {
     const response = await fetch(this.endpoint, {method:'POST', redirect:'error', signal,
       headers:{'content-type':'application/json',accept:'application/json, text/event-stream', ...(state ? {'Mcp-Session-Id':state.session,'MCP-Protocol-Version':state.protocol}: {})},
       body:JSON.stringify({jsonrpc:'2.0',id,method,params})});
-    if (response.status === 404) throw new Error('SESSION_EXPIRED');
+    if (response.status === 404 && state) throw new Error('SESSION_EXPIRED');
     if (!response.ok) throw new Error(`BrowserOS HTTP ${response.status}`);
     if (!response.body) throw new Error('BrowserOS response missing');
     const reader=response.body.getReader(); let size=0; const parts:Uint8Array[]=[];
@@ -67,29 +70,36 @@ export class BrowserTransport {
       const file=join(dir,key+'.json'); let state:State|null=null;
       try { state=JSON.parse(await readFile(file,'utf8')); } catch(e) {if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
       if(state && (state.profile!==input.profile || state.projectId!==input.projectId))throw new Error('Binding changed; old session must be explicitly retired');
-      try {
-        if(!state) {
-          const initialized=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'bb-oxi-browser',version:manifest.version}},null,signal);
-          if(!initialized.session)throw new Error('BrowserOS did not provide a transport session');
-          const info=initialized.result as {protocolVersion?:string;serverInfo?:{name?:string}};
-          if(info.protocolVersion!=='2025-03-26' || info.serverInfo?.name!=='browseros-neo')throw new Error('Unexpected BrowserOS protocol/server');
-          state={session:initialized.session,profile:input.profile,projectId:input.projectId,protocol:'2025-03-26'};
-          const acknowledged=await fetch(this.endpoint,{method:'POST',redirect:'error',signal,
-            headers:{'content-type':'application/json',accept:'application/json, text/event-stream','Mcp-Session-Id':state.session,'MCP-Protocol-Version':state.protocol},
-            body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
-          await acknowledged.body?.cancel();
-          if(!acknowledged.ok)throw new Error('BrowserOS initialization not acknowledged');
-          // Binding is set before any browser operation, including listing tabs.
-          await this.pinProfile(state,signal);
-          const temp=file+'.'+randomUUID(); await writeFile(temp,JSON.stringify(state),{mode:0o600,flag:'wx'});await rename(temp,file);
+      for(let renewed=false;;renewed=true) {
+        try {
+          if(!state) {
+            const initialized=await this.request('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'bb-oxi-browser',version:manifest.version}},null,signal);
+            if(!initialized.session)throw new Error('BrowserOS did not provide a transport session');
+            const info=initialized.result as {protocolVersion?:string;serverInfo?:{name?:string}};
+            if(info.protocolVersion!=='2025-03-26' || info.serverInfo?.name!=='browseros-neo')throw new Error('Unexpected BrowserOS protocol/server');
+            state={session:initialized.session,profile:input.profile,projectId:input.projectId,protocol:'2025-03-26'};
+            const acknowledged=await fetch(this.endpoint,{method:'POST',redirect:'error',signal,
+              headers:{'content-type':'application/json',accept:'application/json, text/event-stream','Mcp-Session-Id':state.session,'MCP-Protocol-Version':state.protocol},
+              body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
+            await acknowledged.body?.cancel();
+            if(!acknowledged.ok)throw new Error('BrowserOS initialization not acknowledged');
+            // Binding is set before any browser operation, including listing tabs.
+            await this.pinProfile(state,signal);
+            const temp=file+'.'+randomUUID(); await writeFile(temp,JSON.stringify(state),{mode:0o600,flag:'wx'});await rename(temp,file);
+          }
+          // Reassert on every call; never fall back to Default or focused profile.
+          const profileId=await this.pinProfile(state,signal);
+          if (input.tool==='pursue') await this.requireOwnedPage(args.page,profileId,state,signal);
+          const {result}=await this.request('tools/call',{name:input.tool,arguments:args},state,signal);
+          return cleanToolReply(result,renewed ? sessionRenewed : undefined);
+        } catch(e) {
+          const message=e instanceof Error ? e.message : String(e);
+          // Name both causes: no later reply would tell the agent that its earlier tabs are gone.
+          if(message!=='SESSION_EXPIRED')throw renewed ? new Error('Browser session expired, and listing tabs in a new one failed: '+message) : e;
+          await unlink(file).catch(()=>{}); state=null;
+          // Any other call may mean a page or group of the lost session, so the agent has to look first.
+          if(renewed || !listsTabs(input.tool,args))throw new Error('Browser session expired. No action retried. List tabs next and reclaim only your groupId.');
         }
-        // Reassert on every call; never fall back to Default or focused profile.
-        const profileId=await this.pinProfile(state,signal);
-        if (input.tool==='pursue') await this.requireOwnedPage(args.page,profileId,state,signal);
-        return cleanToolReply((await this.request('tools/call',{name:input.tool,arguments:args},state,signal)).result);
-      } catch(e) {
-        if(e instanceof Error && e.message==='SESSION_EXPIRED') {await unlink(file).catch(()=>{});throw new Error('Browser session expired. No action retried. List tabs next and reclaim only your groupId.');}
-        throw e;
       }
     });
     this.queues.set(key,job);
