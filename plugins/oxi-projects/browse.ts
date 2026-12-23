@@ -255,6 +255,18 @@ export function workflowStatusGroups(
   );
 }
 
+export function workflowStatusGroupCounts(
+  items: readonly WorkItem[],
+  statusOrder: readonly string[] = DEFAULT_WORKFLOW_STATUS_ORDER
+): ReadonlyMap<string, number> {
+  return new Map(
+    workflowStatusGroups(items, statusOrder).map(group => [
+      group.key,
+      group.items.length
+    ])
+  );
+}
+
 export function workflowStatusLaneKey(
   name: string,
   category: WorkStateCategory
