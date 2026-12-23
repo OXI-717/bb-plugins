@@ -7,7 +7,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createFakePluginHost, makeThreadResponse, makeTurnFailedEvent } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeThreadResponse, makeTurnFailedEvent, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CURSOR_PROXIED_PATHS } from "./cursor-adapter.js";
 import { DEVIN_PROXIED_PATHS } from "./devin-adapter.js";
@@ -79,6 +79,7 @@ function sdkStubs() {
           name: "Two",
         },
       ],
+      get: async ({ hostId }: { hostId: string }) => makeHostResponse({ id: hostId }),
     },
     system: {
       providerStates: async () => ({ providers: [] }),
@@ -10069,7 +10070,7 @@ it('skips Guard RPC checks on background usage ticks while accounts are not due'
       pluginId: 'account-pool-balanced',
       dataDir,
       sdk: {
-        hosts: { list: async () => [{ id: 'pool-host', name: 'Fixture' }] },
+        hosts: { list: async () => [{ id: 'pool-host', name: 'Fixture' }], get: async ({ hostId }: { hostId: string }) => makeHostResponse({ id: hostId }) },
         system: { config: async () => ({ primaryHostId: 'pool-host' }), providerStates: async () => ({ providers: [] }) },
         plugins: { callRpc: guardCalls },
       },

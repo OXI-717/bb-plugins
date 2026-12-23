@@ -44,6 +44,8 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
       if(beforeStage)await beforeStage('server-host',signal,trace.attempt);
       signal.throwIfAborted();
       hostId=await lookup(signal);
+      // A blocked event loop may resume here past the deadline. Do not ask Guard in vain.
+      trace.checkDeadline?.();
     }
     if(!hostId)throw Error('Pool server machine unknown');
     trace.host(hostId);trace.stage('guard-rpc');
