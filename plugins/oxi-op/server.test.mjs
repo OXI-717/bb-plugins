@@ -1095,14 +1095,19 @@ test('diagnostics identify offline desktop dependency without forms or op calls'
 const desktop={authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,credentialHostId:'example-credential-host'};
 const owner={authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,desktopHosts:[{hostId:'mac-air',opBinary:'/air/op'},{hostId:'mac-max',opBinary:'/max/op'}]};
 const sessionHosts={'linux-server':'/usr/bin/op','mac-max':'/max/op','mac-air':'/air/op'};
-function fleet(t,{offline=[],sessionHost='linux-server',environmentId='example-env',callHost,routes,tokens,notify}={}){
+function fleet(t,{offline=[],unavailable=[],mismatch=[],sessionHost='linux-server',environmentId='example-env',callHost,routes,tokens,notify}={}){
  const host=createFakePluginHost({
   pluginId:'oxi-op',settings:{routes:JSON.stringify(routes),...(tokens?{projectServiceAccounts:JSON.stringify(tokens)}:{})},
   sdk:{
    projects:{get:async({projectId})=>({id:projectId,name:'Example '+projectId})},
    threads:{get:async({threadId})=>({id:threadId,projectId:route.projectId,title:'Example session',environmentId}),send:async()=>({delivery:'sent'}),interactions:{list:async()=>[]}},
    environments:{get:async({environmentId})=>({id:environmentId,hostId:sessionHost,path:'/work/example'})},
-   hosts:{get:async({hostId})=>({id:hostId,name:'Machine '+hostId,status:offline.includes(hostId)?'disconnected':'connected'})},
+   hosts:{get:async({hostId,signal})=>{
+    if(signal?.aborted)throw new Error('Operation cancelled');
+    if(unavailable.includes(hostId))throw new Error('HTTP 404: Host is unavailable');
+    if(mismatch.includes(hostId))return {id:'wrong-host-id',name:'Wrong Machine',status:'connected'};
+    return {id:hostId,name:'Machine '+hostId,status:offline.includes(hostId)?'disconnected':'connected'};
+   }},
    plugins:{callRpc:notify??(async()=>{throw new Error('push-notifications is not installed');})},
   },
   experimental_callHostRpc:x=>{
@@ -1316,6 +1321,45 @@ test('diagnostics list owner machines only for routes that need owner approval',
  const h=fleet(t,{routes:[{...route,...owner,hostId:'mac-max'},agentRoute],tokens:agentTokens});
  assert.equal(JSON.parse((await h.behavior.runCli(['diagnose'],context)).stdout).ownerMachines.length,2);
  assert.deepEqual(JSON.parse((await h.behavior.runCli(['diagnose','--profile','routine'],context)).stdout).ownerMachines,[]);
+});
+test('diagnostics tolerate unavailable or mismatched hosts without throwing HTTP 404 and respect abort signals',async t=>{
+ const partial=fleet(t,{
+  unavailable:['mac-air'],
+  routes:[{...route,authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,desktopHosts:[{hostId:'mac-max',opBinary:'/max/op'},{hostId:'mac-air',opBinary:'/air/op'}],hostId:'linux-server'}],
+ });
+ const partialRes=await partial.behavior.runCli(['diagnose'],context);
+ assert.equal(partialRes.exitCode,0);
+ const partialOut=JSON.parse(partialRes.stdout);
+ assert.deepEqual(partialOut.credentialHost,{name:'Machine mac-max',status:'connected'});
+ assert.deepEqual(partialOut.ownerMachines,[{name:'Machine mac-max',status:'connected'},{name:'mac-air',status:'unavailable'}]);
+ assert.deepEqual(partialOut.executionHost,{name:'Machine linux-server',status:'connected'});
+ assert.equal(partialOut.credentialCalls,0);
+ assert.equal(partial.inspection.pendingInteractions.length+partial.inspection.experimental_hostRpcCalls.length,0);
+
+ const allDown=fleet(t,{
+  unavailable:['mac-air','mac-max','deleted-exec-host'],
+  routes:[{...route,...owner,hostId:'deleted-exec-host',hostLabel:'Old Linux Box'}],
+ });
+ const allDownRes=await allDown.behavior.runCli(['diagnose'],context);
+ assert.equal(allDownRes.exitCode,0);
+ const allDownOut=JSON.parse(allDownRes.stdout);
+ assert.deepEqual(allDownOut.credentialHost,{name:'mac-air',status:'unavailable'});
+ assert.deepEqual(allDownOut.ownerMachines,[{name:'mac-air',status:'unavailable'},{name:'mac-max',status:'unavailable'}]);
+ assert.deepEqual(allDownOut.executionHost,{name:'Old Linux Box',status:'unavailable'});
+
+ const mismatched=fleet(t,{
+  mismatch:['mac-air'],
+  routes:[{...route,...owner,hostId:'mac-max'}],
+ });
+ const mismatchedOut=JSON.parse((await mismatched.behavior.runCli(['diagnose'],context)).stdout);
+ assert.deepEqual(mismatchedOut.credentialHost,{name:'Machine mac-max',status:'connected'});
+ assert.deepEqual(mismatchedOut.ownerMachines,[{name:'mac-air',status:'unavailable'},{name:'Machine mac-max',status:'connected'}]);
+
+ const ac=new AbortController();
+ ac.abort();
+ const abortedRes=await partial.behavior.runCli(['diagnose'],{...context,signal:ac.signal});
+ assert.equal(abortedRes.exitCode,1);
+ assert.match(abortedRes.stderr ?? '',/cancelled/i);
 });
 test('a reissue keeps working access until the replacements prove their scope, then swaps them',async t=>{
  let readerWritable=true;
@@ -1568,6 +1612,8 @@ test('cross-host migration reads and rewrites on sessionHost, stores on credenti
  h.behavior.submitInteraction(impCard.id, {approved: true});
  const impOut = JSON.parse((await impWork).stdout);
  assert.deepEqual(impOut.results.map(r => r.state), ['imported', 'imported']);
+ assert.equal(impOut.sourceHost, 'Machine linux-server');
+ assert.equal(impOut.credentialHost, 'Machine mac-max');
  assert(!JSON.stringify(impOut).includes('synthetic-lw-'));
  assert.deepEqual(
    calls.map(c => [c.method, c.hostId]),

@@ -633,7 +633,7 @@ export default function plugin(bb: BbPluginApi) {
                     }
                 }
             }
-            return JSON.stringify({results});
+            return JSON.stringify({sourceHost: sourceDisplay.hostLabel, credentialHost: display.hostLabel, results});
         }, mode === 'import' ? 'Перенос ключей в 1Password' : 'Очистка после переноса');
     }
     const profileParameter = z.string().min(1).max(80).default('default');
@@ -775,13 +775,23 @@ export default function plugin(bb: BbPluginApi) {
         }, title);
     }
     bb.agents.registerTool({name: 'oxi_op_inventory', description: 'Ask the owner to approve reading the configured service registry before desktop CLI authorization. Returns only vault metadata. Completion resumes this session through the native BB tool lifecycle.', parameters: z.object({profile: profileParameter, title: z.string().min(1).max(160)}).strict(), execute: ({profile, title}, ctx) => toolOutcome(() => inspectVault('inventory', profile, title, ctx))});
-    async function diagnose(projectId:string,profile:string) {
+    async function inspectHost(hostId: string, fallbackName: string, signal?: AbortSignal): Promise<{name: string; status: string}> {
+        if (signal?.aborted) throw new CodedError('cancelled', 'Operation cancelled');
+        try {
+            const machine = await bb.sdk.hosts.get({hostId, signal});
+            if (machine.id === hostId) return {name: machine.name, status: machine.status};
+        } catch (error) {
+            if (signal?.aborted) throw error;
+        }
+        return {name: fallbackName, status: 'unavailable'};
+    }
+    async function diagnose(projectId:string,profile:string,signal?:AbortSignal) {
         const values=await settings.get();
         const route=resolveRoute(configuredRoutes(values.routes),projectId,profile);
         const candidates=route.desktopHosts?.map(x=>x.hostId)??[credentialHost(route)];
-        const sources=await Promise.all(candidates.map(hostId=>bb.sdk.hosts.get({hostId})));
+        const sources=await Promise.all(candidates.map(hostId=>inspectHost(hostId,hostId,signal)));
         const source=sources.find(x=>x.status==='connected')??sources[0];
-        const target=await bb.sdk.hosts.get({hostId:route.hostId});
+        const target=await inspectHost(route.hostId,route.hostLabel??route.hostId,signal);
         let tokenConfigured:boolean|null=null;
         if(route.tokenSetting==='serviceAccountToken')tokenConfigured=!!values.serviceAccountToken;
         if(route.tokenSetting==='projectServiceAccounts'){
@@ -852,7 +862,7 @@ export default function plugin(bb: BbPluginApi) {
                     return {exitCode:0,stdout:JSON.stringify({at:new Date().toISOString(),budget,...report})};
                 },
             }),
-            diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile))};}}),
+            diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile,ctx.signal))};}}),
             automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=parseJson(sessionHostsSchema, input.options['session-hosts'], '--session-hosts');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:parseInput(z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/), input.options['expires-in'], '--expires-in')}));}}),
             keys:cliCommand({summary:'List agent key titles and field names for this project; never values',options:{profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await listAgentKeys(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
             exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const result=JSON.parse(await execAgentCommand(argv,keys,input.options.profile,seconds,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal}));return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
