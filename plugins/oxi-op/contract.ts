@@ -6,6 +6,19 @@ import {planShape, privateValue, validPlan} from './intake.js';
 import {assignmentSchema} from './task-contract.js';
 export const operationSchema = z.object({ name: z.string().min(1), label: z.string().min(1).max(160).optional(), purpose: z.string().min(1).max(500).optional(), argv: z.array(z.string()).min(1).max(100), references: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().startsWith('op://')), referenceLabels: z.record(z.string(), z.object({item: z.string().min(1).max(160), field: z.string().min(1).max(160)}).strict()).optional() }).strict();
 const absolutePath = z.string().regex(/^\/[^\0]*$/);
+const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
+export const MIGRATION_ENV_MAX_BYTES = 256 * 1024;
+export const MIGRATION_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
+export const MIGRATION_BASE64_MAX_CHARS = Math.ceil(MIGRATION_DOCUMENT_MAX_BYTES / 3) * 4;
+export const migrationMaxBytes = (kind: 'env' | 'document') =>
+    kind === 'env' ? MIGRATION_ENV_MAX_BYTES : MIGRATION_DOCUMENT_MAX_BYTES;
+const migrationEntrySchema = z.object({file: absolutePath, title: z.string().min(1).max(160), kind: z.enum(['env', 'document'])}).strict();
+const migrationResultSchema = z.object({file: z.string(), title: z.string().optional(), kind: z.string().optional(), state: z.string(), itemId: z.string().optional(), keys: z.union([z.array(z.string()), z.number()]).optional(), code: z.string().optional(), movedTo: z.string().optional()}).strict();
+const migrationTargetSchema = z.discriminatedUnion('category', [
+    z.object({category: z.literal('DOCUMENT'), docHmac: hex64}).strict(),
+    z.object({category: z.literal('ENV'), fieldHmacs: z.record(z.string(), hex64)}).strict(),
+]);
+export type MigrationTarget = z.infer<typeof migrationTargetSchema>;
 export const keyReferenceSchema = z.object({item: z.string().min(1).max(160).regex(/^[^/\n]+$/), field: z.string().min(1).max(160).regex(/^[^/\n]+$/)}).strict();
 const vaultRef = z.string().regex(/^[a-z0-9]{26}$/);
 const itemRef = z.string().min(1).max(160);
@@ -74,7 +87,12 @@ export const contract = defineRpcContract({
     resolve: {input: z.object({route: routeSchema, operation: z.string()}).strict(), output: z.object({bindings: z.record(z.string(), z.string())}).strict()},
     execute: {input: z.object({route: routeSchema, operation: z.string(), bindings: z.record(z.string(), z.string())}).strict(), output: z.object({completed: z.literal(true)}).strict()},
     overview: {input: z.object({route: routeSchema, serviceVaultIds: z.array(z.string()).max(200), registryTitle: z.string().min(1).optional()}).strict(), output: z.object({vaultTotal: z.number().int(), vaultsTruncated: z.boolean(), registryRead: z.boolean(), vaults: z.array(z.object({id: z.string(), name: z.string(), service: z.boolean(), marker: z.string().optional(), error: z.string().regex(/^[a-z0-9-]{1,40}$/).optional(), itemTotal: z.number().int().optional(), itemsTruncated: z.boolean().optional(), items: z.array(z.object({title: z.string(), category: z.string(), createdAt: z.string(), updatedAt: z.string()}).strict()).optional()}).strict())}).strict()},
-    importFiles: {input: z.object({route: routeSchema, mode: z.enum(['import', 'reference']), archiveDir: absolutePath.optional(), entries: z.array(z.object({file: absolutePath, title: z.string().min(1).max(160), kind: z.enum(['env', 'document'])}).strict()).min(1).max(100)}).strict(), output: z.object({results: z.array(z.object({file: z.string(), title: z.string().optional(), kind: z.string().optional(), state: z.string(), itemId: z.string().optional(), keys: z.union([z.array(z.string()), z.number()]).optional(), code: z.string().optional(), movedTo: z.string().optional()}).strict())}).strict()},
+    importFiles: {input: z.object({route: routeSchema, mode: z.enum(['import', 'reference']), archiveDir: absolutePath.optional(), entries: z.array(migrationEntrySchema).min(1).max(100)}).strict(), output: z.object({results: z.array(migrationResultSchema)}).strict()},
+    prepareMigrationVault: {input: z.object({route: routeSchema}).strict(), output: z.object({items: z.array(z.object({id: z.string().min(1).max(160), title: z.string()}).strict())}).strict()},
+    readMigrationFile: {input: z.object({route: routeSchema, file: absolutePath, kind: z.enum(['env', 'document']), maxBytes: z.number().int().min(1).max(MIGRATION_DOCUMENT_MAX_BYTES)}).strict(), output: z.object({bytesBase64: z.string().max(MIGRATION_BASE64_MAX_CHARS), sha256: hex64}).strict()},
+    importMigrationPayload: {input: z.object({route: routeSchema, entry: migrationEntrySchema, existingItemId: z.string().min(1).max(160).optional(), bytesBase64: z.string().max(MIGRATION_BASE64_MAX_CHARS), sha256: hex64}).strict(), output: migrationResultSchema},
+    hashMigrationTarget: {input: z.object({route: routeSchema, itemId: z.string().min(1).max(160), nonce: hex64}).strict(), output: migrationTargetSchema},
+    applyMigrationReference: {input: z.object({route: routeSchema, file: absolutePath, kind: z.enum(['env', 'document']), vaultId: vaultRef, itemId: z.string().min(1).max(160), nonce: hex64, target: migrationTargetSchema, archiveDir: absolutePath.optional()}).strict(), output: migrationResultSchema},
     programAvailable: {input: z.object({program: z.string().min(1).max(4096), cwd: absolutePath.optional()}).strict(), output: z.object({available: z.boolean()}).strict()},
     resolveKeys: {input: z.object({route: routeSchema, keys: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), keyReferenceSchema)}).strict(), output: z.object({bindings: z.record(z.string(), z.string())}).strict()},
     execResolved: {input: z.object({argv: z.array(z.string()).min(1).max(200), bindings: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()), cwd: absolutePath.optional(), timeoutSeconds: z.number().int().min(1).max(600)}).strict(), output: z.object({exitCode: z.number().int(), output: z.string(), truncated: z.boolean(), timedOut: z.boolean(), escapedProcess: z.boolean()}).strict()},

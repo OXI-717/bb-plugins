@@ -1,8 +1,8 @@
 import {OpError} from './dist/test/errors.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {provisionProjectVault,storeCredential,serviceEnvironment,runProcess,readOperationBindings,executeOperationBindings,issueServiceAccounts,probeServiceScope,listVaultKeys,execWithKeys,keyReader,runCommand,withTemplateFile,concealOutput,overviewVaults,runOwnedProcess,execResolved,runTidy,brokerRunner,commandPath,programAvailable,parseEnv,importFiles,replaceWithReferences,archiveTarget,moveNoClobber} from './dist/test/core.js';
-import {resolveRoute} from './dist/test/contract.js';
+import {provisionProjectVault,storeCredential,serviceEnvironment,runProcess,readOperationBindings,executeOperationBindings,issueServiceAccounts,probeServiceScope,listVaultKeys,execWithKeys,keyReader,runCommand,withTemplateFile,concealOutput,overviewVaults,runOwnedProcess,execResolved,runTidy,brokerRunner,commandPath,programAvailable,parseEnv,importFiles,replaceWithReferences,archiveTarget,moveNoClobber,prepareMigrationVault,readMigrationFile,importMigrationPayload,hashMigrationTarget,applyMigrationReference} from './dist/test/core.js';
+import {resolveRoute,MIGRATION_ENV_MAX_BYTES,MIGRATION_DOCUMENT_MAX_BYTES} from './dist/test/contract.js';
 import {readFileSync} from 'node:fs';
 import {mkdtemp, realpath, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -986,4 +986,162 @@ test('Darwin accepts only standard root aliases and validates the target before 
    }
   }
  }
+});
+
+test('prepareMigrationVault disables op cache and distinguishes vault-get, item-list and identity failures', async () => {
+  const seen = [];
+  const vaultId = 'a'.repeat(26);
+  const okRun = async (_b, args) => {
+    seen.push(args);
+    if (args[0] === 'vault' && args[1] === 'get') return JSON.stringify({id: vaultId, name: 'Demo Vault'});
+    if (args[0] === 'item' && args[1] === 'list') return JSON.stringify([{id: 'item-1', title: 'App env'}]);
+    throw new Error('unexpected');
+  };
+  const ready = await prepareMigrationVault(okRun, {}, vaultId, 'Demo Vault');
+  assert.deepEqual(ready.items, [{id: 'item-1', title: 'App env'}]);
+  assert(seen[0].includes('--cache=false') && seen[1].includes('--cache=false'));
+
+  await assert.rejects(
+    prepareMigrationVault(okRun, {}, vaultId, 'Wrong Name'),
+    e => e.code === 'vault-identity',
+  );
+  await assert.rejects(
+    prepareMigrationVault(async () => {throw new OpError('exit', 1);}, {}, vaultId, 'Demo Vault'),
+    e => e.code === 'vault-get-exit' && e.reason === 'exit',
+  );
+  await assert.rejects(
+    prepareMigrationVault(async (_b, args) => {
+      if (args[0] === 'vault') return JSON.stringify({id: vaultId, name: 'Demo Vault'});
+      throw new OpError('timeout');
+    }, {}, vaultId, 'Demo Vault'),
+    e => e.code === 'vault-item-list-timeout' && e.reason === 'timeout',
+  );
+});
+
+test('cross-host migration helpers enforce size limits, symlink/checksum guards, 0700/0600 cleanup, and zero-plaintext HMAC reference mode', async () => {
+  const {mkdir, readFile, stat, symlink, link, access} = await import('node:fs/promises');
+  const {randomBytes} = await import('node:crypto');
+  const {existsSync, statSync} = await import('node:fs');
+  const {dirname} = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-cross-'));
+  try {
+    const envFile = join(dir, 'app.env');
+    await writeFile(envFile, '# comment\nAPI_KEY=synthetic-cross-secret\nEMPTY=\n', {mode: 0o600});
+    const keyFile = join(dir, 'deploy.pem');
+    await writeFile(keyFile, 'synthetic-private-key-material', {mode: 0o600});
+    const linkFile = join(dir, 'link.env');
+    await symlink(envFile, linkFile);
+    const subDir = join(dir, 'sub');
+    await mkdir(subDir);
+    const hugeEnv = join(dir, 'huge.env');
+    await writeFile(hugeEnv, 'A=' + 'x'.repeat(MIGRATION_ENV_MAX_BYTES + 10) + '\n');
+
+    await assert.rejects(readMigrationFile(linkFile, 'env', MIGRATION_ENV_MAX_BYTES), e => e.code === 'symlink');
+    await assert.rejects(readMigrationFile(subDir, 'env', MIGRATION_ENV_MAX_BYTES), e => e.code === 'not-a-file');
+    await assert.rejects(readMigrationFile(join(dir, 'missing.env'), 'env', MIGRATION_ENV_MAX_BYTES), e => e.code === 'fs-enoent');
+    await assert.rejects(readMigrationFile(hugeEnv, 'env', MIGRATION_ENV_MAX_BYTES), e => e.code === 'file-too-large');
+    await assert.rejects(readMigrationFile(hugeEnv, 'env', MIGRATION_DOCUMENT_MAX_BYTES), e => e.code === 'file-too-large', 'host enforces per-kind cap even if caller asks for more');
+
+    const envPayload = await readMigrationFile(envFile, 'env', MIGRATION_ENV_MAX_BYTES);
+    const keyPayload = await readMigrationFile(keyFile, 'document', MIGRATION_DOCUMENT_MAX_BYTES);
+
+    const v = fakeVault();
+    const seenDocTempPaths = [];
+    const seenDocFileNames = [];
+    const spyingRun = async (b, args, e, input) => {
+      if (args[0] === 'document' && args[1] === 'create') {
+        const tempPath = args[2];
+        seenDocTempPaths.push(tempPath);
+        assert.equal(statSync(tempPath).mode & 0o777, 0o600);
+        assert.equal(statSync(dirname(tempPath)).mode & 0o777, 0o700);
+        seenDocFileNames.push(args[args.indexOf('--file-name') + 1]);
+      }
+      return v.run(b, args, e, input);
+    };
+
+    const badChecksum = await importMigrationPayload(spyingRun, {}, 'v'.repeat(26), {file: envFile, title: 'App env', kind: 'env'}, undefined, envPayload.bytesBase64, '0'.repeat(64));
+    assert.deepEqual([badChecksum.state, badChecksum.code], ['failed', 'payload-corrupted']);
+
+    const impEnv = await importMigrationPayload(spyingRun, {}, 'v'.repeat(26), {file: envFile, title: 'App env', kind: 'env'}, undefined, envPayload.bytesBase64, envPayload.sha256);
+    assert.deepEqual([impEnv.state, impEnv.kind, impEnv.keys], ['imported', 'env', ['API_KEY']]);
+    assert(!JSON.stringify(impEnv).includes('synthetic-cross-secret'));
+
+    const impDoc = await importMigrationPayload(spyingRun, {}, 'v'.repeat(26), {file: keyFile, title: 'Deploy key', kind: 'document'}, undefined, keyPayload.bytesBase64, keyPayload.sha256);
+    assert.deepEqual([impDoc.state, impDoc.kind], ['imported', 'document']);
+    assert.deepEqual(seenDocFileNames, ['deploy.pem']);
+    assert.equal(seenDocTempPaths.length, 1);
+    assert(!existsSync(dirname(seenDocTempPaths[0])), 'document temp directory is removed in finally');
+
+    // Failure during op document create still removes temp dir in finally.
+    let failedTempPath;
+    const failingDoc = await importMigrationPayload(
+      async (_b, args) => {
+        if (args[0] === 'document' && args[1] === 'create') {failedTempPath = args[2]; throw new OpError('exit', 1);}
+        return '[]';
+      },
+      {},
+      'v'.repeat(26),
+      {file: keyFile, title: 'Failing key', kind: 'document'},
+      undefined,
+      keyPayload.bytesBase64,
+      keyPayload.sha256,
+    );
+    assert.equal(failingDoc.state, 'failed');
+    assert(failedTempPath && !existsSync(dirname(failedTempPath)), 'temp dir is removed even when op fails');
+
+    // Reference mode: hashMigrationTarget returns ONLY keyed HMACs, zero plaintext values.
+    const nonce = randomBytes(32).toString('hex');
+    const envTarget = await hashMigrationTarget(v.run, {}, 'v'.repeat(26), impEnv.itemId, nonce);
+    assert.equal(envTarget.category, 'ENV');
+    assert(!JSON.stringify(envTarget).includes('synthetic-cross-secret'));
+
+    const wrongNonce = await applyMigrationReference({file: envFile, kind: 'env'}, 'v'.repeat(26), impEnv.itemId, randomBytes(32).toString('hex'), envTarget);
+    assert.deepEqual([wrongNonce.state, wrongNonce.code], ['failed', 'values-differ']);
+    assert((await readFile(envFile, 'utf8')).includes('synthetic-cross-secret'));
+
+    const hl = join(dir, 'hard.env');
+    await link(envFile, hl);
+    const hardRef = await applyMigrationReference({file: hl, kind: 'env'}, 'v'.repeat(26), impEnv.itemId, nonce, envTarget);
+    assert.deepEqual([hardRef.state, hardRef.code], ['failed', 'hard-link']);
+    await rm(hl);
+
+    const refEnv = await applyMigrationReference({file: envFile, kind: 'env'}, 'v'.repeat(26), impEnv.itemId, nonce, envTarget);
+    assert.deepEqual([refEnv.state, refEnv.keys], ['referenced', 1]);
+    const rewritten = await readFile(envFile, 'utf8');
+    assert(!rewritten.includes('synthetic-cross-secret'));
+    assert(rewritten.includes('API_KEY=op://' + 'v'.repeat(26) + '/' + impEnv.itemId + '/Environment/API_KEY'));
+
+    const docNonce = randomBytes(32).toString('hex');
+    const docTarget = await hashMigrationTarget(v.run, {}, 'v'.repeat(26), impDoc.itemId, docNonce);
+    assert.equal(docTarget.category, 'DOCUMENT');
+    assert(!JSON.stringify(docTarget).includes('synthetic-private-key-material'));
+
+    const archive = join(dir, 'archive');
+    const refDoc = await applyMigrationReference({file: keyFile, kind: 'document'}, 'v'.repeat(26), impDoc.itemId, docNonce, docTarget, archive);
+    assert.equal(refDoc.state, 'moved');
+    assert.equal(await readFile(refDoc.movedTo, 'utf8'), 'synthetic-private-key-material');
+    assert.equal((await stat(archive)).mode & 0o777, 0o700);
+    await assert.rejects(access(keyFile));
+
+    // Same-host importFiles reports fs-enoent instead of generic failed.
+    const missingSameHost = await importFiles(v.run, {}, 'v'.repeat(26), [{file: join(dir, 'absent.env'), title: 'Absent', kind: 'env'}]);
+    assert.deepEqual([missingSameHost.results[0].state, missingSameHost.results[0].code], ['failed', 'fs-enoent']);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('migration host handlers refuse non-desktop or unapproved routes', async t => {
+  const harness = experimental_createHostEntryHarness(hostEntry);
+  t.after(() => harness.experimental_dispose());
+  const serviceRoute = {projectId: 'p', profile: 'routine', hostId: 'h', vaultId: 'v'.repeat(26), opBinary: '/usr/bin/op', authentication: 'service-account', tokenSetting: 'projectServiceAccounts', requireApproval: false, operations: [], allowAgentCommands: false};
+  const unapprovedDesktop = {projectId: 'p', profile: 'default', hostId: 'h', vaultId: 'v'.repeat(26), opBinary: '/usr/bin/op', authentication: 'desktop', accountId: 'acct', requireApproval: false, operations: [], allowAgentCommands: false};
+  const nonce = 'a'.repeat(64);
+  for (const badRoute of [serviceRoute, unapprovedDesktop]) {
+    await assert.rejects(harness.experimental_call('prepareMigrationVault', {route: badRoute}), /owner desktop approval/);
+    await assert.rejects(harness.experimental_call('readMigrationFile', {route: badRoute, file: '/tmp/x', kind: 'env', maxBytes: 100}), /owner desktop approval/);
+    await assert.rejects(harness.experimental_call('importMigrationPayload', {route: badRoute, entry: {file: '/tmp/x', title: 'T', kind: 'env'}, bytesBase64: '', sha256: nonce}), /owner desktop approval/);
+    await assert.rejects(harness.experimental_call('hashMigrationTarget', {route: badRoute, itemId: 'item1', nonce}), /owner desktop approval/);
+    await assert.rejects(harness.experimental_call('applyMigrationReference', {route: badRoute, file: '/tmp/x', kind: 'env', vaultId: 'v'.repeat(26), itemId: 'item1', nonce, target: {category: 'ENV', fieldHmacs: {}}}), /owner desktop approval/);
+  }
 });
