@@ -2,14 +2,16 @@ import { pursueArguments } from './tool-contract.ts';
 
 export const allowedTools = new Set(['tabs','tab_groups','history','navigate','snapshot','diff','act','download','upload','read','grep','screenshot','pdf','wait','windows','evaluate_in_page','pursue']);
 
-export function cleanToolReply(reply: unknown): unknown {
+/** Optionally puts a note of the plugin in front of the reply. */
+export function cleanToolReply(reply: unknown, note?: string): unknown {
   if (!reply || typeof reply !== 'object') return reply;
   const result=reply as Record<string,unknown>;
   if (!Array.isArray(result.content)) return reply;
   // This vendor-generated hint advertises an intentionally unavailable tool.
   // Match the complete standalone block; preserve page text and all other data.
   const tip=/^Tip: this session is "[^\r\n]+" — rename it with name_session name="<2-3 word task label>"$/;
-  return {...result,content:result.content.filter(item=>!(item?.type==='text' && typeof item.text==='string' && tip.test(item.text)))};
+  const content=result.content.filter(item=>!(item?.type==='text' && typeof item.text==='string' && tip.test(item.text)));
+  return {...result,content:note ? [{type:'text',text:note},...content] : content};
 }
 
 export function projectBinding(raw: string, projectId: string): string | null {
@@ -32,18 +34,31 @@ export function browserBinding(projects: string, threads: string, projectId: str
   }
   return projectBinding(projects,projectId);
 }
+// Errors quote these rules, never the arguments: values, labels and unknown names may hold private text.
+const pursueRules: Record<string, string> = {
+  page:'page must be the ID of an owned page (integer, 0 or more)',
+  goal:'goal must be text and not empty',
+  values:'values must be an object with text values',
+  destinations:'destinations must be a list of {label, url}, both text, without other fields',
+  maxSteps:'maxSteps must be an integer from 1 to 40',
+};
 export function cleanArguments(tool: string, input: unknown): Record<string, unknown> {
   if (!allowedTools.has(tool)) throw new Error('Tool is not exposed by BB');
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected tool arguments');
   if (tool === 'pursue') {
     if (JSON.stringify(input).length > 256_000) throw new Error('Input too large');
     const parsed = pursueArguments.safeParse(input);
-    if (!parsed.success) throw new Error('Invalid pursue arguments');
+    if (!parsed.success) {
+      const reasons = parsed.error.issues.map(issue =>
+        pursueRules[String(issue.path[0])] ?? 'only page, goal, values, destinations and maxSteps are accepted');
+      throw new Error('Invalid pursue arguments: ' + [...new Set(reasons)].join('; '));
+    }
     // Recognize explicit secret labels. The caller must supply only non-sensitive text.
     for (const label of Object.keys(parsed.data.values ?? {})) {
       const normalized = label.replace(/[^a-z0-9]/gi,'').toLowerCase();
-      if (normalized === 'otp' || /password|passphrase|token|apikey|privatekey|secret|cardnumber|carddetails|paymentcard|securitycode|cvv|cvc|onetimecode/.test(normalized)) {
-        throw new Error('Invalid pursue arguments');
+      const word = /^otp$|password|passphrase|token|apikey|privatekey|secret|cardnumber|carddetails|paymentcard|securitycode|cvv|cvc|onetimecode/.exec(normalized)?.[0];
+      if (word) {
+        throw new Error(`Invalid pursue arguments: a label in values contains "${word}"; pursue accepts no passwords, tokens or card details, and other text needs a different label`);
       }
     }
     return parsed.data;

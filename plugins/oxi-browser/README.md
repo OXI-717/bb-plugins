@@ -67,11 +67,16 @@ The CLI follows the invoking thread/project binding and cannot switch to an unbo
 
 ### Session isolation and tabs
 
-Every thread owns a separate MCP transport session persisted privately on the host across idle worker restarts. Requests within a thread are serialized, and the bound profile target is reasserted before every operation. On HTTP 404, the stale session is retired and the call is **not** automatically retried — list tabs on the next call and pass your recorded `groupId` to reclaim only your own tab group.
+Every thread owns a separate MCP transport session persisted privately on the host across idle worker restarts. Requests within a thread are serialized, and the bound profile target is reasserted before every operation. BrowserOS can end a session while its thread is idle, and answers the next request with HTTP 404. The stale session is then retired:
+
+- **Listing tabs** (`tabs` with action `list` and no `groupId`) continues once in a new session, with the same bound profile confirmed again. The reply starts with a note that the session was renewed.
+- **Every other call** fails and is **not** automatically retried, because it may refer to a page or group of the old session. List tabs on the next call.
+
+In both cases tabs opened earlier no longer belong to the thread. Pass your recorded `groupId` to reclaim only your own tab group.
 
 ### Multi-step navigation (`project_browser_pursue`)
 
-Use `project_browser_pursue` with an owned tab ID and a target `goal` for multi-step navigation before visual verification. The host confirms that the tab belongs to the current session and confirmed profile before forwarding the call. Pass only non-sensitive text in `values` and labeled URLs in `destinations` — keep passwords, tokens, and card details out of arguments. Optional `maxSteps` defaults to `12` (range `1-40`). After completion or hand-back, inspect the page with `project_browser_read` or `project_browser_screenshot`. BrowserOS neo requires Ultrafast and a configured decisions worker for `pursue`.
+Use `project_browser_pursue` with an owned tab ID and a target `goal` for multi-step navigation before visual verification. The host confirms that the tab belongs to the current session and confirmed profile before forwarding the call. Pass only non-sensitive text in `values` and labeled URLs in `destinations` — keep passwords, tokens, and card details out of arguments. A label in `values` that contains a word such as `password` or `token` is refused even if its text is harmless; choose a different label. Errors name the argument and its rule, never the text you passed. Optional `maxSteps` defaults to `12` (range `1-40`). After completion or hand-back, inspect the page with `project_browser_read` or `project_browser_screenshot`. BrowserOS neo requires Ultrafast and a configured decisions worker for `pursue`.
 
 ## Security boundary
 
@@ -120,7 +125,7 @@ python3 -B -m unittest discover -s . -p test_copy_profile.py
 bb plugin build .
 ```
 
-The test suite exercises session isolation and persistence, explicit project/thread bindings, local denial of protected tools, `pursue` schema and tab ownership checks, timeout selection, sanitized error reporting, SSE parsing, and HTTP 404 recovery against a local synthetic MCP server.
+The test suite exercises session isolation and persistence, explicit project/thread bindings, local denial of protected tools, `pursue` schema and tab ownership checks, timeout selection, sanitized error reporting, SSE parsing, and session renewal after HTTP 404 against a local synthetic MCP server.
 
 ## License
 

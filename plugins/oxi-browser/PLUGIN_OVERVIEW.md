@@ -5,7 +5,7 @@ Let BB agents work inside your live, signed-in [BrowserOS](https://github.com/br
 ## What it does
 
 - **Explicit profile bindings:** Map exact BB project IDs (`projectProfiles`) or single thread IDs (`threadProfiles`) to native BrowserOS Chromium profiles. Unbound projects and threads receive no browser tools, and there is no fallback to the Default profile.
-- **Per-thread session isolation:** Every thread keeps its own MCP transport session and serialized request queue. On HTTP 404, stale sessions are retired without retrying ambiguous actions so unrelated tabs and tab groups stay untouched.
+- **Per-thread session isolation:** Every thread keeps its own MCP transport session and serialized request queue. On HTTP 404, stale sessions are retired; only a plain tab listing continues in a new session, and no action is retried, so unrelated tabs and tab groups stay untouched.
 - **Granular browser tools + bounded navigation:** Exposes typed `project_browser_*` tools (`tabs`, `tab_groups`, `navigate`, `snapshot`, `diff`, `act`, `read`, `grep`, `screenshot`, `pdf`, `upload`, `download`, `wait`, `evaluate_in_page`, `history`, `windows`) plus `project_browser_pursue` for multi-step goals (`maxSteps` 1-40).
 - **Local fail-closed security gate:** Privileged `run`, raw CDP, profile/target management, saved credentials/payment tools, and skill management are omitted from discovery and refused locally on both server and host before any network traffic.
 
