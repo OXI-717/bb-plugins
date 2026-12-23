@@ -10,11 +10,13 @@ function useMarkConfig(){const {values}=useSettings();const raw=values?.[MACHINE
 export function MachineHeaderMark({threadId}:HeaderProps){
  const config=useMarkConfig();const {threads}=experimental_useSidebarThreads(lifecycles);const rpc=useRpc<typeof machineMarksContract>();
  const known=threads.find(t=>t.id===threadId);const [fallback,setFallback]=useState<{threadId:string;host:MachineHost|null;failed:boolean}|null>(null);const [open,setOpen]=useState(false);
+ const inSidebar=known!==undefined;
+ useEffect(()=>{setOpen(false);},[threadId,known?.host?.id,config?.enabled]);
  useEffect(()=>{
-  let cancelled=false;setFallback(null);setOpen(false);
-  if(config?.enabled&&!known)void rpc.call('machineMarkThread',{threadId}).then(result=>{if(!cancelled)setFallback({threadId,host:result.host,failed:false});}).catch(()=>{if(!cancelled)setFallback({threadId,host:null,failed:true});});
+  let cancelled=false;setFallback(null);
+  if(config?.enabled&&!inSidebar)void rpc.call('machineMarkThread',{threadId}).then(result=>{if(!cancelled)setFallback({threadId,host:result.host,failed:false});}).catch(()=>{if(!cancelled)setFallback({threadId,host:null,failed:true});});
   return ()=>{cancelled=true;};
- },[threadId,known,config?.enabled,rpc]);
+ },[threadId,inSidebar,config?.enabled,rpc]);
  if(!config?.enabled)return null;
  const mark=resolveMachineMark(known?.host??(fallback?.threadId===threadId?fallback.host:null),config);
  const label=mark?.label??(fallback?.failed?'Не удалось определить машину':'Машина не назначена или ещё определяется');
