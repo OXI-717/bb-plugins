@@ -23,10 +23,13 @@ class PlanTests(unittest.TestCase):
         for path in ('app.tsx', 'pool-overview-strip.tsx', 'preview/smoke.json',
                      'preview/fixtures.ts', 'preview/build.mjs', 'preview/settings-smoke.tsx',
                      'preview/theme.css', 'ui/components/ui/motion.ts', 'reset-credit-status.ts',
-                     'src/native-quota-wire.ts', 'src/contracts.ts', 'src/rpc.ts',
-                     'src/realtime.ts', 'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
-                     'src/pool-update-wire.ts', 'src/agy-wire.ts', 'src/native-management-wire.ts',
-                     'src/native-probe-wire.ts', 'package.json'):
+                     'src/account-policy.ts', 'src/balancer.ts', 'src/model-rules.ts',
+                     'src/project-policy.ts', 'src/quota.ts', 'src/native-quota-wire.ts',
+                     'src/contracts.ts', 'src/rpc.ts', 'src/realtime.ts',
+                     'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
+                     'src/pool-update-wire.ts', 'src/agy-wire.ts',
+                     'src/native-management-wire.ts', 'src/native-probe-wire.ts',
+                     'package.json'):
             with self.subTest(path=path):
                 self.assertEqual(plan([POOL + path])['ui_smoke'], [pool])
         for path in ('app.test.tsx', 'ui/example.test.ts', 'src/hub.ts', 'src/server.ts',
@@ -72,6 +75,40 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(active_rows(runner))
         self.assertFalse(runner['cursor'] or runner['upgrade'] or runner['provider_icons'])
         self.assertIn('vpn-guard', plan(['.github/workflows/ci-extended.yml'])['ui_smoke'])
+
+    def test_runtime_ui_imports_are_covered_by_smoke_selector(self):
+        root = Path(__file__).resolve().parent.parent
+        imp_line = re.compile(r"""^\s*import\s+(?!type\b)(.+?)\s+from\s+["'](\.[^"']+)["']""", re.M)
+
+        def resolve(base_file, spec):
+            target = (base_file.parent / spec).resolve()
+            cands = ([target.with_suffix('.ts'), target.with_suffix('.tsx'), target]
+                     if target.suffix == '.js'
+                     else [target, target.with_suffix('.ts'), target.with_suffix('.tsx'),
+                           target / 'index.ts', target / 'index.tsx']
+                     if target.suffix == '' else [target])
+            return next((c for c in cands if c.is_file()), None)
+
+        for plugin in SMOKE_PLUGINS:
+            pdir = root / 'plugins' / plugin
+            ui_files = [f for f in pdir.rglob('*') if f.is_file() and (
+                (f.suffix == '.tsx' and not f.name.endswith('.test.tsx'))
+                or 'preview' in f.relative_to(pdir).parts
+            )]
+            for ui_file in ui_files:
+                for match in imp_line.finditer(ui_file.read_text(encoding='utf-8')):
+                    clause = match.group(1).strip()
+                    if clause.startswith('{') and clause.endswith('}'):
+                        items = [x.strip() for x in clause[1:-1].split(',') if x.strip()]
+                        if items and all(x.startswith('type ') for x in items):
+                            continue
+                    resolved = resolve(ui_file, match.group(2))
+                    if resolved is None or not resolved.is_relative_to(pdir):
+                        continue
+                    rel = f'plugins/{plugin}/{resolved.relative_to(pdir).as_posix()}'
+                    with self.subTest(plugin=plugin, imported=rel):
+                        self.assertIn(plugin, plan([rel])['ui_smoke'],
+                                      f'Runtime UI dependency {rel} imported by {ui_file.relative_to(root)} must trigger ui_smoke')
 
     def test_event_plan_gates_browser_smoke_by_ui_changes(self):
         from unittest.mock import patch
