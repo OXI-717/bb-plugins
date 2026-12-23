@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-vpn-guard",
-  "version": "0.1.41",
+  "version": "0.1.42",
   "type": "module",
   "engines": {
     "bb": ">=0.46",
@@ -65,6 +65,10 @@
     "category": "security",
     "secondaryCategories": [
       "agents-and-providers"
+    ],
+    "screenshots": [
+      "./screenshots/overview-light.png",
+      "./screenshots/overview-dark.png"
     ]
   }
 }
