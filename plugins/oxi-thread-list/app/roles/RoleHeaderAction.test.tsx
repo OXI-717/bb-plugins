@@ -164,9 +164,11 @@ describe("thread role header menu", () => {
     expect(trigger("thr_regular_2").textContent?.trim()).toBe("");
     fireEvent.click(trigger("thr_regular_2"));
     const sheet = await screen.findByRole("dialog");
-    expect(sheet.textContent).toContain("Дирижёр");
-    expect(sheet.textContent).toContain("Оркестратор");
-    expect(sheet.textContent).toContain("Обычная");
+    await waitFor(() => {
+      expect(sheet.textContent).toContain("Дирижёр");
+      expect(sheet.textContent).toContain("Оркестратор");
+      expect(sheet.textContent).toContain("Обычная");
+    });
   });
 
   it("switches none, orchestrator and conductor without sending anything", async () => {
