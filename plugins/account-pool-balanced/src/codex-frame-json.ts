@@ -2,7 +2,8 @@ import { isUtf8 } from 'node:buffer';
 
 // Project a Responses envelope directly from the buffered wire bytes. Validate
 // skipped JSON too, without constructing echoed instructions or tool schemas.
-export function frameJson(bytes: Uint8Array): unknown {
+export function frameJson(bytes: Uint8Array, mode: 'projection' | 'syntax' = 'projection'): unknown {
+  const syntax = mode === 'syntax';
   if (!isUtf8(bytes)) throw Error('Invalid UTF-8');
   let i = 0, fields = 0;
   const decoder = new TextDecoder();
@@ -17,7 +18,7 @@ export function frameJson(bytes: Uint8Array): unknown {
       const c = bytes[i++]!;
       if (c === 34) {
         if (!keep) return '';
-        if (i - from > 1024) invalid();
+        if (!syntax && i - from > 1024) invalid();
         return JSON.parse(decoder.decode(bytes.subarray(from, i))) as string;
       }
       if (c < 32) invalid();
@@ -43,6 +44,8 @@ export function frameJson(bytes: Uint8Array): unknown {
     if (c === 123 || c === 91) {
       i++;
       const end = c === 123 ? 125 : 93;
+      // Transport validation tracks duplicate names without projecting provider fields.
+      const names = syntax && c === 123 ? new Set<string>() : undefined;
       const object: Record<string, unknown> | undefined = keep && c === 123 ? Object.create(null) : undefined;
       space();
       const empty = bytes[i] === end;
@@ -50,14 +53,16 @@ export function frameJson(bytes: Uint8Array): unknown {
         do {
           space();
           if (c === 123) {
-            const key = string(keep);
+            const key = string(keep || syntax);
+            if (names?.has(key)) invalid();
+            names?.add(key);
             space();
             if (bytes[i++] !== 58) invalid();
             if (object && (++fields > 512 || Object.hasOwn(object, key))) invalid();
             // Only skip known request echoes in the response itself. The same
             // names inside extensions must not hide an action or a delta.
             const echo = response && ['instructions','tools','input'].includes(key);
-            const child = field==='headers'
+            const child = syntax ? value(depth+1,false) : field==='headers'
               ? value(depth+1,false,'',false,true)
               : value(depth+1, keep && !echo, key, depth===0 && key==='response');
             if (object) object[key] = child;
@@ -80,7 +85,9 @@ export function frameJson(bytes: Uint8Array): unknown {
     if (i === start || i - start > 128) invalid();
     return JSON.parse(decoder.decode(bytes.subarray(start, i)));
   }
-  const result = value(0, true);
+  space();
+  if (syntax && bytes[i] !== 123) invalid();
+  const result = value(0, !syntax);
   space();
   if (i !== bytes.length) invalid();
   return result;

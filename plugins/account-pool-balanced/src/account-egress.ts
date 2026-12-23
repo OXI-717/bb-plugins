@@ -7,6 +7,7 @@ import { Pool, ProxyAgent, type Dispatcher } from 'undici';
 import { describeTransportError } from './transport-diagnostics.js';
 import { egressDiagnostic, type EgressDiagnostic, type EgressPhase, type EgressReason } from './egress-diagnostics.js';
 import type { PoolKvStorage } from './core-storage.js';
+import { keepEncoding, type KeepEncodingInit } from './upstream-transport.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const sshProfileSchema = z.object({
@@ -461,8 +462,9 @@ export class AccountEgress {
               handler.onRequestStart?.(controller, context);
             },
           }))) : proxy;
+          const transport = (init as KeepEncodingInit | undefined)?.keepEncoding ? keepEncoding(tracked) : tracked;
           const began = performance.now();
-          try { return await fetch(input, { ...init, redirect: 'error', dispatcher: tracked } as RequestInit); }
+          try { return await fetch(input, { ...init, redirect: 'error', dispatcher: transport } as RequestInit); }
           catch (error) {
             const elapsedMs = performance.now() - began;
             const connect = connectFailure(error);

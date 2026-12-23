@@ -928,9 +928,11 @@ describe("who may manage the subscription", () => {
     });
 });
 
-it.each(["declared", "missing", "delayed"])("connects a BB without local accounts to a real pool and closes on revocation (%s MIME)", async mime => {
+it.each(["declared", "missing", "delayed", "extended", "future"])("connects a BB without local accounts to a real pool and closes on revocation (%s MIME)", async mime => {
   const dataDir = await directory();
-  const opening = 'event: response.created\r\ndata: {"type":"response.created","sequence_number":0,' +
+  const opening = mime==="future" ? 'event: future.v2\r\ndata: {"revision":2,\r\ndata: "note":"café"}\r\n\r\n' :
+    'event: response.created\r\ndata: {"type":"response.created","sequence_number":0,' +
+    (mime==="extended" ? '"extra":{"revision":2,"tags":["one"]},' : '') +
     '"response":{"id":"resp_fixture","object":"response","status":"in_progress","output":[],"instructions":"' +
     (mime === "delayed" ? "x".repeat(572812) : "café") + '"}}\r\n\r\n';
   const tail = 'data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_fixture","object":"response","status":"completed","output":[]}}\n\n';
@@ -946,7 +948,7 @@ it.each(["declared", "missing", "delayed"])("connects a BB without local account
     if (pathname.endsWith("/responses/compact")) return Response.json({ output: [] });
     if (pathname.endsWith("/responses")) {
       posts++;
-      if (invalid) return new Response(Buffer.from('data: {"type":"response.created"}\n\n'));
+      if (invalid) return new Response(Buffer.from('data: {"type":}\n\n'));
       return new Response(new ReadableStream<Uint8Array>({
         start(controller) {
           source = controller;
