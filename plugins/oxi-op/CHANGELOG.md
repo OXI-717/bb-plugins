@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.23
+
+- Support cross-host `bb oxi-op migrate` when the requesting session runs on a different machine (`sourceHost`) than the owner 1Password desktop machine (`credentialHost`), showing both machines on the approval card and keeping the direct local path when they match (#489).
+- Stream cross-host `import` files one at a time with per-kind size limits (256 KiB env, 2 MiB document), `O_NOFOLLOW`, SHA-256 verification, and `0700`/`0600` temp-file cleanup in `finally`; verify cross-host `reference` mode with per-file keyed HMAC-SHA256 digests so no plaintext values cross between machines (#489).
+- Disable `op` cache on vault checks during migration, distinguish `vault-get-*` / `vault-item-list-*` / `vault-identity` failure stages without leaking stderr, and report `fs-*`/`file-locked` on local file errors (#489).
+
 ## 0.1.22
 
 Standardized English marketplace overview with HTTPS links and category/keywords metadata (#476); includes closed-form receipt handling, sanitized errors, and Zod 4.6.6 update (#467).
