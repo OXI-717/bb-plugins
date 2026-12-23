@@ -1,3 +1,4 @@
+import {createRepositoryReader} from './github/repository-reads.js';
 import {accountDirectoryRunner} from './github/account-directory.js';
 import {parseProjectCatalog,LegacyAccountSelectionError} from './github/catalog-compat';
 import {setupIntegrations,type Integrations} from './integrations-server.js';
@@ -13,6 +14,7 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
  setupMemory(bb,()=>integrations.require('memory'));
  const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
  const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(makeRunner(controller.signal), async () => (await settings.get()).githubAccountTokenDirectory);
+ const readRepository=createRepositoryReader(controller.signal);
  const parse=parseProjectCatalog;
  const read=async()=>parse((await settings.get()).projects);
  const migrated=await bb.storage.kv.get<boolean>('catalog-migrated-v1');
@@ -87,10 +89,12 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
    if(args.method==='status')result=await githubStatus();
    else if(args.method==='refresh')result={repos:(await forBb(projectId)).repositories.length,items:0};
    else if(args.method==='listItems'){
-    const p=await forBb(projectId);const listed=await listProject(p,{projectId,repos:[input.repo],account:null,kind:'issue',state:'all'},runner);
-    if(listed.errors.length)throw Error(listed.errors.map(e=>`${e.repo}: ${e.message}`).join('; '));
-    if(listed.limited.length)throw Error(`GitHub вернул неполный список для: ${listed.limited.join(', ')}`);
-    result={items:listed.items.map(({account,...i})=>i)};
+    result=await readRepository(async()=>{
+     const p=await forBb(projectId);const listed=await listProject(p,{projectId,repos:[input.repo],account:null,kind:'issue',state:'all'},runner);
+     if(listed.errors.length)throw Error(listed.errors.map(e=>`${e.repo}: ${e.message}`).join('; '));
+     if(listed.limited.length)throw Error(`GitHub вернул неполный список для: ${listed.limited.join(', ')}`);
+     return {items:listed.items.map(({account,...i})=>i)};
+    });
    } else if(args.method==='getIssue') result={issue:await readItem(await forBb(projectId),{...input,kind:'issue'},runner)};
    else if(args.method==='setIssueState') {const gh=await ghForRepo(projectId,input.repo);await gh(['issue',input.state==='closed'?'close':'reopen',String(input.number),'-R',input.repo]);result={ok:true};}
    else throw Error(`Unsupported project GitHub method: ${args.method}`);
