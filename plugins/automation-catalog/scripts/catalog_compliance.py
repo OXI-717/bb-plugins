@@ -4,6 +4,7 @@ import json
 from catalog_inventory import systemd_execution
 
 REQUIRED = ('name', 'owner', 'project', 'purpose', 'source', 'limits', 'stop', 'rollback')
+DEFAULT_RESOLVED_RETENTION_MS = 30 * 86_400_000
 
 
 def identity(host, scheduler, scope, unit):
@@ -296,6 +297,22 @@ def snapshot(config, findings, previous, now):
             if old and old.get('active') and budget == 0:
                 item = old['finding']  # Do not silently drop recovery when rate limited.
             else:
+                current = state.get(key, old)
+                retention_ms = config.get('resolvedRetentionMs', DEFAULT_RESOLVED_RETENTION_MS)
+                if type(retention_ms) is not int or retention_ms < 60_000:
+                    retention_ms = DEFAULT_RESOLVED_RETENTION_MS
+                last_event = current.get('lastEvent')
+                has_pending_evidence = (
+                    bool(saved.get('executionOverflow'))
+                    or any(v.get('published') != execution_event(v['execution'])
+                           for v in saved.get('executionEvidence', {}).values())
+                )
+                if (not current.get('active')
+                        and not has_pending_evidence
+                        and type(last_event) in (int, float)
+                        and now - last_event > retention_ms):
+                    state.pop(key, None)
+                    continue
                 resolved = task_base(key, 'OXI · resolved · ' + old['finding'].get('host', config['host']), old['finding'].get('host', config['host']))
                 resolved.update(scheduler='inventory-audit', state='paused', history='available', owner=config['owner'],
                                 description='Previous inventory finding recovered. ' + old['finding']['identity'])

@@ -105,6 +105,42 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 c.bb_collect('https://example.invalid', 'worker')
 
+    def test_bb_run_budget_caps_snapshot_and_preserves_latest_run_per_task(self):
+        entries = [
+            dict(project=dict(id='p', name='Example'), automation=dict(id=f't{i}', name=f'T{i}', execution=dict(mode='script')))
+            for i in range(60)
+        ]
+        def command(args, env=None):
+            if args[1] == 'plugin':
+                return json.dumps(dict(automations=entries))
+            if args[1] == 'host':
+                return '[]'
+            tid = args[3]
+            return json.dumps(dict(runs=[
+                dict(id=f'{tid}-r{j}', status='succeeded', startedAt=1000 - j, finishedAt=1000 - j)
+                for j in range(100)
+            ]))
+        with patch.object(c, 'command', side_effect=command):
+            tasks, runs = c.bb_collect('https://example.invalid', 'worker')
+        self.assertEqual(len(tasks), 60)
+        self.assertEqual(len(runs), c.MAX_SNAPSHOT_RUNS)
+        by_task = {}
+        for r in runs:
+            by_task.setdefault(r['taskId'], []).append(r['id'])
+        self.assertEqual(len(by_task), 60)
+        for i in range(60):
+            tid = f't{i}'
+            self.assertEqual(by_task[tid][0], f'{tid}-r0')
+            self.assertGreaterEqual(len(by_task[tid]), 83)
+
+    def test_budget_runs_fair_round_robin_and_preserves_short_tasks(self):
+        long_runs = [dict(taskId='long', id=f'l{i}') for i in range(10)]
+        short_runs = [dict(taskId='short', id=f's{i}') for i in range(2)]
+        selected = c.budget_runs([long_runs, short_runs], limit=5)
+        self.assertEqual([r['id'] for r in selected], ['l0', 'l1', 'l2', 's0', 's1'])
+        under = c.budget_runs([long_runs[:2], short_runs], limit=10)
+        self.assertEqual([r['id'] for r in under], ['l0', 'l1', 's0', 's1'])
+
     def test_launchd_disabled_overrides_do_not_become_unknown_or_active(self):
         cases = [
             ('disabled', False, False, 'paused'),
