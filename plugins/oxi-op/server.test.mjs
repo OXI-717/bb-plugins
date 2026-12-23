@@ -1450,7 +1450,7 @@ test('a critical command is shown in full or refused, and tidy rechecks routes a
 test('migration shows every file on one card, grouped by vault, and calls each vault in turn',async t=>{
  const H=['','Users','someone'].join('/');
  const calls=[];
- const h=fleet(t,{offline:['mac-air'],routes:[{...route,...owner,hostId:'mac-max'}],callHost:({method,input,hostId})=>{calls.push({method,hostId,input});return {results:input.entries.map(e=>({file:e.file,title:e.title,kind:e.kind,state:'imported',keys:['A']}))};}});
+ const h=fleet(t,{sessionHost:'mac-max',offline:['mac-air'],routes:[{...route,...owner,hostId:'mac-max'}],callHost:({method,input,hostId})=>{calls.push({method,hostId,input});return {results:input.entries.map(e=>({file:e.file,title:e.title,kind:e.kind,state:'imported',keys:['A']}))};}});
  const plan=[{file:H+'/workspace/proj/app.env',title:'App env',kind:'env',vaultId:vid('one'),vaultLabel:'Project One'},{file:H+'/workspace/proj/id.key',title:'Key',kind:'document',vaultId:vid('one'),vaultLabel:'Project One'},{file:H+'/workspace/two/b.env',title:'B',kind:'env',vaultId:vid('two'),vaultLabel:'Project Two'}];
  assert.equal((await h.behavior.runCli(['migrate','--profile','default','--mode','import','--plan',JSON.stringify([{...plan[0],vaultId:'bad'}])],context)).exitCode,1);
  assert.equal((await h.behavior.runCli(['migrate','--profile','default','--mode','import','--plan',JSON.stringify([plan[0],{...plan[1],title:'App env'}])],context)).exitCode,1,'duplicate titles in one vault are refused');
@@ -1481,6 +1481,166 @@ test('migration shows every file on one card, grouped by vault, and calls each v
  assert(bareCard.payload.purpose.includes('не трогать файлы-ключи'));
  h.behavior.submitInteraction(bareCard.id,{approved:true});await bare;
  assert(calls.every(c=>!('archiveDir' in c.input)));
+});
+
+test('cross-host migration reads and rewrites on sessionHost, stores on credentialHost, and keeps reference mode zero-plaintext', async t => {
+ const {mkdtemp, writeFile, readFile, rm, access} = await import('node:fs/promises');
+ const {tmpdir} = await import('node:os');
+ const {join} = await import('node:path');
+ const {readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference} = await import('./dist/test/core.js');
+ const dir = await mkdtemp(join(tmpdir(), 'oxi-op-srv-cross-'));
+ t.after(() => rm(dir, {recursive: true, force: true}));
+ const envFile = join(dir, 'service.env');
+ const docFile = join(dir, 'cert.pem');
+ const archiveDir = join(dir, 'archive');
+ await writeFile(envFile, 'SECRET_TOKEN=synthetic-lw-secret-value\n', {mode: 0o600});
+ await writeFile(docFile, 'synthetic-lw-cert-bytes', {mode: 0o600});
+
+ const items = new Map();
+ const docs = new Map();
+ let n = 0;
+ const fakeOp = async (_b, args) => {
+   const [g, a] = args;
+   if (g === 'item' && a === 'list') return JSON.stringify([...items].map(([id, x]) => ({id, title: x.title})));
+   if (g === 'item' && a === 'create') {
+     const p = args[args.indexOf('--template') + 1];
+     const tpl = JSON.parse(await readFile(p, 'utf8'));
+     const id = 'item' + (++n);
+     items.set(id, tpl);
+     return JSON.stringify({id});
+   }
+   if (g === 'item' && a === 'get') return JSON.stringify(items.get(args[2]));
+   if (g === 'document' && a === 'create') {
+     const id = 'doc' + (++n);
+     const bytes = await readFile(args[2]);
+     items.set(id, {title: args[args.indexOf('--title') + 1], category: 'DOCUMENT'});
+     docs.set(id, bytes);
+     return JSON.stringify({uuid: id});
+   }
+   if (g === 'document' && a === 'get') {
+     await writeFile(args[args.indexOf('--out-file') + 1], docs.get(args[2]));
+     return '';
+   }
+   throw new Error('unexpected ' + args.join(' '));
+ };
+
+ const calls = [];
+ const h = fleet(t, {
+   sessionHost: 'linux-server',
+   offline: ['mac-air'],
+   routes: [{...route, ...owner, hostId: 'mac-max'}],
+   callHost: async ({method, input, hostId}) => {
+     calls.push({method, hostId, input: structuredClone(input)});
+     if (method === 'prepareMigrationVault') {
+       assert.equal(hostId, 'mac-max');
+       return {items: [...items].map(([id, x]) => ({id, title: x.title}))};
+     }
+     if (method === 'readMigrationFile') {
+       assert.equal(hostId, 'linux-server');
+       return readMigrationFile(input.file, input.kind, input.maxBytes);
+     }
+     if (method === 'importMigrationPayload') {
+       assert.equal(hostId, 'mac-max');
+       return importMigrationPayload(fakeOp, {}, input.route.vaultId, input.entry, input.existingItemId, input.bytesBase64, input.sha256);
+     }
+     if (method === 'hashMigrationTarget') {
+       assert.equal(hostId, 'mac-max');
+       return hashMigrationTarget(fakeOp, {}, input.route.vaultId, input.itemId, input.nonce);
+     }
+     if (method === 'applyMigrationReference') {
+       assert.equal(hostId, 'linux-server');
+       return applyMigrationReference({file: input.file, kind: input.kind}, input.vaultId, input.itemId, input.nonce, input.target, input.archiveDir);
+     }
+     throw new Error('unexpected host call ' + method);
+   },
+ });
+
+ const plan = [
+   {file: envFile, title: 'Service env', kind: 'env', vaultId: vid('one'), vaultLabel: 'Project One'},
+   {file: docFile, title: 'Service cert', kind: 'document', vaultId: vid('one'), vaultLabel: 'Project One'},
+ ];
+ const impWork = h.behavior.runCli(['migrate', '--profile', 'default', '--mode', 'import', '--plan', JSON.stringify(plan)], context);
+ await setImmediate(); await setImmediate();
+ const impCard = h.inspection.pendingInteractions[0];
+ assert(impCard.payload.purpose.includes('Файлы на машине: Machine linux-server'));
+ assert(impCard.payload.purpose.includes('Авторизация 1Password: Machine mac-max'));
+ assert.equal(calls.length, 0);
+ h.behavior.submitInteraction(impCard.id, {approved: true});
+ const impOut = JSON.parse((await impWork).stdout);
+ assert.deepEqual(impOut.results.map(r => r.state), ['imported', 'imported']);
+ assert(!JSON.stringify(impOut).includes('synthetic-lw-'));
+ assert.deepEqual(
+   calls.map(c => [c.method, c.hostId]),
+   [
+     ['prepareMigrationVault', 'mac-max'],
+     ['readMigrationFile', 'linux-server'],
+     ['importMigrationPayload', 'mac-max'],
+     ['readMigrationFile', 'linux-server'],
+     ['importMigrationPayload', 'mac-max'],
+   ],
+ );
+ const impHistory = JSON.parse((await h.behavior.runCli(['history'], context)).stdout)[0];
+ assert(!JSON.stringify(impHistory).includes('synthetic-lw-'));
+ assert(!JSON.stringify(impHistory).includes(dir));
+
+ // Reference mode: zero plaintext secrets in ANY RPC payload between hosts.
+ calls.length = 0;
+ const refWork = h.behavior.runCli(['migrate', '--profile', 'default', '--mode', 'reference', '--archive-dir', archiveDir, '--plan', JSON.stringify(plan)], context);
+ await setImmediate(); await setImmediate();
+ const refCard = h.inspection.pendingInteractions.at(-1);
+ assert(refCard.payload.purpose.includes('Файлы на машине: Machine linux-server'));
+ assert(refCard.payload.purpose.includes('Авторизация 1Password: Machine mac-max'));
+ h.behavior.submitInteraction(refCard.id, {approved: true});
+ const refOut = JSON.parse((await refWork).stdout);
+ assert.deepEqual(refOut.results.map(r => r.state), ['referenced', 'moved']);
+ assert.deepEqual(
+   calls.map(c => [c.method, c.hostId]),
+   [
+     ['prepareMigrationVault', 'mac-max'],
+     ['hashMigrationTarget', 'mac-max'],
+     ['applyMigrationReference', 'linux-server'],
+     ['hashMigrationTarget', 'mac-max'],
+     ['applyMigrationReference', 'linux-server'],
+   ],
+ );
+ assert(!JSON.stringify(calls).includes('synthetic-lw-secret-value'), 'no plaintext env secret crosses RPC in reference mode');
+ assert(!JSON.stringify(calls).includes('synthetic-lw-cert-bytes'), 'no plaintext document bytes cross RPC in reference mode');
+ assert((await readFile(envFile, 'utf8')).includes('SECRET_TOKEN=op://' + vid('one') + '/'));
+ await assert.rejects(access(docFile));
+ assert.equal(await readFile(refOut.results[1].movedTo, 'utf8'), 'synthetic-lw-cert-bytes');
+});
+
+test('cross-host migration fails closed when sessionHost is offline and preserves vault-stage diagnostics without double prefix', async t => {
+ const plan = [
+   {file: '/srv/a.env', title: 'A', kind: 'env', vaultId: vid('one'), vaultLabel: 'Vault One'},
+   {file: '/srv/b.env', title: 'B', kind: 'env', vaultId: vid('two'), vaultLabel: 'Vault Two'},
+ ];
+ const offlineSource = fleet(t, {sessionHost: 'linux-server', offline: ['linux-server', 'mac-air'], routes: [{...route, ...owner, hostId: 'mac-max'}]});
+ const res = await offlineSource.behavior.runCli(['migrate', '--profile', 'default', '--mode', 'import', '--plan', JSON.stringify(plan)], context);
+ assert.equal(res.exitCode, 1);
+ const offlineHistory = JSON.parse((await offlineSource.behavior.runCli(['history'], context)).stdout)[0];
+ assert.equal(offlineHistory.state, 'failed');
+ assert.equal(offlineHistory.failureCode, 'execution_host_offline');
+ assert.equal(offlineSource.inspection.pendingInteractions.length, 0, 'no approval card opens when sessionHost is offline');
+ assert.equal(offlineSource.inspection.experimental_hostRpcCalls.length, 0);
+
+ const diagCalls = [];
+ const diag = fleet(t, {
+   sessionHost: 'linux-server',
+   offline: ['mac-air'],
+   routes: [{...route, ...owner, hostId: 'mac-max'}],
+   callHost: ({method, input}) => {
+     diagCalls.push(method);
+     if (method === 'prepareMigrationVault' && input.route.vaultId === vid('one')) throw new Error('[vault-get-exit] [op:exit] Vault operation failed during vault-get');
+     if (method === 'prepareMigrationVault' && input.route.vaultId === vid('two')) throw new Error('[vault-item-list-timeout] [op:timeout] Vault operation failed during item-list');
+     throw new Error('unexpected');
+   },
+ });
+ const work = diag.behavior.runCli(['migrate', '--profile', 'default', '--mode', 'import', '--plan', JSON.stringify(plan)], context);
+ await setImmediate(); await setImmediate();
+ diag.behavior.submitInteraction(diag.inspection.pendingInteractions[0].id, {approved: true});
+ const out = JSON.parse((await work).stdout);
+ assert.deepEqual(out.results.map(r => r.code), ['vault-get-exit', 'vault-item-list-timeout']);
 });
 
 

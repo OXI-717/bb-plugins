@@ -4,13 +4,13 @@ import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { CodedError, errorCode, OpError, opJson } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
-import { randomUUID, createHash } from 'node:crypto';
-import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile } from 'node:fs/promises';
+import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile, open } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { existsSync, constants as fsConstants } from 'node:fs';
 import {fillTemplate, loginPlan, matchesItem, type Plan} from './intake.js';
-import { join, dirname, relative, isAbsolute, resolve } from 'node:path';
-import type {Route} from './contract.js';
+import { join, dirname, relative, isAbsolute, resolve, basename } from 'node:path';
+import { migrationMaxBytes, type MigrationTarget, type Route } from './contract.js';
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv, input?: string, signal?: AbortSignal) => Promise<string>;
 export type GroupResult = {code: number | null; output: Buffer; truncated: boolean; expired: boolean; escaped: boolean; denied?: boolean};
 // One process group per operation: the command and every ordinary descendant end together.
@@ -642,6 +642,89 @@ export function parseEnv(text: string): {entries: EnvEntry[]; ambiguous: boolean
     return {entries: [...entries].map(([key, value]) => ({key, value})).filter(e => e.value !== ''), ambiguous};
 }
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const HEX64_RE = /^[0-9a-f]{64}$/;
+export function hmacDigest(nonceHex: string, value: string | Buffer) {
+    if (!HEX64_RE.test(nonceHex)) throw new CodedError('invalid-nonce', 'Invalid verification nonce');
+    return createHmac('sha256', Buffer.from(nonceHex, 'hex')).update(value).digest('hex');
+}
+export function sameDigest(left: string, right: string) {
+    if (!HEX64_RE.test(left) || !HEX64_RE.test(right)) return false;
+    return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
+}
+export function safeDocumentFileName(filePath: string) {
+    const clean = basename(filePath).replace(/[\x00-\x1f\x7f/\\]/g, '').trim().slice(0, 160);
+    return !clean || clean === '.' || clean === '..' ? 'document' : clean;
+}
+export async function withTempBytesFile<T>(bytes: Buffer, platform: NodeJS.Platform, use: (path: string) => Promise<T>) {
+    const directory = await mkdtemp(join(await templateRoot(platform), 'oxi-op-'));
+    try {
+        await chmod(directory, 0o700);
+        const path = join(directory, 'payload');
+        await writeFile(path, bytes, {mode: 0o600, flag: 'wx'});
+        return await use(path);
+    } finally {await rm(directory, {recursive: true, force: true});}
+}
+export function vaultStageError(stage: 'vault-get' | 'item-list', error: unknown): never {
+    if (error instanceof CodedError && error.code === 'vault-identity') throw error;
+    const prefix = stage.startsWith('vault-') ? stage : 'vault-' + stage;
+    if (error instanceof OpError) throw new CodedError(prefix + '-' + error.kind, 'Vault operation failed during ' + stage, error.kind);
+    const existing = errorCode(error);
+    if (existing) throw new CodedError(existing.startsWith('vault-') ? existing : prefix + '-' + existing, 'Vault operation failed during ' + stage);
+    throw new CodedError(prefix + '-failed', 'Vault operation failed during ' + stage);
+}
+export async function prepareMigrationVault(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, vaultLabel: string, signal?: AbortSignal) {
+    const op = async (args: string[]) => run('op', args, env, undefined, signal);
+    let vault: {id?: unknown; name?: unknown};
+    try {
+        vault = opJson(await op(['vault', 'get', vaultId, '--format=json', '--cache=false']));
+    } catch (error) {vaultStageError('vault-get', error);}
+    if (vault.id !== vaultId || vault.name !== vaultLabel) throw new CodedError('vault-identity', 'The target vault name differs from the one shown on the card');
+    let rawItems: unknown;
+    try {
+        rawItems = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json', '--cache=false'])).trim() || '[]');
+    } catch (error) {vaultStageError('item-list', error);}
+    if (!Array.isArray(rawItems)) throw new CodedError('vault-item-list-invalid-json', 'Vault item list is invalid');
+    const items = rawItems.map((x: {id?: unknown; title?: unknown}) => ({id: String(x?.id ?? ''), title: String(x?.title ?? '')})).filter(x => x.id.length > 0);
+    return {items};
+}
+export async function readBoundedRegularFile(file: string, maxBytes: number): Promise<Buffer> {
+    const flags = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+    let handle;
+    try {handle = await open(file, flags);}
+    catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ELOOP' || code === 'EMLINK') throw new CodedError('symlink', 'Symbolic links are not read during migration');
+        if (lockedCodes.has(code ?? '')) throw new CodedError('file-locked', 'The file or its folder is locked against reading');
+        throw error;
+    }
+    try {
+        const info = await handle.stat();
+        if (!info.isFile()) throw new CodedError('not-a-file', 'Not a regular file');
+        if (info.size > maxBytes) throw new CodedError('file-too-large', 'File exceeds migration size limit');
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const buf = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
+        while (true) {
+            const remaining = maxBytes + 1 - total;
+            const {bytesRead} = await handle.read(buf, 0, Math.min(buf.length, remaining), null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > maxBytes) throw new CodedError('file-too-large', 'File exceeds migration size limit');
+            chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {await handle.close().catch(() => {});}
+}
+export async function readMigrationFile(file: string, kind: 'env' | 'document', maxBytes: number) {
+    const limit = Math.min(maxBytes, migrationMaxBytes(kind));
+    try {
+        const bytes = await readBoundedRegularFile(file, limit);
+        return {bytesBase64: bytes.toString('base64'), sha256: sha(bytes)};
+    } catch (error) {
+        if (error instanceof CodedError) throw error;
+        throw new CodedError(fileFailure(error), 'Migration source file could not be read');
+    }
+}
 export type ImportEntry = {file: string; title: string; kind: 'env' | 'document'};
 export type ImportResult = {file: string; title: string; kind: 'env' | 'document'; state: 'imported' | 'already-imported' | 'differs' | 'failed' | 'empty'; itemId?: string; keys?: string[]; code?: string};
 const envSectionLabel = 'Environment';
@@ -649,59 +732,130 @@ const envSectionLabel = 'Environment';
 function envFields(stored: {fields?: {label?: string; value?: string; section?: {id?: string; label?: string}}[]}) {
     return new Map<string, string>((stored.fields ?? []).filter(f => f.section?.label === envSectionLabel && typeof f.label === 'string').map(f => [f.label!, f.value ?? '']));
 }
-async function documentMatches(op: (args: string[]) => Promise<string>, vaultId: string, itemId: string, bytes: Buffer) {
-    const dir = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || (existsSync('/dev/shm') ? '/dev/shm' : tmpdir()), 'oxi-op-doc-'));
+async function readDocumentBytes(op: (args: string[]) => Promise<string>, vaultId: string, itemId: string, platform: NodeJS.Platform = process.platform) {
+    const dir = await mkdtemp(join(await templateRoot(platform), 'oxi-op-doc-'));
     try {
+        await chmod(dir, 0o700);
         const out = join(dir, 'doc');
         await op(['document', 'get', itemId, '--vault', vaultId, '--out-file', out, '--force']);
-        return sha(await readFile(out)) === sha(bytes);
+        return await readFile(out);
     } finally {await rm(dir, {recursive: true, force: true});}
+}
+async function documentMatches(op: (args: string[]) => Promise<string>, vaultId: string, itemId: string, bytes: Buffer, platform: NodeJS.Platform = process.platform) {
+    return sameDigest(sha(await readDocumentBytes(op, vaultId, itemId, platform)), sha(bytes));
+}
+async function importSingleBytes(
+    op: (args: string[]) => Promise<string>,
+    vaultId: string,
+    entry: ImportEntry,
+    bytes: Buffer,
+    existingItemId: string | undefined,
+    platform: NodeJS.Platform,
+): Promise<ImportResult> {
+    if (bytes.length > migrationMaxBytes(entry.kind)) {
+        return {file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: 'file-too-large'};
+    }
+    const parsed = entry.kind === 'env' ? parseEnv(bytes.toString('utf8')) : undefined;
+    const kind: 'env' | 'document' = parsed && !parsed.ambiguous ? 'env' : 'document';
+    let itemId = existingItemId;
+    const reused = !!itemId;
+    if (kind === 'env') {
+        const values = parsed!.entries;
+        if (!values.length) return {file: entry.file, title: entry.title, kind, state: 'empty'};
+        if (!itemId) {
+            const template = {title: entry.title, category: 'SECURE_NOTE', sections: [{id: 'env', label: envSectionLabel}], fields: [
+                {id: 'notesPlain', type: 'STRING', purpose: 'NOTES', label: 'notesPlain', value: 'Imported by Oxi Op from a local environment file.'},
+                ...values.map(v => ({id: 'env-' + v.key, label: v.key, type: 'CONCEALED', value: v.value, section: {id: 'env', label: envSectionLabel}})),
+            ]};
+            const created = await withTemplateFile(JSON.stringify(template), platform, path => op(['item', 'create', '--template', path, '--vault', vaultId, '--format=json']));
+            itemId = opJson(created).id;
+        }
+        const fields = envFields(opJson(await op(['item', 'get', itemId!, '--vault', vaultId, '--reveal', '--format=json', '--cache=false'])));
+        const same = fields.size === values.length && values.every(v => fields.has(v.key) && sameDigest(sha(fields.get(v.key)!), sha(v.value)));
+        return {file: entry.file, title: entry.title, kind, state: same ? (reused ? 'already-imported' : 'imported') : 'differs', itemId, keys: values.map(v => v.key)};
+    }
+    if (!itemId) {
+        const fileName = safeDocumentFileName(entry.file);
+        itemId = await withTempBytesFile(bytes, platform, async tempPath => {
+            const created = opJson(await op(['document', 'create', tempPath, '--vault', vaultId, '--title', entry.title, '--file-name', fileName, '--format=json'])).uuid ?? undefined;
+            if (created) return created;
+            const again = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json', '--cache=false'])).trim() || '[]').filter((x: {title: string}) => x.title === entry.title);
+            return again.length === 1 ? again[0].id : undefined;
+        });
+        if (!itemId) throw new CodedError('document-unconfirmed', 'Document creation could not be confirmed');
+    }
+    const same = await documentMatches(op, vaultId, itemId, bytes, platform);
+    return {file: entry.file, title: entry.title, kind, state: same ? (reused ? 'already-imported' : 'imported') : 'differs', itemId};
+}
+export async function importMigrationPayload(
+    run: Runner,
+    env: NodeJS.ProcessEnv,
+    vaultId: string,
+    entry: ImportEntry,
+    existingItemId: string | undefined,
+    bytesBase64: string,
+    expectedSha256: string,
+    signal?: AbortSignal,
+    platform: NodeJS.Platform = process.platform,
+): Promise<ImportResult> {
+    const op = async (args: string[]) => run('op', args, env, undefined, signal);
+    const limit = migrationMaxBytes(entry.kind);
+    try {
+        if (bytesBase64.length > Math.ceil(limit / 3) * 4) throw new CodedError('file-too-large', 'File exceeds migration size limit');
+        const bytes = Buffer.from(bytesBase64, 'base64');
+        if (bytes.toString('base64') !== bytesBase64 || bytes.length > limit || !sameDigest(sha(bytes), expectedSha256)) {
+            throw new CodedError('payload-corrupted', 'Transferred file checksum does not match source');
+        }
+        return await importSingleBytes(op, vaultId, entry, bytes, existingItemId, platform);
+    } catch (error) {
+        return {file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: fileFailure(error)};
+    }
+}
+export async function hashMigrationTarget(
+    run: Runner,
+    env: NodeJS.ProcessEnv,
+    vaultId: string,
+    itemId: string,
+    nonce: string,
+    signal?: AbortSignal,
+    platform: NodeJS.Platform = process.platform,
+): Promise<MigrationTarget> {
+    if (!HEX64_RE.test(nonce)) throw new CodedError('invalid-nonce', 'Invalid verification nonce');
+    const op = async (args: string[]) => run('op', args, env, undefined, signal);
+    const stored = opJson(await op(['item', 'get', itemId, '--vault', vaultId, '--reveal', '--format=json', '--cache=false']));
+    if (stored.category === 'DOCUMENT') {
+        const docBytes = await readDocumentBytes(op, vaultId, itemId, platform);
+        return {category: 'DOCUMENT', docHmac: hmacDigest(nonce, docBytes)};
+    }
+    const fields = envFields(stored);
+    const fieldHmacs: Record<string, string> = {};
+    for (const [label, value] of fields) fieldHmacs[label] = hmacDigest(nonce, value);
+    return {category: 'ENV', fieldHmacs};
 }
 // Import each file as one item: env files become concealed fields in an "Environment" section,
 // anything else (or an env file the reader cannot parse unambiguously) a document. An existing
 // item with the same title is reused only if every value matches.
-export async function importFiles(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, entries: ImportEntry[], signal?: AbortSignal, platform: NodeJS.Platform = process.platform) {
+export async function importFiles(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, entries: ImportEntry[], signal?: AbortSignal, platform: NodeJS.Platform = process.platform, preloadedItems?: {id: string; title: string}[]) {
     const op = async (args: string[]) => run('op', args, env, undefined, signal);
     const results: ImportResult[] = [];
-    const existing = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]') as {id: string; title: string}[];
+    const existing = preloadedItems ? [...preloadedItems] : (() => {return null;})();
+    let items: {id: string; title: string}[];
+    if (existing) {
+        items = existing;
+    } else {
+        try {
+            items = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json', '--cache=false'])).trim() || '[]') as {id: string; title: string}[];
+        } catch (error) {vaultStageError('item-list', error);}
+    }
     for (const entry of entries) {
         try {
             const bytes = await readFile(entry.file);
-            const parsed = entry.kind === 'env' ? parseEnv(bytes.toString('utf8')) : undefined;
-            const kind: 'env' | 'document' = parsed && !parsed.ambiguous ? 'env' : 'document';
-            const matches = existing.filter(x => x.title === entry.title);
-            if (matches.length > 1) {results.push({file: entry.file, title: entry.title, kind, state: 'failed', code: 'duplicate-titles'}); continue;}
-            let itemId = matches[0]?.id;
-            const reused = !!itemId;
-            if (kind === 'env') {
-                const values = parsed!.entries;
-                if (!values.length) {results.push({file: entry.file, title: entry.title, kind, state: 'empty'}); continue;}
-                if (!itemId) {
-                    const template = {title: entry.title, category: 'SECURE_NOTE', sections: [{id: 'env', label: envSectionLabel}], fields: [
-                        {id: 'notesPlain', type: 'STRING', purpose: 'NOTES', label: 'notesPlain', value: 'Imported by Oxi Op from a local environment file.'},
-                        ...values.map(v => ({id: 'env-' + v.key, label: v.key, type: 'CONCEALED', value: v.value, section: {id: 'env', label: envSectionLabel}})),
-                    ]};
-                    const created = await withTemplateFile(JSON.stringify(template), platform, path => op(['item', 'create', '--template', path, '--vault', vaultId, '--format=json']));
-                    itemId = opJson(created).id;
-                    existing.push({id: itemId!, title: entry.title});
-                }
-                const fields = envFields(opJson(await op(['item', 'get', itemId!, '--vault', vaultId, '--reveal', '--format=json'])));
-                const same = fields.size === values.length && values.every(v => fields.has(v.key) && sha(fields.get(v.key)!) === sha(v.value));
-                results.push({file: entry.file, title: entry.title, kind, state: same ? (reused ? 'already-imported' : 'imported') : 'differs', itemId, keys: values.map(v => v.key)});
-            } else {
-                if (!itemId) {
-                    itemId = opJson(await op(['document', 'create', entry.file, '--vault', vaultId, '--title', entry.title, '--format=json'])).uuid ?? undefined;
-                    if (!itemId) {
-                        const again = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json'])).trim() || '[]').filter((x: {title: string}) => x.title === entry.title);
-                        itemId = again.length === 1 ? again[0].id : undefined;
-                    }
-                    if (!itemId) throw new CodedError('document-unconfirmed', 'Document creation could not be confirmed');
-                    existing.push({id: itemId, title: entry.title});
-                }
-                const same = await documentMatches(op, vaultId, itemId, bytes);
-                results.push({file: entry.file, title: entry.title, kind, state: same ? (reused ? 'already-imported' : 'imported') : 'differs', itemId});
-            }
-        } catch (error) {results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: errorCode(error) ?? 'failed'});}
+            const matches = items.filter(x => x.title === entry.title);
+            if (matches.length > 1) {results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: 'duplicate-titles'}); continue;}
+            const result = await importSingleBytes(op, vaultId, entry, bytes, matches[0]?.id, platform);
+            if (result.itemId && !matches[0]) items.push({id: result.itemId, title: entry.title});
+            results.push(result);
+        } catch (error) {results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: fileFailure(error)});}
     }
     return {results};
 }
@@ -767,6 +921,70 @@ export async function moveNoClobber(source: string, target: string, bytes: Buffe
     catch (error) {await unlink(target).catch(() => {}); throw error;}
     return copied;
 }
+export async function applyMigrationReference(
+    entry: {file: string; kind: 'env' | 'document'},
+    vaultId: string,
+    itemId: string,
+    nonce: string,
+    target: MigrationTarget,
+    archiveDir?: string,
+): Promise<{file: string; state: 'referenced' | 'moved' | 'skipped' | 'failed'; code?: string; keys?: number; movedTo?: string}> {
+    try {
+        if (!HEX64_RE.test(nonce)) throw new CodedError('invalid-nonce', 'Invalid verification nonce');
+        const info = await lstat(entry.file);
+        if (info.isSymbolicLink()) throw new CodedError('symlink', 'Symbolic links are not rewritten; clean the target file instead');
+        if (!info.isFile()) throw new CodedError('not-a-file', 'Not a regular file');
+        if (info.nlink > 1) throw new CodedError('hard-link', 'Hard-linked files are not rewritten');
+        if (info.size > migrationMaxBytes(entry.kind)) throw new CodedError('file-too-large', 'File exceeds migration size limit');
+        const bytes = await readBoundedRegularFile(entry.file, migrationMaxBytes(entry.kind));
+        const unchanged = async () => {
+            const now = await lstat(entry.file);
+            if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || !sameDigest(sha(await readFile(entry.file)), sha(bytes)))
+                throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
+        };
+        if (target.category === 'DOCUMENT') {
+            if (entry.kind !== 'document') return {file: entry.file, state: 'skipped', code: 'kept-as-document'};
+            if (!archiveDir) return {file: entry.file, state: 'skipped', code: 'no-archive-dir'};
+            if (!sameDigest(hmacDigest(nonce, bytes), target.docHmac)) throw new CodedError('values-differ', 'Vault copy differs');
+            const dest = archiveTarget(archiveDir, entry.file);
+            await privateArchiveDir(archiveDir, dest);
+            await unchanged();
+            await moveNoClobber(entry.file, dest, bytes, info.mode, link, unchanged);
+            return {file: entry.file, state: 'moved', movedTo: dest};
+        }
+        if (entry.kind !== 'env') throw new CodedError('kind-mismatch', 'Planned kind differs from the stored item');
+        const parsed = parseEnv(bytes.toString('utf8'));
+        if (parsed.ambiguous) throw new CodedError('ambiguous-file', 'File is not a plain env file');
+        const checked = new Map(parsed.entries.map(e => [e.key, e.value]));
+        if (!checked.size) return {file: entry.file, state: 'skipped', code: 'empty'};
+        for (const [key, value] of checked) {
+            if (!Object.hasOwn(target.fieldHmacs, key) || !sameDigest(hmacDigest(nonce, value), target.fieldHmacs[key]!)) {
+                throw new CodedError('values-differ', 'Vault copy differs');
+            }
+        }
+        let replaced = 0;
+        const text = bytes.toString('utf8').split('\n').map(full => {
+            const cr = full.endsWith('\r') ? '\r' : '';
+            const raw = cr ? full.slice(0, -1) : full;
+            if (raw.trim().startsWith('#')) return full;
+            const line = parseEnvLine(raw);
+            if (!line || !checked.has(line.key) || checked.get(line.key) !== line.value) return full;
+            replaced++;
+            return line.prefix + line.key + line.separator + 'op://' + vaultId + '/' + itemId + '/' + envSectionLabel + '/' + line.key + line.comment + cr;
+        }).join('\n');
+        if (replaced !== checked.size) throw new CodedError('rewrite-incomplete', 'Not every checked value could be rewritten; nothing was changed');
+        const temp = entry.file + '.oxi-op-' + process.pid;
+        await fsStep(() => writeFile(temp, text, {mode: info.mode & 0o777, flag: 'wx'}));
+        try {
+            await chmod(temp, info.mode & 0o777);
+            await unchanged();
+            await fsStep(() => rename(temp, entry.file));
+        } catch (error) {await rm(temp, {force: true}); throw error;}
+        return {file: entry.file, state: 'referenced', keys: replaced};
+    } catch (error) {
+        return {file: entry.file, state: 'failed', code: fileFailure(error)};
+    }
+}
 // Imported key files are never deleted: with an archive folder they are moved there (0700 folders,
 // same name and relative path), without one they stay where they are.
 export async function replaceWithReferences(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, entries: (ImportEntry & {itemId: string})[], signal?: AbortSignal, archiveDir?: string) {
@@ -782,10 +1000,10 @@ export async function replaceWithReferences(run: Runner, env: NodeJS.ProcessEnv,
             // The file may change while 1Password is consulted; act only on the exact snapshot checked.
             const unchanged = async () => {
                 const now = await lstat(entry.file);
-                if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || sha(await readFile(entry.file)) !== sha(bytes))
+                if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || !sameDigest(sha(await readFile(entry.file)), sha(bytes)))
                     throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
             };
-            const stored = opJson(await op(['item', 'get', entry.itemId, '--vault', vaultId, '--reveal', '--format=json']));
+            const stored = opJson(await op(['item', 'get', entry.itemId, '--vault', vaultId, '--reveal', '--format=json', '--cache=false']));
             if (stored.category === 'DOCUMENT') {
                 if (entry.kind !== 'document') {results.push({file: entry.file, state: 'skipped', code: 'kept-as-document'}); continue;}
                 if (!archiveDir) {results.push({file: entry.file, state: 'skipped', code: 'no-archive-dir'}); continue;}
@@ -802,7 +1020,7 @@ export async function replaceWithReferences(run: Runner, env: NodeJS.ProcessEnv,
             const parsed = parseEnv(bytes.toString('utf8'));
             if (parsed.ambiguous) throw new CodedError('ambiguous-file', 'File is not a plain env file');
             const checked = new Map(parsed.entries.map(e => [e.key, e.value]));
-            for (const [key, value] of checked) if (!fields.has(key) || sha(fields.get(key)!) !== sha(value)) throw new CodedError('values-differ', 'Vault copy differs');
+            for (const [key, value] of checked) if (!fields.has(key) || !sameDigest(sha(fields.get(key)!), sha(value))) throw new CodedError('values-differ', 'Vault copy differs');
             let replaced = 0;
             const text = bytes.toString('utf8').split('\n').map(full => {
                 const cr = full.endsWith('\r') ? '\r' : '';

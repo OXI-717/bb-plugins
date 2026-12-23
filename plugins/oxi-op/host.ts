@@ -5,7 +5,7 @@ import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { randomUUID } from 'node:crypto';
 import { contract, storeFailureCode, type Route } from './contract.js';
 import { CodedError, errorCode, opJson } from './errors.js';
-import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences } from './core.js';
+import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences, prepareMigrationVault, readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference } from './core.js';
 const pending = new Set<string>();
 // Owner-approved (desktop) op calls go through the OXI Op broker service when the route names
 // one, so macOS and 1Password authorise one long-lived service instead of each call.
@@ -83,14 +83,37 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
             const env = await environment(route, ctx.signal);
             // The card names the vault; it must really be that vault.
-            const vault = opJson(await runner('op', ['vault', 'get', route.vaultId, '--format=json'], env, undefined, ctx.signal));
-            if (vault.id !== route.vaultId || vault.name !== route.vaultLabel) throw new CodedError('vault-identity', 'The target vault name differs from the one shown on the card');
-            if (mode === 'import') return importFiles(runner, env, route.vaultId, entries, ctx.signal);
-            const items = opJson((await runner('op', ['item', 'list', '--vault', route.vaultId, '--format=json'], env, undefined, ctx.signal)).trim() || '[]') as {id: string; title: string}[];
+            const {items} = await prepareMigrationVault(runner, env, route.vaultId, route.vaultLabel ?? '', ctx.signal);
+            if (mode === 'import') return importFiles(runner, env, route.vaultId, entries, ctx.signal, process.platform, items);
             const resolved = entries.map(e => ({...e, itemId: items.filter(x => x.title === e.title).length === 1 ? items.find(x => x.title === e.title)!.id : ''}));
             const missing = resolved.filter(e => !e.itemId).map(e => ({file: e.file, state: 'failed', code: 'item-not-found'}));
             const done = await replaceWithReferences(runner, env, route.vaultId, resolved.filter(e => e.itemId), ctx.signal, archiveDir);
             return {results: [...missing, ...done.results]};
+        },
+        prepareMigrationVault: async ({route}, ctx) => {
+            if (route.authentication !== 'desktop' || !route.requireApproval) throw new Error('Migration requires owner desktop approval');
+            const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
+            return prepareMigrationVault(runner, await environment(route, ctx.signal), route.vaultId, route.vaultLabel ?? '', ctx.signal);
+        },
+        readMigrationFile: async ({route, file, kind, maxBytes}, ctx) => {
+            if (ctx.signal.aborted) throw new CodedError('cancelled', 'Operation cancelled');
+            if (route.authentication !== 'desktop' || !route.requireApproval) throw new Error('Migration requires owner desktop approval');
+            return readMigrationFile(file, kind, maxBytes);
+        },
+        importMigrationPayload: async ({route, entry, existingItemId, bytesBase64, sha256}, ctx) => {
+            if (route.authentication !== 'desktop' || !route.requireApproval) throw new Error('Migration requires owner desktop approval');
+            const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
+            return importMigrationPayload(runner, await environment(route, ctx.signal), route.vaultId, entry, existingItemId, bytesBase64, sha256, ctx.signal);
+        },
+        hashMigrationTarget: async ({route, itemId, nonce}, ctx) => {
+            if (route.authentication !== 'desktop' || !route.requireApproval) throw new Error('Migration requires owner desktop approval');
+            const runner: typeof runProcess = (binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
+            return hashMigrationTarget(runner, await environment(route, ctx.signal), route.vaultId, itemId, nonce, ctx.signal);
+        },
+        applyMigrationReference: async ({route, file, kind, vaultId, itemId, nonce, target, archiveDir}, ctx) => {
+            if (ctx.signal.aborted) throw new CodedError('cancelled', 'Operation cancelled');
+            if (route.authentication !== 'desktop' || !route.requireApproval) throw new Error('Migration requires owner desktop approval');
+            return applyMigrationReference({file, kind}, vaultId, itemId, nonce, target, archiveDir);
         },
         programAvailable: async ({program, cwd}) => ({available: await programAvailable(program.startsWith('./') || (program.includes('/') && !program.startsWith('/')) ? (cwd ? cwd + '/' + program : program) : program)}),
         resolveKeys: async ({route, keys}, ctx) => {

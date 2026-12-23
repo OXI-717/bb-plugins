@@ -2,11 +2,11 @@ import {formSubmission,planShape,privateValue,validPlan,type Plan} from './intak
 import { defineCli, cliCommand, defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import {taskContract,assignmentSchema} from './task-contract.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import { CodedError, errorCode, opReason } from './errors.js';
 import {parseInput, parseJson} from './validation.js';
-import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, type Route } from './contract.js';
+import { contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
 const routeFields = Object.keys(routeSchema.shape);
@@ -560,28 +560,78 @@ export default function plugin(bb: BbPluginApi) {
         }
         const {route: configured} = await accessFor(ctx.projectId, profile);
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Migration requires approved owner desktop access');
+        const session = await sessionMachine(ctx);
+        const sourceHostId = session.hostId;
         const home = (path: string) => path.replace(/^\/(Users|home)\/[^/]+/, '~');
+        const vaultFailureCode = (error: unknown) => {
+            const raw = errorCode(error);
+            if (!raw) return 'vault-failed';
+            return raw.startsWith('vault-') ? raw : 'vault-' + raw;
+        };
         return journal.run('migrate', profile, ctx, async progress => {
+            await requireHost(sourceHostId, 'execution', ctx);
             const route = await credentialTarget(configured, ctx);
             await requireCredentialHost(route, ctx);
-            const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
+            const credHostId = credentialHost(route);
+            const sameHost = sourceHostId === credHostId;
+            const display = await displayContext({...route, hostId: credHostId}, ctx);
+            const sourceDisplay = sameHost ? display : await displayContext({...route, hostId: sourceHostId}, ctx);
+            const hostPrefix = sameHost ? '' : 'Файлы на машине: ' + sourceDisplay.hostLabel + '\nАвторизация 1Password: ' + display.hostLabel + '\n';
             const list = vaults.map(([id, label]) => 'Сейф «' + label + '»:\n' + entries.filter(e => e.vaultId === id).map(e => '  ' + home(e.file) + (e.kind === 'document' ? ' (файл целиком)' : '')).join('\n')).join('\n');
-            const purpose = mode === 'import'
+            const purpose = hostPrefix + (mode === 'import'
                 ? 'Перенести ' + entries.length + ' файлов в 1Password. Каждое значение после записи сверяется; файлы на диске не меняются.\n' + list
-                : 'Только для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и ' + (archiveDir ? 'переместить файлы-ключи в папку ' + home(archiveDir) + ' (с прежними путями, доступ только владельцу). ' : 'не трогать файлы-ключи: папка для них не указана. ') + 'Ничего не удаляется; файл не трогается, если что-то не совпало.\n' + list;
+                : 'Только для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и ' + (archiveDir ? 'переместить файлы-ключи в папку ' + home(archiveDir) + ' (с прежними путями, доступ только владельцу). ' : 'не трогать файлы-ключи: папка для них не указана. ') + 'Ничего не удаляется; файл не трогается, если что-то не совпало.\n' + list);
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: (mode === 'import' ? 'Перенос в 1Password: ' : 'Очистка после переноса: ') + entries.length + ' файлов', payload: {mode: 'approve', title: mode === 'import' ? 'Перенести ключи в 1Password' : 'Заменить ключи ссылками', purpose, profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Перенос ключей', hostId: credentialHost(route), ...display, vaultId: vaults[0][0], vaultLabel: vaults.map(v => v[1]).join(', '), secrets: []}, describeSubmission: () => ({title: 'Secret migration approved (no values)'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: (mode === 'import' ? 'Перенос в 1Password: ' : 'Очистка после переноса: ') + entries.length + ' файлов', payload: {mode: 'approve', title: mode === 'import' ? 'Перенести ключи в 1Password' : 'Заменить ключи ссылками', purpose, profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Перенос ключей', hostId: credHostId, ...display, vaultId: vaults[0][0], vaultLabel: vaults.map(v => v[1]).join(', '), secrets: []}, describeSubmission: () => ({title: 'Secret migration approved (no values)'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
+            await requireHost(sourceHostId, 'execution', ctx);
             await requireCredentialHost(route, ctx);
             await progress('running', true);
             // Each vault runs on its own; a failure there is reported for its files and the
             // results of the other vaults are kept.
-            const results: {file: string; state: string; code?: string}[] = [];
+            const results: {file: string; title?: string; kind?: string; state: string; itemId?: string; keys?: string[] | number; code?: string; movedTo?: string}[] = [];
             for (const [vaultId, vaultLabel] of vaults) {
+                if (ctx.signal?.aborted) throw new CodedError('cancelled', 'Operation cancelled');
                 const part = entries.filter(e => e.vaultId === vaultId).map(({file, title, kind}) => ({file, title, kind}));
-                try {results.push(...(await host.call('importFiles', {route: {...route, vaultId, vaultLabel}, mode, entries: part, ...(archiveDir ? {archiveDir} : {})}, {hostId: credentialHost(route), signal: ctx.signal})).results);}
-                catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', code: 'vault-' + (errorCode(error) ?? 'failed')})));}
+                const vaultRoute: Route = {...route, vaultId, vaultLabel};
+                if (sameHost) {
+                    try {results.push(...(await host.call('importFiles', {route: vaultRoute, mode, entries: part, ...(archiveDir ? {archiveDir} : {})}, {hostId: credHostId, signal: ctx.signal})).results);}
+                    catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', code: vaultFailureCode(error)})));}
+                    continue;
+                }
+                let items: {id: string; title: string}[];
+                try {items = [...(await host.call('prepareMigrationVault', {route: vaultRoute}, {hostId: credHostId, signal: ctx.signal})).items];}
+                catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', code: vaultFailureCode(error)}))); continue;}
+                for (const entry of part) {
+                    if (ctx.signal?.aborted) throw new CodedError('cancelled', 'Operation cancelled');
+                    const matches = items.filter(x => x.title === entry.title);
+                    if (mode === 'import') {
+                        if (matches.length > 1) {results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: 'duplicate-titles'}); continue;}
+                        let payload: {bytesBase64: string; sha256: string} | undefined;
+                        try {
+                            payload = await host.call('readMigrationFile', {route: vaultRoute, file: entry.file, kind: entry.kind, maxBytes: migrationMaxBytes(entry.kind)}, {hostId: sourceHostId, signal: ctx.signal});
+                            const result = await host.call('importMigrationPayload', {route: vaultRoute, entry, ...(matches[0] ? {existingItemId: matches[0].id} : {}), bytesBase64: payload.bytesBase64, sha256: payload.sha256}, {hostId: credHostId, signal: ctx.signal});
+                            if (result.itemId && !matches[0]) items.push({id: result.itemId, title: entry.title});
+                            results.push(result);
+                        } catch (error) {
+                            results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: errorCode(error) ?? 'failed'});
+                        } finally {
+                            if (payload) payload.bytesBase64 = '';
+                        }
+                    } else {
+                        const itemId = matches.length === 1 ? matches[0].id : '';
+                        if (!itemId) {results.push({file: entry.file, state: 'failed', code: 'item-not-found'}); continue;}
+                        const nonce = randomBytes(32).toString('hex');
+                        try {
+                            const target = await host.call('hashMigrationTarget', {route: vaultRoute, itemId, nonce}, {hostId: credHostId, signal: ctx.signal});
+                            const result = await host.call('applyMigrationReference', {route: vaultRoute, file: entry.file, kind: entry.kind, vaultId, itemId, nonce, target, ...(archiveDir ? {archiveDir} : {})}, {hostId: sourceHostId, signal: ctx.signal});
+                            results.push(result);
+                        } catch (error) {
+                            results.push({file: entry.file, state: 'failed', code: errorCode(error) ?? 'failed'});
+                        }
+                    }
+                }
             }
             return JSON.stringify({results});
         }, mode === 'import' ? 'Перенос ключей в 1Password' : 'Очистка после переноса');
