@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  affectedSnapshots,
   countThreadExclusions,
   planSweep,
   planRoot,
@@ -439,4 +440,44 @@ describe("child inactivity", () => {
     const plan = planSweep(rows, { ...config, detachActiveDescendants: true }, now);
     expect(plan.actions).toEqual([{ rootId: "root", archiveIds: ["root"], detachIds: ["parent"] }]);
   });
+});
+
+it("ignores the pin and the activity of an archived thread", () => {
+  const archived = t("old", { parentThreadId: "root", archived: true, pinnedAt: 1, latestAttentionAt: now });
+  expect(ids(planSweep([t("root"), archived], config, now))).toEqual(["root"]);
+});
+
+it("lists a cascade in inventory order, so that two reads of it can be compared", () => {
+  const rows = [t("leaf", { parentThreadId: "child" }), t("child", { parentThreadId: "root" }), t("root")];
+  const plan = planSweep(rows, config, now);
+  expect(plan.actions[0].archiveIds).toEqual(["leaf", "child", "root"]);
+  expect(affectedSnapshots(rows, plan)).toEqual(rows);
+});
+
+// The plugin plans inside the BB server process: rescanning the archived
+// history for every live thread freezes the server for everybody.
+it.each([
+  ["a sweep", (rows: Snapshot[]) => planSweep(rows, config, now)],
+  ["a root revalidation", (rows: Snapshot[]) => planRoot(rows, config, now, "quiet")],
+  ["a prune", (rows: Snapshot[]) => planPrune(rows, config, now, "live0")],
+  ["the affected threads", (rows: Snapshot[]) =>
+    affectedSnapshots(rows, { ...planSweep([], config, now), detachIds: rows.map((row) => row.id) })],
+])("keeps the work of planning %s proportional to the inventory", (_name, plan) => {
+  let ownerReads = 0;
+  const row = (id: string, parentThreadId: string | null, extra: Partial<Snapshot> = {}) =>
+    Object.defineProperty(t(id, extra), "parentThreadId", {
+      enumerable: true,
+      get: () => {
+        ownerReads++;
+        return parentThreadId;
+      },
+    });
+  const rows = [row("quiet", null)];
+  for (let root = 0; root < 150; root++) {
+    rows.push(row("live" + root, null, { latestAttentionAt: now }));
+    for (let depth = 0; depth < 20; depth++)
+      rows.push(row(`old${root}-${depth}`, depth ? `old${root}-${depth - 1}` : "live" + root, { archived: true }));
+  }
+  plan(rows);
+  expect(ownerReads).toBeLessThan(rows.length * 20);
 });

@@ -145,7 +145,7 @@ quiet for `activeStorageGraceMinutes`. A skipped thread is counted in `skipped`
 under one of these reasons:
 
 - `recently-modified`: the directory or anything below it changed within the
-  grace window, or changed or could not be read while it was being scanned.
+  grace window or while it was being scanned.
 - `in-use-by-process`: a process has its working directory or an open file
   (including a held file lock) inside the directory. Linux reads `/proc`;
   macOS runs `lsof`.
@@ -154,6 +154,13 @@ under one of these reasons:
   than Linux and macOS. The files are kept.
 - `storage-scan-limit`: measuring the directory exceeded 60 seconds, 1,000,000
   entries or 256 levels, so its state is unknown. The files are kept.
+- `not-removable`: the BB server's user cannot read a directory inside or change
+  its contents, for example because it was created with `sudo` or is read-only
+  like a Go module cache. All files of the thread are kept, because removing the
+  rest would leave a damaged directory behind. `fileCleanup.notRemovable` in the
+  report names the first such directory. Change its owner or permissions, or
+  remove it yourself; a later pass then clears the rest. The plugin itself never
+  changes them.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +
@@ -245,9 +252,18 @@ can leave links already detached or earlier roots already archived. Nothing
 tries to silently restore links over concurrent edits. Review and rerun the
 preview after an error. Disabling/reloading aborts work between API calls.
 
+The API lists threads in pages by offset, and other threads may be created,
+archived, pinned or deleted between two pages. The pages therefore overlap by
+one thread. If the next page does not start with it or repeats another thread,
+the list has moved and is read again, up to three times, instead of skipping a
+thread. If the shared thread changed in between, it counts as busy.
+
 CLI results are JSON and previews are bounded; summary counts describe the
 full plan, while detailed lists may be truncated. `bb plugin logs auto-archive`
-shows background sweep summaries.
+shows a summary of each background pass. In the `retention:` line, `off` marks an
+action that is not enabled, and up to five errors follow in full. If the caller
+of `status` or `permanent list` stops waiting, the log notes after how many
+seconds; this is not a plugin error.
 
 ## Development
 
