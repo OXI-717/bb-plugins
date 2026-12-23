@@ -55,7 +55,7 @@ it('bounds concurrent CLI work across project syncs and still reads every reposi
   // event loop turn. Measure pressure on that turn without wall-clock sleeps.
   const atDelivery: number[] = [];
   const fetch = vi.fn(async (url: string) => {
-    const payload = url.includes('atlassian.net')
+    const payload = new URL(url).hostname === 'example.atlassian.net'
       ? { issues: [] }
       : { data: { issues: { nodes: [], pageInfo } } };
     return new Response(new ReadableStream({
