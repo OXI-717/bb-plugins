@@ -499,10 +499,11 @@ export default function plugin(bb: BbPluginApi) {
         const routes = configuredRoutes((await settings.get()).routes);
         for (const step of steps) if (step.kind === 'delete-vault' && routes.some(r => r.vaultId === step.vaultId)) throw new CodedError('vault-in-use', 'A route still uses this vault; move its routes first');
         const label = (vaultId: string) => '«' + (routes.find(r => r.vaultId === vaultId)?.vaultLabel ?? vaultId) + '»';
+        const quoteNote = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map(line => '  | ' + line).join('\n');
         const describe = (step: z.infer<typeof tidyStepSchema>) => step.kind === 'same' ? 'Сравнить ' + label(step.a.vaultId) + ' / ' + step.a.item + ' и ' + label(step.b.vaultId) + ' / ' + step.b.item + ' по значению (без показа); при различии — остановиться'
             : step.kind === 'move' ? 'Перенести ' + step.item + ' из ' + label(step.vaultId) + ' в ' + label(step.toVaultId)
             : step.kind === 'archive' ? 'Убрать в архив ' + step.item + ' в ' + label(step.vaultId) + ' (можно восстановить)'
-            : step.kind === 'note' ? 'Записать служебную заметку «' + step.item + '» в ' + label(step.vaultId) + ' (прежняя уходит в архив):\n' + step.text
+            : step.kind === 'note' ? 'Записать служебную заметку «' + step.item + '» в ' + label(step.vaultId) + ' (прежняя уходит в архив):\n' + quoteNote(step.text)
             : 'Удалить пустой сейф ' + label(step.vaultId) + ' (только если пуст, включая архив)';
         return journal.run('tidy', profile, ctx, async progress => {
             const route = await credentialTarget(configured, ctx);

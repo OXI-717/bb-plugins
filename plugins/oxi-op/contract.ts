@@ -6,6 +6,7 @@ import {planShape, privateValue, validPlan} from './intake.js';
 import {assignmentSchema} from './task-contract.js';
 export const operationSchema = z.object({ name: z.string().min(1), label: z.string().min(1).max(160).optional(), purpose: z.string().min(1).max(500).optional(), argv: z.array(z.string()).min(1).max(100), references: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().startsWith('op://')), referenceLabels: z.record(z.string(), z.object({item: z.string().min(1).max(160), field: z.string().min(1).max(160)}).strict()).optional() }).strict();
 export const cardText = /^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]*$/u;
+export const multilineCardText = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Zl}\p{Zp}\p{Bidi_Control}]*$/u;
 const absolutePath = z.string().regex(/^\/[^\0]*$/).regex(cardText);
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 export const MIGRATION_ENV_MAX_BYTES = 256 * 1024;
@@ -28,7 +29,7 @@ export const tidyStepSchema = z.discriminatedUnion('kind', [
     z.object({kind: z.literal('move'), vaultId: vaultRef, item: itemRef, toVaultId: vaultRef}).strict(),
     z.object({kind: z.literal('archive'), vaultId: vaultRef, item: itemRef}).strict(),
     z.object({kind: z.literal('delete-vault'), vaultId: vaultRef}).strict(),
-    z.object({kind: z.literal('note'), vaultId: vaultRef, item: itemRef, text: z.string().trim().min(1).max(20000), expectedId:vaultRef.optional(), expectedVersion:z.number().int().positive().optional()}).strict(),
+    z.object({kind: z.literal('note'), vaultId: vaultRef, item: itemRef, text: z.string().trim().min(1).max(20000).regex(multilineCardText), expectedId:vaultRef.optional(), expectedVersion:z.number().int().positive().optional()}).strict(),
 ]);
 export const routeSchema = z.object({
     projectId: z.string().min(1),

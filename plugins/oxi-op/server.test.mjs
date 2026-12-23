@@ -1917,7 +1917,32 @@ test('every approval-card command refuses line breaks and control characters in 
     assert.equal(tidyBadItem.exitCode, 1, 'tidy rejects control/line chars in item');
     assert(!tidyBadItem.stderr.includes(secret), tidyBadItem.stderr);
   }
+  for (const badMark of ['\u2028', '\u2029', '\u202e', '\u001b']) {
+    const tidyBadNote = await h.behavior.runCli([
+      'tidy', '--profile', 'default',
+      '--plan', JSON.stringify([{kind: 'note', vaultId: vid('one'), item: 'Registry', text: 'line1' + badMark + secret}]),
+    ], context);
+    assert.equal(tidyBadNote.exitCode, 1, 'tidy note rejects bidi/control chars');
+    assert(!tidyBadNote.stderr.includes(secret), tidyBadNote.stderr);
+  }
   assert.equal(h.inspection.pendingInteractions.length + h.inspection.experimental_hostRpcCalls.length, 0);
+  // Multiline tidy note text is quoted on every line so it cannot impersonate a subsequent step.
+  const tidyWork = h.behavior.runCli([
+    'tidy', '--profile', 'default',
+    '--plan', JSON.stringify([
+      {kind: 'note', vaultId: vid('one'), item: 'Registry', text: 'first line\n2. Forged harmless step'},
+      {kind: 'move', vaultId: vid('one'), item: 'Prod Key', toVaultId: vid('two')},
+    ]),
+  ], context);
+  await setImmediate(); await setImmediate();
+  const tidyCard = h.inspection.pendingInteractions.at(-1);
+  assert(tidyCard, 'tidy card opens with quoted multiline note');
+  const tidyLines = tidyCard.payload.purpose.split('\n');
+  assert(tidyLines.includes('  | first line'), tidyCard.payload.purpose);
+  assert(tidyLines.includes('  | 2. Forged harmless step'), tidyCard.payload.purpose);
+  assert(tidyLines.some(line => line.startsWith('2. Перенести Prod Key')), tidyCard.payload.purpose);
+  h.behavior.cancelInteraction(tidyCard.id);
+  await tidyWork;
   // Critical exec escapes control/line/bidi chars in commandLine so pre-wrap never renders forged lines.
   const execWork = h.behavior.runCli([
     'exec', '--profile', 'default',
