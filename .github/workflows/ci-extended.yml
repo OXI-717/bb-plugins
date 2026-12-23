@@ -199,7 +199,7 @@ jobs:
   browser:
     if: inputs.ui_plugins != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
@@ -241,6 +241,7 @@ jobs:
             ./node_modules/.bin/playwright install --with-deps webkit
           fi
       - name: Exercise the synthetic preview
+        timeout-minutes: 2
         env:
           PLUGIN: ${{ matrix.plugin }}
           ENGINE: ${{ matrix.engine }}

@@ -10,6 +10,7 @@ import {
   parseGraceMinutes,
   summarize,
 } from "./runtime.js";
+import { INVENTORY_PAGE } from "./inventory.js";
 import { DAY } from "./policy.js";
 const config = {
   inactivityDays: 14,
@@ -52,13 +53,13 @@ function host(
       limit,
       offset,
     }: {
-      archived: boolean;
+      archived?: boolean;
       limit: number;
       offset: number;
     }) =>
       rows
-        .filter((r) =>
-          archived ? r.archivedAt !== null : r.archivedAt === null,
+        .filter(
+          (r) => archived === undefined || archived === (r.archivedAt !== null),
         )
         .slice(offset, offset + limit),
   );
@@ -194,13 +195,20 @@ it("detach failure never falls through to archive", async () => {
 it("pages through all threads including archived bridge nodes", async () => {
   const h = host();
   h.rows.push(
-    ...Array.from({ length: 120 }, (_, i) => ({ ...h.rows[0], id: "t" + i })),
+    ...Array.from({ length: INVENTORY_PAGE }, (_, i) => ({
+      ...h.rows[0], id: "t" + i, archivedAt: i % 2 ? now : null,
+    })),
   );
   const r = await collect(h.bb, config, now);
-  expect(r).toHaveLength(121);
-  expect(h.list).toHaveBeenCalledWith(
-    expect.objectContaining({ archived: false, offset: 100 }),
-  );
+  expect(r).toHaveLength(INVENTORY_PAGE + 1);
+  expect(r.filter((t) => t.archived)).toHaveLength(INVENTORY_PAGE / 2);
+  expect(h.list).toHaveBeenCalledTimes(2);
+});
+it("asks only for the metadata of live threads", async () => {
+  const h = host({}, [{ parentThreadId: "root", archivedAt: now }, { parentThreadId: "child0" }]);
+  await collect(h.bb, config, now);
+  const read = vi.mocked(h.bb.sdk.threads.experimental_listPluginMetadata);
+  expect(read.mock.calls.flatMap(([args]) => args.threadIds)).toEqual(["root", "child1"]);
 });
 it("rejects malformed settings before destructive actions", () => {
   for (const value of ["0", "NaN", "Infinity", "-5"])
@@ -232,7 +240,7 @@ it("a newly attached active descendant aborts before mutations", async () => {
   let n = 0;
   const original = h.list.getMockImplementation()!;
   h.list.mockImplementation(async (args) => {
-    if (++n === 3)
+    if (++n === 2)
       h.rows.push({
         ...h.rows[0],
         id: "new-child",
@@ -324,7 +332,7 @@ it("live exclusion status pages, deduplicates and counts reasons using title onl
     },
   ]);
   h.rows.push(
-    ...Array.from({ length: 100 }, (_, i) => ({
+    ...Array.from({ length: INVENTORY_PAGE }, (_, i) => ({
       ...h.rows[0],
       id: "row" + i,
       title: "regular",
@@ -333,11 +341,12 @@ it("live exclusion status pages, deduplicates and counts reasons using title onl
   expect(
     await exclusionStatus(h.bb, { keepThreadIds: ["kept", "missing"] }),
   ).toEqual({
-    scanned: 103,
-    reasons: { pinned: 101, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
+    scanned: INVENTORY_PAGE + 3,
+    reasons: { pinned: INVENTORY_PAGE + 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
     overlapping: true,
   });
-  expect(h.list).toHaveBeenCalledWith(expect.objectContaining({ offset: 100 }));
+  expect(h.list).toHaveBeenCalledTimes(2);
+  expect(h.list).toHaveBeenCalledWith(expect.objectContaining({ archived: false }));
   expect(h.events).not.toHaveBeenCalled();
   expect(h.status).not.toHaveBeenCalled();
   expect(h.archive).not.toHaveBeenCalled();
@@ -422,24 +431,21 @@ it("rechecks permanent metadata across archived bridges just before a child arch
   expect(h.archive).not.toHaveBeenCalled();
 });
 
-it.each(["page", "view"])("aborts on pinned then unpinned duplicate inventory rows across a %s boundary", async boundary => {
+it("does not archive a thread that is unpinned while the list is being read", async () => {
   const h = host();
   const original = h.list.getMockImplementation()!;
   let scan = 0;
   h.list.mockImplementation(async args => {
-    if (!args.archived && args.offset === 0) scan++;
+    if (args.offset === 0) scan++;
     if (scan !== 3) return original(args);
     const unpinned = h.rows[0];
-    const pinned = { ...unpinned, pinnedAt: 1 };
-    if (!args.archived && args.offset === 0) {
-      if (boundary === "view") return [pinned];
-      return [pinned, ...Array.from({ length: 99 }, (_, i) => ({ ...unpinned, id: "other-" + i }))];
-    }
-    if (boundary === "page" && args.offset === 100) return [unpinned];
-    if (boundary === "view" && args.archived) return [{ ...unpinned, archivedAt: now }];
-    return [];
+    if (args.offset) return [unpinned];
+    return [
+      ...Array.from({ length: INVENTORY_PAGE - 1 }, (_, i) => ({ ...unpinned, id: "other-" + i })),
+      { ...unpinned, pinnedAt: 1 },
+    ];
   });
-  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Duplicate thread");
+  await expect(runOperation(h.bb, config, { now })).rejects.toThrow("Archive plan changed");
   expect(h.archive).not.toHaveBeenCalled();
   expect(h.update).not.toHaveBeenCalled();
 });
@@ -502,3 +508,27 @@ it.each(["parentThreadId", "lifecycleOwnerThreadId"] as const)(
     expect(h.update).not.toHaveBeenCalled();
   },
 );
+
+it.each(["created", "archived"])("finishes a sweep while other threads are being %s", async (change) => {
+  const h = host();
+  const [root] = h.rows;
+  // Newest first, like the server lists them; the quiet root is the oldest.
+  h.rows.unshift(
+    ...Array.from({ length: 1200 }, (_, i) => ({
+      ...root, id: "other-" + i, latestAttentionAt: now, archivedAt: i < 150 ? null : now - i,
+    })),
+  );
+  let requests = 0;
+  h.list.mockImplementation(async ({ archived, limit, offset }) => {
+    if (++requests % 5 === 0) {
+      if (change === "created") h.rows.unshift({ ...root, id: "new-" + requests, latestAttentionAt: now });
+      else h.rows.find((r) => r.id !== "root" && r.archivedAt === null)!.archivedAt = now + requests;
+    }
+    const rows = h.rows.filter((r) => archived === undefined || archived === (r.archivedAt !== null));
+    if (archived) rows.sort((a, b) => b.archivedAt! - a.archivedAt!);
+    return rows.slice(offset, offset + limit).map((r) => ({ ...r }));
+  });
+  const report = await runOperation(h.bb, config, { now });
+  expect(report.archivedRoots).toBe(1);
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "root" }]]);
+});

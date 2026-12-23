@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { it, expect, vi } from "vitest";
@@ -349,8 +351,8 @@ it("carries deferred active storage over to the next retention run", async () =>
       storage: { kv: { get: async () => 1, set: async () => {} } },
       background: { service: vi.fn() }, cli: { register },
       sdk: { threads: {
-        list: async ({ archived, offset, limit }: { archived: boolean; offset: number; limit: number }) =>
-          archived ? rows.slice(offset, offset + limit) : [],
+        list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
+          archived === false ? [] : rows.slice(offset, offset + limit),
         get: async ({ threadId }: { threadId: string }) => rows.find((r) => r.id === threadId),
         getPluginMetadata: async () => ({}),
         experimental_listPluginMetadata: async () => ({ threads: [] }),
@@ -366,3 +368,129 @@ it("carries deferred active storage over to the next retention run", async () =>
     rmSync(dataDir, { recursive: true, force: true });
   }
 }, 30_000);
+
+const oldThread = (id: string) => ({
+  id, title: "old", titleFallback: null, originPluginId: "workflows", originKind: null,
+  parentThreadId: null, lifecycleOwnerThreadId: null, sourceThreadId: null, visibility: "visible",
+  archivedAt: 1, deletedAt: null, pinnedAt: null, status: "idle", queuedWork: "none",
+  queuedMessageCount: 0, activeBackgroundAgentCount: 0, hasPendingInteraction: false,
+  activity: {}, environmentId: null, environmentHostId: null,
+});
+
+function makeHost(options: {
+  rows?: ReturnType<typeof oldThread>[];
+  dataDir?: string;
+  settings?: Record<string, unknown>;
+  threads?: Record<string, unknown>;
+} = {}) {
+  const { rows = [], dataDir, settings, threads } = options;
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const service = vi.fn();
+  const register = vi.fn();
+  const bb = {
+    server: { experimental_dataDir: dataDir },
+    settings: { define: (defs: Record<string, { default: unknown }>) => ({
+      get: async () => ({
+        ...Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])), ...settings,
+      }),
+    }) },
+    storage: { kv: { get: async () => 1, set: async () => {} } },
+    background: { service }, cli: { register }, log,
+    sdk: { threads: {
+      list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
+        archived === false ? [] : rows.slice(offset, offset + limit),
+      get: async ({ threadId }: { threadId: string }) => rows.find((r) => r.id === threadId),
+      getPluginMetadata: async () => ({}),
+      experimental_listPluginMetadata: async () => ({ threads: [] }),
+      ...threads,
+    } },
+  } as unknown as BbPluginApi;
+  /** Runs one background pass until it has logged a failure or the retention summary. */
+  const pass = async () => {
+    const controller = new AbortController();
+    const running = service.mock.calls[0][1].start(controller.signal);
+    try {
+      await vi.waitFor(() => expect(
+        log.error.mock.calls.length > 0 || log.info.mock.calls.some(([line]) => line.startsWith("retention:")),
+      ).toBe(true), 10_000);
+    } finally {
+      controller.abort();
+      await running;
+    }
+  };
+  const run = (args: string[], signal: AbortSignal) => register.mock.calls[0][0].run(args, { signal });
+  return { bb, log, pass, run };
+}
+
+it.skipIf(process.geteuid?.() === 0)("logs which retention actions are off, what blocks files and why they failed", async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "aa-log-"));
+  const closed = path.join(dataDir, "thread-storage", "thr_closed", "closed");
+  try {
+    const rows = ["thr_cold", "thr_closed", "thr_broken"].map(oldThread);
+    mkdirSync(closed, { recursive: true });
+    for (const { id } of rows) {
+      const dir = path.dirname(closed).replace("thr_closed", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "file"), "x");
+      for (const entry of [path.join(dir, "file"), dir]) utimesSync(entry, 1, 1);
+    }
+    chmodSync(closed, 0);
+    const { bb, log, pass } = makeHost({
+      rows, dataDir,
+      settings: { dryRun: false, enableArchivedFileCleanup: true },
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => {
+          if (threadId === "thr_broken") throw new Error("not available");
+          return rows.find((r) => r.id === threadId);
+        },
+      },
+    });
+    await plugin(bb);
+    await pass();
+    expect(log.info).toHaveBeenLastCalledWith(
+      "retention: files=1/2 (1B), not-removable=1, deleted=off, errors=1, dryRun=false",
+    );
+    expect(log.warn.mock.calls).toEqual([["retention: file-cleanup thr_broken: not available"]]);
+    expect(log.error).not.toHaveBeenCalled();
+  } finally {
+    chmodSync(closed, 0o755);
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("logs file cleanup as off when only verified deletion is enabled", async () => {
+  const { bb, log, pass } = makeHost({
+    settings: { dryRun: false, enableAutomatedExportDelete: true, exportDir: "/synthetic-exports" },
+  });
+  await plugin(bb);
+  await pass();
+  expect(log.info).toHaveBeenLastCalledWith("retention: files=off, deleted=0/0, errors=0, dryRun=false");
+});
+
+it("logs why a request of the background pass failed", async () => {
+  const cause = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  const { bb, log, pass } = makeHost({
+    threads: { list: async () => { throw new TypeError("fetch failed", { cause }); } },
+  });
+  await plugin(bb);
+  await pass();
+  expect(log.error.mock.calls).toEqual([["TypeError: fetch failed (ECONNRESET)"]]);
+});
+
+it.each(["permanent list", "status"])("does not fail when the caller of %s disconnects", async (command) => {
+  const args = command.split(" ");
+  const caller = new AbortController();
+  const list = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+    caller.abort(new Error("Client connection prematurely closed."));
+    signal?.throwIfAborted();
+    return [];
+  });
+  const { bb, log, run } = makeHost({ threads: { list } });
+  await plugin(bb);
+  expect(await run(args, caller.signal)).toMatchObject({ exitCode: 130 });
+  expect(log.info.mock.calls).toEqual([
+    [expect.stringMatching(new RegExp(`^${command}: caller disconnected after \\d+\\.\\ds$`))],
+  ]);
+  list.mockRejectedValue(new Error("not available"));
+  await expect(run(args, new AbortController().signal)).rejects.toThrow("not available");
+});

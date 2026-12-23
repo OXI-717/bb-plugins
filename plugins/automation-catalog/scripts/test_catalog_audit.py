@@ -91,6 +91,14 @@ class CoveredBBInventoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'boolean'):
                     catalog_audit.main()
 
+    def test_invalid_resolved_retention_ms_is_rejected(self):
+        for bad in (False, True, '30d', 0, -1, 59_999, 1.5):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                config = self.write_config(directory, resolvedRetentionMs=bad)
+                with patch('sys.argv', ['audit', '--config', str(config)]):
+                    with self.assertRaisesRegex(ValueError, 'retention'):
+                        catalog_audit.main()
+
     def test_live_catalog_deduplicates_only_covered_entries(self):
         with tempfile.TemporaryDirectory() as directory:
             config = self.write_config(directory, bbInventoryCoversObserved=True,

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
+import { createFakePluginHost, makeHostResponse } from '@get-bb/plugin-sdk/testing';
 import ts from 'typescript';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAccountPoolPlugin } from './server.js';
@@ -165,7 +165,7 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
   const upstream = vi.fn(async () => { throw Error('Unexpected upstream request'); });
   const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: {
-    hosts:{list:async()=>[]},plugins:{list:async()=>({plugins:[]})},system:{config:async()=>({primaryHostId:'host-one'})},
+    hosts:{list:async()=>[],get:async({hostId}:{hostId:string})=>makeHostResponse({id:hostId})},plugins:{list:async()=>({plugins:[]})},system:{config:async()=>({primaryHostId:'host-one'})},
   }});
   const registered:Record<string,(input:unknown,context?:unknown)=>unknown>={};
   const register=host.bb.rpc.register.bind(host.bb.rpc);
