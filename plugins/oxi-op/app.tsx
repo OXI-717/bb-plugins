@@ -76,7 +76,7 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
    <span>Проект сессии: {payload.projectName}</span>
    <span>Сессия: {payload.threadName}</span>
    <span>Доступ: {payload.label}</span>
-   <span>Цель: {payload.purpose}</span>
+   <span style={{whiteSpace: 'pre-wrap'}}>Цель: {payload.purpose}</span>
    <div>{payload.secrets.map((secret, index) => <div key={index}>Запись: {secret.item}. Поле: {secret.field}.</div>)}</div>
    <span>Машина: {payload.hostLabel}. Сейф: {payload.vaultLabel}.</span>
    <details><summary>Технические сведения</summary><div>Проект ID: {payload.projectId}<br/>Сессия ID: {payload.threadId}<br/>Профиль: {payload.profile}<br/>Машина ID: {payload.hostId}<br/>Сейф ID: {payload.vaultId}{payload.secrets.filter(x => x.reference).map((secret, index) => <div key={index}>{secret.variable}: <code>{secret.reference}</code></div>)}</div></details>

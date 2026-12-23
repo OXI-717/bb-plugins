@@ -16,6 +16,9 @@ const approvalTimeoutMs = 600_000;
 const intakeTimeoutMs = 600_000;
 // Setup cards change structure, never reveal or use a password: they wait ten minutes.
 const setupTimeoutMs = 600_000;
+// Caller values that become lines of an approval card. A line break or a direction override inside
+// one could imitate another line, such as the machine that holds the files.
+const cardText = /^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]*$/u;
 export const deliveryContract = defineRpcContract({formReceipt: {input: z.object({threadId:z.string().min(1).max(100),interactionId:z.string().min(1).max(100),visible:z.boolean(),phase:z.enum(['submit-started','submit-failed']).optional(),formRequestId:z.string().uuid().optional()}).strict(),output:z.union([z.object({recorded:z.literal(true)}).strict(),z.object({recorded:z.literal(false),status:z.literal('closed')}).strict()])}});
 export default function plugin(bb: BbPluginApi) {
     const settings = bb.settings.define({ routes: { type: 'string', label: 'Project vault routes (JSON)', default: '[]', experimental_multiline: true }, serviceAccountToken: { type: 'string', label: 'Legacy scoped service account token', secret: true, default: '' }, projectServiceAccounts: {type: 'string', label: 'Project and profile service accounts (encrypted JSON)', secret: true, default: '{}'} });
@@ -127,6 +130,7 @@ export default function plugin(bb: BbPluginApi) {
         catch {throw new OperationFailure('host_status_unavailable');}
         if (machine.id !== hostId) throw new OperationFailure('host_status_unavailable');
         if (machine.status !== 'connected') throw new OperationFailure(kind === 'credential' ? 'credential_host_offline' : 'execution_host_offline');
+        return machine.name;
     }
     // New project routes inherit the setup route's owner machines, so approval keeps its
     // fallback order instead of being pinned to whichever Mac approved the setup.
@@ -547,10 +551,10 @@ export default function plugin(bb: BbPluginApi) {
     // Migration of local secret files: one card per run lists every file. Import writes each file
     // as one item and compares every value; the reference run then replaces imported values in
     // the files with op:// references and moves imported documents to the approved archive.
-    async function migrate(profile: string, mode: 'import' | 'reference', rawPlan: string, ctx: OperationContext, rawArchiveDir?: string) {
-        const archiveDir = rawArchiveDir === undefined ? undefined : parseInput(z.string().regex(/^\/[^\0]*[^/]$/), rawArchiveDir, '--archive-dir');
+    async function migrate(profile: string, mode: 'import' | 'reference', sourceMode: 'session' | 'credential', rawPlan: string, ctx: OperationContext, rawArchiveDir?: string) {
+        const archiveDir = rawArchiveDir === undefined ? undefined : parseInput(z.string().regex(/^\/[^\0]*[^/]$/).regex(cardText), rawArchiveDir, '--archive-dir');
         if (archiveDir && mode !== 'reference') throw new Error('An archive folder applies to reference mode only');
-        const entries = parseJson(z.array(z.object({file: z.string().regex(/^\/[^\0]*$/), title: z.string().min(1).max(160), kind: z.enum(['env', 'document']), vaultId: z.string().regex(/^[a-z0-9]{26}$/), vaultLabel: z.string().min(1).max(160)}).strict()).min(1).max(200), rawPlan, '--plan', ['file','title','kind','vaultId','vaultLabel']);
+        const entries = parseJson(z.array(z.object({file: z.string().regex(/^\/[^\0]*$/).regex(cardText), title: z.string().min(1).max(160), kind: z.enum(['env', 'document']), vaultId: z.string().regex(/^[a-z0-9]{26}$/), vaultLabel: z.string().min(1).max(160).regex(cardText)}).strict()).min(1).max(200), rawPlan, '--plan', ['file','title','kind','vaultId','vaultLabel']);
         const vaults = [...new Map(entries.map(e => [e.vaultId, e.vaultLabel]))];
         for (const [vaultId] of vaults) {
             const part = entries.filter(e => e.vaultId === vaultId);
@@ -560,49 +564,55 @@ export default function plugin(bb: BbPluginApi) {
         }
         const {route: configured} = await accessFor(ctx.projectId, profile);
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Migration requires approved owner desktop access');
-        const session = await sessionMachine(ctx);
-        const sourceHostId = session.hostId;
+        // Files are on the session machine or, on request, on the owner machine that authorises
+        // 1Password; no other machine can be named. That machine needs no session workspace, but
+        // the session must still belong to the project whose route is used.
+        const session = sourceMode === 'session' ? await sessionMachine(ctx) : undefined;
+        if (!session) await sessionThread(ctx).catch(() => {throw new CodedError('session-not-verified', 'The requesting session could not be verified for this project; nothing was started');});
         const home = (path: string) => path.replace(/^\/(Users|home)\/[^/]+/, '~');
-        const vaultFailureCode = (error: unknown) => {
+        const vaultFailure = (error: unknown) => {
             const raw = errorCode(error);
-            if (!raw) return 'vault-failed';
-            return raw.startsWith('vault-') ? raw : 'vault-' + raw;
+            const status = /\(process exit (\d{1,3})\)/.exec(error instanceof Error ? error.message : '')?.[1];
+            return {code: !raw ? 'vault-failed' : raw.startsWith('vault-') ? raw : 'vault-' + raw, ...(status ? {exitStatus: Number(status)} : {})};
         };
         return journal.run('migrate', profile, ctx, async progress => {
-            await requireHost(sourceHostId, 'execution', ctx);
+            // The card takes machine names from the availability checks: a lookup that fails later
+            // cannot put the label of another machine next to the file list.
+            const sessionName = session && await requireHost(session.hostId, 'execution', ctx);
             const route = await credentialTarget(configured, ctx);
-            await requireCredentialHost(route, ctx);
+            const credentialName = await requireCredentialHost(route, ctx);
             const credHostId = credentialHost(route);
+            const sourceHostId = session?.hostId ?? credHostId;
+            const sourceName = sessionName ?? credentialName;
             const sameHost = sourceHostId === credHostId;
-            const display = await displayContext({...route, hostId: credHostId}, ctx);
-            const sourceDisplay = sameHost ? display : await displayContext({...route, hostId: sourceHostId}, ctx);
-            const hostPrefix = sameHost ? '' : 'Файлы на машине: ' + sourceDisplay.hostLabel + '\nАвторизация 1Password: ' + display.hostLabel + '\n';
+            const display = {...await displayContext({...route, hostId: credHostId}, ctx), hostLabel: credentialName};
+            const machines = 'Файлы на машине: ' + sourceName + '\nАвторизация 1Password: ' + credentialName + '\n';
             const list = vaults.map(([id, label]) => 'Сейф «' + label + '»:\n' + entries.filter(e => e.vaultId === id).map(e => '  ' + home(e.file) + (e.kind === 'document' ? ' (файл целиком)' : '')).join('\n')).join('\n');
-            const purpose = hostPrefix + (mode === 'import'
+            const purpose = machines + (mode === 'import'
                 ? 'Перенести ' + entries.length + ' файлов в 1Password. Каждое значение после записи сверяется; файлы на диске не меняются.\n' + list
                 : 'Только для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и ' + (archiveDir ? 'переместить файлы-ключи в папку ' + home(archiveDir) + ' (с прежними путями, доступ только владельцу). ' : 'не трогать файлы-ключи: папка для них не указана. ') + 'Ничего не удаляется; файл не трогается, если что-то не совпало.\n' + list);
             await progress('awaiting-approval');
             const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: (mode === 'import' ? 'Перенос в 1Password: ' : 'Очистка после переноса: ') + entries.length + ' файлов', payload: {mode: 'approve', title: mode === 'import' ? 'Перенести ключи в 1Password' : 'Заменить ключи ссылками', purpose, profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Перенос ключей', hostId: credHostId, ...display, vaultId: vaults[0][0], vaultLabel: vaults.map(v => v[1]).join(', '), secrets: []}, describeSubmission: () => ({title: 'Secret migration approved (no values)'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
-            await requireHost(sourceHostId, 'execution', ctx);
+            if (session) await requireHost(session.hostId, 'execution', ctx);
             await requireCredentialHost(route, ctx);
             await progress('running', true);
             // Each vault runs on its own; a failure there is reported for its files and the
             // results of the other vaults are kept.
-            const results: {file: string; title?: string; kind?: string; state: string; itemId?: string; keys?: string[] | number; code?: string; movedTo?: string}[] = [];
+            const results: {file: string; title?: string; kind?: string; state: string; itemId?: string; keys?: string[] | number; code?: string; exitStatus?: number; movedTo?: string}[] = [];
             for (const [vaultId, vaultLabel] of vaults) {
                 if (ctx.signal?.aborted) throw new CodedError('cancelled', 'Operation cancelled');
                 const part = entries.filter(e => e.vaultId === vaultId).map(({file, title, kind}) => ({file, title, kind}));
                 const vaultRoute: Route = {...route, vaultId, vaultLabel};
                 if (sameHost) {
                     try {results.push(...(await host.call('importFiles', {route: vaultRoute, mode, entries: part, ...(archiveDir ? {archiveDir} : {})}, {hostId: credHostId, signal: ctx.signal})).results);}
-                    catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', code: vaultFailureCode(error)})));}
+                    catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', ...vaultFailure(error)})));}
                     continue;
                 }
                 let items: {id: string; title: string}[];
                 try {items = [...(await host.call('prepareMigrationVault', {route: vaultRoute}, {hostId: credHostId, signal: ctx.signal})).items];}
-                catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', code: vaultFailureCode(error)}))); continue;}
+                catch (error) {results.push(...part.map(e => ({file: e.file, state: 'failed', ...vaultFailure(error)}))); continue;}
                 for (const entry of part) {
                     if (ctx.signal?.aborted) throw new CodedError('cancelled', 'Operation cancelled');
                     const matches = items.filter(x => x.title === entry.title);
@@ -633,7 +643,7 @@ export default function plugin(bb: BbPluginApi) {
                     }
                 }
             }
-            return JSON.stringify({sourceHost: sourceDisplay.hostLabel, credentialHost: display.hostLabel, results});
+            return JSON.stringify({sourceMode, sourceHost: sourceName, credentialHost: credentialName, results});
         }, mode === 'import' ? 'Перенос ключей в 1Password' : 'Очистка после переноса');
     }
     const profileParameter = z.string().min(1).max(80).default('default');
@@ -690,13 +700,18 @@ export default function plugin(bb: BbPluginApi) {
         return JSON.stringify(await host.call('listKeys', {route, serviceAccountToken}, {hostId: route.hostId, signal: ctx.signal}));
     }
     const keysSchema = z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/).refine(x => !x.startsWith('OP_'), 'OP_ variables are reserved'), keyReferenceSchema).refine(x => Object.keys(x).length >= 1 && Object.keys(x).length <= 20, 'request one to twenty keys');
+    async function sessionThread(ctx: OperationContext) {
+        const thread = await bb.sdk.threads.get({threadId: ctx.threadId, signal: ctx.signal});
+        if (thread.id !== ctx.threadId || thread.projectId !== ctx.projectId) throw new Error();
+        return thread;
+    }
     // The machine and folder of the requesting session, whatever access profile is used.
     async function sessionMachine(ctx: OperationContext) {
         let environment;
         try {
-            const thread = await bb.sdk.threads.get({threadId: ctx.threadId, signal: ctx.signal});
-            if (thread.id !== ctx.threadId || thread.projectId !== ctx.projectId || !thread.environmentId) throw new Error();
-            environment = await bb.sdk.environments.get({environmentId: thread.environmentId, signal: ctx.signal});
+            const {environmentId} = await sessionThread(ctx);
+            if (!environmentId) throw new Error();
+            environment = await bb.sdk.environments.get({environmentId, signal: ctx.signal});
         } catch {throw new OperationFailure('session_host_not_allowed');}
         return {hostId: environment.hostId, cwd: environment.path ?? undefined};
     }
@@ -899,7 +914,7 @@ export default function plugin(bb: BbPluginApi) {
             overview:cliCommand({summary:'Approve a metadata-only map of service vaults; prints it after approval',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},registry:{type:'string',description:'Service registry item title in the setup vault'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>overview(input.options.profile,input.options.registry,context));}}),
             doctor:cliCommand({summary:'Check vault structure against the Oxi Op scheme after one approval; prints findings first',options:{profile:{type:'string',description:'Owner desktop setup profile',required:true},registry:{type:'string',description:'Service registry item title in the setup vault'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const result=await interactiveCli({projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal},false,()=>overview(input.options.profile,input.options.registry,{projectId:ctx.projectId!,threadId:ctx.threadId!,signal:ctx.signal}));if(result.stdout.startsWith('{')){const report=JSON.parse(result.stdout);result.stdout=JSON.stringify({ok:report.findings.length===0&&report.complete,findings:report.findings,complete:report.complete});}return result;}}),
             tidy:cliCommand({summary:'Approve an ordered clean-up plan: compare by value, move, archive, delete empty unused vaults',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},plan:{type:'string',description:'JSON array of steps (same, move, archive, delete-vault)',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>tidy(input.options.profile,input.options.plan,context));}}),
-            migrate:cliCommand({summary:'Approve importing local secret files into vaults, or replacing imported values with op:// references',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},mode:{type:'string',description:'import or reference',required:true},plan:{type:'string',description:'JSON array of {file, title, kind: env|document, vaultId, vaultLabel}',required:true},'archive-dir':{type:'string',description:'Reference mode: absolute folder that receives imported key files (never deleted); without it they stay in place'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const mode=parseInput(z.enum(['import','reference']), input.options.mode, '--mode');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>migrate(input.options.profile,mode,input.options.plan,context,input.options['archive-dir']));}}),
+            migrate:cliCommand({summary:'Approve importing local secret files into vaults, or replacing imported values with op:// references',options:{notify:notifyOption,profile:{type:'string',description:'Owner desktop setup profile',required:true},mode:{type:'string',description:'import or reference',required:true},plan:{type:'string',description:'JSON array of {file, title, kind: env|document, vaultId, vaultLabel}',required:true},'source-host':{type:'string',description:'Machine that holds the files: session (the machine of this session) or credential (the owner machine that authorises 1Password)',default:'session'},'archive-dir':{type:'string',description:'Reference mode: absolute folder that receives imported key files (never deleted); without it they stay in place'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const mode=parseInput(z.enum(['import','reference']), input.options.mode, '--mode');const sourceMode=parseInput(z.enum(['session','credential']), input.options['source-host'], '--source-host');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>migrate(input.options.profile,mode,sourceMode,input.options.plan,context,input.options['archive-dir']));}}),
             'connect-many':cliCommand({summary:'Approve a bounded explicit list of project vault connections',options:{notify:notifyOption,projects:{type:'string',description:'JSON array of projectId and optional exact existingVaultId',required:true},profile:{type:'string',description:'Existing owner desktop setup profile',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectMany(input.options.projects,input.options.profile,context));}}),
             connect: cliCommand({summary:'Approve creating a dedicated vault and default project route',options:{notify:notifyOption,project:{type:'string',description:'Exact target BB project ID',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>connectProject(input.options.project,input.options.profile,context));}}),
             'display-status':cliCommand({summary:'Read form rendering receipts for this session; never contacts 1Password',async run(_,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:JSON.stringify(await journal.displayStatus({projectId:ctx.projectId,threadId:ctx.threadId}))};}}),
