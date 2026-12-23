@@ -215,14 +215,50 @@ class BBInventoryCoverageTests(unittest.TestCase):
 
     def test_unavailable_or_stale_source_is_fail_closed(self):
         stale = dict(lastSuccessAt=-60000, staleAfterMs=60000, error=None)
-        failing = dict(lastSuccessAt=1000, staleAfterMs=60000, error='unreachable')
-        for tasks, sources in [([self.present], {'bb-main': stale}), ([self.present], {'bb-main': failing}),
+        stale_failing = dict(lastSuccessAt=-60000, staleAfterMs=60000, error='unreachable')
+        never_succeeded = dict(lastSuccessAt=None, staleAfterMs=60000, error='unreachable')
+        for tasks, sources in [([self.present], {'bb-main': stale}),
+                               ([self.present], {'bb-main': stale_failing}),
+                               ([self.present], {'bb-main': never_succeeded}),
                                ([self.present], {}), (None, self.sources)]:
             with self.subTest(tasks=tasks, sources=sources):
                 config = dict(self.config, bbInventoryCoversObserved=True)
                 findings = evaluate(config, self.inventories, sources, 1000, catalog_tasks=tasks)
                 self.assertEqual({f['kind'] for f in findings.values()}, {'coverage', 'unregistered'})
                 self.assertIn('bb-main', [f['identity'] for f in findings.values() if f['kind'] == 'coverage'])
+
+    def test_transient_source_error_within_stale_window_avoids_false_unregistered_wave(self):
+        config = dict(self.config, bbInventoryCoversObserved=True)
+        transient = {'bb-main': dict(lastSuccessAt=1000, staleAfterMs=60000, error='unreachable')}
+        findings = evaluate(config, self.inventories, transient, 1000, catalog_tasks=[self.present])
+        self.assertEqual({f['kind'] for f in findings.values()}, {'coverage'})
+        self.assertEqual([f['identity'] for f in findings.values()], ['bb-main'])
+        # A genuinely absent observed BB entry is still reported as unregistered.
+        absent_inv = {
+            'test-host': dict(
+                self.inventory,
+                observations=[
+                    dict(scheduler='bb', scope='project-example', unit='auto_example'),
+                    dict(scheduler='bb', scope='project-example', unit='auto_unknown'),
+                ],
+            )
+        }
+        mixed = evaluate(config, absent_inv, transient, 1000, catalog_tasks=[self.present])
+        self.assertEqual({f['kind'] for f in mixed.values()}, {'coverage', 'unregistered'})
+        self.assertEqual([f['identity'] for f in mixed.values() if f['kind'] == 'unregistered'],
+                         [identity('test-host', 'bb', 'project-example', 'auto_unknown')])
+        # Previously open BB cards stay unresolved during a transient coverage error.
+        held_result, held_state = snapshot(config, findings, self.old_state(), 1000)
+        self.assertTrue(held_state['saved']['active'])
+        self.assertFalse(any(r['taskId'] == 'saved' and r['status'] == 'succeeded' for r in held_result['runs']))
+        # Source recovery emits only one recovery run (for the coverage card), not an event storm.
+        after_blip, state_during_blip = snapshot(config, findings, {}, 1000)
+        self.assertEqual(len(after_blip['runs']), 1)
+        recovered = evaluate(config, self.inventories, self.sources, 1005, catalog_tasks=[self.present])
+        self.assertEqual(recovered, {})
+        recovery_snap, state_after = snapshot(config, recovered, state_during_blip, 1005)
+        self.assertEqual([r['status'] for r in recovery_snap['runs']], ['succeeded'])
+        self.assertTrue(all(not entry['active'] for entry in state_after.values()))
 
     def test_registered_rows_keep_metadata_checks(self):
         row = dict(host='test-host', scheduler='bb', scope='project-example', unit='auto_example')
@@ -284,6 +320,94 @@ class BBInventoryCoverageTests(unittest.TestCase):
         self.assertTrue(any(r['taskId'] == 'saved' and r['status'] == 'succeeded' for r in result['runs']))
         self.assertTrue(any(t['id'] == 'saved' and t['state'] == 'paused' for t in result['tasks']))
         self.assertTrue(any(t['id'] != 'saved' and t['state'] == 'blocked' for t in result['tasks']))
+
+
+class ResolvedRetentionTests(unittest.TestCase):
+    """Resolved audit cards expire from audit-state after 30 days while DB history stays."""
+
+    def setUp(self):
+        self.day_ms = 86_400_000
+        self.now = 1_800_000_000_000
+        self.config = dict(host='test-host', hosts=['test-host'], sourceId='audit',
+                           name='Inventory', owner='Operator', staleAfterMs=60_000,
+                           registry=[], exclusions=[])
+
+    def _entry(self, unit, *, active, last_event, extra=None):
+        ident = identity('test-host', 'systemd', 'user', unit)
+        finding = dict(kind='unregistered', host='test-host', summary='No registry record',
+                       identity=ident)
+        row = dict(active=active, lastEvent=last_event, finding=finding)
+        if extra:
+            row.update(extra)
+        return row
+
+    def test_resolved_cards_older_than_30_days_are_pruned_and_recent_retained(self):
+        old_key = 'old-resolved'
+        boundary_key = 'boundary-resolved'
+        fresh_key = 'fresh-resolved'
+        previous = {
+            old_key: self._entry('old.timer', active=False, last_event=self.now - 30 * self.day_ms - 1),
+            boundary_key: self._entry('boundary.timer', active=False, last_event=self.now - 30 * self.day_ms),
+            fresh_key: self._entry('fresh.timer', active=False, last_event=self.now - 5 * self.day_ms),
+        }
+        payload, state = snapshot(self.config, {}, previous, self.now)
+        self.assertNotIn(old_key, state)
+        self.assertIn(boundary_key, state)
+        self.assertIn(fresh_key, state)
+        ids = {t['id'] for t in payload['tasks']}
+        self.assertEqual(ids, {boundary_key, fresh_key})
+        self.assertEqual(set(payload['source']['taskIds']), {boundary_key, fresh_key})
+
+    def test_never_prunes_active_overflow_pending_evidence_or_invalid_timestamp(self):
+        ancient = self.now - 365 * self.day_ms
+        exec_item = dict(invocation='inv-1', status='failed', exitCode=1, startedAt=1, finishedAt=2)
+        previous = {
+            'active-old': self._entry('active.timer', active=True, last_event=ancient),
+            'overflow-old': self._entry('overflow.timer', active=False, last_event=ancient,
+                                        extra=dict(executionOverflow=True)),
+            'pending-ev': self._entry('pending.timer', active=False, last_event=ancient,
+                                      extra=dict(executionEvidence={'inv-1': dict(execution=exec_item)})),
+            'missing-ts': self._entry('missing-ts.timer', active=False, last_event=None),
+            'future-ts': self._entry('future-ts.timer', active=False, last_event=self.now + 60_000),
+        }
+        cfg = dict(self.config, maxEventsPerCycle=0)
+        payload, state = snapshot(cfg, {}, previous, self.now)
+        self.assertEqual(set(state.keys()), set(previous.keys()))
+        self.assertEqual({t['id'] for t in payload['tasks']}, set(previous.keys()))
+
+    def test_newly_recovered_card_is_kept_and_reappearing_pruned_finding_reuses_key(self):
+        inv = {'test-host': dict(observedAt=self.now,
+                                 coverage=[dict(scheduler='systemd', scope='user', ok=True)],
+                                 observations=[dict(scheduler='systemd', scope='user', unit='flap.timer')])}
+        first_findings = evaluate(self.config, inv, {}, self.now)
+        key = next(iter(first_findings))
+        _, active_state = snapshot(self.config, first_findings, {}, self.now)
+        # Recover on next cycle -> must stay in tasks/state for the recovery publication
+        rec_payload, rec_state = snapshot(self.config, {}, active_state, self.now + 1000)
+        self.assertIn(key, rec_state)
+        self.assertFalse(rec_state[key]['active'])
+        self.assertTrue(any(r['taskId'] == key and r['status'] == 'succeeded' for r in rec_payload['runs']))
+        # 31 days later -> pruned cleanly
+        later = self.now + 31 * self.day_ms
+        pruned_payload, pruned_state = snapshot(self.config, {}, rec_state, later)
+        self.assertNotIn(key, pruned_state)
+        self.assertEqual(pruned_payload['tasks'], [])
+        # Re-appears -> same deterministic key re-opens
+        inv_later = {'test-host': dict(observedAt=later + 1000,
+                                       coverage=[dict(scheduler='systemd', scope='user', ok=True)],
+                                       observations=[dict(scheduler='systemd', scope='user', unit='flap.timer')])}
+        re_findings = evaluate(self.config, inv_later, {}, later + 1000)
+        self.assertIn(key, re_findings)
+        re_payload, re_state = snapshot(self.config, re_findings, pruned_state, later + 1000)
+        self.assertTrue(re_state[key]['active'])
+        self.assertTrue(any(t['id'] == key and t['state'] == 'blocked' for t in re_payload['tasks']))
+
+    def test_custom_retention_and_malformed_config_fallback(self):
+        previous = {'k': self._entry('custom.timer', active=False, last_event=self.now - 2 * self.day_ms)}
+        _, pruned = snapshot(dict(self.config, resolvedRetentionMs=self.day_ms), {}, previous, self.now)
+        self.assertNotIn('k', pruned)
+        _, kept = snapshot(dict(self.config, resolvedRetentionMs='invalid'), {}, previous, self.now)
+        self.assertIn('k', kept)
 
 
 if __name__ == '__main__':

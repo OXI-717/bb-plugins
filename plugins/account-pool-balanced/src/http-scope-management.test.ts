@@ -2,14 +2,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
+import { createFakePluginHost, makeHostResponse } from '@get-bb/plugin-sdk/testing';
 import { createAccountPoolPlugin } from './server.js';
 import { egressProfileSchema } from './account-egress.js';
 import { profileFingerprint } from './http-scope-acceptance.js';
 
 it('requires a manage grant for acceptance/revocation and keeps production without a source closed',async()=>{
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'scope-management-'));
-  const host=createFakePluginHost({pluginId:'fixture-pool',dataDir,sdk:{hosts:{list:async()=>[]},system:{config:async()=>({primaryHostId:'host-one'})}}});
+  const host=createFakePluginHost({pluginId:'fixture-pool',dataDir,sdk:{hosts:{list:async()=>[],get:async({hostId}:{hostId:string})=>makeHostResponse({id:hostId})},system:{config:async()=>({primaryHostId:'host-one'})}}});
   try {
     await createAccountPoolPlugin({now:()=>1000})(host.bb);
     const call=host.harness.behavior.callRpc;
@@ -39,7 +39,7 @@ it('registers a named proxy without binding it and hides credentials from status
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-management-'));
   const host = createFakePluginHost({
     pluginId: 'fixture-pool', dataDir,
-    sdk: {hosts: {list: async () => []}, system: {config: async () => ({primaryHostId: 'host-one'})}},
+    sdk: {hosts: {list: async () => [], get: async ({hostId}: {hostId: string}) => makeHostResponse({id: hostId})}, system: {config: async () => ({primaryHostId: 'host-one'})}},
   });
   try {
     await createAccountPoolPlugin()(host.bb);

@@ -1,5 +1,6 @@
 // Retention execution: local archived thread-storage cleanup & verified automated export+delete.
-import { lstat, opendir, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, lstat, opendir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -7,6 +8,7 @@ import {
   type ActiveStorageCheck,
   type ActiveStorageStatus,
 } from "./active-storage.js";
+import { readInventory, type Inventory } from "./inventory.js";
 import { DAY, effectiveRetentionDays } from "./policy.js";
 import { loadThreadProtectionMeta, type ThreadProtectionMeta } from "./permanent.js";
 import { exportAndVerifyThread, validateExportDir } from "./export.js";
@@ -63,6 +65,11 @@ export interface LocalStorageMeasurement {
    * during the scan, so an incomplete scan never looks quiet.
    */
   newestMtimeMs: number | null;
+  /**
+   * First directory whose entries this server's user cannot inspect or may not
+   * remove. Removing only the rest would leave a damaged directory behind.
+   */
+  blockedBy?: string;
   skippedReason?: string;
 }
 
@@ -102,6 +109,8 @@ export interface RetentionReport {
     reclaimableBytes: number;
     reclaimedBytes: number;
     skipped: Record<string, number>;
+    /** What blocks each `not-removable` thread, relative to its directory. */
+    notRemovable: { id: string; path: string }[];
     items: FileCleanupItemReport[];
   };
   exportDelete: {
@@ -116,8 +125,12 @@ export interface RetentionReport {
   truncated: boolean;
 }
 
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException).code;
+}
+
 function isMissing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === "ENOENT";
+  return errorCode(error) === "ENOENT";
 }
 
 /** Measure a thread's local storage directory without ever following symlinks. */
@@ -195,14 +208,21 @@ export async function measureLocalThreadStorage(
   let fileCount = 0;
   let newestMtimeMs = targetStat.mtimeMs;
   let scannedEntries = 0;
+  let blockedBy: string | undefined;
+  /** Missing permissions last until somebody grants them; other failures pass. */
+  const noteFailure = (dir: string, error: unknown): void => {
+    newestMtimeMs = Infinity;
+    if (["EACCES", "EPERM", "EROFS"].includes(errorCode(error) ?? "")) blockedBy ??= dir;
+  };
   const stack = [{ dir: targetReal, depth: 0 }];
   while (stack.length > 0) {
     const { dir, depth } = stack.pop()!;
+    const scannedBefore = scannedEntries;
     let entries;
     try {
       entries = await opendir(dir);
-    } catch {
-      newestMtimeMs = Infinity;
+    } catch (error) {
+      noteFailure(dir, error);
       continue;
     }
     try {
@@ -232,13 +252,10 @@ export async function measureLocalThreadStorage(
           };
         }
         const stats = await Promise.all(
-          batch.map((full) => lstat(full).catch(() => null)),
+          batch.map((full) => lstat(full).catch((error) => noteFailure(dir, error))),
         );
         for (const [index, st] of stats.entries()) {
-          if (st === null) {
-            newestMtimeMs = Infinity;
-            continue;
-          }
+          if (!st) continue;
           newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
           if (st.isDirectory()) {
             stack.push({ dir: batch[index]!, depth: depth + 1 });
@@ -251,49 +268,23 @@ export async function measureLocalThreadStorage(
     } finally {
       await entries.close();
     }
+    // Only its parent decides whether an empty directory can be removed.
+    if (scannedEntries === scannedBefore) continue;
+    await access(dir, constants.W_OK | constants.X_OK).catch((error) => noteFailure(dir, error));
   }
 
   return {
-    exists: fileCount > 0,
+    exists: fileCount > 0 || blockedBy !== undefined,
     path: targetReal,
     sizeBytes,
     fileCount,
     newestMtimeMs,
+    blockedBy,
   };
 }
 
-async function listAllThreads(bb: BbPluginApi, signal?: AbortSignal) {
-  const rows = new Map<
-    string,
-    Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number]
-  >();
-  for (const archived of [false, true]) {
-    for (let offset = 0; ; offset += 100) {
-      signal?.throwIfAborted();
-      const page = await bb.sdk.threads.list({
-        archived,
-        includeHidden: true,
-        limit: 100,
-        offset,
-        signal,
-      });
-      for (const row of page) rows.set(row.id, row);
-      if (page.length < 100) break;
-      if (offset >= 100_000) {
-        throw new Error(
-          "Thread inventory exceeds safety limit; no retention performed",
-        );
-      }
-    }
-  }
-  return rows;
-}
-
 function toRetentionSnapshots(
-  rows: ReadonlyMap<
-    string,
-    Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number]
-  >,
+  rows: Inventory["rows"],
   meta: ReadonlyMap<string, ThreadProtectionMeta>,
 ): RetentionSnapshot[] {
   const out: RetentionSnapshot[] = [];
@@ -473,7 +464,7 @@ export async function runRetention(
     1,
     Math.min(options.limit ?? config.retentionMaxPerRun, 500),
   );
-  const rows = await listAllThreads(bb, options.signal);
+  const { rows } = await readInventory(bb, {}, options.signal);
   const protection = await loadThreadProtectionMeta(
     bb,
     [...rows.keys()],
@@ -499,10 +490,17 @@ export async function runRetention(
     (dryRun ? undefined : options.activeDeferrals) ??
     { files: new Set(), deletes: new Set() };
   const checkActiveUse = options.checkActiveUse ?? checkActiveStorage;
-  const isRecentlyModified = ({ newestMtimeMs }: LocalStorageMeasurement) =>
-    newestMtimeMs !== null &&
-    (options.fsNow ?? Date.now()) - newestMtimeMs <
-      config.activeStorageGraceMinutes * 60_000;
+  /** Why the measurement alone rules out removing the directory, or null. */
+  const keepReason = (measured: LocalStorageMeasurement): string | null => {
+    if (measured.skippedReason) return measured.skippedReason;
+    if (measured.blockedBy) return "not-removable";
+    const { newestMtimeMs } = measured;
+    return newestMtimeMs !== null &&
+      (options.fsNow ?? Date.now()) - newestMtimeMs <
+        config.activeStorageGraceMinutes * 60_000
+      ? "recently-modified"
+      : null;
+  };
   const processUse = async (
     targetReal: string,
   ): Promise<Exclude<ActiveStorageStatus, "unused"> | null> => {
@@ -530,17 +528,13 @@ export async function runRetention(
       );
     const before = await measure();
     if (before.skippedReason === "storage-root-missing") return null;
-    if (before.skippedReason) return before.skippedReason;
+    const reason = keepReason(before);
+    if (reason) return reason;
     if (before.newestMtimeMs === null || !before.path) return null;
-    if (isRecentlyModified(before)) return "recently-modified";
-    const inUse = await processUse(before.path);
-    if (inUse) return inUse;
-    const after = await measure();
-    return (
-      after.skippedReason ?? (isRecentlyModified(after) ? "recently-modified" : null)
-    );
+    return (await processUse(before.path)) ?? keepReason(await measure());
   };
   const fileItems: FileCleanupItemReport[] = [];
+  const notRemovable: { id: string; path: string }[] = [];
   let reclaimableBytes = 0;
   let reclaimedBytes = 0;
   let clearedCount = 0;
@@ -601,9 +595,12 @@ export async function runRetention(
         }
       }
 
-      const active = isRecentlyModified(measured)
-        ? "recently-modified"
-        : await processUse(measured.path);
+      if (measured.blockedBy)
+        notRemovable.push({
+          id: candidate.id,
+          path: (path.relative(measured.path, measured.blockedBy) || ".").slice(0, 200),
+        });
+      const active = keepReason(measured) ?? (await processUse(measured.path));
       if (active) {
         activeFileSkips++;
         deferrals.files.add(candidate.id);
@@ -877,6 +874,7 @@ export async function runRetention(
       reclaimableBytes,
       reclaimedBytes,
       skipped: fileSkipped,
+      notRemovable,
       items: fileItems.slice(0, REPORT_LIST_LIMIT),
     },
     exportDelete: {

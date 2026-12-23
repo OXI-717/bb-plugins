@@ -39,7 +39,12 @@ The comparison publishes blocked cards through existing `catalog_publish`.
 Stable finding IDs allow the owner to revisit the same card. No raw commands,
 environment, journal messages or credentials are published. The initial event
 and bounded reminders appear in ordinary catalog history. `reminderMs` defaults
-to one day, `maxEventsPerCycle` defaults to 20. Unchanged findings retain the card
+to one day, `maxEventsPerCycle` defaults to 20, and `resolvedRetentionMs`
+defaults to 30 days (resolved cards older than this bound with no pending
+execution evidence are pruned from `audit-state.json` and omitted from
+`source.taskIds` so the snapshot stays within the 2,000-card ceiling, while
+their published run history remains in SQLite and a re-occurring finding reopens
+the same stable card ID). Unchanged findings retain the card
 without producing a new event on every poll. Dedup state advances only after
 publication acknowledgement. Unknown coverage never resolves old findings.
 Recovery is a new observation, not evidence that the underlying job executed.
@@ -102,8 +107,14 @@ registry row, while an absent, failed or inconsistent one is still reported.
 an explicit registry record keep their metadata checks, and required
 (`expectedPresent`) records behave exactly as before.
 
-The flag is fail-closed. When `bbInventorySource` is missing, stale or
-failing, or the task payload is unavailable, deduplication is disabled and
-observed BB entries produce findings again. A previous unknown BB card becomes
-recovered only through that fresh confirmation; losing the authoritative
-source or the host inventory holds it open as unresolved instead of closing it.
+The flag is fail-closed when authoritative data is missing or expired. When
+`bbInventorySource` reports a transient refresh error while its `lastSuccessAt`
+is still within `staleAfterMs`, compliance keeps one `coverage` finding open
+(holding any previously open BB findings unresolved) while continuing to check
+observed BB entries against the last successful snapshot (`missing: false`) so
+a single blip does not open a false wave of duplicate cards. Once `lastSuccessAt`
+expires past `staleAfterMs`, or the source or task payload is unavailable,
+deduplication is disabled and observed BB entries produce findings again. A
+previous unknown BB card becomes recovered only through fresh error-free
+confirmation; losing the authoritative source or the host inventory holds it
+open as unresolved instead of closing it.

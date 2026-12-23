@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { readInventory, readWithRetry } from "./inventory.js";
 import { isUppercaseTitle } from "./policy.js";
 
 export interface ThreadProtectionMeta {
@@ -15,10 +16,14 @@ export async function loadThreadProtectionMeta(
   const result = new Map<string, ThreadProtectionMeta>();
   for (let offset = 0; offset < ids.length; offset += 200) {
     signal?.throwIfAborted();
-    const page = await bb.sdk.threads.experimental_listPluginMetadata({
-      threadIds: ids.slice(offset, offset + 200),
+    const page = await readWithRetry(
+      () =>
+        bb.sdk.threads.experimental_listPluginMetadata({
+          threadIds: ids.slice(offset, offset + 200),
+          signal,
+        }),
       signal,
-    });
+    );
     for (const row of page.threads) {
       const permanent = row.metadata.permanent;
       if (permanent !== undefined && typeof permanent !== "boolean")
@@ -91,27 +96,17 @@ export async function migratePermanentThreads(bb: BbPluginApi, kept: string[]) {
   const key = "permanent-migration-v1";
   if (await bb.storage.kv.get(key)) return;
   let changed = 0;
-  const candidates = [];
-  for (let offset = 0; ; offset += 100) {
-    const page = await bb.sdk.threads.list({
-      archived: false, includeHidden: true, limit: 100, offset,
-    });
-    for (const thread of page) {
-      if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-      if (!isUppercaseTitle(thread.title) &&
-          !(thread.title ?? thread.titleFallback)?.startsWith("📌") &&
-          !kept.includes(thread.id)) continue;
-      candidates.push(thread);
-    }
-    if (page.length < 100) break;
-    if (offset >= 100_000) throw new Error("Thread inventory exceeds migration safety limit");
-  }
-  for (const thread of candidates) {
-      const metadata = await bb.sdk.threads.getPluginMetadata({ threadId: thread.id });
-      // A previous partial migration or explicit user choice must survive a retry.
-      if (typeof metadata.permanent === "boolean") continue;
-      await bb.sdk.threads.updatePluginMetadata({threadId: thread.id, set: { permanent: true }});
-      changed++;
+  const { rows } = await readInventory(bb, { archived: false });
+  for (const thread of rows.values()) {
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (!isUppercaseTitle(thread.title) &&
+        !(thread.title ?? thread.titleFallback)?.startsWith("📌") &&
+        !kept.includes(thread.id)) continue;
+    const metadata = await bb.sdk.threads.getPluginMetadata({ threadId: thread.id });
+    // A previous partial migration or explicit user choice must survive a retry.
+    if (typeof metadata.permanent === "boolean") continue;
+    await bb.sdk.threads.updatePluginMetadata({threadId: thread.id, set: { permanent: true }});
+    changed++;
   }
   await bb.storage.kv.set(key, { completedAt: Date.now(), changed });
 }

@@ -21,6 +21,15 @@ import { msUntilNextHour, sleep } from "./upstream-timing.js";
 const DEFAULT_AUTOMATED_PLUGINS_JSON = JSON.stringify(
   DEFAULT_AUTOMATED_ORIGIN_PLUGINS,
 );
+/** Errors a background pass logs in full; the saved report holds more of them. */
+const LOGGED_ERRORS = 5;
+
+/** "fetch failed" alone does not say what went wrong, its cause does. */
+function describeError(error: unknown): string {
+  const cause = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined) : undefined;
+  const detail = cause?.code ?? cause?.message;
+  return detail ? `${error} (${detail})` : String(error);
+}
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -217,7 +226,7 @@ export default async function plugin(bb: BbPluginApi) {
             `sweep: ${r.candidateCount} candidates, ${r.archivedRoots} roots and ${r.archivedChildren} child branches archived, dryRun=${r.dryRun}`,
           );
         } catch (e) {
-          if (!signal.aborted) bb.log.error(String(e));
+          if (!signal.aborted) bb.log.error(describeError(e));
         }
         try {
           const config = await resolve();
@@ -226,12 +235,20 @@ export default async function plugin(bb: BbPluginApi) {
             config.enableAutomatedExportDelete
           ) {
             const ret = await executeRetention({ signal });
+            const { fileCleanup, exportDelete } = ret;
+            const files = ret.enableArchivedFileCleanup
+              ? `${fileCleanup.clearedCount}/${fileCleanup.candidateCount} (${fileCleanup.reclaimedBytes}B), not-removable=${fileCleanup.notRemovable.length}`
+              : "off";
+            const deleted = ret.enableAutomatedExportDelete
+              ? `${exportDelete.deletedCount}/${exportDelete.candidateCount}`
+              : "off";
             bb.log.info(
-              `retention: files=${ret.fileCleanup.clearedCount}/${ret.fileCleanup.candidateCount} (${ret.fileCleanup.reclaimedBytes}B), deleted=${ret.exportDelete.deletedCount}/${ret.exportDelete.candidateCount}, errors=${ret.errors.length}, dryRun=${ret.dryRun}`,
+              `retention: files=${files}, deleted=${deleted}, errors=${ret.errors.length}, dryRun=${ret.dryRun}`,
             );
+            for (const error of ret.errors.slice(0, LOGGED_ERRORS)) bb.log.warn(`retention: ${error}`);
           }
         } catch (e) {
-          if (!signal.aborted) bb.log.error(String(e));
+          if (!signal.aborted) bb.log.error(describeError(e));
         }
         await sleep(msUntilNextHour(), signal);
       }
@@ -243,6 +260,25 @@ export default async function plugin(bb: BbPluginApi) {
       description: "Preview only; never change thread links, archive, clear files or delete",
     },
     json: { type: "boolean" as const, description: "Return JSON" },
+  };
+  /**
+   * Runs a command that changes nothing. Its caller may give up waiting, for
+   * example because of a timeout of its own. That is not a plugin failure.
+   */
+  const readOnly = async (
+    name: string,
+    signal: AbortSignal | undefined,
+    read: () => Promise<string>,
+  ) => {
+    const startedAt = performance.now();
+    try {
+      return { exitCode: 0, stdout: await read() };
+    } catch (error) {
+      if (!signal?.aborted) throw error;
+      const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
+      bb.log.info(`${name}: caller disconnected after ${seconds}s`);
+      return { exitCode: 130, stderr: "Cancelled because the caller disconnected." };
+    }
   };
   const permanentCommand = (permanent: boolean) => cliCommand({
     summary: permanent ? "Mark threads as permanent" : "Clear permanent thread protection",
@@ -285,11 +321,10 @@ export default async function plugin(bb: BbPluginApi) {
         "permanent list": cliCommand({
           summary: "List IDs of unarchived permanent threads",
           options: { json: options.json },
-          async run(_input, ctx) {
+          run: (_input, ctx) => readOnly("permanent list", ctx.signal, async () => {
             const { rows, permanent } = await liveThreadProtection(bb, ctx.signal);
-            const ids = [...rows.keys()].filter(id => permanent.has(id)).sort();
-            return { exitCode: 0, stdout: JSON.stringify(ids) };
-          },
+            return JSON.stringify([...rows.keys()].filter(id => permanent.has(id)).sort());
+          }),
         }),
         run: cliCommand({
           summary: "Sweep post-install inactive roots and child branches",
@@ -364,24 +399,21 @@ export default async function plugin(bb: BbPluginApi) {
         status: cliCommand({
           summary: "Show settings, install boundary and last results",
           options: { json: options.json },
-          async run(_input, ctx) {
+          run: (_input, ctx) => readOnly("status", ctx.signal, async () => {
             const config = await resolve();
             const preview = summarize(await runOperation(bb, config, { dryRun: true, signal: ctx.signal }));
-            return {
-              exitCode: 0,
-              stdout: JSON.stringify(
-                {
-                  config,
-                  exclusions: preview.exclusions,
-                  plannedBranches: preview.plannedBranches,
-                  last: await bb.storage.kv.get("last-sweep"),
-                  lastRetention: await bb.storage.kv.get("last-retention"),
-                },
-                null,
-                2,
-              ),
-            };
-          },
+            return JSON.stringify(
+              {
+                config,
+                exclusions: preview.exclusions,
+                plannedBranches: preview.plannedBranches,
+                last: await bb.storage.kv.get("last-sweep"),
+                lastRetention: await bb.storage.kv.get("last-retention"),
+              },
+              null,
+              2,
+            );
+          }),
         }),
       },
     }),

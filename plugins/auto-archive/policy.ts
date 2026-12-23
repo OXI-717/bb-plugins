@@ -82,26 +82,47 @@ export function owners(t: Snapshot, cuts = new Set<string>()): string[] {
     ),
   ];
 }
+/**
+ * Positions in `threads` by thread ID and by owner ID. Planning runs inside the
+ * BB server process, so following a cascade must cost its own size and never a
+ * scan of the whole archived history.
+ */
+interface Graph {
+  threads: readonly Snapshot[];
+  entries: Map<string, number[]>;
+  dependents: Map<string, number[]>;
+}
+function graphOf(threads: readonly Snapshot[]): Graph {
+  const entries = new Map<string, number[]>();
+  const dependents = new Map<string, number[]>();
+  const add = (index: Map<string, number[]>, id: string, position: number) => {
+    const positions = index.get(id);
+    if (positions) positions.push(position);
+    else index.set(id, [position]);
+  };
+  threads.forEach((t, position) => {
+    add(entries, t.id, position);
+    for (const id of owners(t)) add(dependents, id, position);
+  });
+  return { threads, entries, dependents };
+}
+/** The given threads and everything they own, in inventory order. */
 function closure(
-  root: string,
-  threads: readonly Snapshot[],
+  roots: Iterable<string>,
+  { threads, entries, dependents }: Graph,
   cuts = new Set<string>(),
 ): Snapshot[] {
-  const selected = new Set([root]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const t of threads) {
-      if (
-        !selected.has(t.id) &&
-        owners(t, cuts).some((id) => selected.has(id))
-      ) {
-        selected.add(t.id);
-        changed = true;
-      }
+  const selected = new Set(roots);
+  const positions: number[] = [];
+  // Iterating a Set also visits the IDs added along the way.
+  for (const id of selected) {
+    for (const position of entries.get(id) ?? []) positions.push(position);
+    for (const position of dependents.get(id) ?? []) {
+      const t = threads[position];
+      if (!cuts.has(t.id) || owners(t, cuts).includes(id)) selected.add(t.id);
     }
   }
-  return threads.filter((t) => selected.has(t.id));
+  return positions.sort((a, b) => a - b).map((position) => threads[position]);
 }
 /** Ignore non-letter characters; only Latin/Cyrillic letters define this convention. */
 export function isUppercaseTitle(title: string | null): boolean {
@@ -182,35 +203,33 @@ const active = (t: Snapshot, now: number, c: Config) => {
 // one root and an archive cascade in another. Every planner/revalidator must
 // preserve the same subtree even when that active branch is outside its root.
 function retainedAcrossGraph(
-  threads: readonly Snapshot[],
+  graph: Graph,
   c: Config,
   now: number,
   exemptActiveAncestors = new Set<string>(),
   preserve = new Set<string>(),
 ): Set<string> {
-  const retained = new Set(preserve);
-  for (const t of threads) {
-    if (
+  const sources = graph.threads.filter(
+    (t) =>
       !t.archived &&
       (protectedThread(t, c) ||
-        (!exemptActiveAncestors.has(t.id) && active(t, now, c)))
-    ) {
-      for (const child of closure(t.id, threads)) retained.add(child.id);
-    }
-  }
+        (!exemptActiveAncestors.has(t.id) && active(t, now, c))),
+  );
+  const retained = new Set(preserve);
+  for (const t of closure(sources.map((t) => t.id), graph)) retained.add(t.id);
   return retained;
 }
 
 function actionFor(
   root: Snapshot,
-  threads: readonly Snapshot[],
+  graph: Graph,
   c: Config,
   now: number,
   initialCuts = new Set<string>(),
   preserve = new Set<string>(),
 ): Action | string {
   const cuts = new Set(initialCuts);
-  const tree = closure(root.id, threads, cuts);
+  const tree = closure([root.id], graph, cuts);
   const exception = tree.find((t) => !t.archived && protectedThread(t, c));
   if (exception)
     return `${root.id}: protected ${exception.id} (pin, keep, hidden or workspace)`;
@@ -220,7 +239,7 @@ function actionFor(
   if (needsCut.length && !c.detachActiveDescendants)
     return `${root.id}: active descendant`;
   for (const t of needsCut) if (t.parentThreadId) cuts.add(t.id);
-  const remaining = closure(root.id, threads, cuts);
+  const remaining = closure([root.id], graph, cuts);
   const immutable = remaining.find((t) => retained.has(t.id));
   if (immutable)
     return `${root.id}: cannot detach lifecycle owner or hidden source for ${immutable.id}`;
@@ -330,18 +349,19 @@ export function planSweep(
   includeChildren = true,
 ): Plan {
   const p = empty();
-  const retained = retainedAcrossGraph(threads, config, now);
+  const graph = graphOf(threads);
+  const retained = retainedAcrossGraph(graph, config, now);
   for (const root of threads.filter(
     (t) => !t.archived && owners(t).length === 0,
   )) {
-    const tree = closure(root.id, threads).filter((t) => !t.archived);
+    const tree = closure([root.id], graph).filter((t) => !t.archived);
     const latest = Math.max(...tree.map((t) => effectiveActivityAt(t)));
     if (
       latest < config.sinceInstallAt &&
       tree.every((t) => !active(t, now, config))
     )
       p.backlogRoots++;
-    const action = actionFor(root, threads, config, now, new Set(), retained);
+    const action = actionFor(root, graph, config, now, new Set(), retained);
     if (typeof action === "string") p.blocked.push(action);
     else p.actions.push(action);
   }
@@ -397,26 +417,26 @@ export function planPrune(
     pending.push(...owners(t));
   }
   if (target.parentThreadId) p.detachIds.push(targetId);
+  const graph = graphOf(threads);
   const cuts = new Set(p.detachIds);
-  const preserve = new Set(closure(targetId, threads).map((t) => t.id));
+  const preserve = new Set(closure([targetId], graph).map((t) => t.id));
   p.pruneAncestorIds = [...ancestors];
   const retained = retainedAcrossGraph(
-    threads,
+    graph,
     config,
     now,
     ancestors,
     preserve,
   );
   const scope = new Set(ancestors);
-  for (const id of ancestors)
-    for (const t of closure(id, threads, cuts)) scope.add(t.id);
+  for (const t of closure(ancestors, graph, cuts)) scope.add(t.id);
   // Quiet side branches may be cleaned even when a shared ancestor stays
   // active. Active branches outside the target's ancestry remain whole.
   const handled = new Set<string>();
   const sizes = new Map(
     threads
       .filter((t) => scope.has(t.id))
-      .map((t) => [t.id, closure(t.id, threads, cuts).length]),
+      .map((t) => [t.id, closure([t.id], graph, cuts).length]),
   );
   const sorted = threads
     .filter((t) => scope.has(t.id) && !preserve.has(t.id) && !t.archived)
@@ -425,7 +445,7 @@ export function planPrune(
     if (handled.has(root.id)) continue;
     const action = actionFor(
       root,
-      threads,
+      graph,
       { ...config, sinceInstallAt: 0, detachActiveDescendants: true },
       now,
       cuts,
@@ -458,21 +478,22 @@ export function planRoot(
   const root = threads.find((t) => t.id === rootId && !t.archived);
   if (!root) return "root is no longer live";
   if (!targetId && owners(root).length > 0) return "thread is no longer a sweep root";
+  const graph = graphOf(threads);
   return actionFor(
     root,
-    threads,
+    graph,
     targetId
       ? { ...config, sinceInstallAt: 0, detachActiveDescendants: true }
       : config,
     now,
     new Set(),
     retainedAcrossGraph(
-      threads,
+      graph,
       config,
       now,
       new Set(pruneAncestorIds),
       targetId
-        ? new Set(closure(targetId, threads).map((t) => t.id))
+        ? new Set(closure([targetId], graph).map((t) => t.id))
         : new Set(),
     ),
   );
@@ -483,12 +504,8 @@ export function affectedSnapshots(
   threads: readonly Snapshot[],
   plan: Plan,
 ): Snapshot[] {
-  const ids = new Set<string>();
-  for (const root of [
-    ...plan.actions.map((a) => a.rootId),
-    ...plan.detachIds,
-  ]) {
-    for (const t of closure(root, threads)) ids.add(t.id);
-  }
-  return threads.filter((t) => ids.has(t.id));
+  return closure(
+    [...plan.actions.map((a) => a.rootId), ...plan.detachIds],
+    graphOf(threads),
+  );
 }
