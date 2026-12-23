@@ -284,21 +284,36 @@ def bb_collect(server, host):
         task['agent'] = dict(targetThreadId=execution.get('targetThreadId'), provider=execution.get('providerId'), model=execution.get('model'),
                              reasoning=execution.get('reasoningLevel'), serviceTier=execution.get('serviceTier'),
                              modelSource='existing-thread' if execution.get('targetThreadId') else 'automation') if execution.get('mode') == 'agent' else None
-        history = read(['automation', 'runs', item['id'], '--project', project['id'], '--limit', '100'])
-        for run in history['runs']:
-            runs.append(dict(taskId=item['id'], host=task['host'], id=run['id'],
-                             status=run['status'], startedAt=run.get('startedAt'), finishedAt=run.get('finishedAt'),
-                             exitCode=run.get('exitCode'), summary=('Skipped: ' + run['skipReason']) if run.get('skipReason') else None,
-                             hasOutput=bool(run.get('output'))))
-        return task, runs
+        history_failed = False
+        try:
+            history = read(['automation', 'runs', item['id'], '--project', project['id'], '--limit', '100'])
+            if not isinstance(history, dict) or not isinstance(history.get('runs'), list):
+                raise ValueError('Invalid run history payload')
+            for run in history['runs']:
+                runs.append(dict(taskId=item['id'], host=task['host'], id=run['id'],
+                                 status=run['status'], startedAt=run.get('startedAt'), finishedAt=run.get('finishedAt'),
+                                 exitCode=run.get('exitCode'), summary=('Skipped: ' + run['skipReason']) if run.get('skipReason') else None,
+                                 hasOutput=bool(run.get('output'))))
+        except (RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            history_failed = True
+            task['history'] = 'not-connected'
+            note = ' Run history temporarily unavailable for this poll.'
+            task['description'] = (task['description'][:2000 - len(note)] + note)
+        return task, runs, history_failed
 
+    entries = overview['automations']
     tasks, runs = [], []
+    failed_history = 0
     # Bound CLI/network pressure while avoiding one process round-trip per row
     # on the critical path. map preserves the original inventory order.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for task, history in pool.map(collect_entry, overview['automations']):
+        for task, history, history_failed in pool.map(collect_entry, entries):
             tasks.append(task)
             runs.extend(history)
+            if history_failed:
+                failed_history += 1
+    if entries and failed_history == len(entries):
+        raise RuntimeError('Automation run history unavailable for all BB entries')
     return tasks, runs
 
 

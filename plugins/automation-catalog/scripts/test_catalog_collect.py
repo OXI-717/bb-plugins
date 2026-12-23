@@ -66,6 +66,45 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 c.bb_collect('https://example.invalid', 'worker')
 
+    def test_bb_single_history_failure_keeps_inventory_and_marks_task(self):
+        entries = [
+            dict(project=dict(id='p', name='Example'), automation=dict(id='ok-1', name='First', enabled=True, execution=dict(mode='script'))),
+            dict(project=dict(id='p', name='Example'), automation=dict(id='bad-2', name='Second', enabled=True, execution=dict(mode='script'))),
+            dict(project=dict(id='p', name='Example'), automation=dict(id='ok-3', name='Third', enabled=False, execution=dict(mode='script'))),
+        ]
+        def command(args, env=None):
+            if args[1] == 'plugin':
+                return json.dumps(dict(automations=entries))
+            if args[1] == 'host':
+                return '[]'
+            if args[3] == 'bad-2':
+                raise RuntimeError('Timeout reading runs')
+            return json.dumps(dict(runs=[dict(id='run-' + args[3], status='succeeded')]))
+        with patch.object(c, 'command', side_effect=command):
+            tasks, runs = c.bb_collect('https://example.invalid', 'worker')
+        self.assertEqual([t['id'] for t in tasks], ['ok-1', 'bad-2', 'ok-3'])
+        by_id = {t['id']: t for t in tasks}
+        self.assertEqual(by_id['ok-1']['history'], 'available')
+        self.assertEqual(by_id['bad-2']['history'], 'not-connected')
+        self.assertIn('Run history temporarily unavailable', by_id['bad-2']['description'])
+        self.assertEqual(by_id['ok-3']['history'], 'available')
+        self.assertEqual([r['taskId'] for r in runs], ['ok-1', 'ok-3'])
+
+    def test_bb_all_history_failures_still_fail_collection(self):
+        entries = [
+            dict(project=dict(id='p', name='Example'), automation=dict(id='a', name='A', execution=dict(mode='script'))),
+            dict(project=dict(id='p', name='Example'), automation=dict(id='b', name='B', execution=dict(mode='script'))),
+        ]
+        def command(args, env=None):
+            if args[1] == 'plugin':
+                return json.dumps(dict(automations=entries))
+            if args[1] == 'host':
+                return '[]'
+            raise RuntimeError('API down')
+        with patch.object(c, 'command', side_effect=command):
+            with self.assertRaises(RuntimeError):
+                c.bb_collect('https://example.invalid', 'worker')
+
     def test_launchd_disabled_overrides_do_not_become_unknown_or_active(self):
         cases = [
             ('disabled', False, False, 'paused'),
