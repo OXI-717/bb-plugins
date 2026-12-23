@@ -1,5 +1,6 @@
 import copy
 import contextlib
+import http.client
 import io
 import time
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import sys
+import urllib.error
 
 UPDATER_DIR = Path(__file__).resolve().parents[1] / 'plugins/account-pool-balanced/scripts'
 sys.path.insert(0, str(UPDATER_DIR))
@@ -881,6 +883,526 @@ class WarmUpdateTests(unittest.TestCase):
         for fault in ('foreign','model','binding','uncertain','active','queued','background','command','unknown-background','no-proof','selection'):
             with self.subTest(fault=fault):
                 self.simulate(fault)
+
+
+BB_STALLED = ('bb did not respond at http://127.0.0.1:38886 after 3 attempts (last window 4000ms) \u2014 '
+              'it may be busy or temporarily unreachable.\n')
+
+
+def cli_failure(stderr=BB_STALLED):
+    """Build the error through the real CLI wrapper, so classification is tested too."""
+    failed = upgrade.subprocess.CompletedProcess([], 1, '', stderr)
+    with patch.object(upgrade.subprocess, 'run', return_value=failed):
+        try:
+            upgrade.run('bb', 'pool-maintenance')
+        except upgrade.UpgradeError as error:
+            return error
+
+
+class StalledBB:
+    """Virtual clock plus a BB server that answers nothing inside [start, end)."""
+    def __init__(self, fake, match=lambda args: True, error=cli_failure):
+        self.fake, self.match, self.error = fake, match, error
+        self.now = 0
+        self.start = self.end = 0
+        self.failed = []
+        self.sleeps = []
+
+    def stall(self, seconds):
+        self.start, self.end = self.now, self.now + seconds
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def __call__(self, *args):
+        if self.start <= self.now < self.end and self.match(args):
+            self.failed.append(args)
+            raise self.error()
+        return self.fake(*args)
+
+
+def http_error(code):
+    error = urllib.error.HTTPError('http://127.0.0.1', code, 'synthetic', {}, None)
+    error.close()
+    return error
+
+
+def is_dispatch(args):
+    return args[0] == 'pool-maintenance'
+
+
+def is_model(args):
+    return args[:2] == ('pool', 'maintenance')
+
+
+class TransientStallTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'sessions.json'
+        self.fake = FakeBB()
+        self.fake.threads['thread-a']['status'] = 'idle'
+        self.messages = []
+
+    def make(self, **stall):
+        server = StalledBB(self.fake, **stall)
+        pause = SessionPause(self.path, server, self.messages.append, clock=lambda: server.now,
+                             sleep=server.sleep, running=self.fake.running)
+        return server, pause
+
+    def receipt(self):
+        return json.loads(self.path.read_text())
+
+    def releases(self, match):
+        return [c for c in self.fake.calls if match(c) and 'release' in c]
+
+    def test_four_second_stall_does_not_abort_the_drain(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        server.stall(4)
+        pause.drain(lambda rows: True, 60)
+        self.assertGreaterEqual(len(server.failed), 2)
+        self.assertEqual(self.receipt()['phase'], 'drained')
+
+    def test_every_drain_read_tolerates_a_transport_failure(self):
+        for source in ('running', 'idle'):
+            for error in (TimeoutError('timed out'), ConnectionRefusedError(), ConnectionResetError(),
+                          urllib.error.URLError(TimeoutError('timed out')),
+                          http_error(503),
+                          upgrade.subprocess.TimeoutExpired('bb', 60),
+                          json.JSONDecodeError('truncated', '{', 1), http.client.IncompleteRead(b'{')):
+                with self.subTest(source=source, error=type(error).__name__):
+                    server, pause = self.make()
+                    pause.acquire_hold()
+                    pending = [error]
+                    def flaky(value):
+                        if pending:
+                            raise pending.pop()
+                        return value
+                    if source == 'running':
+                        pause.running = lambda: flaky([])
+                    pause.drain((lambda rows: flaky(True)) if source == 'idle' else (lambda rows: True), 60)
+                    self.assertEqual(pause.state['phase'], 'drained')
+
+    def test_stall_restarts_the_three_consecutive_idle_checks(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        polls = []
+        def idle(rows):
+            polls.append(server.now)
+            if len(polls) == 3:
+                raise cli_failure()
+            return True
+        pause.drain(idle, 60)
+        self.assertEqual(len(polls), 6)
+
+    def test_separate_short_stalls_do_not_share_one_retry_budget(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        polls = []
+        def idle(rows):
+            polls.append(1)
+            if len(polls) < 20 and len(polls) % 2:
+                raise cli_failure()
+            return len(polls) >= 20
+        pause.drain(idle, 600)
+        self.assertEqual(pause.state['phase'], 'drained')
+
+    def test_persistent_outage_ends_the_drain_after_a_finite_budget(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        server.stall(10_000)
+        with self.assertRaises(upgrade.UpgradeError):
+            pause.drain(lambda rows: True, 2400)
+        self.assertEqual(len(server.failed), 5)
+        self.assertLessEqual(server.now, 15)
+
+    def test_slow_timeouts_cannot_multiply_the_retry_window(self):
+        for operation in ('drain', 'release'):
+            with self.subTest(operation=operation):
+                server, pause = self.make()
+                pause.acquire_hold()
+                attempts = []
+                def slow(*args):
+                    attempts.append(args)
+                    server.now += 60
+                    raise upgrade.subprocess.TimeoutExpired('bb', 60)
+                pause.bb = slow
+                with self.assertRaises(upgrade.subprocess.TimeoutExpired):
+                    pause.drain(lambda rows: True, 2400) if operation == 'drain' else pause.release_hold()
+                self.assertEqual(len(attempts), 2)
+
+    def test_drain_deadline_still_wins_over_the_retry_budget(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        server.stall(10_000)
+        with self.assertRaisesRegex(RuntimeError, 'drain expired'):
+            pause.drain(lambda rows: True, 2)
+        self.assertEqual(server.now, 2)
+
+    def test_guard_failures_and_refusals_abort_the_drain_without_a_retry(self):
+        now = time.time() * 1000
+        def lease(value):
+            return lambda server: setattr(self.fake, 'lease', value)
+        cases = {
+            'missing': lease(None),
+            'foreign': lease({'owner': 'foreign', 'expiresAt': now + 3_600_000}),
+            'expiring': 'expiring',
+            'uncertain': upgrade.UpgradeError('Native stop unconfirmed; update refused'),
+            'refused': cli_failure('Management authorization required\n'),
+            'http-403': cli_failure('Unexpected response from the plugin CLI endpoint (HTTP 403)\n'),
+            'http-error-401': http_error(401),
+            'key-file-lost': FileNotFoundError(),
+            'schema': ValueError('Invalid complete running-session inventory'),
+            'cancelled': upgrade.WaitCancelled(),
+            'interrupt': KeyboardInterrupt(),
+        }
+        for name, fault in cases.items():
+            with self.subTest(fault=name):
+                server, pause = self.make()
+                pause.acquire_hold()
+                self.fake.calls.clear()
+                if fault == 'expiring':
+                    self.fake.lease['expiresAt'] = now + 60_000
+                elif callable(fault):
+                    fault(server)
+                polls = []
+                def idle(rows):
+                    polls.append(1)
+                    if isinstance(fault, BaseException):
+                        raise fault
+                    return True
+                expected = type(fault) if isinstance(fault, BaseException) else RuntimeError
+                with self.assertRaises(expected):
+                    pause.drain(idle, 60)
+                self.assertEqual(self.fake.calls, [('pool-maintenance', 'status')])
+                self.assertEqual(len(polls), int(isinstance(fault, BaseException)))
+                self.assertEqual(server.sleeps, [])
+
+    def test_cancel_during_retry_backoff_stops_polling(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        server.stall(4)
+        def cancelled(_):
+            raise upgrade.WaitCancelled()
+        pause.sleep = cancelled
+        with self.assertRaises(upgrade.WaitCancelled):
+            pause.drain(lambda rows: True, 60)
+        self.assertEqual(len(server.failed), 1)
+        # Rollback backoff is not cancellable: the hold must not outlive the cancel.
+        pause.release_hold()
+        self.assertIsNone(self.fake.lease)
+        self.assertEqual(self.receipt()['admission'], 'released')
+
+    def test_release_survives_a_four_second_stall(self):
+        for stalled in ('status', 'release'):
+            for hold in ('dispatch', 'model'):
+                with self.subTest(stalled=stalled, hold=hold):
+                    match = is_dispatch if hold == 'dispatch' else is_model
+                    server, pause = self.make(match=lambda args: match(args) and stalled in args)
+                    pause.acquire_hold()
+                    pause.acquire_model_hold('acquire-upgrade')
+                    server.stall(4)
+                    pause.release_model_hold()
+                    pause.release_hold()
+                    self.assertGreaterEqual(len(server.failed), 2)
+                    self.assertIsNone(self.fake.lease)
+                    self.assertIsNone(self.fake.model_lease)
+                    receipt = self.receipt()
+                    self.assertEqual((receipt['admission'], receipt['modelAdmission']), ('released', 'released'))
+                    self.assertNotIn('releaseFailures', receipt)
+
+    def test_release_applied_before_a_lost_response_is_confirmed_not_repeated(self):
+        for hold, match in (('admission', is_dispatch), ('modelAdmission', is_model)):
+            with self.subTest(hold=hold):
+                server, pause = self.make()
+                pause.acquire_hold()
+                pause.acquire_model_hold()
+                self.fake.calls.clear()
+                lost = []
+                def lossy(*args):
+                    value = self.fake(*args)
+                    if match(args) and 'release' in args and not lost:
+                        lost.append(args)
+                        raise cli_failure()
+                    return value
+                pause.bb = lossy
+                pause.release_model_hold()
+                pause.release_hold()
+                self.assertEqual(len(self.releases(match)), 1)
+                self.assertEqual(self.receipt()[hold], 'released')
+
+    def test_ambiguous_acquire_is_rolled_back_by_operation_id(self):
+        for hold, match in (('admission', is_dispatch), ('modelAdmission', is_model)):
+            with self.subTest(hold=hold):
+                server, pause = self.make()
+                acquires = []
+                def lossy(*args):
+                    value = self.fake(*args)
+                    if match(args) and any(a.startswith('acquire') for a in args):
+                        acquires.append(args)
+                        server.stall(4)
+                        raise upgrade.subprocess.TimeoutExpired('bb', 60)
+                    return value if not match(args) else server(*args)
+                pause.bb = lossy
+                with self.assertRaises(upgrade.subprocess.TimeoutExpired):
+                    pause.acquire_hold() if hold == 'admission' else pause.acquire_model_hold()
+                self.assertEqual(len(acquires), 1)
+                lease = self.fake.lease if hold == 'admission' else self.fake.model_lease
+                self.assertEqual(lease['owner'], self.receipt()['operationId'])
+                self.assertEqual(self.receipt()[hold], 'acquire-intent')
+                pause.release_model_hold()
+                pause.release_hold()
+                self.assertIsNone(self.fake.lease)
+                self.assertIsNone(self.fake.model_lease)
+                self.assertEqual(self.receipt()[hold], 'released')
+
+    def test_acquire_still_being_persisted_cannot_outlive_the_rollback(self):
+        # Status reads memory at once, while acquire and release share one writer
+        # queue. Only a release is ordered after an acquire that is in progress.
+        for hold, match in (('admission', is_dispatch), ('modelAdmission', is_model)):
+            with self.subTest(hold=hold):
+                server, pause = self.make()
+                late = []
+                def racing(*args):
+                    if match(args) and any(a.startswith('acquire') for a in args):
+                        late.append(args)
+                        raise upgrade.subprocess.TimeoutExpired('bb', 60)
+                    if match(args) and 'release' in args and late:
+                        self.fake(*late.pop())
+                    return self.fake(*args)
+                pause.bb = racing
+                with self.assertRaises(upgrade.subprocess.TimeoutExpired):
+                    pause.acquire_hold() if hold == 'admission' else pause.acquire_model_hold()
+                pause.release_hold()
+                pause.release_model_hold()
+                self.assertEqual(late, [])
+                self.assertIsNone(self.fake.lease)
+                self.assertIsNone(self.fake.model_lease)
+                self.assertEqual(self.receipt()[hold], 'released')
+
+    def test_foreign_lease_is_never_released_whatever_our_state(self):
+        for state in ('acquire-intent', 'held'):
+            with self.subTest(state=state):
+                server, pause = self.make()
+                pause.acquire_hold()
+                pause.acquire_model_hold()
+                pause.state.update(admission=state, modelAdmission=state)
+                self.fake.lease['owner'] = self.fake.model_lease['owner'] = 'foreign'
+                self.fake.calls.clear()
+                pause.release_model_hold()
+                pause.release_hold()
+                self.assertEqual(self.releases(lambda args: True), [])
+                self.assertEqual(self.fake.lease['owner'], 'foreign')
+                self.assertEqual(self.fake.model_lease['owner'], 'foreign')
+                self.assertEqual(self.receipt()['admission'], 'released')
+
+    def test_malformed_or_unconfirmed_answers_never_count_as_released(self):
+        good = {'schemaVersion': 1, 'scope': 'all-hosts-all-projects', 'lease': None}
+        no_lease = {k: v for k, v in good.items() if k != 'lease'}
+        answers = [None, [], {}, no_lease, {**good, 'schemaVersion': 2}, {**good, 'scope': 'all-model-clients'},
+                   {**good, 'lease': {}}, {**good, 'lease': False}, {**good, 'lease': {'owner': 7}}]
+        for stage in ('status', 'release'):
+            for answer in answers + (['still-held'] if stage == 'release' else []):
+                with self.subTest(stage=stage, answer=answer):
+                    server, pause = self.make()
+                    pause.acquire_hold()
+                    def odd(*args):
+                        if args[1] != stage:
+                            return self.fake(*args)
+                        return {**good, 'lease': self.fake.lease} if answer == 'still-held' else answer
+                    pause.bb = odd
+                    with self.assertRaises(RuntimeError):
+                        pause.release_hold()
+                    self.assertEqual(self.receipt()['admission'], 'held')
+                    self.assertEqual(server.sleeps, [])
+
+    def test_refused_release_is_not_repeated(self):
+        server, pause = self.make(match=lambda args: 'release' in args,
+                                  error=lambda: cli_failure('Cannot release another operation pause\n'))
+        pause.acquire_hold()
+        server.stall(10_000)
+        with self.assertRaises(upgrade.UpgradeError):
+            pause.release_hold()
+        self.assertEqual(len(server.failed), 1)
+        self.assertEqual(server.sleeps, [])
+
+    def test_exhausted_release_keeps_a_recoverable_receipt(self):
+        server, pause = self.make()
+        pause.acquire_hold()
+        pause.acquire_model_hold()
+        owner = pause.state['operationId']
+        server.stall(10_000)
+        for release in (pause.release_model_hold, pause.release_hold):
+            with self.assertRaises(upgrade.UpgradeError):
+                release()
+        self.assertEqual(len(server.failed), 10)
+        self.assertLessEqual(server.now, 30)
+        receipt = self.receipt()
+        self.assertEqual(receipt['operationId'], owner)
+        self.assertEqual((receipt['admission'], receipt['modelAdmission']), ('held', 'held'))
+        for hold in ('admission', 'modelAdmission'):
+            self.assertEqual(receipt['releaseFailures'][hold]['attempts'], 5)
+            self.assertIn('UpgradeError', receipt['releaseFailures'][hold]['error'])
+        self.assertEqual(len([m for m in self.messages if '--resume-sessions' in m]), 2)
+
+        # The next stall is short: recovery rides it out and clears the diagnostics.
+        server.stall(4)
+        recovered = SessionPause(self.path, server, self.messages.append, clock=lambda: server.now,
+                                 sleep=server.sleep, running=self.fake.running)
+        recovered.recover()
+        self.assertIsNone(self.fake.lease)
+        self.assertIsNone(self.fake.model_lease)
+        receipt = self.receipt()
+        self.assertEqual((receipt['admission'], receipt['modelAdmission']), ('released', 'released'))
+        self.assertNotIn('releaseFailures', receipt)
+
+    def test_recovery_with_a_dead_pool_still_releases_the_dispatch_hold(self):
+        server, pause = self.make(match=is_model)
+        pause.acquire_hold()
+        pause.acquire_model_hold()
+        server.stall(10_000)
+        with self.assertRaises(upgrade.UpgradeError):
+            pause.recover()
+        self.assertIsNone(self.fake.lease)
+        self.assertIsNotNone(self.fake.model_lease)
+        self.assertEqual(self.receipt()['admission'], 'released')
+        self.assertEqual(self.receipt()['modelAdmission'], 'held')
+
+
+class TransientMainTests(unittest.TestCase):
+    """The drain operation from main(), with BB failing at chosen commands."""
+    operation = '11111111-1111-4111-8111-111111111111'
+
+    def drain(self, directory, fake, broken, *, cancel=False, argv=('--drain-sessions',)):
+        data = Path(directory) / 'plugins' / upgrade.PLUGIN
+        control = data / 'updates' / self.operation
+        control.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (data / 'data.db').touch()
+
+        def bb(*args):
+            if args == ('status',):
+                return {'dataDir': directory}
+            if args == ('pool', 'native', 'drain-status'):
+                return {'leases': []}
+            broken(args)
+            return fake(*args)
+
+        def tick(_):
+            if cancel and (control / 'waiting').exists():
+                (control / 'waiting').rename(control / 'cancel')
+
+        output = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for name, value in {'__file__': str(control / 'upgrade_pool.py'), 'bb': bb,
+                                'perform': lambda args, *_: 'PREFLIGHT_PASS' if args.check else 'PASS'}.items():
+                stack.enter_context(patch.object(upgrade, name, value))
+            stack.enter_context(patch.object(upgrade.sys, 'argv', ['upgrade', *argv]))
+            stack.enter_context(patch.dict(upgrade.os.environ, {
+                'BB_SERVER_URL': 'http://127.0.0.1', 'BB_POOL_UPDATE_ID': self.operation}))
+            stack.enter_context(patch('pool_session_pause.running_threads', fake.running))
+            stack.enter_context(patch.object(upgrade.time, 'sleep', side_effect=tick))
+            stack.enter_context(contextlib.redirect_stdout(output))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = upgrade.main()
+        runs = [json.loads(p.read_text()) for p in (Path(directory) / 'backups').glob('*/sessions.json')]
+        return code, runs, output.getvalue()
+
+    def fail_first(self, count, match):
+        failures = []
+        def broken(args):
+            if match(args) and len(failures) < count:
+                failures.append(args)
+                raise cli_failure()
+        return failures, broken
+
+    def test_cancelled_drain_rides_out_a_stall_while_releasing(self):
+        # Cancellation makes the operation's own sleep raise. Cleanup must not use it.
+        fake = FakeBB()
+        cancelled = []
+        failures = []
+        def broken(args):
+            if is_dispatch(args) and 'status' in args and cancelled and len(failures) < 3:
+                failures.append(args)
+                raise cli_failure()
+        with tempfile.TemporaryDirectory() as directory:
+            original = upgrade.UpdateWait.close
+            def close(progress):
+                cancelled.append(1)
+                original(progress)
+            with patch.object(upgrade.UpdateWait, 'close', close):
+                code, runs, _ = self.drain(directory, fake, broken, cancel=True)
+        self.assertEqual(code, upgrade.CANCELLED_EXIT)
+        self.assertEqual(len(failures), 3)
+        self.assertIsNone(fake.lease)
+        self.assertEqual(runs[0]['admission'], 'released')
+
+    def test_failed_cleanup_is_never_reported_as_cancelled(self):
+        fake = FakeBB()
+        with tempfile.TemporaryDirectory() as directory:
+            _, broken = self.fail_first(10_000, lambda args: 'release' in args)
+            code, runs, _ = self.drain(directory, fake, broken, cancel=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(runs[0]['admission'], 'held')
+
+    def test_cancelled_requires_a_confirmed_release_of_each_hold(self):
+        for hold in ('admission', 'modelAdmission'):
+            with self.subTest(hold=hold), tempfile.TemporaryDirectory() as directory:
+                def unconfirmed(pause):
+                    pause.state.update(admission='released', modelAdmission='released')
+                    pause.state[hold] = 'held'
+                with patch.object(SessionPause, 'release_hold', unconfirmed):
+                    code, _, _ = self.drain(directory, FakeBB(), lambda args: None, cancel=True)
+                self.assertEqual(code, 1)
+
+    def test_stall_inside_the_drain_still_reaches_the_update(self):
+        fake = FakeBB()
+        fake.threads['thread-a']['status'] = 'idle'
+        with tempfile.TemporaryDirectory() as directory:
+            failures, broken = self.fail_first(3, lambda args: is_dispatch(args) and 'status' in args)
+            code, runs, _ = self.drain(directory, fake, broken)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(failures), 3)
+        self.assertEqual((runs[0]['admission'], runs[0]['modelAdmission']), ('released', 'released'))
+        self.assertIsNone(fake.lease)
+
+    def test_outage_attempts_both_releases_and_the_receipt_recovers_them(self):
+        fake = FakeBB()
+        fake.threads['thread-a']['status'] = 'idle'
+        attempts = []
+        def broken(args):
+            # BB dies as soon as the model hold has been taken.
+            if fake.model_lease and not healthy:
+                attempts.append(args)
+                raise cli_failure()
+        healthy = []
+        with tempfile.TemporaryDirectory() as directory:
+            code, runs, output = self.drain(directory, fake, broken)
+            self.assertEqual(code, 1)
+            self.assertEqual(len([a for a in attempts if is_model(a)]), 5)
+            self.assertEqual(len([a for a in attempts if is_dispatch(a)]), 5)
+            self.assertEqual(set(runs[0]['releaseFailures']), {'admission', 'modelAdmission'})
+            self.assertEqual(runs[0]['operationId'], fake.lease['owner'])
+            healthy.append(1)
+            receipt = next((Path(directory) / 'backups').glob('*/sessions.json'))
+            code, runs, _ = self.drain(directory, fake, broken, argv=('--resume-sessions', str(receipt)))
+            self.assertEqual(code, 0)
+        self.assertIsNone(fake.lease)
+        self.assertIsNone(fake.model_lease)
+
+    def test_first_failure_is_logged_even_when_the_release_fails_too(self):
+        fake = FakeBB()
+        with tempfile.TemporaryDirectory() as directory:
+            def broken(args):
+                if args == ('pool', 'status'):
+                    raise upgrade.UpgradeError('synthetic primary refusal')
+                if 'release' in args:
+                    raise cli_failure()
+            code, _, output = self.drain(directory, fake, broken)
+        self.assertEqual(code, 1)
+        self.assertIn('Update failed before recovery: synthetic primary refusal', output)
+        self.assertIn('hold release failed', output)
 
 
 if __name__ == '__main__':
