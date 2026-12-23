@@ -121,6 +121,7 @@ import {
   workflowStatusLanes,
   workflowStatusTone,
   workflowStatusGroups,
+  workflowStatusGroupCounts,
   type FilterOption
 } from './browse.js';
 import {
@@ -3220,8 +3221,9 @@ function WorkItemRow({
   );
 }
 
-function ListStateGroups({
+export function ListStateGroups({
   items,
+  totalItems,
   statusOrder,
   projectsById,
   showProject,
@@ -3234,6 +3236,7 @@ function ListStateGroups({
   onOpen
 }: {
   items: readonly WorkItem[];
+  totalItems?: readonly WorkItem[];
   statusOrder: readonly string[];
   projectsById: ReadonlyMap<string, TrackerProject>;
   showProject: boolean;
@@ -3248,7 +3251,11 @@ function ListStateGroups({
   onMove: (item: WorkItem, option: WorkStatusOption) => Promise<void>;
   onOpen: (item: WorkItem) => void;
 }) {
+  const totalCounts = totalItems
+    ? workflowStatusGroupCounts(totalItems, statusOrder)
+    : null;
   return workflowStatusGroups(items, statusOrder).map(group => {
+    const totalCount = totalCounts?.get(group.key) ?? group.items.length;
     const headingId = `${idPrefix}-state-${encodeURIComponent(group.key)}`;
     const contentId = `${headingId}-items`;
     const preferenceKey = `${idPrefix}:${group.key}`;
@@ -3288,8 +3295,15 @@ function ListStateGroups({
             />
             <WorkStateGlyph category={group.category} />
             <span className="truncate">{group.name}</span>
-            <span className="tb-count-chip ml-auto rounded-full px-1.5 py-0.5 text-xs font-normal tabular-nums text-subtle-foreground">
-              {group.items.length}
+            <span
+              className="tb-count-chip ml-auto rounded-full px-1.5 py-0.5 text-xs font-normal tabular-nums text-subtle-foreground"
+              title={
+                totalCount > group.items.length
+                  ? `Показано ${group.items.length} из ${totalCount}`
+                  : undefined
+              }
+            >
+              {totalCount}
             </span>
           </button>
         </h3>
@@ -4590,6 +4604,7 @@ function TrackerList({
                   </h2>
                   <ListStateGroups
                     items={visibleProjectItems(projectItems,renderLimits[project.id]??30)}
+                    totalItems={projectItems}
                     statusOrder={boardSettings.statusOrder}
                     projectsById={projectsById}
                     showProject={false}
