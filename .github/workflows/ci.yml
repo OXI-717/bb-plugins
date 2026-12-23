@@ -7,11 +7,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
-    inputs:
-      full:
-        description: 'Run full CI matrix including Chromium and WebKit browser smoke checks'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -50,7 +45,6 @@ jobs:
           DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           DIFF_HEAD: ${{ github.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
-          DISPATCH_FULL: ${{ github.event_name == 'workflow_dispatch' && inputs.full == false && 'false' || 'true' }}
 
   public-hygiene:
     runs-on: ubuntu-latest

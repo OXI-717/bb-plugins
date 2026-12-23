@@ -512,8 +512,9 @@ class WorkflowContractTests(unittest.TestCase):
         for workflow in (critical, extended):
             self.assertNotIn('  schedule:', workflow)
             self.assertIn('  workflow_dispatch:', workflow)
-        self.assertIn('DISPATCH_FULL:', critical)
-        self.assertIn('default: true', critical)
+        # Protected CI workflow_dispatch must always run the full plan (never partial).
+        self.assertNotIn('DISPATCH_FULL', critical)
+        self.assertNotIn('inputs.full', critical)
         self.assertIn('steps.select.outputs.cursor', critical)
         self.assertIn('release-gate:\n    if: always()', critical)
         self.assertIn('session-tree, cursor-gateway, provider-icons, ui-smoke]', critical)
