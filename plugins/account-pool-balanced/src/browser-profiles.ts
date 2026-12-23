@@ -280,6 +280,7 @@ function classifyGeoTransportError(
   error: unknown,
   timedOut: boolean,
   routed: boolean,
+  proxyConnected: boolean,
   tunnelEstablished: boolean,
 ): { outcome: Exclude<GeoAttemptOutcome, "ok">; errorCode: string; fatalProxy?: boolean } {
   const proxyErr = findGeoProxyConnectError(error);
@@ -293,13 +294,19 @@ function classifyGeoTransportError(
     }
     if (timedOut || isTimeoutErrorCode(proxyErr.code)) {
       const code = isTimeoutErrorCode(proxyErr.code) ? proxyErr.code : "UND_ERR_CONNECT_TIMEOUT";
-      return { outcome: "proxy_timeout", errorCode: code, fatalProxy: true };
+      // Only fail fast when the TCP/TLS connection to the proxy itself never established.
+      // If CONNECT was sent and waiting on the destination stalled, allow fallback to other geo hosts.
+      return { outcome: "proxy_timeout", errorCode: code, fatalProxy: !proxyConnected };
     }
-    return { outcome: "proxy_connect", errorCode: proxyErr.code, fatalProxy: true };
+    return { outcome: "proxy_connect", errorCode: proxyErr.code, fatalProxy: !proxyConnected };
   }
   if (timedOut) {
     if (routed && !tunnelEstablished) {
-      return { outcome: "proxy_timeout", errorCode: "UND_ERR_CONNECT_TIMEOUT", fatalProxy: true };
+      return {
+        outcome: "proxy_timeout",
+        errorCode: proxyConnected ? "UND_ERR_HEADERS_TIMEOUT" : "UND_ERR_CONNECT_TIMEOUT",
+        fatalProxy: !proxyConnected,
+      };
     }
     return { outcome: "timeout", errorCode: "REQUEST_DEADLINE" };
   }
@@ -314,7 +321,7 @@ function classifyGeoTransportError(
   const info = describeTransportError(error);
   if (info.category === "timeout" || isTimeoutErrorCode(info.code)) {
     if (routed && !tunnelEstablished) {
-      return { outcome: "proxy_timeout", errorCode: info.code, fatalProxy: true };
+      return { outcome: "proxy_timeout", errorCode: info.code, fatalProxy: !proxyConnected };
     }
     return { outcome: "timeout", errorCode: info.code };
   }
@@ -324,7 +331,7 @@ function classifyGeoTransportError(
     return {
       outcome: routed ? "proxy_connect" : "network",
       errorCode: info.code,
-      ...(routed && !tunnelEstablished ? { fatalProxy: true } : {}),
+      ...(routed && !proxyConnected ? { fatalProxy: true } : {}),
     };
   }
   return { outcome: "network", errorCode: info.code };
@@ -356,7 +363,7 @@ export function buildGeoProxyOptions(proxyUrl: string, timeoutMs = PROXY_GEO_TIM
 function createGeoProxyAgent(
   proxyUrl: string,
   timeoutMs: number,
-  onTunnelEstablished?: () => void,
+  callbacks?: { onProxyConnected?: () => void; onTunnelEstablished?: () => void },
 ): ProxyAgent {
   const options = buildGeoProxyOptions(proxyUrl, timeoutMs);
   return new ProxyAgent({
@@ -369,9 +376,13 @@ function createGeoProxyAgent(
     }).compose((dispatch) => (request, handler) => {
       if (request.method !== "CONNECT") return dispatch(request, handler);
       return dispatch({ ...request, headersTimeout: timeoutMs }, withGeoDispatchHooks(handler, {
+        onRequestStart(controller, context) {
+          callbacks?.onProxyConnected?.();
+          return handler.onRequestStart?.(controller, context);
+        },
         onRequestUpgrade(controller, status, headers, socket) {
           if (status === 200) {
-            onTunnelEstablished?.();
+            callbacks?.onTunnelEstablished?.();
             return handler.onRequestUpgrade?.(controller, status, headers, socket);
           }
           socket.destroy();
@@ -406,9 +417,13 @@ async function geoFetchDetailed(
     return { outcome: "invalid_url", payload: null };
   }
   const effectiveTimeout = timeoutMs ?? (proxyUrl ? PROXY_GEO_TIMEOUT_MS : DIRECT_GEO_TIMEOUT_MS);
+  let proxyConnected = false;
   let tunnelEstablished = false;
   const dispatcher = proxyUrl
-    ? createGeoProxyAgent(proxyUrl, effectiveTimeout, () => { tunnelEstablished = true; })
+    ? createGeoProxyAgent(proxyUrl, effectiveTimeout, {
+        onProxyConnected: () => { proxyConnected = true; },
+        onTunnelEstablished: () => { tunnelEstablished = true; },
+      })
     : new Agent({ connect: { family: 4, timeout: effectiveTimeout } });
   const controller = new AbortController();
   let timedOut = false;
@@ -452,7 +467,7 @@ async function geoFetchDetailed(
       return { outcome: "invalid_json", payload: null, httpStatus: res.statusCode };
     }
   } catch (error) {
-    const classified = classifyGeoTransportError(error, timedOut, Boolean(proxyUrl), tunnelEstablished);
+    const classified = classifyGeoTransportError(error, timedOut, Boolean(proxyUrl), proxyConnected, tunnelEstablished);
     return {
       outcome: classified.outcome,
       payload: null,

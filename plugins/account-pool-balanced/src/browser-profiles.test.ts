@@ -284,8 +284,11 @@ describe("fetchExitGeo", () => {
     let rejectWithStatus: number | null = null;
     const connectAuthHeaders: (string | undefined)[] = [];
     const connectTargets: string[] = [];
+    const proxySockets = new Set<{ destroy(): unknown }>();
     const proxy = createServer((_req, res) => { res.writeHead(405); res.end(); });
     proxy.on("connect", (req, clientSocket, head) => {
+      proxySockets.add(clientSocket);
+      clientSocket.on("close", () => proxySockets.delete(clientSocket));
       connectAuthHeaders.push(req.headers["proxy-authorization"]);
       connectTargets.push(req.url ?? "");
       if (rejectWithStatus !== null) {
@@ -326,10 +329,33 @@ describe("fetchExitGeo", () => {
         { outcome: "ok", routed: true, httpStatus: 200 },
       ]);
 
-      // Proxy 502 on first host falls back to second host through the same proxy.
-      let failFirstOnly = true;
+      // Proxy destination-specific CONNECT timeout on first host falls back to second host.
+      let stallFirstOnly = true;
       rejectWithStatus = null;
       const origConnect = proxy.listeners("connect")[0] as (...args: any[]) => void;
+      proxy.removeAllListeners("connect");
+      proxy.on("connect", (req, clientSocket, head) => {
+        proxySockets.add(clientSocket);
+        clientSocket.on("close", () => proxySockets.delete(clientSocket));
+        if (stallFirstOnly) {
+          stallFirstOnly = false;
+          // Hold CONNECT without replying to simulate an unreachable first destination.
+          return;
+        }
+        origConnect(req, clientSocket, head);
+      });
+      const stallFetcher = createGeoFetcher(proxyUrl, 250);
+      const stallDiag: GeoAttemptDiagnostic[] = [];
+      const recoveredFromStall = await fetchExitGeo(
+        stallFetcher,
+        [`http://127.0.0.1:${originPort}/fallback`, `http://127.0.0.1:${originPort}/fallback`],
+        { routed: true, onDiagnostic: (entry) => stallDiag.push(entry) },
+      );
+      expect(recoveredFromStall).toEqual({ timezone: "America/New_York", city: "New York", country: "US" });
+      expect(stallDiag.map(d => d.outcome)).toEqual(["proxy_timeout", "ok"]);
+
+      // Proxy 502 on first host falls back to second host through the same proxy.
+      let failFirstOnly = true;
       proxy.removeAllListeners("connect");
       proxy.on("connect", (req, clientSocket, head) => {
         if (failFirstOnly) {
@@ -368,6 +394,7 @@ describe("fetchExitGeo", () => {
       expect(serialized).not.toContain("127.0.0.1");
       expect(serialized).not.toContain(String(proxyPort));
     } finally {
+      for (const s of proxySockets) s.destroy();
       proxy.closeAllConnections();
       origin.closeAllConnections();
       await Promise.all([
@@ -705,10 +732,9 @@ describe("openAccountBrowser", () => {
       if (!(err instanceof Error)) throw Error("Expected proxy timeout failure");
       expect(err).toBeInstanceOf(BrowserLaunchError);
       expect(extractBrowserLaunchErrorCode(err)).toBe("proxy_connect_timeout");
-      expect(elapsedMs).toBeLessThan(1500);
-      expect(diagnostics).toHaveLength(1);
-      expect(diagnostics[0]?.outcome).toBe("proxy_timeout");
-      expect(diagnostics[0]?.routed).toBe(true);
+      expect(elapsedMs).toBeLessThan(2500);
+      expect(diagnostics.length).toBeGreaterThanOrEqual(1);
+      expect(diagnostics.every(d => d.outcome === "proxy_timeout" && d.routed === true)).toBe(true);
       expect(captured).toHaveLength(0);
       expect(logs).toHaveLength(1);
       expect(logs[0]).not.toContain("hanguser");
