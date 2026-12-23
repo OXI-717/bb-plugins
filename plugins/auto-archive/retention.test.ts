@@ -1058,52 +1058,24 @@ describe("storage with restricted directories", () => {
     makeRow(id, { originPluginId: "workflows", archivedAt: NOW - 45 * DAY });
   const isRoot = process.geteuid?.() === 0;
 
-  /** Restricts `dirs` while `run` works; `foreign` makes them look like another user's. */
-  async function withMode(
-    dirs: string[],
-    { mode, foreign = false }: { mode: number; foreign?: boolean },
-    run: () => Promise<void>,
-  ): Promise<void> {
-    const user = vi.spyOn(process, "geteuid");
-    if (foreign) user.mockReturnValue(process.geteuid!() + 1);
-    for (const dir of dirs) await chmod(dir, mode);
+  /** Gives `dir` the mode that a read-only or another user's directory has for this user. */
+  async function withMode(dir: string, mode: number, run: () => Promise<void>): Promise<void> {
+    await chmod(dir, mode);
     try {
       await run();
     } finally {
-      user.mockRestore();
-      for (const dir of dirs) if (existsSync(dir)) await chmod(dir, 0o755);
+      if (existsSync(dir)) await chmod(dir, 0o755);
     }
   }
 
-  it("clears read-only directories of its own user", async () => {
-    const dataDir = await makeTempDir("aa-readonly-");
-    const { dir, file } = await makeStorage(dataDir, "thr_cache");
-    const state = path.dirname(file);
-    const nested = path.join(state, "module");
-    await mkdir(nested);
-    await writeFile(path.join(nested, "file"), "data");
-    await ageTree(dir, 60 * MINUTE);
-    const { bb } = makeHarness([archived("thr_cache")], { dataDir });
-    await withMode([state, nested], { mode: 0o555 }, async () => {
-      const report = await runRetention(
-        bb,
-        makeConfig({ enableArchivedFileCleanup: true }),
-        { now: NOW, checkActiveUse: unused },
-      );
-      expect(report.errors).toEqual([]);
-      expect(report.fileCleanup).toMatchObject({ clearedCount: 1, notRemovable: [] });
-      expect(existsSync(dir)).toBe(false);
-    });
-  });
-
-  it.skipIf(isRoot)("keeps all files of a thread if some belong to another user", async () => {
+  it.skipIf(isRoot)("keeps all files and permissions of a thread if some cannot be removed", async () => {
     const dataDir = await makeTempDir("aa-foreign-");
     const { dir, file } = await makeStorage(dataDir, "thr_foreign");
     const own = path.join(dir, "notes.txt");
     await writeFile(own, "data");
     await ageTree(dir, 60 * MINUTE);
     const { bb } = makeHarness([archived("thr_foreign")], { dataDir });
-    await withMode([path.dirname(file)], { mode: 0o555, foreign: true }, async () => {
+    await withMode(path.dirname(file), 0o555, async () => {
       for (const dryRun of [true, false]) {
         const report = await runRetention(
           bb,
@@ -1120,17 +1092,18 @@ describe("storage with restricted directories", () => {
         });
       }
       expect([existsSync(own), existsSync(file)]).toEqual([true, true]);
+      expect((await lstat(path.dirname(file))).mode & 0o777).toBe(0o555);
     });
   });
 
-  it("clears an empty directory of another user", async () => {
+  it("clears an empty directory without write permission", async () => {
     const dataDir = await makeTempDir("aa-foreign-empty-");
     const { dir } = await makeStorage(dataDir, "thr_empty");
     const empty = path.join(dir, "empty");
     await mkdir(empty);
     await ageTree(dir, 60 * MINUTE);
     const { bb } = makeHarness([archived("thr_empty")], { dataDir });
-    await withMode([empty], { mode: 0o555, foreign: true }, async () => {
+    await withMode(empty, 0o555, async () => {
       const report = await runRetention(
         bb,
         makeConfig({ enableArchivedFileCleanup: true }),
@@ -1145,7 +1118,7 @@ describe("storage with restricted directories", () => {
     const dataDir = await makeTempDir("aa-unreadable-");
     const { file } = await makeStorage(dataDir, "thr_closed");
     const { bb } = makeHarness([archived("thr_closed")], { dataDir });
-    await withMode([path.dirname(file)], { mode: 0 }, async () => {
+    await withMode(path.dirname(file), 0, async () => {
       const report = await runRetention(
         bb,
         makeConfig({ enableArchivedFileCleanup: true }),
@@ -1163,7 +1136,7 @@ describe("storage with restricted directories", () => {
     const exportDir = await makeTempDir("aa-foreign-del-out-");
     const { file } = await makeStorage(dataDir, "thr_foreign");
     const { bb, deleteCalls } = makeHarness([archived("thr_foreign")], { dataDir });
-    await withMode([path.dirname(file)], { mode: 0o555, foreign: true }, async () => {
+    await withMode(path.dirname(file), 0o555, async () => {
       const report = await runRetention(
         bb,
         makeConfig({ enableAutomatedExportDelete: true, exportDir }),

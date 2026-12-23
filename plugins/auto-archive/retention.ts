@@ -1,6 +1,6 @@
 // Retention execution: local archived thread-storage cleanup & verified automated export+delete.
 import { constants } from "node:fs";
-import { access, lstat, open, opendir, realpath, rm } from "node:fs/promises";
+import { access, lstat, opendir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -70,8 +70,6 @@ export interface LocalStorageMeasurement {
    * remove. Removing only the rest would leave a damaged directory behind.
    */
   blockedBy?: string;
-  /** Directories of this user that must be made writable before the removal. */
-  readOnlyDirs?: string[];
   skippedReason?: string;
 }
 
@@ -133,19 +131,6 @@ function errorCode(error: unknown): string | undefined {
 
 function isMissing(error: unknown): boolean {
   return errorCode(error) === "ENOENT";
-}
-
-/** Refuses a symlink that replaced the directory after it was measured. */
-async function makeWritable(dir: string): Promise<void> {
-  const handle = await open(
-    dir,
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
-  try {
-    await handle.chmod(0o700);
-  } finally {
-    await handle.close();
-  }
 }
 
 /** Measure a thread's local storage directory without ever following symlinks. */
@@ -223,16 +208,15 @@ export async function measureLocalThreadStorage(
   let fileCount = 0;
   let newestMtimeMs = targetStat.mtimeMs;
   let scannedEntries = 0;
-  const readOnlyDirs: string[] = [];
   let blockedBy: string | undefined;
   /** Missing permissions last until somebody grants them; other failures pass. */
   const noteFailure = (dir: string, error: unknown): void => {
     newestMtimeMs = Infinity;
     if (["EACCES", "EPERM", "EROFS"].includes(errorCode(error) ?? "")) blockedBy ??= dir;
   };
-  const stack = [{ dir: targetReal, depth: 0, uid: targetStat.uid }];
+  const stack = [{ dir: targetReal, depth: 0 }];
   while (stack.length > 0) {
-    const { dir, depth, uid } = stack.pop()!;
+    const { dir, depth } = stack.pop()!;
     const scannedBefore = scannedEntries;
     let entries;
     try {
@@ -274,7 +258,7 @@ export async function measureLocalThreadStorage(
           if (!st) continue;
           newestMtimeMs = Math.max(newestMtimeMs, st.mtimeMs);
           if (st.isDirectory()) {
-            stack.push({ dir: batch[index]!, depth: depth + 1, uid: st.uid });
+            stack.push({ dir: batch[index]!, depth: depth + 1 });
           } else {
             fileCount++;
             sizeBytes += st.size;
@@ -286,12 +270,7 @@ export async function measureLocalThreadStorage(
     }
     // Only its parent decides whether an empty directory can be removed.
     if (scannedEntries === scannedBefore) continue;
-    try {
-      await access(dir, constants.W_OK | constants.X_OK);
-    } catch (error) {
-      if (errorCode(error) === "EACCES" && uid === process.geteuid?.()) readOnlyDirs.push(dir);
-      else noteFailure(dir, error);
-    }
+    await access(dir, constants.W_OK | constants.X_OK).catch((error) => noteFailure(dir, error));
   }
 
   return {
@@ -301,7 +280,6 @@ export async function measureLocalThreadStorage(
     fileCount,
     newestMtimeMs,
     blockedBy,
-    readOnlyDirs,
   };
 }
 
@@ -657,7 +635,6 @@ export async function runRetention(
             bumpFileSkipped(`recheck-${activeNow}`);
             continue;
           }
-          for (const dir of measured.readOnlyDirs ?? []) await makeWritable(dir);
           await rm(measured.path, { recursive: true, force: true });
           cleared = true;
           clearedCount++;

@@ -61,9 +61,9 @@ Both actions skip local storage that a running process uses
 `15`, `recently-modified`), or whose use cannot be determined
 (`active-use-check-failed`). Skipped storage is retried on a later pass.
 `not-removable` needs a person: a directory listed in `fileCleanup.notRemovable`
-belongs to another user or cannot be read, and the whole thread directory stays
-until its owner is changed or it is removed. Do not change ownership or remove
-such files without the user's authorization.
+belongs to another user, is read-only or cannot be read. The whole thread
+directory stays until its owner or permissions are changed or it is removed. Do
+not change either or remove such files without the user's authorization.
 
 Use `plugins/auto-archive/scripts/pull-exports.py` on a host with an external
 archive drive to pull, SHA-256/gzip-verify, and safely prune offloaded exports.

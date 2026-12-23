@@ -154,13 +154,13 @@ under one of these reasons:
   than Linux and macOS. The files are kept.
 - `storage-scan-limit`: measuring the directory exceeded 60 seconds, 1,000,000
   entries or 256 levels, so its state is unknown. The files are kept.
-- `not-removable`: a directory inside belongs to another user, for example
-  because it was created with `sudo`, or cannot be read. All files of the thread
-  are kept, because removing the rest would leave a damaged directory behind.
-  `fileCleanup.notRemovable` in the report names the first such directory. Change
-  its owner or remove it yourself; a later pass then clears the rest. Read-only
-  directories of the BB server's own user, such as a Go module cache, are made
-  writable and removed.
+- `not-removable`: the BB server's user cannot read a directory inside or change
+  its contents, for example because it was created with `sudo` or is read-only
+  like a Go module cache. All files of the thread are kept, because removing the
+  rest would leave a damaged directory behind. `fileCleanup.notRemovable` in the
+  report names the first such directory. Change its owner or permissions, or
+  remove it yourself; a later pass then clears the rest. The plugin itself never
+  changes them.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
 exclude active directories, and repeats them right before removal. Export +
