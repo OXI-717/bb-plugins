@@ -1,5 +1,5 @@
 import { CatalogTrace } from './catalog-diagnostics.js';
-import { gunzipSync } from 'node:zlib';
+import { brotliCompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -14,6 +14,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import { clientAccountScopeSchema, clientRouteAllowed, type ClientAccountScope } from './client-scope.js';
 import { CodexModels } from './codex-models.js';
+import { KEPT_ENCODING_HEADER } from './upstream-transport.js';
 import { codexQuotaFromUsage } from './codex-adapter.js';
 import { CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { createHub } from './hub.js';
@@ -2103,15 +2104,14 @@ it('delivers full multi-model metadata to a burst of 24 readers and discovers ch
   f.send.mockImplementationOnce(() => hold.result);
   const admitted = vi.spyOn(CodexModels.prototype, 'read');
   const reads = Array.from({length: 24}, () => f.get());
-  try { await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(4)); }
+  try { await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(24)); }
   finally { hold.finish(Response.json({models})); }
   const burst = await Promise.all(reads);
   expect(burst.map(r => r.status)).toEqual(Array(24).fill(200));
   const events = f.diagnostics.mock.calls.map(([event]) => event);
   expect(events).toHaveLength(24);
   expect(events.filter(e => e.cache === 'miss')).toHaveLength(1);
-  expect(events.filter(e => e.cache === 'joined')).toHaveLength(3);
-  expect(events.filter(e => e.cache === 'hit')).toHaveLength(20);
+  expect(events.filter(e => e.cache === 'joined')).toHaveLength(23);
   const wire = JSON.stringify({models});
   expect(wire.length).toBeGreaterThan(512 * 1024);
   expect(burst.every(r => r.text === wire)).toBe(true);
@@ -2530,7 +2530,7 @@ it('holds gzip capacity until compression settles even after readers disconnect'
     const reader = new AbortController();
     const result = cache.read('account', key, reader.signal, new AbortController(), new CatalogTrace(Date.now()),
       async () => new Response(wire,{headers:{'content-type':'application/json'}}), true);
-    return {reader, ...result};
+    return {reader, ...result!};
   };
   const abandoned = [read('first'), read('second')];
   try {
@@ -2739,4 +2739,253 @@ it.each(['cancel','failure'] as const)('keeps upstream %s semantics after missin
   }
   expect(f.hub.inFlightCount()).toBe(0);
   expect(f.transport).toHaveBeenCalledOnce();
+});
+
+it('shares one no-store download between 24 concurrent readers and never keeps it', async () => {
+  const f = await catalogFixture();
+  const hold = pendingCatalog();
+  const joined = vi.spyOn(CodexModels.prototype, 'read');
+  const forbidden = () => Response.json({models: [modelInfo('forbidden')]}, {headers: {'cache-control': 'no-store'}});
+  f.send.mockImplementationOnce(() => hold.result);
+  const reads = Array.from({length: 24}, () => f.get());
+  try { await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(24)); }
+  finally { hold.finish(forbidden()); }
+  expect((await Promise.all(reads)).every(r => r.status === 200 && r.text.includes('forbidden'))).toBe(true);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect((await f.get()).text).not.toContain('forbidden');
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
+
+it('reads Guard on entry, right before an assigned catalog dispatch and after the response', async () => {
+  const f = await catalogFixture();
+  const order: string[] = [];
+  f.onGuard(async () => { order.push('guard'); });
+  f.prepare.mockImplementation(async () => { order.push('host'); });
+  f.send.mockImplementation(async () => { order.push('send'); return catalog(); });
+  expect((await f.get()).status).toBe(200);
+  expect(order).toEqual(['guard', 'host', 'guard', 'send', 'guard']);
+  order.length = 0;
+  expect((await f.get()).status).toBe(200);
+  expect(order).toEqual(['guard', 'host', 'guard', 'guard']);
+});
+
+async function busyFills(f: Awaited<ReturnType<typeof catalogFixture>>, transport = f.send) {
+  const holds = Array.from({length: 4}, pendingCatalog);
+  for (const hold of holds) transport.mockImplementationOnce(() => hold.result);
+  const reads = holds.map((_, i) => f.get('busy-' + i));
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(4));
+  return {free: () => { for (const hold of holds) hold.finish(catalog()); }, reads};
+}
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+it.each(['guard', 'token', 'account', 'egress', 'secret', 'default-route guard'] as const)(
+  'admits a catalog again after it waited for a download slot (%s)', async change => {
+    const f = await catalogFixture(change !== 'default-route guard');
+    const transport = change === 'default-route guard' ? f.fallback : f.send;
+    if (change === 'default-route guard') {
+      f.acquire.mockResolvedValue({assigned: false, profile: null, fetch: () => undefined});
+      f.fallback.mockImplementation(async () => catalog());
+    }
+    const lookup = vi.spyOn(CodexModels.prototype, 'read');
+    const busy = await busyFills(f, transport);
+    const waiting = f.get('late');
+    // Its first lookup finds no slot. Only then does it wait.
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(5));
+    await settle();
+    expect(transport).toHaveBeenCalledTimes(4);
+    if (change.endsWith('guard')) f.onGuard(async () => { throw new GuardRequiredError('codex'); });
+    if (change === 'token') await f.tokens.remove('external_fixture');
+    if (change === 'account') await f.accounts.setEnabled(f.id, false);
+    if (change === 'egress') f.state.current = false;
+    if (change === 'secret') await f.accounts.writeSecret(f.id, {kind: 'oauth', accessToken: 'changed', refreshToken: 'fixture', expiresAt: 2000000000000});
+    busy.free();
+    const result = await waiting;
+    expect(result.status).not.toBe(200);
+    expect(result.text).not.toContain('sample');
+    await Promise.all(busy.reads);
+    expect(transport).toHaveBeenCalledTimes(4);
+    if (change === 'token' || change === 'secret') return;
+    // The refused reader gave its slot back.
+    f.onGuard(async () => {});
+    if (change === 'account') await f.accounts.setEnabled(f.id, true);
+    f.state.current = true;
+    f.advance(30_000);
+    transport.mockClear();
+    const again = await busyFills(f, transport);
+    again.free();
+    await Promise.all(again.reads);
+  });
+
+it('gives the slot back when a waiting reader finds a download to share', async () => {
+  const f = await catalogFixture();
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  const busy = await busyFills(f);
+  const shared = pendingCatalog();
+  f.send.mockImplementationOnce(() => shared.result);
+  const readers = [f.get('late'), f.get('late'), f.get('late')];
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(7));
+  await settle();
+  lookup.mockClear();
+  busy.free();
+  await Promise.all(busy.reads);
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
+  expect(f.send).toHaveBeenCalledTimes(5);
+  // One download still runs, so exactly three more can start.
+  const holds = Array.from({length: 4}, pendingCatalog);
+  for (const hold of holds) f.send.mockImplementationOnce(() => hold.result);
+  const others = holds.map((_, i) => f.get('other-' + i));
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(7));
+  expect(f.send).toHaveBeenCalledTimes(8);
+  for (const hold of [shared, ...holds]) hold.finish(catalog());
+  expect((await Promise.all([...readers, ...others])).every(r => r.status === 200)).toBe(true);
+});
+
+it('returns every download slot whenever a reader disconnects', async () => {
+  const f = await catalogFixture();
+  const abandoned = async (turns: number, name: string) => {
+    const reader = new AbortController();
+    const read = f.get(name, reader.signal);
+    for (let i = 0; i < turns; i++) await new Promise(resolve => setImmediate(resolve));
+    reader.abort();
+    await read;
+  };
+  // With free slots: at any step up to a finished download.
+  for (let turn = 0; turn < 12; turn++) await abandoned(turn, 'free-' + turn);
+  await settle();
+  f.send.mockClear();
+  const busy = await busyFills(f);
+  // Without free slots: before, during and just after the wait.
+  await Promise.all(Array.from({length: 12}, (_, turn) => abandoned(turn, 'queued-' + turn)));
+  const racing = Array.from({length: 8}, (_, turn) => abandoned(turn, 'racing-' + turn));
+  busy.free();
+  await Promise.all([...racing, ...busy.reads]);
+  await settle();
+  f.send.mockClear();
+  // The first round is cached by now.
+  f.advance(30_000);
+  // Four downloads can still run at once, and a fifth still waits.
+  const again = await busyFills(f);
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  const fifth = f.get('fifth');
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+  expect(f.send).toHaveBeenCalledTimes(4);
+  again.free();
+  expect((await fifth).status).toBe(200);
+  expect(f.hub.inFlightCount()).toBe(0);
+});
+
+it.each(['gzip', 'br'] as const)('inflates a complete %s catalog in one pass and refuses a cut, damaged or oversized one', async coding => {
+  const f = await catalogFixture();
+  const pack = (value: string) => coding === 'br' ? brotliCompressSync(value) : gzipSync(value);
+  const wire = JSON.stringify({models: [{...modelInfo('packed'), base_instructions: 'instruction '.repeat(20_000)}]});
+  const answer = (body: Uint8Array<ArrayBuffer>) => f.send.mockImplementationOnce(async () => new Response(body,
+    {headers: {'content-type': 'application/json', etag: '"strong"', [KEPT_ENCODING_HEADER]: coding}}));
+  const whole = pack(wire);
+  const damaged = new Uint8Array(whole);
+  damaged.fill(0xff, damaged.length >> 1);
+  const bad = [
+    // Everything but the end of the stream: a lenient decoder returns complete JSON here.
+    whole.subarray(0, coding === 'br' ? -1 : -8), whole.subarray(0, whole.length >> 1), damaged,
+    pack(JSON.stringify({models: [modelInfo('x'.repeat(2 * 1024 * 1024))]})),
+  ];
+  for (const [index, body] of bad.entries()) {
+    answer(new Uint8Array(body));
+    const refused = await f.get();
+    expect([index, refused.status]).toEqual([index, 502]);
+    expect(refused.text).not.toContain('packed');
+    expect(f.diagnostics.mock.calls.at(-1)![0]).toMatchObject({failure: index === 3 ? 'too-large' : 'invalid'});
+    f.advance(5000);
+  }
+  answer(new Uint8Array(whole));
+  const complete = await f.get();
+  expect(complete.text).toBe(wire);
+  // The strong tag names the compressed bytes, not these.
+  expect(complete.headers.has('etag')).toBe(false);
+  expect(complete.headers.has(KEPT_ENCODING_HEADER)).toBe(false);
+  expect(f.diagnostics.mock.calls.at(-1)![0]).toMatchObject({bytes: wire.length, cache: 'miss'});
+  expect((await f.get()).text).toBe(wire);
+  expect(f.send).toHaveBeenCalledTimes(5);
+});
+
+it('starts no fifth download when a cached catalog expires between admission and lookup', async () => {
+  const f = await catalogFixture();
+  expect((await f.get('edge')).status).toBe(200);
+  f.send.mockClear();
+  const busy = await busyFills(f);
+  f.advance(29_999);
+  const read = CodexModels.prototype.read;
+  // The lifetime ends after every admission check of this request.
+  vi.spyOn(CodexModels.prototype, 'read').mockImplementationOnce(function (this: CodexModels, ...args) {
+    f.advance(1);
+    return read.apply(this, args);
+  });
+  const edge = f.get('edge');
+  await vi.waitFor(() => expect(CodexModels.prototype.read).toHaveBeenCalledTimes(1));
+  expect(f.send).toHaveBeenCalledTimes(4);
+  busy.free();
+  expect((await edge).status).toBe(200);
+  await Promise.all(busy.reads);
+  expect(f.send).toHaveBeenCalledTimes(5);
+});
+
+it('never runs a download without a slot while the clock crosses the lifetime on every reading', async () => {
+  // Any second look at the clock would see the other side of the boundary.
+  let now = 0, armed = false;
+  const cache = new CodexModels(() => armed ? now++ : now);
+  let running = 0, most = 0;
+  const limit = 4;
+  const holds: Array<() => void> = [];
+  const send = () => new Promise<Response>(resolve => {
+    most = Math.max(most, ++running);
+    holds.push(() => { running--; resolve(catalog()); });
+  });
+  const read = (key: string) => cache.read('account', key, new AbortController().signal, new AbortController(),
+    new CatalogTrace(0), send, false, () => running < limit ? () => {} : null);
+  const first = read('edge')!;
+  holds.shift()!();
+  await first.response;
+  expect(first.accept('edge')).toBe(true);
+  first.close();
+  const busy = Array.from({length: limit}, (_, i) => read('busy-' + i)!);
+  for (let at = 29_990; at < 30_002; at++) {
+    now = at;
+    armed = true;
+    const edge = read('edge');
+    armed = false;
+    edge?.close();
+    expect(running).toBe(limit);
+  }
+  expect(read('edge')).toBeNull();
+  for (const release of holds.splice(0)) release();
+  await Promise.all(busy.map(b => b.response));
+  for (const b of busy) b.close();
+  expect(most).toBe(limit);
+});
+
+it.each(['throws', 'rejects'] as const)('returns the download slot when the transport %s', async mode => {
+  const cache = new CodexModels(Date.now);
+  let free = 4, returned = 0;
+  const read = (key: string, send: () => Promise<Response>) => cache.read('account', key, new AbortController().signal,
+    new AbortController(), new CatalogTrace(Date.now()), send, false, () => {
+      if (!free) return null;
+      free--;
+      return () => { free++; returned++; };
+    });
+  for (let i = 0; i < 5; i++) {
+    const fail = () => {
+      if (mode === 'throws') throw Error('synthetic refusal');
+      return Promise.reject<Response>(Error('synthetic refusal'));
+    };
+    if (mode === 'throws') expect(() => read('key-' + i, fail)).toThrow('synthetic refusal');
+    else {
+      const failed = read('key-' + i, fail)!;
+      await expect(failed.response).rejects.toThrow('synthetic refusal');
+      failed.close();
+    }
+    expect([free, returned]).toEqual([4, i + 1]);
+  }
+  const next = read('next', async () => catalog())!;
+  expect((await next.response).status).toBe(200);
+  next.close();
+  expect([free, returned]).toEqual([4, 6]);
 });

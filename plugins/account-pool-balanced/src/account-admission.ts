@@ -22,6 +22,21 @@ export class AccountAdmission {
     for (const [id, lane] of this.lanes) this.pump(id, lane);
     for (const wake of [...this.cooldownWakeups]) wake();
   }
+  /** Take a free slot without yielding, or return null instead of joining the queue. */
+  tryAcquire(id: string): (() => void) | null {
+    const lane = this.lanes.get(id) ?? {active: 0, waiting: []};
+    if (lane.active >= this.limit(id) || lane.waiting.length) return null;
+    this.lanes.set(id, lane);
+    lane.active++;
+    return this.releaser(id, lane);
+  }
+  private releaser(id: string, lane: Lane): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true; lane.active--; this.pump(id, lane);
+    };
+  }
   async acquire(id: string, signal: AbortSignal, cooldown: () => number | null, deadline = this.now() + this.maxWaitMs): Promise<() => void> {
     signal.throwIfAborted();
     if (this.now() >= deadline) throw new AdmissionUnavailable('POOL_QUEUE_TIMEOUT');
@@ -55,11 +70,7 @@ export class AccountAdmission {
       signal.addEventListener('abort', abort, {once: true});
       this.pump(id, current);
     });
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true; current.active--; this.pump(id, current);
-    };
+    const release = this.releaser(id, current);
     try {
       await this.waitCooldown(signal, cooldown, deadline);
       return release;

@@ -63,8 +63,11 @@ checked, Session Tree sends one short recovery prompt after the context is
 cleared, which starts a new model turn. A second restart of the same thread is
 ignored while one runs.
 
-Machine assignments are read from the existing `machineMarksRead` settings
-provider. The tree does not rewrite `threadMachineMarks`. When upgrading both
+Machine assignments are read from OXI Projects with its `machineMarksConfig`
+method, which does not depend on the machine roster. If that method is confirmed
+missing (HTTP 404 with code `unknown_method`), the tree uses the older
+`machineMarksRead`. Any other failure keeps the last known marks until the next
+refresh. The tree does not rewrite `threadMachineMarks`. When upgrading both
 plugins, keep the settings service and editor available. Disable the previous
 sidebar content script and its overlay controller when switching to native
 rows. Restore the previous renderer together with the old tree on rollback.
