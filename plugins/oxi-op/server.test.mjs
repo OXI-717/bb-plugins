@@ -1095,14 +1095,19 @@ test('diagnostics identify offline desktop dependency without forms or op calls'
 const desktop={authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,credentialHostId:'example-credential-host'};
 const owner={authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,desktopHosts:[{hostId:'mac-air',opBinary:'/air/op'},{hostId:'mac-max',opBinary:'/max/op'}]};
 const sessionHosts={'linux-server':'/usr/bin/op','mac-max':'/max/op','mac-air':'/air/op'};
-function fleet(t,{offline=[],sessionHost='linux-server',environmentId='example-env',callHost,routes,tokens,notify}={}){
+function fleet(t,{offline=[],unavailable=[],mismatch=[],sessionHost='linux-server',environmentId='example-env',callHost,routes,tokens,notify}={}){
  const host=createFakePluginHost({
   pluginId:'oxi-op',settings:{routes:JSON.stringify(routes),...(tokens?{projectServiceAccounts:JSON.stringify(tokens)}:{})},
   sdk:{
    projects:{get:async({projectId})=>({id:projectId,name:'Example '+projectId})},
    threads:{get:async({threadId})=>({id:threadId,projectId:route.projectId,title:'Example session',environmentId}),send:async()=>({delivery:'sent'}),interactions:{list:async()=>[]}},
    environments:{get:async({environmentId})=>({id:environmentId,hostId:sessionHost,path:'/work/example'})},
-   hosts:{get:async({hostId})=>({id:hostId,name:'Machine '+hostId,status:offline.includes(hostId)?'disconnected':'connected'})},
+   hosts:{get:async({hostId,signal})=>{
+    if(signal?.aborted)throw new Error('Operation cancelled');
+    if(unavailable.includes(hostId))throw new Error('HTTP 404: Host is unavailable');
+    if(mismatch.includes(hostId))return {id:'wrong-host-id',name:'Wrong Machine',status:'connected'};
+    return {id:hostId,name:'Machine '+hostId,status:offline.includes(hostId)?'disconnected':'connected'};
+   }},
    plugins:{callRpc:notify??(async()=>{throw new Error('push-notifications is not installed');})},
   },
   experimental_callHostRpc:x=>{
@@ -1316,6 +1321,45 @@ test('diagnostics list owner machines only for routes that need owner approval',
  const h=fleet(t,{routes:[{...route,...owner,hostId:'mac-max'},agentRoute],tokens:agentTokens});
  assert.equal(JSON.parse((await h.behavior.runCli(['diagnose'],context)).stdout).ownerMachines.length,2);
  assert.deepEqual(JSON.parse((await h.behavior.runCli(['diagnose','--profile','routine'],context)).stdout).ownerMachines,[]);
+});
+test('diagnostics tolerate unavailable or mismatched hosts without throwing HTTP 404 and respect abort signals',async t=>{
+ const partial=fleet(t,{
+  unavailable:['mac-air'],
+  routes:[{...route,authentication:'desktop',accountId:'example-account',tokenEnvironment:undefined,desktopHosts:[{hostId:'mac-max',opBinary:'/max/op'},{hostId:'mac-air',opBinary:'/air/op'}],hostId:'linux-server'}],
+ });
+ const partialRes=await partial.behavior.runCli(['diagnose'],context);
+ assert.equal(partialRes.exitCode,0);
+ const partialOut=JSON.parse(partialRes.stdout);
+ assert.deepEqual(partialOut.credentialHost,{name:'Machine mac-max',status:'connected'});
+ assert.deepEqual(partialOut.ownerMachines,[{name:'Machine mac-max',status:'connected'},{name:'mac-air',status:'unavailable'}]);
+ assert.deepEqual(partialOut.executionHost,{name:'Machine linux-server',status:'connected'});
+ assert.equal(partialOut.credentialCalls,0);
+ assert.equal(partial.inspection.pendingInteractions.length+partial.inspection.experimental_hostRpcCalls.length,0);
+
+ const allDown=fleet(t,{
+  unavailable:['mac-air','mac-max','deleted-exec-host'],
+  routes:[{...route,...owner,hostId:'deleted-exec-host',hostLabel:'Old Linux Box'}],
+ });
+ const allDownRes=await allDown.behavior.runCli(['diagnose'],context);
+ assert.equal(allDownRes.exitCode,0);
+ const allDownOut=JSON.parse(allDownRes.stdout);
+ assert.deepEqual(allDownOut.credentialHost,{name:'mac-air',status:'unavailable'});
+ assert.deepEqual(allDownOut.ownerMachines,[{name:'mac-air',status:'unavailable'},{name:'mac-max',status:'unavailable'}]);
+ assert.deepEqual(allDownOut.executionHost,{name:'Old Linux Box',status:'unavailable'});
+
+ const mismatched=fleet(t,{
+  mismatch:['mac-air'],
+  routes:[{...route,...owner,hostId:'mac-max'}],
+ });
+ const mismatchedOut=JSON.parse((await mismatched.behavior.runCli(['diagnose'],context)).stdout);
+ assert.deepEqual(mismatchedOut.credentialHost,{name:'Machine mac-max',status:'connected'});
+ assert.deepEqual(mismatchedOut.ownerMachines,[{name:'mac-air',status:'unavailable'},{name:'Machine mac-max',status:'connected'}]);
+
+ const ac=new AbortController();
+ ac.abort();
+ const abortedRes=await partial.behavior.runCli(['diagnose'],{...context,signal:ac.signal});
+ assert.equal(abortedRes.exitCode,1);
+ assert.match(abortedRes.stderr ?? '',/cancelled/i);
 });
 test('a reissue keeps working access until the replacements prove their scope, then swaps them',async t=>{
  let readerWritable=true;
@@ -1568,6 +1612,8 @@ test('cross-host migration reads and rewrites on sessionHost, stores on credenti
  h.behavior.submitInteraction(impCard.id, {approved: true});
  const impOut = JSON.parse((await impWork).stdout);
  assert.deepEqual(impOut.results.map(r => r.state), ['imported', 'imported']);
+ assert.equal(impOut.sourceHost, 'Machine linux-server');
+ assert.equal(impOut.credentialHost, 'Machine mac-max');
  assert(!JSON.stringify(impOut).includes('synthetic-lw-'));
  assert.deepEqual(
    calls.map(c => [c.method, c.hostId]),
@@ -1643,6 +1689,310 @@ test('cross-host migration fails closed when sessionHost is offline and preserve
  assert.deepEqual(out.results.map(r => r.code), ['vault-get-exit', 'vault-item-list-timeout']);
 });
 
+// Two machines with separate file trees behind the real host entry. The owner machine runs a
+// stand-in for `op`: a separate process with state on disk, so arguments, exit codes, temporary
+// files and the error text that crosses host RPC are the real ones.
+async function twoMachines(t, {offline = ['mac-air'], ...options} = {}) {
+  const {experimental_createHostEntryHarness} = await import('@get-bb/plugin-sdk/testing/host');
+  const {default: entry} = await import('./dist/test/host.js');
+  const {mkdtemp, mkdir, writeFile, rm} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-two-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const root = Object.fromEntries(['linux-server', 'mac-max'].map(hostId => [hostId, join(dir, hostId)]));
+  for (const path of Object.values(root)) await mkdir(path);
+  const binary = join(dir, 'stand-in-op');
+  await writeFile(join(dir, 'state'), JSON.stringify({vaults: [{id: vid('one'), name: 'Project One'}], items: {}}));
+  await writeFile(binary, '#!' + process.execPath + '\n' + `
+  const fs = require('node:fs'), path = require('node:path');
+  const [flag, account, ...args] = process.argv.slice(2), [group, action, target] = args;
+  if (flag !== '--account' || account !== 'example-account') process.exit(9);
+  const failure = path.join(__dirname, 'failure');
+  if (fs.existsSync(failure)) {console.error('[ERROR] synthetic-op-diagnostic'); process.exit(Number(fs.readFileSync(failure, 'utf8')));}
+  const file = path.join(__dirname, 'state'), state = JSON.parse(fs.readFileSync(file));
+  const option = name => args[args.indexOf(name) + 1];
+  const print = value => console.log(JSON.stringify(value));
+  const keep = item => {
+    const id = 'item' + (Object.keys(state.items).length + 1);
+    state.items[id] = {...item, id};
+    fs.writeFileSync(file, JSON.stringify(state));
+    return id;
+  };
+  switch (group + ' ' + action) {
+    case 'vault list': print(state.vaults); break;
+    case 'item list': print(Object.values(state.items).map(({id, title}) => ({id, title}))); break;
+    case 'item create': print({id: keep(JSON.parse(fs.readFileSync(option('--template'))))}); break;
+    case 'item get': print(state.items[target]); break;
+    case 'document create': print({uuid: keep({title: option('--title'), category: 'DOCUMENT', bytes: fs.readFileSync(target, 'base64')})}); break;
+    case 'document get': fs.writeFileSync(option('--out-file'), Buffer.from(state.items[target].bytes, 'base64')); break;
+    default: process.exit(8);
+  }
+  `, {mode: 0o700});
+  const machine = experimental_createHostEntryHarness(entry);
+  t.after(() => machine.experimental_dispose());
+  const calls = [];
+  // The plan names /srv paths; each machine finds them in its own tree.
+  const moved = (value, from, to) => JSON.parse(JSON.stringify(value).replaceAll(from, to));
+  const h = fleet(t, {
+    offline,
+    routes: [{...route, authentication: 'desktop', accountId: 'example-account', tokenEnvironment: undefined, hostId: 'linux-server', hostLabel: 'Label of the execution machine',
+      desktopHosts: ['mac-air', 'mac-max'].map(hostId => ({hostId, opBinary: binary}))}],
+    callHost: async ({method, input, hostId}) => {
+      calls.push({method, hostId, input: structuredClone(input)});
+      return moved(await machine.experimental_call(method, moved(input, '/srv/', root[hostId] + '/')), root[hostId] + '/', '/srv/');
+    },
+    ...options,
+  });
+  const card = async () => {
+    for (let turn = 0; turn < 50 && !h.inspection.pendingInteractions.length; turn++) await setImmediate();
+    return h.inspection.pendingInteractions[0];
+  };
+  const migrate = (mode, plan, ...rest) => h.behavior.runCli(['migrate', '--profile', 'default', '--mode', mode, '--plan', JSON.stringify(plan), ...rest], context);
+  const approved = async (...args) => {
+    const work = migrate(...args);
+    const form = await card();
+    h.behavior.submitInteraction(form.id, {approved: true});
+    return {out: JSON.parse((await work).stdout), form};
+  };
+  const history = async () => (await h.behavior.runCli(['history'], context)).stdout;
+  return {h, calls, offline, root, failure: join(dir, 'failure'), card, migrate, approved, history};
+}
+const appEnv = {file: '/srv/app.env', title: 'App env', kind: 'env', vaultId: vid('one'), vaultLabel: 'Project One'};
+const machineLines = (files, authorisation) => 'Файлы на машине: Machine ' + files + '\nАвторизация 1Password: Machine ' + authorisation + '\n';
+
+test('--source-host picks the machine whose files are read and rewritten; the card and the result always name it', async t => {
+  const {writeFile, readFile, readdir} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {h, calls, root, approved, history} = await twoMachines(t);
+  const envFile = join(root['mac-max'], 'app.env');
+  await writeFile(envFile, 'API_KEY=synthetic-mac-secret\n', {mode: 0o600});
+  await writeFile(join(root['mac-max'], 'deploy.pem'), 'synthetic-mac-key', {mode: 0o600});
+  const plan = [appEnv, {...appEnv, file: '/srv/deploy.pem', title: 'Deploy file', kind: 'document'}];
+
+  // By default files are looked up on the session machine; the answer says where, not only that they are missing.
+  for (const flag of [[], ['--source-host', 'session']]) {
+    calls.length = 0;
+    const {out, form} = await approved('import', plan, ...flag);
+    assert(form.payload.purpose.startsWith(machineLines('linux-server', 'mac-max')), form.payload.purpose);
+    assert.deepEqual([out.sourceMode, out.sourceHost, out.credentialHost], ['session', 'Machine linux-server', 'Machine mac-max']);
+    assert.deepEqual(out.results.map(r => [r.state, r.code]), [['failed', 'fs-enoent'], ['failed', 'fs-enoent']]);
+    assert.deepEqual(calls.map(c => [c.method, c.hostId]), [['prepareMigrationVault', 'mac-max'], ['readMigrationFile', 'linux-server'], ['readMigrationFile', 'linux-server']]);
+  }
+
+  calls.length = 0;
+  const imported = await approved('import', plan, '--source-host', 'credential');
+  assert(imported.form.payload.purpose.startsWith(machineLines('mac-max', 'mac-max')), imported.form.payload.purpose);
+  assert.equal(imported.form.payload.hostLabel, 'Machine mac-max');
+  assert.deepEqual([imported.out.sourceMode, imported.out.sourceHost, imported.out.credentialHost], ['credential', 'Machine mac-max', 'Machine mac-max']);
+  assert.deepEqual(imported.out.results.map(r => r.state), ['imported', 'imported']);
+  const missing = await approved('import', [{...appEnv, file: '/srv/absent.env', title: 'Absent'}], '--source-host', 'credential');
+  assert.deepEqual([missing.out.sourceMode, missing.out.sourceHost], ['credential', 'Machine mac-max']);
+  assert.deepEqual(missing.out.results.map(r => [r.state, r.code]), [['failed', 'fs-enoent']]);
+
+  const referenced = await approved('reference', plan, '--archive-dir', '/srv/archive', '--source-host', 'credential');
+  assert(referenced.form.payload.purpose.startsWith(machineLines('mac-max', 'mac-max')), referenced.form.payload.purpose);
+  assert.deepEqual(referenced.out.results.map(r => r.state), ['referenced', 'moved']);
+  assert.deepEqual(calls.map(c => [c.method, c.hostId, c.input.mode]), ['import', 'import', 'reference'].map(mode => ['importFiles', 'mac-max', mode]));
+  assert.equal(await readFile(envFile, 'utf8'), 'API_KEY=op://' + vid('one') + '/item1/Environment/API_KEY\n');
+  assert.deepEqual((await readdir(root['mac-max'])).sort(), ['app.env', 'archive']);
+  assert.deepEqual(await readdir(root['linux-server']), [], 'the session machine is left alone');
+  assert(!JSON.stringify([imported, missing, referenced, calls, h.inspection.logEntries]).includes('synthetic'), 'no value leaves the owner machine');
+
+  const journal = await history();
+  assert.equal(JSON.parse(journal).length, 5);
+  for (const text of ['/srv', 'synthetic', 'Machine ', 'sourceMode', 'sourceHost', 'App env']) assert(!journal.includes(text), 'the journal keeps states and codes only: ' + text);
+});
+
+test('the source machine is shown on the card when the session itself runs on the owner machine', async t => {
+  const {writeFile} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {calls, root, approved} = await twoMachines(t, {sessionHost: 'mac-max'});
+  await writeFile(join(root['mac-max'], 'app.env'), 'API_KEY=synthetic-mac-secret\n');
+  const {out, form} = await approved('import', [appEnv]);
+  assert(form.payload.purpose.startsWith(machineLines('mac-max', 'mac-max')), form.payload.purpose);
+  assert.deepEqual([out.sourceMode, out.sourceHost, out.results[0].state], ['session', 'Machine mac-max', 'imported']);
+  assert.deepEqual(calls.map(c => [c.method, c.hostId]), [['importFiles', 'mac-max']]);
+});
+
+test('--source-host credential needs the owner machine online before and after the card, and a session of the same project', async t => {
+  const source = ['--source-host', 'credential'];
+  const pinned = {...route, authentication: 'desktop', accountId: 'example-account', tokenEnvironment: undefined, hostId: 'linux-server', credentialHostId: 'mac-max', opBinary: '/max/op'};
+  for (const configured of [{...route, ...owner, hostId: 'linux-server'}, pinned]) {
+    const {h, calls, migrate, history} = await twoMachines(t, {offline: ['mac-air', 'mac-max'], routes: [configured]});
+    assert.equal((await migrate('import', [appEnv], ...source)).exitCode, 1);
+    assert.equal(JSON.parse(await history())[0].failureCode, 'credential_host_offline');
+    assert.equal(h.inspection.pendingInteractions.length + calls.length, 0, 'nothing is shown or read while the owner machine is offline');
+  }
+
+  const later = await twoMachines(t);
+  const work = later.migrate('import', [appEnv], ...source);
+  const form = await later.card();
+  later.offline.splice(0, 1, 'mac-max');
+  later.h.behavior.submitInteraction(form.id, {approved: true});
+  assert.equal((await work).exitCode, 1);
+  assert.equal(JSON.parse(await later.history())[0].failureCode, 'credential_host_offline');
+  assert.equal(later.calls.length, 0, 'another owner machine never replaces the approved one');
+
+  // The session machine takes no part, so a session without a workspace can ask as well.
+  const hostless = await twoMachines(t, {environmentId: null});
+  assert.equal((await hostless.migrate('import', [appEnv])).exitCode, 1);
+  assert.equal(hostless.h.inspection.pendingInteractions.length, 0);
+  assert.equal((await hostless.approved('import', [appEnv], ...source)).out.results[0].code, 'fs-enoent');
+
+  for (const thread of [{id: context.threadId, projectId: 'another-project'}, {id: 'another-thread', projectId: route.projectId}]) {
+    const foreign = await twoMachines(t);
+    foreign.h.sdk.stub('threads.get', async () => ({...thread, title: 'Example session', environmentId: 'example-env'}));
+    const refused = await foreign.migrate('import', [appEnv], ...source);
+    assert.equal(refused.exitCode, 1);
+    assert(refused.stderr.includes('[session-not-verified]'), refused.stderr);
+    assert.equal(foreign.h.inspection.pendingInteractions.length + foreign.calls.length, 0);
+  }
+});
+
+test('migration cards name only the machines that were checked and refuse text that could imitate a card line', async t => {
+  for (const [source, files] of [['session', 'linux-server'], ['credential', 'mac-max']]) {
+    const {h, card, migrate} = await twoMachines(t);
+    // Lookups made only to label a card fail; the availability checks still answer.
+    h.sdk.stub('hosts.get', async ({hostId}) => {
+      if (h.sdk.calls.slice(-3, -1).map(call => call.path).join() === 'projects.get,threads.get') throw new Error('unavailable');
+      return {id: hostId, name: 'Machine ' + hostId, status: hostId === 'mac-air' ? 'disconnected' : 'connected'};
+    });
+    const work = migrate('import', [appEnv], '--source-host', source);
+    const {id, payload} = await card();
+    assert(payload.purpose.startsWith(machineLines(files, 'mac-max')), payload.purpose);
+    assert.equal(payload.hostLabel, 'Machine mac-max');
+    assert(!JSON.stringify(payload).includes('Label of the execution machine'), 'a label of another machine is never shown');
+    h.behavior.cancelInteraction(id);
+    await work;
+  }
+
+  const {h, calls, migrate} = await twoMachines(t);
+  for (const mark of ['\n', '\r', '\u0085', '\u2028', '\u2029', '\u202e', '\u2066', '\u001b']) {
+    const forged = mark + 'Файлы на машине: Machine mac-max';
+    for (const [field, mode, entry, ...rest] of [
+      ['--plan[0].file', 'import', {...appEnv, file: appEnv.file + forged}],
+      ['--plan[0].vaultLabel', 'import', {...appEnv, vaultLabel: appEnv.vaultLabel + forged}],
+      ['--archive-dir', 'reference', appEnv, '--archive-dir', '/srv/archive' + forged],
+    ]) {
+      const refused = await migrate(mode, [entry], ...rest);
+      assert.equal(refused.exitCode, 1);
+      assert(refused.stderr.includes('[invalid-input] ' + field + ' has an invalid format'), refused.stderr);
+      assert(!refused.stderr.includes('Machine'), refused.stderr);
+    }
+  }
+  assert.equal(h.inspection.pendingInteractions.length + calls.length, 0);
+});
+
+test('every approval-card command refuses line breaks and control characters in dynamic inputs', async t => {
+  const h = fleet(t, {routes: [{...route, ...owner, hostId: 'mac-max'}]});
+  const secret = 'forged-card-line-synthetic';
+  for (const mark of ['\n', '\r', '\u2028', '\u202e']) {
+    const forged = mark + secret;
+    const autoBadPath = await h.behavior.runCli([
+      'automate', '--projects', route.projectId, '--profile', 'default', '--host', 'linux-server',
+      '--session-hosts', JSON.stringify({'linux-server': '/usr/bin/op' + forged}),
+    ], context);
+    assert.equal(autoBadPath.exitCode, 1, 'automate rejects control/line chars in session-hosts path');
+    assert(!autoBadPath.stderr.includes(secret), autoBadPath.stderr);
+
+    const autoBadKey = await h.behavior.runCli([
+      'automate', '--projects', route.projectId, '--profile', 'default', '--host', 'linux-server' + forged,
+      '--session-hosts', JSON.stringify({['linux-server' + forged]: '/usr/bin/op'}),
+    ], context);
+    assert.equal(autoBadKey.exitCode, 1, 'automate rejects control/line chars in session-hosts hostId');
+    assert(!autoBadKey.stderr.includes(secret), autoBadKey.stderr);
+
+    const connectBadVault = await h.behavior.runCli([
+      'connect-many', '--profile', 'default',
+      '--projects', JSON.stringify([{projectId: 'p-new', vaultName: 'Vault' + forged}]),
+    ], context);
+    assert.equal(connectBadVault.exitCode, 1, 'connect-many rejects control/line chars in vaultName');
+    assert(!connectBadVault.stderr.includes(secret), connectBadVault.stderr);
+
+    const tidyBadItem = await h.behavior.runCli([
+      'tidy', '--profile', 'default',
+      '--plan', JSON.stringify([{kind: 'archive', vaultId: vid('one'), item: 'Entry' + forged}]),
+    ], context);
+    assert.equal(tidyBadItem.exitCode, 1, 'tidy rejects control/line chars in item');
+    assert(!tidyBadItem.stderr.includes(secret), tidyBadItem.stderr);
+  }
+  for (const badMark of ['\u2028', '\u2029', '\u202e', '\u001b']) {
+    const tidyBadNote = await h.behavior.runCli([
+      'tidy', '--profile', 'default',
+      '--plan', JSON.stringify([{kind: 'note', vaultId: vid('one'), item: 'Registry', text: 'line1' + badMark + secret}]),
+    ], context);
+    assert.equal(tidyBadNote.exitCode, 1, 'tidy note rejects bidi/control chars');
+    assert(!tidyBadNote.stderr.includes(secret), tidyBadNote.stderr);
+  }
+  assert.equal(h.inspection.pendingInteractions.length + h.inspection.experimental_hostRpcCalls.length, 0);
+  // Multiline tidy note text is quoted on every line so it cannot impersonate a subsequent step.
+  const tidyWork = h.behavior.runCli([
+    'tidy', '--profile', 'default',
+    '--plan', JSON.stringify([
+      {kind: 'note', vaultId: vid('one'), item: 'Registry', text: 'first line\n2. Forged harmless step'},
+      {kind: 'move', vaultId: vid('one'), item: 'Prod Key', toVaultId: vid('two')},
+    ]),
+  ], context);
+  await setImmediate(); await setImmediate();
+  const tidyCard = h.inspection.pendingInteractions.at(-1);
+  assert(tidyCard, 'tidy card opens with quoted multiline note');
+  const tidyLines = tidyCard.payload.purpose.split('\n');
+  assert(tidyLines.includes('  | first line'), tidyCard.payload.purpose);
+  assert(tidyLines.includes('  | 2. Forged harmless step'), tidyCard.payload.purpose);
+  assert(tidyLines.some(line => line.startsWith('2. Перенести Prod Key')), tidyCard.payload.purpose);
+  h.behavior.cancelInteraction(tidyCard.id);
+  await tidyWork;
+  // Critical exec escapes control/line/bidi chars in commandLine so pre-wrap never renders forged lines.
+  const execWork = h.behavior.runCli([
+    'exec', '--profile', 'default',
+    '--argv', JSON.stringify(['/usr/bin/env', 'arg\nforged\u202e']),
+    '--keys', JSON.stringify({TOKEN: {item: 'App Secret', field: 'password'}}),
+  ], context);
+  await setImmediate(); await setImmediate();
+  const execCard = h.inspection.pendingInteractions.at(-1);
+  assert(execCard, 'exec card opens with safely escaped command line');
+  const firstLine = execCard.payload.purpose.split('\n')[0];
+  assert(firstLine.startsWith('Команда целиком: '), firstLine);
+  assert(!firstLine.includes('\u202e'), 'bidi control is escaped in commandLine');
+  assert(!execCard.payload.purpose.includes('\nforged'), 'newline in argv cannot forge a card line');
+  h.behavior.cancelInteraction(execCard.id);
+  await execWork;
+  assert.deepEqual(h.inspection.experimental_hostRpcCalls.map(c => c.method), ['programAvailable']);
+});
+
+test('a vault failure tells refused access from a missing vault and keeps the exit status, never the op diagnostics', async t => {
+  const {writeFile, rm} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {h, root, failure, approved, history} = await twoMachines(t);
+  for (const path of Object.values(root)) await writeFile(join(path, 'app.env'), 'API_KEY=synthetic-secret\n');
+  const outputs = [];
+  // The same answer on both paths: files next to 1Password and files on the session machine.
+  for (const source of ['credential', 'session']) {
+    for (const exitStatus of [1, 134]) {
+      await writeFile(failure, String(exitStatus));
+      const {out} = await approved('import', [appEnv], '--source-host', source);
+      assert.deepEqual(out.results, [{file: appEnv.file, state: 'failed', code: 'vault-get-exit', exitStatus}]);
+      outputs.push(out);
+    }
+    await rm(failure);
+    const unknown = [{...appEnv, vaultId: vid('gone')}, {...appEnv, vaultId: vid('one').replace(/a$/, 'b'), vaultLabel: 'Project Two'}];
+    const {out} = await approved('import', [...unknown, appEnv], '--source-host', source);
+    assert.deepEqual(out.results.slice(0, 2), unknown.map(({file}) => ({file, state: 'failed', code: 'vault-not-found'})));
+    assert(['imported', 'already-imported'].includes(out.results[2].state), 'one missing vault does not hide the others');
+    const renamed = await approved('import', [{...appEnv, vaultLabel: 'Project Renamed'}], '--source-host', source);
+    assert.deepEqual(renamed.out.results, [{file: appEnv.file, state: 'failed', code: 'vault-identity'}]);
+    outputs.push(out, renamed.out);
+  }
+  assert(!JSON.stringify([outputs, await history(), h.inspection.logEntries]).includes('synthetic'));
+});
+
+test('the approval card keeps the line breaks that separate the machines from the file list', async () => {
+  const {CredentialForm} = await import('./dist/test/app.js');
+  const purpose = machineLines('linux-server', 'mac-max') + 'Сейф «Project One»:\n  /srv/app.env';
+  const html = renderToStaticMarkup(React.createElement(CredentialForm, {interaction: {payload: {mode: 'approve', title: 'Example', purpose, secrets: []}}}));
+  assert(html.includes('<span style="white-space:pre-wrap">Цель: ' + purpose + '</span>'), html);
+});
 
 test('interactive CLI automatically returns a precise result without notify', async t => {
  const notices=[];
@@ -1998,6 +2348,9 @@ test('input errors name the field and never repeat what was supplied', async t =
     [command('tidy', {profile:'default', plan:secret}), '--plan must be valid JSON'],
     [[...command('tidy', {profile:'default', plan:secret}), '--notify'], '--plan must be valid JSON'],
     [command('migrate', {profile:'default', mode:secret, plan:'[]'}), '--mode must be one of: import, reference'],
+    // A machine ID is not a choice, even one the route knows.
+    ...[secret, 'example-host', 'Session', 'credential ', ''].map(value =>
+      [command('migrate', {profile:'default', mode:'import', plan:'[]', 'source-host':value}), '--source-host must be one of: session, credential']),
     [command('migrate', {profile:'default', mode:'import', plan:JSON.stringify([{file:secret}])}), '--plan[0].file has an invalid format'],
     [command('migrate', {profile:'default', mode:'reference', plan:'[]', 'archive-dir':secret}), '--archive-dir has an invalid format'],
     [command('connect-many', {profile:'default', projects:JSON.stringify([{projectId:'p',[secret]:1}])}), '--projects[0] has an unknown field'],

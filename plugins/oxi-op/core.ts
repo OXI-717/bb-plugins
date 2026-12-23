@@ -667,18 +667,25 @@ export async function withTempBytesFile<T>(bytes: Buffer, platform: NodeJS.Platf
 export function vaultStageError(stage: 'vault-get' | 'item-list', error: unknown): never {
     if (error instanceof CodedError && error.code === 'vault-identity') throw error;
     const prefix = stage.startsWith('vault-') ? stage : 'vault-' + stage;
-    if (error instanceof OpError) throw new CodedError(prefix + '-' + error.kind, 'Vault operation failed during ' + stage, error.kind);
+    const message = 'Vault operation failed during ' + stage;
+    if (error instanceof OpError) throw new CodedError(prefix + '-' + error.kind, message + (error.status === undefined ? '' : ' (process exit ' + error.status + ')'), error.kind);
     const existing = errorCode(error);
-    if (existing) throw new CodedError(existing.startsWith('vault-') ? existing : prefix + '-' + existing, 'Vault operation failed during ' + stage);
-    throw new CodedError(prefix + '-failed', 'Vault operation failed during ' + stage);
+    if (existing) throw new CodedError(existing.startsWith('vault-') ? existing : prefix + '-' + existing, message);
+    throw new CodedError(prefix + '-failed', message);
 }
 export async function prepareMigrationVault(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, vaultLabel: string, signal?: AbortSignal) {
     const op = async (args: string[]) => run('op', args, env, undefined, signal);
-    let vault: {id?: unknown; name?: unknown};
+    // `op` ends the same way for a dismissed prompt, a locked app, a lost connection and an unknown
+    // vault ID, and a second command would prompt again right after a refusal. One uncached list
+    // separates them: it fails without access, and a readable list without the ID means a wrong plan.
+    let vaults: ({id?: unknown; name?: unknown} | null)[];
     try {
-        vault = opJson(await op(['vault', 'get', vaultId, '--format=json', '--cache=false']));
+        vaults = opJson(await op(['vault', 'list', '--format=json', '--cache=false']));
+        if (!Array.isArray(vaults)) throw new OpError('invalid-json');
     } catch (error) {vaultStageError('vault-get', error);}
-    if (vault.id !== vaultId || vault.name !== vaultLabel) throw new CodedError('vault-identity', 'The target vault name differs from the one shown on the card');
+    const vault = vaults.find(x => x?.id === vaultId);
+    if (!vault) throw new CodedError('vault-not-found', 'This 1Password account does not list the target vault');
+    if (vault.name !== vaultLabel) throw new CodedError('vault-identity', 'The target vault name differs from the one shown on the card');
     let rawItems: unknown;
     try {
         rawItems = opJson((await op(['item', 'list', '--vault', vaultId, '--format=json', '--cache=false'])).trim() || '[]');
@@ -688,7 +695,8 @@ export async function prepareMigrationVault(run: Runner, env: NodeJS.ProcessEnv,
     return {items};
 }
 export async function readBoundedRegularFile(file: string, maxBytes: number): Promise<Buffer> {
-    const flags = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+    // O_NONBLOCK: a pipe opens at once and is refused below, instead of blocking a file thread until someone writes to it.
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
     let handle;
     try {handle = await open(file, flags);}
     catch (error) {
@@ -849,7 +857,7 @@ export async function importFiles(run: Runner, env: NodeJS.ProcessEnv, vaultId: 
     }
     for (const entry of entries) {
         try {
-            const bytes = await readFile(entry.file);
+            const bytes = await readBoundedRegularFile(entry.file, migrationMaxBytes(entry.kind));
             const matches = items.filter(x => x.title === entry.title);
             if (matches.length > 1) {results.push({file: entry.file, title: entry.title, kind: entry.kind, state: 'failed', code: 'duplicate-titles'}); continue;}
             const result = await importSingleBytes(op, vaultId, entry, bytes, matches[0]?.id, platform);
@@ -921,6 +929,22 @@ export async function moveNoClobber(source: string, target: string, bytes: Buffe
     catch (error) {await unlink(target).catch(() => {}); throw error;}
     return copied;
 }
+// The file to rewrite, read once under the same guards wherever 1Password runs. It may change while
+// 1Password is consulted: `unchanged` lets the caller act only on the exact snapshot checked.
+async function migrationSnapshot({file, kind}: {file: string; kind: 'env' | 'document'}) {
+    const info = await lstat(file);
+    if (info.isSymbolicLink()) throw new CodedError('symlink', 'Symbolic links are not rewritten; clean the target file instead');
+    if (!info.isFile()) throw new CodedError('not-a-file', 'Not a regular file');
+    if (info.nlink > 1) throw new CodedError('hard-link', 'Hard-linked files are not rewritten');
+    const read = () => readBoundedRegularFile(file, migrationMaxBytes(kind));
+    const bytes = await read();
+    const unchanged = async () => {
+        const now = await lstat(file);
+        if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || !sameDigest(sha(await read()), sha(bytes)))
+            throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
+    };
+    return {info, bytes, unchanged};
+}
 export async function applyMigrationReference(
     entry: {file: string; kind: 'env' | 'document'},
     vaultId: string,
@@ -931,17 +955,7 @@ export async function applyMigrationReference(
 ): Promise<{file: string; state: 'referenced' | 'moved' | 'skipped' | 'failed'; code?: string; keys?: number; movedTo?: string}> {
     try {
         if (!HEX64_RE.test(nonce)) throw new CodedError('invalid-nonce', 'Invalid verification nonce');
-        const info = await lstat(entry.file);
-        if (info.isSymbolicLink()) throw new CodedError('symlink', 'Symbolic links are not rewritten; clean the target file instead');
-        if (!info.isFile()) throw new CodedError('not-a-file', 'Not a regular file');
-        if (info.nlink > 1) throw new CodedError('hard-link', 'Hard-linked files are not rewritten');
-        if (info.size > migrationMaxBytes(entry.kind)) throw new CodedError('file-too-large', 'File exceeds migration size limit');
-        const bytes = await readBoundedRegularFile(entry.file, migrationMaxBytes(entry.kind));
-        const unchanged = async () => {
-            const now = await lstat(entry.file);
-            if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || !sameDigest(sha(await readFile(entry.file)), sha(bytes)))
-                throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
-        };
+        const {info, bytes, unchanged} = await migrationSnapshot(entry);
         if (target.category === 'DOCUMENT') {
             if (entry.kind !== 'document') return {file: entry.file, state: 'skipped', code: 'kept-as-document'};
             if (!archiveDir) return {file: entry.file, state: 'skipped', code: 'no-archive-dir'};
@@ -992,17 +1006,7 @@ export async function replaceWithReferences(run: Runner, env: NodeJS.ProcessEnv,
     const results: {file: string; state: 'referenced' | 'moved' | 'skipped' | 'failed'; code?: string; keys?: number; movedTo?: string}[] = [];
     for (const entry of entries) {
         try {
-            const info = await lstat(entry.file);
-            if (info.isSymbolicLink()) throw new CodedError('symlink', 'Symbolic links are not rewritten; clean the target file instead');
-            if (!info.isFile()) throw new CodedError('not-a-file', 'Not a regular file');
-            if (info.nlink > 1) throw new CodedError('hard-link', 'Hard-linked files are not rewritten');
-            const bytes = await readFile(entry.file);
-            // The file may change while 1Password is consulted; act only on the exact snapshot checked.
-            const unchanged = async () => {
-                const now = await lstat(entry.file);
-                if (now.ino !== info.ino || now.dev !== info.dev || now.size !== info.size || now.mtimeMs !== info.mtimeMs || !sameDigest(sha(await readFile(entry.file)), sha(bytes)))
-                    throw new CodedError('changed-during-run', 'The file changed during the run; nothing was changed');
-            };
+            const {info, bytes, unchanged} = await migrationSnapshot(entry);
             const stored = opJson(await op(['item', 'get', entry.itemId, '--vault', vaultId, '--reveal', '--format=json', '--cache=false']));
             if (stored.category === 'DOCUMENT') {
                 if (entry.kind !== 'document') {results.push({file: entry.file, state: 'skipped', code: 'kept-as-document'}); continue;}

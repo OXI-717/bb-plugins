@@ -993,7 +993,7 @@ test('prepareMigrationVault disables op cache and distinguishes vault-get, item-
   const vaultId = 'a'.repeat(26);
   const okRun = async (_b, args) => {
     seen.push(args);
-    if (args[0] === 'vault' && args[1] === 'get') return JSON.stringify({id: vaultId, name: 'Demo Vault'});
+    if (args[0] === 'vault' && args[1] === 'list') return JSON.stringify([{id: 'b'.repeat(26), name: 'Demo Vault'}, {id: vaultId, name: 'Demo Vault'}]);
     if (args[0] === 'item' && args[1] === 'list') return JSON.stringify([{id: 'item-1', title: 'App env'}]);
     throw new Error('unexpected');
   };
@@ -1011,11 +1011,86 @@ test('prepareMigrationVault disables op cache and distinguishes vault-get, item-
   );
   await assert.rejects(
     prepareMigrationVault(async (_b, args) => {
-      if (args[0] === 'vault') return JSON.stringify({id: vaultId, name: 'Demo Vault'});
+      if (args[0] === 'vault') return JSON.stringify([{id: vaultId, name: 'Demo Vault'}]);
       throw new OpError('timeout');
     }, {}, vaultId, 'Demo Vault'),
     e => e.code === 'vault-item-list-timeout' && e.reason === 'timeout',
   );
+});
+
+test('vault preparation tells refused access from a missing vault and asks 1Password only once', async () => {
+  const vaultId = 'a'.repeat(26);
+  const other = {id: 'b'.repeat(26), name: 'Demo Vault'};
+  const attempt = async reply => {
+    const commands = [];
+    const run = async (_b, args) => {commands.push(args.slice(0, 2).join(' ')); return reply();};
+    const error = await prepareMigrationVault(run, {}, vaultId, 'Demo Vault').then(() => assert.fail('expected a refusal'), e => e);
+    return {error, commands};
+  };
+  // `op` ends the same way for a dismissed prompt, a locked app and a lost connection. A second
+  // command would open another prompt right after a refusal.
+  for (const status of [1, 134]) {
+    const {error, commands} = await attempt(() => {throw new OpError('exit', status);});
+    assert.deepEqual([error.code, error.reason, commands.length], ['vault-get-exit', 'exit', 1]);
+    assert(error.message.includes('(process exit ' + status + ')'), error.message);
+  }
+  // The list is readable, so access works and the plan names a vault this account does not have.
+  for (const list of [[], [other], [null, 7, {name: 'Demo Vault'}]]) {
+    const {error, commands} = await attempt(() => JSON.stringify(list));
+    assert.deepEqual([error.code, commands.length], ['vault-not-found', 1]);
+  }
+  const renamed = await attempt(() => JSON.stringify([other, {id: vaultId, name: 'Renamed'}]));
+  assert.deepEqual([renamed.error.code, renamed.commands.length], ['vault-identity', 1]);
+  // An unreadable answer proves nothing about the vault.
+  for (const output of ['', 'synthetic-canary', 'null', JSON.stringify({id: vaultId, name: 'Demo Vault'})]) {
+    const {error, commands} = await attempt(() => output);
+    assert.deepEqual([error.code, commands.length], ['vault-get-invalid-json', 1], output);
+    assert(!error.message.includes('synthetic'));
+  }
+});
+
+test('same-host migration opens files with the guards of the cross-host path', async t => {
+  const {mkdir, readFile, symlink, truncate} = await import('node:fs/promises');
+  const {closeSync, constants, openSync} = await import('node:fs');
+  const {execFileSync} = await import('node:child_process');
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-guards-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const at = name => join(dir, name);
+  await writeFile(at('real.env'), 'A=synthetic-a\n');
+  await symlink(at('real.env'), at('link.env'));
+  await mkdir(at('folder.env'));
+  // Sparse files: far beyond the limit, and beyond what one plain read can return.
+  for (const name of ['huge.env', 'huge.key']) {await writeFile(at(name), ''); await truncate(at(name), 3 * 1024 ** 3);}
+  const refusals = {'link.env': 'symlink', 'folder.env': 'not-a-file', 'huge.env': 'file-too-large', 'huge.key': 'file-too-large'};
+  const entry = name => ({file: at(name), title: name, kind: name.endsWith('.key') ? 'document' : 'env'});
+  const noOp = async (_b, args) => {throw new Error('unexpected op ' + args.slice(0, 2).join(' '));};
+
+  const imported = await importFiles(noOp, {}, 'vault-1', Object.keys(refusals).map(entry), undefined, 'linux', []);
+  assert.deepEqual(imported.results.map(r => [r.title, r.state, r.code]), Object.entries(refusals).map(([name, code]) => [name, 'failed', code]));
+  const referenced = await replaceWithReferences(noOp, {}, 'vault-1', Object.keys(refusals).map(name => ({...entry(name), itemId: 'item-1'})), undefined, at('archive'));
+  assert.deepEqual(referenced.results.map(r => [r.state, r.code]), Object.values(refusals).map(code => ['failed', code]));
+  assert.equal(await readFile(at('real.env'), 'utf8'), 'A=synthetic-a\n');
+
+  // The limit itself is accepted; one byte more is refused before 1Password is consulted.
+  const line = size => 'A=' + 'x'.repeat(size - 3) + '\n';
+  await writeFile(at('limit.env'), line(MIGRATION_ENV_MAX_BYTES));
+  await writeFile(at('over.env'), line(MIGRATION_ENV_MAX_BYTES + 1));
+  const v = fakeVault();
+  const [limit] = (await importFiles(v.run, {}, 'vault-1', [entry('limit.env')], undefined, 'linux')).results;
+  assert.equal(limit.state, 'imported');
+  assert.equal((await replaceWithReferences(v.run, {}, 'vault-1', [{...entry('limit.env'), itemId: limit.itemId}])).results[0].state, 'referenced');
+  assert.equal((await replaceWithReferences(noOp, {}, 'vault-1', [{...entry('over.env'), itemId: limit.itemId}])).results[0].code, 'file-too-large');
+  assert.equal(await readFile(at('over.env'), 'utf8'), line(MIGRATION_ENV_MAX_BYTES + 1));
+
+  // Opening a pipe nobody writes to would block a file thread of the host process for good.
+  execFileSync('mkfifo', [at('pipe.env')]);
+  let released = false;
+  const release = setTimeout(() => {released = true; closeSync(openSync(at('pipe.env'), constants.O_RDWR | constants.O_NONBLOCK));}, 2000);
+  t.after(() => clearTimeout(release));
+  const [pipe] = (await importFiles(noOp, {}, 'vault-1', [entry('pipe.env')], undefined, 'linux', [])).results;
+  assert.deepEqual([pipe.code, released], ['not-a-file', false]);
+  await assert.rejects(readMigrationFile(at('pipe.env'), 'env', MIGRATION_ENV_MAX_BYTES), e => e.code === 'not-a-file');
+  assert.equal(released, false);
 });
 
 test('cross-host migration helpers enforce size limits, symlink/checksum guards, 0700/0600 cleanup, and zero-plaintext HMAC reference mode', async () => {
