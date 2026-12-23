@@ -168,6 +168,14 @@ sessions, never blindly repeats uncertain sends, and releases only its own hold.
 Queued messages carry the finite deadline; core re-attempts after expiry without
 a daemon, cron or watchdog. Stopped sessions without queued work need explicit
 recovery. Lease state survives plugin restart and expiry is checked at startup.
+A short BB stall aborts neither the natural BB-turn drain nor the rollback. Drain checks and
+the owner-scoped hold release repeat after a lost or unavailable transport, at
+most five times with 1, 2, 4 and 5 second waits, and no new attempt starts later
+than 30 seconds after the first failure. Refusals, a missing, foreign or expiring
+hold, an unconfirmed native stop and cancellation are never retried. Acquiring a
+hold, stopping sessions and updating the plugin are never repeated. If a release
+still fails, the other hold is released anyway, and the receipt keeps the operation
+identity with `releaseFailures` for `--resume-sessions`.
 No recovery is promised while BB is not running. No prompts or credentials in receipts.
 
 

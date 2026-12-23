@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import sys
+import urllib.error
 from unittest.mock import patch
 
 UPDATER_DIR = Path(__file__).resolve().parents[1] / 'plugins/account-pool-balanced/scripts'
@@ -673,6 +674,94 @@ class UpdateWaitTests(unittest.TestCase):
                 u.wait_idle(messages.append, include_native=True, progress=gate)
         self.assertEqual(gate.progress['transportBusy'], True)
         self.assertEqual(gate.progress['modelRequests'], 1)
+
+
+class TransientClassificationTests(unittest.TestCase):
+    """Texts printed by the BB CLI against a synthetic failing server."""
+    transport = [
+        'bb did not respond at http://127.0.0.1:38886 after 3 attempts (last window 4000ms) \u2014 it may be busy.\n',
+        'bb is not running at http://127.0.0.1:38886 \u2014 open the bb app, then re-run this command.\n',
+        'fetch failed\n', 'Error: fetch failed\n', 'Error: BB request timed out after 30 seconds.\n',
+        'Error: Cannot connect to BB server. Ensure it is running and BB_SERVER_URL is correct.\n',
+    ] + [f'Unexpected response from the plugin CLI endpoint (HTTP {code})\n' for code in (429, 502, 503, 504)]
+    refusals = [
+        '', 'Cannot release another operation pause\n', 'Another maintenance operation owns the pause\n',
+        "error: unknown command 'pool-maintenance'\n", 'Management authorization required\n',
+        'Cannot reach bb at http://127.0.0.1:38886: EPERM \u2014 the connection was blocked.\n',
+        'Release refused: an earlier fetch failed\n', 'Refused while bb is not running at full capacity\n',
+    ] + [f'Unexpected response from the plugin CLI endpoint (HTTP {code})\n' for code in (200, 400, 401, 403, 404, 500)]
+
+    def failures(self, stderr):
+        """The same CLI failure through all three ways a pool command can run."""
+        failed = subprocess.CompletedProcess([], 1, '', stderr)
+        with tempfile.TemporaryDirectory() as temp, patch.object(u.subprocess, 'run', return_value=failed):
+            grant = Path(temp) / 'grant.json'
+            grant.write_text('{"token":"fixture-token"}')
+            grant.chmod(0o600)
+            def granted():
+                with patch.object(u, 'MANAGEMENT_GRANT_FILE', grant):
+                    u.bb('pool', 'maintenance', 'status')
+            for call in (lambda: u.run('bb', 'pool'), lambda: u.execute_pool(('status',), 'fixture-token'), granted):
+                with self.assertRaises(u.UpgradeError) as error:
+                    call()
+                yield error.exception
+
+    def test_only_transport_failures_are_transient_on_every_command_path(self):
+        from pool_session_pause import transient_error
+        for expected, texts in ((True, self.transport), (False, self.refusals)):
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertEqual([transient_error(e) for e in self.failures(text)], [expected] * 3)
+
+    def test_private_failures_expose_no_provider_output(self):
+        for index, error in enumerate(self.failures('fetch failed\nsensitive-error')):
+            self.assertNotIn('sensitive-error', str(error))
+            if index:
+                self.assertIsNone(error.detail)
+
+    def test_management_rpc_separates_transport_from_refusal(self):
+        from pool_session_pause import transient_error
+        def http(code):
+            error = urllib.error.HTTPError('http://127.0.0.1', code, 'synthetic', {}, None)
+            error.close()
+            return error
+        cases = [(urllib.error.URLError(ConnectionRefusedError()), True), (TimeoutError(), True),
+                 (http(503), True), (http(429), True), (http(401), False), (http(403), False), (http(500), False),
+                 (io.StringIO('{"ok":true,'), True), (io.StringIO('{"ok":false}'), False),
+                 (io.StringIO('[]'), False)]
+        for outcome, expected in cases:
+            with self.subTest(outcome=str(outcome)), patch.dict(os.environ, {'BB_SERVER_URL': 'http://127.0.0.1'}), \
+                    patch.object(u.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = [outcome]
+                with self.assertRaises(u.UpgradeError) as error:
+                    u.management_rpc('management.unlock', {})
+                self.assertEqual(transient_error(error.exception), expected)
+
+    def test_operator_key_release_recovers_with_a_fresh_grant(self):
+        from pool_session_pause import SessionPause
+        with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+            key = Path(temp) / 'operator.env'
+            key.write_text('POOL_MANAGEMENT_KEY=' + 'K' * 43)
+            key.chmod(0o600)
+            pause = SessionPause(Path(temp) / 'sessions.json', u.bb, lambda _: None, sleep=lambda _: None)
+            pause.state['modelAdmission'] = 'held'
+            held = {'schemaVersion': 1, 'scope': 'all-model-clients', 'transportInFlight': 0,
+                    'lease': {'owner': pause.state['operationId']}}
+            replies = [(1, 'fetch failed\n'), (0, held), (1, 'bb did not respond at x'), (0, held),
+                       (0, {**held, 'lease': None})]
+            commands = []
+            def command(argv, **kwargs):
+                commands.append(json.loads(kwargs['input'])['argv'][1])
+                code, value = replies.pop(0)
+                return subprocess.CompletedProcess(argv, code, json.dumps(value), value if code else '')
+            stack.enter_context(patch.object(u, 'MANAGEMENT_KEY_FILE', key))
+            stack.enter_context(patch.object(u.subprocess, 'run', side_effect=command))
+            rpc = stack.enter_context(patch.object(u, 'management_rpc', return_value={'token': 'fixture-token'}))
+            with u.grant_batch():
+                pause.release_model_hold()
+            self.assertEqual(commands, ['status', 'status', 'release', 'status', 'release'])
+            self.assertEqual([c.args[0] for c in rpc.call_args_list], ['management.unlock', 'management.lock'] * 3)
+            self.assertEqual(pause.state['modelAdmission'], 'released')
 
 
 if __name__ == '__main__':

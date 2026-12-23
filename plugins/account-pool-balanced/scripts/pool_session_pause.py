@@ -1,16 +1,55 @@
 """Durable stop/update/continue orchestration through supported BB commands."""
+import http.client
 import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import time
 import uuid
+import urllib.error
 import urllib.parse
 import urllib.request
 
 
 MAX_RESUME_ATTEMPTS = 2
 RESUME_OBSERVATIONS = 4
+RETRY_DELAYS = (1, 2, 4, 5)  # Five attempts; the waits alone outlast a 10-second stall.
+RETRY_WINDOW = 30  # No new attempt this long after the first failure, however slow the calls are.
+TRANSIENT_HTTP = (429, 502, 503, 504)
+
+
+def transient_error(error):
+    """True only for a lost or unavailable transport. Refusals and failed guards are final."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP
+    if isinstance(error, urllib.error.URLError):
+        error = error.reason
+    return getattr(error, 'transient', False) is True or isinstance(error, (
+        ConnectionError, TimeoutError, subprocess.TimeoutExpired,
+        json.JSONDecodeError, http.client.IncompleteRead))
+
+
+class RetryBudget:
+    """Bounds consecutive transient failures of commands that are safe to repeat."""
+    def __init__(self, clock):
+        self.clock = clock
+        self.reset()
+
+    def reset(self):
+        self.failures = 0
+        self.since = None
+
+    def delay(self, error):
+        """Seconds to wait before another attempt, or None when the error is final."""
+        self.failures += 1
+        now = self.clock()
+        if self.since is None:
+            self.since = now
+        if (not transient_error(error) or self.failures > len(RETRY_DELAYS)
+                or now - self.since >= RETRY_WINDOW):
+            return None
+        return RETRY_DELAYS[self.failures - 1]
 
 
 def local_threads(suffix):
@@ -46,6 +85,9 @@ class SessionPause:
         self.say = say
         self.clock = clock
         self.sleep = sleep or time.sleep
+        # Callers may make self.sleep cancellable. Rollback runs after a cancel
+        # and must still wait out a stall, so its backoff never uses that hook.
+        self.cleanup_sleep = self.sleep
         self.running = running or running_threads
         self.state = {'schemaVersion': 1, 'operationId': str(uuid.uuid4()),
                       'phase': 'snapshot', 'sessions': []}
@@ -87,17 +129,41 @@ class SessionPause:
         self.save()
 
     def release_hold(self):
-        if 'admission' not in self.state:
+        self.release_owned('admission', ('pool-maintenance',), 'all-hosts-all-projects')
+
+    def release_owned(self, key, command, scope):
+        """Release only this operation's hold. Status and an owner-scoped release are repeatable."""
+        if key not in self.state:
             return
-        value = self.bb('pool-maintenance', 'status')
-        lease = value.get('lease')
-        if lease is not None and lease.get('owner') == self.state['operationId']:
-            result = self.bb('pool-maintenance', 'release', '--owner', self.state['operationId'])
-            if result.get('lease', False) is not None:
-                raise RuntimeError('Dispatch release unconfirmed')
-            self.state['admission'] = 'released'
-        else:
-            self.state['admission'] = 'not-owned-or-expired'
+        owner = self.state['operationId']
+        budget = RetryBudget(self.clock)
+        while True:
+            try:
+                lease = maintenance_lease(self.bb(*command, 'status'), scope)
+                # An unanswered acquire may still be in the server's write queue, where
+                # status cannot see it. A release is ordered after it in that queue.
+                pending = lease is None and self.state[key] == 'acquire-intent'
+                if pending or (lease is not None and lease['owner'] == owner):
+                    result = self.bb(*command, 'release', '--owner', owner)
+                    if maintenance_lease(result, scope) is not None:
+                        raise RuntimeError('Maintenance release unconfirmed')
+                break
+            except Exception as error:
+                delay = budget.delay(error)
+                if delay is None:
+                    self.state.setdefault('releaseFailures', {})[key] = {
+                        'attempts': budget.failures, 'error': f'{type(error).__name__}: {error}'}
+                    self.save()
+                    self.say(f'{" ".join(command)}: hold release failed after {budget.failures} attempt(s). '
+                             f'Recover with --resume-sessions {self.path}')
+                    raise
+            self.cleanup_sleep(delay)
+        # Confirmed by the server: this operation no longer holds anything here.
+        self.state[key] = 'released'
+        failures = self.state.get('releaseFailures', {})
+        failures.pop(key, None)
+        if not failures:
+            self.state.pop('releaseFailures', None)
         self.save()
 
     def acquire_model_hold(self, action='acquire'):
@@ -116,18 +182,7 @@ class SessionPause:
         verify_model_hold(value, self.state['operationId'])
 
     def release_model_hold(self):
-        if 'modelAdmission' not in self.state:
-            return
-        value = self.bb('pool', 'maintenance', 'status')
-        lease = value.get('lease')
-        if lease is not None and lease.get('owner') == self.state['operationId']:
-            result = self.bb('pool', 'maintenance', 'release', '--owner', self.state['operationId'])
-            if result.get('lease', False) is not None:
-                raise RuntimeError('Model release unconfirmed')
-            self.state['modelAdmission'] = 'released'
-        else:
-            self.state['modelAdmission'] = 'not-owned-or-expired'
-        self.save()
+        self.release_owned('modelAdmission', ('pool', 'maintenance'), 'all-model-clients')
 
     def drain(self, idle, deadline_seconds=600, *, deadline=None):
         """Hold dispatch, wait for natural completion; never stop or continue turns."""
@@ -138,10 +193,25 @@ class SessionPause:
             deadline = self.clock() + deadline_seconds
         next_report = self.clock()
         stable = 0
+        budget = RetryBudget(self.clock)
+        failure = None
         while self.clock() < deadline:
-            verify_hold(self.bb('pool-maintenance', 'status'), self.state['operationId'])
-            rows = self.running()
-            native_idle = idle(rows)  # uncertain stops must surface even during a BB turn
+            try:
+                # Reads only, so a failed poll can be repeated. Every repeat checks the hold again.
+                verify_hold(self.bb('pool-maintenance', 'status'), self.state['operationId'])
+                rows = self.running()
+                native_idle = idle(rows)  # uncertain stops must surface even during a BB turn
+            except Exception as error:
+                delay = budget.delay(error)
+                if delay is None:
+                    raise
+                failure = error
+                stable = 0
+                self.say(f'BB did not answer a drain check ({type(error).__name__}); retrying.')
+                self.sleep(max(0, min(delay, deadline - self.clock())))
+                continue
+            budget.reset()
+            failure = None
             stable = stable + 1 if not rows and native_idle else 0
             now = self.clock()
             if now >= deadline:
@@ -154,7 +224,7 @@ class SessionPause:
                 self.say(f'Waiting for existing work and warm runtimes to finish ({len(rows)} running BB sessions).')
                 next_report = now + 60
             self.sleep(min(3, deadline - now))
-        raise RuntimeError('Natural session drain expired; no sessions interrupted, nothing updated')
+        raise RuntimeError('Natural session drain expired; no sessions interrupted, nothing updated') from failure
 
     def warm_status(self, legacy):
         if not legacy:
@@ -406,6 +476,15 @@ class SessionPause:
                 self.resume()
             finally:
                 self.release_hold()
+
+
+def maintenance_lease(value, scope):
+    """The current lease or None. Anything but a well-formed answer proves nothing."""
+    lease = value.get('lease', False) if isinstance(value, dict) else False
+    if (lease is False or value.get('schemaVersion') != 1 or value.get('scope') != scope
+            or (lease is not None and not (isinstance(lease, dict) and isinstance(lease.get('owner'), str)))):
+        raise RuntimeError('Invalid maintenance status; hold release unconfirmed')
+    return lease
 
 
 def verify_hold(value, owner, now=None, *, minimum_ms=900_000):

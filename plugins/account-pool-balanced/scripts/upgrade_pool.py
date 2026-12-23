@@ -30,9 +30,21 @@ GRANT_BATCH = None
 
 
 class UpgradeError(Exception):
-    def __init__(self, message, detail=None):
+    def __init__(self, message, detail=None, *, transient=False):
         super().__init__(message)
         self.detail = detail
+        self.transient = transient
+
+
+# Only the BB CLI's own transport reports, never the text of a command's refusal.
+CLI_TRANSPORT_FAILURE = re.compile(
+    r'^(?:Error: )?(?:bb did not respond at |bb is not running at |fetch failed$'
+    r'|BB request timed out after |Cannot connect to BB server\.'
+    r'|Unexpected response from the plugin CLI endpoint \(HTTP (?:429|502|503|504)\)$)', re.MULTILINE)
+
+
+def cli_unavailable(stderr):
+    return bool(CLI_TRANSPORT_FAILURE.search(stderr or ''))
 
 
 def version(value):
@@ -78,7 +90,8 @@ def run(*args, timeout=60):
     result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         # Never echo provider output or account data into a shared terminal.
-        raise UpgradeError(f'{args[0]} {args[1]} failed (exit {result.returncode})', result.stderr[-16000:])
+        raise UpgradeError(f'{args[0]} {args[1]} failed (exit {result.returncode})', result.stderr[-16000:],
+                           transient=cli_unavailable(result.stderr))
     return result.stdout
 
 
@@ -97,7 +110,8 @@ def bb(*args):
                                 input=json.dumps({'token': token, 'argv': [*args[1:], '--json']}),
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
-            raise UpgradeError('Operator-authorized pool command failed; no fallback')
+            raise UpgradeError('Operator-authorized pool command failed; no fallback',
+                               transient=cli_unavailable(result.stderr))
         return json.loads(result.stdout)
     if args and args[0] == 'pool' and MANAGEMENT_KEY_FILE is not None and (
             os.environ.get('BB_POOL_UPDATE_ID') or MANAGEMENT_KEY_FILE.exists()):
@@ -120,8 +134,9 @@ def management_rpc(method, payload):
         if result.get('ok') is not True:
             raise UpgradeError('Private management request refused')
         return result['result']
-    except Exception:
-        raise UpgradeError('Private management request unavailable') from None
+    except Exception as error:
+        from pool_session_pause import transient_error
+        raise UpgradeError('Private management request unavailable', transient=transient_error(error)) from None
 
 
 def revoke_batch():
@@ -185,7 +200,7 @@ def execute_pool(args, token):
                             input=json.dumps({'token': token, 'argv': [*args, '--json']}),
                             capture_output=True, text=True, timeout=60)
     if result.returncode:
-        raise UpgradeError('Authorized pool command failed')
+        raise UpgradeError('Authorized pool command failed', transient=cli_unavailable(result.stderr))
     return json.loads(result.stdout)
 
 
@@ -813,6 +828,11 @@ def main():
                                 pause.acquire_model_hold('acquire-upgrade')
                                 args.progress.check()
                                 result = perform(args, data, output, say)
+                            except (Exception, KeyboardInterrupt) as refusal:
+                                # A failing release below would replace this as the reported error.
+                                if not isinstance(refusal, WaitCancelled):
+                                    say('Update failed before recovery: ' + str(refusal))
+                                raise
                             finally:
                                 try:
                                     args.progress.close()
