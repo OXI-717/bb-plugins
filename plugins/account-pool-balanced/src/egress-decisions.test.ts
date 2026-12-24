@@ -314,6 +314,19 @@ it('forgets the conversations of a revoked client wherever they are saved, and t
   for (const key of [...others, archived[1]!, thread('pin-0')]) expect(await exitOf(current, key)).toBe(1);
 });
 
+it('saves nothing again for a revoked client when a block ends later', async () => {
+  const f = await fixture({ capacity: 0 }), keys = [issued('one', 'served'), issued('two', 'served')];
+  f.fill(4_096, 0);
+  for (const key of keys) f.observe(key, b);
+  const egress = await f.open();
+  expect(egress.snapshot().assignmentBlocked).toBe(true);
+  await egress.forgetClient('external_one');
+  f.resize(egress, 65_536);
+  await egress.bind(a, v2);
+  expect(egress.snapshot().assignmentBlocked).toBe(false);
+  expect(keys.map(key => egress.quotaRouteMatches(key, b, b))).toEqual([false, true]);
+});
+
 it('gives a client that was revoked and issued again under the same name no route from before', async () => {
   const f = await fixture(), key = issued('one', 'kept');
   f.fill(0, 0);

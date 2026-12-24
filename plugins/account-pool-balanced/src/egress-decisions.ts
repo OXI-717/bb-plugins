@@ -186,8 +186,13 @@ export class EgressDecisions {
     this.db.prepare('DELETE FROM pool_egress_decision WHERE account_id = ?').run(accountId);
   }
 
+  /** Its observations go too, or the end of a block would save its conversations again. */
   removeClient(clientId: string): void {
-    this.db.prepare('DELETE FROM pool_egress_decision WHERE client_id = ?').run(clientId);
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM pool_egress_decision WHERE client_id = ?').run(clientId);
+      const forget = this.db.prepare('DELETE FROM pool_observation WHERE affinity_key = ?');
+      for (const { key } of this.observations()) if (conversationScope(key)?.clientId === clientId) forget.run(key);
+    })();
   }
 
   /** How many saved conversations still use each profile version. */
