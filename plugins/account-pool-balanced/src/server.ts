@@ -11,7 +11,6 @@ import {GROK_HOME_TIMEOUT_MS,grokHomeCache} from './grok-home-cache.js';
 import {policyThresholds} from './account-policy.js';
 import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
-import {ManagementAccess} from './management-access.js';
 import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
 import {PoolUpdate} from './pool-update.js';
@@ -215,9 +214,6 @@ export function createAccountPoolPlugin(
     await accounts.initialize();
     const now = options.now ?? Date.now;
     const monitorCodexResets = process.env.BB_POOL_CODEX_RESET_MONITOR === "1";
-    const management = new ManagementAccess(path.join(secretDir, 'management'), now);
-    await management.initialize().catch(() => bb.log.warn('Management access is unavailable; account administration remains locked.'));
-    bb.onDispose(() => management.close());
     let maintenanceActivity=()=>0;
     const maintenance = new PoolMaintenance(value=>bb.storage.kv.set('model-maintenance-v1',value),now,()=>maintenanceActivity());
     await maintenance.initialize(await bb.storage.kv.get('model-maintenance-v1'));
@@ -827,7 +823,7 @@ export function createAccountPoolPlugin(
         return scopedReadiness(rows,await telemetry.snapshot(projectId));
       },
     };
-    registerManagementRpc(bb, management,
+    registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
         const empty = { account: null, lastUsedAt: null };
@@ -860,11 +856,11 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote,()=>codexResetMonitor.snapshot(),subscription),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb, management,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
+    registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);

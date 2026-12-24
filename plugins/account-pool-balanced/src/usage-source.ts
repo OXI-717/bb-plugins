@@ -1,5 +1,5 @@
 import { type BbPluginApi } from "@get-bb/plugin-sdk";
-import { PoolManagementLocked } from './management-access.js';
+import { PoolManagementLocked } from './management-denied.js';
 import type { AccountSummary, PoolProvider } from "./contracts.js";
 import type { NativeQuota } from './native-quota.js';
 import type { AccountPoolHub } from "./hub.js";

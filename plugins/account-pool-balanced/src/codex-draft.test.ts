@@ -6,7 +6,7 @@ import path from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexLoginPollSchema, codexLoginStartSchema, type AccountSummary } from "./contracts.js";
-import { createAccountPoolPlugin } from "./management-test-fixture.js";
+import { createAccountPoolPlugin } from "./server.js";
 import { AccountStore } from "./store.js";
 import { vpnProof } from "./vpn-test-fixture.js";
 
@@ -119,7 +119,9 @@ describe("Codex account added before sign-in", () => {
     await expect(f.store.readSecret(draft.id)).rejects.toThrow();
     await expect(f.behavior.callRpc("account.enable", { id: draft.id })).rejects.toThrow("вход");
     expect(await f.find(draft.id)).toMatchObject({ draft: true, enabled: false });
-    const readiness = await f.behavior.callRpc("readiness.get", { projectId: "project-one" }) as Array<{ provider: string; reason: string }>;
+    const result = await f.behavior.runCli(["readiness", "--project", "project-one", "--json"]);
+    expect(result.exitCode).toBe(0);
+    const readiness = JSON.parse(result.stdout) as Array<{ provider: string; reason: string }>;
     expect(readiness.find(item => item.provider === "codex")?.reason).toBe("no-enabled-account");
     expect(f.auth.hits).toEqual([]);
     const egressBefore = JSON.stringify(await f.behavior.callRpc("egress.status", null));

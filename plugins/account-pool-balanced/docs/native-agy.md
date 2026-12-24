@@ -328,8 +328,8 @@ and a bounded view of its own lease phases, ages, task capacity and counts.
 The task capacity is the whole account, including slots kept for priority threads.
 An expired active lease is projected as uncertain and expired waiters are
 omitted, without persisting a sweep. A missing binding fails closed.
-Operators can request the complete previous lease summary through
-`management execute` with a read grant. The settings UI uses `native.accounts`.
+The complete inventory is available through `bb pool native status --json`.
+The settings UI uses `native.accounts`.
 See [management access](management-access.md).
 
 ## Readiness and acceptance limits

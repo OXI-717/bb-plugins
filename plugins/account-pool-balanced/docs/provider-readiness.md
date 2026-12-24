@@ -6,9 +6,8 @@ must match the BB CLI context and the server's thread record. Each record
 includes `accountIds` visible in that scope (including managed native accounts
 under `agy`), not a promise that an account has capacity or supports a model.
 Do not consume results from a different or missing project binding.
-The operator-only `readiness.get` RPC through `management.call` returns the
-array directly. The original administrative CLI without `--read-only`
-still inspects unbound routing when no project is specified.
+The administrative `bb pool readiness --json` returns the array directly.
+Pass `--project <id>` to inspect routing for a specific project.
 
 The snapshot uses existing project access, roles, schedules, quota thresholds,
 reserve rules and cooldowns. Inspection does not finish a drain, change flags,

@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createAccountPoolPlugin } from "./management-test-fixture.js";
+import { createAccountPoolPlugin } from "./server.js";
 import { vpnProof } from "./vpn-test-fixture.js";
 import type { Account } from "./contracts.js";
 

@@ -1,7 +1,7 @@
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {randomUUID} from 'node:crypto';
 import {expect,it,vi} from 'vitest';
-import {createAccountPoolPlugin} from './management-test-fixture.js';
+import {createAccountPoolPlugin} from './server.js';
 
 // Synthetic identities only.
 const hostId='host-one';
