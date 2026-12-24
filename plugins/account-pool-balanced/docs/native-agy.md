@@ -64,7 +64,9 @@ client's own TLS through unread.
 - Other sites, which tools may open, use the optional local gateway set with
   `bb pool native work-gateway <http://127.0.0.1:port>`. Without it they are refused.
 - The exit cannot change while the account has active, queued or uncertain
-  sessions. A change closes the remaining tunnels.
+  sessions, and no session starts while it changes. A change closes the remaining tunnels.
+- A port belongs to its account until the account leaves the registry. The next exit
+  change gives it back.
 - A plugin update frees the port for the new version, and open tunnels finish.
 - **Not selected** closes the address. Pooler then does not control the exit, and
   the launcher's own setting applies.

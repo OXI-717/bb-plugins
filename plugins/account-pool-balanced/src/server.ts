@@ -493,7 +493,7 @@ export function createAccountPoolPlugin(
     if(egress.retiredDamaged)bb.log.error('Account Pooler: the saved list of retired egress profiles is damaged. Every version counts as retired until one is restored; current assignments are unchanged.');
     bb.onDispose(()=>{void egress.close().catch(()=>undefined);});
     const nativeEgress=new NativeEgress(bb.storage.kv,{hostId:()=>serverHost.identity(),accounts:()=>nativeSessions.accounts(),
-      assignable:(ref,hostId)=>egress.assignableOn(ref,hostId),target:ref=>egress.proxyTarget(ref),
+      holdAdmission:run=>nativeSessions.holdAdmission(run),assignable:(ref,hostId)=>egress.assignableOn(ref,hostId),target:ref=>egress.proxyTarget(ref),
       onError:event=>bb.log.warn('Account Pooler native egress '+JSON.stringify(event))},now);
     bb.onDispose(()=>nativeEgress.close());
     // Other providers keep working if this optional record is damaged; these accounts then have no exit and stop.

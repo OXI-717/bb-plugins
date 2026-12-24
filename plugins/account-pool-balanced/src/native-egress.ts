@@ -30,6 +30,8 @@ type State=z.infer<typeof stateSchema>;
 export interface NativeEgressDeps {
   hostId():Promise<string|null>;
   accounts():Promise<NativeAccounts>;
+  /** Runs the change while no session can start. */
+  holdAdmission<T>(run:(accounts:NativeAccounts)=>Promise<T>):Promise<T>;
   /** The profile can be newly assigned on this host. */
   assignable(ref:NativeEgressRef,hostId:string):boolean;
   /** Proxy address with its credentials. Throws when the profile is unusable on this host. */
@@ -120,31 +122,37 @@ export class NativeEgress {
   async view(accountId:string):Promise<NativeEgressView|null>{
     const [hostId,{accounts}]=await Promise.all([this.deps.hostId(),this.deps.accounts()]);
     const account=accounts.find(item=>item.accountId===accountId);
-    if(!account)return null;
+    return account?this.describe(accountId,hostId!==null&&account.executors.some(e=>e.hostId===hostId)):null;
+  }
+  private describe(accountId:string,supported:boolean):NativeEgressView{
     const route=this.state.routes[accountId];
-    return {supported:hostId!==null&&account.executors.some(e=>e.hostId===hostId),ref:route?.ref??null,port:route?.port??null,
+    return {supported,ref:route?.ref??null,port:route?.port??null,
       listening:this.listeners.get(accountId)?.server.listening??false,lastConnectedAt:this.connected.get(accountId)??null};
   }
   set(value:unknown):Promise<NativeSetEgressResult>{
     const {accountId,ref}=nativeSetEgressInputSchema.parse(value);
     return this.serial<NativeSetEgressResult>(async()=>{
-      const hostId=await this.deps.hostId(),account=(await this.deps.accounts()).accounts.find(item=>item.accountId===accountId);
-      if(!account)return {state:'refused',code:'account-not-found'};
-      if(!hostId||!account.executors.some(e=>e.hostId===hostId))return {state:'refused',code:'unsupported-host'};
-      const current=this.state.routes[accountId];
-      if(current?.ref?.id!==ref?.id||current?.ref?.version!==ref?.version){
-        // One session never mixes two exits.
+      const hostId=await this.deps.hostId();
+      // One session never mixes two exits, so none may start between the check and the change.
+      return this.deps.holdAdmission<NativeSetEgressResult>(async({accounts})=>{
+        const account=accounts.find(item=>item.accountId===accountId);
+        if(!account)return {state:'refused',code:'account-not-found'};
+        if(!hostId||!account.executors.some(e=>e.hostId===hostId))return {state:'refused',code:'unsupported-host'};
+        const current=this.state.routes[accountId];
+        if(current?.ref?.id===ref?.id&&current?.ref?.version===ref?.version)return {state:'saved',egress:this.describe(accountId,true)};
         if(account.active+account.queued+account.uncertain>0)return {state:'refused',code:'account-busy'};
         if(ref&&!this.deps.assignable(ref,hostId))return {state:'refused',code:'profile-unavailable'};
-        const used=new Set(Object.values(this.state.routes).map(route=>route.port));
+        // An account that left the registry gives its port back.
+        const removed=Object.keys(this.state.routes).filter(id=>!accounts.some(item=>item.accountId===id));
+        const routes=Object.fromEntries(Object.entries(this.state.routes).filter(([id])=>!removed.includes(id)));
+        const used=new Set(Object.values(routes).map(route=>route.port));
         const port=current?.port??Array.from({length:this.ports.count},(_,i)=>this.ports.first+i).find(value=>!used.has(value));
         if(!port)return {state:'refused',code:'port-limit'};
-        await this.save({...this.state,routes:{...this.state.routes,[accountId]:{ref,port}}});
-        this.connected.delete(accountId);
-        await this.stop(accountId);
+        await this.save({...this.state,routes:{...routes,[accountId]:{ref,port}}});
+        for(const id of [...removed,accountId]){this.connected.delete(id);await this.stop(id);}
         this.listen(accountId);
-      }
-      return {state:'saved',egress:(await this.view(accountId))!};
+        return {state:'saved',egress:this.describe(accountId,true)};
+      });
     });
   }
   setWorkGateway(value:string|null){return this.serial(async()=>{

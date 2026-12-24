@@ -34,8 +34,9 @@ async function freePort() {
 async function pool(overrides: Partial<NativeEgressDeps> = {}, stored = new Map<string, unknown>(), port?: number) {
   const account = {accountId: 'account-one', active: 0, queued: 0, uncertain: 0, executors: [{id: 'executor-one', hostId: 'host-one'}]};
   const first = port ?? await freePort();
+  const accounts = overrides.accounts ?? (async () => ({accounts: [account]}) as unknown as NativeAccounts);
   const egress = new NativeEgress({get: async key => stored.get(key) as never, set: async (key, value) => { stored.set(key, structuredClone(value)); }}, {
-    hostId: async () => 'host-one', accounts: async () => ({accounts: [account]}) as unknown as NativeAccounts,
+    hostId: async () => 'host-one', accounts, holdAdmission: async run => run(await accounts()),
     assignable: () => true, target: async () => { throw Error('no target'); }, ...overrides,
   }, Date.now, {first, count: 1});
   cleanups.push(() => egress.close());
@@ -130,6 +131,18 @@ it('hands the port to the next plugin version and lets an open tunnel finish', a
   tunnel.socket.write('still here');
   await vi.waitFor(() => expect(tunnel.text()).toContain('still here'));
   expect((await connect(old.port, 'oauth2.googleapis.com')).text()).toMatch(/^HTTP\/1\.1 200 /);
+});
+
+it('gives the port of a removed account to the next one', async () => {
+  const listed = (accountId: string) => ({accounts: [{accountId, active: 0, queued: 0, uncertain: 0, executors: [{id: 'executor-one', hostId: 'host-one'}]}]}) as unknown as NativeAccounts;
+  let current = listed('account-one');
+  const {egress, port} = await pool({accounts: async () => current});
+  await egress.set({accountId: 'account-one', ref: REF});
+  await listening(egress);
+  current = listed('account-two');
+  expect(await egress.set({accountId: 'account-two', ref: REF})).toMatchObject({state: 'saved', egress: {port}});
+  expect(Object.keys(egress.snapshot().routes)).toEqual(['account-two']);
+  await vi.waitFor(async () => expect((await egress.view('account-two'))?.listening).toBe(true));
 });
 
 it('accepts only a local work gateway', async () => {
