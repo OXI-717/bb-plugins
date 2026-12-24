@@ -13,6 +13,7 @@ interface PreviewRow {
 
 const REGISTRY_ROWS: PreviewRow[] = [
   { id: "acp-agy", name: "Antigravity" },
+  { id: "acp-oxi-google-ultra", name: "Google AI Ultra" },
   { id: "acp-opencode-kimi", name: "Kimi" },
   { id: "acp-oxi-cursor", name: "Cursor" },
   { id: "acp-oxi-devin-pool", name: "Devin" },
@@ -256,7 +257,7 @@ function PreviewPage() {
   return (
     <main style={pane ? { maxWidth: `${pane}px` } : undefined}>
       <Toolbar />
-      <h2>Model picker drawer — live-DOM replica, 11 provider tabs</h2>
+      <h2>Model picker drawer — live-DOM replica, 12 provider tabs</h2>
       <p className="hint">
         Drawer <code>flex min-h-0 flex-col p-0 w-max min-w-64 max-w-80 flex-1
         overflow-y-hidden</code> with the host&apos;s inline{" "}
