@@ -8,7 +8,7 @@ import type { AccountRoute } from "./account-egress.js";
 import type { ClientAccountScope } from "./client-scope.js";
 import { accountPoolConfigSchema, type PoolProvider } from "./contracts.js";
 import { createHub } from "./hub.js";
-import { createAccountPoolPlugin } from "./management-test-fixture.js";
+import { createAccountPoolPlugin } from "./server.js";
 import { GuardRequiredError } from "./network-errors.js";
 import { AccountStore, HubTokenStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
 import { CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_SCHEMA, subscriptionManifestSchema } from "./subscription-wire.js";

@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
@@ -5,13 +6,12 @@ import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {startCatalogTiming} from './catalog-timing.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
-import {projectTier} from './project-policy.js';
+import {admittedByRules,projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
 import {GROK_HOME_TIMEOUT_MS,grokHomeCache} from './grok-home-cache.js';
 import {policyThresholds} from './account-policy.js';
 import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
-import {ManagementAccess} from './management-access.js';
 import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
 import {PoolUpdate} from './pool-update.js';
@@ -19,7 +19,8 @@ import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-serv
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
-import { AccountEgress, EgressUnavailable } from "./account-egress.js";
+import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
+import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
@@ -50,6 +51,7 @@ import { ExternalClients, combinedTokens } from "./external-clients.js";
 import { isLimitedClient } from "./client-limits.js";
 import { assertClientScopeRoutable } from "./client-scope.js";
 import { ClientUsage } from "./client-usage.js";
+import { processOpenResponses } from "./network-flights.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
@@ -119,7 +121,7 @@ export interface AccountPoolPluginOptions {
   cursorExchangeUrl?: string;
   cursorUsageUrl?: string;
   usageUrl?: string;
-  drainTimeoutMs?: number;
+  refreshStopMs?: number;
   maxAffinityBindings?: number;
   disposeTimeoutMs?: number;
   importCredentials?: () => Promise<ImportedClaudeCredentials>;
@@ -214,9 +216,6 @@ export function createAccountPoolPlugin(
     await accounts.initialize();
     const now = options.now ?? Date.now;
     const monitorCodexResets = process.env.BB_POOL_CODEX_RESET_MONITOR === "1";
-    const management = new ManagementAccess(path.join(secretDir, 'management'), now);
-    await management.initialize().catch(() => bb.log.warn('Management access is unavailable; account administration remains locked.'));
-    bb.onDispose(() => management.close());
     let maintenanceActivity=()=>0;
     const maintenance = new PoolMaintenance(value=>bb.storage.kv.set('model-maintenance-v1',value),now,()=>maintenanceActivity());
     await maintenance.initialize(await bb.storage.kv.get('model-maintenance-v1'));
@@ -422,7 +421,7 @@ export function createAccountPoolPlugin(
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
-      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress) });
+      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
     await externalClients.tokens.initialize();
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
@@ -446,24 +445,52 @@ export function createAccountPoolPlugin(
       lifetime:hostLifetime.signal,
     });
     void serverHost.warm();
-    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
-      let observationKey=key;try{const value=JSON.parse(key);if(Array.isArray(value)&&value.length===4)observationKey=JSON.stringify(["thread",value[3],value[0],value[1],value[2]]);}catch{}
-      return new PoolAffinityStore(db).observation(observationKey)?.lastUsedAt??null;
-    },async key=>{
-      // Sessions have no authoritative end timestamp. A missing, archived
-      // or inaccessible thread is not evidence that its route can expire.
-      try {
-        const parts=JSON.parse(key);
-        if(!Array.isArray(parts)||parts.length!==4||typeof parts[2]!=='string')return null;
-        const [,projectId,threadId]=parts;
-        const thread=await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(250)});
-        if(thread.id!==threadId || thread.projectId!==projectId || !thread.deletedAt)return null;
+    const routeHistory:RouteHistory={
+      decisions:new EgressDecisions(db),
+      homes:async()=>{
+        const known=new Map((await accounts.list()).map(account=>[account.id,account]));
+        return (key,accountId)=>{
+          const account=known.get(accountId);
+          return (account?.provider==='claude'||account?.provider==='codex')&&
+            admittedByRules(account,conversationScope(key)?.projectId??null);
+        };
+      },
+      threadGone:async key=>{
+        const threadId=conversationScope(key)?.threadId;
+        if(!threadId)return null;
+        // A manual account choice outlives the thread's absence.
         await manualSelection.get(key);
-        return manualSelection.allowsReserve(key)?thread.deletedAt:null;
-      } catch {return null;}
-    });
+        if(!manualSelection.allowsReserve(key))return null;
+        try{await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(5_000)});return false;}
+        catch(error){
+          const missing=z.object({status:z.literal(404),code:z.literal('thread_not_found')});
+          return missing.safeParse(error).success?true:null;
+        }
+      },
+      onFailure:error=>{
+        // Fixed codes and the name of a client only: the message could name a conversation.
+        const known=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/),clientId:z.string().regex(/^external_[\w-]{1,80}$/).optional()});
+        const {code='UNKNOWN',clientId}=known.safeParse(error).data??{};
+        bb.log.warn(`Account Pooler: saved route decisions could not be updated (${code}${clientId?`, ${clientId}`:''}).`);
+      },
+    };
+    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),routeHistory);
     await egress.initialize();
-    bb.onDispose(()=>egress.close());
+    if(egress.retiredDamaged)bb.log.error('Account Pooler: the saved list of retired egress profiles is damaged. Every version counts as retired until one is restored; current assignments are unchanged.');
+    bb.onDispose(()=>{void egress.close().catch(()=>undefined);});
+    // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
+    // for one it cannot find, and an archived or idle conversation may still resume.
+    bb.events.on('thread.deleted',async({thread})=>{
+      if(!thread.deletedAt)return;
+      try{await egress.endThread(thread.id,thread.deletedAt);}
+      catch(error){routeHistory.onFailure!(error);}
+    });
+    bb.background.service('egress-retention',{async start(signal){
+      while(!signal.aborted){
+        await egress.expire(signal).catch(error=>{if(!signal.aborted)routeHistory.onFailure!(error);});
+        await delay(3_600_000,undefined,{signal,ref:false}).catch(()=>undefined);
+      }
+    }});
     const transport =
       options.fetch === undefined ? createUpstreamTransport() : null;
     const upstreamFetch = options.fetch ?? transport?.fetch;
@@ -534,7 +561,8 @@ export function createAccountPoolPlugin(
       profileUrl: options.oauthProfileUrl,
       importClaudeCredentials: options.importCredentials,
       importCodexCredentials: options.importCodexCredentials,
-      drainTimeoutMs: options.drainTimeoutMs,
+      refreshStopMs: options.refreshStopMs,
+      openResponses: transport === null ? undefined : processOpenResponses(),
       maxAffinityBindings: options.maxAffinityBindings,
       onCatalog: event => {
         // The project has no allowed account: a setting to review, not an outage.
@@ -572,7 +600,7 @@ export function createAccountPoolPlugin(
       });
       bb.onDispose(async () => {
         await hub.stop();
-        await transport.destroy();
+        void transport.close().catch(() => undefined);
       });
     }
     bb.background.service("network-policy",{async start(signal){
@@ -595,7 +623,7 @@ export function createAccountPoolPlugin(
       (accountId) => hub.refreshUsage(accountId, true),
     );
     const remote = await remoteCodexClient(options.remoteCodex ?? remotePinFromEnv(), secretDir,
-      hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now, maintenance);
+      hubBasePath(bb.pluginId), hub.relayFetch("codex"), now, maintenance);
     const reportSubscription = (state: RemoteSubscriptionStatus["state"]) => {
       const healthy = state === "active" || state === "none";
       bb.log[healthy ? "info" : "warn"](`Account Pooler external pool subscription: ${state}.`);
@@ -605,7 +633,7 @@ export function createAccountPoolPlugin(
     // The administrator's pin decides alone. The page's own subscription does not even start next to it.
     if (!remote) {
       subscription = await remoteSubscriptionClient({ directory: secretDir, base: hubBasePath(bb.pluginId),
-        send: hub.outboundFetch("codex"), now, maintenance, accounts, changed: reportSubscription });
+        send: hub.relayFetch("codex"), now, maintenance, accounts, changed: reportSubscription });
       if (subscription.status().state !== "none") reportSubscription(subscription.status().state);
     }
     const relayClient = remote ?? subscription!;
@@ -724,7 +752,12 @@ export function createAccountPoolPlugin(
         return {...status,leases};
       },
       status:()=>maintenance.status(),
-      acquire:(owner:string)=>maintenance.acquire(owner),
+      acquire:async(owner:string)=>{
+        const status=await maintenance.acquire(owner);
+        // Responses of the previous plugin version do not follow this version's pause signal.
+        if(maintenance.signal.aborted)hub.interruptForMaintenance(owner);
+        return status;
+      },
       acquireGraceful:(owner:string)=>maintenance.acquireGraceful(owner),
       acquireUpgrade:(owner:string)=>maintenance.acquireUpgrade(owner),
       sealUpgrade:(owner:string)=>nativeSessions.withUpgradeSeal(()=>maintenance.sealUpgrade(owner)),
@@ -752,17 +785,17 @@ export function createAccountPoolPlugin(
       const manual=await manualSelection.get(context.key);
       // Disabled accounts are managed only in settings; the thread picker never offers them.
       const rows=(await operations.list()).filter(a=>a.provider===context.provider && a.enabled && projectTier(a,context.projectId)!==null);
-      const routes=egress.snapshot();
+      const routes=egress.snapshot(),pinned=egress.pinnedAccount(context.key);
       // Global status applies global roles; this thread is admitted by its project's rules.
       const available=await hub.projectAvailability(context.provider,context.projectId);
-      return {available:true as const,currentAccountId:manual??egress.pinnedAccount(context.key),mode:manual?'manual' as const:'auto' as const,pinned:manual!==null || egress.pinnedAccount(context.key)!==null,
+      return {available:true as const,currentAccountId:manual??pinned,mode:manual?'manual' as const:'auto' as const,pinned:(manual??pinned)!==null,
         accounts:rows.map(a=>{
           const q=quotas.get(a.id),at=now();
           // The same reset the pool reports when it refuses a request for this account.
           const reset=blockingResetAt(q,'other',policyThresholds(a,currentSettings,q,at),at);
           const state=!a.enabled?'disabled' as const:q.error?'error' as const:(q.heldUntil??0)>at?'held' as const:!available.has(a.id)?'exhausted' as const:'ready' as const;
           return {id:a.id,label:a.email??a.label,state,until:state==='held'?q.heldUntil:state==='exhausted'&&reset!==null&&reset>at?Math.round(reset):null,
-            selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || routes.pins[context.key]?.accountId===a.id};
+            selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || pinned===a.id};
         })};
     };
     const unavailable=():ThreadAccountChoices=>({
@@ -801,7 +834,7 @@ export function createAccountPoolPlugin(
         return scopedReadiness(rows,await telemetry.snapshot(projectId));
       },
     };
-    registerManagementRpc(bb, management,
+    registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
         const empty = { account: null, lastUsedAt: null };
@@ -834,11 +867,11 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,telemetry,remote,()=>codexResetMonitor.snapshot(),subscription),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,update,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb, management,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
+    registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),()=>update.status(),checkNativeStopped);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);

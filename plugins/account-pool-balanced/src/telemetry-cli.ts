@@ -1,5 +1,5 @@
 import type {PluginCliContext} from '@get-bb/plugin-sdk';
-import {PoolManagementLocked} from './management-access.js';
+import {PoolManagementLocked} from './management-denied.js';
 import type {OperationalSnapshot,scopedReadiness} from './operational-status.js';
 
 export interface Telemetry {
@@ -12,7 +12,7 @@ export function telemetryCommand(argv:string[]) {
   return (argv[0]==='status'||argv[0]==='readiness')&&argv.includes('--read-only');
 }
 
-export async function telemetryCli(argv:string[],ctx:PluginCliContext,api:Telemetry,operator:boolean){
+export async function telemetryCli(argv:string[],ctx:PluginCliContext,api:Telemetry){
   const leases=argv[0]==='native'&&argv[1]==='leases'&&argv[2]==='--json'&&argv.length===3;
   const flags=new Set<string>();
   let requested:string|undefined;
@@ -27,19 +27,16 @@ export async function telemetryCli(argv:string[],ctx:PluginCliContext,api:Teleme
     }
   }
   const monitor=flags.has('--monitor'),all=flags.has('--all-projects');
-  if(monitor&&(!operator||all||requested||argv[0]!=='status'||!flags.has('--json')))throw new PoolManagementLocked();
-  if(all&&(!operator||requested))throw new PoolManagementLocked();
+  const projectContext=ctx.threadId!==undefined||ctx.projectId!==undefined;
+  if(monitor&&(projectContext||all||requested||argv[0]!=='status'||!flags.has('--json')))throw new PoolManagementLocked();
+  if(all&&(projectContext||requested))throw new PoolManagementLocked();
   let projectId:string|null=null;
   if(!monitor&&!all){
-    if(operator&&requested)projectId=requested;
-    else {
-      // The argument is an assertion, never a source of authority. The plugin
-      // process environment is shared by all clients and must not supply it.
-      if(!ctx.threadId||!ctx.projectId)throw new PoolManagementLocked();
-      projectId=await api.threadProject(ctx.threadId,ctx.signal);
-      if(!projectId||ctx.projectId!==projectId||requested&&requested!==projectId)
-        throw new PoolManagementLocked();
-    }
+    // The argument is an assertion. BB verifies the thread's current project.
+    if(!ctx.threadId||!ctx.projectId)throw new PoolManagementLocked();
+    projectId=await api.threadProject(ctx.threadId,ctx.signal);
+    if(!projectId||ctx.projectId!==projectId||requested&&requested!==projectId)
+      throw new PoolManagementLocked();
   }
   const binding={scope:projectId===null?'all':'project',projectId};
   if(argv[0]==='readiness')return {...binding,entries:await api.readiness(projectId)};

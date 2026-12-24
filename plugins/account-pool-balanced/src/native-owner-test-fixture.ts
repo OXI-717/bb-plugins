@@ -35,18 +35,12 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
   }) as typeof host.bb.rpc.register;
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
   await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
-  const key=(await fs.readFile(path.join(dataDir,'plugins','account-pool','secrets','accounts','management','operator.env'),'utf8')).trim().split('=')[1]!;
-  /** A pool CLI command under an operator grant, as an administrator session runs it. */
-  const operator=async(argv:string[],scope:'read'|'manage'='manage')=>{
-    const grant=await registrations['management.unlock']!({key,scope,ttlSeconds:60}) as {token:string};
-    try{return await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({token:grant.token,argv})]);}
-    finally{await registrations['management.lock']!({token:grant.token});}
-  };
+  const runCli=host.harness.behavior.runCli;
   for(const executor of executors){
-    const configured=await operator(['native','configure',JSON.stringify(executor)]);
+    const configured=await runCli(['native','configure',JSON.stringify(executor)]);
     if(configured.exitCode!==0)throw Error('Fixture executor was refused');
   }
-  if((await operator(['native','mode','managed'])).exitCode!==0)throw Error('Fixture mode was refused');
+  if((await runCli(['native','mode','managed'])).exitCode!==0)throw Error('Fixture mode was refused');
   // No default for the context: an absent one must reach the boundary as absent.
   // As the BB server dispatches: contract input, handler with the caller context,
   // contract output, then JSON as it travels to the client.
@@ -57,7 +51,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return JSON.parse(JSON.stringify(contract.output.parse(result))) as unknown;
   };
   return {
-    host,registrations,call,operator,
+    host,registrations,call,runCli,
     /** Calls as the settings page does: a BB client, JSON in and out. */
     client:(method:string,input:unknown)=>call(method,input,CLIENT),
     advance:(ms:number)=>{clock+=ms;},

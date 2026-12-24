@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.156
+
+- Updating Pooler no longer needs a pause of the sessions. The old version stops at once, responses in progress arrive in full, and requests without a response get a 503 that Claude Code and Codex repeat. The update to this version still follows the old rules, later updates use the new ones. See [Updating Pooler](docs/updating.md).
+- A login refresh that is running during an update is saved before the new version starts.
+- The settings page shows the version and points to the ordinary BB update. The buttons that waited for or stopped every session are gone.
+- `bb pool` commands work directly, without an operator key or a temporary permit. `bb pool management unlock|execute|lock` still answers, so existing monitors keep working, but it is deprecated and no longer checks a key. Other installed plugins keep the same short list of allowed reads (#535).
+
+## 0.4.155
+
+- Codex sessions that use another pool through this server no longer lose access five minutes after launch. Session access now lasts until 24 hours without a request or a new launch. Model list access still lasts five minutes and never allows inference. Permission is checked again on every request, and a session that loses it stays revoked (#529).
+- Upgrades that stop sessions now ride out short BB server stalls. Failed status reads and hold releases are retried within a limited time, so a stall no longer leaves new sessions blocked. Refusals and foreign holds still fail at once (#501).
+- Proxy assignments stay available when the egress registry fills up. Older decisions move to the plugin database, and a new conversation is sent through an assigned exit only after that exit is saved. `bb pool egress retire` hides old proxy profiles from new assignments (#514).
+
 ## 0.4.154
 
 - Codex model catalog reads without a session prepare their route while the first Guard check is still running, so older relays with a 4-second limit lose fewer reads when Guard answers slowly. Nothing is sent upstream, no token is refreshed and no account choice is recorded before Guard allows the read. The check after the response stays, permissions are not cached, and time limits are unchanged (#510).

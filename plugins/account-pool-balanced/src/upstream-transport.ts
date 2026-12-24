@@ -52,6 +52,8 @@ export function createUpstreamTransport() {
   return {
     fetch: upstreamFetch,fetchIpv4:ipv4Fetch,
     destroy: async () => {await Promise.all([dispatcher.destroy(),ipv4Dispatcher.destroy()]);},
+    /** Refuses new requests. Open responses finish, so do not wait for this during a stop. */
+    close: async () => {await Promise.all([dispatcher.close(),ipv4Dispatcher.close()]);},
   };
 }
 

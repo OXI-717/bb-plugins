@@ -68,3 +68,17 @@ it("keeps a configured newer version and its display name when the generated ver
   fireEvent.change(menu, { target: { value: newer.id } });
   expect(save).toHaveBeenCalledExactlyOnceWith({ id: newer.id, version: 2 });
 });
+
+it("offers no retired profile, but keeps the assigned one without asking for a retired update", () => {
+  const newer = { ...named, version: 2 };
+  const retired = { ...state, profiles: [proxy, named, newer], retired: [named.id + ":2"] };
+  const view = render(<EgressControl {...props} save={vi.fn()} state={retired} />);
+  const menu = view.getByRole("combobox") as HTMLSelectElement;
+  // The older version of a retired profile does not come back either.
+  expect([...menu.options].map(option => option.value)).toEqual(["", proxy.id]);
+  view.rerender(<EgressControl {...props} save={vi.fn()} state={{ ...retired, bindings: { [accountId]: replacement } }} />);
+  expect(menu.value).toBe(named.id);
+  expect(view.queryByRole("button")).toBeNull();
+  view.rerender(<EgressControl {...props} save={vi.fn()} state={{ ...retired, retired: undefined, bindings: { [accountId]: replacement } }} />);
+  expect(view.getByRole("button", { name: "Применить актуальную конфигурацию" })).toBeTruthy();
+});

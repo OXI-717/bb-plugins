@@ -56,7 +56,7 @@ test('host store transports known failure stages as safe data and verifies succe
  const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
  for(const vaultId of ['fail-create','wrong-value','success']) {
   const result=await h.experimental_call('store',{route:{...route,vaultId,opBinary:binary,tokenEnvironment:undefined,tokenSetting:'projectServiceAccounts'},serviceAccountToken:'synthetic-service-token',title:'Example',username:'example',password:'synthetic-value'});
-  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true}:{failed:true,...(vaultId==='fail-create'?{reason:'exit'}:{}),code:vaultId==='fail-create'?'op-item-create':'item-differs'});
+  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true,upstreamCalls:4}:{failed:true,...(vaultId==='fail-create'?{reason:'exit'}:{}),code:vaultId==='fail-create'?'op-item-create':'item-differs',upstreamCalls:vaultId==='fail-create'?3:4});
   assert(!JSON.stringify(result).includes('synthetic-sensitive-output'));
   assert(!JSON.stringify(result).includes('synthetic-value'));
  }

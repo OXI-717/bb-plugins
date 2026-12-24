@@ -10,6 +10,11 @@ export const RELAY_ROUTES = ["/models", "/responses", "/responses/compact"] as c
 export type RelayRoute = (typeof RELAY_ROUTES)[number];
 export const CATALOG_MAX_BYTES = 4 * 1024 * 1024;
 
+const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+const MAX_HANDLES = 4096;
+type Lease = { scope: string; ctx: Readonly<RelayContext>; expires: number };
+
 const unavailable = (status = 503) => Response.json(
   { error: { message: "Remote Codex unavailable." } }, { status, headers: { "cache-control": "no-store" } });
 
@@ -47,29 +52,81 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   let generation = new AbortController();
   let version = catalogVersion ?? null;
   const denied = randomBytes(32).toString("base64url");
-  const handles = new Map<string, { expires: number; scope: string; catalog: boolean }>();
+  // Map iteration order is LRU, including when several uses share a timestamp.
+  const handles = new Map<string, Lease>();
+  const byScope = new Map<string, string>();
   function invalidate() {
     handles.clear();
+    byScope.clear();
     generation.abort();
     generation = new AbortController();
+  }
+
+  const closed = new AbortController();
+  /** For a plugin stop: revoke every handle but let the open responses finish. */
+  function close() {
+    handles.clear();
+    byScope.clear();
+    closed.abort();
+  }
+
+  function remove(key: string, lease: Lease) {
+    handles.delete(key);
+    byScope.delete(lease.scope);
+  }
+
+  function authorized(key: string): Lease | undefined {
+    const lease = handles.get(key);
+    if (!lease) return;
+    if (lease.expires <= now() || !permits(lease.ctx)) {
+      remove(key, lease);
+      return;
+    }
+    return lease;
+  }
+
+  function touch(key: string, lease: Lease, at: number, environment: boolean) {
+    // A session process can outlive its only environment contribution.
+    // Catalog reads update recency but only a new env renews their TTL.
+    if (lease.ctx.threadId) lease.expires = at + SESSION_IDLE_MS;
+    else if (environment) lease.expires = at + CATALOG_TTL_MS;
+    handles.delete(key);
+    handles.set(key, lease);
+  }
+
+  function issue({hostId, projectId, threadId}: RelayContext) {
+    const at = now();
+    const ctx = Object.freeze({hostId, projectId, threadId});
+    const scope = JSON.stringify([hostId, projectId, threadId]);
+    const allowed = permits(ctx);
+    const key = byScope.get(scope);
+    if (key) {
+      const previous = handles.get(key)!;
+      if (allowed && previous.expires > at) {
+        touch(key, previous, at, true);
+        return key;
+      }
+      remove(key, previous);
+    }
+    if (!allowed) return denied;
+    if (handles.size >= MAX_HANDLES) {
+      // Catalog and session deadlines differ, so expiry does not follow LRU order.
+      for (const [id, lease] of handles) if (lease.expires <= at) remove(id, lease);
+      if (handles.size >= MAX_HANDLES) {
+        const [id, lease] = handles.entries().next().value!;
+        remove(id, lease);
+      }
+    }
+    const handle = randomBytes(32).toString("base64url");
+    byScope.set(scope, handle);
+    touch(handle, { scope, ctx, expires: 0 }, at, true);
+    return handle;
   }
 
   function env(ctx: RelayContext) {
     // BB drops failed contributions. Even a denied launch gets a nonempty
     // pair pointing to the rejecting route instead of local Codex OAuth.
-    let handle = denied;
-    const at = now();
-    // BB fingerprints catalog and session environments. Reuse an unexpired
-    // handle only in the same context, without extending its lifetime.
-    const scope = JSON.stringify([ctx.hostId, ctx.projectId, ctx.threadId]);
-    for (const [key, lease] of handles) {
-      if (lease.expires <= at) handles.delete(key);
-      else if (lease.scope === scope) handle = key;
-    }
-    if (handle === denied && permits(ctx) && handles.size < 4096) {
-      handle = randomBytes(32).toString("base64url");
-      handles.set(handle, { scope, expires: at + 300_000, catalog: !ctx.threadId });
-    }
+    const handle = issue(ctx);
     return [
       { name: "CODEX_OPENAI_BASE_URL", value: { serverPath: base + RELAY_PREFIX }, reason: "Remote Codex relay" },
       { name: "CODEX_POOL_AUTH_TOKEN", value: handle, reason: "Temporary Codex relay access" },
@@ -79,7 +136,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // Count admitted work across the asynchronous network check. NetworkFlights
   // owns the response stream once the headers arrive.
   let admitting = 0;
-  async function remote(route: RelayRoute, req?: Request, deadline?: AbortSignal) {
+  async function remote(route: RelayRoute, req?: Request, deadline?: AbortSignal, admitted?: () => void) {
     const pool = target();
     if (!pool || maintenance.nativeAdmission !== "open") return unavailable();
     const current = generation;
@@ -104,6 +161,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       }
       const upload = method === "POST" ? { body: req!.body, duplex: "half" } : {};
       signal.throwIfAborted();
+      admitted?.();
       let response: Response;
       admitting++;
       try {
@@ -141,27 +199,28 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   }
 
   return {
-    env, ready, invalidate,
+    env, ready, invalidate, close,
     admitting: () => admitting,
     catalogVersion: () => version,
     async relay(req: Request, route: RelayRoute) {
       const key = req.headers.get(POOL_TOKEN_HEADER) ?? req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
-      const lease = key && handles.get(key);
-      if (!lease || lease.expires <= now()) return unavailable(401);
-      if (lease.catalog && route !== "/models") return unavailable(403);
+      if (!key) return unavailable(401);
+      const lease = authorized(key);
+      if (!lease) return unavailable(401);
+      if (!lease.ctx.threadId && route !== "/models") return unavailable(403);
       if (maintenance.nativeAdmission !== "open") {
         // Only authenticated requests may occupy an upgrade waiter. A parked
         // request must never inherit the next credential on rotation.
-        const signal = AbortSignal.any([req.signal, generation.signal, maintenance.signal]);
+        const signal = AbortSignal.any([req.signal, generation.signal, closed.signal, maintenance.signal]);
         try {
           for (let held = maintenance.waitForUpgrade(signal); held; held = maintenance.waitForUpgrade(signal)) {
             await held;
           }
           signal.throwIfAborted();
         } catch { return unavailable(handles.has(key) ? 503 : 401); }
-        if (handles.get(key) !== lease || lease.expires <= now()) return unavailable(401);
+        if (authorized(key) !== lease) return unavailable(401);
       }
-      return remote(route, req);
+      return remote(route, req, undefined, () => touch(key, lease, now(), false));
     },
   };
 }

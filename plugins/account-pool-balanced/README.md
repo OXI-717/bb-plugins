@@ -14,6 +14,8 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+See [updating Pooler](docs/updating.md) without stopping sessions.
+
 ## Reading the overview
 
 The HTTP count comes from the hub’s `status.get.inFlight`. It includes
@@ -306,7 +308,7 @@ for plan and billing details.
 Pooler refreshes native quota through each enrolled account's existing catalog
 admission and the official CLI quota command, even when nobody opens settings.
 The default interval is 210 seconds. Use `bb pool config set nativeQuotaRefreshSeconds 240`
-with the existing configuration grant to select an interval from 180 to 240 seconds.
+to select an interval from 180 to 240 seconds.
 During maintenance, Pooler skips new collection requests.
 
 The native settings card and `bb pool status --read-only --json` retain the
@@ -389,13 +391,13 @@ access can make the same calls as the settings page without a key or grant.
 Pooler requires explicit client attribution for `native.leaseDetail`,
 `native.releaseUncertain`, `native.executorCallers`, `native.updateCallers`,
 `native.priorityReserve` and `native.updatePriorityReserve`.
-Plugin callers and `management.call` cannot invoke these methods.
+Installed plugins have access to their existing allowlisted reads.
 
-The CLI still requires an operator grant for manual attestation, executor
-configuration, the priority reserve and the full status snapshot. Existing
-read-only summaries and verified stop checks remain available. Egress
-declarations, proxy registration, prepared-native unlock and external
-credentials retain their existing controls.
+Use `bb pool` directly for manual attestation, executor configuration, priority
+reserves and the full status snapshot. Use `status --read-only --json` for the
+thread's project and `status --read-only --monitor --json` for standalone
+monitoring. Pass CLI credentials through stdin. The legacy `management`
+subcommands remain available for existing scripts. See [management access](docs/management-access.md).
 
 Emergency releases, caller edits and reserve changes are logged with bounded
 metadata and recorded in `managementAudit` in the operator's

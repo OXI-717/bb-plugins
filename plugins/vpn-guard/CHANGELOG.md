@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.44
+
+- Let routine background automation `status` checks rest after slow controller responses (`min(60 s, 2 × duration)`, keeping the normal 5 s loop for fast responses) and stop ordinary reconcile ticks from queuing an immediate back-to-back check while a routine check is still running (#523).
+- Keep protection holds, hold releases, operator pause/resume actions, pending recoveries, settings updates, and VPN state transitions immediate without waiting for idle rest (#523).
+
 ## 0.1.43
 
 - Replace the single 30-second controller timeout with action-scoped budgets (`status` 90 s, `hold`/`pause` 75 s, `release` 30 s, `resume` 150 s, plus 5 s host RPC headroom) so slow schedule recoveries finish instead of terminating mid-run (#513).

@@ -20,7 +20,7 @@ import { codexQuotaFromUsage } from './codex-adapter.js';
 import { CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import { createHub } from './hub.js';
 import { RequestJournal } from './request-journal.js';
-import { createAccountPoolPlugin } from './management-test-fixture.js';
+import { createAccountPoolPlugin } from './server.js';
 import { accountPoolConfigSchema, type PoolProvider } from './contracts.js';
 import { AccountStore, HubTokenStore, PoolAffinityStore, QuotaStore, QUOTA_MIGRATIONS } from './store.js';
 import { combinedTokens } from './external-clients.js';

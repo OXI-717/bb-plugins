@@ -36,7 +36,7 @@ import {
   createAccountPoolPlugin as createAccountPoolPluginImpl,
   helloResponse,
   type AccountPoolPluginOptions,
-} from "./management-test-fixture.js";
+} from "./server.js";
 
 // These fake upstreams do not resolve DNS. Explicitly provide the same mock
 // for the IPv4 path; production must never fall back to its ordinary fetch.
@@ -1488,7 +1488,7 @@ describe("Account Pool plugin", () => {
     const { callRpc: rpc, fetchHttp } = fixture.host.harness.behavior;
     const accountId = fixture.account.id;
     await rpc("account.refreshUsage", { accountId });
-    const readiness = async () => (await rpc("readiness.get", { projectId: "project-one" }) as Array<{ provider: string }>).find(row => row.provider === "cursor");
+    const readiness = async () => (await readCliReadiness(fixture.host.harness.behavior.runCli, "project-one")).find(row => row.provider === "cursor");
     const current = async () => statusSchema.parse(await rpc("status.get", null)).accounts.find(row => row.id === accountId);
     const route = () => fetchHttp("POST", "/cursor/agent.v1.AgentService/Run", {
       headers: { authorization: `Bearer ${fixture.key}`, "content-type": "application/proto" }, body: new Uint8Array(),
@@ -1532,7 +1532,7 @@ describe("Account Pool plugin", () => {
     });
     const {callRpc, fetchHttp} = fixture.host.harness.behavior;
     const refresh = async () => (await callRpc("account.refreshUsage", {accountId:fixture.account.id}) as {account:AccountSummary}).account;
-    const readiness = async () => (await callRpc("readiness.get", {projectId:"project-one"}) as Array<{provider:string}>)
+    const readiness = async () => (await readCliReadiness(fixture.host.harness.behavior.runCli, "project-one"))
       .find(row => row.provider === "cursor");
     const route = () => fetchHttp("POST", "/cursor/agent.v1.AgentService/Run", {
       headers:{authorization:`Bearer ${fixture.key}`, "content-type":"application/proto"},body:new Uint8Array(),
@@ -2976,7 +2976,8 @@ describe("Account Pool plugin", () => {
     expect(help.stdout).toContain(
       "bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
     );
-    expect(help.stdout).toContain("Unsafe: exposes the key");
+    expect(help.stdout).not.toContain("--api-key <key>");
+    expect(help.stdout).toContain("management <unlock|execute|lock> --request-stdin (deprecated)");
     expect(help.stdout).toContain("bb pool account add --provider grok --login");
     expect(help.stdout).toContain("account login-poll --session <id> [--provider codex|grok]");
     expect(help.stdout).toContain("account refresh <id>");
@@ -5035,17 +5036,15 @@ describe("Account Pool plugin", () => {
     },
   );
 
-  it("finishes a successful in-flight fetch during graceful hub shutdown", async () => {
-    const gate = deferred();
+  it("lets the client repeat a request that has no response when the hub stops", async () => {
     const started = deferred();
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",
       options: {
-        fetch: async () => {
+        fetch: (_input, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
           started.resolve();
-          await gate.promise;
-          return Response.json({});
-        },
+        }),
       },
     });
     const request = fixture.host.harness.behavior.fetchHttp(
@@ -5064,9 +5063,10 @@ describe("Account Pool plugin", () => {
       );
       expect(status.accepting).toBe(false);
     });
-    gate.resolve();
     const response = await request;
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-bb-pool-error")).toBe("POOL_SHUTTING_DOWN");
+    expect(response.headers.get("retry-after")).toBe("1");
     await response.text();
     await fixture.service.done;
   });
@@ -7371,8 +7371,10 @@ describe("Account Pool plugin", () => {
     expect(await inFlight()).toBe(0);
   });
 
-  it("drains completed streams and aborts a stuck stream after the stop deadline", async () => {
+  it("stops at once, refuses new requests and keeps an open stream", async () => {
+    let finish!: () => void;
     const upstream = await startUpstream((_request, response) => {
+      finish = () => response.end("data: last\n\n");
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write("data: started\n\n");
     });
@@ -7396,12 +7398,10 @@ describe("Account Pool plugin", () => {
     const startedAt = Date.now();
     fixture.service.controller.abort();
     await fixture.service.done;
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2900);
-    expect(Date.now() - startedAt).toBeLessThan(4500);
-    const stopped = await reader.read();
-    expect(new TextDecoder().decode(stopped.value)).toContain(
-      "Account Pooler stopped",
-    );
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    finish();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("data: last\n\n");
+    expect((await reader.read()).done).toBe(true);
     const rejected = await fixture.host.harness.behavior.fetchHttp(
       "POST",
       "/v1/messages",
@@ -8122,7 +8122,7 @@ it("logs a sanitized transport cause when pooled fetch fails", async () => {
   ).not.toContain("private request data");
 });
 
-it("drains a streamed response before disposing the owned transport", async () => {
+it("finishes a streamed response after disposing the owned transport", async () => {
   const finish = deferred();
   const upstream = await startUpstream(async (request, response) => {
     await readRequestBody(request);
@@ -8166,11 +8166,10 @@ it("drains a streamed response before disposing the owned transport", async () =
   );
   const disposing = disposeTransport();
   try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await disposing;
     finish.resolve();
     expect(await tail).toEqual({ kind: "chunk", text: "last" });
     expect((await reader.read()).done).toBe(true);
-    await disposing;
   } finally {
     finish.resolve();
     await reader.cancel().catch(() => undefined);
@@ -8904,7 +8903,7 @@ describe('trusted automation account admission', () => {
       await response.text();
     }
     expect(outbound).not.toHaveBeenCalled();
-    const readiness=await fixture.host.harness.behavior.callRpc('readiness.get',{projectId:'project-one'}) as Array<{provider:string;reason:string}>;
+    const readiness=await readCliReadiness(fixture.host.harness.behavior.runCli, "project-one");
     expect(readiness.find(row=>row.provider===provider)?.reason).toBe('paused');
     expect((await fixture.host.harness.behavior.runCli(['maintenance','release','--owner','22222222-2222-4222-8222-222222222222','--json'])).exitCode).toBe(1);
     expect(await fixture.host.harness.behavior.callRpc('maintenance.status',null)).toEqual(snapshot);
@@ -9349,6 +9348,15 @@ describe('Claude service-error continuity and bounded auth evidence',()=>{
 });
 
 
+async function readCliReadiness(
+  runCli: ReturnType<typeof createFakePluginHost>['harness']['behavior']['runCli'],
+  projectId: string,
+) {
+  const result = await runCli(['readiness', '--project', projectId, '--json']);
+  expect(result.exitCode).toBe(0);
+  return JSON.parse(result.stdout) as Array<{provider:string;ready:boolean;reason:string}>;
+}
+
 describe("cached provider readiness", () => {
   it("persists independent fixed ceilings and uses them for readiness, routing and status", async () => {
     const upstream = vi.fn(async () => Response.json({ ok: true }));
@@ -9360,7 +9368,7 @@ describe("cached provider readiness", () => {
       q.put({ ...q.get(id), fiveHourUtilization, sevenDayUtilization,
         fiveHourResetAt: Date.now() + 600_000, sevenDayResetAt: Date.now() + 3_600_000 });
     };
-    const ready = async () => (await rpc("readiness.get", { projectId: "project-one" }) as Array<{ provider: string; ready: boolean }>).find(row => row.provider === "claude");
+    const ready = async () => (await readCliReadiness(f.host.harness.behavior.runCli, "project-one")).find(row => row.provider === "claude");
     const status = async () => statusSchema.parse(await rpc("status.get", null)).accounts.find(account => account.id === id);
     const request = () => fetchHttp("POST", "/v1/messages", {
       headers: { authorization: `Bearer ${f.key}`, "content-type": "application/json" },
@@ -9412,7 +9420,7 @@ describe("cached provider readiness", () => {
     let clock=Date.now(),calls=0;
     const f=await createFixture({upstreamUrl:"https://upstream.example",options:{now:()=>clock,fetch:async()=>{calls++;return Response.json({});}}});
     const rpc=f.host.harness.behavior.callRpc;
-    const read=async(projectId:string)=>(await rpc("readiness.get",{projectId}) as Array<{provider:string;ready:boolean;reason:string}>).find(x=>x.provider==="claude");
+    const read=async(projectId:string)=>(await readCliReadiness(f.host.harness.behavior.runCli, projectId)).find(x=>x.provider==="claude");
     await rpc("account.setProjects",{accountId:f.account.id,projects:{onlySelected:true,rules:[{projectId:"project-one",role:"primary"}]}});
     expect(await read("project-two")).toMatchObject({ready:false,reason:"no-selectable-account"});
     expect(await read("project-one")).toMatchObject({ready:true});
@@ -9428,7 +9436,7 @@ describe("cached provider readiness", () => {
     q.put({...q.get(f.account.id),heldUntil:clock+10000});
     expect(await read("project-one")).toMatchObject({ready:false,reason:"cooldown"});
     q.put({...q.get(f.account.id),error:"secret-error-not-for-output"});
-    expect(JSON.stringify(await rpc("readiness.get",{projectId:"project-one"}))).not.toContain("secret-error");
+    expect(JSON.stringify(await readCliReadiness(f.host.harness.behavior.runCli, "project-one"))).not.toContain("secret-error");
     expect(calls).toBe(0);
   });
   it("reports fixed network and routing denials without provider requests",async()=>{
@@ -9436,7 +9444,7 @@ describe("cached provider readiness", () => {
     const f=await createFixture({upstreamUrl:"https://upstream.example",options:{vpnPayload:async now=>vpnProof(now,connected?"connected":"disconnected"),fetch:async()=>{calls++;return Response.json({});}}});
     const rpc=f.host.harness.behavior.callRpc;
     connected=false;
-    const read=async()=>(await rpc("readiness.get",{projectId:"project-one"}) as Array<{provider:string;reason:string}>).find(x=>x.provider==="claude");
+    const read=async()=>(await readCliReadiness(f.host.harness.behavior.runCli, "project-one")).find(x=>x.provider==="claude");
     expect(await read()).toMatchObject({reason:"network-unavailable"});
     await rpc("routing.set",{provider:"claude",enabled:false});
     expect(await read()).toMatchObject({reason:"routing-disabled"});

@@ -128,7 +128,11 @@ class ReleaseVectorTests(unittest.TestCase):
                         expected = {'version': ['account-pool-balanced'], 'other-metadata-only': ['vpn-guard'],
                                     'multi': ['account-pool-balanced', 'vpn-guard']}.get(case, PLUGINS)
                         rows = [row for row in plan['matrix']['include'] if row['run']]
-                        self.assertEqual([row['plugin'] for row in rows], expected)
+                        self.assertEqual(plan['pool'], 'account-pool-balanced' in expected)
+                        self.assertEqual([row['plugin'] for row in rows],
+                                         [plugin for plugin in expected if plugin != 'account-pool-balanced'])
+                        # Of these cases only 'multi' leaves the code as it was.
+                        self.assertEqual(plan['pool_tests'], plan['pool'] and case != 'multi')
                         self.assertTrue(all(row['os'] == 'ubuntu-latest' for row in rows))
                         self.assertEqual([row['plugin'] for row in plan['mac_matrix']['include']], expected)
                         self.assertEqual(plan['upgrade_mac'], case != 'other-metadata-only')
@@ -154,6 +158,6 @@ class ReleaseVectorTests(unittest.TestCase):
                                             'GITHUB_OUTPUT': str(output)},
                                        check=True, capture_output=True, timeout=30)
                         result = dict(line.split('=', 1) for line in output.read_text().splitlines())
-                        self.assertEqual(len([row for row in json.loads(result['matrix'])['include'] if row['run']]), 1)
+                        self.assertEqual((result['pool'], result['pool_tests']), ('true', 'true'))
                     # Branch from the original base; each case is a fresh release diff.
                     git('checkout', '--detach', base)

@@ -57,6 +57,7 @@ const HELP = [
   "  bb pool egress configure <profile-json>",
   "  bb pool egress bind <account-id> <profile-id> <version>",
   "  bb pool egress unbind <account-id>",
+  "  bb pool egress <retire|restore> <profile-id> <version>",
   "  bb pool account add --provider claude --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider codex --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]",
@@ -67,7 +68,6 @@ const HELP = [
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
   "  bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]  Unsafe: exposes the key in process arguments.",
   "  bb pool account list [--json]",
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
@@ -81,6 +81,8 @@ const HELP = [
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
   "  bb pool status --read-only [--project <id>] --json",
+  "  bb pool status --read-only --monitor --json",
+  "  bb pool status --read-only --all-projects --json",
   "  bb pool readiness --read-only [--project <id>] --json",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
@@ -243,7 +245,7 @@ function formatStatus(status: PoolStatusReport): string {
     `In flight: ${status.inFlight}`,
     ...(status.uncertainNativeLeases ?? []).map(lease =>
       `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s.${lease.reason ? ` Kept: ${NATIVE_KEPT_REASON_TEXT[lease.reason]} (${lease.reason}).` : ''} Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
-    ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes`]:[]),
+    ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes${status.routeTracking.archived?`; ${status.routeTracking.archived}/${status.routeTracking.maxArchived} archived`:''}`]:[]),
     ...(status.historyCapacity?[`History: ${status.historyCapacity.rows}/${status.historyCapacity.maxRows} rows; byte limit ${status.historyCapacity.maxBytes}`]:[]),
     "",
     "Machine tokens:",
@@ -428,13 +430,13 @@ export function registerPoolCli(
     summary:
       "Manage Claude, Codex, and Grok accounts and inspect the Account Pooler hub",
     commands: [
-      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind>"},
+      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore>"},
       {
         name: "account-add",
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]\nUnsafe compatibility form: bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -565,6 +567,12 @@ export function registerPoolCli(
           if(argv[1]==='display-name'&&argv.length===5){
             await egress.setDisplayName({id:argv[2]!,version:Number(argv[3])},argv[4]!);
             return {exitCode:0,stdout:'Egress profile display name saved.\n'};
+          }
+          if((argv[1]==='retire'||argv[1]==='restore')&&argv.length===4){
+            const retire=argv[1]==='retire',{retiredDamaged}=egress;
+            await egress.setRetired({id:argv[2]!,version:Number(argv[3])},retire);
+            return {exitCode:0,stdout:(retire?'Egress profile hidden from new assignments; current bindings and existing sessions keep it.\n':'Egress profile can be assigned again.\n')+
+              (retiredDamaged?'The damaged list was replaced. Every other version stays hidden until you restore it.\n':'')};
           }
           if(argv[1]==='configure'&&argv.length===3)await egress.configure(JSON.parse(argv[2]!));
           else if(argv[1]==='bind'&&argv.length===5)await egress.bind(argv[2]!,{id:argv[3]!,version:Number(argv[4])});
@@ -722,7 +730,7 @@ export function registerPoolCli(
             Number(apiKey !== undefined);
           if (sourceCount !== 1)
             throw new Error(
-              "Choose exactly one of --draft, --login, --import, --api-key-stdin, or --api-key <key>.",
+              "Choose exactly one of --draft, --login, --import, or --api-key-stdin.",
             );
           if (flags.values.get("provider") === "agy") {
             throw new Error("Use Antigravity login in the Pooler UI; local login/import and API keys are not supported.");

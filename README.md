@@ -2,6 +2,8 @@
 
 Open-source plugins for [BB](https://github.com/get-bb/bb) covering multi-account provider pooling, safe VPN admission, project task boards, session trees, 1Password secret workflows, automation catalogs, and multi-server federation.
 
+Built alongside our [merged upstream contributions to BB core](https://github.com/get-bb/bb/pulls?q=is%3Apr+author%3AOXI-717+is%3Amerged) covering pooled model catalog discovery, ACP usage reporting, machine-auth proxy socket cleanup, managed terminal routing, and event-loop stall diagnostics.
+
 Every plugin lives in its own directory under `plugins/` with independent tests, builds, and immutable `<plugin-id>/vX.Y.Z` release tags.
 
 ## Quickstart
@@ -32,7 +34,7 @@ bb marketplace refresh oxi-public
 bb plugin update <plugin-id>
 ```
 
-> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). For safe pool upgrades on a BB host, see [scripts/UPGRADE-POOL.md](scripts/UPGRADE-POOL.md).
+> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). The update command above also works for a pool under load, see [Updating Pooler](plugins/account-pool-balanced/docs/updating.md).
 
 ---
 

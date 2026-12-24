@@ -10,7 +10,7 @@ With version 0.3.0 or later, create a separate client credential:
 bb pool client add orca --output /secure/client.token
 ```
 
-The output file is created on the **BB server**, exclusively with mode 0600. Transfer it privately to the client machine. It contains only a pool credential, never a provider login. The base URL is `https://YOUR_BB_SERVER/api/v1/plugins/account-pool-balanced/http`. Verify the BB server is reachable from the client; this command does not expose ports or configure TLS. External credentials survive BB host inventory pruning. Revoke with `bb pool client revoke orca`; subsequent requests are rejected immediately. Already accepted requests can finish.
+The output file is created on the **BB server**, exclusively with mode 0600. Transfer it privately to the client machine. It contains only a pool credential, never a provider login. The base URL is `https://YOUR_BB_SERVER/api/v1/plugins/account-pool-balanced/http`. Verify the BB server is reachable from the client; this command does not expose ports or configure TLS. External credentials survive BB host inventory pruning. Revoke with `bb pool client revoke orca`; subsequent requests are rejected immediately. Already accepted requests can finish. Revocation also forgets the saved exits of that client's conversations. A client may hold a quarter of the [saved routes](account-egress.md), 16,384 decisions in the plugin database. Past that share, its new conversations on an assigned exit get `503` until the key is revoked; its earlier conversations, other clients and BB threads go on.
 
 Pool credentials are for trusted clients belonging to the operator. Their server-side project and purpose binding, account policies and quota rules determine access; this is not a tenant billing or isolation system. Use a separate pool for untrusted tenants.
 
@@ -106,9 +106,9 @@ outside a thread. If a long turn needs another request after its handle expires,
 fresh turn.
 
 **Who can manage it.** Only a BB client can connect, check or disconnect. The server refuses
-`remoteSubscription.set`, `remoteSubscription.refresh` and `remoteSubscription.clear` without
-a caller, from any plugin, and through `management.call` even with a manage grant. It cannot
-tell the settings page from another program that has client access to this BB. See
+`remoteSubscription.set`, `remoteSubscription.refresh` and `remoteSubscription.clear` unless
+BB identifies the caller as a client. Any program connected as a BB client can
+make the same calls as the settings page. See
 [management access](management-access.md).
 
 The pinned client below takes precedence. If any of its startup variables is set, or a

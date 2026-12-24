@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -22,6 +22,20 @@ it("keeps external tokens across host pruning, revokes immediately, and writes p
     await expect(clients.add("orca", output)).rejects.toThrow();
     await clients.revoke("orca");
     expect(await both.authenticate(token)).toBeNull();
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+it("forgets the saved routes of a revoked client, and again when that failed", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "revoked-routes-"));
+  try {
+    const forgetRoutes = vi.fn(async (_clientId: string) => {}).mockRejectedValueOnce(Error("fixture storage"));
+    const clients = new ExternalClients(dir, { forgetRoutes });
+    const token = await clients.tokens.forIssuedClient("external_team", "project");
+    await expect(clients.revoke("team")).rejects.toThrow("fixture storage");
+    // The key itself is gone first.
+    expect(await clients.tokens.authenticate(token)).toBeNull();
+    await clients.revoke("team");
+    expect(forgetRoutes.mock.calls).toEqual([["external_team"], ["external_team"]]);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
