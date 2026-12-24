@@ -1,7 +1,10 @@
+import Database from 'better-sqlite3';
 import {z} from 'zod';
 import {expect,it} from 'vitest';
 import {AccountEgress} from './account-egress.js';
+import {EgressDecisions} from './egress-decisions.js';
 import {parseProxyUrl} from './proxy-secrets.js';
+import {QUOTA_MIGRATIONS} from './store.js';
 // Frozen schema from account-pool-balanced/v0.4.88 for rollback acceptance.
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const sshProfileSchema = z.object({
@@ -52,16 +55,21 @@ it('accepts newly persisted decisions with the 0.4.88 schema',async()=>{
  await e.close();
 });
 
-it('old strict reader accepts state after cleanup and restart',async()=>{
+it('old strict reader accepts state after archiving and restart',async()=>{
  const records=new Map<string,unknown>();
  const kv={get:async(k:string)=>records.get(k),set:async(k:string,v:unknown)=>{records.set(k,structuredClone(v));},delete:async(k:string)=>{records.delete(k);},list:async()=>[...records.keys()]};
- const account='11111111-1111-4111-8111-111111111111';
- await kv.set('account-egress-v1',{schema:1,profiles:[],bindings:{},pins:{},unassigned:{stale:[account],warm:[account]},assignmentBlocked:true});
- const e=new AccountEgress(kv,async()=>'fixture-host',async()=>true,undefined,()=>40*86400000,undefined,key=>key==='stale'?1:40*86400000,async key=>key==='stale'?1:null);
+ const account='11111111-1111-4111-8111-111111111111',ref={id:'fixture-proxy',version:1};
+ const pins=Object.fromEntries(Array.from({length:96},(_,i)=>['p'+i,{accountId:account,ref}]));
+ await kv.set('account-egress-v1',{schema:1,bindings:{},pins,unassigned:Object.fromEntries(Array.from({length:4000},(_,i)=>['s'+i,[account]])),assignmentBlocked:true,
+  profiles:[{...ref,label:'Fixture',hostIds:['fixture-host'],transport:'http-connect',endpoint:'http://proxy.example.test:8080/',secretRef:'22222222-2222-4222-8222-222222222222',failure:'closed'}]});
+ const db=new Database(':memory:');for(const sql of QUOTA_MIGRATIONS)db.exec(sql);
+ const e=new AccountEgress(kv,async()=>'fixture-host',async()=>true,undefined,Date.now,undefined,
+  {decisions:new EgressDecisions(db),homes:async()=>()=>true,threadGone:async()=>null});
  await e.initialize();
  const saved=records.get('account-egress-v1');
  expect(egressStateSchema.parse(saved)).toEqual(saved);
- expect(egressStateSchema.parse(saved).unassigned).toEqual({warm:[account]});
+ // The older version still finds every saved exit and may assign again.
+ expect(egressStateSchema.parse(saved)).toMatchObject({pins,assignmentBlocked:false});
  const restarted=new AccountEgress(kv,async()=>'fixture-host',async()=>true);await restarted.initialize();
- expect(restarted.snapshot()).toEqual(saved);await restarted.close();await e.close();
+ expect(restarted.snapshot()).toEqual(saved);await restarted.close();await e.close();db.close();
 });

@@ -13,6 +13,8 @@ export const clientAccountScopeSchema = z.discriminatedUnion("schema", [z.object
   accountIds, egress,
 }).strict()]);
 export type ClientAccountScope = z.infer<typeof clientAccountScopeSchema>;
+/** Whether this host stands for a client that the operator issued a key to, not for a machine of BB. */
+export const isExternalClient = (hostId: string): boolean => hostId.startsWith("external_");
 export function inClientScope(id:string, scope?:ClientAccountScope):boolean {
   return scope === undefined || scope.accountIds.includes(id);
 }

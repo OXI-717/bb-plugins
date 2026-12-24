@@ -3,7 +3,7 @@ import {describeTransportError} from './transport-diagnostics.js';
 /** Why an assigned egress was refused. Fixed words only: they may be logged. */
 export type EgressReason=
   // Registry and route
-  'profile_missing'|'host_mismatch'|'binding_changed'|'route_invalid'|'transport_missing'|'target_rejected'|
+  'profile_missing'|'host_mismatch'|'binding_changed'|'route_invalid'|'transport_missing'|'target_rejected'|'registry_unavailable'|
   // Proxy credentials
   'secret_storage_missing'|'secret_unreadable'|'secret_mismatch'|'proxy_agent_failed'|
   // Transport

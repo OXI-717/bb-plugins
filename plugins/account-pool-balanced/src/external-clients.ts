@@ -10,6 +10,8 @@ export class ExternalClients {
     /** Without it a client cannot be pointed at other accounts. */
     validateScope?: (scope: ClientAccountScope) => Promise<void>;
     usage?: Pick<ClientUsage, "snapshot" | "forget">;
+    /** Frees what is saved for the conversations of a revoked client. */
+    forgetRoutes?: (clientId: string) => Promise<void>;
   } = {}) { this.tokens = new HubTokenStore(directory); }
   async add(name: string, outputFile: string, projectId: string | null = null, purpose?: "autopilot", accountScope?:ClientAccountScope) {
     const id = this.id(name);
@@ -31,6 +33,7 @@ export class ExternalClients {
     const id = this.id(name);
     await this.tokens.remove(id);
     this.options.usage?.forget(id);
+    await this.options.forgetRoutes?.(id);
   }
   private id(name: string) { return `external_${z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).parse(name)}`; }
 }
