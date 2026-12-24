@@ -13,6 +13,13 @@ export function automationRetryDelay(failures:number):number {
  const slower=Math.max(0,failures-AUTOMATION_FAILURE_CONFIRM_MS/AUTOMATION_RETRY_MS);
  return Math.min(AUTOMATION_RETRY_MAX_MS,AUTOMATION_RETRY_MS*2**slower);
 }
+/** The longest rest after a routine check, so a pause made outside Guard is still noticed soon. */
+export const AUTOMATION_IDLE_MAX_MS=60_000;
+/** A routine `status` is followed by a rest twice as long as the check itself. */
+export function automationIdleDelay(durationMs:number):number {
+ if(Number.isNaN(durationMs))return 0;
+ return Math.min(AUTOMATION_IDLE_MAX_MS,Math.max(0,Math.round(durationMs*2)));
+}
 export const automationStatusSchema=z.object({
  schema:z.literal('oxi-auto/protection-status/1'),blocked:z.boolean(),
  holds:z.array(z.object({owner:z.string().max(128),reason:z.string().max(256)})).max(64),
