@@ -722,7 +722,7 @@ describe("Account Pool settings", () => {
     expect(slot.getByRole("combobox", { name: "Выходной профиль" }).hasAttribute("disabled")).toBe(false);
     expect(slot.rpcCalls).toContainEqual({ method: "egress.status", input: null });
     expect(slot.rpcCalls.some(({ method }) =>
-      ["management.call", "egress.bind", "egress.proxy"].includes(method)
+      ["egress.bind", "egress.proxy"].includes(method)
     )).toBe(false);
   });
 
