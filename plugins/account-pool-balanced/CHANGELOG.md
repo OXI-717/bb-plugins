@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Updates are short again on servers with many threads. Pooler kept one key file per thread, and BB copies every file while the plugin is down: 6,700 files took half a minute. All thread keys now live in at most 16 files. The update to this version still copies the old files; later ones do not. See [Updating Pooler](docs/updating.md).
+
 ## 0.4.157
 
 - The Antigravity section of the settings opens again when an account has no quota data yet. In 0.4.156 and earlier, one such account made BB reject the whole list with "is not a JSON value (undefined)".

@@ -139,6 +139,7 @@ interface ProviderEnvScope {
   threadId: string | null;
 }
 
+const LEGACY_THREAD_FILES_KEPT_MS = 2 * 60_000;
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 function hubBasePath(pluginId: string): string {
@@ -418,6 +419,17 @@ export function createAccountPoolPlugin(
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
+    // BB can return to the previous version for 30 seconds after the start, so the files that
+    // version needs go only later. Disposal waits for the open step, because BB copies the
+    // directory right after it.
+    const legacyCleanup=new AbortController();
+    let legacyRemoval=Promise.resolve();
+    const legacyTimer=setTimeout(()=>{
+      legacyRemoval=hubTokens.removeLegacyThreadFiles(legacyCleanup.signal)
+        .catch(()=>bb.log.warn('Account Pooler: replaced thread key files could not be removed. The next start tries again.'));
+    },LEGACY_THREAD_FILES_KEPT_MS);
+    legacyTimer.unref();
+    bb.onDispose(()=>{clearTimeout(legacyTimer);legacyCleanup.abort();return legacyRemoval;});
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
       { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });

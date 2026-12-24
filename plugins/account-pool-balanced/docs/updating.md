@@ -16,6 +16,11 @@ version fails to load.
 BB starts the new version only after the old one has stopped, so the old one
 stops at once.
 
+In between, BB copies the plugin's data, so that it can return to the previous
+version. New requests wait for that copy, not for open responses. The copy goes
+file by file, and a busy server makes it slower. Pooler therefore keeps the keys
+of all threads in at most 16 files.
+
 | Request | Result |
 |---|---|
 | The response has started | It arrives in full through the old connection, also through an account exit. |
@@ -33,6 +38,12 @@ seconds, for example after the plugin is disabled, these responses end.
 Responses that the old version left open do not count towards the concurrency
 limit of the new one, so an account can carry more parallel requests until they
 finish.
+
+Versions before 0.4.158 kept one key file per thread. The update that replaces
+such a version still copies all of them, so with thousands of threads it can take
+half a minute or longer. Two minutes after its start the new version removes
+them, and later updates are short. A manual return to a version before 0.4.158
+after that makes running sessions lose their pool key until they restart.
 
 An update installed over 0.4.155 or an older version still follows the old
 rules: responses in progress get three seconds and then end.
