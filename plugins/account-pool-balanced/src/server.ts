@@ -20,6 +20,7 @@ import {listPriorityThreads} from "./native-priority-threads.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
+import { NativeEgress } from "./native-egress.js";
 import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
@@ -337,6 +338,22 @@ export function createAccountPoolPlugin(
           action:'priority-reserve-update',accountId:input.accountId,code:result.code}));
         return result;
       },
+      addAccount:async label=>{
+        const hostId=await serverHost.identity();
+        if(!hostId)throw Error('Pool server machine unknown');
+        const project=(await bb.sdk.projects.list({includePersonal:true}))[0];
+        if(!project)throw Error('Create a project in BB first');
+        const result=await nativeSessions.addAccount(label,hostId,project.id);
+        bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-add',...result}));
+        return result;
+      },
+      egress:accountId=>nativeEgress.view(accountId),
+      setEgress:async input=>{
+        const result=await nativeEgress.set(input);
+        bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'egress-update',accountId:input.accountId,ref:input.ref,
+          state:result.state,...(result.state==='refused'?{code:result.code}:{})}));
+        return result;
+      },
     };
     const db = bb.storage.database();
     bb.storage.migrate(db, QUOTA_MIGRATIONS);
@@ -386,6 +403,13 @@ export function createAccountPoolPlugin(
       },
     );
     await nativeQuota.initialize();
+    const dropRemovedQuota=()=>nativeQuota.retain(()=>nativeSessions.accountIds());
+    await dropRemovedQuota().catch(()=>bb.log.warn('Account Pooler: quota data of removed native accounts could not be cleared; it is retried at the next start.'));
+    nativeSessions.onAccountRemoved=async accountId=>{
+      bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-remove',accountId}));
+      await dropRemovedExits();
+      await dropRemovedQuota();
+    };
     nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
@@ -493,6 +517,15 @@ export function createAccountPoolPlugin(
     await egress.initialize();
     if(egress.retiredDamaged)bb.log.error('Account Pooler: the saved list of retired egress profiles is damaged. Every version counts as retired until one is restored; current assignments are unchanged.');
     bb.onDispose(()=>{void egress.close().catch(()=>undefined);});
+    const nativeEgress=new NativeEgress(bb.storage.kv,{hostId:()=>serverHost.identity(),accounts:()=>nativeSessions.accounts(),
+      holdAdmission:run=>nativeSessions.holdAdmission(run),assignable:(ref,hostId)=>egress.assignableOn(ref,hostId),target:ref=>egress.proxyTarget(ref),
+      onError:event=>bb.log.warn('Account Pooler native egress '+JSON.stringify(event))},now);
+    bb.onDispose(()=>nativeEgress.close());
+    // Other providers keep working if this optional record is damaged; these accounts then have no exit and stop.
+    await nativeEgress.initialize().catch(()=>bb.log.error('Account Pooler: the saved Antigravity exits cannot be read. Accounts that use them stay offline until an exit is chosen again.'));
+    const dropRemovedExits=()=>nativeEgress.dropRemoved().catch(()=>
+      bb.log.warn('Account Pooler: the exit of a removed native account could not be cleared; it is retried at the next start.'));
+    await dropRemovedExits();
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
     // for one it cannot find, and an archived or idle conversation may still resume.
     bb.events.on('thread.deleted',async({thread})=>{
@@ -899,7 +932,7 @@ export function createAccountPoolPlugin(
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped);
+    registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createFakePluginHost,makeHostResponse,makeThreadResponse} from '@get-bb/plugin-sdk/testing';
 import {createAccountPoolPlugin} from './server.js';
+import {QUOTA_MIGRATIONS} from './store.js';
 
 /** The real plugin on the SDK's fake host, with synthetic identities only.
  * RPC calls enter through the registered handlers with the caller context the
@@ -36,12 +37,12 @@ export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>un
   });
 }
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown}={}){
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown;exits?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
   const host=createFakePluginHost({pluginId:'account-pool',dataDir,
-    sdk:{hosts:{list:async()=>machines,get:async({hostId})=>{
+    sdk:{system:{config:async()=>({primaryHostId:'host-one'})},projects:{list:async()=>[{id:'project-one',name:'Example project'}]},hosts:{list:async()=>machines,get:async({hostId})=>{
       const machine=machines.find(candidate=>candidate.id===hostId);
       if(!machine)throw Error('Host not enrolled');
       return machine;
@@ -56,6 +57,13 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
   }) as typeof host.bb.rpc.register;
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
+  if(stored.state!==undefined)await host.bb.storage.kv.set('native-agy-sessions-v1',stored.state as never);
+  if(stored.exits!==undefined)await host.bb.storage.kv.set('native-egress-v1',stored.exits as never);
+  if(stored.quota!==undefined){
+    const db=host.bb.storage.database();
+    host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
+    db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
+  }
   await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
   const runCli=host.harness.behavior.runCli;
   for(const executor of executors){

@@ -555,3 +555,54 @@ describe('keeping sessions free for priority threads', () => {
     expect(chosen(form)).toEqual(['Priority 60', 'Дальний план']);
   });
 });
+
+describe('adding a Google account and choosing its exit', () => {
+  it('adds a switched-off account and saves the exit chosen in its settings', async () => {
+    const {pool, page, snapshot} = await open();
+    const configure = async (version: number) => {
+      const configured = await pool.runCli(['egress', 'configure', JSON.stringify({id: 'exit-one', version, label: 'Example exit', node: 'exit-one',
+        hostIds: ['host-one'], transport: 'ssh-connect', endpoint: 'http://127.0.0.1:19081', dns: 'remote', ipv4: true, ipv6: false,
+        failure: 'closed', expectedExit: ['192.0.2.1'], assurance: 'proxy-enforced'})]);
+      expect(configured.stderr ?? '').toBe('');
+    };
+    await configure(1);
+    const slot = page();
+    const google = within((await slot.findByText('Example Google')).closest('[id="pool-provider-agy"]') as HTMLElement);
+    fireEvent.click(google.getByRole('button', {name: 'Добавить аккаунт'}));
+    const dialog = within(await slot.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя аккаунта Google'}), {target: {value: 'Example Google'}});
+    fireEvent.click(dialog.getByRole('button', {name: 'Добавить'}));
+    await dialog.findByText('Аккаунт с таким именем уже есть.');
+    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя аккаунта Google'}), {target: {value: 'third@example.com'}});
+    // The button stays off until the refused request has fully ended.
+    await waitFor(() => expect(dialog.getByRole('button', {name: 'Добавить'}).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(dialog.getByRole('button', {name: 'Добавить'}));
+    const picker = await slot.findByRole('combobox', {name: 'Выходной профиль Google'});
+    expect(slot.queryByRole('dialog')).toBeNull();
+    const added = (await snapshot()).executors.at(-1);
+    expect(added).toMatchObject({label: 'third@example.com', hostId: 'host-one', enabled: false, autopilotAllowed: false, projects: {onlySelected: false}});
+    await waitFor(() => expect(picker.hasAttribute('disabled')).toBe(false));
+    fireEvent.change(picker, {target: {value: 'exit-one'}});
+    await slot.findByText(/Адрес для запуска: 127\.0\.0\.1:\d+/);
+    expect(calls(slot, 'native.setEgress')).toHaveLength(1);
+    // The form follows the address on its own once it is open.
+    await slot.findByText(/Соединений после запуска пула ещё не было/);
+    expect(slot.queryByRole('button', {name: 'Применить актуальную конфигурацию'})).toBeNull();
+    // A newer version of the assigned exit is applied with one button, as for other accounts.
+    await configure(2);
+    const label = 'Настроить приоритет: third@example.com';
+    fireEvent.click(slot.getByRole('button', {name: label}));
+    fireEvent.click(await slot.findByRole('button', {name: label}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Применить актуальную конфигурацию'}));
+    await waitFor(() => expect(slot.queryByRole('button', {name: 'Применить актуальную конфигурацию'})).toBeNull());
+    expect(calls(slot, 'native.setEgress').at(-1)?.input).toMatchObject({ref: {id: 'exit-one', version: 2}});
+  });
+
+  it('explains why an account on another machine has no exit choice', async () => {
+    const {page} = await open();
+    const slot = page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Настроить приоритет: Second Google'}));
+    await slot.findByText('Выбор узла работает для аккаунтов, которые запускаются на сервере пула.');
+    expect(slot.getByRole('combobox', {name: 'Выходной профиль Google'}).hasAttribute('disabled')).toBe(true);
+  });
+});

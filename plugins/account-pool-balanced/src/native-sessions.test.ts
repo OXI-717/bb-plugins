@@ -11,6 +11,11 @@ async function fixture(){let now=1000;const kv=storage();const sessions=new Nati
 const acquire=(executorId='mac-official',sessionId=randomUUID())=>({action:'acquire',executorId,sessionId});
 const poll=(leaseId:string)=>({action:'poll',leaseId});
 const release=(leaseId:string)=>({action:'release',leaseId,stopped:true});
+/** Acquires a catalog lease without a process binding and confirms it, as a launcher does. */
+const startCatalog=async(sessions:NativeSessions,who:NativeCaller)=>{
+  const queued=await sessions.request(who,{...acquire(),kind:'catalog'});
+  return sessions.request(who,poll(queued.leaseId!));
+};
 
 it('projects only the current project leases and counters on a shared subscription',async()=>{
   const {sessions,clock,kv}=await fixture();
@@ -31,6 +36,24 @@ it('projects only the current project leases and counters on a shared subscripti
   await check('uncertain');
   expect((await sessions.accounts(true)).accounts[0].uncertain).toBe(1);
   expect(writes).not.toHaveBeenCalled();
+});
+
+it('admits no session until a held change ends',async()=>{
+  const {sessions}=await fixture();
+  let end=()=>{};
+  const seen:string[]=[];
+  const change=sessions.holdAdmission(async({accounts})=>{
+    seen.push(`change sees ${accounts[0].active}`);
+    await new Promise<void>(resolve=>{end=resolve;});
+    seen.push('change ended');
+  });
+  const session=sessions.request(caller,acquire()).then(reply=>{seen.push(`session ${reply.state}`);});
+  await new Promise(resolve=>setTimeout(resolve,20));
+  end();
+  await Promise.all([change,session]);
+  expect(seen).toEqual(['change sees 0','change ended','session active']);
+  await expect(sessions.holdAdmission(async()=>{throw Error('failed');})).rejects.toThrow('failed');
+  expect((await sessions.accounts()).accounts[0].active).toBe(1);
 });
 
 it('classifies queued and expired leases in the operational snapshot without writing',async()=>{
@@ -243,7 +266,7 @@ describe('prepared native execution binding',()=>{
     const sessions=new NativeSessions(kv,()=>now,async()=>{},()=>{});await sessions.initialize();
     await sessions.configure({...executor,execution,catalogCallerIds:['catalog-one']});await sessions.setManaged(true);
     const catalog={hostId:'catalog-one',projectId:'project-one'};
-    const first=await sessions.request(catalog,{...acquire(),kind:'catalog'});
+    const first=await startCatalog(sessions,catalog);
     expect(first.binding!.kind).toBe('catalog');
     await expect(sessions.request(catalog,acquire())).rejects.toThrow('native-executor-denied');
     await expect(sessions.request(caller,{...acquire(),execution})).rejects.toThrow();
@@ -394,7 +417,7 @@ describe('official native session admission',()=>{
     await expect(sessions.request(caller,{...acquire(),kind:'catalog'})).rejects.toThrow('native-executor-denied');
     await expect(sessions.request({...catalog,projectId:'foreign'},{...acquire(),kind:'catalog'})).rejects.toThrow('native-executor-denied');
     const input={...acquire(),kind:'catalog'};
-    const lease=await sessions.request(catalog,input);expect(lease.state).toBe('active');
+    const lease=await sessions.request(catalog,input);expect(lease.state).toBe('queued');
     await expect(sessions.request(caller,poll(lease.leaseId!))).rejects.toThrow('native-lease-denied');
     expect((await sessions.request(catalog,poll(lease.leaseId!))).state).toBe('active');
     await sessions.request(catalog,release(lease.leaseId!));
@@ -409,7 +432,7 @@ describe('official native session admission',()=>{
     const catalog={hostId:'catalog-one',projectId:'project-one'};
     const discover={hostId:'catalog-two',projectId:'project-one'};
     const worker={hostId:'worker',projectId:'project-one',threadId:'thread-two'};
-    const first=await sessions.request(catalog,{...acquire(),kind:'catalog'});
+    const first=await startCatalog(sessions,catalog);
     clock(1001+NATIVE_LEASE_MS);
     const blocked=await sessions.request(discover,{...acquire('worker-official'),kind:'catalog'});
     expect(blocked.state).toBe('queued');
@@ -425,7 +448,7 @@ describe('official native session admission',()=>{
     await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
     const catalog={hostId:'catalog-one',projectId:'project-one'};
     const task=await sessions.request(caller,acquire());
-    const first=await sessions.request(catalog,{...acquire(),kind:'catalog'});
+    const first=await startCatalog(sessions,catalog);
     expect(task.state).toBe('active');
     expect(first.state).toBe('active');
     const second=await sessions.request(catalog,{...acquire(),kind:'catalog'});
@@ -467,7 +490,7 @@ describe('official native session admission',()=>{
   it('keeps legacy catalog and task holds out of automatic recovery',async()=>{
     const {sessions,clock}=await fixture();
     await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
-    await sessions.request({hostId:'catalog-one',projectId:'project-one'},{...acquire(),kind:'catalog'});
+    await startCatalog(sessions,{hostId:'catalog-one',projectId:'project-one'});
     await sessions.request(caller,acquire());
     clock(1001+NATIVE_LEASE_MS);
     let called=false;
