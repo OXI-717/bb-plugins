@@ -2,8 +2,6 @@ import { modelRulesSchema } from "./model-rules.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
-import type {PoolUpdate} from './pool-update.js';
-import {updateCancelSchema, updateInputSchema, updateStartSchema, updateStatusSchema} from './pool-update-wire.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
 import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
@@ -96,9 +94,6 @@ export const accountPoolRpcContract = defineRpcContract({
   "remoteSubscription.refresh": { input: z.null(), output: remoteSubscriptionStatusSchema },
   "remoteSubscription.clear": { input: z.null(), output: remoteSubscriptionStatusSchema },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
-  "update.status": {input:z.null(), output:updateStatusSchema},
-  "update.cancel": {input:z.object({operationId:z.uuid()}).strict(),output:updateCancelSchema},
-  "update.start": {input:updateInputSchema, output:updateStartSchema},
   "native.setProjects": {input:z.object({accountId:z.string().min(1).max(80),projects:nativeProjectsSchema,expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "native.probe": {input:nativeProbeInputSchema,output:nativeProbeResultSchema},
   "native.updateAccount": {input:nativeAccountUpdateSchema,output:z.null()},
@@ -294,7 +289,6 @@ export function createRpcHandlers(
   nativeSetProjects: (accountId:string,projects:import('./contracts.js').AccountProjects,revision:string)=>Promise<null> = async()=>{throw Error('Native project settings unavailable');},
   nativePrefer:(executorId:string,revision:string)=>Promise<null> = async()=>{throw Error('Native account selection unavailable');},
   maintenance?: Pick<PoolMaintenance,'status'>,
-  update?: Pick<PoolUpdate,'status'|'start'|'cancel'>,
   nativeUpdateAccount:(input:NativeAccountUpdate)=>Promise<null> = async()=>{throw Error('Native settings unavailable');},
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
   selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>},
@@ -316,9 +310,6 @@ export function createRpcHandlers(
     "remoteSubscription.refresh": () => external().refresh(),
     "remoteSubscription.clear": () => external().clear(),
     "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
-    "update.status":()=>update?.status()??null,
-    "update.cancel":({operationId})=>{if(!update)throw Error('Updater unavailable');return update.cancel(operationId);},
-    "update.start":input=>{if(!update)throw Error('Updater unavailable');return update.start(input);},
     "native.accounts": () => nativeAccounts(),
     "native.checkStopped": ({leaseId}) => checkNativeStopped(leaseId),
     "native.leaseDetail": ({leaseId}) => owner().leaseDetail(leaseId),

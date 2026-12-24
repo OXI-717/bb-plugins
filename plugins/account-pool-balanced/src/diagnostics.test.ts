@@ -10,17 +10,15 @@ it('uses measured samples and strips payloads', () => {
 
 import { vi } from 'vitest';
 import { registerPoolCli } from './cli.js';
-it('validates periods before reading and never starts the updater', async()=>{
+it('validates periods before reading', async()=>{
  let run!: (args:string[],context:object)=>Promise<{exitCode:number;stdout?:string}>;
  const diagnostics=vi.fn(async()=>({accounts:[],history:[]}));
- const update=vi.fn(async()=>({operationId:'synthetic',startedAt:1,state:'succeeded' as const,hostId:'PRIVATE',terminalId:'PRIVATE'}));
- registerPoolCli({cli:{register:(r:{run:typeof run})=>{run=r.run;}}} as never,{diagnostics} as never,{} as never,{} as never,{} as never,
- undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,update);
+ registerPoolCli({cli:{register:(r:{run:typeof run})=>{run=r.run;}}} as never,{diagnostics} as never,{} as never,{} as never,{} as never);
  for(const args of [[],['--from','bad'],['--from','2026-02-30T00:00:00Z','--to','2026-03-01T00:00:00Z'],['--from','2026-01-01T00:00:00Z','--to','2026-02-01T00:00:00Z'],['--reload']])
   expect((await run(['diagnostics',...args],{})).exitCode).toBe(1);
  expect(diagnostics).not.toHaveBeenCalled();
  const result=await run(['diagnostics','--from','2026-01-01T00:00:00Z','--to','2026-01-02T00:00:00Z','--json'],{});
- expect(result.exitCode).toBe(0);expect(result.stdout).not.toContain('PRIVATE');expect(update).toHaveBeenCalledOnce();
+ expect(result.exitCode).toBe(0);
  expect(diagnostics).toHaveBeenCalledExactlyOnceWith(Date.parse('2026-01-01T00:00:00Z'),Date.parse('2026-01-02T00:00:00Z'));
  diagnostics.mockClear();
  expect((await run(['diagnostics','--from','2026-01-01T00:00:00Z','--to','2026-01-02T00:00:00Z','--compare-previous'],{})).exitCode).toBe(0);
