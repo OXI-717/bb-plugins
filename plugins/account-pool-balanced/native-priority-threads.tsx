@@ -96,7 +96,7 @@ export function PriorityThreadPicker({rows, conductors, saved, chosen, change}: 
       }</p>
     </div>
     {refusal ? <p role="alert" className="pool-settings-error">{refusal}</p> : null}
-    <input type="search" className="pool-settings-control pool-settings-wide" aria-label="Найти тред" placeholder="Название, проект или машина"
+    <input type="search" className="pool-settings-control pool-settings-wide" aria-label="Найти тред" placeholder="Найти тред"
       value={query} onChange={event => setQuery(event.target.value)} />
     {visible.length === 0 ? <p className="pool-settings-help">{rows.length === 0 ? 'В BB нет доступных тредов.' : 'По этому запросу тредов нет.'}</p> : (
       <ul className="pool-settings-picks" aria-label="Треды BB">
@@ -115,7 +115,7 @@ export function PriorityThreadPicker({rows, conductors, saved, chosen, change}: 
         ))}
       </ul>
     )}
-    {others > SHOWN ? <p className="pool-settings-help">Показано {SHOWN} из {others} невыбранных тредов. Остальные найдёт поиск.</p> : null}
+    {others > SHOWN ? <p className="pool-settings-help">Показано {SHOWN} из {others} невыбранных тредов. Остальные найдёт поиск по названию, проекту или машине.</p> : null}
     {full ? <p className="pool-settings-help">Это предел. Чтобы выбрать другой тред, снимите одну из отметок.</p> : null}
     {rows.some(row => row.unavailable && chosen.includes(row.id))
       ? <p className="pool-settings-help">Недоступные треды остаются выбранными, пока вы не снимете отметку.</p> : null}

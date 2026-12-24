@@ -539,7 +539,7 @@ describe('keeping sessions free for priority threads', () => {
     // The saved one is on the page even though it is old.
     expect(form.getAllByRole('checkbox')).toHaveLength(51);
     expect(chosen(form)).toEqual(['Priority 60']);
-    expect(form.getByText('Показано 50 из 60 невыбранных тредов. Остальные найдёт поиск.')).toBeTruthy();
+    expect(form.getByText('Показано 50 из 60 невыбранных тредов. Остальные найдёт поиск по названию, проекту или машине.')).toBeTruthy();
     const search = (value: string) => fireEvent.change(form.getByRole('searchbox', {name: 'Найти тред'}), {target: {value}});
     for (const query of [' дальний ПЛАН', 'second project', '· two']) {
       search(query);

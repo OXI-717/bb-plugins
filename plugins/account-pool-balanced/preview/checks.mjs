@@ -106,6 +106,11 @@ export async function checks(page, {name, expect}, check) {
     await visible(chosen.first());
     check(await chosen.count() === 5 && await form.getByRole('checkbox').count() === 9, 'wrong threads offered');
     check((await form.innerText()).includes('в архиве BB'), 'a chosen thread hides that BB archived it');
+    check(await form.getByRole('searchbox', {name: 'Найти тред'}).evaluate(input => {
+      const style = getComputedStyle(input), hint = document.createElement('canvas').getContext('2d');
+      hint.font = `${style.fontSize} ${style.fontFamily}`;
+      return hint.measureText(input.placeholder).width <= input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }), 'the search hint is cut off');
     const idle = form.getByText(/^Сеансов больше, чем выбранных тредов/);
     await visible(idle);
     check((await idle.innerText()).includes('(4)'), 'the archived thread counted as taking a session');
