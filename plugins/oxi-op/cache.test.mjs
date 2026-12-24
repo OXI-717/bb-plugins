@@ -68,7 +68,11 @@ if [ "$1 $2" = "item get" ]; then cat "$dir/items/$3"; else cat "$dir/$2"; fi
         send: async () => ({delivery: 'sent'}),
       },
       environments: {get: async ({environmentId}) => ({id: environmentId, hostId: state.session, path: dir})},
-      hosts: {get: async ({hostId}) => ({id: hostId, name: 'Example ' + hostId, status: offline.has(hostId) ? 'disconnected' : 'connected'})},
+      hosts: {get: async ({hostId, signal}) => {
+        signal?.throwIfAborted();
+        state.lookup?.();
+        return {id: hostId, name: 'Example ' + hostId, status: offline.has(hostId) ? 'disconnected' : 'connected'};
+      }},
       plugins: {callRpc: async () => {throw new Error('push-notifications is not installed');}},
     },
     experimental_callHostRpc: async call => {
@@ -110,7 +114,10 @@ if [ "$1 $2" = "item get" ]; then cat "$dir/items/$3"; else cat "$dir/$2"; fi
 const agentTool = (s, name, input = {}) => s.h.behavior.callAgentTool(name, input, context).then(JSON.parse);
 async function approve(s, work) {
   const pending = work();
-  while (!s.h.inspection.pendingInteractions.length) await setImmediate();
+  let settled = false;
+  pending.then(() => {settled = true;}, () => {settled = true;});
+  while (!s.h.inspection.pendingInteractions.length && !settled) await setImmediate();
+  assert(!settled, 'ended without a card');
   const form = s.h.inspection.pendingInteractions[0];
   s.h.behavior.submitInteraction(form.id, form.payload.mode === 'store' ? {password: 'synthetic-secret-form'} : {approved: true});
   return pending;
@@ -791,6 +798,9 @@ async function withoutCard(s, work) {
   return pending;
 }
 
+/** An emergency command whose card the owner approves. */
+const emergency = (s, input, who) => approve(s, () => s.run({...input, useEmergencyReserve: true}, who));
+
 test('four projects together stop at the shared limit without the reserve, and the refusal names the limit', async () => {
   const {createBudget} = await import('./dist/test/budget.js');
   const {errorCode} = await import('./dist/test/errors.js');
@@ -832,7 +842,7 @@ test('a reserve as large as the limit leaves nothing to ordinary commands, and n
     assert.equal((await s.run(key('A'))).code, code, 'reserve ' + reserve);
     assert.equal(await s.count(), normal);
     assert.deepEqual(await totals(s, 'totalState'), [state]);
-    for (let index = normal; index < 3; index++) assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+    for (let index = normal; index < 3; index++) assert.equal((await emergency(s, key('A'))).exitCode, 0);
     assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).code, 'account-budget-exceeded');
     assert.equal(await s.count(), 3);
   }
@@ -894,8 +904,8 @@ test('only an explicit manual request uses the emergency reserve, and never more
   const argv = ['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('A').keys)];
   assert.match((await s.h.behavior.runCli(argv, context)).stderr, /\[account-reserve-protected\]/);
   assert.equal(await s.count(), 0);
-  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).upstreamCalls, 1);
-  assert.equal((await s.h.behavior.runCli([...argv, '--use-emergency-reserve'], context)).exitCode, 0);
+  assert.equal((await emergency(s, key('A'))).upstreamCalls, 1);
+  assert.equal((await approve(s, () => s.h.behavior.runCli([...argv, '--use-emergency-reserve'], context))).exitCode, 0);
   assert.equal(await s.count(), 2);
   assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForNormal', 'totalAvailableForEmergency'), [802, 'reserve', 0, 98]);
   const history = await s.history();
@@ -907,26 +917,105 @@ test('only an explicit manual request uses the emergency reserve, and never more
 
   const full = await stand(t, {kv: spent({'third-project': 899})});
   for (const item of ['A', 'B']) await full.item(item, {credential: 'synthetic-secret-1'});
-  assert.equal((await full.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+  assert.equal((await emergency(full, key('A'))).exitCode, 0);
   const last = await full.run({...key('B'), useEmergencyReserve: true});
   assert.equal(last.code, 'account-budget-exceeded');
   assert.equal(await full.count(), 1);
   assert.deepEqual(await totals(full, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForEmergency'), [900, 'exceeded', 0]);
 });
 
+test('only the owner opens the reserve, for one command that the card shows in full', async t => {
+  const s = await stand(t, {kv: spent({'third-project': 830}), settings: {cacheTtlSeconds: 0}});
+  for (const item of ['A', 'B']) await s.item(item, {f: 'synthetic-secret-1', g: 'synthetic-secret-2'});
+  const input = {argv: ['/bin/sh', '-c', 'touch ran'], keys: {X: {item: 'A', field: 'f'}, Y: {item: 'A', field: 'g'}, Z: {item: 'B', field: 'f'}}, useEmergencyReserve: true};
+  const ran = () => existsSync(join(s.dir, 'ran'));
+  const ask = async (who = context) => {
+    const work = s.run(input, who);
+    await until(() => s.h.inspection.pendingInteractions.length);
+    return {work: work.catch(error => error.message), card: s.h.inspection.pendingInteractions[0]};
+  };
+  const {work, card} = await ask();
+  assert.deepEqual([await s.count(), ran()], [0, false], 'nothing starts before the approval');
+  const lines = card.payload.purpose.split('\n');
+  assert.match(lines[0], /аварийного резерва: до 2, осталось 70\.$/);
+  assert.equal(lines[1], 'Команда целиком: /bin/sh -c "touch ran"');
+  assert.equal(lines[2], 'Выполнится на: Example machine-a');
+  assert.deepEqual(card.payload.secrets.map(x => [x.variable, x.item, x.field]), [['X', 'A', 'f'], ['Y', 'A', 'g'], ['Z', 'B', 'f']]);
+  assert(!secretText.test(JSON.stringify(card)));
+  s.h.behavior.submitInteraction(card.id, {approved: true});
+  assert.equal((await work).upstreamCalls, 2);
+  assert(ran());
+  await unlink(join(s.dir, 'ran'));
+
+  const unchanged = async (name, state) => {
+    assert.deepEqual([await s.count(), ran(), s.h.inspection.pendingInteractions.length], [2, false, 0], name);
+    assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalReservedInFlight'), [832, 0], name);
+    const [row] = await s.history();
+    assert.deepEqual([row.state, row.useEmergencyReserve], [state, true], name);
+  };
+  const declined = await ask();
+  s.h.behavior.cancelInteraction(declined.card.id);
+  await declined.work;
+  await unchanged('one approval is not kept for the next command', 'cancelled');
+  const odd = await ask();
+  s.h.behavior.submitInteraction(odd.card.id, {approved: false});
+  await odd.work;
+  await unchanged('an answer that is not an approval', 'cancelled');
+  const gone = new AbortController();
+  const left = await ask({...context, signal: gone.signal});
+  s.h.behavior.submitInteraction(left.card.id, {approved: true});
+  gone.abort();
+  await left.work;
+  await unchanged('a caller that is gone', 'cancelled');
+  const leaving = new AbortController();
+  const late = await ask({...context, signal: leaving.signal});
+  s.state.lookup = () => leaving.abort();
+  s.h.behavior.submitInteraction(late.card.id, {approved: true});
+  await late.work;
+  s.state.lookup = undefined;
+  await unchanged('a caller that leaves during the last checks', 'cancelled');
+  const changed = await ask();
+  await s.h.behavior.setSettings({routes: JSON.stringify([agentRoute(s.binary, {vaultId: 'vault-b'})])});
+  s.h.behavior.submitInteraction(changed.card.id, {approved: true});
+  assert.equal((await changed.work).code, 'routes-changed');
+  await unchanged('other settings than the approved ones', 'failed');
+  const offline = await ask();
+  s.offline.add('machine-a');
+  s.h.behavior.submitInteraction(offline.card.id, {approved: true});
+  assert.equal((await offline.work).code, 'execution_host_offline');
+  await unchanged('a machine that went away', 'failed');
+});
+
+test('the owner is asked only when the reserve is really needed and can help', async t => {
+  const s = await stand(t, {settings: {totalDailyUpstreamHardLimit: 3, totalDailyUpstreamEmergencyReserve: 1}});
+  for (const item of ['A', 'B', 'C']) await s.item(item, {credential: 'synthetic-secret-1'});
+  const ask = input => withoutCard(s, s.run({...input, useEmergencyReserve: true}));
+  assert.equal((await ask(key('A'))).upstreamCalls, 1, 'ordinary calls are left');
+  assert.equal((await ask({...key('A'), argv: ['/bin/sh', '-c', 'exit 3']})).exitCode, 3);
+  assert.equal((await ask(key('B'))).upstreamCalls, 1);
+  assert.equal((await ask(key('A'))).upstreamCalls, 0, 'a key in memory');
+  assert.equal((await ask({keys: {A: {item: 'C', field: 'credential'}, B: {item: 'D', field: 'credential'}}})).code, 'account-budget-exceeded', 'more than the reserve has');
+  const long = await withoutCard(s, s.h.behavior.runCli(['exec', '--argv', JSON.stringify(['echo', 'x'.repeat(1600)]), '--keys', JSON.stringify(key('C').keys), '--use-emergency-reserve'], context));
+  assert.match(long.stderr, /command-too-long/);
+  assert.equal((await withoutCard(s, s.run(key('C')))).code, 'account-reserve-protected', 'without the option nobody is asked');
+  assert.equal((await emergency(s, key('C'))).upstreamCalls, 1);
+  assert.equal(await s.count(), 3);
+});
+
 test('a session started by an automation never gets the emergency reserve', async t => {
   const s = await stand(t, {kv: spent({'third-project': 800})});
   await s.item('A', {credential: 'synthetic-secret-1'});
   s.state.origin = 'automations';
-  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).code, 'reserve-not-in-automation');
-  const cli = await s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('A').keys), '--use-emergency-reserve'], context);
+  assert.equal((await withoutCard(s, s.run({...key('A'), useEmergencyReserve: true}))).code, 'reserve-not-in-automation');
+  const cli = await withoutCard(s, s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('A').keys), '--use-emergency-reserve'], context));
   assert.equal(cli.exitCode, 1);
   assert.match(cli.stderr, /\[reserve-not-in-automation\]/);
   assert.deepEqual(await s.history(), []);
   assert.equal(await s.count(), 0);
   assert.equal((await s.run(key('A'))).code, 'account-reserve-protected', 'nor by leaving the option out');
+  assert.equal(s.h.inspection.pendingInteractions.length, 0, 'the owner is not asked either');
   s.state.origin = 'example-plugin';
-  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+  assert.equal((await emergency(s, key('A'))).exitCode, 0);
 });
 
 test('the emergency reserve is refused where the service account is not used', async t => {
@@ -951,7 +1040,7 @@ test('keys in memory work without any shared budget left, and a cold read names 
   assert.equal((await s.run(key('B'))).code, 'account-reserve-protected');
   assert.equal((await s.run(key('A', 'another'))).code, 'account-reserve-protected', 'a field that is not in memory is a read');
   assert.equal((await s.run({keys: {A: {item: 'A', field: 'credential'}, B: {item: 'B', field: 'credential'}, C: {item: 'C', field: 'credential'}}})).code, 'account-budget-exceeded', 'two reads do not fit into the reserve either');
-  assert.equal((await s.run({...key('B'), useEmergencyReserve: true})).upstreamCalls, 1);
+  assert.equal((await emergency(s, key('B'))).upstreamCalls, 1);
   assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForEmergency'), [2, 'exceeded', 0]);
   await warm();
   assert.equal((await s.run(key('B'))).upstreamCalls, 0, 'what an emergency read is reused too');
