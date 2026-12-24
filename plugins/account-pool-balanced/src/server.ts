@@ -423,7 +423,7 @@ export function createAccountPoolPlugin(
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
-      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress) });
+      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
     await externalClients.tokens.initialize();
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
@@ -470,9 +470,10 @@ export function createAccountPoolPlugin(
         }
       },
       onFailure:error=>{
-        // Fixed codes only: the message could name a conversation.
-        const code=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/)}).safeParse(error).data?.code??'UNKNOWN';
-        bb.log.warn(`Account Pooler: saved route decisions could not be updated (${code}).`);
+        // Fixed codes and the name of a client only: the message could name a conversation.
+        const known=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/),clientId:z.string().regex(/^external_[\w-]{1,80}$/).optional()});
+        const {code='UNKNOWN',clientId}=known.safeParse(error).data??{};
+        bb.log.warn(`Account Pooler: saved route decisions could not be updated (${code}${clientId?`, ${clientId}`:''}).`);
       },
     };
     const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),routeHistory);

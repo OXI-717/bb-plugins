@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
+import { isExternalClient } from './client-scope.js';
 
 /** A conversation's home account and exit, or the accounts that served it without an exit. */
 export interface RouteDecision {
@@ -11,6 +12,8 @@ export interface Observation { key: string; accountId: string; lastUsedAt: numbe
 
 // Rows are never evicted: a full table refuses new decisions instead of forgetting old ones.
 export const MAX_ARCHIVED_DECISIONS = 65_536;
+// An issued client names its own conversations, so it alone must not be able to fill the table for everyone.
+const CLIENT_SHARE = 1 / 4;
 const MAX_KEY_LENGTH = 8_192;
 const TOUCH_INTERVAL_MS = 86_400_000;
 
@@ -20,11 +23,13 @@ export const egressDecisionsMigration = `CREATE TABLE pool_egress_decision (
   profile_id TEXT,
   profile_version INTEGER,
   thread_id TEXT,
+  client_id TEXT,
   last_used_at INTEGER NOT NULL,
   ended_at INTEGER,
   PRIMARY KEY (session_key, account_id)
 ) WITHOUT ROWID;
 CREATE INDEX pool_egress_decision_thread ON pool_egress_decision(thread_id) WHERE thread_id IS NOT NULL;
+CREATE INDEX pool_egress_decision_client ON pool_egress_decision(client_id) WHERE client_id IS NOT NULL;
 CREATE INDEX pool_egress_decision_ended ON pool_egress_decision(ended_at) WHERE ended_at IS NOT NULL;`;
 
 const decisionRows = z.array(z.object({
@@ -47,15 +52,17 @@ const jsonArray = (value: unknown): unknown[] | null => {
 };
 
 /** What a conversation key says about its owner: [host, project, thread, provider] or [provider, client scope, session]. */
-export function conversationScope(key: string): { projectId: string | null; threadId: string | null } | null {
+export function conversationScope(key: string): { clientId: string | null; projectId: string | null; threadId: string | null } | null {
   const parts = jsonArray(key);
   if (parts?.length === 4 && typeof parts[2] === 'string')
-    return { projectId: typeof parts[1] === 'string' ? parts[1] : null, threadId: parts[2] };
+    return { clientId: null, projectId: typeof parts[1] === 'string' ? parts[1] : null, threadId: parts[2] };
   if (parts?.length !== 3) return null;
   // A client purpose and an account scope each wrap the host and project of a session.
-  let host = jsonArray(parts[1]);
-  while (host?.length === 3) host = jsonArray(host[0]);
-  return { projectId: host?.length === 2 && typeof host[1] === 'string' ? host[1] : null, threadId: null };
+  let owner = parts[1], host = jsonArray(owner);
+  while (host?.length === 3) host = jsonArray(owner = host[0]);
+  const [hostId, projectId] = host?.length === 2 ? host : [owner];
+  return { clientId: typeof hostId === 'string' && isExternalClient(hostId) ? hostId : null,
+    projectId: typeof projectId === 'string' ? projectId : null, threadId: null };
 }
 
 /** Observations name threads in a different order from route decisions. */
@@ -77,6 +84,15 @@ export class EgressDecisions {
 
   count(): number {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM pool_egress_decision').get() as { n: number }).n;
+  }
+
+  /** Refuse another decision to an issued client that has used up its share of the table. */
+  requireShare(key: string): void {
+    const clientId = conversationScope(key)?.clientId;
+    if (!clientId) return;
+    const { n } = this.db.prepare('SELECT COUNT(*) AS n FROM pool_egress_decision WHERE client_id = ?').get(clientId) as { n: number };
+    if (n >= this.capacity * CLIENT_SHARE)
+      throw Object.assign(new Error('The client has used up its share of route decisions.'), { code: 'CLIENT_STORAGE_FULL', clientId });
   }
 
   get(key: string): RouteDecision | null {
@@ -108,7 +124,7 @@ export class EgressDecisions {
     const saved = this.db.prepare('SELECT COUNT(*) AS n, MAX(ended_at) AS at FROM pool_egress_decision WHERE session_key = ?');
     const clear = this.db.prepare('DELETE FROM pool_egress_decision WHERE session_key = ?');
     const insert = this.db.prepare(`INSERT INTO pool_egress_decision
-      (session_key, account_id, profile_id, profile_version, thread_id, last_used_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      (session_key, account_id, profile_id, profile_version, thread_id, client_id, last_used_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     this.db.transaction(() => {
       let added = 0;
       const items = decisions.map(({ key, decision, lastUsedAt }) => {
@@ -121,9 +137,9 @@ export class EgressDecisions {
       if (added > 0 && this.count() + added > this.capacity + extra)
         throw Object.assign(new Error('Route decision storage is full.'), { code: 'STORAGE_FULL' });
       for (const { key, rows, lastUsedAt, at } of items) {
-        const threadId = conversationScope(key)?.threadId ?? null;
+        const { threadId = null, clientId = null } = conversationScope(key) ?? {};
         clear.run(key);
-        for (const row of rows) insert.run(key, row.account_id, row.profile_id, row.profile_version, threadId, lastUsedAt, at);
+        for (const row of rows) insert.run(key, row.account_id, row.profile_id, row.profile_version, threadId, clientId, lastUsedAt, at);
       }
     })();
   }
@@ -168,6 +184,10 @@ export class EgressDecisions {
 
   removeAccount(accountId: string): void {
     this.db.prepare('DELETE FROM pool_egress_decision WHERE account_id = ?').run(accountId);
+  }
+
+  removeClient(clientId: string): void {
+    this.db.prepare('DELETE FROM pool_egress_decision WHERE client_id = ?').run(clientId);
   }
 
   /** How many saved conversations still use each profile version. */

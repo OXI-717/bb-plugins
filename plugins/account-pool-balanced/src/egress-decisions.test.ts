@@ -18,6 +18,9 @@ const profile = (version: number, id = 'exit') => ({ id, version, label: 'Fixtur
 const v1 = { id: 'exit', version: 1 }, v2 = { id: 'exit', version: 2 };
 const thread = (name: string | number) => JSON.stringify(['host-one', 'project-one', `thread-${name}`, 'codex']);
 const session = (name: string, host = JSON.stringify(['host-one', 'project-one'])) => JSON.stringify(['codex', host, `session:${name}`]);
+/** A conversation of a client with its own key. The operator may bind the key to a purpose and to accounts. */
+const issued = (client: string, name: string, wrap = (host: string) => host) => session(name, wrap(JSON.stringify([`external_${client}`, 'project-one'])));
+const purpose = (host: string) => JSON.stringify([host, 'purpose', 'autopilot']), scoped = (host: string) => JSON.stringify([host, 'account-scope', { accountIds: [a] }]);
 const pack = (map: object) => 'z1:' + deflateSync(JSON.stringify(map), { level: 1 }).toString('base64');
 const range = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
 
@@ -257,6 +260,69 @@ it('refuses only a new conversation with an exit while storage is full, and serv
   expect(await exitOf(egress, key)).toBe(1);
   expect(await exitOf(await f.reopen(), key)).toBe(1);
   expect(f.store().get(key)).toEqual({ pin: { accountId: a, ref: v1 } });
+});
+
+it('refuses new conversations only to the client that has used up its share of the table', async () => {
+  const f = await fixture({ capacity: 16 });
+  f.fill(1, 0);
+  const earlier = (count: number) => f.store().save(range(count, i => ({ key: issued('one', `old-${i}`, i % 2 ? purpose : scoped),
+    decision: { pin: { accountId: a, ref: v1 } }, lastUsedAt: 1 })));
+  earlier(3);
+  const egress = await f.open(), last = issued('one', 'last'), late = issued('one', 'late'), plain = issued('one', 'plain');
+  expect(await exitOf(egress, last)).toBe(1);
+  earlier(4);
+  const refusal = await egress.acquire(a, late).catch(error => error);
+  expect(refusal).toBeInstanceOf(EgressUnavailable);
+  expect(refusal.diagnostic).toMatchObject({ reason: 'registry_unavailable', phase: 'acquire' });
+  expect(f.failures).toEqual([expect.objectContaining({ code: 'CLIENT_STORAGE_FULL', clientId: 'external_one' })]);
+  // Without an exit there is none to lose, so the request goes on and blocks no binding.
+  expect(await exitOf(egress, plain, b)).toBeNull();
+  expect(egress.quotaRouteMatches(plain, b, b)).toBe(false);
+  expect(egress.snapshot().assignmentBlocked).toBe(false);
+  expect(f.failures).toHaveLength(1);
+  const others = [issued('one-more', 'late'), session('late'), thread('late')];
+  for (const key of others) expect(await exitOf(egress, key)).toBe(1);
+  for (const id of [a, b]) await egress.bind(id, v2);
+  for (const key of [last, issued('one', 'old-0', scoped), ...others]) expect(await exitOf(egress, key)).toBe(1);
+  await expect(exitOf(egress, plain, b)).rejects.toThrow(EgressUnavailable);
+});
+
+it('forgets the conversations of a revoked client wherever they are saved, and those of nobody else', async () => {
+  const f = await fixture();
+  const own = [issued('one', 'kept'), issued('one', 'scoped', scoped), issued('one', 'both', host => scoped(purpose(host))), session('no project', 'external_one')];
+  const others = [issued('one-more', 'kept'), issued('two', 'kept', scoped), session('external_one'), thread('external_one')];
+  const archived = [issued('one', 'archived'), issued('two', 'archived')], plain = issued('one', 'plain');
+  f.fill(1, 0);
+  f.store().save(archived.map(key => ({ key, decision: { pin: { accountId: a, ref: v1 } }, lastUsedAt: 1 })));
+  const egress = await f.open();
+  for (const key of [...own, ...others]) expect(await exitOf(egress, key)).toBe(1);
+  await egress.acquire(b, plain);
+  await egress.bind(a, v2);
+  // A revocation that could not finish is repeated.
+  f.state.refuseWrites = true;
+  await expect(egress.forgetClient('external_one')).rejects.toThrow('fixture write refused');
+  // Nothing is written for a client that has no decisions.
+  await egress.forgetClient('external_none');
+  f.state.refuseWrites = false;
+  await egress.forgetClient('external_one');
+  for (const key of [...own, archived[0]!]) expect(egress.pinnedAccount(key)).toBeNull();
+  const current = await f.reopen();
+  for (const key of [...own, archived[0]!]) expect(current.pinnedAccount(key)).toBeNull();
+  expect(current.quotaRouteMatches(plain, b, b)).toBe(false);
+  // A new key under the same name begins with the current exit.
+  expect(await exitOf(current, own[0]!)).toBe(2);
+  for (const key of [...others, archived[1]!, thread('pin-0')]) expect(await exitOf(current, key)).toBe(1);
+});
+
+it('gives a client that was revoked and issued again under the same name no route from before', async () => {
+  const f = await fixture(), key = issued('one', 'kept');
+  f.fill(0, 0);
+  const egress = await f.open();
+  expect(await exitOf(egress, key)).toBe(1);
+  await egress.bind(a, v2);
+  await egress.forgetClient('external_one');
+  expect(await exitOf(egress, key)).toBe(2);
+  expect(egress.pinnedAccount(key)).toBe(a);
 });
 
 it('saves the exits that an older version left unsaved even in a full table, before later requests push them out', async () => {
@@ -688,10 +754,14 @@ it('shows archived decisions per profile and reads who owns a conversation from 
   f.store().save([{ key: thread('x'), decision: { pin: { accountId: a, ref: v1 }, unassigned: [a, b] }, lastUsedAt: 1 },
     { key: thread('y'), decision: { pin: { accountId: b, ref: v2 } }, lastUsedAt: 1 }]);
   expect((await f.reopen()).displaySnapshot()).toMatchObject({ archived: { decisions: 3, pins: { 'exit:1': 1, 'exit:2': 1 } } });
-  const scope = JSON.stringify(['host', 'project']);
-  expect(conversationScope(thread('x'))).toEqual({ projectId: 'project-one', threadId: 'thread-x' });
-  for (const host of [scope, JSON.stringify([scope, 'purpose', 'autopilot']), JSON.stringify([JSON.stringify([scope, 'purpose', 'autopilot']), 'account-scope', {}])])
-    expect(conversationScope(JSON.stringify(['codex', host, 'session:one']))).toEqual({ projectId: 'project', threadId: null });
-  expect(conversationScope(JSON.stringify(['codex', 'host', 'session:one']))).toEqual({ projectId: null, threadId: null });
+  expect(conversationScope(thread('x'))).toEqual({ clientId: null, projectId: 'project-one', threadId: 'thread-x' });
+  for (const [host, clientId] of [['host', null], ['external_one', 'external_one']] as const) {
+    const scope = JSON.stringify([host, 'project']);
+    for (const wrapped of [scope, purpose(scope), scoped(scope), scoped(purpose(scope))])
+      expect(conversationScope(session('one', wrapped))).toEqual({ clientId, projectId: 'project', threadId: null });
+    for (const bare of [host, purpose(host)]) expect(conversationScope(session('one', bare))).toEqual({ clientId, projectId: null, threadId: null });
+  }
+  // The server names the client. What the client itself chooses, the name of the session, never does.
+  expect(conversationScope(session(JSON.stringify(['external_one', 'project'])))).toMatchObject({ clientId: null });
   expect(conversationScope('not a key')).toBeNull();
 });

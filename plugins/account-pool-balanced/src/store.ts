@@ -1,6 +1,6 @@
 import type {cursorUsageDetails} from './provider-budget.js';
 import type { RemainingReading } from "./account-remaining.js";
-import { clientAccountScopeSchema, type ClientAccountScope } from "./client-scope.js";
+import { clientAccountScopeSchema, isExternalClient, type ClientAccountScope } from "./client-scope.js";
 import { changeClientLimits, clientLimitsSchema, NO_CLIENT_LIMITS, savedClientLimitsSchema, type ClientLimits, type ClientPolicy } from "./client-limits.js";
 import { clientUsageMigration } from "./client-usage.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -561,8 +561,6 @@ const limitsChangeSchema = z.object({
 function limitsBinding(token: StoredHubToken) {
   return createHash("sha256").update(JSON.stringify([token.hostId, token.value])).digest("hex");
 }
-
-const isExternalClient = (hostId: string) => hostId.startsWith("external_");
 
 export class HubTokenStore {
   private readonly quotaRecords = new Map<string, z.infer<typeof quotaRecordSchema>>();

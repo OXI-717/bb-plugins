@@ -6,6 +6,7 @@ import { createFakePluginHost, makeHostResponse, makeThreadResponse } from '@get
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountEgress } from './account-egress.js';
 import type { AccountSummary } from './contracts.js';
+import { EgressDecisions } from './egress-decisions.js';
 import { createAccountPoolPlugin } from './management-test-fixture.js';
 import { vpnProof } from './vpn-test-fixture.js';
 
@@ -65,7 +66,17 @@ async function pool() {
   await rpc('account.add', { provider: 'claude', source: { kind: 'api-key', apiKey: 'fixture-key' }, label: null, priority: 100 });
   const account = (await rpc<AccountSummary[]>('account.list'))[0]!;
   const threadKey = (thread: string) => JSON.stringify(['host-one', 'project-one', thread, 'claude']);
-  return { clock, rpc, account, threads, threadKey, host: () => host,
+  const clientKey = (name: string, session: string) => JSON.stringify(['claude', JSON.stringify([`external_${name}`, 'project-one']), `session:${session}`]);
+  const send = async (token: string, session: string, key: string) => {
+    const response = await host.harness.behavior.fetchHttp('POST', '/v1/messages', {
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: 'claude-fixture', messages: [], metadata: { user_id: JSON.stringify({ session_id: session }) } }),
+    });
+    await response.text();
+    const error = response.headers.get('x-bb-pool-error');
+    return { status: response.status, exit: exits.get(key), ...(error ? { error } : {}) };
+  };
+  return { clock, rpc, account, threads, threadKey, clientKey, host: () => host,
     stored: () => host.bb.storage.kv.get<Stored>('account-egress-v1') as Promise<Stored>,
     /** A record at its hard limit, as an older version saves it. */
     async fill(pins: number, unassigned: number) {
@@ -93,14 +104,14 @@ async function pool() {
     async reload() { await stop(); host = await host.harness.lifecycle.reload(factory); service = host.harness.behavior.runService('hub'); },
     async ask(thread: string) {
       const env = await host.harness.behavior.resolveProviderEnv('claude-code', { threadId: thread, projectId: 'project-one', hostId: 'host-one' });
-      const token = env.find(entry => entry.name === 'ANTHROPIC_AUTH_TOKEN')!.value as string;
-      const response = await host.harness.behavior.fetchHttp('POST', '/v1/messages', {
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: 'claude-fixture', messages: [], metadata: { user_id: JSON.stringify({ session_id: thread }) } }),
-      });
-      await response.text();
-      const error = response.headers.get('x-bb-pool-error');
-      return { status: response.status, exit: exits.get(threadKey(thread)), ...(error ? { error } : {}) };
+      return send(env.find(entry => entry.name === 'ANTHROPIC_AUTH_TOKEN')!.value as string, thread, threadKey(thread));
+    },
+    /** A client outside BB with its own key, which names its own conversations. */
+    async client(name: string) {
+      const file = path.join(dataDir, `${name}.token`);
+      expect((await host.harness.behavior.runCli(['client', 'add', name, '--output', file, '--project', 'project-one'])).exitCode).toBe(0);
+      const token = (await fs.readFile(file, 'utf8')).trim();
+      return (session: string) => send(token, session, clientKey(name, session));
     } };
 }
 
@@ -143,6 +154,28 @@ it('refuses a new conversation before anything is sent while no storage can hold
   expect(await f.ask('pinned-0')).toEqual({ status: 200, exit: 'exit-one:1' });
   expect((await f.deleted('pinned-1')).errors).toEqual([]);
   expect(await f.ask('fresh')).toEqual({ status: 200, exit: 'exit-one:1' });
+});
+
+it('refuses new conversations only to the client that has used up its share of storage, and frees it with the key', async () => {
+  const f = await pool();
+  await f.rpc('egress.configure', exitProfile);
+  await f.rpc('egress.bind', { accountId: f.account.id, ref: exit });
+  const team = await f.client('team'), other = await f.client('team-two'), served = { status: 200, exit: 'exit-one:1' };
+  expect(await team('first')).toEqual(served);
+  new EgressDecisions(f.host().bb.storage.database()).save(Array.from({ length: 16_384 }, (_, i) =>
+    ({ key: f.clientKey('team', `older-${i}`), decision: { pin: { accountId: f.account.id, ref: exit } }, lastUsedAt: 1 })));
+  vi.mocked(globalThis.fetch).mockClear();
+  expect(await team('second')).toEqual({ status: 503, error: 'POOL_EGRESS_UNAVAILABLE', exit: undefined });
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+  const logged = () => f.host().harness.inspection.logEntries.map(entry => JSON.stringify(entry)).filter(line => line.includes('saved route decisions'));
+  expect(logged()).toEqual([expect.stringContaining('(CLIENT_STORAGE_FULL, external_team)')]);
+  for (const session of ['first', 'older-0']) expect(await team(session)).toEqual(served);
+  expect(await other('second')).toEqual(served);
+  expect(await f.ask('fresh')).toEqual(served);
+  expect(logged()).toHaveLength(1);
+  expect(await f.host().harness.behavior.runCli(['client', 'revoke', 'team'])).toMatchObject({ exitCode: 0 });
+  expect((await f.rpc<Stored>('egress.status')).archived).toBeUndefined();
+  expect(Object.keys((await f.stored()).pins)).toEqual([f.clientKey('team-two', 'second'), f.threadKey('fresh')]);
 });
 
 it('forgets the saved exit of a deleted thread only after the retention, when BB answers that it is gone', async () => {

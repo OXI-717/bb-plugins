@@ -474,6 +474,13 @@ export class AccountEgress {
   private async record(key:string,accountId:string,ref?:ProfileRef){
     const {history}=this,{assignmentBlocked}=this.state,prior=this.decision(key);
     if(prior.pin||prior.unassigned&&(ref||prior.unassigned.includes(accountId)||prior.unassigned.length>=MAX_ACCOUNTS))return;
+    if(history)try{history.decisions.requireShare(key);}
+    catch(cause){
+      // Without an exit there is none to lose, so the request goes on unsaved.
+      if(!ref)return;
+      history.onFailure?.(cause);
+      throw new EgressUnavailable('registry_unavailable',{phase:'acquire',cause});
+    }
     const pin=ref&&{accountId,ref},unassigned=[...prior.unassigned??[],accountId];
     const archived=prior.unassigned&&!this.state.unassigned[key];
     if(key.length<=MAX_KEY_LENGTH&&!archived&&(history||!assignmentBlocked)&&decisionCount(this.state)<MAX_DECISIONS){
@@ -512,6 +519,15 @@ export class AccountEgress {
     history.decisions.save(moved,2*MAX_DECISIONS);
     history.decisions.end(threadId,at);
     if(moved.length)await this.persist({...this.state,pins,unassigned});
+  });}
+  /** The key of an issued client was revoked, so nothing can continue its conversations. */
+  forgetClient(clientId:string){return this.update(async()=>{
+    const owned=(key:string)=>conversationScope(key)?.clientId===clientId;
+    const others=<T>(map:Record<string,T>)=>Object.fromEntries(Object.entries(map).filter(([key])=>!owned(key)));
+    this.history?.decisions.removeClient(clientId);
+    const next={...this.state,pins:others(this.state.pins),unassigned:others(this.state.unassigned)};
+    if(decisionCount(next)<decisionCount(this.state))await this.persist(next);
+    for(const key of this.sessions.keys())if(owned(key))this.sessions.delete(key);
   });}
   /** Forget threads that were deleted before the retention period, once BB confirms that they are gone. */
   async expire(signal?:AbortSignal,limit=64):Promise<void>{
