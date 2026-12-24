@@ -849,6 +849,19 @@ export function createAccountPoolPlugin(
           return { state: "bypassed", ...empty };
         const hostId = "environment" in thread ? thread.environment?.hostId : undefined;
         if (!hostId) return { state: "unobserved", ...empty };
+        if (provider === "agy" && nativeSessions.managed()) {
+          // Google's own client sends the requests, so only the lease names the account.
+          const found = await nativeSessions.threadAccount({ hostId, projectId: thread.projectId, threadId });
+          if (!found) return { state: "unobserved", ...empty };
+          const { accountId, view } = found;
+          // A header polls this method: read the stored quota, never start a collection.
+          const targets = (await nativeQuota.inventory()).filter(target => target.accountId === accountId);
+          if (view.account && targets.length) {
+            const { quota, status } = nativeQuota.statusAccount(targets);
+            Object.assign(view.account, { ...(quota ? { quota } : {}), quotaStatus: status });
+          }
+          return { state: "unobserved", ...empty, native: view };
+        }
         const direct=hub.threadObservation(provider,hostId,threadId,thread.projectId);
         if(direct!==null){const account=(await operations.list()).find(item=>item.id===direct.accountId)??null;return {state:'observed',account,lastUsedAt:direct.lastUsedAt};}
         if(provider!=='codex'&&provider!=='claude')return {state:'unobserved',...empty};

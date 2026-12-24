@@ -5,7 +5,7 @@ import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-
 import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
 import {AccountListRow, AccountRowStatus, QuotaEmpty, ResetCreditBadge, SettingsBadge} from './account-list-row';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './pool-update-panel';
-import type { NativeAccounts } from "./src/native-accounts.js";
+import type { NativeAccounts, NativeThreadAccount } from "./src/native-accounts.js";
 import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
 import {accountErrorText, knownAccountError} from "./account-labels";
@@ -3208,6 +3208,19 @@ function LoginDialog({
   );
 }
 
+function nativeThreadText({ phase, waitReason, since, account }: NativeThreadAccount) {
+  const name = account ? account.label ?? "Аккаунт Google" : "Удалённый аккаунт";
+  const at = new Date(since).toLocaleString("ru-RU");
+  if (phase === "active") return { name, state: "активен", details: `Сеанс Antigravity открыт ${at} и занимает место аккаунта.` };
+  if (phase === "uncertain") return { name, state: "стоп не подтверждён", details: "Остановка сеанса не подтверждена. Место аккаунта занято до проверки." };
+  if (phase === "ended") return { name, state: "сеанс завершён", details: `Последний аккаунт этого треда, сеанс открыт ${at}. Для следующего сеанса аккаунт выберут правила пула.` };
+  if (waitReason === "guard-unavailable") return { name, state: "ждёт проверки VPN", details: `Тред ждёт с ${at}: VPN Guard ещё не разрешил запуск.` };
+  const reason = waitReason === "uncertain" ? "остановка другого сеанса аккаунта не подтверждена"
+    : waitReason === "diagnostic" ? "идёт проверка аккаунта"
+      : waitReason === "account-capacity" ? "все доступные треду места заняты" : "впереди другие треды";
+  return { name, state: "ждёт места", details: `Тред ждёт с ${at}: ${reason}.` };
+}
+
 export function ThreadAccountIndicator({ threadId, isCompactViewport }: { threadId: string; isCompactViewport: boolean }) {
   return <UnlockedThreadAccountIndicator key={threadId} threadId={threadId} isCompactViewport={isCompactViewport} />;
 }
@@ -3295,8 +3308,9 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   const account = status?.account;
   const choice = choices?.accounts.find(item=>item.id===account?.id);
   const availability = choice ? THREAD_ACCOUNT_STATE[choice.state] : account === null || account === undefined ? "" : !account.enabled ? "выключен" : account.eligible ? "доступен" : "сейчас недоступен";
-  const label = error ? "Пул: ошибка проверки" : status === null ? "Пул: проверка…" : status.state === "bypassed" ? "Вне пула" : status.state === "unobserved" ? "Пул: ещё нет данных" : `${(account ? accountFullName(account) : "Удалённый аккаунт")} · ${availability}`;
-  const details = status?.state === "observed"
+  const native = !error && status?.native ? { ...nativeThreadText(status.native), account: status.native.account } : null;
+  const label = native ? `${native.name} · ${native.state}` : error ? "Пул: ошибка проверки" : status === null ? "Пул: проверка…" : status.state === "bypassed" ? "Вне пула" : status.state === "unobserved" ? "Пул: ещё нет данных" : `${(account ? accountFullName(account) : "Удалённый аккаунт")} · ${availability}`;
+  const details = native ? native.details : status?.state === "observed"
     ? `Последний подтверждённый запрос: ${label}. ${status.lastUsedAt === null ? "" : new Date(status.lastUsedAt).toLocaleString("ru-RU")}. ${choices?.pinned ? 'Тред закреплён за аккаунтом ('+(choices.mode==='manual'?'вручную':'автоматически')+').' : 'Аккаунт выбирается по правилам пула.'} Активных запросов аккаунта: ${account?.inFlight ?? 0}.`
     : "Аккаунт выбирается при запросе. Здесь отображаются только подтверждённые данные пула.";
   return <>
@@ -3306,6 +3320,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       className={
         isCompactViewport
           ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
+          : native ? "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
           : "max-w-36 shrink min-w-0 truncate text-xs text-muted-foreground"
       }
       title={details}
@@ -3328,13 +3343,21 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           <path d="M2 8.5 8 11.75 14 8.5" />
           <path d="M2 11.25 8 14.25 14 11.25" />
         </svg>
-      ) : (
+      ) : native ? <>
+        <span className="min-w-0 truncate">{native.name}</span>
+        <span className="shrink-0 whitespace-pre"> · {native.state}</span>
+      </> : (
         label
       )}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
-        <p>{label}</p><p className="text-sm text-muted-foreground">{details}</p>
+        <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
+        {native?.account && <section aria-label="Аккаунт Antigravity" className="min-w-0 space-y-2 text-sm">
+          <p>Роль в этом проекте: {native.account.role === null ? "проект отключён" : native.account.role === "reserve" ? "резервный" : "основной"}</p>
+          <p>Занято мест: {native.account.used} из {native.account.capacity}{native.account.reservedSlots ? ` · приоритетным тредам:\u00a0${native.account.reservedSlots}` : ""}</p>
+          {(native.account.quota || native.account.quotaStatus) && <ManagedNativeQuota quota={native.account.quota} status={native.account.quotaStatus} />}
+        </section>}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
