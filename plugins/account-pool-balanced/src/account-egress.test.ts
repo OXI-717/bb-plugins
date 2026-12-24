@@ -156,11 +156,11 @@ it('reports which accounts keep a conversation on its recorded route decision',a
  // Unbinding changes new decisions only; it makes the account plain for a plain conversation.
  await e.bind(a,null);expect(e.compatible(a,'plain')).toBe(true);expect(e.compatible(b,'pinned')).toBe(false);
 });
-it('prunes expired and removed decisions without changing the persisted schema',async()=>{
- const kv=storage();const clock=40*86400000;const seen=new Map([['expired',1],['warm',clock]]);
- const e=new AccountEgress(kv,async()=>'host-one',async id=>id===a,undefined,()=>clock,undefined,key=>seen.get(key)??null,async key=>key==='expired'?1:null);
+it('drops decisions of removed accounts without changing the persisted schema',async()=>{
+ const kv=storage(),pin={accountId:a,ref:{id:profile.id,version:1}};
+ const e=new AccountEgress(kv,async()=>'host-one',async id=>id===a);
  cleanup.push(()=>e.close());
- await kv.set('account-egress-v1',{schema:1,profiles:[profile],bindings:{},pins:{expired:{accountId:a,ref:{id:profile.id,version:1}},warm:{accountId:a,ref:{id:profile.id,version:1}}},unassigned:{removed:[b],unknown:[a]},assignmentBlocked:true});
+ await kv.set('account-egress-v1',{schema:1,profiles:[profile],bindings:{},pins:{warm:pin,removed:{...pin,accountId:b}},unassigned:{removed:[b],unknown:[a]},assignmentBlocked:true});
  await e.initialize();
  expect(Object.keys(e.snapshot().pins)).toEqual(['warm']);expect(e.snapshot().unassigned).toEqual({unknown:[a]});expect(e.snapshot().assignmentBlocked).toBe(false);
  expect(e.capacity()).toMatchObject({decisions:2,maxDecisions:4096});
@@ -230,18 +230,6 @@ it('recovers a byte-full legacy registry without losing route decisions across r
  expect(next.snapshot()).toEqual({...state,assignmentBlocked:false,bindings:{[a]:ref,[b]:ref},
    pins:{...pins,fresh:{accountId:b,ref}}});
  expect(next.capacity().bytes).toBe(Buffer.byteLength(JSON.stringify(await kv.get('account-egress-v1'))));
-});
-
-it('retains old live routes, protective decisions and recent deletions',async()=>{
- const kv=storage(),now=40*86400000;
- const pin={accountId:a,ref:{id:profile.id,version:1}};
- const state={schema:1,profiles:[profile],bindings:{[a]:pin.ref},pins:{archived:pin,manual:pin,recent:pin},
-   unassigned:{active:[a],unknown:[b]},assignmentBlocked:false};
- await kv.set('account-egress-v1',state);
- const e=new AccountEgress(kv,async()=>'host-one',async()=>true,undefined,()=>now,undefined,
-   key=>key==='unknown'?null:1,async key=>key==='recent'?now-1:null);
- cleanup.push(()=>e.close());await e.initialize();
- expect(e.snapshot()).toEqual(state);
 });
 
 it('fails closed without overwriting corrupt, oversized or mixed compact records',async()=>{

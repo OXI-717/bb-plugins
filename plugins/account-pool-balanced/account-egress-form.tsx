@@ -26,6 +26,11 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
    const latest = latestProfiles.get(profile.id);
    if (!latest || profile.version > latest.version) latestProfiles.set(profile.id, profile);
  }
+ // A retired latest version hides its ID, except where one of its versions is still assigned.
+ for (const [id, latest] of latestProfiles) {
+   if (!state?.retired?.includes(`${id}:${latest.version}`)) continue;
+   if (selected?.id === id) latestProfiles.set(id, selected); else latestProfiles.delete(id);
+ }
  const latestSelected = ref && latestProfiles.get(ref.id);
  const names = exitNames(state?.profiles ?? [], state?.displayNames);
  return <section className="pool-settings-section">
