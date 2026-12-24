@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.158
+
+- Codex model lists arrive more reliably when the BB server is busy. A list is compressed in two steps instead of one per 16 KiB, and a reader that accepts plain JSON gets it when little time is left. Lists that BB refreshes on its own use at most half of an account's places, so waiting sessions go first. A list request that takes a second or longer can add a debug line with the time of each step (#524).
+- A reader that refuses plain JSON never gets it with HTTP 200. If gzip is impossible for it, the answer is 406 or 503 with `POOL_CATALOG_ENCODING` (#524).
+- Priority threads of an Antigravity account are chosen by title, with the project, machine and creation time. One button adds all conductors marked in OXI Session Tree. A chosen thread that BB archived, hid or deleted stays until you clear it (#515).
+- The account card explains errors in Russian and shows machines and prepared exits by name (#515).
+- The old installer, its scripts and its RPC methods are gone. Update Pooler with `bb plugin update account-pool-balanced`. `bb pool diagnostics --json` no longer has the `update` field. The deprecated `bb pool management` commands stay (#537).
+
 ## 0.4.157
 
 - The Antigravity section of the settings opens again when an account has no quota data yet. In 0.4.156 and earlier, one such account made BB reject the whole list with "is not a JSON value (undefined)".
