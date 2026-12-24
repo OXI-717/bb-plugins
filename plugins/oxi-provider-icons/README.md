@@ -1,7 +1,7 @@
 # OXI Provider Icons
 
 Presentation-only BB plugin: one registry of local, theme-aware SVG marks for
-seven public-safe OXI agent provider ids. Every surface BB draws through its
+eight public-safe OXI agent provider ids. Every surface BB draws through its
 shared provider icon resolver — the model picker rows and the builtin
 provider usage header — picks the marks up through the experimental
 `app.slots.experimental_providerIcon` slot.
@@ -11,6 +11,7 @@ provider usage header — picks the marks up through the experimental
 | Provider id | Mark |
 |---|---|
 | `acp-agy` | Antigravity mark (upstream BB asset) |
+| `acp-oxi-google-ultra` | Gemini four-point star (upstream BB asset) |
 | `acp-opencode-kimi` | Kimi mark (upstream BB asset) |
 | `acp-oxi-cursor` | Cursor mark with a two-dot pool badge |
 | `acp-oxi-devin-pool` | Devin mark with a two-dot pool badge |
@@ -45,9 +46,9 @@ the plugin declares no settings, storage, RPC, network or schedules.
 
 ## Licensing
 
-Five marks reuse upstream BB (`get-bb/bb`, MIT License, Copyright (c) 2026
-Michael Yong) `provider-acp` registry icon geometry: the Antigravity, Kimi,
-Cursor, Devin and OpenCode paths. The pool and go badges, and the Z.ai and
+Six marks reuse upstream BB (`get-bb/bb`, MIT License, Copyright (c) 2026
+Michael Yong) `provider-acp` registry icon geometry: the Antigravity, Gemini,
+Kimi, Cursor, Devin and OpenCode paths. The pool and go badges, and the Z.ai and
 NeuralDeep monograms, are local original geometry. The upstream MIT notice is
 preserved in [LICENSE](./LICENSE); provenance details are in the repository's
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
@@ -85,7 +86,7 @@ npm ci                       # postinstall browser downloads are not required lo
 node preview/tap-regression.mjs --receipt tap-receipt.json
 ```
 
-Every one of the eleven provider tabs is tapped at its center and four
+Every one of the twelve provider tabs is tapped at its center and four
 interior edge points; each tap must select that tab's provider id, and
 `elementFromPoint` must resolve to that tab. Requires the Playwright browser
 cache on the machine (`npx playwright install chromium` downloads it when
@@ -96,6 +97,8 @@ same script in the ephemeral runner after installing Chromium there.
 
 ## History
 
+- Unreleased — Gemini mark for `acp-oxi-google-ultra`; the registry now covers
+  eight providers.
 - 0.1.1 — marks switched from naked inline SVGs to the native BB mask-span
   pattern: the 0.1.0 SVGs carried no intrinsic width/height, which broke the
   host wrapper's `min-w-max` sizing and displaced tap hit targets on mobile

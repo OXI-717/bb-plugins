@@ -36,6 +36,7 @@ import { providerIconIds, providerIconRegistry } from "./icons.js";
 
 const EXPECTED_IDS = [
   "acp-agy",
+  "acp-oxi-google-ultra",
   "acp-opencode-kimi",
   "acp-oxi-cursor",
   "acp-oxi-devin-pool",
@@ -53,7 +54,7 @@ const UNCLAIMED_IDS = [
 ];
 
 describe("app registration", () => {
-  it("registers exactly the seven public-safe agent provider ids", () => {
+  it("registers exactly the eight public-safe agent provider ids", () => {
     expect(state.registrations).toHaveLength(EXPECTED_IDS.length);
     expect(state.registrations.map((r) => r.providerId).sort())
       .toEqual([...EXPECTED_IDS].sort());

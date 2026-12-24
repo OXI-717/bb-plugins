@@ -22,7 +22,7 @@
  * inline `width/min-width/max-width` override and the tabs row's
  * gap/padding/overflow are checked against the live markup.
  *
- * For every one of the eleven provider buttons it verifies, at the button
+ * For every one of the twelve provider buttons it verifies, at the button
  * center and four interior edge points, that `document.elementFromPoint`
  * resolves to that exact button (never to an overlapping tab or the mark)
  * and that a real tap selects that button's provider id. Registered marks
@@ -48,6 +48,7 @@ const DIST_DIR = new URL("dist/", import.meta.url).pathname;
 
 const REGISTERED_IDS = [
   "acp-agy",
+  "acp-oxi-google-ultra",
   "acp-opencode-kimi",
   "acp-oxi-cursor",
   "acp-oxi-devin-pool",
@@ -56,7 +57,7 @@ const REGISTERED_IDS = [
   "acp-opencode-neuraldeep",
 ];
 const BUILTIN_IDS = ["codex", "claude-code", "acp-cursor"];
-const EXPECTED_BUTTONS = 11;
+const EXPECTED_BUTTONS = 12;
 
 const args = process.argv.slice(2);
 const receiptIndex = args.indexOf("--receipt");
