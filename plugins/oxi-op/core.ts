@@ -2,7 +2,7 @@ import {publishNote} from './registry.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { CodedError, errorCode, OpError, opJson } from './errors.js';
+import { budgetExceeded, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile, open } from 'node:fs/promises';
@@ -12,11 +12,11 @@ import {fillTemplate, loginPlan, matchesItem, type Plan} from './intake.js';
 import { join, dirname, relative, isAbsolute, resolve, basename } from 'node:path';
 import { migrationMaxBytes, type MigrationTarget, type Route } from './contract.js';
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv, input?: string, signal?: AbortSignal) => Promise<string>;
-export type GroupResult = {code: number | null; output: Buffer; truncated: boolean; expired: boolean; escaped: boolean; denied?: boolean};
+export type GroupResult = {code: number | null; output: Buffer; truncated: boolean; expired: boolean; escaped: boolean; denied?: boolean; rateLimited?: boolean};
 // One process group per operation: the command and every ordinary descendant end together.
 // Killing only the leader could leave descendants holding credentials and inherited pipes.
 // Output is kept as bytes so multibyte characters split across pipe chunks stay intact.
-export function spawnGroup(binary: string, args: string[], options: {env: NodeJS.ProcessEnv; cwd?: string; input?: string; timeoutMs: number; maxBytes: number; overflow: 'fail' | 'keep-tail'; includeStderr: boolean; onEscape?: 'reject' | 'report'; ownSession?: boolean; signal?: AbortSignal}) {
+export function spawnGroup(binary: string, args: string[], options: {env: NodeJS.ProcessEnv; cwd?: string; input?: string; timeoutMs: number; maxBytes: number; overflow: 'fail' | 'keep-tail'; includeStderr: boolean; detectRateLimit?: boolean; onEscape?: 'reject' | 'report'; ownSession?: boolean; signal?: AbortSignal}) {
     return new Promise<GroupResult>((resolve, reject) => {
         if (options.signal?.aborted) {reject(new CodedError('cancelled', 'Operation cancelled')); return;}
         if (process.platform !== 'linux' && process.platform !== 'darwin') {reject(new Error('Operation requires a supported POSIX host')); return;}
@@ -65,13 +65,14 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
             while (chunks.length > 1 && bytes - chunks[0].length >= options.maxBytes) bytes -= chunks.shift()!.length;
         };
         child.stdout!.on('data', collect);
-        // Only a single, explicit CLI denial during create can be evidence for the probe.
-        let diagnostic = '';
+        // The first bytes of a failed CLI call are examined for two fixed categories, then dropped.
+        const diagnostic = Buffer.alloc(512);
+        let diagnosticBytes = 0;
         if (options.includeStderr) child.stderr!.on('data', collect);
-        else if (args[0] === 'item' && args[1] === 'create') child.stderr!.on('data', chunk => {
-            if (diagnostic.length <= 512) diagnostic += chunk.toString('utf8', 0, 513);
+        else child.stderr!.on('data', (chunk: Buffer) => {
+            if (diagnosticBytes < diagnostic.length) chunk.copy(diagnostic, diagnosticBytes);
+            diagnosticBytes += chunk.length;
         });
-        else child.stderr!.resume();
         child.on('exit', code => {leaderCode = code; leaderExited = true; kill();}); // the leader's exit ends its group
         child.on('error', error => {kill(); finish(); reject((error as NodeJS.ErrnoException).code === 'ENOENT' ? new CodedError('command-not-found', 'The program was not found on this machine') : new CodedError('command-not-started', 'The process could not start'));});
         child.on('close', code => {
@@ -81,9 +82,12 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
             if (exceeded || cleanupFailed) {reject(new OpError(exceeded ? 'overflow' : 'cleanup')); return;}
             let output = Buffer.concat(chunks);
             if (output.length > options.maxBytes) output = output.subarray(output.length - options.maxBytes);
-            const denied = code === 1 && !output.length && diagnostic.length <= 512 &&
-                /^(?:\[ERROR\] (?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?)?(?:\(403\) Forbidden: )?You do not have permission to perform this action\.?$/.test(diagnostic.trim());
-            resolve({code, output, truncated, expired, escaped: false, denied});
+            const failure = code !== 0 && !output.length ? diagnostic.toString('utf8', 0, Math.min(diagnosticBytes, diagnostic.length)) : '';
+            // Only a single, explicit CLI denial during create can be evidence for the probe.
+            const denied = code === 1 && args[0] === 'item' && args[1] === 'create' && diagnosticBytes <= diagnostic.length &&
+                /^(?:\[ERROR\] (?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?)?(?:\(403\) Forbidden: )?You do not have permission to perform this action\.?$/.test(failure.trim());
+            const rateLimited = !!options.detectRateLimit && isRateLimited(failure, args);
+            resolve({code, output, truncated, expired, escaped: false, denied, rateLimited});
         });
         child.stdin?.on('error', () => {});
         child.stdin?.end(options.input);
@@ -94,11 +98,12 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
 // authorised caller by its session, so a new session per call asked for a fingerprint each
 // time. Only service-account and agent processes get their own group for cleanup.
 // A command launched through `op run` holds resolved credentials and always gets its own group.
-const runWith = (ownSession: (env: NodeJS.ProcessEnv) => boolean): Runner => async (binary, args, env, input, signal) => {
+// The standard error of a launched command is its own, so a limit it reports is not one of 1Password.
+const runWith = (ownSession: (env: NodeJS.ProcessEnv) => boolean, detectRateLimit: boolean): Runner => async (binary, args, env, input, signal) => {
     // No input means no pipe: op reads a piped stdin as an item template.
     let result: GroupResult;
     try {
-        result = await spawnGroup(binary, args, {env, input, timeoutMs: 90000, maxBytes: 1048576, overflow: 'fail', includeStderr: false, ownSession: ownSession(env), signal});
+        result = await spawnGroup(binary, args, {env, input, timeoutMs: 90000, maxBytes: 1048576, overflow: 'fail', includeStderr: false, detectRateLimit, ownSession: ownSession(env), signal});
     } catch (error) {
         if (error instanceof OpError) throw error;
         if (signal?.aborted) throw new OpError('cancelled', undefined, 'cancelled');
@@ -107,11 +112,12 @@ const runWith = (ownSession: (env: NodeJS.ProcessEnv) => boolean): Runner => asy
     }
     if (result.expired) throw new OpError('timeout');
     if (result.code === null) throw new OpError('signal');
+    if (result.code !== 0 && result.rateLimited) throw new OpError('rate-limited', result.code, 'op-rate-limited');
     if (result.code !== 0) throw new OpError(result.denied ? 'write-denied' : 'exit', result.code);
     return result.output.toString('utf8');
 };
-export const runProcess: Runner = runWith(env => env.OP_BIOMETRIC_UNLOCK_ENABLED !== 'true');
-export const runOwnedProcess: Runner = runWith(() => true);
+export const runProcess: Runner = runWith(env => env.OP_BIOMETRIC_UNLOCK_ENABLED !== 'true', true);
+export const runOwnedProcess: Runner = runWith(() => true, false);
 // Both the broker and direct CLI consume the same private path.
 async function templateRoot(platform: NodeJS.Platform) {
     let root = (platform === 'linux' && process.env.XDG_RUNTIME_DIR) || tmpdir();
@@ -328,10 +334,13 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
 
 export type KeyReference = {item: string; field: string};
 // Titles and field labels only; values are never returned by this listing.
-export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
+export const listedItems = 200;
+export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity) {
     const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
     if (!Array.isArray(items)) throw new Error('Invalid item list');
-    const entries = items.slice(0, 200).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
+    const entries = items.slice(0, listedItems).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
+    // The list itself was one call. Stop here if the items do not fit, instead of reading some of them.
+    if (entries.length + 1 > maxCalls) throw budgetExceeded();
     const result: {item: string; fields: string[]}[] = new Array(entries.length);
     let next = 0;
     let failed = false;
@@ -404,24 +413,29 @@ export async function programAvailable(program: string, pathValue = commandPath(
 // syntax (a Cyrillic title, for example), so a key is taken from the item itself: the item by exact
 // title or ID, the field by exact label (or ID). Each item is fetched once per call; values stay here.
 export type FieldValue = {id?: string; label?: string; value?: unknown};
+export type KeyItem = {fields?: FieldValue[]};
+export function keyValue(item: KeyItem, field: string) {
+    const fields = item.fields ?? [];
+    const byLabel = fields.filter(f => f.label === field);
+    const matches = byLabel.length ? byLabel : fields.filter(f => f.id === field);
+    if (matches.length !== 1 || typeof matches[0].value !== 'string' || !matches[0].value) throw new CodedError('key-field', 'The key field is missing, empty or ambiguous');
+    return matches[0].value;
+}
+export const readKeyItem = async (run: Runner, binary: string, env: NodeJS.ProcessEnv, vaultId: string, item: string, signal?: AbortSignal, options: string[] = []): Promise<KeyItem> =>
+    opJson(await run(binary, ['item', 'get', item, '--vault', vaultId, '--reveal', '--format=json', ...options], env, undefined, signal));
 export function keyReader(run: Runner, binary: string, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
-    const items = new Map<string, Promise<{fields?: FieldValue[]}>>();
+    const items = new Map<string, Promise<KeyItem>>();
     return async (key: KeyReference) => {
-        if (!items.has(key.item)) items.set(key.item, run(binary, ['item', 'get', key.item, '--vault', vaultId, '--reveal', '--format=json'], env, undefined, signal).then(out => opJson(out)));
-        const fields = (await items.get(key.item)!).fields ?? [];
-        const byLabel = fields.filter(f => f.label === key.field);
-        const matches = byLabel.length ? byLabel : fields.filter(f => f.id === key.field);
-        if (matches.length !== 1 || typeof matches[0].value !== 'string' || !matches[0].value) throw new CodedError('key-field', 'The key field is missing, empty or ambiguous');
-        return matches[0].value;
+        if (!items.has(key.item)) items.set(key.item, readKeyItem(run, binary, env, vaultId, key.item, signal));
+        return keyValue(await items.get(key.item)!, key.field);
     };
 }
-export async function execWithKeys(run: Runner, command: CommandRunner, env: NodeJS.ProcessEnv, vaultId: string, argv: string[], keys: Record<string, KeyReference>, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal) {
+export async function execWithKeys(run: Runner, command: CommandRunner, env: NodeJS.ProcessEnv, vaultId: string, argv: string[], keys: Record<string, KeyReference>, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal, read = keyReader(run, 'op', env, vaultId, signal)) {
     const values: Record<string, string> = {};
-    const read = keyReader(run, 'op', env, vaultId, signal);
     for (const [variable, key] of Object.entries(keys)) {
-        if (variable.startsWith('OP_') || key.item.includes('/') || key.field.includes('/')) throw new Error('Key reference is not allowed');
+        if (variable.startsWith('OP_') || key.item.includes('/') || key.field.includes('/')) throw new CodedError('invalid-key-reference', 'Key reference is not allowed');
         try {values[variable] = await read(key);}
-        catch {throw new Error('Key ' + key.item + ' / ' + key.field + ' could not be read from the automation vault');}
+        catch (error) {throw keyReadFailure(error, 'Key ' + key.item + ' / ' + key.field + ' could not be read from the automation vault', 'key-read-failed');}
     }
     const childEnv: NodeJS.ProcessEnv = {...process.env};
     for (const name of Object.keys(childEnv)) if (name.startsWith('OP_')) delete childEnv[name];

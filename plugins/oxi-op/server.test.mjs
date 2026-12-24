@@ -2385,3 +2385,69 @@ test('damaged settings never quote stored tokens', async t => {
   assert(text.includes('routes setting must be valid JSON'), text);
   assert(!text.includes('synthetic'), text);
 });
+const interruptedWrite = 'an interrupted write may need recovery';
+test('an unclassified failure mentions an interrupted write only for operations that can write', async () => {
+  const reading = ['exec', 'overview', 'inventory', 'check'];
+  const writing = ['store', 'migrate', 'tidy', 'automate', 'connect', 'connect-many', 'verify', 'run', 'approval-test'];
+  const base = '1Password operation did not complete. Inspect oxi-op history before retrying';
+  for (const kind of [...reading, ...writing]) {
+    const {storage} = journalStore();
+    const journal = createJournal(storage);
+    await assert.rejects(journal.run(kind, 'default', context, async () => {throw new Error('synthetic-canary');}),
+      {message: base + (writing.includes(kind) ? '; ' + interruptedWrite : '') + '.'}, kind);
+    const [row] = await journal.list(context);
+    assert.equal(row.failureCode, undefined);
+    assert(!JSON.stringify(row).includes('synthetic-canary'));
+  }
+});
+
+test('a failed key read reaches the agent, the CLI and the journal with its real cause', async t => {
+  const {experimental_createHostEntryHarness} = await import('@get-bb/plugin-sdk/testing/host');
+  const {default: entry} = await import('./dist/test/host.js');
+  const {mkdtemp, writeFile, rm} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-exec-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const binary = join(dir, 'stand-in-op');
+  await writeFile(binary, '#!' + process.execPath + '\n' + `
+  const reply = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, 'reply'), 'utf8'));
+  process.stdout.write(reply.stdout ?? '');
+  process.stderr.write(reply.stderr ?? '');
+  process.exitCode = reply.exit;
+  `, {mode: 0o700});
+  const machine = experimental_createHostEntryHarness(entry);
+  t.after(() => machine.experimental_dispose());
+  const h = setup(t, {
+    opBinary: binary, profile: 'routine', authentication: 'service-account', requireApproval: false, allowAgentCommands: true,
+    tokenEnvironment: undefined, tokenSetting: 'projectServiceAccounts', operations: [],
+  }, async ({method, input}) => {
+    // Only the message of an error crosses the host boundary.
+    try {return await machine.experimental_call(method, input);}
+    catch (error) {throw new Error('Host call failed: ' + error.message);}
+  });
+  await h.behavior.setSettings({projectServiceAccounts: JSON.stringify({[route.projectId]: {routine: 'synthetic-service-token'}})});
+  const argv = [process.execPath, '-e', ''];
+  const keys = {API_KEY: {item: 'Example API', field: 'credential'}};
+  const secret = /synthetic-(?:canary|service-token)/;
+  for (const [reply, code, opFailure] of [
+    [{exit: 1, stderr: '[ERROR] 2026/01/02 03:04:05 (429) Too Many Requests: synthetic-canary'}, 'op-rate-limited', 'rate-limited'],
+    [{exit: 1, stderr: '[ERROR] synthetic-canary'}, 'op-exit', 'exit'],
+    [{exit: 0, stdout: 'synthetic-canary'}, 'op-exit', 'invalid-json'],
+    [{exit: 0, stdout: JSON.stringify({fields: [{label: 'other', value: 'synthetic-canary'}]})}, 'key-field', undefined],
+    [{exit: 0, stdout: JSON.stringify({fields: [null, 'synthetic-canary']})}, 'key-read-failed', undefined],
+  ]) {
+    await writeFile(join(dir, 'reply'), JSON.stringify(reply));
+    const result = JSON.parse(await h.behavior.callAgentTool('oxi_op_exec', {argv, keys}, context));
+    assert.deepEqual([result.completed, result.code, result.opFailure], [false, code, opFailure]);
+    const cli = await h.behavior.runCli(['exec', '--profile', 'routine', '--argv', JSON.stringify(argv), '--keys', JSON.stringify(keys)], context);
+    assert.equal(cli.exitCode, 1);
+    assert(cli.stderr.includes('did not complete (' + code + ')'), cli.stderr);
+    const history = (await h.behavior.runCli(['history'], context)).stdout;
+    for (const row of JSON.parse(history).slice(0, 2)) assert.deepEqual([row.kind, row.failureCode, row.opFailure], ['exec', code, opFailure]);
+    for (const text of [JSON.stringify(result), cli.stderr, history]) {
+      assert(!text.includes(interruptedWrite));
+      assert.doesNotMatch(text, secret);
+    }
+  }
+});

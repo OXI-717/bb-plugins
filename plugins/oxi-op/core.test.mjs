@@ -56,7 +56,7 @@ test('host store transports known failure stages as safe data and verifies succe
  const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
  for(const vaultId of ['fail-create','wrong-value','success']) {
   const result=await h.experimental_call('store',{route:{...route,vaultId,opBinary:binary,tokenEnvironment:undefined,tokenSetting:'projectServiceAccounts'},serviceAccountToken:'synthetic-service-token',title:'Example',username:'example',password:'synthetic-value'});
-  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true}:{failed:true,...(vaultId==='fail-create'?{reason:'exit'}:{}),code:vaultId==='fail-create'?'op-item-create':'item-differs'});
+  assert.deepEqual(result,vaultId==='success'?{itemId:'example-item',verified:true,upstreamCalls:4}:{failed:true,...(vaultId==='fail-create'?{reason:'exit'}:{}),code:vaultId==='fail-create'?'op-item-create':'item-differs',upstreamCalls:vaultId==='fail-create'?3:4});
   assert(!JSON.stringify(result).includes('synthetic-sensitive-output'));
   assert(!JSON.stringify(result).includes('synthetic-value'));
  }
@@ -1219,4 +1219,112 @@ test('migration host handlers refuse non-desktop or unapproved routes', async t 
     await assert.rejects(harness.experimental_call('hashMigrationTarget', {route: badRoute, itemId: 'item1', nonce}), /owner desktop approval/);
     await assert.rejects(harness.experimental_call('applyMigrationReference', {route: badRoute, file: '/tmp/x', kind: 'env', vaultId: 'v'.repeat(26), itemId: 'item1', nonce, target: {category: 'ENV', fieldHmacs: {}}}), /owner desktop approval/);
   }
+});
+// A stand-in for `op` that fails with the given standard error, so the exit code, pipes and
+// error text are the ones of a real process.
+async function failingOp(t){
+ const dir=await mkdtemp(join(tmpdir(),'example-op-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'example-cli');
+ await writeFile(file,'#!'+process.execPath+'\n'+`
+ process.stdout.write(process.env.EXAMPLE_STDOUT??'');
+ process.stderr.write(process.env.EXAMPLE_STDERR??'');
+ process.exitCode=Number(process.env.EXAMPLE_EXIT??1);`,{mode:0o700});
+ return file;
+}
+// Each text matches one known form, so none of them hides the loss of another.
+const rateLimitMessages=[
+ '[ERROR] 2026/01/02 03:04:05 (429) synthetic-canary',
+ 'request failed with status 429 synthetic-canary',
+ '[ERROR] 2026/01/02 03:04:05 Too Many Requests: synthetic-canary',
+ '[ERROR] 2026/01/02 03:04:05 could not get item "Example": rate limit reached synthetic-canary',
+ 'Your client has been rate-limited. synthetic-canary',
+ 'daily quota exceeded synthetic-canary',
+ 'you have exceeded your daily quota synthetic-canary',
+];
+test('a 1Password rate limit is recognised as a fixed category and its text is dropped',async t=>{
+ const file=await failingOp(t);
+ for(const text of rateLimitMessages)for(const code of [1,6])
+  await assert.rejects(runProcess(file,['item','get','Example'],{EXAMPLE_STDERR:text,EXAMPLE_EXIT:String(code)}),e=>{
+   assert(e instanceof OpError,text);
+   assert.deepEqual([e.code,e.kind,e.status],['op-rate-limited','rate-limited',code],text);
+   assert.equal(e.message,'[op-rate-limited] [op:rate-limited] process exit '+code+' output suppressed');
+   assert(!JSON.stringify([e,e.stack,Object.values(e)]).includes('synthetic-canary'));
+   return true;
+  });
+});
+test('other failures, quoted titles and ordinary output are never reported as a rate limit',async t=>{
+ const file=await failingOp(t);
+ const title='a "rate limit" (429) key';
+ const cases=[
+  [['item','get','Example'],{EXAMPLE_STDERR:'[ERROR] synthetic-canary'}],
+  [['item','get','Example'],{EXAMPLE_STDERR:''}],
+  [['item','get','Example'],{EXAMPLE_STDERR:'You do not have permission to perform this action'}],
+  [['item','create'],{EXAMPLE_STDERR:'You do not have permission to perform this action'+' '.repeat(600)+'synthetic-canary'}],
+  // The CLI quotes the requested title and the vault in its errors.
+  [['item','get','Rate limit API'],{EXAMPLE_STDERR:'[ERROR] 2026/01/02 03:04:05 "Rate limit API" isn\'t an item in the "Too many requests" vault.'}],
+  [['item','get',title],{EXAMPLE_STDERR:'[ERROR] "'+title+'" isn\'t an item in the "Example" vault.'}],
+  [['item','get','Example'],{EXAMPLE_STDERR:'[ERROR] item '+'a'.repeat(26)+' line 429 missing'}],
+  [['item','get','Example'],{EXAMPLE_STDERR:'too many requests',EXAMPLE_STDOUT:'partial synthetic-canary'}],
+  // Only the first 512 bytes are looked at; the rest is drained so the process can end.
+  [['item','get','Example'],{EXAMPLE_STDERR:'x'.repeat(505)+' too many requests'}],
+  [['item','get','Example'],{EXAMPLE_STDERR:'x'.repeat(100_000)+' too many requests'}],
+ ];
+ for(const [args,env] of cases)
+  await assert.rejects(runProcess(file,args,env),e=>e.code==='op-exit'&&e.kind==='exit'&&!e.message.includes('synthetic-canary'),JSON.stringify([args,env]).slice(0,200));
+ assert.equal(await runProcess(file,['item','get','Example'],{EXAMPLE_STDERR:'rate limit warning',EXAMPLE_STDOUT:'value',EXAMPLE_EXIT:'0'}),'value');
+});
+test('standard error of an operation command is not taken for a 1Password rate limit',async t=>{
+ const file=await failingOp(t);
+ await assert.rejects(runOwnedProcess(file,['run','--','example'],{EXAMPLE_STDERR:'too many requests'}),e=>e.code==='op-exit'&&e.kind==='exit');
+ const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
+ const script=file+'-service';
+ await writeFile(script,'#!'+process.execPath+'\nconsole.error("429 Too Many Requests");process.exitCode=1;',{mode:0o700});
+ const remote={...desktopRoute,credentialHostId:'credential-host',operations:[{name:'example',argv:[script],references:{EXAMPLE_PASSWORD:'op://example-vault/example-item/password'}}]};
+ await assert.rejects(h.experimental_call('execute',{route:remote,operation:'example',bindings:{EXAMPLE_PASSWORD:'synthetic-canary'}}),e=>e.message.includes('[op-exit] [op:exit]')&&!e.message.includes('synthetic-canary'));
+});
+test('a key that cannot be read keeps the code and category of the failure',async()=>{
+ const {CodedError,opReason,errorCode}=await import('./dist/test/errors.js');
+ const command=async()=>assert.fail('the command must not start without its keys');
+ const exec=(run,keys={K:{item:'Example',field:'credential'}})=>execWithKeys(run,command,{},'v',['x'],keys,undefined,1000);
+ const text='Key Example / credential could not be read from the automation vault';
+ const failing=error=>async()=>{throw error;};
+ for(const [run,code,reason] of [
+  [failing(new OpError('rate-limited',1,'op-rate-limited')),'op-rate-limited','rate-limited'],
+  [failing(new OpError('exit',1)),'op-exit','exit'],
+  [failing(new OpError('timeout')),'op-exit','timeout'],
+  [failing(new OpError('cancelled',undefined,'cancelled')),'cancelled','cancelled'],
+  [failing(new CodedError('cancelled','synthetic-canary')),'cancelled',undefined],
+  [async()=>'synthetic-canary','op-exit','invalid-json'],
+  [async()=>JSON.stringify({fields:[{label:'other',value:'synthetic-canary'}]}),'key-field',undefined],
+  [failing(new Error('synthetic-canary')),'key-read-failed',undefined],
+ ])await assert.rejects(exec(run),e=>{
+  assert(e instanceof CodedError);
+  assert.deepEqual([e.code,e.reason,errorCode(e),opReason(e)],[code,reason,code,reason]);
+  assert.equal(e.message,'['+code+'] '+(reason?'[op:'+reason+'] ':'')+text);
+  return true;
+ });
+ for(const keys of [{OP_TOKEN:{item:'a',field:'b'}},{K:{item:'../a',field:'b'}},{K:{item:'a',field:'b/c'}}])
+  await assert.rejects(exec(command,keys),e=>e.code==='invalid-key-reference'&&e.message==='[invalid-key-reference] Key reference is not allowed');
+});
+test('a tag inside a key title is never read as the failure category',async()=>{
+ const {CodedError,opReason}=await import('./dist/test/errors.js');
+ assert.equal(opReason(new CodedError('key-field','Key [op:timeout] / [a] [op:exit] could not be read')),undefined);
+ assert.equal(opReason(new Error('Host call failed: '+new CodedError('op-exit','x','exit').message)),'exit');
+});
+test('owner-approved key reading keeps the code and category of the failure',async t=>{
+ const file=await failingOp(t);
+ const h=experimental_createHostEntryHarness(hostEntry);t.after(()=>h.experimental_dispose());
+ const names=['EXAMPLE_STDERR','EXAMPLE_STDOUT','EXAMPLE_EXIT'];
+ t.after(()=>{for(const name of names)delete process.env[name];});
+ const read=()=>h.experimental_call('resolveKeys',{route:{...desktopRoute,opBinary:file},keys:{K:{item:'Example',field:'password'}}});
+ for(const [env,prefix] of [
+  [{EXAMPLE_STDERR:rateLimitMessages[0]},'[op-rate-limited] [op:rate-limited] '],
+  [{EXAMPLE_STDERR:'synthetic-canary'},'[op-exit] [op:exit] '],
+  [{EXAMPLE_STDOUT:JSON.stringify({fields:[{label:'other',value:'synthetic-canary'}]}),EXAMPLE_EXIT:'0'},'[key-field] '],
+  [{EXAMPLE_STDOUT:JSON.stringify({fields:[null]}),EXAMPLE_EXIT:'0'},'[key-unreadable] '],
+ ]){
+  Object.assign(process.env,{EXAMPLE_STDERR:'',EXAMPLE_STDOUT:'',EXAMPLE_EXIT:'1'},env);
+  await assert.rejects(read(),e=>{assert(e.message.endsWith(prefix+'A requested key could not be read'),e.message);return true;});
+ }
 });
