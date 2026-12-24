@@ -5036,17 +5036,15 @@ describe("Account Pool plugin", () => {
     },
   );
 
-  it("finishes a successful in-flight fetch during graceful hub shutdown", async () => {
-    const gate = deferred();
+  it("lets the client repeat a request that has no response when the hub stops", async () => {
     const started = deferred();
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",
       options: {
-        fetch: async () => {
+        fetch: (_input, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
           started.resolve();
-          await gate.promise;
-          return Response.json({});
-        },
+        }),
       },
     });
     const request = fixture.host.harness.behavior.fetchHttp(
@@ -5065,9 +5063,10 @@ describe("Account Pool plugin", () => {
       );
       expect(status.accepting).toBe(false);
     });
-    gate.resolve();
     const response = await request;
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-bb-pool-error")).toBe("POOL_SHUTTING_DOWN");
+    expect(response.headers.get("retry-after")).toBe("1");
     await response.text();
     await fixture.service.done;
   });
@@ -7372,8 +7371,10 @@ describe("Account Pool plugin", () => {
     expect(await inFlight()).toBe(0);
   });
 
-  it("drains completed streams and aborts a stuck stream after the stop deadline", async () => {
+  it("stops at once, refuses new requests and keeps an open stream", async () => {
+    let finish!: () => void;
     const upstream = await startUpstream((_request, response) => {
+      finish = () => response.end("data: last\n\n");
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write("data: started\n\n");
     });
@@ -7397,12 +7398,10 @@ describe("Account Pool plugin", () => {
     const startedAt = Date.now();
     fixture.service.controller.abort();
     await fixture.service.done;
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2900);
-    expect(Date.now() - startedAt).toBeLessThan(4500);
-    const stopped = await reader.read();
-    expect(new TextDecoder().decode(stopped.value)).toContain(
-      "Account Pooler stopped",
-    );
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    finish();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("data: last\n\n");
+    expect((await reader.read()).done).toBe(true);
     const rejected = await fixture.host.harness.behavior.fetchHttp(
       "POST",
       "/v1/messages",
@@ -8123,7 +8122,7 @@ it("logs a sanitized transport cause when pooled fetch fails", async () => {
   ).not.toContain("private request data");
 });
 
-it("drains a streamed response before disposing the owned transport", async () => {
+it("finishes a streamed response after disposing the owned transport", async () => {
   const finish = deferred();
   const upstream = await startUpstream(async (request, response) => {
     await readRequestBody(request);
@@ -8167,11 +8166,10 @@ it("drains a streamed response before disposing the owned transport", async () =
   );
   const disposing = disposeTransport();
   try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await disposing;
     finish.resolve();
     expect(await tail).toEqual({ kind: "chunk", text: "last" });
     expect((await reader.read()).done).toBe(true);
-    await disposing;
   } finally {
     finish.resolve();
     await reader.cancel().catch(() => undefined);

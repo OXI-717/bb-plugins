@@ -105,7 +105,7 @@ it("identifies model and auxiliary attempts without exposing the request", async
   const selected = vi.fn(() => observeUpstreamFetch(async () => { throw new Error("offline"); }, () => {}));
   const stop = new AbortController();
   const flights = new NetworkFlights(fetch, () => stop.signal, async () => {}, selected);
-  await expect(flights.fetch("codex", "https://synthetic.example", {}, true)).rejects.toThrow("offline");
+  await expect(flights.fetch("codex", "https://synthetic.example", {}, "before-response")).rejects.toThrow("offline");
   await expect(flights.fetch("codex", "https://synthetic.example")).rejects.toThrow("offline");
   expect(selected.mock.calls).toEqual([["codex", true], ["codex", false]]);
 });

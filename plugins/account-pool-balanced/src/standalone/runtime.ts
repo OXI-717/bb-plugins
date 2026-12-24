@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { accountPoolConfigSchema, type AccountPoolConfig } from "../contracts.js";
 import type { PoolKvStorage } from "../core-storage.js";
@@ -64,7 +65,13 @@ export async function openPool(dataDir: string, config: Partial<AccountPoolConfi
       close() {
         return closing ??= (async () => {
           controller.abort();
-          try { await hub.stop(); await transport!.destroy(); await running; }
+          try { 
+            await hub.stop();
+            // The process ends here, so open responses have three seconds to finish.
+            await Promise.race([transport!.close(), delay(3_000, undefined, { ref: false })]);
+            await transport!.destroy();
+            await running;
+          }
           finally { database.close(); await fs.rmdir(lock); }
         })();
       },

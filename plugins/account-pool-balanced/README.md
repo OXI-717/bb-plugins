@@ -14,6 +14,8 @@ reserve and progressive weekly cap for that account while selected. Shorter
 windows, model-specific quotas, other existing quota windows, and provider
 limits still apply independently.
 
+See [updating Pooler](docs/updating.md) without stopping sessions.
+
 ## Reading the overview
 
 The HTTP count comes from the hub’s `status.get.inFlight`. It includes

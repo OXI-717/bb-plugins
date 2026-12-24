@@ -4,11 +4,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '37 3 * * *'
-  pull_request:
-    paths:
-      - 'scripts/stand/**'
-      - '.github/workflows/stand.yml'
-      - 'plugins/oxi-op/**'
 
 permissions:
   contents: read

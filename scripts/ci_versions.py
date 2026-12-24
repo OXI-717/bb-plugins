@@ -88,14 +88,20 @@ def metadata_paths(paths):
             re.fullmatch(r'plugins/[^/]+/package(?:-lock)?\.json', p)}
 
 
+def version_only(paths, versions):
+    """Recognize a validated release that changes versions and changelogs."""
+    plugins = {path.split('/')[1] for path in versions if path.startswith('plugins/')}
+    notes = {f'plugins/{plugin}/CHANGELOG.md' for plugin in plugins}
+    return bool(versions) and set(paths) <= versions | notes
+
+
 def scoped_release(paths, versions):
     """Narrow a validated release to its packages and their changelogs."""
     if not versions:
         return False
-    plugins = {path.split('/')[1] for path in versions if path.startswith('plugins/')}
-    notes = {f'plugins/{plugin}/CHANGELOG.md' for plugin in plugins}
-    if set(paths) <= versions | notes:
+    if version_only(paths, versions):
         return True
+    plugins = {path.split('/')[1] for path in versions if path.startswith('plugins/')}
     # Preserve the existing single-Pool fast path for mixed code + release
     # ranges. Other shared inputs still go through normal path selection.
     return plugins == {'account-pool-balanced'} and all(

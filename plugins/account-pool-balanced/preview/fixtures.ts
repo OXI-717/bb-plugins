@@ -82,7 +82,6 @@ export function fixture(name: string) {
       state: "saved", reserve: reserve(6, [...listed, longThread]), added: [longThread], removed: [],
     }),
     "config.get": rpc["config.get"].output.parse({}),
-    "update.status": rpc["update.status"].output.parse(null),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
   };
 }
