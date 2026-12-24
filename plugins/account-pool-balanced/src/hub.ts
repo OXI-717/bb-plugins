@@ -1072,6 +1072,7 @@ export class AccountPoolHub {
   interruptForMaintenance(owner: string): void {
     if (this.options.maintenance?.status().lease?.owner !== owner) throw Error('Maintenance pause is not owned');
     for (const controller of this.activeControllers) controller.abort(new PoolMaintenanceError());
+    this.networkFlights.interruptInherited(new PoolMaintenanceError());
   }
 
   private async forward(

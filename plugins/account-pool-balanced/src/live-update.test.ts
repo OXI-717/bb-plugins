@@ -133,6 +133,21 @@ it("lets the next version stop responses of the previous one when the network is
   expect(open.active.size).toBe(0);
 });
 
+it("interrupts responses of the previous version for maintenance, and no request of its own", async () => {
+  const open = { active: new Map(), keeper: null };
+  const previous = flights(open), next = flights(open);
+  previous.flights.start();
+  const old = await previous.flights.fetch("claude", "https://example.test", undefined, "before-response");
+  previous.stop.abort(new Error("stopped"));
+  previous.flights.stop();
+  next.flights.start();
+  await next.flights.fetch("claude", "https://example.test", undefined, "never");
+  const reading = expect(old.text()).rejects.toThrow("maintenance");
+  next.flights.interruptInherited(new Error("maintenance"));
+  await reading;
+  expect(open.active.size).toBe(1);
+});
+
 it.each([true, false])("ends unattended responses after thirty seconds (next version started: %s)", async successor => {
   vi.useFakeTimers();
   const open = { active: new Map(), keeper: null };

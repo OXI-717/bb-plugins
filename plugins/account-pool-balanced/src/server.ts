@@ -752,7 +752,12 @@ export function createAccountPoolPlugin(
         return {...status,leases};
       },
       status:()=>maintenance.status(),
-      acquire:(owner:string)=>maintenance.acquire(owner),
+      acquire:async(owner:string)=>{
+        const status=await maintenance.acquire(owner);
+        // Responses of the previous plugin version do not follow this version's pause signal.
+        if(maintenance.signal.aborted)hub.interruptForMaintenance(owner);
+        return status;
+      },
       acquireGraceful:(owner:string)=>maintenance.acquireGraceful(owner),
       acquireUpgrade:(owner:string)=>maintenance.acquireUpgrade(owner),
       sealUpgrade:(owner:string)=>nativeSessions.withUpgradeSeal(()=>maintenance.sealUpgrade(owner)),
