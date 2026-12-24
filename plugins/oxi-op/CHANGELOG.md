@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.25
+
+- Add a strictly in-memory secret cache for unattended `service-account` `exec` runs (30-minute default TTL, configurable LRU cap, `Buffer.fill(0)` zeroing on eviction/invalidation/dispose, strict `(projectId, profile, hostId, vaultId, tokenFingerprint, cacheEpoch, item, field)` isolation, permission checks before cache lookup, and single-flight deduplication; interactive and approval-gated profiles are never cached) (#525).
+- Add `--refresh` / `--no-cache` with bounded per-item refresh cooldown (default 60 s), `bb oxi-op cache-clear`, instant `cacheEpoch` invalidation on writes and route changes, and sliding 24-hour per-project upstream `op` call accounting with configurable soft/hard limits (`project-budget-exceeded` before invoking `op`, while warm cache hits keep working) plus non-secret `cache` and `budget24h` summaries in `diagnose` and `status` (#525).
+- Preserve the real 1Password error code and failure category (`op-rate-limited`, `op-exit`, `key-field`, `invalid-key-reference`, `key-read-failed`, `key-unreadable`) when `exec` or `resolveKeys` cannot read a key, and stop emitting the misleading `"an interrupted write may need recovery"` message on read-only operations (#522).
+
 ## 0.1.24
 
 - Make `bb oxi-op diagnose` tolerate offline or unavailable secondary hosts by reporting per-host availability instead of aborting the whole report with HTTP 404 (#495).
