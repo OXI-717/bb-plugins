@@ -2,6 +2,8 @@
 
 Open-source plugins for [BB](https://github.com/get-bb/bb) covering multi-account provider pooling, safe VPN admission, project task boards, session trees, 1Password secret workflows, automation catalogs, and multi-server federation.
 
+Built alongside our [merged upstream contributions to BB core](https://github.com/get-bb/bb/pulls?q=is%3Apr+author%3AOXI-717+is%3Amerged) covering pooled model catalog discovery, ACP usage reporting, machine-auth proxy socket cleanup, managed terminal routing, and event-loop stall diagnostics.
+
 Every plugin lives in its own directory under `plugins/` with independent tests, builds, and immutable `<plugin-id>/vX.Y.Z` release tags.
 
 ## Quickstart
