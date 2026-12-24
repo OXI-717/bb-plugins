@@ -50,7 +50,13 @@ function withSideSettings(account: Account, { budgets, drainAll }: SideSettings)
 }
 
 const HUB_TOKEN_PREFIX = "hub-token-";
-const THREAD_TOKEN_PREFIX = "hub-thread-token-";
+/** One file per thread, as written before 0.4.158. Still read, then replaced by the shared files. */
+const LEGACY_THREAD_TOKEN_PREFIX = "hub-thread-token-";
+/** Thread keys share 16 files. BB copies this directory file by file while Pooler is down for an
+ * update, so a file per thread made every update longer with every thread. */
+const THREAD_TOKENS_FILE = /^thread-tokens-[0-9a-f]\.json$/u;
+const THREAD_KEY_PREFIX = "thread_scope_";
+const LEGACY_READ_BATCH = 64;
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
 const HUB_TOKEN_LAST_USED_PERSIST_MS = 60 * 1_000;
 
@@ -572,6 +578,8 @@ export class HubTokenStore {
   private readonly tokens = new Map<string, StoredHubToken>();
   private readonly persistedLastUsedAt = new Map<string, number | null>();
   private readonly tokenIndex = new Map<string, string>();
+  private readonly shardLocks = new Map<string, Promise<void>>();
+  private readonly legacyThreadKeys = new Set<string>();
   private initialization: Promise<void> | null = null;
 
   constructor(
@@ -589,8 +597,9 @@ export class HubTokenStore {
     await fs.chmod(this.secretsDir, 0o700);
     await fs.rm(path.join(this.secretsDir, "hub-key"), { force: true });
     const names = await fs.readdir(this.secretsDir);
+    await this.loadThreads(names);
     for (const name of names) {
-      if ((!name.startsWith(HUB_TOKEN_PREFIX) && !name.startsWith(THREAD_TOKEN_PREFIX)) || !name.endsWith(".json"))
+      if (!name.startsWith(HUB_TOKEN_PREFIX) || !name.endsWith(".json"))
         continue;
       const token = storedHubTokenSchema.parse(
         JSON.parse(await fs.readFile(path.join(this.secretsDir, name), "utf8")),
@@ -607,6 +616,78 @@ export class HubTokenStore {
         this.limitRecords.set(token.hostId, await this.readLimits(token));
       this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
     }
+  }
+
+  private async loadThreads(names: readonly string[]): Promise<void> {
+    const keep = (token: StoredHubToken) => {
+      this.cacheToken(token);
+      this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
+    };
+    const read = async (name: string) => JSON.parse(await fs.readFile(path.join(this.secretsDir, name), "utf8")) as unknown;
+    for (const name of names.filter(name => THREAD_TOKENS_FILE.test(name)))
+      for (const token of z.array(storedHubTokenSchema).parse(await read(name))) keep(token);
+    const legacy = names.filter(name => name.startsWith(LEGACY_THREAD_TOKEN_PREFIX) && name.endsWith(".json"));
+    for (let start = 0; start < legacy.length; start += LEGACY_READ_BATCH) {
+      for (const value of await Promise.all(legacy.slice(start, start + LEGACY_READ_BATCH).map(read))) {
+        const token = storedHubTokenSchema.parse(value);
+        this.legacyThreadKeys.add(token.hostId);
+        // An older version that ran in between may have issued a newer key.
+        if ((this.tokens.get(token.hostId)?.mintedAt ?? -1) < token.mintedAt) keep(token);
+      }
+    }
+    if (legacy.length) await this.saveThreads(new Map([...this.legacyThreadKeys].map(key => [key, this.tokens.get(key)!])));
+  }
+
+  /** Deletes the replaced one-per-thread files. Call it only after BB can no longer return to the
+   * version that needs them: a rollback restores the directory that BB copied before the update. */
+  async removeLegacyThreadFiles(signal: AbortSignal): Promise<void> {
+    await this.initialize();
+    for (const key of [...this.legacyThreadKeys]) {
+      if (signal.aborted) return;
+      await this.removeLegacyThreadFile(key);
+    }
+  }
+
+  private async removeLegacyThreadFile(key: string): Promise<void> {
+    if (!this.legacyThreadKeys.has(key)) return;
+    await fs.rm(path.join(this.secretsDir, `${LEGACY_THREAD_TOKEN_PREFIX}${key}.json`), { force: true });
+    this.legacyThreadKeys.delete(key);
+  }
+
+  /** Stores thread keys, or removes those given as null. The caller holds the lock of every key. */
+  private async saveThreads(changes: ReadonlyMap<string, StoredHubToken | null>): Promise<void> {
+    const shards = new Set([...changes.keys()].map(threadShard));
+    await Promise.all([...shards].map(shard => this.serialized(shard, async () => {
+      const mine = [...changes].filter(([key]) => threadShard(key) === shard);
+      const kept = [...this.tokens].filter(([key]) => key.startsWith(THREAD_KEY_PREFIX) && threadShard(key) === shard && !changes.has(key));
+      // The replaced file goes first: left behind, it would bring a removed key back.
+      for (const [key, token] of mine) if (token === null) await this.removeLegacyThreadFile(key);
+      await this.replaceFile(path.join(this.secretsDir, `thread-tokens-${shard}.json`),
+        [...kept.map(([, token]) => token), ...mine.flatMap(([, token]) => token ?? [])]);
+      for (const [key, token] of mine) {
+        if (token === null) this.forget(key);
+        else {
+          this.cacheToken(token);
+          this.persistedLastUsedAt.set(key, token.lastUsedAt);
+        }
+      }
+    }, this.shardLocks)));
+  }
+
+  /** Runs while nobody else can use or change these records. The caller holds the group lock. */
+  private async holding<T>(keys: readonly string[], action: () => Promise<T>): Promise<T> {
+    let release = () => {};
+    const done = new Promise<void>(resolve => { release = resolve; });
+    await Promise.all(keys.map(key => new Promise<void>(ready => {
+      void this.serialized(key, async () => { ready(); await done; });
+    })));
+    try { return await action(); } finally { release(); }
+  }
+
+  /** The records of one machine, thread keys apart: those change together, file by file. */
+  private scopedKeys(hostId: string): { threads: string[]; others: string[] } {
+    const keys = this.readAll().filter(token => token.machineHostId === hostId).map(token => token.hostId);
+    return { threads: keys.filter(key => key.startsWith(THREAD_KEY_PREFIX)), others: keys.filter(key => !key.startsWith(THREAD_KEY_PREFIX)) };
   }
 
   async forHost(hostId: string): Promise<string> {
@@ -805,7 +886,7 @@ export class HubTokenStore {
 
   async forThread(hostId: string, projectId: string | null, threadId: string): Promise<string> {
     const thread=z.string().min(1).max(200).parse(threadId);
-    const key=`thread_scope_${createHash('sha256').update(JSON.stringify([hostId,projectId,thread])).digest('hex')}`;
+    const key=`${THREAD_KEY_PREFIX}${createHash('sha256').update(JSON.stringify([hostId,projectId,thread])).digest('hex')}`;
     await this.initialize();
     return this.serialized(hostId,async()=>{
       await this.forHostRecord(hostId);
@@ -829,8 +910,9 @@ export class HubTokenStore {
   async rotate(hostId: string): Promise<HubTokenSummary> {
     await this.initialize();
     return this.serialized(hostId, async () => {
-      const keys = this.readAll().filter(token => token.machineHostId === hostId).map(token => token.hostId);
-      for (const key of keys) await this.rotateOne(key);
+      const { threads, others } = this.scopedKeys(hostId);
+      await this.holding(threads, () => this.saveThreads(new Map(threads.map(key => [key, this.rotated(key)]))));
+      for (const key of others) await this.rotateOne(key);
       return this.rotateOne(hostId);
     }, this.groupLocks);
   }
@@ -838,20 +920,25 @@ export class HubTokenStore {
   private async rotateOne(hostId: string): Promise<HubTokenSummary> {
     await this.initialize();
     return this.serialized(hostId, async () => {
-      const current = this.read(hostId);
-      const now = this.now();
-      const next = { ...this.create(hostId), ...(current ? {projectId:current.projectId,purpose:current.purpose,accountScope:current.accountScope} : {}), ...(current?.machineHostId ? { machineHostId: current.machineHostId, projectId: current.projectId,threadId:current.threadId } : {}) };
-      if (current !== null) {
-        next.previous = [
-          { value: current.value, expiresAt: now + HUB_TOKEN_GRACE_MS },
-          ...current.previous.filter((token) => token.expiresAt > now),
-        ];
-      }
+      const next = this.rotated(hostId);
       await this.write(hostId, next);
       const limits = this.limitRecords.get(hostId);
       if (limits?.limits) await this.replaceSidecar(this.limitsPath(hostId), { binding: limitsBinding(next), ...limits });
       return this.summary(next);
     });
+  }
+
+  private rotated(hostId: string): StoredHubToken {
+    const current = this.read(hostId);
+    const now = this.now();
+    const next: StoredHubToken = { ...this.create(hostId), ...(current ? {projectId:current.projectId,purpose:current.purpose,accountScope:current.accountScope} : {}), ...(current?.machineHostId ? { machineHostId: current.machineHostId, projectId: current.projectId,threadId:current.threadId } : {}) };
+    if (current !== null) {
+      next.previous = [
+        { value: current.value, expiresAt: now + HUB_TOKEN_GRACE_MS },
+        ...current.previous.filter((token) => token.expiresAt > now),
+      ];
+    }
+    return next;
   }
 
   async authenticate(presented: string | null): Promise<string | null> {
@@ -950,7 +1037,9 @@ export class HubTokenStore {
   async remove(hostId: string): Promise<void> {
     await this.initialize();
     await this.serialized(hostId, async () => {
-      for (const scoped of this.readAll().filter(token => token.machineHostId === hostId)) await this.removeRecord(scoped.hostId);
+      const { threads, others } = this.scopedKeys(hostId);
+      await this.holding(threads, () => this.saveThreads(new Map(threads.map(key => [key, null]))));
+      for (const key of others) await this.removeRecord(key);
       await this.removeRecord(hostId);
     }, this.groupLocks);
   }
@@ -958,15 +1047,20 @@ export class HubTokenStore {
   private async removeRecord(hostId: string): Promise<void> {
     await this.serialized(hostId, async () => {
       await fs.rm(this.tokenPath(hostId), { force: true });
-      const old=this.tokens.get(hostId);
-      if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
-      this.tokens.delete(hostId);
-      this.quotaRecords.delete(hostId);
-      this.scopeRevisions.delete(hostId);
-      this.persistedLastUsedAt.delete(hostId);
+      const old = this.forget(hostId);
       if (isExternalClient(hostId)) await this.removeLimits(hostId);
       if (old?.accountScope) await fs.rm(this.quotaPath(hostId), { force: true });
     });
+  }
+
+  private forget(hostId: string): StoredHubToken | undefined {
+    const old=this.tokens.get(hostId);
+    if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
+    this.tokens.delete(hostId);
+    this.quotaRecords.delete(hostId);
+    this.scopeRevisions.delete(hostId);
+    this.persistedLastUsedAt.delete(hostId);
+    return old;
   }
 
   private create(hostId: string): StoredHubToken {
@@ -1022,24 +1116,17 @@ export class HubTokenStore {
 
   private async write(hostId: string, token: StoredHubToken): Promise<void> {
     await this.initialize();
-    const destination = this.tokenPath(hostId);
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    await this.writeFile(temporary, token);
-    await fs.rename(temporary, destination);
-    await fs.chmod(destination, 0o600);
+    if (hostId.startsWith(THREAD_KEY_PREFIX)) return this.saveThreads(new Map([[hostId, token]]));
+    await this.replaceFile(this.tokenPath(hostId), storedHubTokenSchema.parse(token));
     this.cacheToken(token);
     this.persistedLastUsedAt.set(hostId, token.lastUsedAt);
   }
 
-  private async writeFile(file: string, token: StoredHubToken): Promise<void> {
-    await fs.writeFile(
-      file,
-      `${JSON.stringify(storedHubTokenSchema.parse(token))}\n`,
-      {
-        encoding: "utf8",
-        mode: 0o600,
-      },
-    );
+  private async replaceFile(destination: string, value: unknown): Promise<void> {
+    const temporary = `${destination}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, `${JSON.stringify(value)}\n`, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(temporary, destination);
+    await fs.chmod(destination, 0o600);
   }
 
   private tokenPath(hostId: string): string {
@@ -1047,8 +1134,7 @@ export class HubTokenStore {
       .string()
       .regex(/^[A-Za-z0-9_-]+$/u)
       .parse(hostId);
-    const prefix=hostId.startsWith('thread_scope_')?THREAD_TOKEN_PREFIX:HUB_TOKEN_PREFIX;
-    return path.join(this.secretsDir, `${prefix}${safeHostId}.json`);
+    return path.join(this.secretsDir, `${HUB_TOKEN_PREFIX}${safeHostId}.json`);
   }
 
   private async serialized<T>(
@@ -1071,6 +1157,11 @@ export class HubTokenStore {
       if (locks.get(hostId) === tail) locks.delete(hostId);
     }
   }
+}
+
+/** Keys end in a SHA-256, so its first digit spreads them evenly. */
+function threadShard(key: string): string {
+  return z.string().regex(/^[0-9a-f]{64}$/u).parse(key.slice(THREAD_KEY_PREFIX.length))[0]!;
 }
 
 function matchesStoredToken(

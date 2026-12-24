@@ -2,11 +2,13 @@
 
 ## 0.4.158
 
+- Updates are short again on servers with many threads. Pooler kept one key file per thread, and BB copies every file while the plugin is down: 6,700 files took half a minute. All thread keys now live in at most 16 files. The update to this version still copies the old files; later ones do not. After the old files are gone, returning by hand to a version before 0.4.158 makes running sessions lose their pool key until they restart. See [Updating Pooler](docs/updating.md) (#542).
 - Codex model lists arrive more reliably when the BB server is busy. A list is compressed in two steps instead of one per 16 KiB, and a reader that accepts plain JSON gets it when little time is left. Lists that BB refreshes on its own use at most half of an account's places, so waiting sessions go first. A list request that takes a second or longer can add a debug line with the time of each step (#524).
 - A reader that refuses plain JSON never gets it with HTTP 200. If gzip is impossible for it, the answer is 406 or 503 with `POOL_CATALOG_ENCODING` (#524).
 - Priority threads of an Antigravity account are chosen by title, with the project, machine and creation time. One button adds all conductors marked in OXI Session Tree. A chosen thread that BB archived, hid or deleted stays until you clear it (#515).
 - The account card explains errors in Russian and shows machines and prepared exits by name (#515).
 - The old installer, its scripts and its RPC methods are gone. Update Pooler with `bb plugin update account-pool-balanced`. `bb pool diagnostics --json` no longer has the `update` field. The deprecated `bb pool management` commands stay (#537).
+- The header of a managed Antigravity thread shows its pool account, also while it waits for a session. The dialog adds the role in the project, used slots and stored quotas. Opening it starts no quota collection, and there is no manual account choice for these threads (#543).
 
 ## 0.4.157
 
