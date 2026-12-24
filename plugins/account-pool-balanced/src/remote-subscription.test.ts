@@ -423,12 +423,16 @@ describe("an active subscription", () => {
     expect(await f.health({ hostId: "host-nine", projectId: "project-nine" })).toMatchObject({ label: "Ready" });
   });
 
-  it("expires handles after five minutes and issues a new one", async () => {
+  it("renews a subscribed thread handle on requests and expires it after a full idle day", async () => {
     const f = await fixture();
     await f.set();
     const key = await f.handle();
     expect(await f.handle()).toBe(key);
-    f.advance(300_000);
+    for (const route of ["/responses", "/responses/compact", "/models"]) {
+      f.advance(86_399_999);
+      expect((await f.send(key, route)).status).toBe(200);
+    }
+    f.advance(86_400_000);
     expect((await f.send(key)).status).toBe(401);
     expect(await f.handle()).not.toBe(key);
   });
