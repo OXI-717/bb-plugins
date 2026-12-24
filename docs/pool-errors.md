@@ -64,6 +64,7 @@ Every `POOL_EGRESS_UNAVAILABLE` refusal keeps HTTP 503 and the same client messa
 | --- | --- |
 | `secret_storage_missing`, `secret_unreadable`, `secret_mismatch` | The saved proxy credential is unavailable, cannot be read (`ENOENT`, `EACCES`) or parsed, or does not match its profile |
 | `profile_missing`, `host_mismatch`, `binding_changed`, `route_invalid`, `transport_missing`, `target_rejected` | The profile, server machine, assignment or destination does not permit this route |
+| `registry_unavailable` | The saved route decision of this conversation cannot be read, or storage has no room for the exit of a new one. No other exit is guessed, and nothing was sent. An external client that has used up its share of storage is refused alone; a separate log line gives `CLIENT_STORAGE_FULL` and its name |
 | `proxy_agent_failed`, `proxy_connect_failed`, `upstream_request_failed`, `retry_exhausted` | Transport setup, the proxy CONNECT, the request after it, or the single permitted CONNECT retry |
 | `scope_denied`, `account_changed`, `credential_busy`, `credential_failed`, `quota_route_mismatch` | Client scope, account or credential state refused the route |
 | `reserve_denied`, `reserve_unavailable`, `health_blocked`, `deadline_expired` | Scoped Codex replay could not continue |

@@ -1,10 +1,11 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
 import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
-import {projectTier} from './project-policy.js';
+import {admittedByRules,projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
 import {GROK_HOME_TIMEOUT_MS,grokHomeCache} from './grok-home-cache.js';
 import {policyThresholds} from './account-policy.js';
@@ -18,7 +19,8 @@ import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-serv
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
-import { AccountEgress, EgressUnavailable } from "./account-egress.js";
+import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
+import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
@@ -421,7 +423,7 @@ export function createAccountPoolPlugin(
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
-      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress) });
+      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
     await externalClients.tokens.initialize();
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
@@ -445,24 +447,52 @@ export function createAccountPoolPlugin(
       lifetime:hostLifetime.signal,
     });
     void serverHost.warm();
-    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),key=>{
-      let observationKey=key;try{const value=JSON.parse(key);if(Array.isArray(value)&&value.length===4)observationKey=JSON.stringify(["thread",value[3],value[0],value[1],value[2]]);}catch{}
-      return new PoolAffinityStore(db).observation(observationKey)?.lastUsedAt??null;
-    },async key=>{
-      // Sessions have no authoritative end timestamp. A missing, archived
-      // or inaccessible thread is not evidence that its route can expire.
-      try {
-        const parts=JSON.parse(key);
-        if(!Array.isArray(parts)||parts.length!==4||typeof parts[2]!=='string')return null;
-        const [,projectId,threadId]=parts;
-        const thread=await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(250)});
-        if(thread.id!==threadId || thread.projectId!==projectId || !thread.deletedAt)return null;
+    const routeHistory:RouteHistory={
+      decisions:new EgressDecisions(db),
+      homes:async()=>{
+        const known=new Map((await accounts.list()).map(account=>[account.id,account]));
+        return (key,accountId)=>{
+          const account=known.get(accountId);
+          return (account?.provider==='claude'||account?.provider==='codex')&&
+            admittedByRules(account,conversationScope(key)?.projectId??null);
+        };
+      },
+      threadGone:async key=>{
+        const threadId=conversationScope(key)?.threadId;
+        if(!threadId)return null;
+        // A manual account choice outlives the thread's absence.
         await manualSelection.get(key);
-        return manualSelection.allowsReserve(key)?thread.deletedAt:null;
-      } catch {return null;}
-    });
+        if(!manualSelection.allowsReserve(key))return null;
+        try{await bb.sdk.threads.get({threadId,signal:AbortSignal.timeout(5_000)});return false;}
+        catch(error){
+          const missing=z.object({status:z.literal(404),code:z.literal('thread_not_found')});
+          return missing.safeParse(error).success?true:null;
+        }
+      },
+      onFailure:error=>{
+        // Fixed codes and the name of a client only: the message could name a conversation.
+        const known=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/),clientId:z.string().regex(/^external_[\w-]{1,80}$/).optional()});
+        const {code='UNKNOWN',clientId}=known.safeParse(error).data??{};
+        bb.log.warn(`Account Pooler: saved route decisions could not be updated (${code}${clientId?`, ${clientId}`:''}).`);
+      },
+    };
+    const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),routeHistory);
     await egress.initialize();
+    if(egress.retiredDamaged)bb.log.error('Account Pooler: the saved list of retired egress profiles is damaged. Every version counts as retired until one is restored; current assignments are unchanged.');
     bb.onDispose(()=>egress.close());
+    // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
+    // for one it cannot find, and an archived or idle conversation may still resume.
+    bb.events.on('thread.deleted',async({thread})=>{
+      if(!thread.deletedAt)return;
+      try{await egress.endThread(thread.id,thread.deletedAt);}
+      catch(error){routeHistory.onFailure!(error);}
+    });
+    bb.background.service('egress-retention',{async start(signal){
+      while(!signal.aborted){
+        await egress.expire(signal).catch(error=>{if(!signal.aborted)routeHistory.onFailure!(error);});
+        await delay(3_600_000,undefined,{signal,ref:false}).catch(()=>undefined);
+      }
+    }});
     const transport =
       options.fetch === undefined ? createUpstreamTransport() : null;
     const upstreamFetch = options.fetch ?? transport?.fetch;
@@ -748,17 +778,17 @@ export function createAccountPoolPlugin(
       const manual=await manualSelection.get(context.key);
       // Disabled accounts are managed only in settings; the thread picker never offers them.
       const rows=(await operations.list()).filter(a=>a.provider===context.provider && a.enabled && projectTier(a,context.projectId)!==null);
-      const routes=egress.snapshot();
+      const routes=egress.snapshot(),pinned=egress.pinnedAccount(context.key);
       // Global status applies global roles; this thread is admitted by its project's rules.
       const available=await hub.projectAvailability(context.provider,context.projectId);
-      return {available:true as const,currentAccountId:manual??egress.pinnedAccount(context.key),mode:manual?'manual' as const:'auto' as const,pinned:manual!==null || egress.pinnedAccount(context.key)!==null,
+      return {available:true as const,currentAccountId:manual??pinned,mode:manual?'manual' as const:'auto' as const,pinned:(manual??pinned)!==null,
         accounts:rows.map(a=>{
           const q=quotas.get(a.id),at=now();
           // The same reset the pool reports when it refuses a request for this account.
           const reset=blockingResetAt(q,'other',policyThresholds(a,currentSettings,q,at),at);
           const state=!a.enabled?'disabled' as const:q.error?'error' as const:(q.heldUntil??0)>at?'held' as const:!available.has(a.id)?'exhausted' as const:'ready' as const;
           return {id:a.id,label:a.email??a.label,state,until:state==='held'?q.heldUntil:state==='exhausted'&&reset!==null&&reset>at?Math.round(reset):null,
-            selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || routes.pins[context.key]?.accountId===a.id};
+            selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || pinned===a.id};
         })};
     };
     const unavailable=():ThreadAccountChoices=>({

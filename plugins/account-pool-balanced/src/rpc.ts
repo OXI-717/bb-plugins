@@ -119,6 +119,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "egress.status":{input:z.null(),output:egressDisplayStateSchema},
   "egress.bind":{input:z.object({accountId:z.string().uuid(),ref:z.object({id:z.string(),version:z.number().int().positive()}).strict().nullable()}).strict(),output:z.null()},
   "egress.configure":{input:egressProfileSchema,output:z.null()},
+  "egress.retire":{input:z.object({id:z.string(),version:z.number().int().positive(),retired:z.boolean()}).strict(),output:z.null()},
   "egress.scopeAccept":{input:httpScopeAcceptInputSchema,output:z.object({acceptanceId:z.string().uuid(),active:z.boolean()}).strict()},
   "egress.scopeRevoke":{input:httpScopeRevokeInputSchema,output:z.null()},
   "readiness.get": {input: z.object({projectId:z.string().min(1).max(200).nullable()}).strict(), output:z.array(providerReadinessSchema.extend({
@@ -348,6 +349,7 @@ export function createRpcHandlers(
     },
     "egress.status":()=>{if(!egress)throw Error("Egress unavailable");return egress.displaySnapshot();},
     "egress.configure":async input=>{if(!egress)throw Error("Egress unavailable");await egress.configure(input);return null;},
+    "egress.retire":async({id,version,retired})=>{if(!egress)throw Error("Egress unavailable");await egress.setRetired({id,version},retired);return null;},
     "egress.scopeAccept":async input=>{if(!egress)throw Error('Egress unavailable');return egress.acceptScope(input);},
     "egress.scopeRevoke":async input=>{if(!egress)throw Error('Egress unavailable');await egress.revokeScope(input);return null;},
     "egress.bind":async({accountId,ref})=>{if(!egress)throw Error("Egress unavailable");await egress.bind(accountId,ref);return null;},
