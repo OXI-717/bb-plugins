@@ -32,7 +32,7 @@ import {
 } from "../rows/SidebarInlineRename.js";
 import { useDialogState } from "@/components/ui/use-dialog-state";
 import { ThreadRowNavigationProvider } from "../rows/threadRowNavigation.js";
-import { SidebarProvidersContext } from "../rows/ThreadRow.js";
+import { SidebarProvidersContext, ThreadRow } from "../rows/ThreadRow.js";
 import {
   buildProjectThreadGroups,
   getProjectThreadItemDescendants,
@@ -110,7 +110,7 @@ import type {
   OrganizationMode as SidebarOrganizationMode,
   SortDirection as SidebarSortDirection,
 } from "../../shared/preferences.js";
-import { usePreferencesReady } from "../preferences/PreferencesSync.js";
+import { PreferenceReadStatus, usePreferencesReady } from "../preferences/PreferencesSync.js";
 import {
   SidebarHeaderActionsProvider,
   SidebarHeaderControls,
@@ -1590,6 +1590,7 @@ function ProjectListComponent({
   );
   useEffect(() => {
     if (
+      !preferencesReady ||
       haveSameOrder(
         collapsedSidebarSectionIdList,
         normalizedCollapsedSidebarSectionIds,
@@ -1601,13 +1602,14 @@ function ProjectListComponent({
   }, [
     collapsedSidebarSectionIdList,
     normalizedCollapsedSidebarSectionIds,
+    preferencesReady,
     setCollapsedSidebarSectionIdList,
   ]);
   useEffect(() => {
-    if (chronologicalSort === "none") {
+    if (preferencesReady && chronologicalSort === "none") {
       setChronologicalSort("updated");
     }
-  }, [chronologicalSort, setChronologicalSort]);
+  }, [chronologicalSort, preferencesReady, setChronologicalSort]);
   const pinnedSidebarState = useMemo(
     () =>
       buildPinnedSidebarState({
@@ -1702,10 +1704,35 @@ function ProjectListComponent({
   );
 
   if (threadListStatus === "loading" || !preferencesReady) {
+    // Only the open thread is known to be visible before the user's hidden
+    // groups, collapse state and layout arrive. Keep reveal writes gated.
+    const active =
+      threadListStatus === "ready"
+        ? threads.find(
+            (thread) =>
+              thread.id === activeThreadId && isSidebarProjectThread(thread),
+          )
+        : undefined;
     return (
-      <ProjectListShell>
-        <ProjectListNavigationLoadingState />
-      </ProjectListShell>
+      <SidebarProjectsContext.Provider value={projects}>
+        <SidebarProvidersContext.Provider value={providers}>
+          <ProjectListShell>
+            {active && (
+              <ThreadRow
+                key={active.id}
+                thread={active}
+                crossProjectId={null}
+                isActive
+                onProjectSelect={onProjectSelect}
+                options={{ kind: "default", depth: 0, isCompact: false }}
+              />
+            )}
+            <PreferenceReadStatus>
+              <ProjectListNavigationLoadingState />
+            </PreferenceReadStatus>
+          </ProjectListShell>
+        </SidebarProvidersContext.Provider>
+      </SidebarProjectsContext.Provider>
     );
   }
 

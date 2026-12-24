@@ -4,7 +4,7 @@ import {runTaskProcess} from './task-process.js';
 import { experimental_defineHostEntry } from '@get-bb/plugin-sdk/host';
 import { randomUUID } from 'node:crypto';
 import { contract, storeFailureCode, type Route } from './contract.js';
-import { CodedError, errorCode, opJson } from './errors.js';
+import { CodedError, errorCode, keyReadFailure, opJson } from './errors.js';
 import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences, prepareMigrationVault, readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference } from './core.js';
 const pending = new Set<string>();
 // Owner-approved (desktop) op calls go through the OXI Op broker service when the route names
@@ -30,7 +30,7 @@ export default experimental_defineHostEntry({ contract, handlers: {
         },
         execute: async ({route, operation, bindings}, ctx) => {
             if (route.authentication !== 'desktop' || !route.requireApproval || !route.credentialHostId) throw new Error('Remote execution requires approved desktop access');
-            await executeOperationBindings(runProcess, process.env, route, operation, bindings, ctx.signal);
+            await executeOperationBindings(runOwnedProcess, process.env, route, operation, bindings, ctx.signal);
             return {completed: true as const};
         },
         provisionVault: async ({route, projectId, name, existingVaultId}, ctx) => {
@@ -124,7 +124,7 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const read = keyReader((binary, args, ...rest) => op(binary, ['--account', route.accountId!, ...args], ...rest), route.opBinary, env, route.vaultId, ctx.signal);
             for (const [variable, key] of Object.entries(keys)) {
                 try {bindings[variable] = await read(key);}
-                catch {throw new CodedError('key-unreadable', 'A requested key could not be read');}
+                catch (error) {throw keyReadFailure(error, 'A requested key could not be read', 'key-unreadable');}
             }
             return {bindings};
         },

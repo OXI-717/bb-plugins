@@ -8,6 +8,8 @@ type Context = {projectId: string; threadId: string; signal?: AbortSignal; notif
 const receiptSchema = z.object({interactionId:z.string(), mountedAt:z.string(), lastSeenAt:z.string(), visibleEver:z.boolean()}).strict();
 type Receipt = z.infer<typeof receiptSchema>;
 type Kind = 'approval-test' | 'automate' | 'exec' | 'overview' | 'tidy' | 'migrate' | 'connect-many' | 'connect' | 'store' | 'run' | 'inventory' | 'check' | 'verify';
+// These never write to 1Password, so their failure leaves no write to recover.
+const readOnlyKinds: ReadonlySet<Kind> = new Set<Kind>(['exec', 'overview', 'inventory', 'check']);
 type State = 'preparing' | 'awaiting-approval' | 'running' | 'completed' | 'cancelled' | 'failed' | 'needs-review' | 'interrupted';
 export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; opFailure?:OpFailure; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
 export type Progress = (state?: 'awaiting-approval' | 'running', approved?: boolean, formState?: ActionRecord['formState'], submissionState?: ActionRecord['submissionState']) => Promise<void>;
@@ -325,7 +327,7 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
                 await finish();
                 if (error instanceof OperationFailure) throw error;
                 if (code) throw new CodedError(code, '1Password operation did not complete (' + code + '). Inspect oxi-op history before retrying.',reason);
-                throw new Error('1Password operation did not complete. Inspect oxi-op history before retrying; an interrupted write may need recovery.');
+                throw new Error('1Password operation did not complete. Inspect oxi-op history before retrying' + (readOnlyKinds.has(kind) ? '.' : '; an interrupted write may need recovery.'));
             }
             await finish();
             return value;

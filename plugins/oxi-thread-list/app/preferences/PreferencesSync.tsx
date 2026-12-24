@@ -10,9 +10,11 @@ import { PREFERENCES_CHANGED_CHANNEL } from "../../shared/preferences.js";
 import {
   applyRemotePreferenceSignal,
   attachPreferencesStore,
+  endPreferencesSession,
   hydratePreferences,
   hydratePreferencesFromMirror,
   preferencesReadyAtom,
+  preferenceReadFailedAtom,
 } from "./preferences-sync.js";
 
 export function usePreferencesReady(): boolean {
@@ -30,16 +32,13 @@ export function usePreferencesSync(): void {
     syncOwnerCount += 1;
     if (syncOwnerCount === 1) {
       hydratePreferencesFromMirror();
-      void hydratePreferences(rpc).catch((error: unknown) => {
-        console.warn(
-          `${pluginId}: loading preferences failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+      void hydratePreferences(rpc).catch(() => {
+        console.warn(`${pluginId}: loading preferences failed`);
       });
     }
     return () => {
       syncOwnerCount -= 1;
+      if (syncOwnerCount === 0) endPreferencesSession();
     };
   }, [pluginId, rpc, store]);
   useRealtime(PREFERENCES_CHANGED_CHANNEL, applyRemotePreferenceSignal);
@@ -48,4 +47,24 @@ export function usePreferencesSync(): void {
 export function PreferencesSync() {
   usePreferencesSync();
   return null;
+}
+
+export function PreferenceReadStatus({ children }: { children: React.ReactNode }) {
+  const failed = useAtomValue(preferenceReadFailedAtom);
+  const rpc = useRpc<typeof threadListRpcContract>();
+  if (!failed) return children;
+  return (
+    <div role="alert" className="space-y-1 px-2 py-1 text-xs">
+      <div>Sidebar settings unavailable</div>
+      <button
+        type="button"
+        className="underline"
+        onClick={() => void hydratePreferences(rpc).catch(() => {
+          // A failed attempt puts the retry action back.
+        })}
+      >
+        Retry sidebar settings
+      </button>
+    </div>
+  );
 }

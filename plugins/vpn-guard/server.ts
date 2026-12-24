@@ -2,7 +2,7 @@ import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,
 import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
 import {SharedReadTimeoutError,sharedFlight} from './shared-flight.js';
 import {randomUUID} from 'node:crypto';
-import {AUTOMATION_FAILURE_CONFIRM_MS,automationStatusSchema,type AutomationStatus} from './automation-contract.js';
+import {AUTOMATION_FAILURE_CONFIRM_MS,AUTOMATION_IDLE_MAX_MS,AUTOMATION_RETRY_MS,automationCallLimitMs,automationIdleDelay,automationReplySchema,automationRetryDelay,automationYields,type AutomationAction,type AutomationStatus} from './automation-contract.js';
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
@@ -18,6 +18,7 @@ const JOURNAL = 'owned-disabled-native-plugins-v2';
 const PENDING = 'pending-native-plugin-changes-v2';
 const STOPPED = 'stopped-thread-ids-v1';
 const STOP_HISTORY = 'stop-observations-v1';
+const RECONCILE_INTERVAL_MS=5_000;
 const SLOW_ADMISSION_LOG_MS=1000;
 const POLL_RPC_MAX_MS=7500;
 const POLL_RPC_LOG_INTERVAL_MS=5000;
@@ -42,7 +43,10 @@ export default async function plugin(bb: BbPluginApi) {
   const instanceId=storedInstance&&/^[a-zA-Z0-9_-]{1,80}$/.test(storedInstance)?storedInstance:randomUUID();
   if(storedInstance!==instanceId)await bb.storage.kv.set('protection-instance-v1',instanceId);
   let automationStatus:AutomationStatus|null=null;
+  // The last failure stays visible while retries run, until one succeeds or the goal changes.
   let automationError:string|null=null;
+  /** What a success of the running attempt leaves in `automationError`: any controller answer clears it first. */
+  let automationNotice:string|null=null;
   const rawHold=await bb.storage.kv.get('automation-hold-binding-v1');
   const storedHold=z.object({hostId:z.string(),executable:z.string()}).nullable().safeParse(rawHold);
   const bindingCorrupt=rawHold!==null&&rawHold!==undefined&&!storedHold.success;
@@ -58,6 +62,12 @@ export default async function plugin(bb: BbPluginApi) {
   let lastAutomationAttempt:number|null=null;
   let lastAutomationSuccess:number|null=null;
   let automationRetryAt:number|null=null;
+  let automationFailures=0;
+  /** Routine checks rest until then. Anything that needs the controller does not wait for it. */
+  let automationNextStatusAt:number|null=null;
+  let holdNeeded=false;
+  let pausesWaiting=0;
+  let yieldingCall:AbortController|null=null;
   let automationFailed=false;
   let automationFailingSince:number|null=null;
   let lastCoordinatedVersion:number|null=null;
@@ -78,19 +88,29 @@ export default async function plugin(bb: BbPluginApi) {
     if(disposed)return;
     try {void journal.append(value);}catch {bb.log.warn('VPN Guard event rejected');}
   }
+  /** The next attempt may start at once, and a new series of failures starts at the quick pace. */
+  function resetAutomationRetry() {automationRetryAt=null;automationFailures=0;automationNextStatusAt=null;}
+  /** Work that a running call may not cover: a hold, a release or a newer policy. */
+  const coordinationUrgent=()=>holdNeeded||automationBinding!==null||automationOperationVersion!==automationPolicyVersion;
+  function automationResting() {
+    const left=automationNextStatusAt===null?0:automationNextStatusAt-Date.now();
+    // A clock that was set back cannot extend the rest.
+    return left>0&&left<=AUTOMATION_IDLE_MAX_MS;
+  }
   function assertAutomationCurrent() {if(disposed||automationOperationVersion!==automationPolicyVersion)throw new AutomationPolicyChanged();}
   function automationSerial<T>(operation:()=>Promise<T>):Promise<T> {
     const run=automationTail.then(async()=>{
       if(disposed)throw new AutomationPolicyChanged();
-      automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();
+      automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();automationNotice=automationError;
       try {
         const value=await operation();assertAutomationCurrent();
-        lastAutomationSuccess=Date.now();automationRetryAt=null;automationFailingSince=null;
+        lastAutomationSuccess=Date.now();automationRetryAt=null;automationFailures=0;automationFailingSince=null;
         if(automationFailed){automationFailed=false;event({kind:'automation_recovered'});}
         return value;
       } catch(error) {
         if(!disposed&&automationOperationVersion===automationPolicyVersion&&!(error instanceof AutomationPolicyChanged)) {
-          automationError=String(error);automationDesired=null;automationRetryAt=Date.now()+5000;
+          automationError=String(error);automationDesired=null;automationFailures++;
+          automationRetryAt=Date.now()+(holdNeeded?AUTOMATION_RETRY_MS:automationRetryDelay(automationFailures));
           // Journal only a failure that outlives the confirmation window; the retry runs regardless.
           const now=Date.now();automationFailingSince??=now;
           if(!automationFailed&&now-automationFailingSince>AUTOMATION_FAILURE_CONFIRM_MS){automationFailed=true;event({kind:'automation_failed',reason:'controller_unavailable'});}
@@ -104,9 +124,11 @@ export default async function plugin(bb: BbPluginApi) {
     if(disposed)return;
     if(!config.coordinateAutomations&&!automationBinding&&!bindingCorrupt){automationDesired=false;return;}
     if(!force&&automationRetryAt!==null&&Date.now()<automationRetryAt)return;
-    coordinationRequested=true;
+    const needed=force||coordinationUrgent();
+    if(!needed&&automationResting())return;
     if(force||lastCoordinatedVersion!==automationPolicyVersion)automationDesired=null;
-    if(automationTask)return;
+    // A routine cycle never queues another check behind the running one.
+    if(automationTask){if(needed)coordinationRequested=true;return;}
     automationTask=automationSerial(async()=>{
       coordinationRequested=false;
       const snapshot=await status();assertAutomationCurrent();await coordinate(snapshot);assertAutomationCurrent();
@@ -269,7 +291,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
   async function saveConfig(next:Configuration) {
     await bb.storage.kv.set(CONFIG,next);
-    const previous=config;config=next;automationPolicyVersion++;automationRetryAt=null;
+    const previous=config;config=next;automationPolicyVersion++;resetAutomationRetry();automationError=null;
     for(const id of previous.hostIds)if(!next.hostIds.includes(id)){
       dispatchWaiting.delete(id);
       dispatchReasons.delete(id);
@@ -391,28 +413,41 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return failures;
   }
-  async function controller(action:'status'|'hold'|'release'|'pause'|'resume',binding:{hostId:string;executable:string},reviewed=false,restoreRevision:string|null=null,schedulesOnly=false) {
+  async function controller(action:AutomationAction,binding:{hostId:string;executable:string},reviewed=false,restoreRevision:string|null=null,schedulesOnly=false) {
     assertAutomationCurrent();
     if(bindingCorrupt)throw Error('Automation ownership journal is malformed; manual review required');
+    const yields=automationYields(action);
+    // A needed hold or a waiting pause goes first; the interrupted work starts over after it.
+    if(yields&&(holdNeeded||pausesWaiting>0))throw new AutomationPolicyChanged();
     let stage:'host_rpc'|'response_validation'='host_rpc';
+    const cancel=new AbortController();
+    yieldingCall=yields?cancel:null;
+    let reply:z.infer<typeof automationReplySchema>;
     try {
-      const value=await host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:32_000,signal:lifetime.signal});
+      const value=await host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:automationCallLimitMs(action),signal:AbortSignal.any([lifetime.signal,cancel.signal])});
       assertAutomationCurrent();
       stage='response_validation';
-      automationStatus=automationStatusSchema.parse(value);automationError=null;
-      return automationStatus;
+      reply=automationReplySchema.parse(value);
     } catch(error) {
       assertAutomationCurrent();
+      if(cancel.signal.aborted)throw new AutomationPolicyChanged();
       if(invalidRpcOutput(error))stage='response_validation';
       const category=stage==='response_validation'?'invalid_response':errorCategory(error);
       bb.log.warn(`VPN Guard controller_unavailable stage=${stage} action=${action} category=${category}`);
-      throw Error('Automation controller unavailable.');
+      throw Error(category==='timeout'?`Automation controller timed out. (action=${action})`:'Automation controller unavailable.');
+    } finally {yieldingCall=null;}
+    if(reply.schema==='bb-vpn-guard/automation-refusal/1') {
+      bb.log.warn(`VPN Guard controller_refused action=${action} code=${reply.code}`);
+      throw Error(`Automation controller refused the action. (action=${action}, code=${reply.code})`);
     }
+    automationStatus=reply;automationNotice=null;
+    return reply;
   }
-  async function resumeAutomations(binding:{hostId:string;executable:string},automatic:boolean) {
-    // Always inspect immediately before resume: release responses do not carry a
-    // live revision. The controller checks this revision again under its lock.
-    const report=await controller('status',binding);
+  async function resumeAutomations(binding:{hostId:string;executable:string},automatic:boolean,inspected:AutomationStatus|null=null) {
+    // Resume needs a live revision, which release responses do not carry. A status
+    // read just before in the same attempt has it; the controller checks the
+    // revision again under its lock.
+    const report=inspected??await controller('status',binding);
     if(automatic&&(report.holds.length>0||report.legacyBlocked||!report.recoveryPending))return;
     if(!report.restoreRevision)throw Error('Automation recovery snapshot unavailable; retry required');
     if(manuallyBlocked(binding.hostId)||await networkState(binding.hostId)!=='connected')throw Error('Release protection blocks and verify VPN before resuming');
@@ -423,11 +458,11 @@ export default async function plugin(bb: BbPluginApi) {
   function directSchedulerHost(snapshot:Awaited<ReturnType<typeof status>>) {
     return snapshot.hosts.find(h=>h.id===snapshot.serverHostId&&h.selected&&h.networkMode==='direct');
   }
-  async function coordinate(snapshot:Awaited<ReturnType<typeof status>>) {
-    assertAutomationCurrent();
-    if(bindingCorrupt)throw Error('Automation ownership journal is malformed; manual review required');
-    const controllerHostId=snapshot.automationHostId??snapshot.serverHostId;
-    const controllerHost=snapshot.hosts.find(h=>h.id===controllerHostId);
+  function controllerHostOf(snapshot:Awaited<ReturnType<typeof status>>) {
+    return snapshot.hosts.find(h=>h.id===(snapshot.automationHostId??snapshot.serverHostId));
+  }
+  function needsHold(snapshot:Awaited<ReturnType<typeof status>>) {
+    const controllerHost=controllerHostOf(snapshot);
     // A server-wide scheduler hold belongs to an explicitly direct scheduler,
     // even when a different machine runs the controller. Per-host dispatch and
     // native protection still use the execution host's own network verdict.
@@ -435,8 +470,27 @@ export default async function plugin(bb: BbPluginApi) {
     // One failed read never places a hold; resume still needs a connected controller.
     const manual=!!policyHost?.selected&&manuallyBlocked(policyHost.id)
       ||!!controllerHost?.selected&&manuallyBlocked(controllerHost.id);
-    const wants=config.coordinateAutomations&&(manual||!!policyHost?.selected&&config.mode==='enforce'
+    return config.coordinateAutomations&&(manual||!!policyHost?.selected&&config.mode==='enforce'
       &&actsOnRunningWork(observations.verdict(policyHost.id,Date.now())));
+  }
+  /** Tracks whether protection needs the hold. A new goal starts at once and without the old failure. */
+  function followHold(snapshot:Awaited<ReturnType<typeof status>>) {
+    const needed=needsHold(snapshot);
+    if(needed!==holdNeeded) {
+      holdNeeded=needed;resetAutomationRetry();automationError=null;
+      // A needed hold does not wait for a long read, release or recovery.
+      if(needed)yieldingCall?.abort();
+    }
+    return needed;
+  }
+  async function coordinate(snapshot:Awaited<ReturnType<typeof status>>) {
+    assertAutomationCurrent();
+    if(bindingCorrupt)throw Error('Automation ownership journal is malformed; manual review required');
+    const controllerHostId=snapshot.automationHostId??snapshot.serverHostId;
+    const controllerHost=controllerHostOf(snapshot);
+    const wants=followHold(snapshot);
+    let inspected:AutomationStatus|null=null;
+    let rest:number|null=null;
     try {
       if(wants) {
         if(!controllerHostId||!config.automationControllerPath)throw Error('Automation controller host and executable must be configured');
@@ -449,21 +503,26 @@ export default async function plugin(bb: BbPluginApi) {
         if(!report.holds.some(h=>h.owner===`vpn-guard:${instanceId}`))throw Error('Automation controller did not confirm the protection hold');
         if(report.errors.length)throw Error('Automation pause is incomplete; inspect controller status');
         if(newlyHeld)event({kind:'automation_hold',hostId:binding.hostId});
-        if(report.activeRuns.length)automationError='Active automation runs may continue or are unverified';
+        if(report.activeRuns.length)automationNotice='Active automation runs may continue or are unverified';
       } else if(automationBinding) {
         const report=await controller('release',automationBinding);
         if(report.holds.some(h=>h.owner===`vpn-guard:${instanceId}`))throw Error('Automation protection hold was not released; retry required');
         const releasedHost=automationBinding.hostId;
         await bb.storage.kv.set('automation-hold-binding-v1',null);automationBinding=null;
         assertAutomationCurrent();event({kind:'automation_release',hostId:releasedHost});
-        if(report.errors.length)automationError='Automation recovery is incomplete; inspect controller status';
+        if(report.errors.length)automationNotice='Automation recovery is incomplete; inspect controller status';
       } else if(config.coordinateAutomations&&controllerHostId&&config.automationControllerPath) {
-        await controller('status',{hostId:controllerHostId,executable:config.automationControllerPath});
+        const startedAt=Date.now();
+        inspected=await controller('status',{hostId:controllerHostId,executable:config.automationControllerPath});
+        const idle=automationIdleDelay(Date.now()-startedAt);
+        // A quick check keeps the usual cycle, and a pending recovery is looked at again in the next one.
+        if(idle>RECONCILE_INTERVAL_MS&&!inspected.recoveryPending)rest=idle;
       }
       if(!wants&&!automationBinding&&config.coordinateAutomations&&controllerHost?.selected&&!manuallyBlocked(controllerHost.id)&&(controllerHost.networkMode==='direct'?controllerHost.available:controllerHost.vpn==='connected')&&config.automationControllerPath&&automationStatus?.recoveryPending) {
-        await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},true);
+        await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},true,inspected);
       }
-      assertAutomationCurrent();automationDesired=wants;lastCoordinatedVersion=automationPolicyVersion;
+      assertAutomationCurrent();automationDesired=wants;lastCoordinatedVersion=automationPolicyVersion;automationError=automationNotice;
+      automationNextStatusAt=rest===null?null:Date.now()+rest;
     } catch(error){automationDesired=null;throw error;}
   }
   async function reconcile() {
@@ -481,9 +540,10 @@ export default async function plugin(bb: BbPluginApi) {
       const state=verdict.kind==='connected'?'connected':verdict.kind==='blocked'?verdict.state:'unknown';
       const reason=verdict.kind==='connected'?undefined:verdict.reason;
       const key=`${state}:${reason??'ok'}`;
-      if(observedVpn.get(observation.id)!==key){automationPolicyVersion++;automationRetryAt=null;observedVpn.set(observation.id,key);event({kind:state==='connected'?'vpn_connected':'vpn_blocked',hostId:observation.id,reason});}
+      if(observedVpn.get(observation.id)!==key){automationPolicyVersion++;resetAutomationRetry();observedVpn.set(observation.id,key);event({kind:state==='connected'?'vpn_connected':'vpn_blocked',hostId:observation.id,reason});}
     }
     for(const id of observedVpn.keys())if(!config.hostIds.includes(id)||directHost(id))observedVpn.delete(id);
+    followHold(snapshot);
     const vpnUnavailable=verdicts.size===0||[...verdicts.values()].some(actsOnRunningWork);
     const blocking=config.manualBlock||(config.mode==='enforce'&&vpnUnavailable);
     if(config.suspendNativePluginsGlobally&&blocking) {
@@ -969,8 +1029,14 @@ export default async function plugin(bb: BbPluginApi) {
       if((automationBinding||automationBusy||automationTask)&&executable!==config.automationControllerPath)throw Error('Release the controller hold before changing the executable');
       return update({...config,coordinateAutomations:enabled,automationControllerPath:executable});
     }),
-    automationAction:({action})=>{const requestedRevision=automationPolicyVersion;return automationSerial(async()=>{
+    automationAction:({action})=>{
+      const requestedRevision=automationPolicyVersion;
+      // An explicit pause is protection too: it waits for no read, release or recovery.
+      if(action==='pause'){pausesWaiting++;yieldingCall?.abort();}
+      return automationSerial(async()=>{
+      if(action==='pause')pausesWaiting--;
       if(requestedRevision!==automationPolicyVersion)throw new AutomationPolicyChanged();
+      resetAutomationRetry();
       const snapshot=await status();assertAutomationCurrent();
       const controllerHostId=snapshot.automationHostId??snapshot.serverHostId;
       if(!config.coordinateAutomations||!controllerHostId||!config.automationControllerPath)throw Error('Automation controller is not configured');
@@ -982,6 +1048,7 @@ export default async function plugin(bb: BbPluginApi) {
         const report=await controller(action,binding);
         if(report.errors.length)throw Error('Automation action incomplete; inspect controller status');
       }
+      automationError=automationNotice;
       requestCoordination(true);return status();
     });},
     networkDecision:async({hostId,provider})=>{const d=await networkDecision(hostId,provider);if(d.schema!=='bb-vpn-guard/network-decision/1')throw Error('Invalid decision version');return d;},
@@ -1055,7 +1122,7 @@ export default async function plugin(bb: BbPluginApi) {
         try {await serial(reconcile);} catch(error) {bb.log.warn(`VPN Guard reconcile failed: ${String(error)}`);}
         // Slow continuation RPCs must never own the enforcement lane.
         void autoRecovery.run();
-        await abortableDelay(signal,5000);
+        await abortableDelay(signal,RECONCILE_INTERVAL_MS);
       }
     },
   });
