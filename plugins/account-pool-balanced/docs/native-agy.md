@@ -291,8 +291,17 @@ catalog slot is outside the reserve.
 An account keeps 0 to 23 slots for at most 32 threads, always leaves at least one
 slot to ordinary tasks, and needs a listed thread for a reserve above zero. Because
 a thread gets one session, slots beyond the number of listed threads stay idle; the
-settings page points that out. Open **Приоритетные треды** in the account settings,
-or use the CLI as an operator:
+settings page points that out.
+
+Open **Приоритетные треды** in the account settings to pick the threads by title.
+The form offers every visible thread that is not archived, with its project, machine
+and creation time. **Выбрать всех дирижёров** picks the threads that the OXI Session
+Tree plugin marks as conductors. Pooler never infers this role: without an answer from
+that plugin the button stays disabled. The form also names the threads that cannot take
+a session here, because of their provider, project or machine, and keeps a chosen
+thread that BB archived, hid or deleted until the owner clears it.
+
+The CLI takes thread identifiers:
 
 ```sh
 bb pool native reserve subscription-one

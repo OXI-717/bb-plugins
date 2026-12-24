@@ -930,6 +930,16 @@ export class NativeSessions {
       return this.state.executors.some(e=>e.accountId===accountId)?this.describeReserve(accountId):null;
     });
   }
+  /** Which rule of the account keeps a thread from its sessions. A disabled executor may be enabled again, so it counts. */
+  async threadRule(accountId:string):Promise<(projectId:string,hostId:string|null)=>'project'|'machine'|null>{
+    return this.tail.then(()=>{
+      const executors=this.state.executors.filter(e=>e.accountId===accountId);
+      return (projectId,hostId)=>{
+        const permitted=executors.filter(e=>this.permitsProject(e,projectId));
+        return !permitted.length?'project':hostId===null||permitted.some(e=>e.callerIds.includes(hostId))?null:'machine';
+      };
+    });
+  }
   /** Replaces the reserve of one account, busy or not. No session is stopped:
    * every waiting or new one meets the new limits at its next request. */
   async updatePriorityReserve(value:unknown,origin:NativeManagementAudit['origin']):Promise<NativePriorityReserveUpdateResult>{

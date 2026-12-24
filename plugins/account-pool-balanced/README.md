@@ -382,15 +382,16 @@ the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
 Open **Priority threads** on an account to keep some of its sessions free for
-chosen BB threads. Ordinary threads, workers and autopilot never take them. The
-change applies at once and stops no session. See
+BB threads chosen by title, or for all conductors. Ordinary threads, workers and
+autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).
 
 These actions use the BB client boundary. Any program with BB client RPC
 access can make the same calls as the settings page without a key or grant.
 Pooler requires explicit client attribution for `native.leaseDetail`,
 `native.releaseUncertain`, `native.executorCallers`, `native.updateCallers`,
-`native.priorityReserve` and `native.updatePriorityReserve`.
+`native.priorityReserve`, `native.priorityThreads` and
+`native.updatePriorityReserve`.
 Installed plugins have access to their existing allowlisted reads.
 
 Use `bb pool` directly for manual attestation, executor configuration, priority

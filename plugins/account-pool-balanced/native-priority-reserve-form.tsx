@@ -1,11 +1,13 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Button} from './ui/components/ui/button';
-import {callerEntryError} from './native-callers-form';
+import {PriorityThreadPicker, priorityThreadRows} from './native-priority-threads';
 import {NATIVE_MAX_PRIORITY_THREADS, diffCallers, type NativePriorityReserve, type NativePriorityReserveRefusal,
-  type NativePriorityReserveUpdateInput, type NativePriorityReserveUpdateResult} from './src/native-management-wire.js';
+  type NativePriorityReserveUpdateInput, type NativePriorityReserveUpdateResult, type NativePriorityThreads} from './src/native-management-wire.js';
 
 export interface NativePriorityReserveAccess {
   load: (accountId: string) => Promise<NativePriorityReserve | null>;
+  /** The threads to choose from, with the saved ones that BB no longer lists. */
+  threads: (accountId: string) => Promise<NativePriorityThreads | null>;
   save: (input: NativePriorityReserveUpdateInput) => Promise<NativePriorityReserveUpdateResult>;
   /** Called after the server stored a new reserve. */
   saved: () => void | Promise<void>;
@@ -33,8 +35,7 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
   const [open, setOpen] = useState(false);
   const [stored, setStored] = useState<NativePriorityReserve | null | undefined>(undefined);
   const [draft, setDraft] = useState<Draft>(() => copy(null));
-  const [entry, setEntry] = useState('');
-  const [entryError, setEntryError] = useState<string | null>(null);
+  const [threads, setThreads] = useState<NativePriorityThreads | 'failed' | null>(null);
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -47,9 +48,15 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
   const adopt = (next: NativePriorityReserve | null) => {
     setStored(next);
     setDraft(copy(next));
-    setEntry('');
-    setEntryError(null);
   };
+  const threadsId = useRef(0);
+  /** A failure here costs only the names: the numbers and the saved choice stay as they are. */
+  const loadThreads = useCallback(async () => {
+    const id = ++threadsId.current;
+    setThreads(previous => previous === 'failed' ? null : previous);
+    const next = await current.current.threads(accountId).catch(() => null);
+    if (live.current && threadsId.current === id) setThreads(next ?? 'failed');
+  }, [accountId]);
   const loadId = useRef(0);
   const load = useCallback(async (keepEdit: boolean) => {
     const id = ++loadId.current;
@@ -59,6 +66,7 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
       setNotice(null);
     }
     setFailed(false);
+    void loadThreads();
     try {
       const next = await current.current.load(accountId);
       if (!live.current || loadId.current !== id) return;
@@ -68,10 +76,10 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
     } catch {
       if (live.current && loadId.current === id) setFailed(true);
     }
-  }, [accountId]);
+  }, [accountId, loadThreads]);
   useEffect(() => {
     if (open) void load(false);
-    return () => { loadId.current++; };
+    return () => { loadId.current++; threadsId.current++; };
   }, [open, load]);
   // The version also covers the capacity. When it changes on this page, read the
   // new version and keep what the owner has typed but not saved. Before the first
@@ -86,17 +94,13 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
   const moved = stored ? stored.reservedSlots !== draft.reservedSlots : false;
   const changed = moved || added.length + removed.length > 0;
   const needsThread = draft.reservedSlots > 0 && draft.priorityThreadIds.length === 0;
-  // The pool admits one session of a thread per account, so nobody could use the rest.
-  const idle = !needsThread && draft.reservedSlots > draft.priorityThreadIds.length;
-  const add = () => {
-    const value = entry.trim();
-    const error = callerEntryError(value, draft.priorityThreadIds, NATIVE_MAX_PRIORITY_THREADS);
-    setEntryError(error);
-    if (error) return;
-    setDraft(edit => ({...edit, priorityThreadIds: [...edit.priorityThreadIds, value]}));
-    setEntry('');
-    setNotice(null);
-  };
+  const saved = stored?.priorityThreadIds;
+  const rows = useMemo(() => threads === null || threads === 'failed' ? []
+    : priorityThreadRows(threads, saved ?? [], draft.priorityThreadIds), [threads, saved, draft.priorityThreadIds]);
+  const names = (ids: string[]) => ids.map(id => rows.find(row => row.id === id)?.name ?? 'тред без названия').join('; ');
+  // The pool admits one session of a thread per account, and some threads never take one here.
+  const takers = draft.priorityThreadIds.filter(id => !rows.some(row => row.id === id && row.idle)).length;
+  const idle = !needsThread && draft.reservedSlots > takers;
   const save = async () => {
     if (!stored || !changed || needsThread || pending) return;
     setPending(true); setNotice(null); setProblem(null);
@@ -142,44 +146,28 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
                       : draft.reservedSlots === 0 ? 'Ничего не держим. Треды из списка только идут первыми в очереди.'
                         : `Остальным доступно не больше ${stored.maxConcurrentSessions - draft.reservedSlots} из ${stored.maxConcurrentSessions}.`
                   }</p>
-                  {idle ? <p className="pool-settings-help">Сеансов больше, чем тредов в списке. У треда один сеанс на аккаунт, поэтому лишние будут простаивать.</p> : null}
+                  {idle ? <p className="pool-settings-help">Сеансов больше, чем выбранных тредов, которые могут их занять ({takers}). У треда один сеанс на аккаунт, поэтому лишние будут простаивать.</p> : null}
                 </div>
                 <div role="group" aria-label="Треды" className="grid min-w-0 gap-1.5">
-                  <p className="text-sm font-medium">Треды</p>
-                  <p className="pool-settings-help">Идентификатор показывает команда bb status в самом треде.</p>
-                  {draft.priorityThreadIds.length === 0 ? <p className="pool-settings-help">Тредов пока нет.</p> : (
-                    <ul className="space-y-1" aria-label="Приоритетные треды">
-                      {draft.priorityThreadIds.map(id => (
-                        <li key={id} className="flex items-center gap-2">
-                          <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
-                            <code>{id}</code>{added.includes(id) ? <span className="text-muted-foreground"> · будет добавлен</span> : null}
-                          </span>
-                          <Button size="sm" variant="ghost" aria-label={`Убрать ${id}`}
-                            onClick={() => { setDraft(edit => ({...edit, priorityThreadIds: edit.priorityThreadIds.filter(item => item !== id)})); setNotice(null); }}>
-                            Убрать
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input className="pool-settings-control" aria-label="Новый приоритетный тред" maxLength={80} placeholder="Идентификатор треда"
-                      value={entry} onChange={event => { setEntry(event.target.value); setEntryError(null); }}
-                      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />
-                    <Button size="sm" variant="outline" onClick={add}>Добавить</Button>
-                  </div>
-                  {entryError ? <p role="alert" className="pool-settings-error">{entryError}</p> : null}
+                  <p className="text-sm font-medium">Выбрано тредов: {draft.priorityThreadIds.length} из {NATIVE_MAX_PRIORITY_THREADS}</p>
+                  {threads === null ? <p role="status" className="pool-settings-help">Загружаю список тредов…</p>
+                    : threads === 'failed' ? <div className="flex flex-wrap items-center gap-2">
+                      <p role="alert" className="pool-settings-error">Не удалось получить список тредов. Выбранные треды не изменены.</p>
+                      <Button size="sm" variant="outline" onClick={() => void loadThreads()}>Загрузить список ещё раз</Button>
+                    </div>
+                    : <PriorityThreadPicker rows={rows} conductors={threads.conductors} saved={stored.priorityThreadIds} chosen={draft.priorityThreadIds}
+                      change={priorityThreadIds => { setDraft(edit => ({...edit, priorityThreadIds})); setNotice(null); }} />}
                 </div>
               </fieldset>
               {changed ? (
                 <div role="status" aria-label="Несохранённые изменения" className="space-y-0.5 text-sm">
                   <p className="font-medium">Несохранённые изменения</p>
                   {moved ? <p>Держать свободными: было {stored.reservedSlots}, станет {draft.reservedSlots}</p> : null}
-                  {added.length ? <p>Добавлено: {added.join(', ')}</p> : null}
-                  {removed.length ? <p>Удалено: {removed.join(', ')}</p> : null}
+                  {added.length ? <p>Добавлено: {names(added)}</p> : null}
+                  {removed.length ? <p>Удалено: {names(removed)}</p> : null}
                 </div>
               ) : null}
-              {needsThread ? <p role="alert" className="pool-settings-error">Чтобы держать сеансы свободными, добавьте хотя бы один тред.</p> : null}
+              {needsThread ? <p role="alert" className="pool-settings-error">Чтобы держать сеансы свободными, выберите хотя бы один тред.</p> : null}
             </>}
           {stored === undefined && !failed ? null : (
             <div className="flex flex-wrap items-center gap-2">
