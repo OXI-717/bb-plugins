@@ -162,8 +162,9 @@ it('refuses new conversations only to the client that has used up its share of s
   await f.rpc('egress.bind', { accountId: f.account.id, ref: exit });
   const team = await f.client('team'), other = await f.client('team-two'), served = { status: 200, exit: 'exit-one:1' };
   expect(await team('first')).toEqual(served);
-  new EgressDecisions(f.host().bb.storage.database()).save(Array.from({ length: 16_384 }, (_, i) =>
-    ({ key: f.clientKey('team', `older-${i}`), decision: { pin: { accountId: f.account.id, ref: exit } }, lastUsedAt: 1 })));
+  // The last one belongs to a key that an older version revoked without this cleanup.
+  new EgressDecisions(f.host().bb.storage.database()).save([...Array.from({ length: 16_384 }, (_, i) => f.clientKey('team', `older-${i}`)), f.clientKey('gone', 'older')]
+    .map(key => ({ key, decision: { pin: { accountId: f.account.id, ref: exit } }, lastUsedAt: 1 })));
   vi.mocked(globalThis.fetch).mockClear();
   expect(await team('second')).toEqual({ status: 503, error: 'POOL_EGRESS_UNAVAILABLE', exit: undefined });
   expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -173,7 +174,7 @@ it('refuses new conversations only to the client that has used up its share of s
   expect(await other('second')).toEqual(served);
   expect(await f.ask('fresh')).toEqual(served);
   expect(logged()).toHaveLength(1);
-  expect(await f.host().harness.behavior.runCli(['client', 'revoke', 'team'])).toMatchObject({ exitCode: 0 });
+  for (const name of ['team', 'gone']) expect(await f.host().harness.behavior.runCli(['client', 'revoke', name])).toMatchObject({ exitCode: 0 });
   expect((await f.rpc<Stored>('egress.status')).archived).toBeUndefined();
   expect(Object.keys((await f.stored()).pins)).toEqual([f.clientKey('team-two', 'second'), f.threadKey('fresh')]);
 });
