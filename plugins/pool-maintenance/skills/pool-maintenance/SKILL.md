@@ -1,8 +1,8 @@
 ---
 name: pool-maintenance
-description: Inspect or hold the session queue for a bounded pool update.
+description: Inspect or hold the BB session queue for a bounded maintenance window.
 ---
-Use `bb pool-maintenance status --json` for metadata. For authorized maintenance use
-the accepted updater `--pause-sessions` from a separate terminal; it owns acquire,
-release and recovery. Do not test a live pause or change concurrency settings.
+Use `bb pool-maintenance status --json` for metadata. An ordinary
+Pooler update needs no window. For authorized maintenance use `acquire --owner <uuid>`
+and `release --owner <uuid>` with the same UUID. Do not test a live pause or change concurrency settings.
 All new dispatches on all hosts wait; external HTTP clients are outside this queue.

@@ -40,6 +40,8 @@ jobs:
           node scripts/check-manifests.mjs
           node scripts/check-vpn-contract.mjs
           node --test scripts/check-manifests.test.mjs
+      - name: Test read-only Claude host diagnostics
+        run: python3 -m unittest discover -s plugins/account-pool-balanced/scripts -p test_claude_host_doctor.py -v
       - name: Check documentation links
         run: python3 scripts/check_doc_refs.py
 
@@ -92,31 +94,6 @@ jobs:
         run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
       - name: Ensure checks leave tracked files clean
         run: git diff --exit-code
-
-  upgrade-script:
-    if: inputs.ui_plugins == ''
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Check system Bash entrypoint
-        run: |
-          /bin/bash --version
-          /bin/bash -n scripts/upgrade-pool.sh
-          /bin/bash scripts/upgrade-pool.sh --help
-      - name: Rehearse the full upgrade in sandbox
-        run: /bin/bash scripts/upgrade-pool.sh --sandbox
-      - name: Test upgrade without a live BB server
-        run: python3 -m unittest discover -s scripts -p 'test_upgrade_*.py' -v
-      - name: Test read-only Claude host diagnostics
-        run: python3 -m unittest discover -s plugins/account-pool-balanced/scripts -p test_claude_host_doctor.py -v
 
   cursor-gateway:
     if: inputs.ui_plugins == ''

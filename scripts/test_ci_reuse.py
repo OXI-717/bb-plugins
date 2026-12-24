@@ -80,7 +80,7 @@ class PlanTests(unittest.TestCase):
             for ref in ('refs/heads/main', 'refs/tags/account-pool-balanced/v0.0.2'):
                 with self.subTest(ref=ref), patch.object(ci_plan, 'range_tested', return_value=True):
                     result = event_plan('push', ref, 'HEAD', '', 'base')
-                    self.assertFalse(result['pool'] or result['pool_tests'] or result['upgrade'])
+                    self.assertFalse(result['pool'] or result['pool_tests'])
                     self.assertEqual(result['ui_smoke'], [])
                     self.assertTrue(result['check'])
                 with self.subTest(ref=ref, proven=False), patch.object(ci_plan, 'range_tested', return_value=False):

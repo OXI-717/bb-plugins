@@ -422,7 +422,6 @@ export function registerPoolCli(
   streamProbe?:(threadId:string,requestId?:string)=>{streams:CursorStream[];interrupted?:boolean},
   maintenance?: Pick<PoolMaintenance,'status'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {warmStatus?:(owner:string)=>Promise<object>;interrupt:(owner:string)=>Promise<ReturnType<PoolMaintenance['status']>>},
   nativePreflight?:(input:import('./native-probe-wire.js').NativeProbeInput)=>Promise<object>,
-  updateStatus?:()=>Promise<import("zod").z.infer<typeof import("./pool-update.js").updateStatusSchema>>,
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
 ): void {
   bb.cli.register({
@@ -1008,8 +1007,7 @@ export function registerPoolCli(
                 meanQueueWaitMs:prior?.meanQueueWaitMs!=null&&after.meanQueueWaitMs!=null?after.meanQueueWaitMs-prior.meanQueueWaitMs:null};
             }),
           }:undefined;
-          const update=await updateStatus?.();
-          return {exitCode:0,stdout:json({...report,comparison,update:update?{operationId:update.operationId,startedAt:update.startedAt,state:update.state}:null})};
+          return {exitCode:0,stdout:json({...report,comparison})};
         }
         if (argv[0] === "observations") {
           parseFlags(argv.slice(1), ['json'], []);
