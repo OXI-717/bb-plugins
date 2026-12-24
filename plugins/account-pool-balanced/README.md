@@ -226,8 +226,9 @@ and quota headers are never replayed.
 Clients offering gzip can receive a compressed catalog from 32 KiB up, including on
 an uncacheable fill. Readers of one download share one compression, but each gets the
 form it accepts. Each hub runs at most two compression jobs, and at most one of them for
-background reads. A job waits for a worker thread and for BB's event loop once, not again for
-every 16 KiB of output. Disconnects do not free a job slot until compression finishes.
+background reads. A job waits for a worker thread and for BB's event loop twice, for the data and
+for the ending, not again for every 16 KiB of output. Disconnects do not free a job slot until
+compression finishes.
 
 `Accept-Encoding` decides what else is possible
 ([RFC 9110 §12.5.3](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.3)):

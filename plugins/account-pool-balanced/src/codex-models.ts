@@ -18,11 +18,11 @@ const MAX_BACKOFF_MS = 5_000;
 const TTL_MS = 30_000;
 const compress = promisify(gzip);
 const inflate = {gzip: promisify(gunzip), br: promisify(brotliDecompress)};
-// One output buffer means one step on the thread pool. Keep the strict default ending:
-// a stream cut inside its trailer can already decode to complete JSON.
+// One output buffer means two steps on the thread pool at any size: the data and the ending.
+// Keep the strict default ending: a stream cut inside its trailer can already decode to complete JSON.
 const inflateOptions = {chunkSize: MAX_BYTES, maxOutputLength: MAX_BYTES};
-// The same for gzip: with room for the worst case it asks for a thread and for the event loop once.
-// The default does so for every 16 KiB of output, each time behind whatever else is waiting.
+// The same for gzip, with room for the worst case. The default asks for a thread and for the
+// event loop again for every 16 KiB of output, each time behind whatever else is waiting.
 const gzipCatalog = async (body: Uint8Array) =>
   new Uint8Array(await compress(body, {level: 1, chunkSize: body.length + 1024}));
 const MAX_COMPRESSIONS = 2;
