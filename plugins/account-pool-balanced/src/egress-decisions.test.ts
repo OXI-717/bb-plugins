@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { AccountEgress, EgressUnavailable, ROUTE_RETENTION_MS } from './account-egress.js';
-import { EgressDecisions, conversationScope } from './egress-decisions.js';
+import { EgressDecisions, conversationScope, type RouteDecision } from './egress-decisions.js';
 import { ProxySecrets } from './proxy-secrets.js';
 import { PoolAffinityStore, QUOTA_MIGRATIONS } from './store.js';
 
@@ -17,6 +18,7 @@ const profile = (version: number, id = 'exit') => ({ id, version, label: 'Fixtur
   ipv6: false as const, failure: 'closed' as const, expectedExit: ['192.0.2.1'], assurance: 'proxy-enforced' as const });
 const v1 = { id: 'exit', version: 1 }, v2 = { id: 'exit', version: 2 };
 const thread = (name: string | number) => JSON.stringify(['host-one', 'project-one', `thread-${name}`, 'codex']);
+const session = (name: string, host = JSON.stringify(['host-one', 'project-one'])) => JSON.stringify(['codex', host, `session:${name}`]);
 const pack = (map: object) => 'z1:' + deflateSync(JSON.stringify(map), { level: 1 }).toString('base64');
 const range = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
 
@@ -56,6 +58,11 @@ async function fixture(options: { capacity?: number } = {}) {
   return {
     state, accounts, gone, asked, failures, values, file, open,
     db: () => db, store: () => new EgressDecisions(db, state.capacity),
+    /** Another capacity for a pool that keeps running. */
+    resize(egress: AccountEgress, capacity: number) {
+      state.capacity = capacity;
+      (egress as unknown as { history: { decisions: EgressDecisions } }).history.decisions = new EgressDecisions(db, capacity);
+    },
     record: () => values.get(RECORD) as { pins: object; unassigned: object; assignmentBlocked: boolean; bindings: Record<string, unknown>; profiles: unknown[] },
     secrets: () => fs.readdir(secrets).catch(() => []),
     /** Read everything again from disk, like a restarted server. */
@@ -63,6 +70,12 @@ async function fixture(options: { capacity?: number } = {}) {
     observe: (key: string, id: string, at = state.now) => {
       const parts = JSON.parse(key);
       new PoolAffinityStore(db).recordObservation(parts.length === 4 ? JSON.stringify(['thread', parts[3], parts[0], parts[1], parts[2]]) : key, id, at);
+    },
+    /** Later requests of other conversations: only the last 4,096 observations stay. */
+    rotate() {
+      const add = db.prepare('INSERT INTO pool_observation VALUES (?, ?, ?)');
+      db.transaction(() => { for (let i = 1; i < 4_096; i++) add.run(`later-${i}`, 'removed', state.now + 1); })();
+      new PoolAffinityStore(db).recordObservation('later-0', 'removed', state.now + 1);
     },
     /** A record that an older version filled and blocked. */
     fill(pins: number, unassigned: number) {
@@ -177,14 +190,13 @@ it('records what was served while the registry was full before a binding may cha
   f.observe(thread('unrecorded-plain'), b);
   f.observe(thread('temporary'), a);
   // An external client has a session and no thread.
-  const session = JSON.stringify(['codex', JSON.stringify(['host-one', 'project-one']), 'session:one']);
-  f.observe(session, a);
+  f.observe(session('one'), a);
   f.state.homes = (key, id) => f.accounts.has(id) && key !== thread('temporary');
   const egress = await f.open();
   await egress.bind(a, v2);
   await egress.bind(b, v2);
   expect(await exitOf(egress, thread('unrecorded'))).toBe(1);
-  expect(await exitOf(egress, session)).toBe(1);
+  expect(await exitOf(egress, session('one'))).toBe(1);
   // Neither a conversation without an exit nor a temporarily admitted one gains a home.
   expect(egress.pinnedAccount(thread('unrecorded-plain'))).toBeNull();
   expect(await exitOf(egress, thread('unrecorded-plain'), b)).toBe(2);
@@ -192,26 +204,267 @@ it('records what was served while the registry was full before a binding may cha
 });
 
 it('refuses a new binding and an unbind while a conversation cannot be recorded, then recovers', async () => {
-  const f = await fixture({ capacity: 0 });
-  f.fill(4_095, 0);
-  const egress = await f.open(), saved = structuredClone(f.record());
-  expect(saved.assignmentBlocked).toBe(false);
-  await egress.acquire(a, thread('last-free'));
-  // Ordinary service goes on with the current exit although nothing can be saved.
-  expect(await exitOf(egress, thread('unsaved'))).toBe(1);
-  expect(egress.pinnedAccount(thread('unsaved'))).toBeNull();
+  const f = await fixture();
+  f.fill(4_096, 0);
+  f.observe(thread('unrecorded'), a);
+  f.db().exec("CREATE TRIGGER refuse BEFORE INSERT ON pool_egress_decision BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+  const egress = await f.open();
   await expect(egress.bind(a, v2)).rejects.toThrow('tracking capacity');
   await expect(egress.bind(a, null)).rejects.toThrow('tracking capacity');
   expect(f.failures.length).toBeGreaterThan(0);
-  expect(f.record().bindings).toEqual({ [a]: v1 });
+  expect(f.record()).toMatchObject({ bindings: { [a]: v1 }, assignmentBlocked: true });
   // An account without unrecorded conversations can still be unbound.
   await expect(egress.bind(b, null)).resolves.toBeUndefined();
-  f.state.capacity = 65_536;
-  (egress as unknown as { history: { decisions: EgressDecisions } }).history.decisions = f.store();
+  f.db().exec('DROP TRIGGER refuse');
   await egress.bind(a, v2);
-  expect(await exitOf(egress, thread('unsaved'))).toBe(1);
-  expect(await exitOf(egress, thread('last-free'))).toBe(1);
+  expect(await exitOf(egress, thread('unrecorded'))).toBe(1);
   expect(await exitOf(egress, thread('later'))).toBe(2);
+});
+
+it.each([['in the same process', 4_200], ['after a restart', 8]])('saves the exit of every conversation it answers while storage is full and keeps it %s', async (when, started) => {
+  const f = await fixture({ capacity: 3 });
+  f.fill(4_096, 0);
+  let egress = await f.open();
+  const keys = range(started, i => thread(`new-${i}`)), answered: string[] = [], refused: EgressUnavailable[] = [];
+  for (const key of keys) await egress.acquire(a, key).then(() => answered.push(key), error => refused.push(error));
+  // Later requests push all of them out of the observations. Then room appears.
+  f.rotate();
+  f.resize(egress, 65_536);
+  if (when === 'after a restart') egress = await f.reopen();
+  await egress.bind(a, v2);
+  for (const key of answered) expect(await exitOf(egress, key)).toBe(1);
+  expect(answered).toEqual(keys.slice(0, 3));
+  expect(refused.map(error => error.diagnostic?.reason)).toEqual(keys.slice(3).map(() => 'registry_unavailable'));
+  // A refused conversation has used no exit yet, so it starts with the current one.
+  expect(await exitOf(egress, keys.at(-1)!)).toBe(2);
+}, 20_000);
+
+it('refuses only a new conversation with an exit while storage is full, and serves it as soon as there is room', async () => {
+  const f = await fixture({ capacity: 1 });
+  f.store().save([{ key: thread('old'), decision: { unassigned: [b] }, lastUsedAt: 1 }]);
+  f.fill(4_096, 0);
+  const egress = await f.open(), key = thread('new');
+  const refusal = await egress.acquire(a, key).catch(error => error);
+  expect(refusal).toBeInstanceOf(EgressUnavailable);
+  expect(refusal.diagnostic).toMatchObject({ reason: 'registry_unavailable', phase: 'acquire' });
+  expect(f.failures).toEqual([expect.objectContaining({ code: 'STORAGE_FULL' })]);
+  // Started conversations, requests outside a conversation and accounts without an exit go on.
+  expect(await exitOf(egress, thread('pin-0'))).toBe(1);
+  expect((await egress.acquire(a)).profile?.version).toBe(1);
+  for (let i = 0; i < 3; i++) expect(await exitOf(egress, thread('plain'), b)).toBeNull();
+  expect(f.failures).toHaveLength(1);
+  expect(egress.pinnedAccount(key)).toBeNull();
+  f.db().exec('DELETE FROM pool_egress_decision');
+  expect(await exitOf(egress, key)).toBe(1);
+  expect(await exitOf(await f.reopen(), key)).toBe(1);
+  expect(f.store().get(key)).toEqual({ pin: { accountId: a, ref: v1 } });
+});
+
+it('saves the exits that an older version left unsaved even in a full table, before later requests push them out', async () => {
+  const f = await fixture({ capacity: 1 });
+  f.store().save([{ key: thread('old'), decision: { unassigned: [b] }, lastUsedAt: 1 }]);
+  f.fill(4_096, 0);
+  for (const key of [thread('unrecorded'), session('one')]) f.observe(key, a);
+  await expect((await f.open()).bind(a, v2)).rejects.toThrow('tracking capacity');
+  f.rotate();
+  f.state.capacity = 65_536;
+  const egress = await f.reopen();
+  await egress.bind(a, v2);
+  for (const key of [thread('unrecorded'), session('one')]) expect(await exitOf(egress, key)).toBe(1);
+});
+
+it('saves at once the exits that an older version left unsaved at the byte limit, where it set no block', async () => {
+  const f = await fixture(), started = [thread('unrecorded'), session('one')];
+  const long = (i: number) => thread(range(3, part => createHash('sha256').update(`${i}-${part}`).digest('hex')).join(''));
+  f.fill(0, 0);
+  f.values.set(RECORD, { ...f.record(), assignmentBlocked: false,
+    pins: pack(Object.fromEntries(range(1_510, i => [long(i), { accountId: a, ref: v1 }]))) });
+  const kib = Buffer.byteLength(JSON.stringify(f.record())) / 1_024;
+  expect(kib).toBeGreaterThan(230);
+  expect(kib).toBeLessThan(240);
+  for (const key of started) f.observe(key, a);
+  // It did set a block for a conversation without an exit, so this session is part of a thread.
+  f.observe(session('inside'), b);
+  expect((await f.open()).quotaRouteMatches(session('inside'), b, b)).toBe(false);
+  // The binding changes only after later requests have pushed them out of the observations.
+  f.rotate();
+  const egress = await f.reopen();
+  await egress.bind(a, v2);
+  for (const key of [...started, long(0), long(1_509)]) expect(await exitOf(egress, key)).toBe(1);
+});
+
+it('goes past the capacity of the table by 4,096 decisions at most and then keeps the block', async () => {
+  const f = await fixture({ capacity: 0 });
+  f.store().save(range(4_095, i => ({ key: thread(`old-${i}`), decision: { unassigned: [b] }, lastUsedAt: 1 })), 4_096);
+  f.fill(4_096, 0);
+  for (const name of ['first', 'second']) f.observe(thread(name), a);
+  const egress = await f.open();
+  // Both or none: one saved exit would not make the block safe to lift.
+  expect(f.store().count()).toBe(4_095);
+  expect(egress.snapshot().assignmentBlocked).toBe(true);
+  await expect(egress.bind(a, v2)).rejects.toThrow('tracking capacity');
+  await expect(egress.bind(a, null)).rejects.toThrow('tracking capacity');
+  f.db().prepare('DELETE FROM pool_egress_decision WHERE session_key = ?').run(thread('old-0'));
+  await egress.bind(a, null);
+  expect(f.store().count()).toBe(4_096);
+  for (const name of ['first', 'second']) expect(await exitOf(egress, thread(name))).toBe(1);
+});
+
+it.each(['loaded with a block', 'blocked later'])('saves no exit for a session inside a started thread when it was %s', async when => {
+  const f = await fixture({ capacity: 0 });
+  f.fill(4_095, 0);
+  f.values.set(RECORD, { ...f.record(), assignmentBlocked: when === 'loaded with a block' });
+  const egress = await f.open();
+  await egress.acquire(a, thread('last-free'));
+  expect(egress.snapshot().assignmentBlocked).toBe(true);
+  // This version refuses what it cannot save, so an observed session without a decision is not a conversation of its own.
+  f.observe(session('inside'), a);
+  f.state.now += HOUR + 1;
+  await egress.cleanup();
+  expect(f.store().count()).toBe(0);
+});
+
+it('takes no session for a conversation of its own after loading a record with room', async () => {
+  const f = await fixture(), inside = session('inside');
+  f.fill(10, 0);
+  f.values.set(RECORD, { ...f.record(), assignmentBlocked: false });
+  f.observe(inside, a);
+  const egress = await f.open();
+  await egress.bind(a, v2);
+  expect(egress.pinnedAccount(inside)).toBeNull();
+  expect(f.store().count()).toBe(0);
+});
+
+it.each(['in the same process', 'after a restart'])('frees the record from the copies that an interrupted write left in a full table %s', async when => {
+  const f = await fixture({ capacity: 100 });
+  f.fill(4_096, 0);
+  f.state.refuseWrites = true;
+  let egress = await f.open();
+  expect(egress.capacity()).toMatchObject({ decisions: 4_096, archived: 100 });
+  // Served meanwhile without an exit, and saved nowhere.
+  expect(await exitOf(egress, thread('plain'), b)).toBeNull();
+  for (const key of [thread('plain'), session('plain')]) f.observe(key, b);
+  // This one takes the table past its capacity.
+  f.observe(thread('unrecorded'), a);
+  f.state.refuseWrites = false;
+  if (when === 'after a restart') egress = await f.reopen();
+  await egress.bind(a, v2);
+  expect(egress.capacity()).toMatchObject({ decisions: 3_998, archived: 101 });
+  expect(egress.snapshot()).toMatchObject({ assignmentBlocked: false, unassigned: { [thread('plain')]: [b], [session('plain')]: [b] } });
+  for (const name of ['pin-0', 'pin-99', 'pin-100', 'pin-4095', 'unrecorded']) expect(await exitOf(egress, thread(name))).toBe(1);
+  expect(await exitOf(egress, thread('fresh'))).toBe(2);
+});
+
+it('keeps the room it gained although the block stays until every conversation is saved', async () => {
+  const f = await fixture({ capacity: 100 });
+  f.fill(4_096, 0);
+  f.state.refuseWrites = true;
+  await f.open();
+  for (let i = 0; i < 101; i++) f.observe(thread(`plain-${i}`), b);
+  f.state.refuseWrites = false;
+  const egress = await f.reopen();
+  expect(egress.capacity()).toMatchObject({ decisions: 3_996, archived: 100 });
+  await expect(egress.bind(b, v1)).rejects.toThrow('tracking capacity');
+  expect(await exitOf(egress, thread('fresh'))).toBe(1);
+  f.resize(egress, 65_536);
+  await egress.bind(b, v1);
+  // All of them are saved now: they follow their account and get no home of their own.
+  for (const i of [0, 100]) {
+    expect(await exitOf(egress, thread(`plain-${i}`), b)).toBe(1);
+    expect(egress.pinnedAccount(thread(`plain-${i}`))).toBeNull();
+  }
+});
+
+it('refuses a binding while the conversations of its account do not fit, without a block for others', async () => {
+  const f = await fixture({ capacity: 0 });
+  f.fill(4_095, 0);
+  const egress = await f.open();
+  for (const name of ['one', 'two']) f.observe(thread(name), b);
+  await expect(egress.bind(b, v1)).rejects.toThrow('tracking capacity');
+  expect(f.record()).toMatchObject({ bindings: { [a]: v1 }, assignmentBlocked: false });
+  await egress.bind(a, v2);
+  f.resize(egress, 65_536);
+  await egress.bind(b, v1);
+  for (const name of ['one', 'two']) {
+    expect(await exitOf(egress, thread(name), b)).toBe(1);
+    expect(egress.pinnedAccount(thread(name))).toBeNull();
+  }
+});
+
+it('goes on with the record alone while the database refuses writes', async () => {
+  const f = await fixture();
+  f.fill(3_600, 0);
+  f.db().exec("CREATE TRIGGER refuse BEFORE INSERT ON pool_egress_decision BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+  const egress = await f.open();
+  expect(await exitOf(egress, thread('new'))).toBe(1);
+  expect(egress.capacity()).toMatchObject({ decisions: 3_601 });
+  expect(await exitOf(await f.reopen(), thread('new'))).toBe(1);
+});
+
+it('keeps the accounts of one conversation in one place while the record cannot take another', async () => {
+  const f = await fixture({ capacity: 0 });
+  f.fill(4_095, 1);
+  const egress = await f.open(), key = thread('plain-0');
+  await egress.bind(a, null);
+  f.resize(egress, 65_536);
+  await egress.acquire(a, key);
+  // The record holds the list and wins, so a longer copy in the table would only be hidden.
+  expect(f.store().get(key)).toBeNull();
+  f.state.now += HOUR + 1;
+  await egress.cleanup();
+  await egress.acquire(a, key);
+  expect(f.store().get(key)).toEqual({ unassigned: [a, b] });
+});
+
+it('never replaces another saved exit to free the record, and moves a grown copy only when it fits', async () => {
+  const f = await fixture({ capacity: 6 }), home = { pin: { accountId: a, ref: v1 } };
+  // An older version ran in between and decided anew about the first four.
+  const others: Record<string, RouteDecision> = { 'pin-0': { pin: { accountId: b, ref: v1 } }, 'pin-1': { pin: { accountId: a, ref: v2 } },
+    'pin-2': { pin: { accountId: a, ref: { id: 'other', version: 1 } } }, plain: home };
+  const saved = () => Object.fromEntries(Object.keys(others).map(name => [name, f.store().get(thread(name))]));
+  f.store().save(Object.entries({ ...others, 'pin-3': home, grown: { unassigned: [b] } }).map(([name, decision]) => ({ key: thread(name), decision, lastUsedAt: 1 })));
+  f.fill(4_093, 0);
+  f.values.set(RECORD, { ...f.record(), unassigned: pack({ [thread('plain')]: [b], [thread('grown')]: [b, a] }) });
+  const egress = await f.open(), { pins, unassigned } = egress.snapshot();
+  expect(f.failures).toEqual([]);
+  expect(saved()).toEqual(others);
+  expect(unassigned).toEqual({ [thread('plain')]: [b], [thread('grown')]: [b, a] });
+  expect(egress.pinnedAccount(thread('plain'))).toBeNull();
+  // Only the identical copy could leave.
+  expect(range(5, i => thread(`pin-${i}`) in pins)).toEqual([true, true, true, false, true]);
+  for (const current of [async () => egress, f.reopen]) for (let i = 0; i < 4; i++) expect(await exitOf(await current(), thread(`pin-${i}`))).toBe(1);
+  f.state.capacity = 7;
+  await f.reopen();
+  expect(f.store().get(thread('grown'))).toEqual({ unassigned: [a, b] });
+  expect(saved()).toEqual(others);
+});
+
+it('lets other bindings change although one saved decision is damaged', async () => {
+  const f = await fixture();
+  f.store().save([{ key: thread('damaged'), decision: { pin: { accountId: a, ref: v1 } }, lastUsedAt: 1 }]);
+  f.db().exec('UPDATE pool_egress_decision SET profile_version = NULL');
+  f.fill(4_096, 0);
+  f.observe(thread('damaged'), a);
+  const egress = await f.open();
+  await egress.bind(a, v2);
+  // Its exit is unknown, so it is neither guessed nor replaced.
+  await expect(egress.acquire(a, thread('damaged'))).rejects.toBeInstanceOf(EgressUnavailable);
+  expect(await exitOf(egress, thread('pin-0'))).toBe(1);
+});
+
+it('makes room at once when a thread is deleted while storage is full', async () => {
+  const f = await fixture({ capacity: 0 });
+  // The most that an older version may have left past the capacity.
+  f.store().save(range(4_096, i => ({ key: thread(`old-${i}`), decision: { pin: { accountId: a, ref: v1 } }, lastUsedAt: 1 })), 4_096);
+  f.fill(4_096, 0);
+  const egress = await f.open(), key = thread('new');
+  await expect(egress.acquire(a, key)).rejects.toBeInstanceOf(EgressUnavailable);
+  await egress.endThread('thread-pin-0', f.state.now);
+  expect(await exitOf(egress, key)).toBe(1);
+  expect(Object.keys(egress.snapshot().pins)).toContain(key);
+  // The deleted one keeps its exit until the retention ends.
+  expect(await exitOf(egress, thread('pin-0'))).toBe(1);
+  expect(f.store().ended(f.state.now, '', 9)).toEqual([thread('pin-0')]);
 });
 
 it('leaves no profile or credential behind when a proxy is refused, and none twice for one address', async () => {
@@ -296,13 +549,15 @@ it('refuses a conversation whose archived decision cannot be read instead of gue
 });
 
 it('stores a key that the record cannot hold without blocking new bindings', async () => {
-  const f = await fixture();
+  const f = await fixture(), key = session('one', 'x'.repeat(2_100)), plain = session('two', 'x'.repeat(2_100));
   f.fill(1, 0);
-  const egress = await f.open(), key = JSON.stringify(['codex', 'x'.repeat(2_100), 'session:one']);
+  f.observe(plain, b);
+  const egress = await f.open();
   expect(await exitOf(egress, key)).toBe(1);
   expect(egress.snapshot().assignmentBlocked).toBe(false);
   await egress.bind(a, v2);
   expect(await exitOf(await f.reopen(), key)).toBe(1);
+  expect(f.store().get(plain)).toEqual({ unassigned: [b] });
 });
 
 it('drops archived decisions of removed accounts', async () => {

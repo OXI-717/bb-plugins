@@ -228,8 +228,8 @@ export class AccountEgress {
   private readonly freshAgents = new Set<ProxyAgent>();
   private readonly sessions = new Map<string,{accountId:string;route:AccountRoute}>();
   private readonly lastSeen=new Map<string,number>();
-  /** Conversations served while no decision could be saved, with the exit that each one used first. */
-  private readonly unsaved=new Map<string,{accountId:string;ref?:ProfileRef}>();
+  /** An older version may have used exits without saving them: at the byte limit it does not even set the block. */
+  private inherited=false;
   /** Null while the saved list is damaged. */
   private retired:ReadonlySet<string>|null=new Set();
   private expiryCursor='';
@@ -249,6 +249,7 @@ export class AccountEgress {
   }
   async initialize(){
     const stored=await this.kv.get('account-egress-v1');if(stored!==undefined)this.state=decodeRegistry(stored);
+    this.inherited=this.state.assignmentBlocked||fill(this.state)>=ARCHIVE_AT;
     const displayNames = await this.kv.get(displayNamesKey);
     const parsedNames = displayNamesSchema.safeParse(displayNames);
     if (parsedNames.success) this.displayNames = parsedNames.data;
@@ -390,25 +391,29 @@ export class AccountEgress {
   private relieve(state:Registry):Registry{
     const {history}=this;
     if(!history||fill(state)<ARCHIVE_AT)return state;
-    const observed=new Map(history.decisions.observations().map(row=>[row.key,row.lastUsedAt]));
+    const {decisions}=history,observed=new Map(decisions.observations().map(row=>[row.key,row.lastUsedAt]));
     const age=(key:string)=>Math.max(this.lastSeen.get(key)??0,observed.get(key)??0);
     const coldest=(map:object)=>Object.keys(map).sort((a,b)=>age(a)-age(b));
+    const movable:ArchivedDecision[]=[],moved:ArchivedDecision[]=[];
+    let next=state,room=decisions.capacity-decisions.count();
     // An older version reads only the record, so saved exits leave it last.
-    const queue=[...coldest(state.unassigned).filter(key=>!state.pins[key]),...coldest(state.pins)];
-    const moved:ArchivedDecision[]=[];
-    let next=state,room=history.decisions.capacity-history.decisions.count();
-    while(queue.length&&room>0&&fill(next)>ARCHIVE_TO){
+    for(const key of [...coldest(state.unassigned).filter(key=>!state.pins[key]),...coldest(state.pins)]){
+      const decision={pin:state.pins[key],unassigned:state.unassigned[key]},growth=decisions.growth(key,decision);
+      // The copy left by an interrupted write needs no room. A different exit in the table is not replaced:
+      // that conversation stays in the record, which wins.
+      if(growth===null||growth>Math.max(room,0))continue;
+      room-=growth;
+      movable.push({key,decision,lastUsedAt:age(key)||this.now()});
+    }
+    while(movable.length&&fill(next)>ARCHIVE_TO){
       const pins={...next.pins},unassigned={...next.unassigned};
-      for(const key of queue.splice(0,Math.ceil(queue.length/4))){
-        const decision={pin:pins[key],unassigned:unassigned[key]};
-        room-=(decision.pin?1:0)+(decision.unassigned?.length??0);
-        if(room<0)break;
-        moved.push({key,decision,lastUsedAt:age(key)||this.now()});
-        delete pins[key];delete unassigned[key];
+      for(const item of movable.splice(0,Math.ceil(movable.length/4))){
+        moved.push(item);
+        delete pins[item.key];delete unassigned[item.key];
       }
       next={...next,pins,unassigned};
     }
-    history.decisions.save(moved);
+    decisions.save(moved);
     for(const {key} of moved){this.sessions.delete(key);this.lastSeen.delete(key);}
     return next;
   }
@@ -418,33 +423,41 @@ export class AccountEgress {
   }
   /** Conversations the pool served without saving a decision, each with the exit it used. */
   private async unrecorded(state:Registry,accountId?:string):Promise<ArchivedDecision[]>{
-    const {decisions}=this.history!,mayKeepHome=await this.history!.homes();
-    const found=new Map<string,ArchivedDecision>();
-    const add=(key:string,id:string,ref:ProfileRef|undefined,lastUsedAt:number)=>{
-      if(accountId!==undefined&&id!==accountId||found.has(key)||state.pins[key]||state.unassigned[key]||
-        !mayKeepHome(key,id)||decisions.get(key))return;
-      found.set(key,{key,decision:ref?{pin:{accountId:id,ref}}:{unassigned:[id]},lastUsedAt});
-    };
-    for(const [key,{accountId:id,ref}] of this.unsaved)add(key,id,ref,this.now());
+    const {decisions}=this.history!,mayKeepHome=await this.history!.homes(),found:ArchivedDecision[]=[];
     for(const {key,accountId:id,lastUsedAt} of decisions.observations(accountId)){
-      // A session inside a thread is observed too, but only its thread has a decision. After a block
-      // the two kinds of session cannot be told apart, so both are saved.
-      if(state.assignmentBlocked||conversationScope(key)?.threadId)add(key,id,state.bindings[id],lastUsedAt);
+      const ref=state.bindings[id];
+      // A session inside a thread is observed too, but only its thread has a decision. Both kinds of session look the
+      // same, so both are saved where one may lack its decision: on an exit after an older version, else after a block.
+      if(!conversationScope(key)?.threadId&&!(ref?this.inherited:state.assignmentBlocked))continue;
+      if(state.pins[key]||state.unassigned[key]||!mayKeepHome(key,id)||decisions.has(key))continue;
+      found.push({key,decision:ref?{pin:{accountId:id,ref}}:{unassigned:[id]},lastUsedAt});
     }
-    return [...found.values()];
+    return found;
   }
   /**
-   * Make room in the record. After a block, save every conversation that was served without a decision;
-   * before a binding change, those of its account. Throws without changing the record.
+   * Make room in the record. After a block or an older version, save every conversation that was served without
+   * a decision; before a binding change, those of its account. The block ends only when all of them are saved.
+   * Throws without changing the record.
    */
   private async settle(state:Registry,accountId?:string):Promise<Registry>{
     const {history}=this;if(!history)return state;
-    const next=this.relieve(state);
-    if(!next.assignmentBlocked&&accountId===undefined)return next;
-    history.decisions.save(await this.unrecorded(next,next.assignmentBlocked?undefined:accountId));
-    if(!next.assignmentBlocked||fill(next)>=1)return next;
-    this.unsaved.clear();
-    return {...next,assignmentBlocked:false};
+    const all=state.assignmentBlocked||this.inherited;
+    let complete=state;
+    if(all||accountId!==undefined){
+      const unassigned={...state.unassigned},started:ArchivedDecision[]=[];
+      for(const item of await this.unrecorded(state,all?undefined:accountId))
+        if(item.decision.unassigned&&item.key.length<=MAX_KEY_LENGTH)unassigned[item.key]=item.decision.unassigned;
+        else started.push(item);
+      // These exits are in use and their observations do not last, so a full table takes them as well.
+      history.decisions.save(started,MAX_DECISIONS);
+      this.inherited=false;
+      complete={...state,unassigned};
+    }
+    const next=this.relieve(complete);
+    if(fill(next)<1)return next.assignmentBlocked?{...next,assignmentBlocked:false}:next;
+    // Conversations without an exit do not fit. Keep the block, and the room that was gained.
+    const rest=this.relieve(state);
+    return rest.assignmentBlocked?rest:{...rest,assignmentBlocked:true};
   }
   /** A conversation without a saved decision follows its account, so a new binding must not come first. */
   private async beforeRebind(accountId:string,unbinding=false):Promise<Registry>{
@@ -457,26 +470,33 @@ export class AccountEgress {
     if(state.assignmentBlocked&&!unbinding)throw Error(CAPACITY_REACHED);
     return state;
   }
-  /** Save a new decision. When that is impossible, keep serving but stop new bindings. */
+  /** Save a new decision. A conversation starts on an assigned exit only if that exit is saved for it. */
   private async record(key:string,accountId:string,ref?:ProfileRef){
-    const {history}=this,prior=this.decision(key);
+    const {history}=this,{assignmentBlocked}=this.state,prior=this.decision(key);
     if(prior.pin||prior.unassigned&&(ref||prior.unassigned.includes(accountId)||prior.unassigned.length>=MAX_ACCOUNTS))return;
     const pin=ref&&{accountId,ref},unassigned=[...prior.unassigned??[],accountId];
-    if(history&&(key.length>MAX_KEY_LENGTH||prior.unassigned&&!this.state.unassigned[key])){
-      try{history.decisions.save([{key,decision:pin?{pin}:{unassigned},lastUsedAt:this.now()}]);return;}
-      catch(error){history.onFailure?.(error);}
-    }else if(!this.state.assignmentBlocked&&key.length<=MAX_KEY_LENGTH){
+    const archived=prior.unassigned&&!this.state.unassigned[key];
+    if(key.length<=MAX_KEY_LENGTH&&!archived&&(history||!assignmentBlocked)&&decisionCount(this.state)<MAX_DECISIONS){
       this.lastSeen.set(key,this.now());
       const next=this.relieved(pin?{...this.state,pins:{...this.state.pins,[key]:pin}}
         :{...this.state,unassigned:{...this.state.unassigned,[key]:unassigned}});
-      const count=decisionCount(next);
-      if(count===MAX_DECISIONS)next.assignmentBlocked=true;
+      if(decisionCount(next)===MAX_DECISIONS)next.assignmentBlocked=true;
       const encoded=encodeRegistry(next);
-      if(count<=MAX_DECISIONS&&registryBytes(encoded)<=MAX_REGISTRY_BYTES){await this.persist(next,encoded);return;}
+      if(registryBytes(encoded)<=MAX_REGISTRY_BYTES){await this.persist(next,encoded);return;}
     }
-    if(history&&!this.unsaved.has(key)&&this.unsaved.size<MAX_DECISIONS)this.unsaved.set(key,{accountId,ref});
+    let cause:unknown;
+    // The record wins, so it would hide a copy of a list that it holds itself.
+    if(history&&!this.state.unassigned[key])try{
+      history.decisions.save([{key,decision:pin?{pin}:{unassigned},lastUsedAt:this.now()}]);return;
+    }catch(error){
+      cause=error;
+      // Without an exit the request goes on, so the log names the start of the block and not every request.
+      if(ref||!assignmentBlocked)history.onFailure?.(error);
+    }
+    // Nothing has been sent. An exit used now without a trace could be replaced by a later binding.
+    if(history&&ref)throw new EgressUnavailable('registry_unavailable',{phase:'acquire',cause});
     // Preserve ordinary service. Stop new bindings before forgetting a route, rather than evicting a warm decision.
-    if(!this.state.assignmentBlocked)await this.persist({...this.state,assignmentBlocked:true});
+    if(!assignmentBlocked)await this.persist({...this.state,assignmentBlocked:true});
   }
   /** BB reported the thread deleted. Its decisions leave the record and stay readable until the retention ends. */
   endThread(threadId:string,at:number){return this.update(async()=>{
@@ -487,7 +507,9 @@ export class AccountEgress {
       moved.push({key,decision:{pin:pins[key],unassigned:unassigned[key]},lastUsedAt:this.lastSeen.get(key)??at});
       delete pins[key];delete unassigned[key];
     }
-    history.decisions.save(moved);
+    // They leave the record now and the table after the retention, so a full table must not lose the event.
+    // The first rows past its limit may hold exits of an older version.
+    history.decisions.save(moved,2*MAX_DECISIONS);
     history.decisions.end(threadId,at);
     if(moved.length)await this.persist({...this.state,pins,unassigned});
   });}

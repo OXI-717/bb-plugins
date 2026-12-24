@@ -99,7 +99,8 @@ async function pool() {
         body: JSON.stringify({ model: 'claude-fixture', messages: [], metadata: { user_id: JSON.stringify({ session_id: thread }) } }),
       });
       await response.text();
-      return { status: response.status, exit: exits.get(threadKey(thread)) };
+      const error = response.headers.get('x-bb-pool-error');
+      return { status: response.status, exit: exits.get(threadKey(thread)), ...(error ? { error } : {}) };
     } };
 }
 
@@ -123,6 +124,25 @@ it('assigns a new proxy from a registry that an older version left full', async 
   expect(await f.ask('plain-0')).toEqual({ status: 200, exit: proxy });
   await f.reload();
   for (const thread of ['pinned-0', 'pinned-1023', 'unrecorded']) expect(await f.ask(thread)).toEqual({ status: 200, exit: 'exit-one:1' });
+});
+
+it('refuses a new conversation before anything is sent while no storage can hold its exit, until a thread is deleted', async () => {
+  const f = await pool();
+  await f.rpc('egress.configure', exitProfile);
+  await f.rpc('egress.bind', { accountId: f.account.id, ref: exit });
+  await f.fill(4096, 0);
+  f.host().bb.storage.database().prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 65536)
+    INSERT INTO pool_egress_decision (session_key, account_id, profile_id, profile_version, last_used_at) SELECT 'older-' || i, ?, ?, 1, 1 FROM n`).run(f.account.id, exit.id);
+  await f.reload();
+  const summary = async () => (await f.rpc<AccountSummary[]>('account.list'))[0]!, before = await summary();
+  vi.mocked(globalThis.fetch).mockClear();
+  expect(await f.ask('fresh')).toEqual({ status: 503, error: 'POOL_EGRESS_UNAVAILABLE', exit: undefined });
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+  // The refusal says nothing about the account: no error, no pause, no place kept in its queue.
+  expect(await summary()).toEqual(before);
+  expect(await f.ask('pinned-0')).toEqual({ status: 200, exit: 'exit-one:1' });
+  expect((await f.deleted('pinned-1')).errors).toEqual([]);
+  expect(await f.ask('fresh')).toEqual({ status: 200, exit: 'exit-one:1' });
 });
 
 it('forgets the saved exit of a deleted thread only after the retention, when BB answers that it is gone', async () => {

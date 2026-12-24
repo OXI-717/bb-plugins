@@ -32,6 +32,12 @@ const decisionRows = z.array(z.object({
   profile_id: z.string().min(1).nullable(),
   profile_version: z.number().int().positive().nullable(),
 }).refine(row => (row.profile_id === null) === (row.profile_version === null)));
+interface DecisionRow { account_id: string; profile_id: string | null; profile_version: number | null }
+/** The rows of one conversation: its home with the exit, then the other accounts that served it. */
+const rowsOf = ({ pin, unassigned = [] }: RouteDecision): DecisionRow[] => [
+  ...(pin ? [{ account_id: pin.accountId, profile_id: pin.ref.id, profile_version: pin.ref.version }] : []),
+  ...[...new Set(unassigned)].filter(id => id !== pin?.accountId).map(id => ({ account_id: id, profile_id: null, profile_version: null })),
+];
 const observationRows = z.array(z.object({ affinity_key: z.string(), account_id: z.string(), last_used_at: z.number() }));
 const jsonArray = (value: unknown): unknown[] | null => {
   try {
@@ -85,24 +91,40 @@ export class EgressDecisions {
     };
   }
 
-  /** Replace whole conversations, all or none. */
-  save(decisions: readonly ArchivedDecision[]): void {
+  /** Whether anything is saved for the conversation, readable or not. */
+  has(key: string): boolean { return this.select.get(key) !== undefined; }
+
+  /** How many rows saving this decision would add, or null when the table holds another exit for the conversation. */
+  growth(key: string, decision: RouteDecision): number | null {
+    const rows = this.select.all(key) as DecisionRow[], { pin } = decision;
+    const differs = rows.some(row => row.profile_id !== null &&
+      (row.account_id !== pin?.accountId || row.profile_id !== pin.ref.id || row.profile_version !== pin.ref.version));
+    return differs ? null : rowsOf(decision).length - rows.length;
+  }
+
+  /** Replace whole conversations, all or none. Added rows may exceed the capacity by `extra`. */
+  save(decisions: readonly ArchivedDecision[], extra = 0): void {
     if (!decisions.length) return;
-    const ended = this.db.prepare('SELECT MAX(ended_at) AS at FROM pool_egress_decision WHERE session_key = ?');
+    const saved = this.db.prepare('SELECT COUNT(*) AS n, MAX(ended_at) AS at FROM pool_egress_decision WHERE session_key = ?');
     const clear = this.db.prepare('DELETE FROM pool_egress_decision WHERE session_key = ?');
     const insert = this.db.prepare(`INSERT INTO pool_egress_decision
       (session_key, account_id, profile_id, profile_version, thread_id, last_used_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     this.db.transaction(() => {
-      for (const { key, decision: { pin, unassigned = [] }, lastUsedAt } of decisions) {
+      let added = 0;
+      const items = decisions.map(({ key, decision, lastUsedAt }) => {
         if (key.length > MAX_KEY_LENGTH) throw new Error('Route decision key is too long.');
-        const { at } = ended.get(key) as { at: number | null };
+        const { n, at } = saved.get(key) as { n: number; at: number | null }, rows = rowsOf(decision);
+        added += rows.length - n;
+        return { key, rows, lastUsedAt, at };
+      });
+      // Checked before the first write, so a refusal costs none. A copy can be replaced in a full table.
+      if (added > 0 && this.count() + added > this.capacity + extra)
+        throw Object.assign(new Error('Route decision storage is full.'), { code: 'STORAGE_FULL' });
+      for (const { key, rows, lastUsedAt, at } of items) {
         const threadId = conversationScope(key)?.threadId ?? null;
         clear.run(key);
-        if (pin) insert.run(key, pin.accountId, pin.ref.id, pin.ref.version, threadId, lastUsedAt, at);
-        for (const accountId of new Set(unassigned))
-          if (accountId !== pin?.accountId) insert.run(key, accountId, null, null, threadId, lastUsedAt, at);
+        for (const row of rows) insert.run(key, row.account_id, row.profile_id, row.profile_version, threadId, lastUsedAt, at);
       }
-      if (this.count() > this.capacity) throw Object.assign(new Error('Route decision storage is full.'), { code: 'STORAGE_FULL' });
     })();
   }
 
