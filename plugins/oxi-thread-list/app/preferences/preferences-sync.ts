@@ -64,6 +64,7 @@ function createSyncState(): SyncState {
 }
 
 const state = createSyncState();
+export const preferenceReadFailedAtom = atom(false);
 
 function activeStore(): PreferencesStore {
   return state.store ?? getDefaultStore();
@@ -189,7 +190,17 @@ export function hydratePreferencesFromMirror(): boolean {
 export async function hydratePreferences(rpc: PreferencesRpc): Promise<void> {
   state.rpc = rpc;
   const generation = ++state.hydrateGeneration;
-  const response = await rpc.call("listPreferences", null);
+  const store = activeStore();
+  store.set(preferenceReadFailedAtom, false);
+  let response: unknown;
+  try {
+    response = await rpc.call("listPreferences", null);
+  } catch (error) {
+    if (generation === state.hydrateGeneration) {
+      store.set(preferenceReadFailedAtom, true);
+    }
+    throw error;
+  }
   if (generation !== state.hydrateGeneration) return;
   const preferences =
     typeof response === "object" && response !== null
@@ -295,6 +306,7 @@ export function resetPreferencesSyncForTest(): void {
     store.set(valueAtomFor(key), getPreferenceDefault(key));
   }
   store.set(state.readyAtom, false);
+  store.set(preferenceReadFailedAtom, false);
   state.store = null;
   state.pluginId = null;
 }

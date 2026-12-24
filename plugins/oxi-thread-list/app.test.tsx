@@ -175,6 +175,49 @@ describe("thread-list plugin", () => {
     expect(threadIds()).toEqual([]);
   });
 
+  it("keeps the selected thread usable while layout is pending and then restores the full tree", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const write = vi.fn();
+    let resolve!: (value: { preferences: PreferenceValues }) => void;
+    const pending = new Promise<{ preferences: PreferenceValues }>(done => {
+      resolve = done;
+    });
+    renderSlot(registration, { ...props(), activeThreadId: "thr_parent" }, {
+      sidebarThreads: { projects: PROJECTS, sections: SECTIONS, threads: THREADS },
+      rpc: {
+        listPreferences: () => pending,
+        setPreference: write,
+        listRoles: () => ({ roles: {}, threadIds: [] }),
+      },
+    });
+    expect(threadIds()).toEqual(["thr_parent"]);
+    expect(screen.getByText("Parent thread")).toBeTruthy();
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => resolve({ preferences: defaultPreferences() }));
+    await screen.findByText("Pinned thread");
+    expect(threadIds().filter(id => id === "thr_parent")).toHaveLength(1);
+    expect(screen.queryByLabelText("Loading sidebar navigation")).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("lets a project-only view recover from failed preferences without remounting", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const listPreferences = vi.fn()
+      .mockRejectedValueOnce(new Error("private response"))
+      .mockResolvedValue({ preferences: defaultPreferences() });
+    renderList({}, { rpc: {
+      listPreferences,
+      listRoles: () => ({ roles: {}, threadIds: [] }),
+    } });
+    const retry = await screen.findByRole("button", { name: "Retry sidebar settings" });
+    expect(screen.queryByText(/private response/)).toBeNull();
+    expect(threadIds()).toEqual([]);
+    fireEvent.click(retry);
+    await screen.findByText("Pinned thread");
+    expect(listPreferences).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("marks role rows from one list call and follows the realtime signal", async () => {
     setPreferencesMirrorStorageForTest(null);
     const slot = renderList({ organizationMode: "chronological" });
