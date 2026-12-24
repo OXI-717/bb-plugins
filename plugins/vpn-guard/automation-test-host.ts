@@ -34,13 +34,14 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
   const calls:ControllerCall[]=[];
   const limits:(number|undefined)[]=[];
   let answer:Answer=(_call,reply)=>reply();
+  let listingThreads=async()=>{};
   let evidence:(hostId:string)=>unknown=()=>verifiedHostResult('connected');
   const report=()=>({schema:'oxi-auto/protection-status/1',blocked:journal.holds.length>0||journal.recoveryPending,holds:[...journal.holds],
     restoreRevision:journal.revision,recoveryPending:journal.recoveryPending,pausedCount:journal.recoveryPending?1:0,activeRuns:[],errors:[],legacyBlocked:false});
   const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{
     system:{config:async()=>{if(!server.known)throw new Error('Synthetic server outage');return {primaryHostId:hosts[0]} as never;}},
     hosts:{list:async()=>hosts.map(id=>makeHostResponse({id,status:offline.has(id)?'disconnected':'connected'}))},
-    threads:{listRunning:async()=>[]},
+    threads:{listRunning:async()=>{await listingThreads();return [];}},
   },experimental_callHostRpc:async({method,hostId,input,signal})=>{
     if(method==='readState')return evidence(hostId);
     const args=input as ControllerCall&{instanceId:string};
@@ -81,6 +82,8 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
     actions:()=>calls.map(call=>call.action),
     answer:(next:Answer)=>{answer=next;},
     evidence:(next:typeof evidence)=>{evidence=next;},
+    /** Runs while a cycle looks for threads to stop. */
+    onListRunning:(next:typeof listingThreads)=>{listingThreads=next;},
     connect:()=>rpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'}),
     /** The newest call of an action once it has been made `count` times. */
     reached:(action:string,count=1)=>until(()=>{
@@ -97,8 +100,8 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
 }
 
 /** A direct scheduler has no VPN state of its own: only losing sight of it asks for a hold, and no setting changes then. */
-export async function guardWithDirectScheduler() {
-  const s=await guardWithController({hosts:['scheduler','controller']});
+export async function guardWithDirectScheduler(others:string[]=[]) {
+  const s=await guardWithController({hosts:['scheduler','controller',...others]});
   await s.rpc('setDirectHosts',{hostIds:['scheduler']});
   await s.rpc('setAutomationHost',{hostId:'controller'});
   await s.rpc('setMode',{mode:'enforce'});

@@ -2,7 +2,7 @@ import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,
 import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
 import {SharedReadTimeoutError,sharedFlight} from './shared-flight.js';
 import {randomUUID} from 'node:crypto';
-import {AUTOMATION_FAILURE_CONFIRM_MS,AUTOMATION_RETRY_MS,automationCallLimitMs,automationReplySchema,automationRetryDelay,automationYields,type AutomationAction,type AutomationStatus} from './automation-contract.js';
+import {AUTOMATION_FAILURE_CONFIRM_MS,AUTOMATION_IDLE_MAX_MS,AUTOMATION_RETRY_MS,automationCallLimitMs,automationIdleDelay,automationReplySchema,automationRetryDelay,automationYields,type AutomationAction,type AutomationStatus} from './automation-contract.js';
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
@@ -18,6 +18,7 @@ const JOURNAL = 'owned-disabled-native-plugins-v2';
 const PENDING = 'pending-native-plugin-changes-v2';
 const STOPPED = 'stopped-thread-ids-v1';
 const STOP_HISTORY = 'stop-observations-v1';
+const RECONCILE_INTERVAL_MS=5_000;
 const SLOW_ADMISSION_LOG_MS=1000;
 const POLL_RPC_MAX_MS=7500;
 const POLL_RPC_LOG_INTERVAL_MS=5000;
@@ -62,6 +63,8 @@ export default async function plugin(bb: BbPluginApi) {
   let lastAutomationSuccess:number|null=null;
   let automationRetryAt:number|null=null;
   let automationFailures=0;
+  /** Routine checks rest until then. Anything that needs the controller does not wait for it. */
+  let automationNextStatusAt:number|null=null;
   let holdNeeded=false;
   let pausesWaiting=0;
   let yieldingCall:AbortController|null=null;
@@ -86,7 +89,14 @@ export default async function plugin(bb: BbPluginApi) {
     try {void journal.append(value);}catch {bb.log.warn('VPN Guard event rejected');}
   }
   /** The next attempt may start at once, and a new series of failures starts at the quick pace. */
-  function resetAutomationRetry() {automationRetryAt=null;automationFailures=0;}
+  function resetAutomationRetry() {automationRetryAt=null;automationFailures=0;automationNextStatusAt=null;}
+  /** Work that a running call may not cover: a hold, a release or a newer policy. */
+  const coordinationUrgent=()=>holdNeeded||automationBinding!==null||automationOperationVersion!==automationPolicyVersion;
+  function automationResting() {
+    const left=automationNextStatusAt===null?0:automationNextStatusAt-Date.now();
+    // A clock that was set back cannot extend the rest.
+    return left>0&&left<=AUTOMATION_IDLE_MAX_MS;
+  }
   function assertAutomationCurrent() {if(disposed||automationOperationVersion!==automationPolicyVersion)throw new AutomationPolicyChanged();}
   function automationSerial<T>(operation:()=>Promise<T>):Promise<T> {
     const run=automationTail.then(async()=>{
@@ -94,7 +104,7 @@ export default async function plugin(bb: BbPluginApi) {
       automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();automationNotice=automationError;
       try {
         const value=await operation();assertAutomationCurrent();
-        lastAutomationSuccess=Date.now();resetAutomationRetry();automationFailingSince=null;
+        lastAutomationSuccess=Date.now();automationRetryAt=null;automationFailures=0;automationFailingSince=null;
         if(automationFailed){automationFailed=false;event({kind:'automation_recovered'});}
         return value;
       } catch(error) {
@@ -114,9 +124,11 @@ export default async function plugin(bb: BbPluginApi) {
     if(disposed)return;
     if(!config.coordinateAutomations&&!automationBinding&&!bindingCorrupt){automationDesired=false;return;}
     if(!force&&automationRetryAt!==null&&Date.now()<automationRetryAt)return;
-    coordinationRequested=true;
+    const needed=force||coordinationUrgent();
+    if(!needed&&automationResting())return;
     if(force||lastCoordinatedVersion!==automationPolicyVersion)automationDesired=null;
-    if(automationTask)return;
+    // A routine cycle never queues another check behind the running one.
+    if(automationTask){if(needed)coordinationRequested=true;return;}
     automationTask=automationSerial(async()=>{
       coordinationRequested=false;
       const snapshot=await status();assertAutomationCurrent();await coordinate(snapshot);assertAutomationCurrent();
@@ -478,6 +490,7 @@ export default async function plugin(bb: BbPluginApi) {
     const controllerHost=controllerHostOf(snapshot);
     const wants=followHold(snapshot);
     let inspected:AutomationStatus|null=null;
+    let rest:number|null=null;
     try {
       if(wants) {
         if(!controllerHostId||!config.automationControllerPath)throw Error('Automation controller host and executable must be configured');
@@ -499,12 +512,17 @@ export default async function plugin(bb: BbPluginApi) {
         assertAutomationCurrent();event({kind:'automation_release',hostId:releasedHost});
         if(report.errors.length)automationNotice='Automation recovery is incomplete; inspect controller status';
       } else if(config.coordinateAutomations&&controllerHostId&&config.automationControllerPath) {
+        const startedAt=Date.now();
         inspected=await controller('status',{hostId:controllerHostId,executable:config.automationControllerPath});
+        const idle=automationIdleDelay(Date.now()-startedAt);
+        // A quick check keeps the usual cycle, and a pending recovery is looked at again in the next one.
+        if(idle>RECONCILE_INTERVAL_MS&&!inspected.recoveryPending)rest=idle;
       }
       if(!wants&&!automationBinding&&config.coordinateAutomations&&controllerHost?.selected&&!manuallyBlocked(controllerHost.id)&&(controllerHost.networkMode==='direct'?controllerHost.available:controllerHost.vpn==='connected')&&config.automationControllerPath&&automationStatus?.recoveryPending) {
         await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},true,inspected);
       }
       assertAutomationCurrent();automationDesired=wants;lastCoordinatedVersion=automationPolicyVersion;automationError=automationNotice;
+      automationNextStatusAt=rest===null?null:Date.now()+rest;
     } catch(error){automationDesired=null;throw error;}
   }
   async function reconcile() {
@@ -1104,7 +1122,7 @@ export default async function plugin(bb: BbPluginApi) {
         try {await serial(reconcile);} catch(error) {bb.log.warn(`VPN Guard reconcile failed: ${String(error)}`);}
         // Slow continuation RPCs must never own the enforcement lane.
         void autoRecovery.run();
-        await abortableDelay(signal,5000);
+        await abortableDelay(signal,RECONCILE_INTERVAL_MS);
       }
     },
   });
