@@ -63,7 +63,12 @@ it.each(["request", "env", "maintenance"])("permanently revokes a denied context
   if (mode === "maintenance") await f.maintenance.acquireUpgrade(owner);
   const parked = mode === "maintenance" ? f.use(key) : undefined;
   f.permits.mockImplementation(scope => scope.projectId !== thread.projectId);
-  if (mode === "env") expect(await f.use(f.issue())).toBe(401);
+  if (mode === "env") {
+    const denied = f.issue();
+    expect(denied).not.toBe(key);
+    f.permits.mockReturnValue(true);
+    expect(await f.use(denied)).toBe(401);
+  }
   else if (parked) {
     await f.maintenance.release(owner);
     expect(await parked).toBe(401);
@@ -116,5 +121,18 @@ it("revokes all sessions and catalogs on upstream 401 and on explicit invalidati
   expect(fresh).not.toBe(first);
   f.relay.invalidate();
   expect(await f.use(fresh)).toBe(401);
+  expect(f.issue()).not.toBe(fresh);
   expect(f.send).toHaveBeenCalledOnce();
+});
+
+it("reclaims expired catalogs before evicting an older active session", async () => {
+  const f = fixture();
+  const active = f.issue();
+  const expired = f.issue(catalog);
+  for (let i = 0; i < 4094; i++) f.issue({ ...thread, threadId: 'session-' + i });
+  f.advance(300_000);
+  const next = f.issue({ ...thread, threadId: 'new' });
+  expect(await f.use(active)).toBe(200);
+  expect(await f.use(expired, "/models")).toBe(401);
+  expect(await f.use(next)).toBe(200);
 });
