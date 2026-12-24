@@ -323,7 +323,8 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
                 if (code) row.failureCode = code;
                 const reason=opReason(error);
                 if (reason) row.opFailure=reason;
-                row.state = row.state === 'running' ? 'needs-review' : 'failed';
+                // A refusal of the daily budget comes before any work, so there is nothing to review.
+                row.state = row.state === 'running' && code !== 'project-budget-exceeded' ? 'needs-review' : 'failed';
                 await finish();
                 if (error instanceof OperationFailure) throw error;
                 if (code) throw new CodedError(code, '1Password operation did not complete (' + code + '). Inspect oxi-op history before retrying.',reason);

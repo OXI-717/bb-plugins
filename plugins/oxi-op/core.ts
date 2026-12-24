@@ -2,7 +2,7 @@ import {publishNote} from './registry.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson } from './errors.js';
+import { budgetExceeded, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile, open } from 'node:fs/promises';
@@ -334,10 +334,13 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
 
 export type KeyReference = {item: string; field: string};
 // Titles and field labels only; values are never returned by this listing.
-export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
+export const listedItems = 200;
+export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity) {
     const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
     if (!Array.isArray(items)) throw new Error('Invalid item list');
-    const entries = items.slice(0, 200).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
+    const entries = items.slice(0, listedItems).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
+    // The list itself was one call. Stop here if the items do not fit, instead of reading some of them.
+    if (entries.length + 1 > maxCalls) throw budgetExceeded();
     const result: {item: string; fields: string[]}[] = new Array(entries.length);
     let next = 0;
     let failed = false;
@@ -410,20 +413,25 @@ export async function programAvailable(program: string, pathValue = commandPath(
 // syntax (a Cyrillic title, for example), so a key is taken from the item itself: the item by exact
 // title or ID, the field by exact label (or ID). Each item is fetched once per call; values stay here.
 export type FieldValue = {id?: string; label?: string; value?: unknown};
+export type KeyItem = {fields?: FieldValue[]};
+export function keyValue(item: KeyItem, field: string) {
+    const fields = item.fields ?? [];
+    const byLabel = fields.filter(f => f.label === field);
+    const matches = byLabel.length ? byLabel : fields.filter(f => f.id === field);
+    if (matches.length !== 1 || typeof matches[0].value !== 'string' || !matches[0].value) throw new CodedError('key-field', 'The key field is missing, empty or ambiguous');
+    return matches[0].value;
+}
+export const readKeyItem = async (run: Runner, binary: string, env: NodeJS.ProcessEnv, vaultId: string, item: string, signal?: AbortSignal, options: string[] = []): Promise<KeyItem> =>
+    opJson(await run(binary, ['item', 'get', item, '--vault', vaultId, '--reveal', '--format=json', ...options], env, undefined, signal));
 export function keyReader(run: Runner, binary: string, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal) {
-    const items = new Map<string, Promise<{fields?: FieldValue[]}>>();
+    const items = new Map<string, Promise<KeyItem>>();
     return async (key: KeyReference) => {
-        if (!items.has(key.item)) items.set(key.item, run(binary, ['item', 'get', key.item, '--vault', vaultId, '--reveal', '--format=json'], env, undefined, signal).then(out => opJson(out)));
-        const fields = (await items.get(key.item)!).fields ?? [];
-        const byLabel = fields.filter(f => f.label === key.field);
-        const matches = byLabel.length ? byLabel : fields.filter(f => f.id === key.field);
-        if (matches.length !== 1 || typeof matches[0].value !== 'string' || !matches[0].value) throw new CodedError('key-field', 'The key field is missing, empty or ambiguous');
-        return matches[0].value;
+        if (!items.has(key.item)) items.set(key.item, readKeyItem(run, binary, env, vaultId, key.item, signal));
+        return keyValue(await items.get(key.item)!, key.field);
     };
 }
-export async function execWithKeys(run: Runner, command: CommandRunner, env: NodeJS.ProcessEnv, vaultId: string, argv: string[], keys: Record<string, KeyReference>, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal) {
+export async function execWithKeys(run: Runner, command: CommandRunner, env: NodeJS.ProcessEnv, vaultId: string, argv: string[], keys: Record<string, KeyReference>, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal, read = keyReader(run, 'op', env, vaultId, signal)) {
     const values: Record<string, string> = {};
-    const read = keyReader(run, 'op', env, vaultId, signal);
     for (const [variable, key] of Object.entries(keys)) {
         if (variable.startsWith('OP_') || key.item.includes('/') || key.field.includes('/')) throw new CodedError('invalid-key-reference', 'Key reference is not allowed');
         try {values[variable] = await read(key);}
