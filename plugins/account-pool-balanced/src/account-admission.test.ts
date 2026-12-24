@@ -83,3 +83,50 @@ it('takes a free slot without waiting, never overtakes the queue and releases on
  expect(gate.reserved('a')).toBe(1);expect(gate.tryAcquire('a')).toBeNull();
  second();expect(gate.reserved('a')).toBe(0);
 });
+
+const shared=(slots:number,share=1,perAccount=64)=>new AccountAdmission(()=>slots,Date.now,500,perAccount,1024,share);
+const join=(gate:AccountAdmission,background:boolean,from=signal())=>gate.acquire('a',from,()=>null,undefined,background);
+
+it('holds background work to its share while slots are free and gives the share back once',async()=>{
+ const gate=shared(3);const first=gate.tryAcquire('a',true)!;
+ expect(first).not.toBeNull();expect(gate.tryAcquire('a',true)).toBeNull();
+ let granted=false;const queued=join(gate,true).then(r=>{granted=true;return r;});
+ // Neither the waiting background caller nor its share keeps the free slots from the others.
+ const session=gate.tryAcquire('a')!,other=await join(gate,false);
+ expect(session).not.toBeNull();expect(gate.reserved('a')).toBe(3);expect(gate.waiting('a')).toBe(1);
+ session();other();await Promise.resolve();expect(granted).toBe(false);
+ first();first();const second=await queued;
+ expect(gate.reserved('a')).toBe(1);expect(gate.tryAcquire('a',true)).toBeNull();
+ second();expect(gate.reserved('a')).toBe(0);expect(gate.waiting('a')).toBe(0);
+});
+
+it('serves waiting callers in their order and background work after all of them',async()=>{
+ const gate=shared(1),busy=gate.tryAcquire('a')!,order:string[]=[];
+ const callers=(['list 1','list 2','session 1','session 2'] as const).map(name=>join(gate,name.startsWith('list')).then(r=>{order.push(name);return r;}));
+ expect(gate.waiting('a')).toBe(4);busy();
+ for(const index of [2,3,0,1])(await callers[index]!)();
+ expect(order).toEqual(['session 1','session 2','list 1','list 2']);expect(gate.reserved('a')).toBe(0);
+});
+
+it('does not close a free slot to other callers when background work fills the queue',async()=>{
+ const gate=shared(2,1,1),first=gate.tryAcquire('a',true)!,queued=join(gate,true);
+ await expect(join(gate,true)).rejects.toMatchObject({code:'POOL_QUEUE_FULL'});
+ const session=await join(gate,false);
+ expect(gate.reserved('a')).toBe(2);expect(gate.waiting('a')).toBe(1);
+ await expect(join(gate,false)).rejects.toMatchObject({code:'POOL_QUEUE_FULL'});
+ session();first();(await queued)();expect(gate.reserved('a')).toBe(0);
+});
+
+it('returns the background share after a cancel, a deadline and a stopped cooldown',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(1000);
+ const gate=shared(2),first=gate.tryAcquire('a',true)!,cancel=new AbortController(),stop=new AbortController();
+ const canceled=expect(join(gate,true,cancel.signal)).rejects.toThrow('cancel');
+ const late=expect(join(gate,true)).rejects.toMatchObject({code:'POOL_QUEUE_TIMEOUT'});
+ cancel.abort(new Error('cancel'));await canceled;
+ await vi.advanceTimersByTimeAsync(500);await late;first();
+ const cooling=expect(gate.acquire('a',stop.signal,()=>5000,undefined,true)).rejects.toThrow('stop');
+ await Promise.resolve();expect(gate.tryAcquire('a',true)).toBeNull();
+ stop.abort(new Error('stop'));await cooling;
+ const again=gate.tryAcquire('a',true)!;expect(again).not.toBeNull();again();
+ expect(gate.reserved('a')).toBe(0);expect(gate.waiting('a')).toBe(0);expect(vi.getTimerCount()).toBe(0);
+});

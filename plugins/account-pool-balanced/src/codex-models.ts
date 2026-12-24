@@ -2,7 +2,7 @@ import { brotliDecompress, gunzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { CatalogTrace } from './catalog-diagnostics.js';
 import { createHash } from 'node:crypto';
-import { AdmissionUnavailable } from './account-admission.js';
+import { AccountAdmission, AdmissionUnavailable } from './account-admission.js';
 import { KEPT_ENCODING_HEADER } from './upstream-transport.js';
 
 /** Upstream catalog downloads per account. Readers of the same catalog share one. */
@@ -18,14 +18,48 @@ const MAX_BACKOFF_MS = 5_000;
 const TTL_MS = 30_000;
 const compress = promisify(gzip);
 const inflate = {gzip: promisify(gunzip), br: promisify(brotliDecompress)};
-// One output buffer means one step on the thread pool. Keep the strict default ending:
-// a stream cut inside its trailer can already decode to complete JSON.
+// One output buffer means two steps on the thread pool at any size: the data and the ending.
+// Keep the strict default ending: a stream cut inside its trailer can already decode to complete JSON.
 const inflateOptions = {chunkSize: MAX_BYTES, maxOutputLength: MAX_BYTES};
+// The same for gzip, with room for the worst case. The default asks for a thread and for the
+// event loop again for every 16 KiB of output, each time behind whatever else is waiting.
+const gzipCatalog = async (body: Uint8Array) =>
+  new Uint8Array(await compress(body, {level: 1, chunkSize: body.length + 1024}));
 const MAX_COMPRESSIONS = 2;
-const gzipCatalog = async (body: Uint8Array) => new Uint8Array(await compress(body, {level: 1}));
+/** Smaller catalogs are compressed only for readers that refuse plain JSON. */
+const MIN_GZIP_BYTES = 32 * 1024;
+/**
+ * The part of a read's five seconds kept for its last access checks and for sending the body.
+ * Older relays give up after four seconds, counted from before the request arrived here.
+ */
+const COMPRESSION_RESERVE_MS = 2_500;
+
+/**
+ * Whether Accept-Encoding accepts a coding (RFC 9110, 12.5.3). Its own entry decides, then `*`,
+ * then the default. Undefined: the header contradicts itself or does not parse where it matters.
+ */
+function acceptsCoding(headers: Headers, coding: string, byDefault: boolean): boolean | undefined {
+  const said = new Map<string, boolean | undefined>();
+  for (const part of (headers.get('accept-encoding') ?? '').toLowerCase().split(',')) {
+    const [name = '', ...parameters] = part.split(';').map(text => text.trim());
+    if (!name && !parameters.length) continue;
+    const weight = parameters.length ? /^q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.exec(parameters.join(';'))?.[1] : '1';
+    const accepted = weight === undefined ? undefined : Number(weight) > 0;
+    const key = name === 'x-gzip' ? 'gzip' : /^[\w!#$%&'*+.^`|~-]+$/.test(name) ? name : 'unreadable entry';
+    said.set(key, said.has(key) && said.get(key) !== accepted ? undefined : accepted);
+  }
+  if (said.has(coding)) return said.get(coding);
+  if (said.has('unreadable entry')) return undefined;
+  return said.has('*') ? said.get('*') : byDefault;
+}
+
+/** False only if the reader clearly refuses plain JSON. Undefined: its header leaves that open. */
+export const acceptsPlainCatalog = (headers: Headers) => acceptsCoding(headers, 'identity', true);
 
 export function acceptsCatalogGzip(headers: Headers): boolean {
   if (/\bno-transform\b/i.test(headers.get('cache-control') ?? '')) return false;
+  // Without plain JSON any clear offer counts, also a weak one or the wildcard.
+  if (acceptsPlainCatalog(headers) === false) return acceptsCoding(headers, 'gzip', false) === true;
   const offers = (headers.get('accept-encoding') ?? '').split(',').map(s => s.trim())
     .filter(s => /^gzip\b/i.test(s));
   // An ambiguous or disabled encoding never opts a reader into compression.
@@ -45,8 +79,11 @@ interface Snapshot {
   retryAfter: string | null;
   ttl: number;
   bypass?: CatalogTrace['bypassReason'];
+  /** Gzip may replace these bytes. */
   compressible?: boolean;
-  compressed?: Promise<Uint8Array<ArrayBuffer> | null>;
+  /** The shared compression one reader started (null: it failed), and its finished result. */
+  compressing?: Promise<Uint8Array<ArrayBuffer> | null>;
+  compressed?: Uint8Array<ArrayBuffer>;
   failure?: CatalogTrace['failure'];
 }
 
@@ -145,6 +182,7 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
     return invalid('invalid');
   const coding = response.headers.get(KEPT_ENCODING_HEADER);
+  const transformable = !/\bno-transform\b/i.test(response.headers.get('cache-control') ?? '');
   let body = buffer.slice(0, size);
   if (coding === 'gzip' || coding === 'br') {
     try {
@@ -183,14 +221,13 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
       Number.isSafeInteger(row.priority) && hasInstructions(row)))
       return invalid('incomplete');
     if (rows.every(row => row.context_window == null))
-      return {status: 200, body, json: true, ttl: 0, bypass: 'missing-window', retryAfter: null};
+      return {status: 200, body, json: true, ttl: 0, bypass: 'missing-window', retryAfter: null, compressible: transformable};
   } catch { return invalid('invalid'); }
   const etag = catalogEtag(response.headers);
   // Codex compares the full tag to X-Models-Etag. Keep identity bytes for strong
   // tags instead of weakening the validator or reusing it for different bytes.
   return {status: 200, body, json: true, etag, ...freshness(response.headers), retryAfter: null,
-    compressible: (etag === null || etag.startsWith('W/')) && size >= 32 * 1024 &&
-      !/\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')};
+    compressible: transformable && (etag === null || etag.startsWith('W/'))};
 }
 
 function authDenied(status: number): boolean {
@@ -209,7 +246,30 @@ interface Entry {
   settled: boolean;
 }
 
+/** The result when it is ready in time, otherwise undefined. The work itself goes on. */
+async function inTime<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T | undefined> {
+  let stop!: () => void;
+  const late = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+  const timer = setTimeout(stop, ms);
+  signal.addEventListener('abort', stop, {once: true});
+  try { return await Promise.race([work, late]); }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+  }
+}
+
 export class CatalogExpired extends Error {}
+
+/** What the pool knows about one reader of a shared catalog. */
+export interface CatalogReader {
+  gzip: boolean;
+  /** Only true lets the pool send plain JSON to save time. False never gets plain JSON at all. */
+  plain: boolean | undefined;
+  /** Nobody waits for this read. */
+  background: boolean;
+}
+const PLAIN_READER: CatalogReader = {gzip: false, plain: true, background: false};
 
 export interface CatalogRead {
   response: Promise<Response>;
@@ -224,16 +284,58 @@ export class CodexModels {
   private readonly delivering = new Set<Entry>();
   // Throttle only the identical failed lookup. No error body or stale catalog is retained.
   private readonly pauses = new Map<string, number>();
-  private compressions = 0;
-  constructor(private readonly now: () => number, private readonly encode = gzipCatalog) {}
+  private readonly compressions: AccountAdmission;
+  constructor(private readonly now: () => number, private readonly encode = gzipCatalog) {
+    this.compressions = new AccountAdmission(() => MAX_COMPRESSIONS, now, CATALOG_TIMEOUT_MS, 64, 64, MAX_COMPRESSIONS / 2);
+  }
 
   // A reader may disappear before native compression finishes. Charge the job
   // until completion, independently of admission slots and cache eviction.
-  private async compressBody(body: Uint8Array) {
-    this.compressions++;
-    try { return await this.encode(body); }
-    catch { return null; }
-    finally { this.compressions--; }
+  private compress(value: Snapshot, body: Uint8Array, release: () => void) {
+    const job = (async () => {
+      try { return await this.encode(body); }
+      catch { return null; }
+      finally { release(); }
+    })();
+    value.compressing = job;
+    void job.then(compressed => {
+      // A failure answers the readers that waited for it. The next one tries again.
+      if (compressed) value.compressed = compressed;
+      else value.compressing = undefined;
+    });
+    return job;
+  }
+
+  /**
+   * The shared gzip body for one reader, or null. Only a reader that refuses plain JSON waits for a
+   * free place. One that accepts it stops waiting when no more time than the reserve is left.
+   */
+  private async gzipBody(value: Snapshot, body: Uint8Array, reader: CatalogReader,
+                         signal: AbortSignal, trace: CatalogTrace): Promise<Uint8Array<ArrayBuffer> | null> {
+    if (value.compressed) return value.compressed;
+    const deadline = trace.arrival + CATALOG_TIMEOUT_MS;
+    const spare = deadline - COMPRESSION_RESERVE_MS - this.now();
+    if (reader.plain && spare <= 0) {
+      trace.compression = 'skipped';
+      return null;
+    }
+    let job = value.compressing;
+    if (!job) {
+      const release = reader.plain === false
+        ? await this.compressions.acquire('gzip', signal, () => null, deadline, reader.background)
+        : this.compressions.tryAcquire('gzip', reader.background);
+      if (!release) {
+        trace.compression = 'busy';
+        return null;
+      }
+      // Another reader of this catalog may have started it meanwhile.
+      job = value.compressing;
+      if (job) release();
+      else job = this.compress(value, body, release);
+    }
+    const compressed = await (reader.plain ? inTime(job, spare, signal) : job);
+    if (!compressed) trace.compression = compressed === null ? 'failed' : 'late';
+    return compressed ?? null;
   }
 
   // Observe headers before a subsequent Guard read or adapter retry can mask a denial.
@@ -263,7 +365,7 @@ export class CodexModels {
    * Without a slot no download starts and the answer is null: wait, pass admission, ask again.
    */
   read(accountId: string, key: string, signal: AbortSignal, transport: AbortController,
-       trace: CatalogTrace, send: () => Promise<Response>, allowGzip = false, takeFill: () => (() => void) | null = () => () => {}): CatalogRead | null {
+       trace: CatalogTrace, send: () => Promise<Response>, reader = PLAIN_READER, takeFill: () => (() => void) | null = () => () => {}): CatalogRead | null {
     signal.throwIfAborted();
     const now = this.now();
     this.expire(now);
@@ -297,11 +399,11 @@ export class CodexModels {
       if (fill) void result.then(fill, fill);
       entry = {accountId, transport, consumers: 0, sentAt: now, expires: null, invalid: false, published: false, settled: false, result};
     }
-    return this.attach(entry, !existing, paused, reuse, key, signal, trace, allowGzip);
+    return this.attach(entry, !existing, paused, reuse, key, signal, trace, reader);
   }
 
   private attach(entry: Entry, created: boolean, paused: boolean, reuse: boolean, key: string, signal: AbortSignal,
-                 trace: CatalogTrace, allowGzip: boolean): CatalogRead {
+                 trace: CatalogTrace, reader: CatalogReader): CatalogRead {
     const remove = () => { if (this.entries.get(key) === entry) this.entries.delete(key); };
     if (created) {
       const {transport} = entry;
@@ -350,6 +452,9 @@ export class CodexModels {
     const response = entry.result.then(async value => {
       trace.mark('delivery');
       trace.failure = value.failure;
+      // This request may have prepared a catalog of another account before.
+      trace.gzip = false;
+      trace.compression = undefined;
       if (entry.expires === null && !value.failure) {
         trace.cache = 'bypass';
         trace.bypassReason = value.bypass ?? 'expired';
@@ -359,21 +464,34 @@ export class CodexModels {
       if (value.json) headers.set('content-type', 'application/json');
       if (value.status === 200 && value.etag) headers.set('etag', value.etag);
       if (value.retryAfter) headers.set('retry-after', value.retryAfter);
-      let body = value.body;
-      if (body && value.compressible) {
-        headers.set('vary', 'Accept-Encoding');
-        if (!closed && allowGzip && (value.compressed || this.compressions < MAX_COMPRESSIONS)) {
+      let {status, body} = value;
+      if (body) {
+        const strict = reader.plain === false;
+        const compressible = value.compressible && (strict || body.length >= MIN_GZIP_BYTES);
+        if (compressible || strict) headers.set('vary', 'Accept-Encoding');
+        let compressed: Uint8Array<ArrayBuffer> | null = null;
+        if (!closed && reader.gzip && compressible) {
           // Share the asynchronous compression, never the reader's encoding choice.
-          value.compressed ??= this.compressBody(body);
-          const compressed = await value.compressed;
-          if (compressed && compressed.length < body.length) {
-            trace.gzip = true;
-            body = compressed;
-          }
+          trace.step('gzip');
+          compressed = await this.gzipBody(value, body, reader, signal, trace);
+          trace.step('prepare');
+        }
+        if (compressed && (strict || compressed.length < body.length)) {
+          trace.gzip = true;
+          trace.compression = 'used';
+          body = compressed;
+        } else if (strict) {
+          // The same checks follow as for a catalog. Only this reader goes without it.
+          body = null;
+          status = reader.gzip && compressible ? 503 : 406;
+          headers.delete('content-type');
+          headers.delete('etag');
+          headers.set('x-bb-pool-error', 'POOL_CATALOG_ENCODING');
+          if (status === 503) headers.set('retry-after', '1');
         }
       }
       trace.sentBytes = body?.byteLength;
-      return new Response(body, {status: value.status, headers});
+      return new Response(body, {status, headers});
     });
     return {
       response,
