@@ -5,8 +5,8 @@ import { z } from 'zod';
 import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type AccountProjects} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
-import {projectTier} from './project-policy.js';
-import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts} from './native-accounts.js';
+import {projectRole,projectTier} from './project-policy.js';
+import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount} from './native-accounts.js';
 import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
   nativeReleaseUncertainInputSchema,
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
@@ -133,6 +133,11 @@ const RETENTION_MS=14*86400000;
 export const NATIVE_MANAGEMENT_AUDIT=64, NATIVE_MANAGEMENT_AUDIT_BYTES=96*1024;
 const managementAuditStateSchema=z.object({entries:z.array(nativeManagementAuditSchema).max(NATIVE_MANAGEMENT_AUDIT)}).strict();
 const MANAGEMENT_AUDIT_KEY='native-agy-management-audit-v1';
+// The last account of each thread, for the thread header only. Its own key like the
+// records above; the entry count keeps it below the store's limit for one value.
+export const NATIVE_THREAD_ACCOUNTS=512;
+const threadAccountsSchema=z.object({entries:z.array(z.object({hostId:id,projectId:id,threadId:id,accountId:id,at:z.number()}).strict()).max(NATIVE_THREAD_ACCOUNTS)}).strict();
+const THREAD_ACCOUNTS_KEY='native-agy-thread-accounts-v1';
 /** A lease whose owner addressed it this recently is treated as running. The
  * same window follows a restart, when nothing is known about any owner yet. */
 export const NATIVE_OWNER_QUIET_MS=2*30_000;
@@ -220,6 +225,10 @@ export class NativeSessions {
   private startedAt=Number.NEGATIVE_INFINITY;
   private managementAudit:NativeManagementAudit[]=[];
   private managementAuditDirty=false;
+  private threadAccounts:z.infer<typeof threadAccountsSchema>['entries']=[];
+  private threadAccountsDirty=false;
+  /** Leases whose account is already in the list above. */
+  private remembered=new Set<string>();
   private reserve=new Map<string,NativePriorityPolicy>();
   /** The separate slot record as last read or stored; it is written only when it changes. */
   private storedSlots=JSON.stringify({capacity:{},reserve:{}});
@@ -247,6 +256,8 @@ export class NativeSessions {
     if(external.success)this.external=external.data;
     const audit=managementAuditStateSchema.safeParse(await this.storage.get(MANAGEMENT_AUDIT_KEY));
     if(audit.success)this.managementAudit=audit.data.entries;
+    const threads=threadAccountsSchema.safeParse(await this.storage.get(THREAD_ACCOUNTS_KEY));
+    if(threads.success)this.threadAccounts=threads.data.entries;
     this.startedAt=this.now();
     // A plugin restart does not establish termination of remote children.
     for(const lease of this.state.leases)if(lease.state==='active')this.uncertain(lease);
@@ -256,6 +267,27 @@ export class NativeSessions {
     await this.storeSlots();
     await this.storage.set(KEY,this.storedState());
     this.persistedBlockers=this.countBlockers();
+    // Sessions admitted by a release without this list are remembered as of their request.
+    await this.rememberThreads();
+  }
+  private async rememberThreads(at?:number){
+    const admitted=this.state.leases.filter(l=>l.kind==='task'&&l.state!=='queued');
+    for(const {id:leaseId,createdAt,caller:{hostId,projectId,threadId},executor:{accountId}} of admitted){
+      if(this.remembered.has(leaseId)||projectId===null||threadId===undefined)continue;
+      const scope={hostId,projectId,threadId},entry={...scope,accountId,at:at??createdAt};
+      const known=this.lastAccount(scope);
+      if(known&&known.at>=entry.at)continue;
+      this.threadAccounts=[...this.threadAccounts.filter(e=>e!==known),entry].slice(-NATIVE_THREAD_ACCOUNTS);
+      this.threadAccountsDirty=true;
+    }
+    this.remembered=new Set(admitted.map(l=>l.id));
+    if(!this.threadAccountsDirty)return;
+    // Display only: a failed write is retried with the next one and never affects a lease.
+    try{await this.storage.set(THREAD_ACCOUNTS_KEY,{entries:structuredClone(this.threadAccounts)});this.threadAccountsDirty=false;}
+    catch{/* Kept in memory. */}
+  }
+  private lastAccount({hostId,projectId,threadId}:NativeThreadScope){
+    return this.threadAccounts.find(e=>e.hostId===hostId&&e.projectId===projectId&&e.threadId===threadId);
   }
   private adoptSlots(stored:unknown){
     if(stored==null)return;
@@ -349,6 +381,7 @@ export class NativeSessions {
         throw error;
       }
       this.flushAnnouncements();
+      await this.rememberThreads(this.now());
       const notify=changed||this.writePending;
       this.writePending=false;
       this.persistedBlockers=this.countBlockers();
@@ -964,6 +997,34 @@ export class NativeSessions {
       return {state:'ambiguous' as const};
     const state = lease.state === 'uncertain' || lease.deadline <= now ? 'uncertain' : 'active';
     return {state, leaseId:lease.id} as const;
+  }
+  /** The account of exactly this thread, project and machine: from its lease, or
+   * the last one it had. The account id is for the server and stays out of the view. */
+  async threadAccount(scope:NativeThreadScope):Promise<{accountId:string;view:NativeThreadAccount}|null>{
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      const now=this.now(),{hostId,projectId}=scope;
+      const leases=this.state.leases.filter(l=>l.state!=='queued'||l.deadline>now).map(l=>({...l,state:this.effectiveState(l,now)}));
+      const order=['active','uncertain','queued'];
+      const [lease]=leases.filter(({kind,caller})=>kind==='task'&&caller.hostId===hostId&&caller.projectId===projectId&&caller.threadId===scope.threadId)
+        .sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state)||b.createdAt-a.createdAt);
+      const last=lease?undefined:this.lastAccount(scope);
+      const accountId=lease?.executor.accountId??last?.accountId;
+      if(accountId===undefined)return null;
+      const executors=this.state.executors.filter(e=>e.accountId===accountId);
+      const [summary]=summarizeNativeAccounts({managed:this.state.managed,accountRouting:this.state.accountRouting,executors,leases:[]}).accounts;
+      const serving=executors.find(e=>lease?e.id===lease.executor.id:this.permitsProject(e,projectId)&&e.callerIds.includes(hostId));
+      const reservedSlots=this.reservedSlots(accountId);
+      return {accountId,view:{
+        phase:lease?.state??'ended',since:lease?.createdAt??last!.at,
+        ...(lease?.state==='queued'?{waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,leases).reason}:{}),
+        account:summary?{...(summary.label?{label:summary.label}:{}),
+          role:serving?projectRole({projects:serving.projects,role:summary.role??'primary'},projectId):null,
+          // An unconfirmed stop still holds its slot.
+          used:leases.filter(l=>l.executor.accountId===accountId&&l.state!=='queued'&&l.kind!=='catalog').length,
+          capacity:this.accountCapacity(accountId),...(reservedSlots?{reservedSlots}:{})}:null,
+      }};
+    });
   }
   threadRecovery(scope:NativeThreadScope) {
     return this.enqueue(async () => this.inspectThread(scope));

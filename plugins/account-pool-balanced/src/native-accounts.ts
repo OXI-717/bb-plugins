@@ -70,6 +70,27 @@ export const nativeAccountsSchema = z.object({
 }).strict();
 export type NativeAccounts = z.infer<typeof nativeAccountsSchema>;
 
+/** Header view of one thread in managed mode. No account, lease or executor
+ * identifier and nothing about another thread; the slot count is a bare number. */
+export const nativeThreadAccountSchema = z.object({
+  phase: z.enum(['active', 'queued', 'uncertain', 'ended']),
+  waitReason: nativeWaitReasonSchema.optional(),
+  /** When the session was requested; for an ended one, when it got its slot. */
+  since: z.number().int().nonnegative(),
+  /** Null when the last account is no longer configured. */
+  account: z.object({
+    label: z.string().optional(),
+    /** Null when the account no longer serves this project. */
+    role: nativeAccountRoutingSchema.shape.role.nullable(),
+    used: z.number().int().nonnegative(),
+    capacity: z.number().int().positive(),
+    reservedSlots: z.number().int().positive().optional(),
+    quota: nativeQuotaViewSchema.optional(),
+    quotaStatus: nativeQuotaStatusSchema.optional(),
+  }).strict().nullable(),
+}).strict();
+export type NativeThreadAccount = z.infer<typeof nativeThreadAccountSchema>;
+
 /** UI metadata only: never expose caller authority, execution bindings or credentials. */
 export function summarizeNativeAccounts(state: {
   managed: boolean;

@@ -164,7 +164,8 @@ describe('storage of a capacity above 16 and of the reserve',()=>{
     // Only a change of these settings costs the extra write.
     writes.length=0;
     await target.start('thread-ordinary');
-    expect(writes).toEqual([STATE_KEY]);
+    // The thread's last account is a display record of its own, after the lease.
+    expect(writes).toEqual([STATE_KEY,'native-agy-thread-accounts-v1']);
     writes.length=0;
     await target.restart();
     expect(writes).toEqual([STATE_KEY]);
