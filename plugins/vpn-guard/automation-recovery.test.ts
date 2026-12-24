@@ -1,6 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import plugin from './server.js';
+import {deferred,guardWithController,until} from './automation-test-host.js';
 import {verifiedHostResult} from './vpn-test-fixture.js';
 
 async function setup(options:{holds?:{owner:string;reason:string}[];legacy?:boolean;revision?:string|null;connected?:boolean}={}) {
@@ -55,4 +56,48 @@ it('explicit Resume obtains its own revision without asking for review',async()=
  const s=await setup({holds:[{owner:'manual',reason:'Explicit pause'}]});await s.connect();
  await s.fake.harness.behavior.callRpc('automationAction',{action:'resume'});
  expect(s.calls).toContainEqual(expect.objectContaining({action:'resume',reviewed:true,restoreRevision:'a'.repeat(64)}));
+});
+
+it('starts an automatic recovery from the status it has just read',async()=>{
+ const {connect,calls}=await setup();await connect();
+ expect(calls.map(c=>c.action)).toEqual(['status','resume']);
+ expect(calls[1]).toMatchObject({restoreRevision:'a'.repeat(64),schedulesOnly:true});
+});
+
+it('reads a new status after a release, whose answer has no live revision',async()=>{
+ const s=await setup({connected:false});await s.connect();
+ s.calls.length=0;s.setConnected(true);
+ await s.fake.harness.behavior.callRpc('setMode',{mode:'enforce'});await s.settled();
+ expect(s.calls.map(c=>c.action)).toEqual(['release','status','resume']);
+ expect(s.calls[2]).toMatchObject({restoreRevision:'b'.repeat(64)});
+});
+
+it('reads a new status for every recovery that the operator starts',async()=>{
+ const s=await setup({holds:[{owner:'manual',reason:'Explicit pause'}]});await s.connect();
+ expect(s.calls.map(c=>c.action)).toEqual(['status']);
+ s.calls.length=0;s.report.restoreRevision='c'.repeat(64);
+ await s.fake.harness.behavior.callRpc('automationAction',{action:'resume'});
+ expect(s.calls.slice(0,2).map(c=>c.action)).toEqual(['status','resume']);
+ expect(s.calls[1]).toMatchObject({restoreRevision:'c'.repeat(64)});
+});
+
+it('reads a new status when the policy changes before the recovery starts',async()=>{
+ const s=await guardWithController({recoveryPending:true});
+ const proof=deferred();
+ // The status is known, but the VPN proof for the recovery is still on its way.
+ s.answer((call,reply)=>{
+  if(s.calls.length===1)s.evidence(async()=>{await proof.promise;return verifiedHostResult('connected');});
+  return reply();
+ });
+ await s.connect();await s.reached('status');
+ const change=s.rpc('setMode',{mode:'enforce'});
+ await until(async()=>{
+  const saved=await s.fake.bb.storage.kv.get<{mode:string}>('configuration-v2');
+  if(saved?.mode!=='enforce')throw new Error('The setting is not saved yet');
+ });
+ s.journal.revision='d'.repeat(64);
+ proof.resolve();await change;await s.settle();
+ expect(s.actions()).toEqual(['status','status','resume']);
+ expect(s.calls.at(-1)).toMatchObject({restoreRevision:'d'.repeat(64)});
+ await s.dispose();
 });

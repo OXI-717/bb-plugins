@@ -3,6 +3,15 @@
 A standalone BB sidebar provider: projects first, optional machine groups inside
 each project. Requires BB 0.49+. It uses the public plugin SDK and does not patch BB.
 
+## Startup
+
+Once BB supplies the open thread, its row can render while sidebar settings
+are loading. The rest of the tree waits for the saved layout so hidden groups
+are not briefly exposed and automatic expansion cannot persist defaults.
+If loading settings fails, use **Retry sidebar settings** to restore the
+layout in place. If BB has not supplied thread data yet, there is no row to
+show.
+
 ## Controls
 
 Choose **OXI Session Tree** under BB Settings → Sidebar → Thread list, or use

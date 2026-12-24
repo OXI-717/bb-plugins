@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.44
+
+- Let routine background automation `status` checks rest after slow controller responses (`min(60 s, 2 × duration)`, keeping the normal 5 s loop for fast responses) and stop ordinary reconcile ticks from queuing an immediate back-to-back check while a routine check is still running (#523).
+- Keep protection holds, hold releases, operator pause/resume actions, pending recoveries, settings updates, and VPN state transitions immediate without waiting for idle rest (#523).
+
+## 0.1.43
+
+- Replace the single 30-second controller timeout with action-scoped budgets (`status` 90 s, `hold`/`pause` 75 s, `release` 30 s, `resume` 150 s, plus 5 s host RPC headroom) so slow schedule recoveries finish instead of terminating mid-run (#513).
+- Preempt in-flight `status`, `release`, and `resume` calls immediately when a protection hold or explicit pause is needed, while never interrupting active holds or pauses (#513).
+- Parse `oxi-auto/protection-error/1` strictly into eight bounded refusal codes instead of opaque `controller_unavailable`, keep refusal reasons visible in the panel during retries, reuse the fresh `status` snapshot within the same coordination pass, and apply bounded exponential backoff (`6×5 s → 10 s → 20 s → 40 s → 60 s`) to repeated non-hold failures (#513).
+
 ## 0.1.41
 
 Standardized English marketplace overview (under 4000 chars with HTTPS links), English README cleanup, category metadata, and search keywords (#476).

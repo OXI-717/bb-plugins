@@ -8,7 +8,7 @@ import { readVpnEvidence } from './trusted-read.js';
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
-    automation:automationCommand,
+    automation:(input,context)=>automationCommand(input,AbortSignal.any([context.signal,context.lifecycle.signal])),
     async readState(_input,context) {
       // Monotonic, host-local duration of this handler only; never compared with server clocks.
       const started=performance.now();

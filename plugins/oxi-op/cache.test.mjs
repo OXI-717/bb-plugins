@@ -1,0 +1,823 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtemp, mkdir, readFile, rm, unlink, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setImmediate, setTimeout as delay} from 'node:timers/promises';
+import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
+import {experimental_createHostEntryHarness} from '@get-bb/plugin-sdk/testing/host';
+import plugin from './dist/test/server.js';
+
+const minute = 60_000, day = 86_400_000;
+const project = 'example-project';
+const secretText = /synthetic-(?:secret|token)/;
+const context = {projectId: project, threadId: 'example-thread'};
+const other = {projectId: 'other-project', threadId: 'other-thread'};
+const agentRoute = (binary, changes = {}) => ({
+  projectId: project, profile: 'routine', hostId: 'machine-a', vaultId: 'vault-a', opBinary: binary, authentication: 'service-account',
+  tokenSetting: 'projectServiceAccounts', requireApproval: false, allowAgentCommands: true,
+  sessionHosts: {'machine-a': binary, 'machine-b': binary}, operations: [], ...changes,
+});
+const desktopRoute = (binary, changes = {}) => agentRoute(binary, {
+  authentication: 'desktop', accountId: 'example-account', tokenSetting: undefined, requireApproval: true,
+  allowAgentCommands: false, sessionHosts: undefined, ...changes,
+});
+const tokens = {[project]: {routine: 'synthetic-token-a', second: 'synthetic-token-a', intake: 'synthetic-token-w'}, 'other-project': {routine: 'synthetic-token-a'}};
+const exec = (changes = {}) => ({argv: ['/bin/sh', '-c', 'true'], keys: {API_KEY: {item: 'Example', field: 'credential'}}, ...changes});
+const digest = text => createHash('sha256').update(text).digest('hex');
+const hostPolicy = {instance: '00000000-0000-4000-8000-000000000001', epoch: 1, ttlSeconds: 600, maxEntries: 50, refreshCooldownSeconds: 60};
+
+// Every machine loads its own copy of the host entry, so each one has its own memory, as in BB.
+let copies = 0;
+async function machine(t) {
+  const {default: entry} = await import('./dist/test/host.js?machine=' + ++copies);
+  const harness = experimental_createHostEntryHarness(entry);
+  t.after(() => harness.experimental_dispose());
+  return harness;
+}
+
+// The stand-in op logs each launch as "token|arguments" and answers from files.
+async function stand(t, {routes = binary => [agentRoute(binary)], settings = {}, kv, reply} = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-cache-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  await mkdir(join(dir, 'items'));
+  const binary = join(dir, 'stand-in-op');
+  await writeFile(binary, `#!/bin/sh
+dir=$(dirname "$0")
+[ "$1" = --account ] && shift 2
+printf '%s|%s\\n' "$OP_SERVICE_ACCOUNT_TOKEN" "$*" >> "$dir/calls"
+while [ -e "$dir/hold" ]; do sleep 0.02; done
+if [ -e "$dir/fail" ]; then cat "$dir/fail" >&2; exit 1; fi
+if [ "$1 $2" = "item get" ]; then cat "$dir/items/$3"; else cat "$dir/$2"; fi
+`, {mode: 0o700});
+  const machines = new Map(), offline = new Set(), dropped = new Set();
+  const state = {session: 'machine-a'};
+  const at = async id => {
+    if (!machines.has(id)) machines.set(id, machine(t));
+    return machines.get(id);
+  };
+  const host = createFakePluginHost({
+    pluginId: 'oxi-op',
+    settings: {routes: JSON.stringify(routes(binary)), projectServiceAccounts: JSON.stringify(tokens), ...settings},
+    sdk: {
+      projects: {get: async ({projectId}) => ({id: projectId, name: 'Example'})},
+      threads: {
+        get: async ({threadId}) => ({id: threadId, projectId: threadId === other.threadId ? other.projectId : project, title: 'Example', environmentId: 'example-env'}),
+        send: async () => ({delivery: 'sent'}),
+      },
+      environments: {get: async ({environmentId}) => ({id: environmentId, hostId: state.session, path: dir})},
+      hosts: {get: async ({hostId}) => ({id: hostId, name: 'Example ' + hostId, status: offline.has(hostId) ? 'disconnected' : 'connected'})},
+      plugins: {callRpc: async () => {throw new Error('push-notifications is not installed');}},
+    },
+    experimental_callHostRpc: async call => {
+      const answer = await reply?.(call);
+      if (answer) return answer;
+      if (dropped.has(call.method)) throw new Error('Host connection lost');
+      // As in BB, only the message of an error crosses the boundary, and a cancelled call loses its result.
+      const work = (await at(call.hostId)).experimental_call(call.method, call.input, {signal: call.signal})
+        .catch(error => {throw new Error('Host call failed: ' + error.message);});
+      if (!call.signal) return work;
+      return Promise.race([work, new Promise((_, reject) => {
+        const stop = () => {work.catch(() => {}); reject(new Error('Host call cancelled'));};
+        if (call.signal.aborted) stop(); else call.signal.addEventListener('abort', stop, {once: true});
+      })]);
+    },
+  });
+  if (kv) for (const [key, value] of Object.entries(kv)) await host.bb.storage.kv.set(key, value);
+  plugin(host.bb);
+  t.after(() => host.harness.lifecycle.dispose());
+  const h = host.harness;
+  const calls = async () => existsSync(join(dir, 'calls')) ? (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n') : [];
+  const run = async (input = {}, who = context) => JSON.parse(await h.behavior.callAgentTool('oxi_op_exec', exec(input), who));
+  const cli = async (argv, who = context) => {
+    const result = await h.behavior.runCli(argv, who);
+    assert.equal(result.exitCode, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  return {
+    h, dir, binary, bb: host.bb, state, machines, offline, dropped, calls, run, cli,
+    count: async () => (await calls()).length,
+    item: (title, fields) => writeFile(join(dir, 'items', title), JSON.stringify({fields: Object.entries(fields).map(([label, value]) => ({label, value}))})),
+    file: (name, text) => writeFile(join(dir, name), text),
+    remove: name => unlink(join(dir, name)),
+    // The digest of the value the command received: the plugin conceals the value itself.
+    seen: async (input = {}, who) => (await run({argv: ['/bin/sh', '-c', 'printf %s "$API_KEY" | sha256sum'], ...input}, who)).output.slice(0, 64),
+    history: async (who = context) => JSON.parse((await h.behavior.runCli(['history'], who)).stdout),
+  };
+}
+const agentTool = (s, name, input = {}) => s.h.behavior.callAgentTool(name, input, context).then(JSON.parse);
+async function approve(s, work) {
+  const pending = work();
+  while (!s.h.inspection.pendingInteractions.length) await setImmediate();
+  const form = s.h.inspection.pendingInteractions[0];
+  s.h.behavior.submitInteraction(form.id, form.payload.mode === 'store' ? {password: 'synthetic-secret-form'} : {approved: true});
+  return pending;
+}
+
+test('ten unattended commands with one key read 1Password once', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  for (let index = 0; index < 10; index++) assert.equal(await s.seen(), digest('synthetic-secret-1'));
+  assert.equal(await s.count(), 1);
+  assert.match((await s.calls())[0], /item get Example --vault vault-a --reveal --format=json --cache=false$/);
+  const result = await s.run();
+  assert.deepEqual(result.cache, {hits: 1, misses: 0, refreshThrottled: false});
+  assert.equal(result.upstreamCalls, 0);
+});
+
+test('several fields of one item cost one read and every value stays separate', async t => {
+  const s = await stand(t);
+  await s.item('Example', {user: 'synthetic-secret-u', credential: 'synthetic-secret-c'});
+  const argv = ['/bin/sh', '-c', 'printf %s "$A/$B" | sha256sum'];
+  const keys = {A: {item: 'Example', field: 'user'}, B: {item: 'Example', field: 'credential'}};
+  for (let index = 0; index < 3; index++) assert.equal((await s.run({argv, keys})).output.slice(0, 64), digest('synthetic-secret-u/synthetic-secret-c'));
+  assert.equal(await s.count(), 1);
+});
+
+test('a cached key is never shared across project, profile, machine, vault, token, item or field', async t => {
+  const s = await stand(t, {routes: binary => [
+    agentRoute(binary), agentRoute(binary, {profile: 'second'}), agentRoute(binary, {projectId: 'other-project'}),
+  ]});
+  await s.item('Example', {credential: 'synthetic-secret-1', another: 'synthetic-secret-2'});
+  await s.item('Second', {credential: 'synthetic-secret-3'});
+  const reads = async (name, input, who, change) => {
+    await change?.();
+    const before = await s.count();
+    assert.equal((await s.run(input, who)).exitCode, 0);
+    assert.equal(await s.count(), before + 1, name);
+    assert.equal((await s.run(input, who)).upstreamCalls, 0, name);
+  };
+  await reads('first');
+  await reads('profile', {profile: 'second'});
+  await reads('project', {}, other);
+  await reads('item', {keys: {API_KEY: {item: 'Second', field: 'credential'}}});
+  await reads('field', {keys: {API_KEY: {item: 'Example', field: 'another'}}});
+  await reads('machine', {}, context, () => {s.state.session = 'machine-b';});
+  assert.equal(await s.seen({keys: {API_KEY: {item: 'Example', field: 'another'}}}), digest('synthetic-secret-2'));
+  const replaced = {...tokens, [project]: {...tokens[project], routine: 'synthetic-token-b'}};
+  await reads('token', {}, context, () => s.h.behavior.setSettings({projectServiceAccounts: JSON.stringify(replaced)}));
+  assert.match((await s.calls()).at(-1), /^synthetic-token-b\|/);
+  await reads('vault', {}, context, () => s.h.behavior.setSettings({routes: JSON.stringify([agentRoute(s.binary, {vaultId: 'vault-b'})])}));
+  assert.match((await s.calls()).at(-1), /--vault vault-b /);
+});
+
+test('the machine itself keeps entries apart when only one part of the scope differs', async t => {
+  const s = await stand(t);
+  const host = await machine(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const call = async (route = {}, input = {}) => (await host.experimental_call('exec', {
+    route: agentRoute(s.binary, route), serviceAccountToken: 'synthetic-token-a', ...exec(), timeoutSeconds: 10, cache: hostPolicy, ...input,
+  })).upstreamCalls;
+  assert.equal(await call(), 1);
+  assert.equal(await call(), 0);
+  for (const route of [{projectId: 'p2'}, {profile: 'q2'}, {hostId: 'machine-c'}, {vaultId: 'vault-c'}]) assert.equal(await call(route), 1, JSON.stringify(route));
+  assert.equal(await call({}, {serviceAccountToken: 'synthetic-token-b'}), 1, 'token');
+  assert.equal(await call(), 0, 'the first entry is untouched');
+  assert.equal(await call({}, {cache: {...hostPolicy, epoch: 2}}), 1, 'a new epoch');
+  assert.equal(await call(), 1, 'a late call with an old epoch does not read newer entries');
+  assert.equal(await call({}, {cache: {...hostPolicy, epoch: 2}}), 0, 'nor replaces them');
+  assert.equal(await call({}, {cache: {...hostPolicy, epoch: 2, instance: '00000000-0000-4000-8000-000000000002'}}), 1, 'a restarted server');
+});
+
+test('profiles that need approval never read or fill the cache', async t => {
+  const s = await stand(t, {routes: binary => [desktopRoute(binary, {profile: 'default'}), agentRoute(binary)]});
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run();
+  const before = await s.count();
+  for (let index = 1; index <= 2; index++) {
+    const result = JSON.parse(await approve(s, () => s.h.behavior.callAgentTool('oxi_op_exec', exec({profile: 'default'}), context)));
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.cache, undefined);
+    assert.equal(await s.count(), before + index, 'every approved command reads the password itself');
+  }
+  assert.equal((await s.cli(['diagnose', '--profile', 'default'])).cache.enabled, false);
+  assert.equal((await s.cli(['diagnose', '--profile', 'routine'])).cache.entriesCount, 1);
+  const host = await machine(t);
+  for (const route of [desktopRoute(s.binary), agentRoute(s.binary, {requireApproval: true, allowAgentCommands: false}), agentRoute(s.binary, {allowAgentCommands: false})])
+    await assert.rejects(host.experimental_call('exec', {route, serviceAccountToken: 'synthetic-token-a', ...exec(), timeoutSeconds: 10, cache: hostPolicy}));
+  assert.equal(await s.count(), before + 2);
+});
+
+test('a warm cache never outlives revoked access, a disallowed machine or a refused key', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run();
+  const hostCalls = () => s.h.inspection.experimental_hostRpcCalls.filter(call => call.method === 'exec').length;
+  const refused = async (code, input, who) => {
+    const before = hostCalls();
+    const result = await s.run(input, who);
+    assert.equal(result.completed, false);
+    assert.equal(result.code, code);
+    assert.equal(hostCalls(), before, 'the machine is not contacted');
+  };
+  s.state.session = 'machine-x';
+  await refused('session_host_not_allowed');
+  s.state.session = 'machine-a';
+  s.offline.add('machine-a');
+  await refused('execution_host_offline');
+  s.offline.clear();
+  await refused('project_not_connected', {}, other);
+  const before = hostCalls();
+  await assert.rejects(s.run({keys: {OP_X: {item: 'Example', field: 'credential'}}}));
+  assert.equal(hostCalls(), before);
+  await s.h.behavior.setSettings({routes: JSON.stringify([agentRoute(s.binary, {allowAgentCommands: false})])});
+  await refused(undefined);
+  await s.h.behavior.setSettings({routes: JSON.stringify([agentRoute(s.binary)]), projectServiceAccounts: '{}'});
+  await refused(undefined);
+  assert.equal(await s.count(), 1);
+});
+
+test('entries expire after the TTL, a zero TTL disables reuse, and settings are bounded', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const start = Date.now();
+  t.mock.timers.enable({apis: ['Date'], now: start});
+  await s.run();
+  await s.item('Example', {credential: 'synthetic-secret-2'});
+  t.mock.timers.setTime(start + 1_000_000);
+  assert.equal(await s.seen(), digest('synthetic-secret-1'));
+  t.mock.timers.setTime(start + 1_799_000);
+  assert.equal(await s.seen(), digest('synthetic-secret-1'));
+  t.mock.timers.setTime(start + 1_800_000);
+  assert.equal(await s.seen(), digest('synthetic-secret-2'), 'use does not extend the TTL');
+  assert.equal(await s.count(), 2);
+  await s.h.behavior.setSettings({cacheTtlSeconds: 0});
+  for (let index = 0; index < 3; index++) await s.run();
+  assert.equal(await s.count(), 5);
+  const {cache} = await s.cli(['diagnose', '--profile', 'routine']);
+  assert.deepEqual([cache.enabled, cache.entriesCount], [false, 0]);
+  for (const [name, values] of Object.entries({
+    cacheTtlSeconds: [-1, 1.5, 7201], cacheMaxEntries: [0, 2049], cacheRefreshCooldownSeconds: [-1, 3601],
+    projectDailyUpstreamSoftLimit: [-1, 100_001], projectDailyUpstreamHardLimit: [-1, 0.5], totalDailyUpstreamWarningLimit: [-1],
+    projectDailyUpstreamLimits: ['[]', '{"p":{"hard":-1}}', '{"p":{"other":1}}', 'x'],
+  })) for (const value of values) await assert.rejects(s.h.behavior.setSettings({[name]: value}), undefined, name + '=' + value);
+});
+
+const scope = {projectId: 'p', profile: 'routine', hostId: 'h', vaultId: 'v', token: 'synthetic-token-a'};
+const policy = {instance: 'i', epoch: 1, ttlSeconds: 60, maxEntries: 2, refreshCooldownSeconds: 30};
+const never = new AbortController().signal;
+async function memory(t, emptied) {
+  const {createKeyCache} = await import('./dist/test/cache.js');
+  // Every buffer that ever held a value, to prove that it was overwritten and not only dropped.
+  const buffers = [], alloc = Buffer.alloc;
+  t.mock.method(Buffer, 'alloc', (...args) => {const made = alloc(...args); buffers.push(made); return made;});
+  const cache = createKeyCache(emptied);
+  t.after(() => cache.clear());
+  let reads = 0;
+  const get = (item, options = {}) => cache.open({
+    scope, policy, keys: [{item, field: 'f'}], signal: never,
+    fetch: async () => {reads++; return {fields: [{label: 'f', value: 'synthetic-secret-' + item}]};}, ...options,
+  }).read({item, field: 'f'});
+  const held = () => buffers.map(buffer => buffer.every(byte => byte === 0) ? '' : buffer.toString());
+  return {cache, get, held, reads: () => reads};
+}
+
+test('the least recently used entry is evicted and overwritten with zeros', async t => {
+  const m = await memory(t);
+  await m.get('a'); await m.get('b');
+  assert.equal(await m.get('a'), 'synthetic-secret-a');
+  await m.get('c');
+  assert.deepEqual(m.held(), ['synthetic-secret-a', '', 'synthetic-secret-c']);
+  assert.deepEqual(m.cache.status('p'), {hits: 1, misses: 3, evictions: 1, entriesCount: 2});
+  assert.deepEqual(m.cache.status('q'), {hits: 0, misses: 0, evictions: 0, entriesCount: 0});
+  await m.get('a');
+  assert.equal(m.reads(), 3);
+  await m.get('b');
+  assert.equal(m.reads(), 4);
+});
+
+test('expiry, clearing and a new epoch overwrite the values with zeros', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1_000_000});
+  let emptied = 0;
+  const m = await memory(t, () => {emptied++;});
+  await m.get('a');
+  t.mock.timers.tick(30_000);
+  await m.get('b');
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(m.held(), ['', 'synthetic-secret-b'], 'expiry needs no further call');
+  assert.equal(emptied, 0);
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(m.held(), ['', '']);
+  assert.equal(emptied, 1);
+  await m.get('a');
+  assert.equal(m.cache.clear({projectId: 'other'}), 0);
+  assert.equal(m.cache.clear({projectId: 'p'}), 1);
+  await m.get('a');
+  assert.equal(m.cache.clear({vaultId: 'other'}), 0);
+  assert.equal(m.cache.clear({vaultId: 'v'}), 1);
+  await m.get('a');
+  assert.equal(m.held().filter(Boolean).length, 1);
+  assert.equal(m.cache.clear(), 1);
+  assert.equal(m.held().filter(Boolean).length, 0);
+  await m.get('a');
+  await m.get('b', {policy: {...policy, epoch: 2}});
+  assert.deepEqual(m.held().filter(Boolean), ['synthetic-secret-b'], 'an entry of an older epoch is gone before the read');
+  await m.get('a', {policy: {...policy, instance: 'j', epoch: 1}});
+  assert.deepEqual(m.held().filter(Boolean), ['synthetic-secret-a']);
+});
+
+test('a zero TTL keeps nothing, not even for a moment, and shares no reads', async t => {
+  const m = await memory(t);
+  const off = {policy: {...policy, ttlSeconds: 0}};
+  await Promise.all([m.get('a', off), m.get('a', off)]);
+  assert.equal(m.reads(), 2);
+  assert.deepEqual(m.held(), []);
+});
+
+test('a read is stopped when its last reader leaves, not before', async t => {
+  const m = await memory(t);
+  const first = new AbortController(), second = new AbortController();
+  let stopped = 0;
+  const fetch = (_, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => {stopped++; reject(new Error('stopped'));}));
+  const works = [first, second].map(({signal}) => assert.rejects(m.get('a', {signal, fetch})));
+  first.abort();
+  await works[0];
+  assert.equal(stopped, 0);
+  second.abort();
+  await works[1];
+  assert.equal(stopped, 1);
+});
+
+test('the call count in a machine error is taken out of its text', async () => {
+  const {takeUpstreamCalls, withUpstreamCalls} = await import('./dist/test/errors.js');
+  const error = new Error('Host call failed: ' + withUpstreamCalls(new Error('synthetic failure'), 3).message);
+  assert.equal(takeUpstreamCalls(error), 3);
+  assert.equal(error.message, 'Host call failed: synthetic failure');
+  assert.equal(takeUpstreamCalls(error), undefined);
+});
+
+test('a clock that moved back cannot extend an entry', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 1_000_000});
+  const m = await memory(t);
+  await m.get('a');
+  t.mock.timers.setTime(900_000);
+  await m.get('a');
+  assert.equal(m.reads(), 2);
+});
+
+test('a read that was running when the cache was cleared is not kept', async t => {
+  const m = await memory(t);
+  let finish;
+  const pending = m.get('a', {fetch: () => new Promise(resolve => {finish = () => resolve({fields: [{label: 'f', value: 'synthetic-secret-old'}]});})});
+  await setImmediate();
+  m.cache.clear({vaultId: 'v'});
+  const next = m.get('a');
+  finish();
+  assert.equal(await pending, 'synthetic-secret-old');
+  assert.equal(await next, 'synthetic-secret-a');
+  assert.equal(await m.get('a'), 'synthetic-secret-a');
+});
+
+test('a repeated read updates every cached field of the item, and a removed field is dropped', async t => {
+  const m = await memory(t);
+  const answers = fields => ({fetch: async () => ({fields: Object.entries(fields).map(([label, value]) => ({label, value}))})});
+  const field = (name, options) => m.cache.open({
+    scope, signal: never, keys: [{item: 'a', field: name}], policy: {...policy, refreshCooldownSeconds: 0, maxEntries: 9},
+    fetch: async () => {throw new Error('unexpected read');}, ...options,
+  }).read({item: 'a', field: name});
+  const first = {user: 'u1', f: 'p1', old: 'o1'};
+  await field('user', answers(first));
+  await field('old', answers(first));
+  await field('f', {...answers({user: 'u2', f: 'p2'}), refresh: true});
+  assert.equal(await field('user'), 'u2');
+  assert.equal(await field('f'), 'p2');
+  assert.deepEqual(m.held().filter(Boolean).sort(), ['p2', 'u2'], 'the replaced values are overwritten');
+  await assert.rejects(field('old'), /unexpected read/);
+});
+
+test('parallel commands share one read, and a failed read is not remembered', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1', another: 'synthetic-secret-2'});
+  const another = {keys: {API_KEY: {item: 'Example', field: 'another'}}};
+  await s.file('hold', '');
+  const running = [s.run(), s.run(), s.run(another)];
+  while (await s.count() < 1) await delay(5);
+  await delay(60);
+  await s.remove('hold');
+  const results = await Promise.all(running);
+  assert(results.every(result => result.exitCode === 0));
+  assert.equal(results.reduce((sum, result) => sum + result.upstreamCalls, 0), 1);
+  assert.equal(await s.count(), 1);
+  assert.equal((await s.run(another)).upstreamCalls, 0);
+  await s.cli(['cache-clear']);
+  await s.file('fail', '[ERROR] synthetic-secret-1');
+  const failed = await Promise.all([s.run(), s.run()]);
+  assert(failed.every(result => result.code === 'op-exit'));
+  await s.remove('fail');
+  assert.equal((await s.run()).exitCode, 0);
+});
+
+test('a cancelled caller neither stops a shared read nor leaves an abandoned one behind', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const cancellable = () => {
+    const controller = new AbortController();
+    return {controller, work: s.run({}, {...context, signal: controller.signal})};
+  };
+  await s.file('hold', '');
+  const first = cancellable();
+  while (await s.count() < 1) await delay(5);
+  const follower = s.run();
+  await delay(30);
+  first.controller.abort();
+  assert.equal((await first.work).completed, false);
+  await delay(30);
+  await s.remove('hold');
+  assert.equal((await follower).exitCode, 0);
+  assert.equal(await s.count(), 1);
+  await s.cli(['cache-clear']);
+  await s.file('hold', '');
+  const alone = cancellable();
+  while (await s.count() < 2) await delay(5);
+  alone.controller.abort();
+  await alone.work;
+  await s.remove('hold');
+  assert.equal((await s.run()).upstreamCalls, 1);
+});
+
+test('every write through the plugin retires cached entries at once, even when the machine misses the reset', async t => {
+  const vault = 'a'.repeat(26), spare = 'b'.repeat(26);
+  let failing = false;
+  const s = await stand(t, {
+    routes: binary => [agentRoute(binary, {vaultId: vault}), agentRoute(binary, {profile: 'second', vaultId: spare}),
+      desktopRoute(binary, {profile: 'setup', hostId: 'owner-mac', vaultId: vault}),
+      agentRoute(binary, {profile: 'intake', vaultId: vault, requireApproval: true, allowAgentCommands: false})],
+    settings: {projectDailyUpstreamHardLimit: 0},
+    reply: ({method, input}) => {
+      const answers = {
+        store: {itemId: 'example-item', verified: true},
+        tidy: {results: (input.steps ?? []).map(step => ({kind: step.kind, ok: true}))},
+        importFiles: {results: [{file: '/example/file', state: 'imported'}]},
+        importMigrationPayload: {file: '/example/file', state: 'imported'},
+        verify: {verified: true, cleaned: true},
+      };
+      if (failing && answers[method]) throw new Error('synthetic failure');
+      return answers[method] ?? {prepareMigrationVault: {items: []}, readMigrationFile: {bytesBase64: '', sha256: '0'.repeat(64)}}[method];
+    },
+  });
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const plan = JSON.stringify([{file: '/example/file', title: 'Example', kind: 'env', vaultId: vault, vaultLabel: 'Example'}]);
+  const step = steps => () => s.h.behavior.runCli(['tidy', '--profile', 'setup', '--plan', JSON.stringify(steps)], context);
+  const writes = {
+    store: () => s.h.behavior.callAgentTool('oxi_op_store', {title: 'Example', profile: 'intake'}, context),
+    verify: () => s.h.behavior.runCli(['verify', '--profile', 'intake'], context),
+    archive: step([{kind: 'archive', vaultId: vault, item: 'Example'}]),
+    move: step([{kind: 'move', vaultId: spare, item: 'Example', toVaultId: vault}]),
+    'import on one machine': () => s.h.behavior.runCli(['migrate', '--profile', 'setup', '--mode', 'import', '--plan', plan, '--source-host', 'credential'], context),
+    'import between machines': () => s.h.behavior.runCli(['migrate', '--profile', 'setup', '--mode', 'import', '--plan', plan], context),
+  };
+  for (const missed of [false, true]) {
+    if (missed) s.dropped.add('clearCache');
+    for (const [name, write] of Object.entries(writes)) for (failing of [false, true]) {
+      await s.run();
+      assert.equal((await s.run()).upstreamCalls, 0);
+      await approve(s, write);
+      assert.equal((await s.run()).upstreamCalls, 1, name + (failing ? ' with an unknown outcome' : '') + (missed ? ', reset missed' : ''));
+    }
+    failing = false;
+  }
+  await s.run({profile: 'second'});
+  await approve(s, writes.store);
+  assert.equal((await s.run({profile: 'second'})).upstreamCalls, 0, 'another vault keeps its entries');
+  await s.run();
+  await approve(s, step([{kind: 'same', a: {vaultId: vault, item: 'x'}, b: {vaultId: vault, item: 'y'}}]));
+  assert.equal((await s.run()).upstreamCalls, 0, 'a comparison changes nothing');
+  await s.h.behavior.setSettings({routes: JSON.stringify([agentRoute(s.binary, {vaultId: vault, label: 'Renamed'})])});
+  assert.equal((await s.run()).upstreamCalls, 1, 'a settings change');
+});
+
+test('a reissue of agent access retires the keys read with the old account', async t => {
+  const vault = 'a'.repeat(26);
+  const s = await stand(t, {
+    routes: binary => [agentRoute(binary, {vaultId: vault}), desktopRoute(binary, {profile: 'default', hostId: 'owner-mac', vaultId: 'b'.repeat(26)})],
+    reply: ({method, input}) => ({
+      issueServiceAccounts: {vaultId: vault, vaultName: input.vaultName, accounts: (input.accounts ?? []).map(x => ({profile: x.profile, token: 'synthetic-token-' + x.profile, recovered: false}))},
+      probeScope: {vaultIds: [vault], writable: input.route?.profile === 'intake', writeFailure: 'permission-denied'},
+      verify: {verified: true, cleaned: true},
+    })[method],
+  });
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run();
+  s.dropped.add('clearCache');
+  const reissue = ['automate', '--projects', project, '--profile', 'default', '--host', 'machine-a', '--session-hosts', JSON.stringify({'machine-a': s.binary}), '--reissue'];
+  const result = await approve(s, () => s.h.behavior.runCli(reissue, context));
+  assert.equal(JSON.parse(result.stdout).projects[0].state, 'configured', result.stdout + result.stderr);
+  assert.equal((await s.run()).upstreamCalls, 1);
+  assert.match((await s.calls()).at(-1), /^synthetic-token-routine\|/);
+  await s.h.behavior.setSettings({projectDailyUpstreamHardLimit: 30});
+  assert.match((await s.h.behavior.runCli(reissue, context)).stderr, /project-budget-exceeded/);
+  assert.equal(s.h.inspection.pendingInteractions.length, 0, 'accounts that could not be proven are not issued');
+});
+
+test('a write and a plugin stop clear the memory of a connected machine at once', async t => {
+  const s = await stand(t, {
+    routes: binary => [agentRoute(binary), agentRoute(binary, {profile: 'intake', requireApproval: true, allowAgentCommands: false})],
+    reply: ({method}) => method === 'store' ? {itemId: 'example-item', verified: true} : undefined,
+  });
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run();
+  const entries = async () => (await (await s.machines.get('machine-a')).experimental_call('cacheStatus', {projectId: project})).entriesCount;
+  assert.equal(await entries(), 1);
+  await approve(s, () => s.h.behavior.callAgentTool('oxi_op_store', {title: 'Example', profile: 'intake'}, context));
+  await setImmediate();
+  assert.equal(await entries(), 0);
+  await s.run();
+  assert.equal(await entries(), 1);
+  await s.h.lifecycle.dispose();
+  assert.equal(await entries(), 0);
+});
+
+test('a failing command keeps the cache, and a forced refresh is limited until cooldown or cache-clear', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const start = Date.now();
+  t.mock.timers.enable({apis: ['Date'], now: start});
+  for (let index = 0; index < 5; index++) assert.equal((await s.run({argv: ['/bin/sh', '-c', 'exit 41']})).exitCode, 41);
+  assert.equal(await s.count(), 1);
+  await s.item('Example', {credential: 'synthetic-secret-2'});
+  t.mock.timers.setTime(start + 59_000);
+  const throttled = await s.run({refresh: true});
+  assert.deepEqual([throttled.upstreamCalls, throttled.cache], [0, {hits: 1, misses: 0, refreshThrottled: true}]);
+  assert.equal(await s.seen({refresh: true}), digest('synthetic-secret-1'));
+  assert.equal(await s.count(), 1);
+  t.mock.timers.setTime(start + 60_000);
+  const refreshed = await s.run({refresh: true});
+  assert.deepEqual([refreshed.upstreamCalls, refreshed.cache.refreshThrottled], [1, false]);
+  assert.equal(await s.seen(), digest('synthetic-secret-2'), 'the refreshed value replaces the old one');
+  assert.equal(await s.count(), 2);
+  const command = ['exec', '--argv', '["/bin/sh","-c","true"]', '--keys', JSON.stringify(exec().keys)];
+  for (const flag of ['--refresh', '--no-cache']) assert.equal((await s.cli([...command, flag])).cache.refreshThrottled, true, flag);
+  assert.equal((await s.cli(command)).cache.refreshThrottled, false);
+  assert.equal(await s.count(), 2);
+  assert.deepEqual(await s.cli(['cache-clear']), {cleared: true, entriesCleared: 1, machines: [{name: 'Example machine-a', status: 'cleared', entriesCleared: 1}]});
+  assert.equal((await s.cli([...command, '--refresh'])).upstreamCalls, 1, 'cache-clear also resets the cooldown');
+  assert.equal(await s.count(), 3);
+  s.dropped.add('clearCache');
+  assert.equal((await s.cli(['cache-clear'])).machines[0].status, 'unavailable');
+  assert.equal((await s.run()).upstreamCalls, 1, 'an unreachable machine drops the entry at its next command');
+  await s.h.behavior.setSettings({cacheRefreshCooldownSeconds: 0});
+  await s.run();
+  assert.equal((await s.run({refresh: true})).upstreamCalls, 1);
+});
+
+test('cache-clear of one project keeps the entries of another', async t => {
+  const s = await stand(t, {routes: binary => [agentRoute(binary), agentRoute(binary, {projectId: 'other-project', vaultId: 'vault-b'})]});
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run(); await s.run({}, other);
+  await s.cli(['cache-clear'], other);
+  assert.equal((await s.run()).upstreamCalls, 0);
+  assert.equal((await s.run({}, other)).upstreamCalls, 1);
+  assert.equal((await s.h.behavior.runCli(['cache-clear'], {projectId: 'unknown', threadId: 'x'})).exitCode, 1);
+});
+
+const budgetOf = async (s, who = context, command = 'diagnose') => (await s.cli([command, '--profile', 'routine'], who)).budget24h;
+test('the hard limit stops new reads before op starts, keeps cached keys working and spares other projects', async t => {
+  const s = await stand(t, {
+    routes: binary => [agentRoute(binary), agentRoute(binary, {projectId: 'other-project'})],
+    settings: {projectDailyUpstreamSoftLimit: 2, projectDailyUpstreamHardLimit: 3, totalDailyUpstreamWarningLimit: 4},
+  });
+  const start = Math.floor(Date.now() / minute) * minute;
+  t.mock.timers.enable({apis: ['Date'], now: start});
+  const key = item => ({keys: {API_KEY: {item, field: 'credential'}}});
+  for (const item of ['A', 'B', 'C', 'D']) await s.item(item, {credential: 'synthetic-secret-' + item});
+  await s.run(key('A'));
+  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 1, totalUpstreamCalls24h: 1, softLimit: 2, hardLimit: 3, state: 'ok', totalWarningLimit: 4, totalState: 'ok'});
+  const warnings = () => s.h.inspection.logEntries.filter(entry => entry.level === 'warn' && entry.message.includes('1Password')).length;
+  assert.equal(warnings(), 0);
+  t.mock.timers.setTime(start + 10 * minute);
+  await s.run(key('B'));
+  assert.equal((await budgetOf(s)).state, 'warning');
+  for (let index = 0; index < 4; index++) await s.run(key('B'));
+  assert.equal(warnings(), 1);
+  const pair = await s.run({keys: {A: {item: 'C', field: 'credential'}, B: {item: 'D', field: 'credential'}}});
+  assert.equal(pair.code, 'project-budget-exceeded');
+  assert.equal(await s.count(), 2, 'nothing is read when not everything fits');
+  await s.run(key('C'));
+  assert.deepEqual([(await budgetOf(s)).state, (await budgetOf(s, context, 'status')).state], ['exceeded', 'exceeded']);
+  assert.equal(warnings(), 2);
+
+  const refused = await s.run(key('D'));
+  assert.deepEqual([refused.completed, refused.code], [false, 'project-budget-exceeded']);
+  const cli = await s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('D').keys)], context);
+  assert.equal(cli.exitCode, 1);
+  assert(cli.stderr.includes('project-budget-exceeded') && !cli.stderr.includes('an interrupted write may need recovery'));
+  const refusals = (await s.history()).filter(row => row.failureCode === 'project-budget-exceeded');
+  assert.deepEqual(refusals.map(row => [row.kind, row.state]), Array(3).fill(['exec', 'failed']));
+  for (const item of ['A', 'B', 'C']) assert.equal((await s.run(key(item))).upstreamCalls, 0, 'a cached key costs nothing');
+  assert.equal((await s.run({...key('C'), refresh: true})).cache.refreshThrottled, true);
+  t.mock.timers.setTime(start + 12 * minute);
+  assert.equal((await s.run({...key('C'), refresh: true})).code, 'project-budget-exceeded', 'a refresh after the cooldown is a read');
+  assert.equal((await agentTool(s, 'oxi_op_keys')).code, 'project-budget-exceeded');
+  assert.equal(await s.count(), 3);
+
+  assert.equal((await s.run(key('A'), other)).upstreamCalls, 1);
+  const theirs = await budgetOf(s, other);
+  assert.deepEqual([theirs.projectUpstreamCalls24h, theirs.totalUpstreamCalls24h, theirs.state, theirs.totalState], [1, 4, 'ok', 'warning']);
+  assert.equal(warnings(), 3, 'the shared total warns once');
+  await s.run(key('B'), other);
+  assert.equal(warnings(), 4, 'the other project reaches its own soft limit; the total does not repeat');
+
+  await s.h.behavior.setSettings({cacheTtlSeconds: 0});
+  t.mock.timers.setTime(start + day);
+  assert.equal((await s.run(key('D'))).code, 'project-budget-exceeded');
+  t.mock.timers.setTime(start + day + minute);
+  assert.equal((await s.run(key('D'))).exitCode, 0, 'the window slides: the first read has left it');
+  assert.equal((await budgetOf(s)).projectUpstreamCalls24h, 3);
+});
+
+test('zero disables a limit, one project can have its own limits, and defaults apply to older settings', async t => {
+  const s = await stand(t);
+  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 0, totalUpstreamCalls24h: 0, softLimit: 200, hardLimit: 300, state: 'ok', totalWarningLimit: 800, totalState: 'ok'});
+  assert.deepEqual((await s.cli(['status', '--profile', 'routine'])).cache, {
+    enabled: true, ttlSeconds: 1800, maxEntries: 256, refreshCooldownSeconds: 60, hits: 0, misses: 0, evictions: 0, entriesCount: 0, unavailableMachines: 0});
+  assert.equal((await s.cli(['diagnose', '--profile', 'routine'])).credentialCalls, 0);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.h.behavior.setSettings({cacheTtlSeconds: 0, projectDailyUpstreamHardLimit: 1, projectDailyUpstreamLimits: JSON.stringify({[project]: {soft: 0, hard: 0}})});
+  for (let index = 0; index < 3; index++) assert.equal((await s.run()).exitCode, 0);
+  const free = await budgetOf(s);
+  assert.deepEqual([free.projectUpstreamCalls24h, free.state, free.hardLimit], [3, 'ok', 0]);
+  await s.h.behavior.setSettings({projectDailyUpstreamLimits: JSON.stringify({[project]: {hard: 4}})});
+  assert.equal((await s.run()).exitCode, 0);
+  assert.equal((await s.run()).code, 'project-budget-exceeded');
+});
+
+test('parallel commands cannot spend the last reads twice', async t => {
+  const s = await stand(t, {settings: {projectDailyUpstreamHardLimit: 2}});
+  const items = ['A', 'B', 'C', 'D'];
+  for (const item of items) await s.item(item, {credential: 'synthetic-secret-1'});
+  const results = await Promise.all(items.map(item => s.run({keys: {API_KEY: {item, field: 'credential'}}})));
+  assert.deepEqual(results.map(result => result.code ?? 'ok').sort(), ['ok', 'ok', 'project-budget-exceeded', 'project-budget-exceeded']);
+  assert.equal(await s.count(), 2);
+  assert.equal((await budgetOf(s)).projectUpstreamCalls24h, 2);
+});
+
+test('the count survives a restart and stores numbers only', async t => {
+  const settings = {projectDailyUpstreamHardLimit: 2};
+  const s = await stand(t, {settings});
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run(); await s.cli(['cache-clear']); await s.run();
+  const keys = await s.bb.storage.kv.list('upstream-calls');
+  assert.deepEqual(keys.sort(), ['upstream-calls', 'upstream-calls:' + project]);
+  const kv = Object.fromEntries(await Promise.all(keys.map(async key => [key, await s.bb.storage.kv.get(key)])));
+  assert.deepEqual(kv['upstream-calls'], [project]);
+  assert(kv['upstream-calls:' + project].flat().every(Number.isInteger));
+  const restarted = await stand(t, {settings, kv});
+  await restarted.item('Example', {credential: 'synthetic-secret-1'});
+  assert.equal((await restarted.run()).code, 'project-budget-exceeded');
+  assert.equal((await budgetOf(restarted)).totalUpstreamCalls24h, 2);
+});
+
+test('failed, cancelled and lost commands are counted by what op really did', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const used = async () => (await budgetOf(s)).projectUpstreamCalls24h;
+  await s.file('fail', '[ERROR] 2026/01/02 03:04:05 (429) Too Many Requests: synthetic-secret-1');
+  const limited = await s.run();
+  assert.deepEqual([limited.code, limited.opFailure], ['op-rate-limited', 'rate-limited']);
+  const [row] = await s.history();
+  assert.deepEqual([row.failureCode, row.opFailure], ['op-rate-limited', 'rate-limited']);
+  const cli = await s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(exec().keys)], context);
+  assert(cli.stderr.includes('op-rate-limited') && !cli.stderr.includes('an interrupted write may need recovery') && !cli.stderr.includes('upstream:'));
+  assert.equal(await used(), 2, 'a refused request was still sent');
+  await s.remove('fail');
+  await s.run();
+  assert.equal(await used(), 3);
+  const cancel = new AbortController();
+  const working = s.run({argv: ['/bin/sh', '-c', 'touch started; exec sleep 20']}, {...context, signal: cancel.signal});
+  while (!existsSync(join(s.dir, 'started'))) await delay(5);
+  cancel.abort();
+  assert.equal((await working).completed, false);
+  assert.equal(await used(), 3, 'a cancelled command that used the cache costs nothing');
+  s.dropped.add('exec').add('upstreamUsage');
+  await s.run();
+  assert.equal(await used(), 4, 'an unknown outcome is counted as if the read happened');
+});
+
+test('all service account operations are counted, and none starts beyond the limit', async t => {
+  const vault = 'a'.repeat(26);
+  const reference = path => `op://${vault}/${path}`;
+  const s = await stand(t, {routes: binary => [
+    agentRoute(binary, {vaultId: vault, operations: [{name: 'deploy', argv: ['true'], references: {A: reference('one/f'), B: reference('one/g'), C: reference('two/f')}}]}),
+    agentRoute(binary, {profile: 'intake', vaultId: vault, requireApproval: true, allowAgentCommands: false}),
+  ]});
+  await s.file('list', JSON.stringify([{id: 'one', title: 'One'}, {id: 'two', title: 'Two'}]));
+  await s.file('get', JSON.stringify({id: vault}));
+  await s.file('ratelimit', '');
+  await s.file('--', '');
+  await s.item('one', {f: 'x'}); await s.item('two', {f: 'x'});
+  const used = async () => (await budgetOf(s)).projectUpstreamCalls24h;
+  const costs = async (calls, launches, name, work) => {
+    const before = [await used(), await s.count()];
+    const outcome = await work();
+    assert(!JSON.stringify(outcome).includes('upstream'), name + ' keeps its output');
+    assert.deepEqual([await used() - before[0], await s.count() - before[1]], [calls, launches], name);
+  };
+  const cli = (...argv) => () => s.h.behavior.runCli(argv, context);
+  await costs(3, 3, 'keys', () => agentTool(s, 'oxi_op_keys'));
+  await costs(2, 2, 'service-health', cli('service-health', '--budget', '2'));
+  await costs(1, 1, 'check', cli('check', '--profile', 'routine'));
+  await costs(2, 1, 'run reads each referenced item in one launch', cli('run', 'deploy', '--profile', 'routine'));
+  const before = [await used(), await s.count()];
+  await cli('verify', '--profile', 'routine')();
+  assert(await s.count() > before[1]);
+  assert.equal(await used() - before[0], await s.count() - before[1], 'a failed verify');
+
+  await s.h.behavior.setSettings({projectDailyUpstreamHardLimit: 1});
+  const launched = await s.count();
+  for (const argv of [['keys'], ['check', '--profile', 'routine'], ['verify', '--profile', 'intake'], ['store', 'New', '--profile', 'intake'],
+    ['run', 'deploy', '--profile', 'routine'], ['service-health', '--budget', '1'], ['service-health', '--budget', '1', '--profile', 'intake']])
+    assert.match((await cli(...argv)()).stderr, /project-budget-exceeded/, argv.join(' '));
+  assert.equal(s.h.inspection.pendingInteractions.length, 0, 'no form opens for work that cannot start');
+  assert.equal(await s.count(), launched);
+  await s.h.behavior.setSettings({projectDailyUpstreamHardLimit: await used() + 2});
+  assert.equal((await agentTool(s, 'oxi_op_keys')).code, 'project-budget-exceeded');
+  assert.equal(await s.count(), launched + 1, 'a list that does not fit stops before the items are read');
+});
+
+test('the calls set aside for a fixed operation are what it really needs', async t => {
+  const {upstreamCost} = await import('./dist/test/upstream.js');
+  const dir = await mkdtemp(join(tmpdir(), 'oxi-op-cost-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const binary = join(dir, 'stand-in-op');
+  // A small vault: list, template, create, get and delete, with one launch per line in the log.
+  await writeFile(binary, '#!' + process.execPath + `
+const fs = require('node:fs'), path = require('node:path'), at = name => path.join(__dirname, name);
+const args = process.argv.slice(2), items = fs.existsSync(at('items')) ? JSON.parse(fs.readFileSync(at('items'))) : [];
+const save = next => fs.writeFileSync(at('items'), JSON.stringify(next)), print = value => console.log(JSON.stringify(value));
+fs.appendFileSync(at('calls'), args.join(' ') + '\\n');
+if (args[0] === 'vault') print(args[1] === 'list' ? [{id: 'vault-a', name: 'Example'}] : {id: 'vault-a'});
+else if (args[1] === 'list') print(items.map(({id, title}) => ({id, title})));
+else if (args[1] === 'template') print({category: 'LOGIN', fields: [{id: 'username', label: 'username'}, {id: 'password', label: 'password'}]});
+else if (args[1] === 'create') {
+  const item = {...JSON.parse(fs.readFileSync(args[args.indexOf('--template') + 1])), id: 'item-1', vault: {id: 'vault-a'}};
+  save([...items, item]); print(item);
+} else if (args[1] === 'get') print(items.find(item => item.id === args[2]));
+else save(items.filter(item => item.id !== args[2]));
+`, {mode: 0o700});
+  const host = await machine(t);
+  const route = agentRoute(binary);
+  for (const [method, input] of Object.entries({probeScope: {}, verify: {}, check: {}, store: {title: 'Example', username: 'example', password: 'synthetic-secret-1'}, serviceHealth: {budget: 2}})) {
+    await writeFile(join(dir, 'calls'), '');
+    const {upstreamCalls, ...result} = await host.experimental_call(method, {route, serviceAccountToken: 'synthetic-token-a', ...input});
+    assert(!result.failed, JSON.stringify(result));
+    assert.equal(upstreamCalls, (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n').length, method);
+    const {most, least} = upstreamCost(method, {route, ...input});
+    assert.deepEqual([most, least], [upstreamCalls, upstreamCalls], method);
+    assert.equal(upstreamCost(method, {route: desktopRoute(binary), ...input}), undefined);
+  }
+});
+
+test('the process that holds the cache is kept while it has entries, and released afterwards', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  await s.run();
+  const host = await s.machines.get('machine-a');
+  const leases = () => host.experimental_getRetainedWorkerLeaseCount();
+  assert.equal(leases(), 1);
+  await s.run();
+  assert.equal(leases(), 1);
+  await s.cli(['cache-clear']);
+  assert.equal(leases(), 0);
+  await s.run();
+  assert.equal(leases(), 1);
+  await s.h.behavior.setSettings({cacheTtlSeconds: 0});
+  await s.run();
+  assert.equal(leases(), 0);
+});
+
+test('stopping the machine process overwrites the values', async t => {
+  const s = await stand(t);
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const buffers = [], alloc = Buffer.alloc;
+  t.mock.method(Buffer, 'alloc', (...args) => {const made = alloc(...args); buffers.push(made); return made;});
+  await s.run();
+  const held = () => buffers.filter(buffer => buffer.includes('synthetic-secret-1')).length;
+  assert.equal(held(), 1);
+  await (await s.machines.get('machine-a')).experimental_dispose();
+  assert.equal(held(), 0);
+});
+
+test('no key value or token reaches storage, history, logs, reports or errors', async t => {
+  const s = await stand(t, {settings: {cacheRefreshCooldownSeconds: 0, projectDailyUpstreamSoftLimit: 1, projectDailyUpstreamHardLimit: 3}});
+  await s.item('Example', {credential: 'synthetic-secret-1'});
+  const texts = [];
+  const note = value => texts.push(typeof value === 'string' ? value : JSON.stringify(value));
+  note(await s.run({argv: ['/bin/sh', '-c', 'echo "$API_KEY"']}));
+  note(await s.run({argv: ['/bin/sh', '-c', 'echo "$API_KEY"; exit 1'], refresh: true}));
+  for (const command of ['diagnose', 'status']) note(await s.cli([command, '--profile', 'routine']));
+  note(await s.cli(['cache-clear']));
+  await s.file('fail', '(429) synthetic-secret-1');
+  for (let index = 0; index < 3; index++) note(await s.run());
+  note((await s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(exec().keys)], context)).stderr);
+  note(await s.history());
+  note(s.h.inspection.logEntries);
+  for (const key of await s.bb.storage.kv.list()) note([key, await s.bb.storage.kv.get(key)]);
+  note(await (await s.machines.get('machine-a')).experimental_call('cacheStatus', {projectId: project}));
+  for (const expected of ['project-budget-exceeded', 'op-rate-limited', 'upstream-calls', '<concealed>', '"warn"'])
+    assert(texts.some(text => text.includes(expected)), expected);
+  for (const text of texts) assert.doesNotMatch(text, secretText);
+  // Between server and machine only the token travels, in the call that needs it.
+  for (const call of s.h.inspection.experimental_hostRpcCalls) assert(!JSON.stringify(call.input).includes('synthetic-secret'));
+});

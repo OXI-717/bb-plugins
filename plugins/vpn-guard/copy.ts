@@ -1,3 +1,4 @@
+import type {AutomationRefusal} from './automation-contract.js';
 export type Language = 'ru' | 'en';
 export const copy = {
   ru: {
@@ -52,7 +53,42 @@ export const copy = {
   },
 } as const;
 
+const controllerProblems:Record<Language,Record<AutomationRefusal['code']|'timeout'|'unavailable',string>>={
+  ru:{
+    timeout:'Контроллер не успел закончить за отведённое время. Следующая попытка начнётся автоматически.',
+    unavailable:'Контроллер не дал понятного ответа. Следующая попытка начнётся автоматически.',
+    snapshot_changed:'Расписания изменились во время восстановления. Следующая попытка возьмёт свежий список.',
+    hold_active:'Действует другая пауза или блокировка. Снимите её, чтобы возобновить расписания.',
+    recovery_incomplete:'Возобновлены ещё не все расписания. Следующая попытка начнётся автоматически.',
+    identity_unconfirmed:'Контроллер не подтвердил, что управляет этим сервером BB. Проверьте его подключение.',
+    busy:'Контроллер занят другой командой. Следующая попытка начнётся автоматически.',
+    preflight_blocked:'Проверка сети на машине контроллера не пройдена. Проверьте там VPN.',
+    journal_invalid:'Журнал пауз на машине контроллера повреждён. Нужна ручная проверка.',
+    other:'Контроллер отказался выполнить действие. Проверьте его состояние на его машине.',
+  },
+  en:{
+    timeout:'The controller did not finish in time. The next attempt starts automatically.',
+    unavailable:'The controller gave no usable answer. The next attempt starts automatically.',
+    snapshot_changed:'Schedules changed during recovery. The next attempt uses a fresh list.',
+    hold_active:'Another pause or lock is active. Release it to resume the schedules.',
+    recovery_incomplete:'Some schedules are not resumed yet. The next attempt starts automatically.',
+    identity_unconfirmed:'The controller could not confirm that it manages this BB server. Check its connection.',
+    busy:'The controller is busy with another command. The next attempt starts automatically.',
+    preflight_blocked:'The network check on the controller machine failed. Check the VPN there.',
+    journal_invalid:'The pause journal on the controller machine is damaged and needs a manual review.',
+    other:'The controller refused the action. Check its state on its machine.',
+  },
+};
+function controllerProblem(message:string,language:Language):string|undefined {
+  const problems:Partial<Record<string,string>>=controllerProblems[language];
+  if(message.includes('Automation controller timed out'))return problems.timeout;
+  if(message.includes('Automation controller unavailable'))return problems.unavailable;
+  const refusal=/Automation controller refused .*\bcode=([a-z_]+)/.exec(message);
+  return refusal?problems[refusal[1]!]:undefined;
+}
 export function readableError(message:string,language:Language):string {
+  const problem=controllerProblem(message,language);
+  if(problem)return problem;
   const fallback=language==='ru'?'Не удалось выполнить действие. Проверьте подробности ошибки.':'Action failed. Check the error details.';
   if(language==='en') return fallback;
   const translations:[string,string][]=[
