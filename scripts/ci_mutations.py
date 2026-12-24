@@ -125,7 +125,7 @@ MUTATIONS = (
              'test_ci_plan.PlanTests.test_unknown_shared_and_workflow_changes_fail_closed'),
     Mutation('portable Pool hub changes require a Mac', PLANNER,
              "'usage-error', 'hub'}", "'usage-error'}",
-             'test_ci_plan.PlanTests.test_portable_pool_server_change_runs_linux_rehearsal_and_keeps_mac_context'),
+             'test_ci_plan.PlanTests.test_portable_pool_server_change_runs_linux_and_keeps_mac_context'),
     Mutation('unselected checks allocate a Mac anyway', WORKFLOW,
              "runs-on: ${{ matrix.run && matrix.os || 'ubuntu-latest' }}",
              'runs-on: ${{ matrix.os }}',
