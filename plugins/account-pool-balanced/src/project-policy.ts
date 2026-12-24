@@ -21,7 +21,11 @@ export function projectTier(account: ProjectAccount, projectId: string | null): 
   // Project access is evaluated first and a plain drain flag cannot widen it.
   return (rule ? 0 : 3) + (account.drainOnce ? 0 : projectRole(account, projectId) === "reserve" ? 2 : 1);
 }
+/** The account's own rules admit the project, with or without the temporary admission. */
+export function admittedByRules(account: ProjectAccount, projectId: string | null): boolean {
+  return projectTier({ ...account, drainAllProjects: false }, projectId) !== null;
+}
 /** Only the temporary admission lets this project in, so nothing durable may be built on it. */
 export function admittedByDrainOnly(account: ProjectAccount, projectId: string | null): boolean {
-  return drainsAllProjects(account) && projectTier({ ...account, drainAllProjects: false }, projectId) === null;
+  return drainsAllProjects(account) && !admittedByRules(account, projectId);
 }

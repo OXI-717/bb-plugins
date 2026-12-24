@@ -57,6 +57,7 @@ const HELP = [
   "  bb pool egress configure <profile-json>",
   "  bb pool egress bind <account-id> <profile-id> <version>",
   "  bb pool egress unbind <account-id>",
+  "  bb pool egress <retire|restore> <profile-id> <version>",
   "  bb pool account add --provider claude --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider codex --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]",
@@ -243,7 +244,7 @@ function formatStatus(status: PoolStatusReport): string {
     `In flight: ${status.inFlight}`,
     ...(status.uncertainNativeLeases ?? []).map(lease =>
       `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s.${lease.reason ? ` Kept: ${NATIVE_KEPT_REASON_TEXT[lease.reason]} (${lease.reason}).` : ''} Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
-    ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes`]:[]),
+    ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes${status.routeTracking.archived?`; ${status.routeTracking.archived}/${status.routeTracking.maxArchived} archived`:''}`]:[]),
     ...(status.historyCapacity?[`History: ${status.historyCapacity.rows}/${status.historyCapacity.maxRows} rows; byte limit ${status.historyCapacity.maxBytes}`]:[]),
     "",
     "Machine tokens:",
@@ -428,7 +429,7 @@ export function registerPoolCli(
     summary:
       "Manage Claude, Codex, and Grok accounts and inspect the Account Pooler hub",
     commands: [
-      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind>"},
+      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore>"},
       {
         name: "account-add",
         summary:
@@ -565,6 +566,12 @@ export function registerPoolCli(
           if(argv[1]==='display-name'&&argv.length===5){
             await egress.setDisplayName({id:argv[2]!,version:Number(argv[3])},argv[4]!);
             return {exitCode:0,stdout:'Egress profile display name saved.\n'};
+          }
+          if((argv[1]==='retire'||argv[1]==='restore')&&argv.length===4){
+            const retire=argv[1]==='retire',{retiredDamaged}=egress;
+            await egress.setRetired({id:argv[2]!,version:Number(argv[3])},retire);
+            return {exitCode:0,stdout:(retire?'Egress profile hidden from new assignments; current bindings and existing sessions keep it.\n':'Egress profile can be assigned again.\n')+
+              (retiredDamaged?'The damaged list was replaced. Every other version stays hidden until you restore it.\n':'')};
           }
           if(argv[1]==='configure'&&argv.length===3)await egress.configure(JSON.parse(argv[2]!));
           else if(argv[1]==='bind'&&argv.length===5)await egress.bind(argv[2]!,{id:argv[3]!,version:Number(argv[4])});

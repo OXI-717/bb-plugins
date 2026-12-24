@@ -7,6 +7,7 @@ import { Pool, ProxyAgent, type Dispatcher } from 'undici';
 import { describeTransportError } from './transport-diagnostics.js';
 import { egressDiagnostic, type EgressDiagnostic, type EgressPhase, type EgressReason } from './egress-diagnostics.js';
 import type { PoolKvStorage } from './core-storage.js';
+import { conversationScope, type EgressDecisions, type RouteDecision, type ArchivedDecision } from './egress-decisions.js';
 import { keepEncoding, type KeepEncodingInit } from './upstream-transport.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
@@ -40,6 +41,9 @@ export const registerProxyInputSchema = z.object({
 }).strict();
 export type EgressProfile = z.infer<typeof egressProfileSchema>;
 const refSchema = z.object({id, version:z.number().int().positive()}).strict();
+type ProfileRef = z.infer<typeof refSchema>;
+const refKey = (ref: ProfileRef) => `${ref.id}:${ref.version}`;
+const refKeySchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}:[1-9]\d*$/);
 export const egressStateSchema = z.object({schema:z.literal(1),profiles:z.array(egressProfileSchema).max(128),
   bindings:z.record(z.string().uuid(),refSchema),
   pins:z.record(z.string().max(2048),z.object({accountId:z.string().uuid(),ref:refSchema}).strict()).default({}),
@@ -49,9 +53,18 @@ export const egressStateSchema = z.object({schema:z.literal(1),profiles:z.array(
   assignmentBlocked:z.boolean().default(false),
 }).strict();
 const displayNameSchema = z.string().trim().min(1).max(120);
-const displayNamesSchema = z.record(z.string().regex(/^[a-zA-Z0-9_-]{1,80}:[1-9]\d*$/), displayNameSchema);
+const displayNamesSchema = z.record(refKeySchema, displayNameSchema);
 const displayNamesKey = 'account-egress-display-names-v1';
-export const egressDisplayStateSchema = egressStateSchema.extend({displayNames: displayNamesSchema.optional()});
+const retiredSchema = z.array(refKeySchema).max(128);
+const retiredKey = 'account-egress-retired-v1';
+export const egressDisplayStateSchema = egressStateSchema.extend({
+  displayNames: displayNamesSchema.optional(),
+  /** Decisions kept in the plugin database: their number and how many conversations hold each profile. */
+  archived: z.object({decisions: z.number().int().positive(), pins: z.record(refKeySchema, z.number().int().positive())}).strict().optional(),
+  retired: retiredSchema.optional(),
+  /** The saved list cannot be read, so every version counts as retired. */
+  retiredDamaged: z.literal(true).optional(),
+});
 export const ROUTE_RETENTION_MS=30*86400000;
 const MAX_REGISTRY_BYTES=240*1024; // Reserve space below the SDK's 256 KiB value bound.
 const registryBytes=(state:unknown)=>Buffer.byteLength(JSON.stringify(state),'utf8');
@@ -61,6 +74,9 @@ const decisionCount=(state:Registry)=>Object.keys(state.pins).length+
 const COMPACT_AT=192*1024;
 const MAX_EXPANDED_BYTES=1024*1024;
 const MAX_DECISIONS=4096;
+const MAX_KEY_LENGTH=2048, MAX_ACCOUNTS=128; // Bounds of the stored maps above.
+// Cold decisions leave the record well before it reaches a hard limit.
+const ARCHIVE_AT=7/8, ARCHIVE_TO=1/2;
 const MAP_PREFIX='z1:';
 
 function pack(map:object) {
@@ -109,6 +125,9 @@ function decodeRegistry(value:unknown):Registry {
     throw Error('Invalid egress registry.');
   }
 }
+/** How close the record is to its nearest hard limit. */
+const fill=(state:Registry)=>Math.max(decisionCount(state)/MAX_DECISIONS,
+  registryBytes(encodeRegistry(state))/MAX_REGISTRY_BYTES,registryBytes(state)/MAX_EXPANDED_BYTES);
 function requireRegistrySpace(state:Registry){
   if(registryBytes(encodeRegistry(state))>MAX_REGISTRY_BYTES)throw Error('Egress registry byte capacity reached.');
 }
@@ -190,6 +209,17 @@ export interface AccountRoute {
   prepareScope?():Promise<void>;
 }
 
+/** Durable storage behind the KV record. Without it the record keeps its hard limits. */
+export interface RouteHistory {
+  decisions:EgressDecisions;
+  /** Reads the accounts once. The check refuses a home that was admitted only temporarily. */
+  homes():Promise<(key:string,accountId:string)=>boolean>;
+  /** Whether BB confirms that a deleted thread is gone; null when it cannot tell. */
+  threadGone(key:string):Promise<boolean|null>;
+  onFailure?(error:unknown):void;
+}
+const CAPACITY_REACHED='Egress tracking capacity reached; new assignments require a coordinated drain/reset.';
+
 /** Server-owned selection, never read from client headers or model names. */
 export class AccountEgress {
   private state:z.infer<typeof egressStateSchema> = {schema:1,profiles:[],bindings:{},pins:{},unassigned:{},assignmentBlocked:false};
@@ -198,15 +228,18 @@ export class AccountEgress {
   private readonly freshAgents = new Set<ProxyAgent>();
   private readonly sessions = new Map<string,{accountId:string;route:AccountRoute}>();
   private readonly lastSeen=new Map<string,number>();
-  private expiryCursor=0;
+  /** Conversations served while no decision could be saved, with the exit that each one used first. */
+  private readonly unsaved=new Map<string,{accountId:string;ref?:ProfileRef}>();
+  /** Null while the saved list is damaged. */
+  private retired:ReadonlySet<string>|null=new Set();
+  private expiryCursor='';
   private lastCleanup=Number.NEGATIVE_INFINITY;
   private mutation:Promise<unknown> = Promise.resolve();
   private readonly scopeAcceptances:HttpScopeAcceptances;
   constructor(private readonly kv:PoolKvStorage,private readonly hostId:()=>Promise<string>,
     private readonly accountExists:(id:string)=>Promise<boolean>,private readonly proxySecrets?:ProxySecrets,
     private readonly now:()=>number=Date.now,enforcement?:HttpScopeEnforcementSource,
-    private readonly observedAt:(key:string)=>number|null=()=>null,
-    private readonly endedAt:(key:string)=>Promise<number|null>=async()=>null){
+    private readonly history?:RouteHistory){
       this.scopeAcceptances=new HttpScopeAcceptances(kv,now,enforcement);
     }
   private async persist(next:Registry, encoded=encodeRegistry(next)){
@@ -219,29 +252,24 @@ export class AccountEgress {
     const displayNames = await this.kv.get(displayNamesKey);
     const parsedNames = displayNamesSchema.safeParse(displayNames);
     if (parsedNames.success) this.displayNames = parsedNames.data;
+    const retired = await this.kv.get(retiredKey), list = retiredSchema.safeParse(retired);
+    if (retired !== undefined) this.retired = list.success ? new Set(list.data) : null;
     await this.scopeAcceptances.initialize();
     await this.cleanup(stored!==undefined && typeof (stored as Registry).pins!=='string');
   }
-  capacity(){return {decisions:decisionCount(this.state),maxDecisions:MAX_DECISIONS,bytes:registryBytes(encodeRegistry(this.state)),maxBytes:MAX_REGISTRY_BYTES,retentionMs:ROUTE_RETENTION_MS,trackedKeys:this.lastSeen.size,cachedRoutes:this.sessions.size};}
+  capacity(){
+    let archived:{archived?:number;maxArchived?:number}={};
+    try{
+      const {decisions}=this.history??{},count=decisions?.count();
+      if(count)archived={archived:count,maxArchived:decisions!.capacity};
+    }catch{/* The status stays readable when this storage is not. */}
+    return {decisions:decisionCount(this.state),maxDecisions:MAX_DECISIONS,bytes:registryBytes(encodeRegistry(this.state)),maxBytes:MAX_REGISTRY_BYTES,retentionMs:ROUTE_RETENTION_MS,trackedKeys:this.lastSeen.size,cachedRoutes:this.sessions.size,...archived};
+  }
   cleanup(legacy=false){return this.update(async()=>{
     const now=this.now();if(now-this.lastCleanup<3600000)return;
-    const next=structuredClone(this.state),known=new Map<string,boolean>();
+    const next=structuredClone(this.state),known=new Map<string,boolean>(),{history}=this;
     const exists=async(id:string)=>{if(!known.has(id))known.set(id,await this.accountExists(id));return known.get(id)!;};
-    const keys=[...new Set([...Object.keys(next.pins),...Object.keys(next.unassigned)])];
-    // Bound lifecycle lookups per sweep, rotating through large registries.
-    const candidates=new Set([...keys,...keys].slice(this.expiryCursor,this.expiryCursor+16));
-    this.expiryCursor=(this.expiryCursor+16)%Math.max(1,keys.length);
-    for(const key of keys){
-      const observed=this.observedAt(key);
-      const last=Math.max(this.lastSeen.get(key)??observed??now,observed??0);
-      this.lastSeen.set(key,last);
-      // Last use alone says nothing about whether an archived thread can resume.
-      if(candidates.has(key) && observed!==null && now-last>ROUTE_RETENTION_MS){
-        const ended=await this.endedAt(key);
-        if(ended!==null && ended>0 && now-ended>ROUTE_RETENTION_MS && this.lastSeen.get(key)===last){
-          delete next.pins[key];delete next.unassigned[key];continue;
-        }
-      }
+    for(const key of new Set([...Object.keys(next.pins),...Object.keys(next.unassigned)])){
       const pin=next.pins[key];
       if(pin&&!await exists(pin.accountId)){delete next.pins[key];this.sessions.delete(key);}
       if(next.unassigned[key]){
@@ -253,14 +281,20 @@ export class AccountEgress {
     const migrated=legacy && encoded!==next;
     const bytes=registryBytes(encoded), count=decisionCount(next);
     if(count>=MAX_DECISIONS || bytes>=MAX_REGISTRY_BYTES)next.assignmentBlocked=true;
-    else if((migrated || count<decisionCount(this.state)) && bytes+16384<MAX_REGISTRY_BYTES &&
-      registryBytes(next)+16384<MAX_EXPANDED_BYTES && Object.values(next.unassigned).every(ids=>ids.length<128)){
+    else if(!history && (migrated || count<decisionCount(this.state)) && bytes+16384<MAX_REGISTRY_BYTES &&
+      registryBytes(next)+16384<MAX_EXPANDED_BYTES && Object.values(next.unassigned).every(ids=>ids.length<MAX_ACCOUNTS)){
       next.assignmentBlocked=false;
     }
     if(migrated || JSON.stringify(next)!==JSON.stringify(this.state))await this.persist(next);
-    for(const key of this.lastSeen.keys())if(!next.pins[key]&&!next.unassigned[key]){this.lastSeen.delete(key);this.sessions.delete(key);}
-    for(const key of this.sessions.keys())if(!next.pins[key]&&!next.unassigned[key])this.sessions.delete(key);
     this.lastCleanup=now;
+    // Requests are served from the record as it is when durable storage is not available.
+    if(history)try{
+      for(const id of history.decisions.accounts())if(!await exists(id))history.decisions.removeAccount(id);
+      const settled=await this.settle(this.state);
+      if(settled!==this.state)await this.persist(settled);
+    }catch(error){history.onFailure?.(error);}
+    const {pins,unassigned}=this.state;
+    for(const seen of [this.lastSeen,this.sessions])for(const key of seen.keys())if(!pins[key]&&!unassigned[key])seen.delete(key);
   });}
   snapshot(){return structuredClone(this.state);}
 
@@ -274,7 +308,12 @@ export class AccountEgress {
     return profile?.hostIds.includes(host) ? JSON.stringify([ref.id, ref.version]) : null;
   }
   displaySnapshot() {
-    return {...this.snapshot(), displayNames: {...this.displayNames}};
+    const {decisions} = this.history ?? {}, archived = decisions?.count(), retired = this.retiredVersions();
+    return {
+      ...this.snapshot(), displayNames: {...this.displayNames},
+      ...(archived ? {archived: {decisions: archived, pins: decisions!.profiles()}} : {}),
+      ...(retired.size ? {retired: [...retired]} : {}), ...(this.retiredDamaged ? {retiredDamaged: true as const} : {}),
+    };
   }
   setDisplayName(ref: z.input<typeof refSchema>, name: string) {
     return this.update(async () => {
@@ -287,6 +326,20 @@ export class AccountEgress {
       this.displayNames = next;
     });
   }
+  get retiredDamaged(): boolean { return this.retired === null; }
+  /** A damaged list could have named any version, so all of them stay hidden until the operator restores one. */
+  private retiredVersions(): ReadonlySet<string> { return this.retired ?? new Set(this.state.profiles.map(refKey)); }
+  /** Hide a version from new assignments. Its history, saved exits and current bindings stay as they are. */
+  setRetired(ref: z.input<typeof refSchema>, retired: boolean) {
+    return this.update(async () => {
+      const key = refKey(refSchema.parse(ref));
+      if (!this.state.profiles.some(profile => refKey(profile) === key)) throw new Error('Egress profile not found.');
+      const next = new Set(this.retiredVersions());
+      if (retired) next.add(key); else next.delete(key);
+      await this.kv.set(retiredKey, retiredSchema.parse([...next]));
+      this.retired = next;
+    });
+  }
   async acceptScope(value:unknown){
     const input=httpScopeAcceptInputSchema.parse(value);
     const profile=this.state.profiles.find(p=>p.id===input.profile.id&&p.version===input.profile.version);
@@ -296,14 +349,22 @@ export class AccountEgress {
     return this.scopeAcceptances.accept(input);
   }
   revokeScope(value:unknown){return this.scopeAcceptances.revoke(value);}
+  /** The record is newer than an archived copy of the same conversation. */
+  private decision(key:string):RouteDecision{
+    const pin=this.state.pins[key],unassigned=this.state.unassigned[key];
+    if(pin||unassigned)return {pin,unassigned};
+    try{return this.history?.decisions.get(key)??{};}
+    // The conversation may have a saved exit. Refuse it rather than guess another.
+    catch(cause){throw new EgressUnavailable('registry_unavailable',{phase:'acquire',cause});}
+  }
   /** Saved home preference; eligibility is checked by the selector. */
-  pinnedAccount(sessionKey:string):string|null{return this.state.pins[sessionKey]?.accountId??null;}
+  pinnedAccount(sessionKey:string):string|null{return this.decision(sessionKey).pin?.accountId??null;}
   /** Follow the conversation's saved exit, even after a home rebind. */
   quotaRouteMatches(key:string, home:string, target:string, acquired?:AccountRoute):boolean {
-    const pin = this.state.pins[key];
+    const {pin, unassigned} = this.decision(key);
     const binding = this.state.bindings[target];
     if (!pin) {
-      return !!this.state.unassigned[key]?.includes(home) && !this.state.bindings[home] && !binding &&
+      return !!unassigned?.includes(home) && !this.state.bindings[home] && !binding &&
         (!acquired || (!acquired.assigned && acquired.profile === null));
     }
     return pin.accountId === home && binding?.id === pin.ref.id && binding.version === pin.ref.version &&
@@ -313,7 +374,7 @@ export class AccountEgress {
   /** Placement preference only: keep eligible home accounts despite load. */
   compatible(accountId:string,sessionKey:string|null):boolean{
     if(!sessionKey)return true;
-    const pinned=this.sessions.get(sessionKey)?.accountId??this.state.pins[sessionKey]?.accountId;
+    const pinned=this.sessions.get(sessionKey)?.accountId??this.decision(sessionKey).pin?.accountId;
     if(pinned!==undefined)return pinned===accountId;
     return true;
   }
@@ -325,12 +386,132 @@ export class AccountEgress {
   private update<T>(change:()=>Promise<T>){
     const next=this.mutation.then(change);this.mutation=next.then(()=>undefined,()=>undefined);return next;
   }
+  /** Move cold decisions to durable storage once the record nears a hard limit. The caller saves the smaller record. */
+  private relieve(state:Registry):Registry{
+    const {history}=this;
+    if(!history||fill(state)<ARCHIVE_AT)return state;
+    const observed=new Map(history.decisions.observations().map(row=>[row.key,row.lastUsedAt]));
+    const age=(key:string)=>Math.max(this.lastSeen.get(key)??0,observed.get(key)??0);
+    const coldest=(map:object)=>Object.keys(map).sort((a,b)=>age(a)-age(b));
+    // An older version reads only the record, so saved exits leave it last.
+    const queue=[...coldest(state.unassigned).filter(key=>!state.pins[key]),...coldest(state.pins)];
+    const moved:ArchivedDecision[]=[];
+    let next=state,room=history.decisions.capacity-history.decisions.count();
+    while(queue.length&&room>0&&fill(next)>ARCHIVE_TO){
+      const pins={...next.pins},unassigned={...next.unassigned};
+      for(const key of queue.splice(0,Math.ceil(queue.length/4))){
+        const decision={pin:pins[key],unassigned:unassigned[key]};
+        room-=(decision.pin?1:0)+(decision.unassigned?.length??0);
+        if(room<0)break;
+        moved.push({key,decision,lastUsedAt:age(key)||this.now()});
+        delete pins[key];delete unassigned[key];
+      }
+      next={...next,pins,unassigned};
+    }
+    history.decisions.save(moved);
+    for(const {key} of moved){this.sessions.delete(key);this.lastSeen.delete(key);}
+    return next;
+  }
+  /** The record may still have room of its own when durable storage refuses. */
+  private relieved(state:Registry):Registry{
+    try{return this.relieve(state);}catch(error){this.history?.onFailure?.(error);return state;}
+  }
+  /** Conversations the pool served without saving a decision, each with the exit it used. */
+  private async unrecorded(state:Registry,accountId?:string):Promise<ArchivedDecision[]>{
+    const {decisions}=this.history!,mayKeepHome=await this.history!.homes();
+    const found=new Map<string,ArchivedDecision>();
+    const add=(key:string,id:string,ref:ProfileRef|undefined,lastUsedAt:number)=>{
+      if(accountId!==undefined&&id!==accountId||found.has(key)||state.pins[key]||state.unassigned[key]||
+        !mayKeepHome(key,id)||decisions.get(key))return;
+      found.set(key,{key,decision:ref?{pin:{accountId:id,ref}}:{unassigned:[id]},lastUsedAt});
+    };
+    for(const [key,{accountId:id,ref}] of this.unsaved)add(key,id,ref,this.now());
+    for(const {key,accountId:id,lastUsedAt} of decisions.observations(accountId)){
+      // A session inside a thread is observed too, but only its thread has a decision. After a block
+      // the two kinds of session cannot be told apart, so both are saved.
+      if(state.assignmentBlocked||conversationScope(key)?.threadId)add(key,id,state.bindings[id],lastUsedAt);
+    }
+    return [...found.values()];
+  }
+  /**
+   * Make room in the record. After a block, save every conversation that was served without a decision;
+   * before a binding change, those of its account. Throws without changing the record.
+   */
+  private async settle(state:Registry,accountId?:string):Promise<Registry>{
+    const {history}=this;if(!history)return state;
+    const next=this.relieve(state);
+    if(!next.assignmentBlocked&&accountId===undefined)return next;
+    history.decisions.save(await this.unrecorded(next,next.assignmentBlocked?undefined:accountId));
+    if(!next.assignmentBlocked||fill(next)>=1)return next;
+    this.unsaved.clear();
+    return {...next,assignmentBlocked:false};
+  }
+  /** A conversation without a saved decision follows its account, so a new binding must not come first. */
+  private async beforeRebind(accountId:string,unbinding=false):Promise<Registry>{
+    let state=this.state;
+    try{state=await this.settle(state,accountId);}
+    catch(error){
+      this.history?.onFailure?.(error);
+      if(!unbinding||!await this.unrecorded(state,accountId).then(rows=>rows.length===0,()=>false))throw Error(CAPACITY_REACHED);
+    }
+    if(state.assignmentBlocked&&!unbinding)throw Error(CAPACITY_REACHED);
+    return state;
+  }
+  /** Save a new decision. When that is impossible, keep serving but stop new bindings. */
+  private async record(key:string,accountId:string,ref?:ProfileRef){
+    const {history}=this,prior=this.decision(key);
+    if(prior.pin||prior.unassigned&&(ref||prior.unassigned.includes(accountId)||prior.unassigned.length>=MAX_ACCOUNTS))return;
+    const pin=ref&&{accountId,ref},unassigned=[...prior.unassigned??[],accountId];
+    if(history&&(key.length>MAX_KEY_LENGTH||prior.unassigned&&!this.state.unassigned[key])){
+      try{history.decisions.save([{key,decision:pin?{pin}:{unassigned},lastUsedAt:this.now()}]);return;}
+      catch(error){history.onFailure?.(error);}
+    }else if(!this.state.assignmentBlocked&&key.length<=MAX_KEY_LENGTH){
+      this.lastSeen.set(key,this.now());
+      const next=this.relieved(pin?{...this.state,pins:{...this.state.pins,[key]:pin}}
+        :{...this.state,unassigned:{...this.state.unassigned,[key]:unassigned}});
+      const count=decisionCount(next);
+      if(count===MAX_DECISIONS)next.assignmentBlocked=true;
+      const encoded=encodeRegistry(next);
+      if(count<=MAX_DECISIONS&&registryBytes(encoded)<=MAX_REGISTRY_BYTES){await this.persist(next,encoded);return;}
+    }
+    if(history&&!this.unsaved.has(key)&&this.unsaved.size<MAX_DECISIONS)this.unsaved.set(key,{accountId,ref});
+    // Preserve ordinary service. Stop new bindings before forgetting a route, rather than evicting a warm decision.
+    if(!this.state.assignmentBlocked)await this.persist({...this.state,assignmentBlocked:true});
+  }
+  /** BB reported the thread deleted. Its decisions leave the record and stay readable until the retention ends. */
+  endThread(threadId:string,at:number){return this.update(async()=>{
+    const {history}=this;if(!history)return;
+    const pins={...this.state.pins},unassigned={...this.state.unassigned},moved:ArchivedDecision[]=[];
+    for(const key of new Set([...Object.keys(pins),...Object.keys(unassigned)])){
+      if(conversationScope(key)?.threadId!==threadId)continue;
+      moved.push({key,decision:{pin:pins[key],unassigned:unassigned[key]},lastUsedAt:this.lastSeen.get(key)??at});
+      delete pins[key];delete unassigned[key];
+    }
+    history.decisions.save(moved);
+    history.decisions.end(threadId,at);
+    if(moved.length)await this.persist({...this.state,pins,unassigned});
+  });}
+  /** Forget threads that were deleted before the retention period, once BB confirms that they are gone. */
+  async expire(signal?:AbortSignal,limit=64):Promise<void>{
+    const {history}=this;if(!history)return;
+    const before=this.now()-ROUTE_RETENTION_MS,keys=history.decisions.ended(before,this.expiryCursor,limit);
+    this.expiryCursor=keys.length<limit?'':keys.at(-1)!;
+    for(const key of keys){
+      if(signal?.aborted)return;
+      // BB is asked outside the mutation queue, so a slow answer delays no request.
+      const gone=await history.threadGone(key);
+      if(gone!==null)await this.update(async()=>{
+        if(gone)history.decisions.forget(key,before);else history.decisions.revive(key);
+      });
+    }
+  }
   configure(input:unknown){return this.update(async()=>{
     const profile=egressProfileSchema.parse(input);
     const old=this.state.profiles.find(p=>p.id===profile.id&&p.version===profile.version);
     if(old && JSON.stringify(old)!==JSON.stringify(profile))throw new Error('Egress versions are immutable.');
     if(old)return;
-    const next=egressStateSchema.parse({...this.state,profiles:[...this.state.profiles,profile]});
+    const state=this.relieved(this.state);
+    const next=egressStateSchema.parse({...state,profiles:[...state.profiles,profile]});
     requireRegistrySpace(next);
     await this.persist(next);
   });}
@@ -338,54 +519,62 @@ export class AccountEgress {
   async configureProxy(input:unknown){
     const parsed=accountProxyInputSchema.safeParse(input);
     if(!parsed.success)throw Error('Invalid account proxy settings.');
-    const {accountId,url}=parsed.data;
-    if(!await this.accountExists(accountId))throw Error('Account proxy unavailable.');
-    const ref = await this.saveProxy(parseProxyUrl(url));
-    await this.bind(accountId,ref);
-  }
-  registerProxy(input: z.input<typeof registerProxyInputSchema>) {
-    const {id, label, url} = registerProxyInputSchema.parse(input);
-    return this.saveProxy(parseProxyUrl(url), {id, label});
-  }
-  private async saveProxy(url: URL, named?: {id: string; label: string}) {
-    const hostId = await this.hostId();
-    const credentials = url.href;
-    url.username = '';
-    url.password = '';
-    return this.update(async () => {
-      if (!this.proxySecrets) throw new Error('Proxy credential storage is unavailable.');
-      const secretRef = randomUUID();
-      const ref = {id: named?.id ?? 'proxy-' + secretRef, version: 1};
-      const label = named?.label ?? ('Прокси ' + url.hostname).slice(0, 120);
-      const existing = this.state.profiles.find(profile => profile.id === ref.id && profile.version === ref.version);
-      if (existing) {
-        if (existing.transport === 'http-connect' && existing.endpoint === url.href &&
-            existing.label === label && existing.hostIds.length === 1 && existing.hostIds[0] === hostId &&
-            await this.proxySecrets.read(existing.secretRef) === credentials) return ref;
-        throw new Error('Egress versions are immutable.');
-      }
-      const profile = httpProfileSchema.parse({
-        ...ref, label, hostIds: [hostId], transport: 'http-connect',
-        endpoint: url.href, secretRef, failure: 'closed',
-      });
-      const next = egressStateSchema.parse({...this.state, profiles: [...this.state.profiles, profile]});
-      requireRegistrySpace(next);
-      await this.proxySecrets.write(secretRef, credentials);
-      await this.persist(next);
-      return ref;
+    const {accountId}=parsed.data,url=parseProxyUrl(parsed.data.url),hostId=await this.hostId();
+    return this.update(async()=>{
+      if(!await this.accountExists(accountId))throw Error('Account proxy unavailable.');
+      const ref=this.state.bindings[accountId];
+      const current=ref&&this.state.profiles.find(profile=>refKey(profile)===refKey(ref));
+      // The same address saved again keeps its profile.
+      if(current&&await this.sameProxy(current,url,hostId))return;
+      await this.saveProxy(await this.beforeRebind(accountId),url,hostId,{accountId});
     });
   }
-  bind(accountId:string,ref:z.infer<typeof refSchema>|null){return this.update(async()=>{
+  async registerProxy(input: z.input<typeof registerProxyInputSchema>) {
+    const {id, label, url: value} = registerProxyInputSchema.parse(input);
+    const url = parseProxyUrl(value), hostId = await this.hostId();
+    return this.update(async () => {
+      const existing = this.state.profiles.find(profile => profile.id === id && profile.version === 1);
+      if (!existing) return this.saveProxy(this.relieved(this.state), url, hostId, {id, label});
+      if (existing.label === label && await this.sameProxy(existing, url, hostId)) return {id, version: 1};
+      throw new Error('Egress versions are immutable.');
+    });
+  }
+  private async sameProxy(profile: EgressProfile, url: URL, hostId: string): Promise<boolean> {
+    return profile.transport === 'http-connect' && profile.hostIds.length === 1 && profile.hostIds[0] === hostId &&
+      await this.proxySecrets?.read(profile.secretRef).catch(() => null) === url.href;
+  }
+  /** One write saves the profile with its binding, so a refused change leaves neither a profile nor a credential. */
+  private async saveProxy(state: Registry, url: URL, hostId: string, use: {accountId: string} | {id: string; label: string}): Promise<ProfileRef> {
+    if (!this.proxySecrets) throw new Error('Proxy credential storage is unavailable.');
+    const secretRef = randomUUID(), endpoint = new URL(url);
+    endpoint.username = '';
+    endpoint.password = '';
+    const ref = {id: 'id' in use ? use.id : 'proxy-' + secretRef, version: 1};
+    const profile = httpProfileSchema.parse({
+      ...ref, label: 'id' in use ? use.label : ('Прокси ' + url.hostname).slice(0, 120), hostIds: [hostId],
+      transport: 'http-connect', endpoint: endpoint.href, secretRef, failure: 'closed',
+    });
+    const next = egressStateSchema.parse({...state, profiles: [...state.profiles, profile],
+      bindings: 'id' in use ? state.bindings : {...state.bindings, [use.accountId]: ref}});
+    requireRegistrySpace(next);
+    await this.proxySecrets.write(secretRef, url.href);
+    await this.persist(next);
+    return ref;
+  }
+  bind(accountId:string,ref:ProfileRef|null){return this.update(async()=>{
     z.string().uuid().parse(accountId);
     if(!await this.accountExists(accountId))throw Error('Account unavailable or its native transport is not supported.');
-    const bindings={...this.state.bindings};
+    const state=await this.beforeRebind(accountId,ref===null);
+    const bindings={...state.bindings};
     if(ref===null)delete bindings[accountId];else{
-      if(this.state.assignmentBlocked)throw Error('Egress tracking capacity reached; new assignments require a coordinated drain/reset.');
-      const parsed=refSchema.parse(ref);
-      if(!this.state.profiles.some(p=>p.id===parsed.id&&p.version===parsed.version))throw Error('Configure the egress version first.');
+      const parsed=refSchema.parse(ref),current=bindings[accountId];
+      if(!state.profiles.some(p=>p.id===parsed.id&&p.version===parsed.version))throw Error('Configure the egress version first.');
+      if(this.retiredVersions().has(refKey(parsed))&&(!current||refKey(current)!==refKey(parsed)))
+        throw Error((this.retiredDamaged?'The list of retired egress profiles is damaged, so every version counts as retired.'
+          :'This egress profile is retired.')+' Restore it before a new assignment.');
       bindings[accountId]=parsed;
     }
-    const next=egressStateSchema.parse({...this.state,bindings});
+    const next=egressStateSchema.parse({...state,bindings});
     // An old larger snapshot may still be safely reduced during rollback.
     if(ref!==null)requireRegistrySpace(next);
     await this.persist(next);
@@ -408,11 +597,14 @@ export class AccountEgress {
     const began=performance.now();
     const fail=(reason:EgressReason,phase:EgressPhase,detail:{cause?:unknown}={})=>
       new EgressUnavailable(reason,{phase,elapsedMs:performance.now()-began,...detail});
-    if(sessionKey&&(this.state.pins[sessionKey]||this.state.unassigned[sessionKey]))this.lastSeen.set(sessionKey,this.now());
+    if(sessionKey){
+      if(this.state.pins[sessionKey]||this.state.unassigned[sessionKey])this.lastSeen.set(sessionKey,this.now());
+      else try{this.history?.decisions.touch(sessionKey,this.now());}catch{/* An ended conversation is also checked with BB. */}
+    }
     await this.cleanup();
     const old=sessionKey?this.sessions.get(sessionKey):undefined;
     if(old?.accountId===accountId){if( old.route.profile && !old.route.profile.hostIds.includes(await this.hostId()))throw fail('host_mismatch','acquire');return old.route;}
-    const pin=sessionKey?this.state.pins[sessionKey]:undefined;
+    const pin=sessionKey?this.decision(sessionKey).pin:undefined;
     const ref=pin?.accountId===accountId?pin.ref:this.state.bindings[accountId];
     let route:AccountRoute={assigned:false,profile:null,fetch:()=>undefined};
     if(ref){
@@ -447,7 +639,7 @@ export class AccountEgress {
         };
         await assertHost();
         const assertSameProfile = () => {
-          const pin = sessionKey ? this.state.pins[sessionKey] : undefined;
+          const pin = sessionKey ? this.decision(sessionKey).pin : undefined;
           const current = pin?.accountId === accountId ? pin.ref : this.state.bindings[accountId];
           if (current?.id !== profile.id || current.version !== profile.version)
             throw new EgressUnavailable('binding_changed', { phase: 'dispatch' });
@@ -512,7 +704,7 @@ export class AccountEgress {
     }
     // Check both assigned and ordinary routes at replay dispatch, after any queue wait.
     route.assertCurrent = () => {
-      const home = sessionKey ? this.state.pins[sessionKey] : undefined;
+      const home = sessionKey ? this.decision(sessionKey).pin : undefined;
       const current = home?.accountId === accountId ? home.ref : this.state.bindings[accountId];
       if (current?.id !== ref?.id || current?.version !== ref?.version)
         throw new EgressUnavailable('binding_changed', { phase: 'dispatch' });
@@ -521,28 +713,13 @@ export class AccountEgress {
     // Providers outside central egress retain their policy even at capacity.
     if(sessionKey && (ref || await this.accountExists(accountId))){
       await this.update(async()=>{
-        const prior=this.state.pins[sessionKey];
-        if(prior)return;
-        const unassigned=this.state.unassigned[sessionKey]??[];
-        if(this.state.assignmentBlocked)return;
-        if(!prior && (ref ? this.state.unassigned[sessionKey]===undefined : !unassigned.includes(accountId))){
-          const next=ref
-            ? {...this.state,pins:{...this.state.pins,[sessionKey]:{accountId,ref}}}
-            : {...this.state,unassigned:{...this.state.unassigned,[sessionKey]:[...unassigned,accountId]}};
-          const count=decisionCount(next);
-          if(count===MAX_DECISIONS)next.assignmentBlocked=true;
-          const encoded=encodeRegistry(next);
-          if(count>MAX_DECISIONS || sessionKey.length>2048 || !ref && unassigned.length>=128 || registryBytes(encoded)>MAX_REGISTRY_BYTES){
-            if(ref)return;
-            // Preserve ordinary service. Stop new bindings before forgetting
-            // an unassigned route, rather than evicting a warm decision.
-            const blocked={...this.state,assignmentBlocked:true};
-            await this.persist(blocked);return;
-          }
-          await this.persist(next,encoded);
-        }
-        if(ref && this.state.pins[sessionKey]?.accountId===accountId)this.sessions.set(sessionKey,{accountId,route});
+        if(this.decision(sessionKey).pin)return;
+        await this.record(sessionKey,accountId,ref);
+        if(ref && this.decision(sessionKey).pin?.accountId===accountId)this.sessions.set(sessionKey,{accountId,route});
       });
+      // A parallel request may have saved this conversation's exit after the binding was read here.
+      const saved=this.decision(sessionKey).pin;
+      if(saved?.accountId===accountId&&(!ref||refKey(saved.ref)!==refKey(ref)))return this.acquire(accountId,sessionKey);
     }
     return route;
   }

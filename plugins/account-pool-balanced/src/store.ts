@@ -10,6 +10,7 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { PoolKvStorage } from "./core-storage.js";
 import { codexResetSignalsMigration } from "./codex-reset-signals.js";
+import { egressDecisionsMigration } from "./egress-decisions.js";
 import {
   accountMetadataSchema,
   weeklyBudgetSchema,
@@ -1504,4 +1505,5 @@ export const QUOTA_MIGRATIONS = [
   )`,
   codexResetSignalsMigration,
   clientUsageMigration,
+  egressDecisionsMigration,
 ];
