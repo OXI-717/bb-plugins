@@ -69,6 +69,8 @@ describe('the account of one managed thread',()=>{
   });
   it('bounds the list, drops an unreadable one and survives a failed write',async()=>{
     const kv=storage();
+    // Only accounts of the registry stay in the list.
+    await sessions(kv);
     kv.data.set(LIST,{entries:Array.from({length:NATIVE_THREAD_ACCOUNTS},(_,index)=>({...scope,threadId:`old-${index}`,accountId:EXECUTOR.accountId,at:1}))});
     const full=await sessions(kv);
     await full.acquire();

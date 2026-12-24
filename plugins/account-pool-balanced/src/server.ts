@@ -407,6 +407,7 @@ export function createAccountPoolPlugin(
     await dropRemovedQuota().catch(()=>bb.log.warn('Account Pooler: quota data of removed native accounts could not be cleared; it is retried at the next start.'));
     nativeSessions.onAccountRemoved=async accountId=>{
       bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-remove',accountId}));
+      await dropRemovedExits();
       await dropRemovedQuota();
     };
     nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
@@ -522,6 +523,9 @@ export function createAccountPoolPlugin(
     bb.onDispose(()=>nativeEgress.close());
     // Other providers keep working if this optional record is damaged; these accounts then have no exit and stop.
     await nativeEgress.initialize().catch(()=>bb.log.error('Account Pooler: the saved Antigravity exits cannot be read. Accounts that use them stay offline until an exit is chosen again.'));
+    const dropRemovedExits=()=>nativeEgress.dropRemoved().catch(()=>
+      bb.log.warn('Account Pooler: the exit of a removed native account could not be cleared; it is retried at the next start.'));
+    await dropRemovedExits();
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
     // for one it cannot find, and an archived or idle conversation may still resume.
     bb.events.on('thread.deleted',async({thread})=>{

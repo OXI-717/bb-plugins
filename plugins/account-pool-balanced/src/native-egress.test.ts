@@ -145,6 +145,30 @@ it('gives the port of a removed account to the next one', async () => {
   await vi.waitFor(async () => expect((await egress.view('account-two'))?.listening).toBe(true));
 });
 
+it('closes the address of a removed account at once, even when the record cannot be written', async () => {
+  const exit = await proxy('exit'), stored = new Map<string, unknown>();
+  let present = true, failing = false;
+  const account = {accountId: 'account-one', active: 0, queued: 0, uncertain: 0, executors: [{id: 'executor-one', hostId: 'host-one'}]};
+  const {egress, port} = await pool({target: async () => new URL(exit.url),
+    accounts: async () => ({accounts: present ? [account] : []}) as unknown as NativeAccounts}, {
+    get: (key: string) => stored.get(key), set: (key: string, value: unknown) => { if (failing) throw Error('disk full'); return stored.set(key, value); },
+  } as Map<string, unknown>);
+  await egress.set({accountId: 'account-one', ref: REF});
+  await listening(egress);
+  const tunnel = await connect(port, 'oauth2.googleapis.com'), closed = once(tunnel.socket, 'close');
+  await egress.dropRemoved();
+  expect((await egress.view('account-one'))?.listening).toBe(true);
+  present = false; failing = true;
+  await expect(egress.dropRemoved()).rejects.toThrow('disk full');
+  await closed;
+  const refused = net.connect(port, '127.0.0.1');
+  expect(await once(refused, 'error')).toMatchObject([{code: 'ECONNREFUSED'}]);
+  failing = false;
+  await egress.dropRemoved();
+  expect(egress.snapshot().routes).toEqual({});
+  expect(stored.get('native-egress-v1')).toMatchObject({routes: {}});
+});
+
 it('accepts only a local work gateway', async () => {
   const {egress} = await pool();
   for (const value of ['http://example.com:8080', 'https://127.0.0.1:8080', 'http://user:x@127.0.0.1:8080', 'http://127.0.0.1'])

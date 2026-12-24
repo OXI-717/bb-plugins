@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Button} from './ui/components/ui/button';
 import {selectableProfiles, type EgressSnapshot} from './account-egress-form';
+import {exitNames} from './account-labels';
 import type {NativeEgressRef, NativeEgressView, NativeSetEgressResult} from './src/native-egress-wire.js';
 
 export interface NativeExitAccess {
@@ -52,6 +53,7 @@ export function NativeExitForm({accountId, busy, access}: {accountId: string; bu
     return () => { live = false; clearInterval(timer); };
   }, [accountId, assigned]);
   const choices = selectableProfiles(profiles, view?.ref);
+  const names = exitNames(profiles?.profiles ?? [], profiles?.displayNames);
   const newest = view?.ref ? choices.get(view.ref.id) : undefined;
   const save = async (ref: NativeEgressRef | null) => {
     setPending(true); setError('');
@@ -73,7 +75,7 @@ export function NativeExitForm({accountId, busy, access}: {accountId: string; bu
         }}>
         <option value="">Не выбран</option>
         {Array.from(choices.values(), profile => <option key={profile.id} value={profile.id}>
-          {profiles?.displayNames?.[`${profile.id}:${profile.version}`] ?? profile.label}
+          {names.get(`${profile.id}:${profile.version}`)}
         </option>)}
       </select>
     </label>

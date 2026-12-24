@@ -5,7 +5,7 @@ import {NativeSessions,type NativeCaller} from './native-sessions.js';
 import {EXECUTOR,SECOND_EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
 
 // Synthetic identities only. No real host, account, thread or process is used.
-const STATE='native-agy-sessions-v1',SLOTS='native-agy-slots-v1';
+const STATE='native-agy-sessions-v1',SLOTS='native-agy-slots-v1',THREADS='native-agy-thread-accounts-v1',EXITS='native-egress-v1';
 const base={callerIds:['host-one','host-two'],catalogCallerIds:['host-one'],projectIds:['project-one'],autopilotAllowed:true};
 const old={...base,id:'old-one',accountId:'account-old',hostId:'host-one',label:'Old',enabled:false};
 const oldElsewhere={...old,id:'old-two',hostId:'host-two'};
@@ -167,6 +167,50 @@ describe('removing a native account',()=>{
   });
 });
 
+describe('threads that last used a removed account',()=>{
+  const scope=(threadId:string)=>({hostId:'host-one',projectId:'project-one',threadId});
+  const entry=(threadId:string,accountId:string)=>({...scope(threadId),accountId,at:500});
+  const entries=[entry('thread-one','account-old'),entry('thread-two','account-kept'),entry('thread-three','account-old')];
+  const remembering=async()=>{
+    const target=await fixture();
+    target.data.set(THREADS,{entries});
+    await target.restart();
+    return target;
+  };
+
+  it('are forgotten with the account, and other threads keep theirs',async()=>{
+    const target=await remembering();
+    expect(target.data.get(THREADS)).toEqual({entries});
+    expect(await target.sessions.threadAccount(scope('thread-one'))).not.toBeNull();
+    target.writes.length=0;
+    await target.sessions.removeAccount('account-old');
+    expect(target.data.get(THREADS)).toEqual({entries:[entries[1]]});
+    // The list never runs ahead of the registry.
+    expect(target.writes.indexOf(THREADS)).toBeGreaterThan(target.writes.indexOf(STATE));
+    expect(await target.sessions.threadAccount(scope('thread-one'))).toBeNull();
+    expect((await target.sessions.threadAccount(scope('thread-two')))?.view.account).toMatchObject({label:'Kept card'});
+  });
+
+  it('stay when the removal is refused or cannot be stored',async()=>{
+    const target=await remembering();
+    await expect(target.sessions.removeAccount('account-kept')).rejects.toThrow('native-account-enabled');
+    expect(target.data.get(THREADS)).toEqual({entries});
+    target.failing=STATE;
+    await expect(target.sessions.removeAccount('account-old')).rejects.toThrow('native-storage-unavailable');
+    expect(target.data.get(THREADS)).toEqual({entries});
+  });
+
+  it('are forgotten at the next start when the list could not be stored',async()=>{
+    const target=await remembering();
+    target.failing=THREADS;
+    await target.sessions.removeAccount('account-old');
+    expect(target.data.get(THREADS)).toEqual({entries});
+    target.failing=undefined;
+    await target.restart();
+    expect(target.data.get(THREADS)).toEqual({entries:[entries[1]]});
+  });
+});
+
 describe('quota data of a removed account',()=>{
   const now=1_800_000_000_000;
   const report=(accountId:string)=>({schema:'oxi/native-account-quota/1',accountId,executorId:accountId,hostId:'host-one',observedAt:now,
@@ -242,5 +286,18 @@ describe('bb pool native remove',()=>{
     const snapshot=JSON.parse((await target.runCli(['native','status','--json'])).stdout) as {executors:object[]};
     expect(snapshot.executors).toMatchObject([{id:'executor-two'}]);
     expect(target.logs().map(entry=>JSON.stringify(entry)).filter(line=>line.includes('account-remove'))).toHaveLength(1);
+  });
+
+  it('gives back the exit of the account, also one left by an earlier removal',async()=>{
+    // Nothing is assigned, so the test opens no port of the pool.
+    const route=(port:number)=>({ref:null,port});
+    const target=await startNativeOwnerPool([],{state:stateRecord({executors:[{...EXECUTOR,enabled:false},SECOND_EXECUTOR],
+      preferredExecutors:{},accountRouting:{},accountConcurrency:{},events:[]}),
+      exits:{schema:1,workGateway:null,routes:{'subscription-one':route(18460),'subscription-two':route(18461),'subscription-gone':route(18462)}}});
+    cleanups.push(()=>target.dispose());
+    const routes=async()=>Object.keys((await target.host.bb.storage.kv.get<{routes:object}>(EXITS))!.routes);
+    expect(await routes()).toEqual(['subscription-one','subscription-two']);
+    expect((await target.runCli(['native','remove','subscription-one','--confirmed'])).exitCode).toBe(0);
+    expect(await routes()).toEqual(['subscription-two']);
   });
 });

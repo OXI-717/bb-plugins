@@ -37,7 +37,7 @@ export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>un
   });
 }
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown}={}){
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown;exits?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
@@ -58,6 +58,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
   }) as typeof host.bb.rpc.register;
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
   if(stored.state!==undefined)await host.bb.storage.kv.set('native-agy-sessions-v1',stored.state as never);
+  if(stored.exits!==undefined)await host.bb.storage.kv.set('native-egress-v1',stored.exits as never);
   if(stored.quota!==undefined){
     const db=host.bb.storage.database();
     host.bb.storage.migrate(db,QUOTA_MIGRATIONS);

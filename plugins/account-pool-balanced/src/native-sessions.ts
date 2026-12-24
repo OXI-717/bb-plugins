@@ -286,6 +286,9 @@ export class NativeSessions {
       this.threadAccountsDirty=true;
     }
     this.remembered=new Set(admitted.map(l=>l.id));
+    // An account that left the registry is no longer anyone's last account.
+    const kept=this.threadAccounts.filter(entry=>this.state.executors.some(e=>e.accountId===entry.accountId));
+    if(kept.length!==this.threadAccounts.length){this.threadAccounts=kept;this.threadAccountsDirty=true;}
     if(!this.threadAccountsDirty)return;
     // Display only: a failed write is retried with the next one and never affects a lease.
     try{await this.storage.set(THREAD_ACCOUNTS_KEY,{entries:structuredClone(this.threadAccounts)});this.threadAccountsDirty=false;}

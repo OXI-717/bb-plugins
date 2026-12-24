@@ -65,8 +65,8 @@ client's own TLS through unread.
   `bb pool native work-gateway <http://127.0.0.1:port>`. Without it they are refused.
 - The exit cannot change while the account has active, queued or uncertain
   sessions, and no session starts while it changes. A change closes the remaining tunnels.
-- A port belongs to its account until the account leaves the registry. The next exit
-  change gives it back.
+- A port belongs to its account until the account leaves the registry. Removing the
+  account closes the address and gives the port back.
 - A plugin update frees the port for the new version, and open tunnels finish.
 - **Not selected** closes the address. Pooler then does not control the exit, and
   the launcher's own setting applies.
@@ -125,7 +125,8 @@ bb pool native remove subscription-one --confirmed
 
 The command removes all executors of the account and every stored setting that
 names it or them: host preferences, role, priority and label, the number of
-sessions, the priority reserve and the saved quota with its alerts. Lease events
+sessions, the priority reserve, the exit with its local address, the saved quota
+with its alerts, and the notes that threads last used this account. Lease events
 and audit trails stay as history. Other accounts keep their settings and are
 chosen as before; if the removed account had the only stored role or priority,
 one remaining account gets its default written down to keep that choice.

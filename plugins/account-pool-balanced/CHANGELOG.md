@@ -4,7 +4,7 @@
 
 - Google (Antigravity) accounts: choose the exit node in the account settings and add accounts with a button, like the other providers. An exit can be changed only while the account has no sessions, and there is no direct or second route if it fails. Accounts keep their current launch settings until someone picks an exit. See [Antigravity](docs/native-agy.md) (#539).
 - A lost reply no longer blocks the Antigravity model list and quota. A catalog session starts only when the launcher confirms it; an unconfirmed one lapses within 30 seconds. A session that is already stuck still needs one manual release (#545).
-- `bb pool native remove <account-id> --confirmed` removes a switched-off Antigravity account together with its executors, preferences, routing, session numbers, priority reserve and saved quota. It refuses and changes nothing when the account is unknown, has an enabled executor or holds a lease. History stays, and other accounts keep their settings. See [Removing an account](docs/native-agy.md#removing-an-account). (#544)
+- `bb pool native remove <account-id> --confirmed` removes a switched-off Antigravity account together with its executors, preferences, routing, session numbers, priority reserve, exit, saved quota and the notes about which threads used it last. It refuses and changes nothing when the account is unknown, has an enabled executor or holds a lease. History stays, and other accounts keep their settings. See [Removing an account](docs/native-agy.md#removing-an-account). (#544)
 
 ## 0.4.158
 

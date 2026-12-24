@@ -155,6 +155,15 @@ export class NativeEgress {
       });
     });
   }
+  /** Closes the address of every account that left the registry and gives its port back. */
+  dropRemoved(){return this.serial(async()=>{
+    const {accounts}=await this.deps.accounts();
+    const removed=Object.keys(this.state.routes).filter(id=>!accounts.some(item=>item.accountId===id));
+    if(!removed.length)return;
+    // The address closes even when the record cannot be written; the next start tries again.
+    for(const id of removed){this.connected.delete(id);await this.stop(id);}
+    await this.save({...this.state,routes:Object.fromEntries(Object.entries(this.state.routes).filter(([id])=>!removed.includes(id)))});
+  });}
   setWorkGateway(value:string|null){return this.serial(async()=>{
     await this.save({...this.state,workGateway:value===null?null:gatewaySchema.parse(value)});
     return {workGateway:this.state.workGateway};
