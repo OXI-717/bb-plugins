@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.157
+
+- The Antigravity section of the settings opens again when an account has no quota data yet. In 0.4.156 and earlier, one such account made BB reject the whole list with "is not a JSON value (undefined)".
+
 ## 0.4.156
 
 - Updating Pooler no longer needs a pause of the sessions. The old version stops at once, responses in progress arrive in full, and requests without a response get a 503 that Claude Code and Codex repeat. The update to this version still follows the old rules, later updates use the new ones. See [Updating Pooler](docs/updating.md).
