@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import * as sdk from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { catalogRunSchema } from "./catalog-types.js";
 import type { createCatalog } from "./catalog.js";
 
 type Catalog = ReturnType<typeof createCatalog>;
@@ -31,16 +32,73 @@ const overviewSchema = z.object({ automations: z.array(z.object({
   project: z.object({ id: z.string(), name: z.string() }),
 })) });
 const runsSchema = z.object({ runs: z.array(z.object({
-  id: z.string(),
-  status: z.enum(["queued", "running", "succeeded", "failed", "cancelled", "skipped", "unknown"]),
-  startedAt: z.number().nullable().optional(),
-  finishedAt: z.number().nullable().optional(),
-  exitCode: z.number().nullable().optional(),
+  id: catalogRunSchema.shape.id,
+  status: catalogRunSchema.shape.status,
+  startedAt: catalogRunSchema.shape.startedAt.optional(),
+  finishedAt: catalogRunSchema.shape.finishedAt.optional(),
+  exitCode: catalogRunSchema.shape.exitCode.optional(),
   skipReason: z.string().nullable().optional(),
   output: z.string().nullable().optional(),
-})) });
+}).refine(run => run.startedAt == null || run.finishedAt == null || run.finishedAt >= run.startedAt)) });
 
-export async function refreshBbCatalog(catalog: Catalog, command: Command, localBbServerUrl: string) {
+export const DEFAULT_REFRESH_CONCURRENCY = 4;
+const MAX_SNAPSHOT_RUNS = 5000;
+const HISTORY_UNAVAILABLE_NOTE = " Run history temporarily unavailable for this poll.";
+const DESCRIPTION_LIMIT = 2000;
+
+// The snapshot only has room for the clipped description during an outage.
+// Retain originals for those rows until the same catalog recovers.
+const clippedDescriptions = new WeakMap<Catalog, Map<string, string>>();
+
+function cleanDescription(description: string) {
+  while (description.endsWith(HISTORY_UNAVAILABLE_NOTE)) {
+    description = description.slice(0, -HISTORY_UNAVAILABLE_NOTE.length);
+  }
+  return description;
+}
+
+function withHistoryNote(description: string) {
+  const prefix = description.slice(0, DESCRIPTION_LIMIT - HISTORY_UNAVAILABLE_NOTE.length);
+  return prefix.replace(/[\uD800-\uDBFF]$/, "") + HISTORY_UNAVAILABLE_NOTE;
+}
+
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>) {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  async function consume() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, consume));
+  return results;
+}
+
+function budgetRuns<T>(runGroups: T[][], maxRuns = MAX_SNAPSHOT_RUNS): T[] {
+  if (!Number.isInteger(maxRuns)) throw new RangeError("maxRuns must be an integer");
+  if (maxRuns <= 0) return [];
+  let remaining = Math.min(maxRuns, MAX_SNAPSHOT_RUNS);
+  if (runGroups.reduce((total, group) => total + group.length, 0) <= remaining) return runGroups.flat();
+
+  // BB returns newest first. Allocate by rank, then emit in inventory order.
+  const kept = runGroups.map(() => 0);
+  for (let rank = 0; remaining > 0; rank++) {
+    for (const [index, group] of runGroups.entries()) {
+      if (rank >= group.length) continue;
+      kept[index]++;
+      if (--remaining === 0) break;
+    }
+  }
+  return runGroups.flatMap((group, index) => group.slice(0, kept[index]));
+}
+
+export async function refreshBbCatalog(
+  catalog: Catalog, command: Command, localBbServerUrl: string,
+  options: { concurrency?: number; maxRuns?: number } = {},
+) {
+  const { concurrency = DEFAULT_REFRESH_CONCURRENCY } = options;
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new RangeError("concurrency must be a positive integer");
   const current = catalog.list();
   const source = current.sources.find((item) => item.managedHere);
   if (!source) {
@@ -57,7 +115,14 @@ export async function refreshBbCatalog(catalog: Catalog, command: Command, local
   try {
     hosts = z.array(z.object({ id: z.string(), name: z.string() })).parse(await command("host", "list", "--all"));
   } catch { /* Host metadata is optional; task and run collection must continue. */ }
-  const tasks = await Promise.all(overview.automations.map(async ({ automation: item, project }) => {
+  const hostNames = new Map(hosts.map(host => [host.id, host.name]));
+  const previousTasks = new Map(current.tasks
+    .filter(task => task.sourceId === source.id && !task.missing)
+    .map(task => [task.id, task]));
+  const originals = clippedDescriptions.get(catalog);
+  const clipped = new Map<string, string>();
+  const entries = overview.automations;
+  const results = await mapWithConcurrency(entries, concurrency, async ({ automation: item, project }) => {
     let hostId = item.execution.environment?.hostId;
     if (item.execution.targetThreadId) {
       // A deleted/inaccessible target must not prevent refreshing other tasks.
@@ -67,12 +132,30 @@ export async function refreshBbCatalog(catalog: Catalog, command: Command, local
         hostId = target.environment?.hostId;
       } catch { /* Keep the host explicitly unknown; never reuse stale routing. */ }
     }
-    const executionHost = item.execution.mode === "script" ? hostname() : hosts.find(h => h.id === hostId)?.name ?? "Хост не определён";
-    const previous = current.tasks.find((task) => task.sourceId === source.id && task.id === item.id && !task.missing);
+    const targetHost = hostId === undefined ? undefined : hostNames.get(hostId);
+    const executionHost = item.execution.mode === "script" ? hostname() : targetHost ?? "Хост не определён";
+    const previous = previousTasks.get(item.id);
     const schedule = item.trigger.triggerType === "schedule"
       ? `${item.trigger.cron ?? ""} ${item.trigger.timezone ?? ""}`.trim()
       : item.trigger.runAt != null ? new Date(item.trigger.runAt).toISOString() : null;
-    return {
+    let description = cleanDescription(previous?.description ?? `Managed by BB. Project: ${project.name}.`);
+    const descriptionKey = JSON.stringify([source.id, item.id]);
+    const original = originals?.get(descriptionKey);
+    if (original && previous?.description === withHistoryNote(original)) description = original;
+
+    let history: "available" | "not-connected" = "available";
+    let runs: z.infer<typeof runsSchema>["runs"] = [];
+    try {
+      const response = await command("automation", "runs", item.id, "--project", project.id, "--limit", "100");
+      runs = runsSchema.parse(response).runs;
+    } catch {
+      history = "not-connected";
+      if (description.length + HISTORY_UNAVAILABLE_NOTE.length > DESCRIPTION_LIMIT) {
+        clipped.set(descriptionKey, description);
+      }
+      description = withHistoryNote(description);
+    }
+    const task = {
       id: item.id,
       name: item.name,
       host: executionHost,
@@ -96,17 +179,13 @@ export async function refreshBbCatalog(catalog: Catalog, command: Command, local
       scheduleKind: item.trigger.triggerType === "once" ? "once" as const : "recurring" as const,
       nextRunAt: item.nextRunAt ?? null,
       state: item.enabled ? "active" as const : "paused" as const,
-      description: previous?.description ?? `Managed by BB. Project: ${project.name}.`,
-      history: "available" as const,
+      description,
+      history,
       url: null,
     };
-  }));
-  const runGroups = await Promise.all(overview.automations.map(async ({ automation: item, project }) => {
-    const response = runsSchema.parse(await command("automation", "runs", item.id, "--project", project.id, "--limit", "100"));
-    const host = tasks.find((task) => task.id === item.id)!.host;
-    return response.runs.map((run) => ({
+    const taskRuns = runs.map((run) => ({
       taskId: item.id,
-      host,
+      host: executionHost,
       id: run.id,
       status: run.status,
       startedAt: run.startedAt ?? null,
@@ -115,13 +194,21 @@ export async function refreshBbCatalog(catalog: Catalog, command: Command, local
       summary: run.skipReason ? `Skipped: ${run.skipReason.slice(0, 2000)}` : null,
       hasOutput: Boolean(run.output),
     }));
-  }));
+    return { task, runs: taskRuns };
+  });
+  const failedHistory = results.filter(({ task }) => task.history === "not-connected").length;
+  if (entries.length > 0 && failedHistory === entries.length) {
+    throw new Error("Automation run history unavailable for all BB entries");
+  }
+  const tasks = results.map(result => result.task);
+  const runGroups = results.map(result => result.runs);
   catalog.publish({
     source: { id: source.id, name: source.name, staleAfterMs: source.staleAfterMs, bbServerUrl: localBbServerUrl },
     observedAt: Date.now(),
     error: null,
     tasks,
-    runs: runGroups.flat(),
+    runs: budgetRuns(runGroups, options.maxRuns),
   }, localBbServerUrl);
+  clippedDescriptions.set(catalog, clipped);
   return { refreshed: [source.id], deferred: current.sources.filter((item) => item.id !== source.id).map((item) => item.id) };
 }
