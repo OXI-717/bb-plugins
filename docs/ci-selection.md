@@ -7,7 +7,7 @@ table is available only through manual dispatch in GitHub Actions.
 
 | Plugin | Job | Platforms | Change triggers and additional coverage |
 |---|---|---|---|
-| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate manual workflow checks it on Mac. |
+| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. The hygiene job also tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate manual workflow checks it on Mac. |
 | `automation-catalog` | `check` | Linux and Mac | Catalog files select the package suite and Python collector tests. |
 | `vpn-guard` | `check` | Linux and Mac | Guard files select the package suite. Shared VPN evidence selects the full matrix. |
 | `oxi-projects` | `check` | Linux and Mac | Projects files select Node tests in `test/` and the separate Vitest UI and integration suite. Vitest excludes `test/`. Visual acceptance is separate. |
@@ -100,9 +100,9 @@ See the [preview runner](../scripts/ui-smoke/README.md) for local reproduction.
 | Push to `main` | Reuse the pull request run when possible. Otherwise select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
 | Plugin release tag | Reuse earlier runs when possible. Otherwise compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
 | Manual `CI` | Always run all CI jobs (including Chromium and WebKit browser checks, Cursor and Session Tree on Linux); partial dispatch is disallowed on protected contexts. |
-| `macOS compatibility (manual)` | Run all Mac package, upgrade and OP checks by default. Deselect `full` to compare the chosen commit with its first parent. |
+| `macOS compatibility (manual)` | Run all Mac package, host diagnostics and OP checks by default. Deselect `full` to compare the chosen commit with its first parent. |
 | `Cursor gateway on macOS` | Run the Mac gateway suite on manual request only. |
-| `Extended compatibility` | Run the Linux matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets every night, on manual request and on pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
+| `Extended compatibility` | Run the Linux matrix, Cursor, Auto Archive, OP, hygiene and secrets every night, on manual request and on pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
 
 Renames count as deletion and creation. Workflow, planner, shared and unknown
 repository paths select full coverage. Markdown outside `.github/` generally
@@ -112,11 +112,7 @@ full plan. Invalid PR ranges fail planning and therefore the release gate.
 For Pool, a partial manual Mac run skips UI/CSS and an explicit list of
 portable modules, including the HTTP hub and its synthetic server suite.
 Browser, host, native, launcher, dependency and unclassified backend changes
-select Mac coverage in that mode. The upgrade rehearsal covers the upgrade scripts, Pool
-backend and package changes, the update panel, and Pool releases. UI and CSS
-changes elsewhere use the package suite. The rehearsal exercises the updater
-against synthetic commands and a synthetic state database. The Cursor wrapper
-selects the package and gateway suites.
+select Mac coverage in that mode. The Cursor wrapper selects the package and gateway suites.
 
 ## Cursor and release metadata
 
@@ -125,7 +121,7 @@ from `scripts/test_cursor_route.py`. The suite uses Python's standard library,
 a synthetic `cursor-agent` and a localhost HTTP server. It needs no Cursor
 account, BB process or live provider. Run it for the wrapper, its harness and
 other Python files in Pool’s scripts directory that could be shared helpers.
-The known Claude host diagnostics and upgrade tooling have their own checks.
+The known Claude host diagnostics have their own check.
 Run the Pool package suite for TypeScript changes, including the Cursor HTTP
 contract in both BB and standalone mode. Unknown paths, shared code and changes
 to the planner or workflows retain the gateway suite. The standalone AGY
@@ -146,8 +142,7 @@ unknown layouts retain full coverage.
 
 A release changing only coherent metadata for one or more known plugins and
 their optional changelogs selects those plugins and their associated checks.
-For example, a Pool, Guard and Session Tree release runs their Linux suites
-and the Pool upgrade rehearsal. Mixed release and code changes keep the conservative fallback,
+For example, a Pool, Guard and Session Tree release runs their Linux suites. Mixed release and code changes keep the conservative fallback,
 except for the existing path selection for Pool-only changes.
 
 The stable `release-gate` requires every selected job to succeed, including

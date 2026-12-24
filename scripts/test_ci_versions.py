@@ -135,8 +135,6 @@ class ReleaseVectorTests(unittest.TestCase):
                         self.assertEqual(plan['pool_tests'], plan['pool'] and case != 'multi')
                         self.assertTrue(all(row['os'] == 'ubuntu-latest' for row in rows))
                         self.assertEqual([row['plugin'] for row in plan['mac_matrix']['include']], expected)
-                        self.assertEqual(plan['upgrade_mac'], case != 'other-metadata-only')
-                        self.assertEqual(plan['upgrade'], case != 'other-metadata-only')
                         self.assertEqual(plan['cursor'], case not in
                                          {'version', 'other-plugin', 'other-metadata-only', 'accumulated-release', 'multi'})
                         if expected != PLUGINS:
