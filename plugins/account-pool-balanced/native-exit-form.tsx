@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {Button} from './ui/components/ui/button';
 import {selectableProfiles, type EgressSnapshot} from './account-egress-form';
 import type {NativeEgressRef, NativeEgressView, NativeSetEgressResult} from './src/native-egress-wire.js';
 
@@ -14,6 +15,7 @@ const REFUSAL: Record<Extract<NativeSetEgressResult, {state: 'refused'}>['code']
   'profile-unavailable': 'Этот узел недоступен на сервере пула. Выберите другой.',
   'port-limit': 'На сервере пула закончились адреса для аккаунтов Google.',
 };
+const REFRESH_MS = 3000;
 const time = (at: number) => `${new Date(at).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
 
 /** The exit of an official Google account, chosen like the exit of a Claude or Codex account. */
@@ -33,14 +35,32 @@ export function NativeExitForm({accountId, busy, access}: {accountId: string; bu
       .catch(() => { if (live) setError('Не удалось получить выходные узлы.'); });
     return () => { live = false; };
   }, [accountId]);
+  // The address opens a moment after the exit is saved, and connections come later.
+  const changes = useRef(0);
+  const assigned = !!view?.ref;
+  useEffect(() => {
+    if (!assigned) return;
+    let live = true, reading = false;
+    const timer = setInterval(() => {
+      if (reading) return;
+      reading = true;
+      const seen = changes.current;
+      // A failed refresh keeps the last known state; the next one follows soon.
+      current.current.load(accountId).then(next => { if (live && seen === changes.current) setView(next); }, () => {})
+        .finally(() => { reading = false; });
+    }, REFRESH_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [accountId, assigned]);
   const choices = selectableProfiles(profiles, view?.ref);
+  const newest = view?.ref ? choices.get(view.ref.id) : undefined;
   const save = async (ref: NativeEgressRef | null) => {
     setPending(true); setError('');
+    changes.current++;
     try {
       const result = await current.current.save({accountId, ref});
       if (result.state === 'saved') setView(result.egress); else setError(REFUSAL[result.code]);
     } catch { setError('Не удалось сохранить выходной узел.'); }
-    finally { setPending(false); }
+    finally { changes.current++; setPending(false); }
   };
   return <section className="pool-settings-section" aria-label="Выходной узел">
     <h3 className="pool-settings-heading">Выходной узел</h3>
@@ -57,6 +77,8 @@ export function NativeExitForm({accountId, busy, access}: {accountId: string; bu
         </option>)}
       </select>
     </label>
+    {view?.supported && view.ref && newest && newest.version > view.ref.version && <Button size="sm" variant="outline" disabled={pending || busy}
+      onClick={() => void save({id: newest.id, version: newest.version})}>Применить актуальную конфигурацию</Button>}
     {view && !view.supported && <p className="pool-settings-help">{REFUSAL['unsupported-host']}</p>}
     {view?.supported && <p className="pool-settings-help">{busy ? REFUSAL['account-busy']
       : view.ref ? 'Вход Google и запросы модели идут только через этот узел. При отказе узла запрос завершается, прямого обхода нет.'
