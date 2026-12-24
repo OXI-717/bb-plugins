@@ -379,6 +379,17 @@ export class AccountEgress {
     if(pinned!==undefined)return pinned===accountId;
     return true;
   }
+  /** For the exit of an official client: any current profile of this host may be assigned. */
+  assignableOn(ref:ProfileRef,hostId:string):boolean{
+    return !this.retiredVersions().has(refKey(ref))&&this.state.profiles.some(p=>refKey(p)===refKey(ref)&&p.hostIds.includes(hostId));
+  }
+  /** Proxy address of a profile with its credentials. It stays inside the server process. */
+  async proxyTarget(ref:ProfileRef):Promise<URL>{
+    const profile=this.state.profiles.find(p=>refKey(p)===refKey(ref));
+    if(!profile)throw new EgressUnavailable('profile_missing',{phase:'native'});
+    if(!profile.hostIds.includes(await this.hostId()))throw new EgressUnavailable('host_mismatch',{phase:'native'});
+    return profile.transport==='http-connect'?this.readProxy(profile):new URL(profile.endpoint);
+  }
   validateNativeProfile(ref:{id:string;version:number},hostId:string):void{
     const profile=this.state.profiles.find(p=>p.id===ref.id&&p.version===ref.version);
     if(!profile||profile.transport!=='ssh-connect')throw new EgressUnavailable('profile_missing',{phase:'native'});

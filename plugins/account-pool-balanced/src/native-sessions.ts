@@ -6,12 +6,13 @@ import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESS
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {projectRole,projectTier} from './project-policy.js';
-import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount} from './native-accounts.js';
+import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount, type NativeAccounts} from './native-accounts.js';
 import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
   nativeReleaseUncertainInputSchema,
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
   type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainResult} from './native-management-wire.js';
+import type {NativeAddAccountResult} from './native-egress-wire.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeExecutionSchema=z.object({
@@ -571,6 +572,20 @@ export class NativeSessions {
     this.pruneSlots();
     return executor;
   });}
+  /** A new subscription on one machine: switched off, without automation, open to every project like other accounts.
+   * `projects` decides; the older `projectIds` must hold one entry, or an earlier version could not read the registry. */
+  async addAccount(label:string,hostId:string,anyProjectId:string):Promise<NativeAddAccountResult>{
+    return this.serial<NativeAddAccountResult>(()=>{
+      const same=(value?:string)=>value?.trim().toLowerCase()===label.trim().toLowerCase();
+      if(summarizeNativeAccounts(this.state).accounts.some(a=>same(a.label)))return {state:'refused',code:'label-exists'};
+      if(this.state.executors.length>=32)return {state:'refused',code:'executor-limit'};
+      const suffix=randomUUID().slice(0,8),accountId='native-account-'+suffix;
+      this.state.executors.push(nativeExecutorSchema.parse({id:'native-'+suffix,accountId,hostId,label:label.trim(),callerIds:[hostId],
+        catalogCallerIds:[],projectIds:[anyProjectId],projects:{onlySelected:false,rules:[]},enabled:false,autopilotAllowed:false}));
+      this.writePending=true;
+      return {state:'added',accountId};
+    });
+  }
   async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   /** Removes a disabled account without leases: its executors and every setting that names it or them.
    * Lease events and audit trails stay as history. */
@@ -732,33 +747,41 @@ export class NativeSessions {
     return {reason,active,capacity,uncertain,diagnostic};
   }
   async accounts(includeWaitReasons=false,projectId?:string){
-    // Read-only: wait for pending writes, then project the post-sweep view
-    // without sweeping or persisting. An expired active lease is already a
-    // blocker (uncertain), an expired waiter is already gone.
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
-      const now=this.now();
-      // Check each executor before grouping: one account may have several
-      // machines with different legacy project lists or project rules.
-      const executors=projectId===undefined?this.state.executors:this.state.executors.filter(e=>
-        this.state.managed&&e.enabled&&this.permitsProject(e,projectId));
-      const projected=this.state.leases
-        .filter(lease=>lease.state!=='queued'||lease.deadline>now)
-        .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
-          state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
-          createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller}));
-      // Only a reason may reflect shared blockers. Never count or serialize
-      // the other projects' leases, even when they occupy the same account.
-      const leases=projectId===undefined?projected:projected.filter(l=>
-        l.caller.projectId===projectId&&executors.some(e=>e.id===l.executor.id&&e.accountId===l.executor.accountId));
-      return {...summarizeNativeAccounts({
-        managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
-        ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
-        reservedSlots:accountId=>this.reservedSlots(accountId),
-        executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
-          ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
-      },()=>now),selectionRevision:this.selectionRevision()};
+      return this.accountsView(includeWaitReasons,projectId);
     });
+  }
+  /** Runs a change that must not meet a starting session: no lease is admitted until it ends.
+   * The callback must not call this class again, because it already holds the queue. */
+  holdAdmission<T>(run:(accounts:NativeAccounts)=>Promise<T>):Promise<T>{
+    return this.enqueue(()=>run(this.accountsView()));
+  }
+  // Read-only: project the post-sweep view without sweeping or persisting.
+  // An expired active lease is already a blocker (uncertain), an expired
+  // waiter is already gone.
+  private accountsView(includeWaitReasons=false,projectId?:string){
+    const now=this.now();
+    // Check each executor before grouping: one account may have several
+    // machines with different legacy project lists or project rules.
+    const executors=projectId===undefined?this.state.executors:this.state.executors.filter(e=>
+      this.state.managed&&e.enabled&&this.permitsProject(e,projectId));
+    const projected=this.state.leases
+      .filter(lease=>lease.state!=='queued'||lease.deadline>now)
+      .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
+        state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
+        createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller}));
+    // Only a reason may reflect shared blockers. Never count or serialize
+    // the other projects' leases, even when they occupy the same account.
+    const leases=projectId===undefined?projected:projected.filter(l=>
+      l.caller.projectId===projectId&&executors.some(e=>e.id===l.executor.id&&e.accountId===l.executor.accountId));
+    return {...summarizeNativeAccounts({
+      managed:this.state.managed,preferredExecutors:this.state.preferredExecutors,accountRouting:this.state.accountRouting,
+      ...(this.state.accountConcurrency?{accountConcurrency:this.state.accountConcurrency}:{}),
+      reservedSlots:accountId=>this.reservedSlots(accountId),
+      executors,leases:includeWaitReasons?leases.map(lease=>lease.state==='queued'
+        ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
+    },()=>now),selectionRevision:this.selectionRevision()};
   }
   async uncertainLeases() {
     await this.tail;

@@ -38,6 +38,24 @@ it('projects only the current project leases and counters on a shared subscripti
   expect(writes).not.toHaveBeenCalled();
 });
 
+it('admits no session until a held change ends',async()=>{
+  const {sessions}=await fixture();
+  let end=()=>{};
+  const seen:string[]=[];
+  const change=sessions.holdAdmission(async({accounts})=>{
+    seen.push(`change sees ${accounts[0].active}`);
+    await new Promise<void>(resolve=>{end=resolve;});
+    seen.push('change ended');
+  });
+  const session=sessions.request(caller,acquire()).then(reply=>{seen.push(`session ${reply.state}`);});
+  await new Promise(resolve=>setTimeout(resolve,20));
+  end();
+  await Promise.all([change,session]);
+  expect(seen).toEqual(['change sees 0','change ended','session active']);
+  await expect(sessions.holdAdmission(async()=>{throw Error('failed');})).rejects.toThrow('failed');
+  expect((await sessions.accounts()).accounts[0].active).toBe(1);
+});
+
 it('classifies queued and expired leases in the operational snapshot without writing',async()=>{
   const {sessions,kv,clock}=await fixture();
   const active=await sessions.request(caller,acquire());

@@ -6,16 +6,14 @@ import type {egressDisplayStateSchema} from './src/account-egress.js';
 import type {PoolProvider} from './src/contracts.js';
 import type {accountPoolRpcContract} from './src/rpc.js';
 import {exitNames,machineNames} from './account-labels';
+
+export type EgressSnapshot=z.output<typeof egressDisplayStateSchema>;
 type Snapshot=z.output<typeof egressDisplayStateSchema>;
 type Hosts=Parameters<typeof machineNames>[1];
 
-export function EgressControl({accountId,provider,state,pending,error,save,hosts=[]}:{
- accountId:string;provider:PoolProvider;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
- save:(ref:{id:string;version:number}|null)=>void;
-}){
- const ref=state?.bindings[accountId];
- const supported=provider==='claude'||provider==='codex';
- const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
+type Ref={id:string;version:number}|null|undefined;
+/** The newest version of every profile a person may choose, plus the assigned one. */
+export function selectableProfiles(state:Snapshot|null,ref:Ref){
  const latestProfiles = new Map<string, Snapshot['profiles'][number]>();
  for (const profile of state?.profiles ?? []) {
    // Match saveProxy's generated identity, not just the prefix or hostname.
@@ -27,10 +25,22 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
    if (!latest || profile.version > latest.version) latestProfiles.set(profile.id, profile);
  }
  // A retired latest version hides its ID, except where one of its versions is still assigned.
+ const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
  for (const [id, latest] of latestProfiles) {
    if (!state?.retired?.includes(`${id}:${latest.version}`)) continue;
    if (selected?.id === id) latestProfiles.set(id, selected); else latestProfiles.delete(id);
  }
+ return latestProfiles;
+}
+
+export function EgressControl({accountId,provider,state,pending,error,save,hosts=[]}:{
+ accountId:string;provider:PoolProvider;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
+ save:(ref:{id:string;version:number}|null)=>void;
+}){
+ const ref=state?.bindings[accountId];
+ const supported=provider==='claude'||provider==='codex';
+ const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
+ const latestProfiles = selectableProfiles(state, ref);
  const latestSelected = ref && latestProfiles.get(ref.id);
  const names = exitNames(state?.profiles ?? [], state?.displayNames);
  return <section className="pool-settings-section">

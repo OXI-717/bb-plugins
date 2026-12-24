@@ -120,6 +120,7 @@ type DialogState =
     }
   | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
   | { kind: "draft-account"; provider: "claude" | "codex" }
+  | { kind: "native-account" }
   | { kind: "api-key"; provider: PoolProvider }
   | null;
 
@@ -1230,6 +1231,7 @@ function AccountPoolSettings() {
   const [codexStep, setCodexStep] = useState<CodexDeviceLoginStart | null>(
     null,
   );
+  const [nativeLabel, setNativeLabel] = useState("");
   const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
@@ -1917,7 +1919,10 @@ function AccountPoolSettings() {
                       ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as "codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy"]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
                 </label>}
-                {external ? null : provider.id === "agy" && nativeAccounts?.managed !== false ? <SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge> : <AddAccountMenu
+                {external ? null : managedAgy ? <><SettingsBadge>{nativeAccounts === null ? nativeError ? "Данные недоступны" : "Проверка исполнителей…" : "Официальный клиент"}</SettingsBadge>
+                  {nativeAccounts !== null && <Button size="sm" variant="outline" disabled={pending !== null} onClick={() => { setNativeLabel(""); setError(null); setDialog({ kind: "native-account" }); }}>
+                    <Icon name="Plus" className="size-3.5" />Добавить аккаунт
+                  </Button>}</> : <AddAccountMenu
                   provider={provider.id}
                   onChoose={(choice) => void chooseAdd(provider.id, choice)}
                 />}
@@ -1949,6 +1954,11 @@ function AccountPoolSettings() {
                             load: (accountId, executorId) => rpc.call("native.executorCallers", { accountId, executorId }),
                             save: input => rpc.call("native.updateCallers", input),
                             saved: refreshNative,
+                          }}
+                          exit={{
+                            profiles: () => rpc.call("egress.status", null),
+                            load: accountId => rpc.call("native.egress", { accountId }),
+                            save: input => rpc.call("native.setEgress", input),
                           }}
                           reserve={{
                             load: accountId => rpc.call("native.priorityReserve", { accountId }),
@@ -2652,6 +2662,18 @@ function AccountPoolSettings() {
             </p>
           </DialogFrame>
         ) : null}
+        {dialog?.kind === "native-account" ? <DialogFrame title="Добавить аккаунт Google" footer={
+          <Button disabled={!nativeLabel.trim() || pending !== null} onClick={() => void run("native-account", async () => {
+            const result = await rpc.call("native.addAccount", { label: nativeLabel.trim() });
+            if (result.state === "refused") throw new Error(result.code === "label-exists" ? "Аккаунт с таким именем уже есть." : "Больше аккаунтов Google добавить нельзя.");
+            await refreshNative();
+            setNativeSettings(result.accountId);
+            setDialog(null);
+          })}>Добавить</Button>}>
+          <Input aria-label="Имя аккаунта Google" placeholder="person@example.com" maxLength={120} value={nativeLabel} autoComplete="off" onChange={event => setNativeLabel(event.target.value)} />
+          <p>Аккаунт появится выключенным. Дальше выберите его выходной узел. Вход в Google выполняет официальный клиент на сервере пула.</p>
+          {error ? <p role="alert">{error}</p> : null}
+        </DialogFrame> : null}
         {dialog?.kind==='agy-login'?<DialogFrame title="Вход в Antigravity" footer={loginDone?<Button onClick={closeDialog}>Готово</Button>:<Button disabled={!agyStep||!pastedCode.trim()||pending!==null} onClick={()=>void run('agy-complete',async()=>{
           if(!agyStep)return;
           const added=await rpc.call('agyLogin.complete',{sessionId:agyStep.sessionId,pasted:pastedCode});

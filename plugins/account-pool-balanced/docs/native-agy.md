@@ -45,6 +45,35 @@ The optional `projects` field uses the existing account projects contract and ta
 precedence over that legacy list. Caller/host, catalog-only and automation permissions,
 network checks, prepared runtime bindings and host workspace limits still apply.
 
+**Add account** in the Google section registers a subscription on the pool server
+machine from its name alone. The account starts disabled, without automation and
+open to all projects. The host launcher still needs its own private profile, and
+sign-in stays with the official client.
+
+### Exit of a Google account
+
+The account card offers the same exit profiles as Claude and Codex accounts. For
+the chosen profile Pooler opens a local CONNECT address on the server machine,
+one stable port per account, and shows it in the card. Point the launcher of that
+account at this address. Pooler holds the credentials of the exit and passes the
+client's own TLS through unread.
+
+- Google sign-in and model hosts leave only through the chosen exit. If it fails,
+  the connection fails. There is no direct or second route.
+- An unlisted Google host is refused, because it may carry the account too.
+- Other sites, which tools may open, use the optional local gateway set with
+  `bb pool native work-gateway <http://127.0.0.1:port>`. Without it they are refused.
+- The exit cannot change while the account has active, queued or uncertain
+  sessions, and no session starts while it changes. A change closes the remaining tunnels.
+- A port belongs to its account until the account leaves the registry. The next exit
+  change gives it back.
+- A plugin update frees the port for the new version, and open tunnels finish.
+- **Not selected** closes the address. Pooler then does not control the exit, and
+  the launcher's own setting applies.
+
+Any process on the server machine can reach the local address, like other loopback
+gateways. The choice works only for accounts that run on the pool server machine.
+
 Use the SAME subscription identifier for executors sharing one real Google
 account; do not infer identity from a path or copy a native profile. Multiple
 accounts on one host require an explicit preferred executor. Choose **Use** on

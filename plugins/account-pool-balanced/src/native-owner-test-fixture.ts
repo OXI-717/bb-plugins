@@ -42,7 +42,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
   const host=createFakePluginHost({pluginId:'account-pool',dataDir,
-    sdk:{hosts:{list:async()=>machines,get:async({hostId})=>{
+    sdk:{system:{config:async()=>({primaryHostId:'host-one'})},projects:{list:async()=>[{id:'project-one',name:'Example project'}]},hosts:{list:async()=>machines,get:async({hostId})=>{
       const machine=machines.find(candidate=>candidate.id===hostId);
       if(!machine)throw Error('Host not enrolled');
       return machine;
