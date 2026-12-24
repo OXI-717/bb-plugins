@@ -6,8 +6,8 @@ description: Mark OXI agent providers with local theme-aware icons in BB's model
 # OXI Provider Icons
 
 Registers native mask-span marks (theme-aware alpha-mask spans in the
-host's own provider-icon pattern) for exactly seven public-safe agent
-provider ids (`acp-agy`, `acp-opencode-kimi`, `acp-oxi-cursor`,
+host's own provider-icon pattern) for exactly eight public-safe agent
+provider ids (`acp-agy`, `acp-oxi-google-ultra`, `acp-opencode-kimi`, `acp-oxi-cursor`,
 `acp-oxi-devin-pool`, `acp-opencode-go`, `acp-opencode-zai`,
 `acp-opencode-neuraldeep`) through the experimental
 `app.slots.experimental_providerIcon` slot. The host's model picker and

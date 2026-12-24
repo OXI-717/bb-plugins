@@ -11,6 +11,7 @@ import {
 
 const EXPECTED_IDS = [
   "acp-agy",
+  "acp-oxi-google-ultra",
   "acp-opencode-kimi",
   "acp-oxi-cursor",
   "acp-oxi-devin-pool",
@@ -64,7 +65,7 @@ interface GoldenElement {
   attrs: Record<string, string>;
 }
 
-/** Approved 0.1.0 shapes, kept verbatim as the independent shape contract:
+/** Approved shapes, kept verbatim as the independent shape contract:
  *  identical geometry, repainted opaque black for the alpha-mask. */
 const GOLDEN_GEOMETRY: Record<ProviderIconId, GoldenElement[]> = {
   "acp-agy": [
@@ -74,6 +75,15 @@ const GOLDEN_GEOMETRY: Record<ProviderIconId, GoldenElement[]> = {
         transform: "scale(1.5)",
         fill: "#000",
         d: "M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z",
+      },
+    },
+  ],
+  "acp-oxi-google-ultra": [
+    {
+      tag: "path",
+      attrs: {
+        fill: "#000",
+        d: "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81",
       },
     },
   ],
@@ -199,7 +209,7 @@ function flattenGeometry(root: Element): GoldenElement[] {
 }
 
 describe("provider icon registry", () => {
-  it("contains exactly the seven public-safe provider ids", () => {
+  it("contains exactly the eight public-safe provider ids", () => {
     expect(providerIconIds).toHaveLength(EXPECTED_IDS.length);
     expect([...providerIconIds].sort()).toEqual([...EXPECTED_IDS].sort());
   });
@@ -330,7 +340,7 @@ describe("decoded mask geometry", () => {
     }
   });
 
-  it("preserves the approved 0.1.0 shape for every mark", () => {
+  it("preserves the approved shape for every mark", () => {
     for (const id of providerIconIds) {
       const { root } = parseMarkup(markupFor(id));
       const svgText = extractMaskSource(styleMap(root));
