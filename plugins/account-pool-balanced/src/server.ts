@@ -398,7 +398,7 @@ export function createAccountPoolPlugin(
         if(!candidates.length)return account;
         void nativeQuota.refreshAccount(candidates).catch(()=>{});
         const {quota,status}=nativeQuota.statusAccount(candidates);
-        return {...account,quota:quota??undefined,quotaStatus:status};
+        return {...account,...(quota?{quota}:{}),quotaStatus:status};
       })};
     };
     let nativeReconcileInFlight:Promise<void>|null=null;
