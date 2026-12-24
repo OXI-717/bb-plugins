@@ -796,6 +796,32 @@ it('collects quota on its background service, publishes read-only windows and co
   }
 });
 
+it('lists an account without quota data in a native.accounts result that BB accepts as JSON',async()=>{
+  const host=createFakePluginHost({
+    pluginId:'account-pool',
+    sdk:{hosts:nativeTestHosts('host-one')},
+    experimental_callHostRpc:async()=>{throw Error('quota unavailable');},
+  });
+  const {behavior,lifecycle}=host.harness;
+  const undefinedPaths=(value:unknown,at='$result'):string[]=>value===undefined?[at]:
+    value!==null&&typeof value==='object'?Object.entries(value).flatMap(([key,child])=>undefinedPaths(child,at+'.'+key)):[];
+  try{
+    await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    // Only an executor with a catalog caller is a quota target.
+    const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],
+      catalogCallerIds:['catalog-client'],projectIds:['project-one'],enabled:true};
+    expect((await behavior.runCli(['native','configure',JSON.stringify(executor)])).exitCode).toBe(0);
+    expect((await behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
+    // Like BB, the SDK test host rejects the whole result when any value is undefined.
+    const result=await behavior.callRpc('native.accounts',null) as {accounts:object[]};
+    // Checked here as well, in case a later test host lets undefined through.
+    expect(undefinedPaths(result)).toEqual([]);
+    expect(result.accounts).toHaveLength(1);
+    expect(result.accounts[0]).toMatchObject({accountId:'subscription-one',quotaStatus:{observedAt:null,stale:true}});
+    expect(result.accounts[0]).not.toHaveProperty('quota');
+  }finally{await lifecycle.dispose();}
+});
+
 it('retains quota reports for a valid inventory larger than a plugin KV value',async()=>{
   const now=1_800_000_000_000;
   const hostId='fixture-host';
