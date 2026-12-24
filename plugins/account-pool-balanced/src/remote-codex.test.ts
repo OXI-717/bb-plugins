@@ -110,7 +110,7 @@ it.each(["resume", "expire", "rotate"])("parks authenticated relay arrivals thro
     expect(gate.status().transportInFlight).toBe(0);
     expect(f.upstream).not.toHaveBeenCalled();
     await gate.sealUpgrade(owner);
-    if (mode === "expire") f.advance(300_000);
+    if (mode === "expire") f.advance(86_400_000);
     if (mode === "rotate") {
       await f.save(secret());
       expect((await response).status).toBe(401);
@@ -168,10 +168,23 @@ it("isolates project, host and catalog, and expires local handles", async () => 
   expect(await f.health("other")).toBeNull();
   expect(await f.dispatch("other")).toMatchObject({ action: "reject" });
   expect((await f.send("not-issued")).status).toBe(401);
-  f.advance(300_000);
+  f.advance(86_400_000);
   expect((await f.send(key)).status).toBe(401);
   expect(await f.issue()).not.toBe(key);
   expect(f.upstream).not.toHaveBeenCalled();
+});
+
+it("keeps one pinned process environment usable across turns until a full idle day", async () => {
+  const f = await fixture();
+  await f.save(secret());
+  const key = await f.issue();
+  for (const delay of [299_000, 301_000, 3_600_001, 86_399_999]) {
+    f.advance(delay);
+    expect((await f.send(key)).status).toBe(200);
+  }
+  f.advance(86_400_000);
+  expect((await f.send(key)).status).toBe(401);
+  expect(f.upstream).toHaveBeenCalledTimes(4);
 });
 
 it("keeps host catalog fingerprints stable and does not upgrade a rejected handle", async () => {
