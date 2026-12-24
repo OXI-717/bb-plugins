@@ -44,7 +44,9 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
     expect((await cli('native','configure',JSON.stringify(peer))).exitCode).toBe(0);
     const response=await post({action:'acquire',executorId:peer.id,sessionId:randomUUID(),kind});
     expect(response.status).toBe(200);
-    const lease=await response.json() as {leaseId:string;state:string};
+    let lease=await response.json() as {leaseId:string;state:string};
+    // A catalog lease without a process binding becomes active on its first poll.
+    if(kind==='catalog')lease=await (await post({action:'poll',leaseId:lease.leaseId})).json() as typeof lease;
     expect(lease.state).toBe('active');
     return lease.leaseId;
   };

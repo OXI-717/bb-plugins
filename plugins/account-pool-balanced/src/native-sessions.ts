@@ -1299,7 +1299,12 @@ export class NativeSessions {
     ));
     // Priority threads go first, in their own order. Without any this is plain FIFO.
     const next=ready.find(l=>this.isPriority(l))??ready[0];
-    if(lease.state==='queued'&&!guardPending&&!exclusive&&active<capacity&&next===lease){
+    // Without a process binding nobody can later prove that a catalog launch never
+    // happened. So acquire only queues it: its reply may be lost, and the client then
+    // leaves without a lease to release. A poll proves that the client knows the lease.
+    // Until then nothing may start, and the waiter lapses like any other.
+    const confirmed=lease.kind!=='catalog'||lease.catalogProcess!==undefined||input.action==='poll';
+    if(lease.state==='queued'&&confirmed&&!guardPending&&!exclusive&&active<capacity&&next===lease){
       lease.state='active';this.event(lease,'active');
     }
     lease.deadline=this.now()+NATIVE_LEASE_MS;
