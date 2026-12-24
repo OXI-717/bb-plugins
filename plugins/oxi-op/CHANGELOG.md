@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.26
+
+- Add explicit manual emergency fallback `--fallback-desktop` (`fallbackDesktop: true` in `oxi_op_exec`) to read keys from the project's agent automation vault through the same project's `default` 1Password Desktop profile with owner approval and Touch ID when the service account is blocked by rate limits or project budget caps — with zero automatic fallback, zero RAM cache reuse, zero service-account quota consumption, server-side rejection in automation-originated threads (`fallback-not-in-automation`), and fail-closed rejection on disallowed profiles or shared vaults (#528).
+- Harden owner-approved `exec` cancellation and route checks: close pending approval cards and abort before `resolveKeys`/`execResolved` when the caller disconnects before approval, reject route changes during approval (`routes-changed`), fix CLI handling of `Cancelled: ...` responses, and record `fallbackDesktop: true` in operation history without secrets (#528).
+
 ## 0.1.25
 
 - Add a strictly in-memory secret cache for unattended `service-account` `exec` runs (30-minute default TTL, configurable LRU cap, `Buffer.fill(0)` zeroing on eviction/invalidation/dispose, strict `(projectId, profile, hostId, vaultId, tokenFingerprint, cacheEpoch, item, field)` isolation, permission checks before cache lookup, and single-flight deduplication; interactive and approval-gated profiles are never cached) (#525).

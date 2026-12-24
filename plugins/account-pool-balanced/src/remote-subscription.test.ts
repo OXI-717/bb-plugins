@@ -9,8 +9,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { POOL_TOKEN_HEADER, statusSchema } from "./contracts.js";
 import { PoolMaintenance } from "./maintenance.js";
-import { PoolManagementLocked } from "./management-access.js";
-import { createAccountPoolPlugin as createOperatedPool } from "./management-test-fixture.js";
+import { PoolManagementLocked } from "./management-denied.js";
 import { normalizePoolUrl } from "./remote-subscription.js";
 import { accountPoolRpcContract } from "./rpc.js";
 import { createAccountPoolPlugin } from "./server.js";
@@ -423,12 +422,16 @@ describe("an active subscription", () => {
     expect(await f.health({ hostId: "host-nine", projectId: "project-nine" })).toMatchObject({ label: "Ready" });
   });
 
-  it("expires handles after five minutes and issues a new one", async () => {
+  it("renews a subscribed thread handle on requests and expires it after a full idle day", async () => {
     const f = await fixture();
     await f.set();
     const key = await f.handle();
     expect(await f.handle()).toBe(key);
-    f.advance(300_000);
+    for (const route of ["/responses", "/responses/compact", "/models"]) {
+      f.advance(86_399_999);
+      expect((await f.send(key, route)).status).toBe(200);
+    }
+    f.advance(86_400_000);
     expect((await f.send(key)).status).toBe(401);
     expect(await f.handle()).not.toBe(key);
   });
@@ -920,9 +923,6 @@ describe("who may manage the subscription", () => {
         { kind: "plugin", pluginId: "vpn-guard" }, { kind: "client", pluginId: "model-connections" }])
         expect(() => f.handlers[method]!(input, { experimental_caller: caller })).toThrow(PoolManagementLocked);
       await expect(f.api.callRpc(method, input)).rejects.toThrow();
-      const key = (await fs.readFile(path.join(f.secrets, "management", "operator.env"), "utf8")).trim().split("=")[1]!;
-      const grant = await f.handlers["management.unlock"]!({ key, scope: "manage", ttlSeconds: 60 }) as { token: string };
-      expect(await f.handlers["management.call"]!({ token: grant.token, method, input })).toEqual({ ok: false, code: "pool-management-locked" });
       expect(f.external.network).not.toHaveBeenCalled();
       expect([await fs.readFile(f.file, "utf8"), await f.status()]).toEqual([before, active]);
     });
@@ -970,7 +970,7 @@ it.each(["declared", "missing", "delayed", "extended", "future"])("connects a BB
   const server = createFakePluginHost({ pluginId: "account-pool-balanced", dataDir,
     sdk: { hosts: { list: async () => [] }, system: { providerStates: async () => ({ providers: [] }) } } });
   cleanups.push(() => server.harness.lifecycle.dispose());
-  await createOperatedPool({ vpnPayload: async at => vpnProof(at, "connected"), fetch: provider, fetchIpv4: provider,
+  await createAccountPoolPlugin({ vpnPayload: async at => vpnProof(at, "connected"), fetch: provider, fetchIpv4: provider,
     importCodexCredentials: async () => ({ accessToken: "provider-login", refreshToken: "refresh", expiresAt: Date.now() + 86_400_000,
       idToken: null, accountId: "chatgpt", email: "owner@example.com" }) })(server.bb);
   const pool = server.harness.behavior;

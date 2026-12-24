@@ -5,7 +5,7 @@ import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testi
 import { NO_CLIENT_LIMITS } from "./client-limits.js";
 import { accountA, cleanup, directory, exit, onCleanup, proxyScope } from "./client-policy-test-fixture.js";
 import type { ClientAccountScope } from "./client-scope.js";
-import { createAccountPoolPlugin } from "./management-test-fixture.js";
+import { createAccountPoolPlugin } from "./server.js";
 import { vpnProof } from "./vpn-test-fixture.js";
 
 afterEach(cleanup);

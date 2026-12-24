@@ -5,16 +5,12 @@ description: "Configure or diagnose Account Pooler accounts, authentication, quo
 
 # Account Pooler
 
-Ordinary development sessions do not need account or network administration.
-Detailed inventory and mutations require an explicitly issued, short-lived
-management grant. A supplied thread/project ID does not authorize access.
-Use `bb pool status --read-only --json` for AGY leases, queue reasons, and
-cached 5h/7d/30d quota windows without an operator grant.
-Use `bb pool status --json` for the public locked state. Do not obtain the
-operator key from server files merely to bypass a denial. For an authorized
-administrative task, use the private stdin workflow in
-[management access](../../docs/management-access.md); never print credentials
-or put them in command arguments or provider environment variables.
+Use `bb pool status --read-only --json` in a BB thread for project-scoped AGY
+leases, queue reasons, and cached 5h/7d/30d quota windows. Use
+`bb pool status --read-only --monitor --json` for standalone monitoring.
+For account administration, use the commands directly. Pass secret inputs
+through stdin and keep credentials out of process arguments, chat and logs.
+See [management access](../../docs/management-access.md).
 
 Use `bb pool` for this plugin's accounts and routes. Inspect current state with
 `bb pool status --json` and `bb pool account list --json` before changing routing.
@@ -90,6 +86,5 @@ must match. It does not change Guard, replay requests, or interrupt neighbours.
 See [controlled stream recovery](../../docs/cursor-paths.md#controlled-stream-recovery-check).
 
 For a read-only before/after queue measurement, use
-`bb pool diagnostics --from <UTC-hour> --to <UTC-hour> --json` through a short
-`read` management grant. See [diagnostics](../../docs/diagnostics.md) for coverage,
+`bb pool diagnostics --from <UTC-hour> --to <UTC-hour> --json`. See [diagnostics](../../docs/diagnostics.md) for coverage,
 freshness, losses and updater observation. It never starts updates or traffic.

@@ -10,6 +10,7 @@ import {cacheSettings, limitSettings, projectLimits} from './limits.js';
 import {changedVaults, upstreamCost} from './upstream.js';
 import {parseInput, parseJson} from './validation.js';
 import { cardText, contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
+import {FallbackRefusal, fallbackRoute} from './fallback.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
 const routeFields = Object.keys(routeSchema.shape);
@@ -201,7 +202,7 @@ export default function plugin(bb: BbPluginApi) {
     // BB resumes an idle agent for a fulfilled tool result, including a reported failure.
     const toolOutcome = async (work: () => Promise<string>) => {
         try {return await work();}
-        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded==='project-budget-exceeded')return JSON.stringify({completed:false,code:coded,message:'This project has used up its daily 1Password calls, so 1Password was not contacted. Keys already in memory still work without refresh. Do not retry in a loop: calls become available as older ones leave the 24-hour window, or the owner can raise the limit in Oxi Op settings.'});if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
+        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});if(error instanceof FallbackRefusal)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded==='project-budget-exceeded')return JSON.stringify({completed:false,code:coded,message:'This project has used up its daily 1Password calls, so 1Password was not contacted. Keys already in memory still work without refresh. Do not retry in a loop: calls become available as older ones leave the 24-hour window, or the owner can raise the limit in Oxi Op settings.'});if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
     };
     const configuredRoutes = (raw: string) => parseJson(z.array(routeSchema), raw, 'routes setting', routeFields);
     const accessFor = async (projectId: string, profile: string) => {
@@ -823,46 +824,76 @@ export default function plugin(bb: BbPluginApi) {
     }
     // The machine and folder of the requesting session, whatever access profile is used.
     async function sessionMachine(ctx: OperationContext) {
-        let environment;
         try {
-            const {environmentId} = await sessionThread(ctx);
+            const {environmentId, originPluginId} = await sessionThread(ctx);
             if (!environmentId) throw new Error();
-            environment = await bb.sdk.environments.get({environmentId, signal: ctx.signal});
+            const environment = await bb.sdk.environments.get({environmentId, signal: ctx.signal});
+            return {hostId: environment.hostId, cwd: environment.path ?? undefined, originPluginId};
         } catch {throw new OperationFailure('session_host_not_allowed');}
-        return {hostId: environment.hostId, cwd: environment.path ?? undefined};
     }
     // A critical password in a one-off command: one card names the command, the machine and every
     // requested entry; the owner approves it and 1Password confirms on the owner's Mac. Values are
     // read there, handed only to this command on the session machine and concealed in its output.
-    async function execCriticalCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, ctx: OperationContext) {
-        const {route: configured} = await accessFor(ctx.projectId, profile);
+    // With fallbackDesktop the same card opens the automation vault of an agent profile instead.
+    async function execCriticalCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, ctx: OperationContext, fallbackDesktop = false) {
+        const load = () => fallbackDesktop ? emergencyAccess(ctx.projectId, profile) : accessFor(ctx.projectId, profile);
+        const access = await load();
+        const {route: configured} = access;
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Critical access needs an owner-approved desktop profile');
         const session = await sessionMachine(ctx);
-        await requireHost(session.hostId, 'execution', ctx);
+        // BB records which plugin started a session; an automation must not fill the owner's screen with cards.
+        if (fallbackDesktop && session.originPluginId === 'automations') throw new FallbackRefusal('fallback-not-in-automation', 'A session started by an automation cannot ask for emergency desktop access; nothing was requested');
+        const sessionName = await requireHost(session.hostId, 'execution', ctx);
         // Refuse before the card: approving a command that cannot start would read the password for nothing.
         if (!(await host.call('programAvailable', {program: argv[0], ...(session.cwd ? {cwd: session.cwd} : {})}, {hostId: session.hostId, signal: ctx.signal})).available) throw new CodedError('command-not-found', 'The program in argv[0] was not found on the session machine; no card was shown and no password was read');
         // The owner must see exactly what receives the password: the full command or nothing.
         const commandLine = argv.map(a => /[\s"'\\]/.test(a) || !cardText.test(a) ? escapeCardArg(JSON.stringify(a)) : a).join(' ');
         if (commandLine.length > 1500) throw new CodedError('command-too-long', 'A command with a critical password must fit on the approval card (1500 characters); put longer logic in a reviewed script file');
-        const label = 'Команда с паролем: ' + (argv[0].split('/').at(-1) ?? 'command').slice(0, 60) + ' (' + Object.keys(keys).join(', ') + ')';
+        const label = (fallbackDesktop ? 'Аварийная команда через Touch ID: ' : 'Команда с паролем: ') + (argv[0].split('/').at(-1) ?? 'command').slice(0, 60) + ' (' + Object.keys(keys).join(', ') + ')';
         return journal.run('exec', profile, ctx, async progress => {
             const route = await credentialTarget(configured, ctx);
-            await requireCredentialHost(route, ctx);
-            const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
-            const machine = await displayContext({...route, hostId: session.hostId}, ctx);
+            // As in migrate, the card takes machine names from the availability checks.
+            const credentialName = await requireCredentialHost(route, ctx);
+            const display = {...await displayContext({...route, hostId: credentialHost(route)}, ctx), hostLabel: credentialName};
+            const items = [...new Set(Object.values(keys).map(k => k.item))].join(', ').slice(0, 120);
+            const vaultLabel = inlineCardText(route.vaultLabel ?? '') || 'Название сейфа не настроено';
+            const card = fallbackDesktop ? {
+                title: 'Аварийный доступ: ' + items, heading: 'Аварийный ручной доступ к ключам автоматизации',
+                before: 'Аварийный ручной доступ через 1Password Desktop / Touch ID к сейфу автоматизации «' + vaultLabel + '» (профиль ' + inlineCardText(profile) + ').\n',
+                machine: '\nАвторизация 1Password: ' + credentialName, value: 'Ключи получит', concealed: 'они не вернутся',
+            } : {title: 'Использовать пароль: ' + items, heading: 'Разовая команда с паролем', before: '', machine: '', value: 'Пароль получит', concealed: 'он не вернётся'};
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: 'Использовать пароль: ' + [...new Set(Object.values(keys).map(k => k.item))].join(', ').slice(0, 120), payload: {mode: 'approve', title: 'Разовая команда с паролем', profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', purpose: 'Команда целиком: ' + commandLine + '\nВыполнится на: ' + machine.hostLabel + '\nПароль получит только эта команда; в ответ агенту он не вернётся.', secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))}, describeSubmission: () => ({title: 'Critical command approved'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: card.title, payload: {mode: 'approve', title: card.heading, profile: inlineCardText(profile), projectId: ctx.projectId, threadId: ctx.threadId, label: inlineCardText(route.label ?? '') || 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel, purpose: card.before + 'Команда целиком: ' + commandLine + '\nВыполнится на: ' + sessionName + card.machine + '\n' + card.value + ' только эта команда; в ответ агенту ' + card.concealed + '.', secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))}, describeSubmission: () => ({title: 'Critical command approved'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
+            // A caller that is gone, for example a CLI ended by an outer time limit, may have started
+            // its work another way: from here on nothing may begin, whatever the owner answered.
+            const abandoned = () => ctx.signal?.aborted ? cancelledOutcome({outcome: 'cancelled', reason: 'request-aborted'}) : undefined;
+            if (abandoned()) return abandoned()!;
             await progress('awaiting-approval', true);
             await requireCredentialHost(route, ctx);
             await requireHost(session.hostId, 'execution', ctx);
+            // The owner approved these settings; others would need another card.
+            if (JSON.stringify(await load().catch(() => undefined)) !== JSON.stringify(access)) throw new CodedError('routes-changed', 'Access settings changed while the card waited; no key was read');
             await progress('running', true);
-            const {bindings} = await host.call('resolveKeys', {route, keys}, {hostId: credentialHost(route), signal: ctx.signal});
-            try {return JSON.stringify({completed: true, ...await host.call('execResolved', {argv, bindings, ...(session.cwd ? {cwd: session.cwd} : {}), timeoutSeconds}, {hostId: session.hostId, signal: ctx.signal})});}
+            if (abandoned()) return abandoned()!;
+            const {bindings} = await host.call('resolveKeys', {route, keys}, {hostId: credentialHost(route), signal: ctx.signal})
+                .catch(error => {if (abandoned()) return {bindings: {} as Record<string, string>}; throw error;});
+            try {
+                if (abandoned()) return abandoned()!;
+                return JSON.stringify({completed: true, ...await host.call('execResolved', {argv, bindings, ...(session.cwd ? {cwd: session.cwd} : {}), timeoutSeconds}, {hostId: session.hostId, signal: ctx.signal})});
+            }
             finally {for (const key of Object.keys(bindings)) delete bindings[key];}
-        }, label);
+        }, label, fallbackDesktop ? {fallbackDesktop} : {});
     }
-    async function execAgentCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, refresh: boolean, ctx: OperationContext) {
+    // Only an explicit request comes here: neither a rate limit nor a used-up budget opens a card.
+    async function emergencyAccess(projectId: string, profile: string) {
+        const routes = configuredRoutes((await settings.get()).routes);
+        const agent = resolveRoute(routes, projectId, profile);
+        return {route: fallbackRoute(routes, projectId, agent), agent, owner: resolveRoute(routes, projectId)};
+    }
+    async function execAgentCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, {refresh, fallbackDesktop}: {refresh: boolean; fallbackDesktop: boolean}, ctx: OperationContext) {
+        if (fallbackDesktop && refresh) throw new FallbackRefusal('invalid-input', '--fallback-desktop cannot be combined with --refresh or --no-cache (fallbackDesktop with refresh): it does not use the keys kept in memory, so there is nothing to refresh');
+        if (fallbackDesktop) return execCriticalCommand(argv, keys, profile, timeoutSeconds, ctx, true);
         const configuredRoute = (await accessFor(ctx.projectId, profile)).route;
         if (configuredRoute.authentication === 'desktop') return execCriticalCommand(argv, keys, profile, timeoutSeconds, ctx);
         const {route, cwd, serviceAccountToken} = await agentAccess(profile, ctx);
@@ -876,7 +907,7 @@ export default function plugin(bb: BbPluginApi) {
         }, label);
     }
     bb.agents.registerTool({name: 'oxi_op_keys', description: 'List the agent keys of the current project (item titles and field names only, never values). Works on the machine of this session without owner approval when the project has automatic agent access.', parameters: z.object({profile: z.string().min(1).max(80).default('routine')}).strict(), execute: ({profile}, ctx) => toolOutcome(() => listAgentKeys(profile, ctx))});
-    bb.agents.registerTool({name: 'oxi_op_exec', description: 'Run a command on this session machine with project keys in environment variables. With the default agent profile (routine) it needs no approval. With a critical profile such as default, the owner approves one card naming the command and entries, then 1Password on the owner Mac; use it for one-off work like SSH with a root password (for example sshpass -e with SSHPASS). Map each variable to an item title and field (oxi_op_keys lists agent keys; for critical entries use the exact title the owner gave). Agent keys are reused from memory for a limited time; pass refresh:true only after the target service rejected a key that was replaced in 1Password, never on every run. Key values are removed from the returned output; never print, save or commit them.', parameters: z.object({argv: z.array(z.string()).min(1).max(200), keys: keysSchema, timeoutSeconds: z.number().int().min(1).max(600).default(120), profile: z.string().min(1).max(80).default('routine'), refresh: z.boolean().default(false)}).strict(), execute: ({argv, keys, timeoutSeconds, profile, refresh}, ctx) => toolOutcome(() => execAgentCommand(argv, keys, profile, timeoutSeconds, refresh, ctx))});
+    bb.agents.registerTool({name: 'oxi_op_exec', description: 'Run a command on this session machine with project keys in environment variables. With the default agent profile (routine) it needs no approval. With a critical profile such as default, the owner approves one card naming the command and entries, then 1Password on the owner Mac; use it for one-off work like SSH with a root password (for example sshpass -e with SSHPASS). Map each variable to an item title and field (oxi_op_keys lists agent keys; for critical entries use the exact title the owner gave). Agent keys are reused from memory for a limited time; pass refresh:true only after the target service rejected a key that was replaced in 1Password, never on every run. Pass fallbackDesktop:true only when the owner explicitly asks for emergency manual access while the service account is blocked (op-rate-limited, project-budget-exceeded): the owner approves a card and 1Password on the owner Mac reads the same agent vault. Never set it on your own after a failure, in a loop or in an automation; it cannot be combined with refresh. Key values are removed from the returned output; never print, save or commit them.', parameters: z.object({argv: z.array(z.string()).min(1).max(200), keys: keysSchema, timeoutSeconds: z.number().int().min(1).max(600).default(120), profile: z.string().min(1).max(80).default('routine'), refresh: z.boolean().default(false), fallbackDesktop: z.boolean().default(false)}).strict(), execute: ({argv, keys, timeoutSeconds, profile, refresh, fallbackDesktop}, ctx) => toolOutcome(() => execAgentCommand(argv, keys, profile, timeoutSeconds, {refresh, fallbackDesktop}, ctx))});
     bb.agents.registerTool({ name: 'oxi_op_run', description: 'Run an owner-configured operation using current project secrets. Only a completion result is returned; command output and secret values are suppressed. Missing routing requires project setup; never fall back to Keychain, chat or shell password commands.', parameters: z.object({ operation: z.string().min(1), profile: profileParameter }).strict(), execute: ({operation, profile}, ctx) => toolOutcome(() => runConfigured(operation, profile, ctx)) });
     async function inspectVault(kind: 'inventory' | 'check' | 'verify', profile: string, registryTitle: string | undefined, ctx: OperationContext) {
         const configuredAccess = await accessFor(ctx.projectId, profile);
@@ -1000,7 +1031,7 @@ export default function plugin(bb: BbPluginApi) {
             diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile,ctx.signal))};}}),
             automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=parseJson(sessionHostsSchema, input.options['session-hosts'], '--session-hosts');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:parseInput(z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/), input.options['expires-in'], '--expires-in')}));}}),
             keys:cliCommand({summary:'List agent key titles and field names for this project; never values',options:{profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await listAgentKeys(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
-            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'},refresh:{type:'boolean',description:'Read the keys from 1Password again unless they were read within the cooldown',default:false},'no-cache':{type:'boolean',description:'Same as --refresh',default:false}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const result=JSON.parse(await execAgentCommand(argv,keys,input.options.profile,seconds,input.options.refresh||input.options['no-cache'],{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal}));return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
+            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'},refresh:{type:'boolean',description:'Read the keys from 1Password again unless they were read within the cooldown',default:false},'no-cache':{type:'boolean',description:'Same as --refresh',default:false},'fallback-desktop':{type:'boolean',description:'Emergency manual access to the keys of an agent profile: the owner approves a card and 1Password on the owner Mac (Touch ID), without the service account. Not with --refresh or --no-cache',default:false}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const text=await execAgentCommand(argv,keys,input.options.profile,seconds,{refresh:input.options.refresh||input.options['no-cache'],fallbackDesktop:input.options['fallback-desktop']},{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal});if(text.startsWith('Cancelled'))return {exitCode:1,stdout:text};const result=JSON.parse(text);return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
             'cache-clear':cliCommand({summary:'Forget the agent keys of this project kept in memory, so the next command reads 1Password again',async run(_,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await clearProjectCache(ctx.projectId))};}}),
             selftest:cliCommand({summary:'Prove agent keys of this session project end to end on listed machines with one synthetic key; never opens a form',options:{hosts:{type:'string',description:'Comma-separated machine IDs from the agent route',required:true}},async run(input,ctx){
                 if(!ctx.projectId)throw new Error('Run in a BB project');

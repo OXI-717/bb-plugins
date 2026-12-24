@@ -20,10 +20,9 @@ scope retain their existing behavior.
 
 ## Codex quota exceptions
 
-Only the protected management CLI can inspect or change this policy. Use
-`bb pool management execute --request-stdin` with a short-lived **manage**
-grant. Keep the grant in the private request stream. The examples below
-show the inner `argv` arrays. Never supply the client credential.
+Use `bb pool client codex-quota` to inspect or change this policy.
+The arrays below list the arguments after `bb pool`. Keep the client credential
+out of the request.
 
 1. Read `["client","codex-quota","example"]`. Check the returned identity,
    project, purpose, account set and exact egress ID and version against the
@@ -56,7 +55,7 @@ replaced. Actual window exhaustion and holds have independent lifetimes.
 
 An operator can point a scoped key at other accounts, at another egress profile, or at
 both. The client keeps its token, project, purpose and limits, so nothing has to be
-handed over again. The commands need the same **manage** grant as above.
+handed over again.
 
 1. Bind every account to the egress profile first.
 2. Read `["client","scope","example"]`. The answer is
@@ -209,9 +208,8 @@ revoke it before handing the new credential to a client.
 
 ## Managed HTTP CONNECT acceptance
 
-`management.call` with a short-lived **manage** grant exposes `egress.scopeAccept`
-and `egress.scopeRevoke`. Direct client/plugin RPC calls and read grants cannot
-write this authority. Accept records are separate from immutable profiles;
+`egress.scopeAccept` and `egress.scopeRevoke` require explicit BB client
+attribution. Accept records are separate from immutable profiles;
 neither `configureProxy`, readiness nor client request fields create them.
 Acceptance requires account ID, pool host ID, exact profile ID/version and SHA256
 of the schema-parsed profile (including endpoint and immutable secret reference),

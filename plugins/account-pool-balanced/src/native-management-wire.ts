@@ -147,7 +147,7 @@ export const nativePriorityReserveUpdateResultSchema=z.discriminatedUnion('state
 export type NativePriorityReserveUpdateResult=z.infer<typeof nativePriorityReserveUpdateResultSchema>;
 
 /** Successful owner actions. `origin` names the entry point the server can
- * actually verify: a BB client call, or the pool CLI behind an operator grant.
+ * actually verify: a BB client call or the pool CLI.
  * It does not tell a settings page from any other program that talks to the BB
  * server as a client. */
 export const nativeManagementAuditSchema=z.discriminatedUnion('action',[

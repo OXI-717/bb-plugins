@@ -27,7 +27,7 @@ async function open() {
     rpc: Object.fromEntries(Object.keys(pool.registrations).map(method => [method, (input: unknown) => pool.client(method, input) as never])),
     openUrl: () => true,
   });
-  const snapshot = async () => JSON.parse((await pool.operator(['native', 'status', '--json'])).stdout) as {
+  const snapshot = async () => JSON.parse((await pool.runCli(['native', 'status', '--json'])).stdout) as {
     executors: Array<{id: string; callerIds: string[]; catalogCallerIds: string[]}>;
     leases: Array<{id: string; state: string}>;
     managementAudit?: Array<Record<string, unknown>>;
@@ -114,7 +114,7 @@ describe('releasing one uncertain lease from the settings page', () => {
     fireEvent.click(await slot.findByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'}));
     const dialog = within(await slot.findByRole('dialog'));
     const confirm = await dialog.findByRole('button', {name: 'Освободить этот допуск'});
-    expect((await pool.operator(['native', 'attest-stopped', lease.leaseId, '--confirmed'])).exitCode).toBe(0);
+    expect((await pool.runCli(['native', 'attest-stopped', lease.leaseId, '--confirmed'])).exitCode).toBe(0);
     fireEvent.click(confirm);
     await dialog.findByText('Этого допуска уже нет: он освобождён раньше. Ничего не изменено.');
     expect((await snapshot()).managementAudit).toBeUndefined();

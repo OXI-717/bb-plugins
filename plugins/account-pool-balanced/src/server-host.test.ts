@@ -10,7 +10,7 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {accountSchema} from './contracts.js';
 import {createGuardNetworkCheck,type GuardDiagnostic} from './guard-network.js';
 import {serverGuardRead} from './guard-server.js';
-import {createAccountPoolPlugin} from './management-test-fixture.js';
+import {createAccountPoolPlugin} from './server.js';
 import {HOST_LOOKUP_TIMEOUT_MS,serverHostReader} from './server-host.js';
 
 const machine='host_poolserver',other='host_different';

@@ -35,7 +35,6 @@ const status = () => ({
 const rpc = {
   'status.get': status,
   'config.get': () => DEFAULT_ACCOUNT_POOL_CONFIG,
-  'update.status': () => null,
   'projects.list': () => [{id: 'example-project', name: 'Пример проекта'}],
   'native.accounts': () => ({managed: true, selectionRevision: revision('d'), accounts: [{
     accountId: 'example-subscription', label: 'person@example.com', role: 'primary', priority: 1,

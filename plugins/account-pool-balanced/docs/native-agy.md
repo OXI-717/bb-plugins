@@ -301,7 +301,7 @@ that plugin the button stays disabled. The form also names the threads that cann
 a session here, because of their provider, project or machine, and keeps a chosen
 thread that BB archived, hid or deleted until the owner clears it.
 
-The CLI needs an operator grant and takes thread identifiers:
+The CLI takes thread identifiers:
 
 ```sh
 bb pool native reserve subscription-one
@@ -337,8 +337,8 @@ and a bounded view of its own lease phases, ages, task capacity and counts.
 The task capacity is the whole account, including slots kept for priority threads.
 An expired active lease is projected as uncertain and expired waiters are
 omitted, without persisting a sweep. A missing binding fails closed.
-Operators can request the complete previous lease summary through
-`management execute` with a read grant. The settings UI uses `native.accounts`.
+The complete inventory is available through `bb pool native status --json`.
+The settings UI uses `native.accounts`.
 See [management access](management-access.md).
 
 ## Readiness and acceptance limits

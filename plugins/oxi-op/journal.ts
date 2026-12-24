@@ -11,7 +11,7 @@ type Kind = 'approval-test' | 'automate' | 'exec' | 'overview' | 'tidy' | 'migra
 // These never write to 1Password, so their failure leaves no write to recover.
 const readOnlyKinds: ReadonlySet<Kind> = new Set<Kind>(['exec', 'overview', 'inventory', 'check']);
 type State = 'preparing' | 'awaiting-approval' | 'running' | 'completed' | 'cancelled' | 'failed' | 'needs-review' | 'interrupted';
-export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; opFailure?:OpFailure; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
+export type ActionRecord = {id: string; instance: string; kind: Kind; label: string; profile: string; state: State; startedAt: string; updatedAt: string; approvedAt?: string; cancelReason?: string; failureCode?: string; opFailure?:OpFailure; fallbackDesktop?: true; result?: unknown; submissionState?: 'started' | 'failed'; formState?: 'not-observed' | 'mounted' | 'visible'; notification?: {projectId:string;threadId:string;state:'pending'|'delivered'|'suppressed'}};
 export type Progress = (state?: 'awaiting-approval' | 'running', approved?: boolean, formState?: ActionRecord['formState'], submissionState?: ActionRecord['submissionState']) => Promise<void>;
 
 // Persist only these metadata shapes; never persist form input or raw errors.
@@ -261,9 +261,9 @@ export function createJournal(storage: Storage, deliver?: (row: ActionRecord, si
                     ? {...metadata, state: 'interrupted' as const} : metadata;
             }).sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
         },
-        async run(kind: Kind, profile: string, ctx: Context, work: (progress: Progress) => Promise<string>, label: string = kind) {
+        async run(kind: Kind, profile: string, ctx: Context, work: (progress: Progress) => Promise<string>, label: string = kind, extra: Pick<ActionRecord, 'fallbackDesktop'> = {}) {
             const now = new Date().toISOString();
-            const row: ActionRecord = {id: randomUUID(), instance, kind, label, profile, state: 'preparing', startedAt: now, updatedAt: now};
+            const row: ActionRecord = {id: randomUUID(), instance, kind, label, profile, ...extra, state: 'preparing', startedAt: now, updatedAt: now};
             const prefix = 'action:' + scope(ctx);
             const key = prefix + now + ':' + row.id;
             const reserve = async () => {

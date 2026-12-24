@@ -4,19 +4,20 @@ on:
   push:
     branches: [release/account-pool-0.4.x]
   workflow_dispatch:
-  # CI calls only the browser matrix. Keep the legacy compatibility suite
-  # confined to its own branch and standalone dispatches.
+  # CI calls only the browser matrix. The nightly run also calls the
+  # compatibility suite, with an empty ui_plugins.
   workflow_call:
     inputs:
       ui_plugins:
-        required: true
+        required: false
+        default: ''
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: extended-${{ github.workflow }}-${{ github.ref }}
+  group: extended-${{ github.workflow }}-${{ github.ref }}-${{ inputs.ui_plugins && 'browser' || 'packages' }}
   cancel-in-progress: true
 
 jobs:

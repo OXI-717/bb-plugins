@@ -110,7 +110,6 @@ export function fixture(name: string) {
       bindings: Object.fromEntries(accounts.map(({id}) => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
-    "update.status": rpc["update.status"].output.parse(null),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
   };
 }
