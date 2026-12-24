@@ -173,6 +173,42 @@ Every approval card is also announced through the `push-notifications` plugin wh
 
 Interactive results distinguish a confirmed submission from an unobserved, mounted or visible form. Missing display evidence is not proof the owner ignored the form. Failures after submission preserve a bounded stage code (for example `op-item-create`); a lost host response is `store-host-failed`, so a write remains uncertain until checked. Raw host errors and submitted values are never journaled.
 
-When `oxi_op_exec` cannot read a key, the result and history keep the cause as a fixed code: `op-rate-limited` (1Password refused the request because of a rate limit or quota), `op-exit` (the CLI failed; `opFailure` names the category), `key-field` (missing, empty or ambiguous field), `cancelled`, `invalid-key-reference`, or `key-read-failed` / `key-unreadable` when the cause is unknown. After `op-rate-limited`, wait for the reset instead of retrying; `service-health --budget 2` shows the reset time. The plugin looks at no more than the first 512 bytes of the CLI's standard error, keeps only a yes or no answer and drops the text. A limit is not recognised in the output of commands started by `oxi_op_run`, or through the broker service, which returns no standard error: both report `op-exit`.
+When `oxi_op_exec` cannot read a key, the result and history keep the cause as a fixed code: `op-rate-limited` (1Password refused the request because of a rate limit or quota), `op-exit` (the CLI failed; `opFailure` names the category), `key-field` (missing, empty or ambiguous field), `cancelled`, `invalid-key-reference`, `project-budget-exceeded` (see below), or `key-read-failed` / `key-unreadable` when the cause is unknown. After `op-rate-limited`, wait for the reset instead of retrying; `service-health --budget 2` shows the reset time. The plugin looks at no more than the first 512 bytes of the CLI's standard error, keeps only a yes or no answer and drops the text. A limit is not recognised in the output of commands started by `oxi_op_run`, or through the broker service, which returns no standard error: both report `op-exit`.
+
+### Key reuse and the daily budget
+
+A 1Password account has one daily quota for all its service accounts, shared by every project. A poller that reads its key on every tick can use it up for everyone. Two measures prevent that.
+
+**Unattended commands reuse keys from memory.** `oxi_op_exec` and `bb oxi-op exec` with a service-account profile that needs no approval (`routine`) read an item once and reuse the requested fields for `cacheTtlSeconds`. Commands that need the same item at the same moment share one read. Profiles that need approval, critical one-off commands and configured operations always read 1Password.
+
+- Values stay in the memory of the plugin process on the machine that read them. They are never written to storage, history, logs or reports, and the server never receives them. The process is kept running while it holds keys. Buffers are overwritten when an entry expires, is evicted or cleared, and when the process stops. The text printed by `op` and the environment of the command are ordinary short-lived process memory, and the operating system may swap any memory.
+- An entry belongs to one project, profile, machine, vault, service account, item and field. The access profile in the settings, the session machine and the key names are checked before every command, so access removed there is refused even if the key is still in memory.
+- Every write through the plugin (intake, import, `tidy`, `verify`, a reissue) and every settings change retires the affected entries at once, including on a machine that was offline. A change made directly in 1Password is seen after the TTL, after `--refresh`, or after `cache-clear`.
+- A nonzero exit code never clears a key. `--refresh` (`--no-cache` is the same option; `refresh: true` in the tool) reads the item again unless it was read less than `cacheRefreshCooldownSeconds` ago; then the key in memory is used and the result says `refreshThrottled: true`. Pass it once after the target service has rejected the key, not on every run.
+- `bb oxi-op cache-clear` forgets the keys and cooldowns of the current project. Use it after you replace a key in 1Password and need it immediately. A machine reported as `unavailable` drops its entries before its next command.
+- **Revoking access.** The plugin does not see that a service account or its vault grant was revoked in 1Password: keys already in memory keep working until the TTL ends. To cut access at once, revoke it in 1Password first, then remove the project's account or profile from the plugin settings, which forgets all keys, or run `cache-clear` in the project. In the opposite order a running poller can read the key again in between. A command that is already running keeps its key, and a leaked key must still be replaced at its own service.
+
+The result of a command includes `upstreamCalls` (calls to `op` made for it) and `cache: {hits, misses, refreshThrottled}`, counted per item.
+
+**Every project has a daily budget.** The plugin counts the `op` calls of service accounts per project over the last 24 hours, including failed and rate-limited ones. Only a number per minute is stored, and a restart does not reset it. At the soft limit the plugin logs one warning. At the hard limit it refuses new reads with `project-budget-exceeded` before starting `op`; keys in memory keep working, and other projects are not affected. A forced refresh needs budget too. Nothing starts if only a part of the requested items fits. The count covers `op` launches, except that a configured operation counts each referenced item; 1Password may count more requests per launch. Calls made outside this plugin are not visible here: `service-health --budget 2` shows the account counters.
+
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `cacheTtlSeconds` | 1800 | 0–7200 | How long a key is reused; 0 disables reuse |
+| `cacheMaxEntries` | 256 | 1–2048 | Fields kept per machine; the least recently used one is dropped |
+| `cacheRefreshCooldownSeconds` | 60 | 0–3600 | Shortest time between a read of an item and a forced refresh |
+| `projectDailyUpstreamSoftLimit` | 200 | 0–100000 | Calls of one project that raise a warning; 0 disables it |
+| `projectDailyUpstreamHardLimit` | 300 | 0–100000 | Calls of one project after which reads are refused; 0 disables it |
+| `projectDailyUpstreamLimits` | `{}` | JSON | Own limits of single projects: `{"example-project": {"soft": 400, "hard": 600}}` |
+| `totalDailyUpstreamWarningLimit` | 800 | 0–100000 | Calls of all projects together that raise a warning; 0 disables it |
+
+`bb oxi-op diagnose` and `bb oxi-op status` report both without contacting 1Password:
+
+```json
+{"cache":{"enabled":true,"ttlSeconds":1800,"maxEntries":256,"refreshCooldownSeconds":60,"hits":40,"misses":2,"evictions":0,"entriesCount":2,"unavailableMachines":0},
+ "budget24h":{"projectUpstreamCalls24h":2,"totalUpstreamCalls24h":15,"softLimit":200,"hardLimit":300,"state":"ok","totalWarningLimit":800,"totalState":"ok"}}
+```
+
+`state` is `ok`, `warning` or `exceeded`. The cache counters cover the current project since the plugin process on each machine started; `unavailableMachines` counts machines that did not answer. `oxi_op_keys` needs one call per item plus one, and sets aside up to 201 calls while it runs, so near the hard limit a parallel read can be refused for that moment. The final cleanup of `selftest` and a prepared native task are counted but not refused.
 
 For an owner-requested delivery diagnosis, `oxi_op_approval_test` (or `bb oxi-op approval-test`) opens two sequential native-style approval cards. It never calls 1Password or executes a command; a cancellation stops the sequence. Run once and inspect history before any retry. The first card can be submitted after the agent turn ends; the second follows in the same detached call. A client submit attempt (`submissionState=started` or `failed`) is separate from server acceptance (`approvedAt`). A recorded failed attempt is retained even when client telemetry arrives out of order or a later retry succeeds; approvedAt is the authoritative acceptance. Telemetry has no form values and never grants approval. Missing telemetry does not prove no click occurred.
