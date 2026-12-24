@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
@@ -275,13 +274,13 @@ it('saves the exits that an older version left unsaved even in a full table, bef
 
 it('saves at once the exits that an older version left unsaved at the byte limit, where it set no block', async () => {
   const f = await fixture(), started = [thread('unrecorded'), session('one')];
-  const long = (i: number) => thread(range(3, part => createHash('sha256').update(`${i}-${part}`).digest('hex')).join(''));
+  const long = (i: number) => thread(i + 'x'.repeat(240)), pins = Object.fromEntries(range(2_700, i => [long(i), { accountId: a, ref: v1 }]));
   f.fill(0, 0);
-  f.values.set(RECORD, { ...f.record(), assignmentBlocked: false,
-    pins: pack(Object.fromEntries(range(1_510, i => [long(i), { accountId: a, ref: v1 }]))) });
-  const kib = Buffer.byteLength(JSON.stringify(f.record())) / 1_024;
-  expect(kib).toBeGreaterThan(230);
-  expect(kib).toBeLessThan(240);
+  f.values.set(RECORD, { ...f.record(), assignmentBlocked: false, pins: pack(pins) });
+  // Just under 1 MiB of plain JSON: the packed size would depend on the build of zlib.
+  const mib = Buffer.byteLength(JSON.stringify({ ...f.record(), pins })) / 1_048_576;
+  expect(mib).toBeGreaterThan(0.95);
+  expect(mib).toBeLessThan(1);
   for (const key of started) f.observe(key, a);
   // It did set a block for a conversation without an exit, so this session is part of a thread.
   f.observe(session('inside'), b);
@@ -290,7 +289,7 @@ it('saves at once the exits that an older version left unsaved at the byte limit
   f.rotate();
   const egress = await f.reopen();
   await egress.bind(a, v2);
-  for (const key of [...started, long(0), long(1_509)]) expect(await exitOf(egress, key)).toBe(1);
+  for (const key of [...started, long(0), long(2_699)]) expect(await exitOf(egress, key)).toBe(1);
 });
 
 it('goes past the capacity of the table by 4,096 decisions at most and then keeps the block', async () => {
