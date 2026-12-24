@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `bb pool native remove <account-id> --confirmed` removes a switched-off Antigravity account together with its executors, preferences, routing, session numbers, priority reserve and saved quota. It refuses and changes nothing when the account is unknown, has an enabled executor or holds a lease. History stays, and other accounts keep their settings. See [Removing an account](docs/native-agy.md#removing-an-account).
+
 ## 0.4.157
 
 - The Antigravity section of the settings opens again when an account has no quota data yet. In 0.4.156 and earlier, one such account made BB reject the whole list with "is not a JSON value (undefined)".

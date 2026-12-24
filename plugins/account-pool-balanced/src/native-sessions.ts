@@ -223,6 +223,10 @@ export class NativeSessions {
   private reserve=new Map<string,NativePriorityPolicy>();
   /** The separate slot record as last read or stored; it is written only when it changes. */
   private storedSlots=JSON.stringify({capacity:{},reserve:{}});
+  /** The next write drops an account. Its slot record goes last, so a failed write cannot leave half an account. */
+  private slotsLast=false;
+  /** Removes what other stores keep about an account that has just left the registry. Set by the server. */
+  onAccountRemoved:(accountId:string)=>Promise<void>=async()=>{};
   /** Set before initialize(). Accounts run with at most 16 sessions and no reserve until the owner sets them again. */
   onSlotsUnreadable:()=>void=()=>{};
   /** Bounded metadata of a successful owner action. No credential is ever part of it. */
@@ -329,8 +333,10 @@ export class NativeSessions {
       try{
         // Acknowledgements first: a lease that is gone must already be remembered.
         if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
-        await this.storeSlots();
+        if(!this.slotsLast)await this.storeSlots();
         await this.storage.set(KEY,this.storedState());
+        if(this.slotsLast)await this.storeSlots();
+        this.slotsLast=false;
       }catch{this.failed=true;throw new NativeSessionError(503,'native-storage-unavailable');}
       // The trail follows the change it describes: a change that was not stored
       // leaves no record of success. A trail that cannot be written is retried
@@ -532,6 +538,37 @@ export class NativeSessions {
     this.pruneSlots();
     return executor;
   });}
+  /** Removes a disabled account without leases: its executors and every setting that names it or them.
+   * Lease events and audit trails stay as history. */
+  async removeAccount(accountId:string){
+    const removed=await this.serial(()=>{
+      const group=this.state.executors.filter(e=>e.accountId===accountId);
+      if(!group.length)throw new NativeSessionError(404,'native-account-not-found');
+      if(group.some(e=>e.enabled))throw new NativeSessionError(409,'native-account-enabled');
+      if(this.state.leases.some(l=>l.executor.accountId===accountId))throw new NativeSessionError(409,'native-executor-busy');
+      const executorIds=group.map(e=>e.id);
+      const without=<T>(entries:Record<string,T>,gone:(key:string,value:T)=>boolean)=>
+        Object.fromEntries(Object.entries(entries).filter(([key,value])=>!gone(key,value)));
+      const executors=this.state.executors.filter(e=>e.accountId!==accountId);
+      const preferredExecutors=without(this.state.preferredExecutors,(_,executorId)=>executorIds.includes(executorId));
+      const accountRouting=without(this.state.accountRouting,key=>key===accountId);
+      // An empty record switches the selection to its older rules, which ignore project
+      // rules. Write down one default the other accounts already have, so their choice stays.
+      if(executors.length&&Object.keys(this.state.accountRouting).length&&!Object.keys(accountRouting).length){
+        const kept=executors[0]!.accountId;
+        accountRouting[kept]={role:'primary',priority:Math.min(...executors.filter(e=>e.accountId===kept).map(e=>this.routing(e).priority))};
+      }
+      Object.assign(this.state,{executors,preferredExecutors,accountRouting});
+      this.pruneSlots();
+      this.slotsLast=true;
+      return {accountId,executorIds};
+    });
+    // The account is gone at this point. Leftover quota data is dropped again at the next start.
+    try{await this.onAccountRemoved(accountId);return {...removed,quota:'cleared' as const};}
+    catch{return {...removed,quota:'pending' as const};}
+  }
+  /** Every registered account, switched off or not. */
+  async accountIds(){await this.tail;return new Set(this.state.executors.map(e=>e.accountId));}
   async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   async setProjects(accountId:string, projects:AccountProjects, expectedRevision:string){
     const parsed=nativeProjectsSchema.parse(projects);

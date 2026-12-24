@@ -381,6 +381,12 @@ export function createAccountPoolPlugin(
       },
     );
     await nativeQuota.initialize();
+    const dropRemovedQuota=()=>nativeQuota.retain(()=>nativeSessions.accountIds());
+    await dropRemovedQuota().catch(()=>bb.log.warn('Account Pooler: quota data of removed native accounts could not be cleared; it is retried at the next start.'));
+    nativeSessions.onAccountRemoved=async accountId=>{
+      bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-remove',accountId}));
+      await dropRemovedQuota();
+    };
     nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{

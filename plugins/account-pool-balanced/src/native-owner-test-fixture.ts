@@ -4,6 +4,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {createAccountPoolPlugin} from './server.js';
+import {QUOTA_MIGRATIONS} from './store.js';
 
 /** The real plugin on the SDK's fake host, with synthetic identities only.
  * RPC calls enter through the registered handlers with the caller context the
@@ -14,7 +15,7 @@ export const EXECUTOR={id:'executor-one',accountId:'subscription-one',hostId:'ho
 export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hostId:'host-two',label:'Second Google',
   callerIds:['host-two'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown}={}){
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
@@ -34,6 +35,12 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
   }) as typeof host.bb.rpc.register;
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
+  if(stored.state!==undefined)await host.bb.storage.kv.set('native-agy-sessions-v1',stored.state as never);
+  if(stored.quota!==undefined){
+    const db=host.bb.storage.database();
+    host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
+    db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
+  }
   await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
   const runCli=host.harness.behavior.runCli;
   for(const executor of executors){

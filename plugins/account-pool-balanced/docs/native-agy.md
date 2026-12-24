@@ -86,6 +86,33 @@ heartbeat, without changing its policy. A VPN-only native executor without the
 Guard host decision is refused. No server VPN evidence is substituted for a
 remote machine's egress.
 
+### Removing an account
+
+First switch off every executor of the account and let its sessions end. Then:
+
+```sh
+bb pool native remove subscription-one --confirmed
+```
+
+The command removes all executors of the account and every stored setting that
+names it or them: host preferences, role, priority and label, the number of
+sessions, the priority reserve and the saved quota with its alerts. Lease events
+and audit trails stay as history. Other accounts keep their settings and are
+chosen as before; if the removed account had the only stored role or priority,
+one remaining account gets its default written down to keep that choice.
+
+A refusal changes nothing and exits with 1:
+
+- `native-account-not-found`: no executor uses this account;
+- `native-account-enabled`: at least one of its executors is still enabled;
+- `native-executor-busy`: a session is active, queued or not confirmed as stopped.
+
+The reply lists the removed `executorIds`. `"quota":"pending"` means that the
+account is gone but its quota data could not be cleared yet; Pooler repeats that
+at the next start. The command does not touch the host: the launcher, its private
+profile and the Google sign-in stay there until you remove them, and so do pool
+clients issued for that launcher.
+
 ## Lease protocol
 
 POST `/native/agy` uses the existing project/purpose bearer. Every request has
