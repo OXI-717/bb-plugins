@@ -9,7 +9,7 @@ export function failureKind(error:unknown):FailureKind {
 }
 export const failureLabels:Record<FailureKind,string>={bridge_offline:'Bridge machine offline',bridge_unavailable:'Bridge worker unavailable',ssh_unavailable:'SSH unavailable',remote_bb_unavailable:'Remote BB unavailable'};
 export function retryDelay(attempt:number,random=Math.random){return Math.round(Math.min(60000,1000*2**Math.min(attempt,6))*(0.8+0.2*random()));}
-export function createRecovery(deps:{probe:(signal:AbortSignal)=>Promise<void>,notify:()=>Promise<void>,now?:()=>number,random?:()=>number,setTimer?:typeof setTimeout,clearTimer?:typeof clearTimeout}){
+export function createRecovery(deps:{probe:(signal:AbortSignal)=>Promise<void>,notify:()=>Promise<void>,onRecovered?:()=>void,now?:()=>number,random?:()=>number,setTimer?:typeof setTimeout,clearTimer?:typeof clearTimeout}){
  const now=deps.now??Date.now,setTimer=deps.setTimer??setTimeout,clearTimer=deps.clearTimer??clearTimeout;
  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|null=null,pending:Promise<void>|null=null,notified=false,notifying=false;
  const state={status:'connecting' as 'connecting'|'connected'|FailureKind,lastSuccess:null as number|null,outageSince:null as number|null,retryAt:null as number|null,attempt:0};
@@ -19,7 +19,8 @@ export function createRecovery(deps:{probe:(signal:AbortSignal)=>Promise<void>,n
   if(!notified&&!notifying&&now()-state.outageSince>=120000){notifying=true;const outage=state.outageSince;void deps.notify().then(()=>{if(state.outageSince===outage)notified=true;}).catch(()=>{}).finally(()=>{notifying=false;});}
   if(timer===null)schedule(retryDelay(state.attempt++,deps.random));
  }
- function success(){if(!active())return;state.status='connected';state.lastSuccess=now();state.outageSince=null;state.attempt=0;notified=false;
+ function success(){if(!active())return;const wasFailing=state.status!=='connected'&&state.status!=='connecting';state.status='connected';state.lastSuccess=now();state.outageSince=null;state.attempt=0;notified=false;
+  if(wasFailing)deps.onRecovered?.();
   if(timer!==null){clearTimer(timer);timer=null;}schedule(30000);
  }
  function check():Promise<void>{

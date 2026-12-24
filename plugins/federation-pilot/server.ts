@@ -2,6 +2,7 @@ import {openDatabase} from './database.ts';
 import {createReconciler} from './reconcile.ts';
 import {z} from 'zod';
 import {ConfigurationChangedError,createRecovery,failureKind,failureLabels} from './recovery.ts';
+import {createFailureLog} from './failure-log.ts';
 import {randomUUID,createHash} from 'node:crypto';
 import type {BbPluginApi,ExperimentalPluginWebSocket} from '@get-bb/plugin-sdk';
 import {hostContract,hostSignals,requestSchema} from './contract.ts';
@@ -43,6 +44,8 @@ export default function plugin(bb:BbPluginApi){
  const verifiedOwners=new Map<string,string>();let verifiedTopology='';
  const absentPrimary=new Set<string>();
  const failures:Array<{at:number,serverId:string,method:string,path:string,error:string}>=[];
+ const failureLog=createFailureLog();
+ function noteRecovered(serverId:string){const notice=failureLog.recordRecovery(serverId);if(notice&&typeof bb.log.info==='function')bb.log.info(notice);}
  async function configurations(){const s=await settings.get();return {enabled:s.enabled,servers:parseServers(s.servers,s)};}
  async function selected(serverId:string){const all=await configurations();if(!all.enabled)throw Error('Federation disabled');const c=all.servers.find(c=>c.serverId===serverId);if(!c)throw Error('Unknown or disabled remote');return c;}
  const keyOf=(c:RemoteConfig)=>JSON.stringify(c);
@@ -60,6 +63,7 @@ export default function plugin(bb:BbPluginApi){
     try{if(JSON.parse(Buffer.from(r.bodyBase64,'base64').toString()).id!==c.projectId)throw Error();}catch{throw Error('federation:remote_bb_unavailable');}
    },
    notify:async()=>{const call=bb.sdk.plugins.callRpc as (input:any)=>Promise<{channels:string[]}>;const r=await call({pluginId:'push-notifications',method:'notifications.send',input:{title:'OXI Federation: connection unavailable',body:'Automatic recovery is running. Check Federation connection status.'},outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),signal:AbortSignal.timeout(10000)});if(!r.channels.length)throw Error('No notification channel');},
+   onRecovered:()=>noteRecovered(c.serverId),
   });monitors.set(c.serverId,{key:keyOf(c),c,recovery});return recovery;
  }
  async function assertCurrent(c:RemoteConfig){try{if(stopped||keyOf(await selected(c.serverId))!==keyOf(c))throw Error();}catch{throw new ConfigurationChangedError('Federation configuration changed');}}
@@ -71,7 +75,7 @@ export default function plugin(bb:BbPluginApi){
    const active=all.enabled?all.servers:[];
    const topology=JSON.stringify(active);if(topology===connectionTopology)return;connectionTopology=topology;
    const bridges=new Set([...monitors.values()].map(e=>e.c.bridgeHostId));
-   for(const [id,e]of monitors)if(!active.some(c=>c.serverId===id&&keyOf(c)===e.key)){e.recovery.dispose();monitors.delete(id);}
+   for(const [id,e]of monitors)if(!active.some(c=>c.serverId===id&&keyOf(c)===e.key)){e.recovery.dispose();monitors.delete(id);failureLog.forget(id);}
    for(const hostId of bridges)reconciler.update(hostId,active.filter(c=>c.bridgeHostId===hostId).map(c=>c.sshTarget+':'+c.remotePort));
    if(stopped)return;
    for(const c of active){const r=monitor(c);if(r.state.status==='connecting')void r.check().catch(()=>{});}
@@ -299,18 +303,21 @@ export default function plugin(bb:BbPluginApi){
    if(!verdict.ok)return ctx.json({error:{code:'federation_scope',message:verdict.reason}},403);
    await assertCurrent(c);
    if(scope==='list'){
-    if(method==='HEAD')return new Response(null,{status:200,headers:{'cache-control':'no-store'}});
-    if(url.pathname==='/api/v1/sidebar-bootstrap')return ctx.json({sections:[],projects:[data.project],personalProject:null});
-    if(url.pathname==='/api/v1/projects')return ctx.json([data.project]);
-    if(url.pathname==='/api/v1/hosts')return ctx.json((await json(c,path)).filter((h:any)=>i.hosts.has(h.id)));
+    if(method==='HEAD'){noteRecovered(c.serverId);return new Response(null,{status:200,headers:{'cache-control':'no-store'}});}
+    if(url.pathname==='/api/v1/sidebar-bootstrap'){noteRecovered(c.serverId);return ctx.json({sections:[],projects:[data.project],personalProject:null});}
+    if(url.pathname==='/api/v1/projects'){noteRecovered(c.serverId);return ctx.json([data.project]);}
+    if(url.pathname==='/api/v1/hosts'){const rows=(await json(c,path)).filter((h:any)=>i.hosts.has(h.id));noteRecovered(c.serverId);return ctx.json(rows);}
     url.searchParams.set('projectId',c.projectId);
-    return ctx.json((await json(c,url.pathname+url.search)).filter((e:any)=>e.projectId===c.projectId));
+    const rows=(await json(c,url.pathname+url.search)).filter((e:any)=>e.projectId===c.projectId);
+    noteRecovered(c.serverId);
+    return ctx.json(rows);
    }
    const r=await upstream(c,method,path);
    if(navigation&&r.status===200)await exclusive(c,[c.projectId,...routingIds(path)],true,true);
    await assertCurrent(c);
+   noteRecovered(c.serverId);
    return new Response(method==='HEAD'||[204,205,304].includes(r.status)?null:Buffer.from(r.bodyBase64,'base64'),{status:r.status,headers:{'content-type':r.contentType,'cache-control':'no-store'}});
-  }catch(e){if(e instanceof PrimaryCollisionError){const response=ctx.json({error:{code:'federation_primary_owner',message:e.message}},409);response.headers.set('x-bb-federation-primary',e.id);return response;}d.error=failureLabels[failureKind(e)];failures.push(d);if(failures.length>30)failures.shift();bb.log.warn(`Federation request failed (${d.serverId}): ${d.error}`);return ctx.json({error:{code:'federation_unavailable',message:d.error}},503);}
+  }catch(e){if(e instanceof PrimaryCollisionError){const response=ctx.json({error:{code:'federation_primary_owner',message:e.message}},409);response.headers.set('x-bb-federation-primary',e.id);return response;}d.error=failureLabels[failureKind(e)];failures.push(d);if(failures.length>30)failures.shift();const warning=failureLog.recordFailure(d.serverId,d.error);if(warning)bb.log.warn(warning);return ctx.json({error:{code:'federation_unavailable',message:d.error}},503);}
  });
  host.experimental_onSignal('frame',({hostId,payload})=>{
   const client=clients.get(payload.id);if(!client||client.config.bridgeHostId!==hostId||client.closed)return;
@@ -373,5 +380,5 @@ export default function plugin(bb:BbPluginApi){
    async onClose(){ended=true;early.length=0;await closeClient(id);},
   };
  });
- bb.onDispose(async()=>{stopped=true;writePolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
+ bb.onDispose(async()=>{stopped=true;writePolicy.abort();watcher.dispose();reconciler.dispose();if(configTimer!==null)clearTimeout(configTimer);for(const e of monitors.values())e.recovery.dispose();monitors.clear();failureLog.clear();clearInterval(heartbeat);for(const [id,c]of clients){c.socket.close(1001,'Federation disabled');await closeClient(id);}});
 }
