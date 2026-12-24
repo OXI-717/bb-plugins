@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.20
+
+Coalesce repeated proxy failure warnings per remote server with bounded exponential backoff (15s to 300s), emit immediate notices on failure reason changes, preserve cooldown across probe-only retries while a read keeps failing, and log a single recovery summary with the suppressed count (#516).
+
 ## 0.2.19
 
 Standardized English marketplace overview with Recommended Stack, category metadata, and search keywords (#476).
