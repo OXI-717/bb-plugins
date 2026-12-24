@@ -27,17 +27,13 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'native.priorityReserve', 'native.updatePriorityReserve',
   'egress.scopeAccept', 'egress.scopeRevoke', 'egress.registerProxy',
 ]);
-// The owner chose the BB client trust boundary for web and mobile updates.
-// Caller class proves neither the user's identity nor a confirmation click.
-const clientOnlyUpdate = (method:string,input:unknown) =>
-  method==='update.cancel' || (method==='update.start' && (input as {mode?:unknown}|null)?.mode==='pause');
 
 export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, handlers: Handlers): void {
   const guarded = Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method,
     (input: unknown, context?: RpcContext) => {
       const caller = context?.experimental_caller;
       // The SDK validates direct inputs against the same contract before dispatch.
-      if (clientOnlyRpcMethods.has(method) || clientOnlyUpdate(method,input)) {
+      if (clientOnlyRpcMethods.has(method)) {
         requireClient(context);
         return (handler as (input: unknown) => unknown)(input);
       }
@@ -47,24 +43,6 @@ export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, handlers: Ha
     },
   ])) as Handlers;
   bb.rpc.register(accountPoolRpcContract, guarded);
-
-  // The old installer uses these two fast reads between CLI commands.
-  bb.rpc.register(installerRpc, {
-    'management.unlock': (input, context?: RpcContext) => {
-      requireClient(context);
-      return compatibilityReply(input);
-    },
-    'management.lock': (_input, context?: RpcContext) => {
-      requireClient(context);
-      return null;
-    },
-    'management.call': async ({ method }, context?: RpcContext) => {
-      requireClient(context);
-      if (method === 'status.get') return { ok: true as const, result: await handlers['status.get'](null) };
-      if (method === 'maintenance.status') return { ok: true as const, result: await handlers['maintenance.status'](null) };
-      throw new PoolManagementLocked();
-    },
-  });
 }
 
 function requireClient(context?: RpcContext) {
@@ -79,19 +57,6 @@ const legacyUnlockSchema = z.object({
 }).strict();
 const fileRequest = legacyUnlockSchema.extend({ output: z.string().min(1).max(4096) });
 const legacyLockSchema = z.object({ token: z.string().optional() }).strict();
-const installerRpc = {
-  'management.unlock': {
-    input: legacyUnlockSchema,
-    output: z.object({ token: z.string(), scope: z.enum(['read', 'manage']), expiresAt: z.number() }).strict(),
-  },
-  'management.lock': { input: legacyLockSchema, output: z.null() },
-  'management.call': {
-    input: legacyLockSchema.extend({ method: z.enum(['status.get', 'maintenance.status']), input: z.null() }),
-    output: z.object({ ok: z.literal(true), result: z.union([
-      accountPoolRpcContract['status.get'].output, accountPoolRpcContract['maintenance.status'].output,
-    ]) }).strict(),
-  },
-};
 
 // Older readers need a nonempty token and a timestamp. This constant carries no authority.
 function compatibilityReply({ scope, ttlSeconds }: z.infer<typeof legacyUnlockSchema>) {
