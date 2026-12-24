@@ -147,6 +147,10 @@ export const NATIVE_OWNER_QUIET_MS=2*30_000;
 export const NATIVE_LIVE_VERDICT_HOLD_MS=5*60_000;
 /** Host verdicts that positively show a running process. */
 const LIVE_KEPT_REASONS:ReadonlySet<NativeKeptReason>=new Set(['controller-alive','unit-active','unit-substituted','cgroup-populated']);
+// When the leases of a stopped Pooler ran out. Heartbeats renew a lease in memory only,
+// so the lease record alone understates it. Its own key: an earlier release ignores it.
+const CLOSING_KEY='native-agy-closing-v1';
+const closingSchema=z.object({deadlines:z.record(z.uuid(),z.number()).refine(value=>Object.keys(value).length<=MAX_LEASES)}).strict();
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
 type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never;
@@ -224,6 +228,11 @@ export class NativeSessions {
   /** Host checks in flight per lease: their answer may still show a running process. */
   private checking=new Map<string,number>();
   private startedAt=Number.NEGATIVE_INFINITY;
+  /** Leases that only the restart of Pooler made uncertain. The next poll of the owner
+   * within the deadline proves that the process runs, and the lease is active again. */
+  private interrupted=new Set<string>();
+  /** Set when this version starts to stop: what it cannot finish is worth repeating. */
+  stopping=false;
   private managementAudit:NativeManagementAudit[]=[];
   private managementAuditDirty=false;
   private threadAccounts:z.infer<typeof threadAccountsSchema>['entries']=[];
@@ -264,8 +273,19 @@ export class NativeSessions {
     const threads=threadAccountsSchema.safeParse(await this.storage.get(THREAD_ACCOUNTS_KEY));
     if(threads.success)this.threadAccounts=threads.data.entries;
     this.startedAt=this.now();
-    // A plugin restart does not establish termination of remote children.
-    for(const lease of this.state.leases)if(lease.state==='active')this.uncertain(lease);
+    // A plugin restart does not establish termination of remote children, nor that they still run.
+    const closing=closingSchema.safeParse(await this.storage.get(CLOSING_KEY));
+    for(const lease of this.state.leases){
+      if(lease.state!=='active')continue;
+      this.uncertain(lease);
+      // The probe reservation and the unlock job ended with the previous process.
+      if(lease.kind==='diagnostic'||(lease.unlock&&lease.unlock.state!=='completed'))continue;
+      const deadline=closing.success?closing.data.deadlines[lease.id]:undefined;
+      // A later deadline in the record means a renewal after that stop. Without a word from
+      // the previous process (a crash or an earlier release) the owner gets one full term.
+      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:this.startedAt+NATIVE_LEASE_MS;
+      this.interrupted.add(lease.id);
+    }
     this.sweep();
     // A waiting lease that lapsed while the plugin was down is remembered first.
     if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
@@ -323,6 +343,8 @@ export class NativeSessions {
     const state=structuredClone(this.state);
     for(const [accountId,capacity] of Object.entries(state.accountConcurrency??{}))
       state.accountConcurrency![accountId]=Math.min(capacity,PORTABLE_CAPACITY);
+    // Still active for the next start, so that a second restart in a row treats it alike.
+    for(const lease of state.leases)if(this.interrupted.has(lease.id))lease.state='active';
     return state;
   }
   managed(){return this.state.managed;}
@@ -408,6 +430,10 @@ export class NativeSessions {
     lease.state='uncertain';this.event(lease,'uncertain');
     this.interruptPolls(lease.id,new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)}));
   }
+  /** Only a restart made this lease uncertain, and its owner can still claim it. */
+  private awaitsOwner(lease:Lease){
+    return lease.state==='uncertain'&&this.interrupted.has(lease.id)&&lease.deadline>this.now();
+  }
   private interruptPolls(leaseId:string,error:NativeSessionError){
     const watchers=this.pollingLeases.get(leaseId);
     if(!watchers)return;
@@ -445,6 +471,7 @@ export class NativeSessions {
     this.kept.delete(lease.id);
     this.contact.delete(lease.id);
     this.liveVerdict.delete(lease.id);
+    this.interrupted.delete(lease.id);
     if(!lease.externalTaskProcess)return;
     const now=this.now();
     this.external.releases=[...this.external.releases.filter(r=>r.at>now-RETENTION_MS&&r.leaseId!==lease.id).slice(-(EXTERNAL_RELEASES-1)),
@@ -478,6 +505,13 @@ export class NativeSessions {
   private sweep(){
     const now=this.now();
     for(const lease of this.state.leases)if(lease.state==='active'&&lease.deadline<=now)this.uncertain(lease);
+    for(const leaseId of this.interrupted){
+      const lease=this.state.leases.find(l=>l.id===leaseId);
+      if(lease&&this.awaitsOwner(lease))continue;
+      // The owner did not come. From here on this is an ordinary unconfirmed stop, also in the store.
+      this.interrupted.delete(leaseId);
+      this.writePending=true;
+    }
     for(const lease of this.state.leases){
       if(lease.state!=='queued'||lease.deadline>now)continue;
       // Nothing was admitted. An external owner may still deliver its release.
@@ -1202,7 +1236,7 @@ export class NativeSessions {
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
-    const active=lease.kind==='task'&&lease.state==='active'&&lease.deadline>this.now()&&!diagnosticToken;
+    const active=lease.kind==='task'&&((lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease))&&!diagnosticToken;
     const deadline=(http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS);
     const revoked=new AbortController();
     const watchers=this.pollingLeases.get(lease.id)??new Set<AbortController>();
@@ -1233,7 +1267,7 @@ export class NativeSessions {
     }
     const activePoll=allowDrainPoll&&input.action==='poll'?()=>{
       const lease=this.owned(caller,input.leaseId);
-      return lease.state==='active'&&lease.deadline>this.now();
+      return (lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease);
     }:undefined;
     if(input.action!=='release'&&input.action!=='unlock-cancel')this.admissionCheck(activePoll);
     if(diagnosticToken&&(input.action==='unlock-start'||input.action==='unlock-cancel'))throw new NativeSessionError(403,'native-diagnostic-only');
@@ -1277,7 +1311,8 @@ export class NativeSessions {
       }
       const lease=this.owned(caller,input.leaseId);
       if(lease.unlock&&lease.unlock.state!=='completed')throw new NativeSessionError(409,'native-unlock-stop-unconfirmed');
-      if(lease.state==='uncertain'&&!input.stopped)throw new NativeSessionError(409,'native-stop-unconfirmed');
+      // A completion that met the restart counts as it did for the active lease.
+      if(lease.state==='uncertain'&&!input.stopped&&!this.awaitsOwner(lease))throw new NativeSessionError(409,'native-stop-unconfirmed');
       this.finish(lease,lease.state==='queued'?'cancelled':'released','released');
       if(reservation?.finished&&diagnosticToken)this.diagnostics.delete(createHash('sha256').update(diagnosticToken).digest('hex'));
       return {released:true};
@@ -1327,7 +1362,8 @@ export class NativeSessions {
       }
     }else lease=this.owned(caller,input.leaseId);
     if(lease.kind==='diagnostic'&&lease.sessionId!==reservation?.sessionId)throw new NativeSessionError(403,'native-diagnostic-denied');
-    if(lease.state==='uncertain')throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
+    const interrupted=this.awaitsOwner(lease);
+    if(lease.state==='uncertain'&&!interrupted)throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
     const executor=this.state.executors.find(e=>e.id===lease.executor.id);
     if(!executor||executor.hostId!==checkedHost||!this.allowed(executor,caller,lease.kind))throw new NativeSessionError(403,'native-executor-denied');
     this.validateExecution(lease.executor);
@@ -1335,7 +1371,7 @@ export class NativeSessions {
     // Keep an unstarted lease queued; an active lease must never gain time
     // without fresh permission. Its client can retry within the existing TTL.
     budget?.check();
-    if(guardPending&&lease.state==='active')throw guardPending;
+    if(guardPending&&(lease.state==='active'||interrupted))throw guardPending;
     if(budget){
       const {state,deadline}=lease;
       const events=this.state.events;
@@ -1343,10 +1379,15 @@ export class NativeSessions {
       budget.undo=()=>{
         lease.state=state;
         lease.deadline=deadline;
+        if(interrupted)this.interrupted.add(lease.id);
         this.state.events=events;
         if(waiting)this.guardWaiting.add(lease.id);
         else this.guardWaiting.delete(lease.id);
       };
+    }
+    // The lease kept its slot all the time, so no limit or queue is asked again.
+    if(interrupted&&input.action==='poll'){
+      lease.state='active';this.interrupted.delete(lease.id);this.event(lease,'active');
     }
     if(guardPending)this.guardWaiting.add(lease.id);
     else this.guardWaiting.delete(lease.id);
@@ -1373,14 +1414,16 @@ export class NativeSessions {
     if(lease.state==='queued'&&confirmed&&!guardPending&&!exclusive&&active<capacity&&next===lease){
       lease.state='active';this.event(lease,'active');
     }
-    lease.deadline=this.now()+NATIVE_LEASE_MS;
+    // A repeated acquire after a restart learns its lease as queued: only a poll makes it active.
+    const state=lease.state==='active'?'active' as const:'queued' as const;
+    if(lease.state!=='uncertain')lease.deadline=this.now()+NATIVE_LEASE_MS;
     // Bounded queue diagnostics for waiting callers only: classification and
     // counts, never another session's host, thread or identifier.
-    const wait=lease.state==='queued'&&lease.kind!=='diagnostic'
+    const wait=state==='queued'&&lease.kind!=='diagnostic'
       ? {wait:{...this.queueView(lease),...(guardPending?{reason:'guard-unavailable' as const}:{})}}
       : {};
     const guard=guardPending?.nativeDenial?{guardPending:guardPending.nativeDenial}:{};
-    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state:lease.state,ttlMs:NATIVE_LEASE_MS,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
+    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs:NATIVE_LEASE_MS,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
       ...wait,...guard,
       ...(lease.executor.unlock?{unlock:{mode:'automatic' as const,state:lease.unlock?.state??'idle',...(lease.unlock?{requestId:lease.unlock.requestId,deadline:lease.unlock.deadline}:{})}}:{}),
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
@@ -1519,9 +1562,16 @@ export class NativeSessions {
   }
   diagnosticCaller(token:string){const r=this.diagnostics.get(createHash('sha256').update(token).digest('hex'));return r?.caller??null;}
   async close(){
+    this.stopping=true;
     this.reconcileClosed=true;
     const jobs=[...this.unlockJobs.values()];for(const job of jobs)job.abort.abort();
     await this.waitJobs(jobs.map(j=>j.done));
+    // An expiry seen but not stored yet goes first. Without the record of deadlines
+    // the next start gives every owner a full term instead.
+    await this.waitJobs([this.serial(()=>true,Boolean).then(()=>this.enqueue(async()=>{
+      const held=this.state.leases.filter(l=>l.state==='active'||this.interrupted.has(l.id));
+      await this.storage.set(CLOSING_KEY,{deadlines:Object.fromEntries(held.map(l=>[l.id,l.deadline]))});
+    }))]);
   }
   private async waitJobs(jobs:Promise<void>[]){
     let timer:ReturnType<typeof setTimeout>|undefined;
@@ -1635,6 +1685,9 @@ export async function nativeHttp(
       else{status=503;code='native-guard-unavailable';}
       detail={guard:error.failureReason,guardDecision:error.nativeDenial};
     }
+    // This version is being replaced and could not finish a check. A definite refusal
+    // stays; for the rest 502 is the status that installed launchers repeat for every action.
+    if(sessions.stopping&&status===503){status=502;code='POOL_SHUTTING_DOWN';}
     emit(status,code,detail);
     // Error bodies stay exactly {"error":code} for installed clients; the
     // bounded Guard classification travels in a separate response header.

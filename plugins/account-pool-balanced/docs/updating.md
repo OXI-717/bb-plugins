@@ -39,6 +39,40 @@ Responses that the old version left open do not count towards the concurrency
 limit of the new one, so an account can carry more parallel requests until they
 finish.
 
+## What happens to Antigravity sessions
+
+The official Antigravity client runs outside Pooler, so an update does not stop
+it. Its launcher confirms the session about every four seconds, and the
+confirmation decides whether the session goes on.
+
+After the start the new version does not know which of these processes still run.
+Each session keeps its slot, shows as unconfirmed, and holds back new sessions of
+that account. The next confirmation from the same owner makes it active again,
+after the same checks of the network, the project and the executor as always. The
+turn goes on, and nothing is started anew. This holds for BB chats, external tasks
+and model list reads, and for several updates in a row.
+
+- An update does not prolong a session. It must be confirmed within 30 seconds of
+  the last confirmation; after a crash, or after a version that does not
+  record this time, within 30 seconds of the start.
+- A session that nobody confirms in time stays unconfirmed and keeps its slot, as
+  after any lost connection. Pooler frees it when the machine shows that the
+  process is gone, or you release it in the settings.
+- A session that was unconfirmed before the update for another reason, a
+  diagnostic and an unfinished unlock do not come back this way.
+
+| Launcher request | Result |
+|---|---|
+| Confirmation, new session or end of a turn after the start | Accepted. A repeated request for a new session gets the same place, and its first confirmation starts it. |
+| A check that the stop cut off | HTTP 502 `POOL_SHUTTING_DOWN`. The launcher repeats it. |
+| Any request while no version runs | HTTP 503 from BB, not from Pooler. The session goes on only if the launcher repeats the request. A launcher that takes this answer as final closes its session. |
+
+The update that replaces 0.4.159 or an older version already follows these rules,
+because the new version applies them. A return to such a version does not: it
+refuses the running Antigravity sessions, and their launchers stop them.
+
+## Older versions
+
 Versions before 0.4.158 kept one key file per thread. The update that replaces
 such a version still copies all of them, so with thousands of threads it can take
 half a minute or longer. Two minutes after its start the new version removes

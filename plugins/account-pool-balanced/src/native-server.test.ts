@@ -624,7 +624,27 @@ it('rechecks admission after host verification for acquire, queued poll and unlo
   } finally {resume();await f.host.harness.lifecycle.dispose();}
 });
 
-it('reload quarantines active leases and refuses to seal a persisted drain',async()=>{
+it('asks the launcher to repeat a heartbeat that the stop of the plugin cut off',async()=>{
+  let fail=()=>{},hold=false;
+  const f=await upgradeFixture(Date.now,async()=>{if(hold)await new Promise((_,reject)=>{fail=()=>reject(Error('gone'));});});
+  const {leaseId}=await (await f.post(f.acquire())).json();
+  // The first step of the stop is still running when the check fails.
+  let finish!:()=>void;
+  const listed=vi.fn(()=>new Promise<never>((_,reject)=>{finish=()=>reject(Error('stopped'));}));
+  f.host.harness.sdk.stub('plugins.list',listed);
+  hold=true;
+  const poll=f.post({action:'poll',leaseId});
+  const disposed=f.host.harness.lifecycle.dispose();
+  await vi.waitFor(()=>expect(listed).toHaveBeenCalled());
+  fail();
+  const response=await poll;
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({error:'POOL_SHUTTING_DOWN'});
+  finish();
+  await disposed;
+});
+
+it('reload keeps an active lease for its owner and refuses to seal a persisted drain',async()=>{
   const f=await upgradeFixture();
   let host=f.host;
   try {
@@ -640,9 +660,14 @@ it('reload quarantines active leases and refuses to seal a persisted drain',asyn
     const poll=await host.harness.behavior.fetchHttp('POST','/native/agy',{
       headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'poll',leaseId}),
     });
-    expect(poll.status).toBe(503);
-    expect(await poll.json()).toEqual({error:'POOL_MAINTENANCE'});
-    expect((await cli('native','attest-stopped',leaseId,'--confirmed')).exitCode).toBe(0);
+    // A drain admits the heartbeat of a running session, before the reload and after it.
+    expect(poll.status).toBe(200);
+    expect(await poll.json()).toMatchObject({leaseId,state:'active'});
+    expect((await cli('native','attest-stopped',leaseId,'--confirmed')).exitCode).toBe(1);
+    expect((await cli('maintenance','seal-upgrade','--owner',upgradeOwner,'--json')).exitCode).toBe(1);
+    expect((await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'release',leaseId,completed:true}),
+    })).status).toBe(200);
     expect((await cli('maintenance','seal-upgrade','--owner',upgradeOwner,'--json')).exitCode).toBe(0);
   } finally {await host.harness.lifecycle.dispose();}
 });

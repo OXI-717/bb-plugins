@@ -208,7 +208,15 @@ changed admission still stops the wrapper without switching accounts.
 Before downgrading to a release without this setting, drain the affected
 accounts and reset their slot counts to 1. This removes the persisted override.
 
-Expiry or a plugin restart quarantines active leases. Queued leases expire
+Expiry quarantines an active lease. So does a plugin restart, but there the next
+`poll` of the same owner within the lease term makes the lease active again, after
+the usual checks. Until then it holds its slot and blocks new admission for the
+account like any unconfirmed stop. A repeated `acquire` returns such a lease as
+queued without renewing it, and `release` with `completed=true` is accepted as for
+an active lease. Diagnostic leases and leases with an unfinished unlock stay
+quarantined. A check that the stop of a version cuts off gets
+`502 POOL_SHUTTING_DOWN` and can be repeated. See
+[Updating Pooler](updating.md#what-happens-to-antigravity-sessions). Queued leases expire
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
 `bb pool native attest-stopped <lease-id> --confirmed`. The owner can release

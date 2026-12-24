@@ -54,6 +54,11 @@ A queued reply also carries the existing `wait` object.
 `{"action":"poll","leaseId":"<uuid>"}` every `heartbeatMs`. `409 native-stop-unconfirmed`
 means the lease is no longer renewable: stop the unit, then release with `stopped: true`.
 
+A restart of Pooler does not end the lease: keep polling. While no version runs, BB
+answers `503` with `{"ok":false,"error":"plugin \"...\" is not running ..."}`, and a
+check that the stop cut off gets `502 {"error":"POOL_SHUTTING_DOWN"}`. Repeat the
+`poll` after either of them, as long as the last confirmed term lasts.
+
 ### release
 
 ```
