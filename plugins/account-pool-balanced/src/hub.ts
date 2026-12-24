@@ -1,5 +1,5 @@
-import { CatalogTrace, gatewayLabel, type CatalogDiagnostic } from './catalog-diagnostics.js';
-import { acceptsCatalogGzip, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
+import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -151,6 +151,7 @@ interface HubOptions {
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
   nativeAgyManaged?:()=>boolean;
   onCatalog?: (event: CatalogDiagnostic) => void;
+  onCatalogTiming?: (read: CatalogTimeline) => void;
   onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
@@ -312,8 +313,9 @@ export class AccountPoolHub {
     // interval then bounds the sustained start rate.
     this.claudeStarts = new AccountStartPacing(() => options.getSettings().claudeRequestStartIntervalMs, options.now,
       () => options.getSettings().maxConcurrentRequestsPerAccount);
-    this.catalogAdmission = new AccountAdmission(() => CATALOG_READERS, options.now, CATALOG_TIMEOUT_MS, 0, 0);
-    this.catalogFills = new AccountAdmission(() => CATALOG_FILLS, options.now, CATALOG_TIMEOUT_MS, 20, 64);
+    // Machine lists that BB refreshes on its own get at most half of either limit.
+    this.catalogAdmission = new AccountAdmission(() => CATALOG_READERS, options.now, CATALOG_TIMEOUT_MS, 0, 0, CATALOG_READERS / 2);
+    this.catalogFills = new AccountAdmission(() => CATALOG_FILLS, options.now, CATALOG_TIMEOUT_MS, 20, 64, CATALOG_FILLS / 2);
     this.catalogs = new CodexModels(options.now);
     this.admission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.cursorControlAdmission = new AccountAdmission(id => this.accountLimit(id), options.now);
@@ -556,7 +558,11 @@ export class AccountPoolHub {
     } finally {
       clearTimeout(timer);
       stopWatching();
-      try { this.options.onCatalog?.(trace.finish(status)); } catch { /* Diagnostics are optional. */ }
+      try {
+        const event = trace.finish(status);
+        try { this.options.onCatalog?.(event); }
+        finally { this.options.onCatalogTiming?.(trace.timeline(status)); }
+      } catch { /* Diagnostics are optional. */ }
     }
   }
 
@@ -1083,10 +1089,13 @@ export class AccountPoolHub {
   ): Promise<Response> {
     const catalog = catalogTrace !== undefined;
     catalogTrace?.mark('routing');
-    // BB supplies no project for initial machine discovery. Only an internal
-    // machine token and an explicit binding can delegate this exact metadata GET.
-    const discovery = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
-      this.options.isMachineToken?.(credential ?? null) &&
+    // BB reads the list it keeps per machine with the internal machine token: no session or
+    // project. The stored binding decides this, never a header. Nobody waits for most of these
+    // reads: BB answers from its saved list and refreshes it afterwards.
+    const background = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
+      this.options.isMachineToken?.(credential ?? null) === true;
+    // Only an explicit binding can delegate this exact metadata GET to a project.
+    const discovery = background &&
       /^\?client_version=[a-zA-Z0-9._-]{1,64}$/.test(new URL(request.url).search)
       ? this.options.getSettings().codexHostCatalogs?.find(row => row.hostId === hostId)
       : undefined;
@@ -1492,7 +1501,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -1567,7 +1576,10 @@ export class AccountPoolHub {
           if (catalog && response.status !== 401) {
             const outgoing = this.clientResponse(upstream, false);
             if (catalogTrace.gzip && response.status === 200) outgoing.headers.set('content-encoding', 'gzip');
-            return result(outgoing);
+            // Only CodexModels sets this. It copies no such header from upstream.
+            if (!outgoing.headers.has('x-bb-pool-error')) return result(outgoing);
+            return result(this.errorResponse(adapter, request, response.status,
+              'The model catalog is not available in a content coding this request accepts.', outgoing.headers));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -2585,11 +2597,11 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
-    const {catalog, catalogTrace} = admission;
+    const {catalog, background, catalogTrace} = admission;
     const admissionSignal = signal;
     const deadline = admission.deadline;
     const cooldown = () => {
@@ -2625,7 +2637,7 @@ export class AccountPoolHub {
     this.options.maintenance?.assertAllowed();
     // acquire() enters the lane synchronously: from here the lane itself carries the load.
     catalogTrace?.mark('queue');
-    const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline);
+    const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline, background);
     admission.onQueued?.();
     const slotRelease = await entering;
     catalogTrace?.mark('guard');
@@ -2692,6 +2704,7 @@ export class AccountPoolHub {
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=async()=>{
         const waited=catalogTrace?.guard(phase==='after-headers'?'response':'dispatch');
+        if(phase==='after-headers')catalogTrace?.step('guard');
         const current=this.assertNetworkAllowed(account.provider,result=>{
           waited?.observe(result);
           this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase});
@@ -2780,9 +2793,10 @@ export class AccountPoolHub {
                 if (!catalogTrace) throw new ClientPolicyDenied();
                 catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
                 const read = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
-                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal), acceptsCatalogGzip(request.headers), () => {
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal),
+                  {gzip: acceptsCatalogGzip(request.headers), plain: acceptsPlainCatalog(request.headers), background}, () => {
                     // The download owns the slot from here on.
-                    const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id);
+                    const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id, background);
                     fillSlot = null;
                     return slot;
                   });
@@ -2800,7 +2814,7 @@ export class AccountPoolHub {
               // Every access check above, Guard included, runs again after this wait.
               queuedForFill = true;
               catalogTrace?.mark('queue');
-              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline);
+              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline, background);
               catalogTrace?.mark('guard');
             }
           }
@@ -2869,8 +2883,10 @@ export class AccountPoolHub {
         let delivered = false;
         try {
           const response = await abortable(opening, lifetime);
+          catalogTrace?.step('policy');
           await abortable(admit(() => Promise.resolve(response), true), lifetime);
           lifetime.throwIfAborted();
+          catalogTrace?.step('handover');
           delivered = true;
           return response;
         } finally {
@@ -3219,6 +3235,7 @@ export function createHub(options: {
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
   onCatalog?: HubOptions["onCatalog"];
+  onCatalogTiming?: HubOptions["onCatalogTiming"];
   onEgressUnavailable?: HubOptions["onEgressUnavailable"];
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
@@ -3313,6 +3330,7 @@ export function createHub(options: {
     quotas: options.quotas,
     journal:options.journal,
     onCatalog: options.onCatalog,
+    onCatalogTiming: options.onCatalogTiming,
     onEgressUnavailable: options.onEgressUnavailable,
     onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,

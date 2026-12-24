@@ -3,6 +3,7 @@ import {readOperationalStatus,scopedReadiness} from './operational-status.js';
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
 import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
+import {startCatalogTiming} from './catalog-timing.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
@@ -487,6 +488,8 @@ export function createAccountPoolPlugin(
     };
     const logEgress = (event: EgressEvent) =>
       bb.log[event.reason === 'canceled' ? 'debug' : 'warn']('Account Pooler egress unavailable ' + JSON.stringify(event));
+    const catalogTiming = startCatalogTiming(line => bb.log.debug(line));
+    bb.onDispose(() => catalogTiming.stop());
     const hub = createHub({
       maintenance,
       codexResetSignals: resetSignals,
@@ -544,6 +547,7 @@ export function createAccountPoolPlugin(
         else if (event.durationMs >= 1000) bb.log.info(line);
         else bb.log.debug(line);
       },
+      onCatalogTiming: read => catalogTiming.record(read),
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onEgressUnavailable: logEgress,
       onUpstreamError: (provider, error, context) => {

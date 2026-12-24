@@ -6,15 +6,20 @@ export class AdmissionUnavailable extends Error {
     super(code === 'POOL_QUEUE_FULL' ? 'Account request queue is full.' : 'Account request queue deadline exceeded.');
   }
 }
-interface Waiter { grant: () => void; cancel: (reason: unknown) => void }
-interface Lane { active: number; waiting: Waiter[] }
+interface Waiter { grant: () => void; cancel: (reason: unknown) => void; background: boolean }
+interface Lane { active: number; background: number; waiting: Waiter[] }
+const newLane = (): Lane => ({active: 0, background: 0, waiting: []});
+/**
+ * Work that nobody waits for can be marked as background. It holds at most `backgroundLimit`
+ * slots of an account and is served only when no other caller waits.
+ */
 export class AccountAdmission {
   private readonly lanes = new Map<string, Lane>();
   private queued = 0;
   private readonly cooldownWakeups = new Set<() => void>();
   constructor(private readonly limit: (id: string) => number, private readonly now = Date.now,
     private readonly maxWaitMs = ACCOUNT_QUEUE_MAX_WAIT_MS, private readonly maxPerAccount = 64,
-    private readonly maxQueued = 1024) {}
+    private readonly maxQueued = 1024, private readonly backgroundLimit = Infinity) {}
   reserved(id: string): number { return this.lanes.get(id)?.active ?? 0; }
   waiting(id: string): number { return this.lanes.get(id)?.waiting.length ?? 0; }
   /** Apply a persisted live limit to every already-waiting account lane. */
@@ -23,30 +28,40 @@ export class AccountAdmission {
     for (const wake of [...this.cooldownWakeups]) wake();
   }
   /** Take a free slot without yielding, or return null instead of joining the queue. */
-  tryAcquire(id: string): (() => void) | null {
-    const lane = this.lanes.get(id) ?? {active: 0, waiting: []};
-    if (lane.active >= this.limit(id) || lane.waiting.length) return null;
+  tryAcquire(id: string, background = false): (() => void) | null {
+    const lane = this.lanes.get(id) ?? newLane();
+    if (!this.free(id, lane, background)) return null;
     this.lanes.set(id, lane);
-    lane.active++;
-    return this.releaser(id, lane);
+    this.adjust(lane, background, 1);
+    return this.releaser(id, lane, background);
   }
-  private releaser(id: string, lane: Lane): () => void {
+  /** Whether a new caller can start at once. Background callers never delay the others. */
+  private free(id: string, lane: Lane, background: boolean): boolean {
+    return lane.active < this.limit(id) && (background
+      ? lane.background < this.backgroundLimit && !lane.waiting.length
+      : lane.waiting.every(waiter => waiter.background));
+  }
+  private adjust(lane: Lane, background: boolean, slots: 1 | -1): void {
+    lane.active += slots;
+    if (background) lane.background += slots;
+  }
+  private releaser(id: string, lane: Lane, background: boolean): () => void {
     let released = false;
     return () => {
       if (released) return;
-      released = true; lane.active--; this.pump(id, lane);
+      released = true; this.adjust(lane, background, -1); this.pump(id, lane);
     };
   }
-  async acquire(id: string, signal: AbortSignal, cooldown: () => number | null, deadline = this.now() + this.maxWaitMs): Promise<() => void> {
+  async acquire(id: string, signal: AbortSignal, cooldown: () => number | null, deadline = this.now() + this.maxWaitMs, background = false): Promise<() => void> {
     signal.throwIfAborted();
     if (this.now() >= deadline) throw new AdmissionUnavailable('POOL_QUEUE_TIMEOUT');
     let lane = this.lanes.get(id);
     if (!lane) {
-      lane = {active: 0, waiting: []};
+      lane = newLane();
       this.lanes.set(id, lane);
     }
     const current = lane;
-    if ((current.active >= this.limit(id) || current.waiting.length > 0) && (current.waiting.length >= this.maxPerAccount || this.queued >= this.maxQueued)) {
+    if (!this.free(id, current, background) && (current.waiting.length >= this.maxPerAccount || this.queued >= this.maxQueued)) {
       if (!current.active && !current.waiting.length) this.lanes.delete(id);
       throw new AdmissionUnavailable('POOL_QUEUE_FULL');
     }
@@ -59,18 +74,18 @@ export class AccountAdmission {
         signal.removeEventListener('abort', abort);
         const index = current.waiting.indexOf(waiter);
         if (index >= 0) { current.waiting.splice(index, 1); this.queued--; }
-        if (reason === undefined) { current.active++; resolve(); }
+        if (reason === undefined) { this.adjust(current, background, 1); resolve(); }
         else reject(reason);
         this.pump(id, current);
       };
-      const waiter: Waiter = {grant: () => finish(), cancel: reason => finish(reason)};
+      const waiter: Waiter = {grant: () => finish(), cancel: reason => finish(reason), background};
       const abort = () => waiter.cancel(signal.reason ?? new Error('Request canceled.'));
       const timer = setTimeout(() => waiter.cancel(new AdmissionUnavailable('POOL_QUEUE_TIMEOUT')), Math.max(0, deadline - this.now()));
       current.waiting.push(waiter); this.queued++;
       signal.addEventListener('abort', abort, {once: true});
       this.pump(id, current);
     });
-    const release = this.releaser(id, current);
+    const release = this.releaser(id, current, background);
     try {
       await this.waitCooldown(signal, cooldown, deadline);
       return release;
@@ -101,8 +116,12 @@ export class AccountAdmission {
       });
     }
   }
+  private next(lane: Lane): Waiter | undefined {
+    return lane.waiting.find(waiter => !waiter.background) ??
+      (lane.background < this.backgroundLimit ? lane.waiting[0] : undefined);
+  }
   private pump(id: string, lane: Lane): void {
-    while (lane.active < this.limit(id) && lane.waiting.length) lane.waiting[0]!.grant();
+    for (let next; lane.active < this.limit(id) && (next = this.next(lane)) !== undefined;) next.grant();
     if (!lane.active && !lane.waiting.length) this.lanes.delete(id);
   }
 }

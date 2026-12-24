@@ -1,4 +1,4 @@
-import { CatalogTrace } from './catalog-diagnostics.js';
+import { CatalogTrace, type CatalogTimeline } from './catalog-diagnostics.js';
 import { brotliCompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createFakePluginHost } from '@get-bb/plugin-sdk/testing';
 import { clientAccountScopeSchema, clientRouteAllowed, type ClientAccountScope } from './client-scope.js';
+import { AccountAdmission, AdmissionUnavailable } from './account-admission.js';
 import { CodexModels } from './codex-models.js';
 import { KEPT_ENCODING_HEADER } from './upstream-transport.js';
 import { codexQuotaFromUsage } from './codex-adapter.js';
@@ -88,6 +89,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const egressErrors = vi.fn();
   const egressUnavailable = vi.fn();
   const diagnostics = vi.fn();
+  const timings = vi.fn<(read: CatalogTimeline) => void>();
   const enrolled = vi.fn(async (_id: string) => true);
   let status=200;
   const seen:string[]=[];
@@ -115,7 +117,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const journal=new RequestJournal(path.join(dir,'recent.json'),()=>now);
   await journal.initialize();
   cleanups.push(()=>journal.close());
-  const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,
+  const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,onCatalogTiming:timings,
     isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
     quotaRouteMatches:()=>true,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,onEgressUnavailable:egressUnavailable,guardCheck:async(_provider,_waiter,link)=>{await guardAction(link);return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
@@ -124,7 +126,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,diagnostics,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,diagnostics,timings,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:typeof guardAction)=>guardAction=fn};
 }
 
@@ -2450,6 +2452,70 @@ it('accounts for preflight in the catalog budget and reports only bounded diagno
     expect(JSON.stringify(f.diagnostics.mock.calls)).not.toContain(value);
 });
 
+/** Milliseconds the last read spent in each part of `delivery`. */
+const deliverySteps = (f: Awaited<ReturnType<typeof catalogFixture>>) => {
+  const {points, end} = f.timings.mock.lastCall![0], steps: Record<string, number> = {};
+  for (const [i, {name, at}] of points.entries())
+    if (name.startsWith('delivery.')) steps[name.slice(9)] = (steps[name.slice(9)] ?? 0) + (points[i + 1]?.at ?? end) - at;
+  return steps;
+};
+
+it.each(['guard', 'policy'] as const)('separates the final %s check from the preparation of a catalog', async slow => {
+  const f = await catalogFixture();
+  // Only the clock moves, so a busy machine cannot blur the steps.
+  const now = performance.now.bind(performance);
+  let skipped = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped);
+  const pause = async () => { skipped += 60_000; };
+  f.send.mockImplementationOnce(async () => {
+    // From here on only the checks after the response are left.
+    if (slow === 'guard') f.onGuard(pause);
+    else {
+      const snapshot = f.accounts.withSnapshot.bind(f.accounts);
+      vi.spyOn(f.accounts, 'withSnapshot').mockImplementationOnce(async action => { await pause(); return snapshot(action); });
+    }
+    return new Response(largeCatalog, {headers: {'content-type': 'application/json'}});
+  });
+  expect(await negotiated(f, {'accept-encoding': 'gzip'})).toMatchObject({status: 200, coding: 'gzip'});
+  const steps = deliverySteps(f), event = f.diagnostics.mock.lastCall![0];
+  expect(Object.keys(steps)).toEqual(['prepare', 'gzip', 'guard', 'policy', 'handover']);
+  expect(Object.entries(steps).filter(([, ms]) => ms >= 60_000).map(([name]) => name)).toEqual([slow]);
+  // Both lines describe the same read, and the catalog line still knows one delivery stage.
+  const {arrivedAt, start, end, status} = f.timings.mock.lastCall![0];
+  expect([event.arrivedAt, event.durationMs, event.status]).toEqual([arrivedAt, Math.round(end - start), status]);
+  expect(Object.keys(event.stageMs)).toEqual(['access', 'routing', 'queue', 'guard', 'headers', 'body', 'validate', 'delivery']);
+  expect(Math.abs(event.stageMs.delivery - Object.values(steps).reduce((a, b) => a + b))).toBeLessThanOrEqual(1);
+});
+
+it.each(['guard', 'policy'] as const)('shows that a canceled read was left in the final %s check', async step => {
+  const f = await catalogFixture();
+  const reader = new AbortController();
+  const leave = () => new Promise<never>((_, reject) => { reader.abort(); setTimeout(() => reject(Error('synthetic')), 5); });
+  f.send.mockImplementationOnce(async () => {
+    if (step === 'guard') f.onGuard(leave);
+    else vi.spyOn(f.accounts, 'withSnapshot').mockImplementationOnce(leave);
+    return catalog();
+  });
+  expect((await f.get('private-query', reader.signal)).status).toBe(499);
+  const read = f.timings.mock.lastCall![0];
+  expect([read.status, read.points.at(-1)!.name]).toEqual([499, 'delivery.' + step]);
+  expect(f.diagnostics.mock.lastCall![0]).toMatchObject({stage: 'delivery', failure: 'canceled'});
+  for (const value of ['private', f.id, f.token, 'fixture', 'sample', 'Bearer', 'external', 'project'])
+    expect(JSON.stringify(f.timings.mock.calls)).not.toContain(value);
+});
+
+it('answers a catalog read whatever its diagnostics do', async () => {
+  const f = await catalogFixture();
+  const fail = () => { throw Error('synthetic'); };
+  f.diagnostics.mockImplementationOnce(fail);
+  expect((await f.get('1')).status).toBe(200);
+  // One failing listener does not silence the other.
+  expect(f.timings).toHaveBeenCalledTimes(1);
+  f.timings.mockImplementationOnce(fail);
+  expect((await f.get('2')).status).toBe(200);
+  expect([f.diagnostics.mock.calls.length, f.timings.mock.calls.length]).toEqual([2, 2]);
+});
+
 it('does not pool thread credentials or project catalogs, even on one machine', async () => {
   const f = await catalogFixture();
   const keys = await Promise.all(['project', 'other'].flatMap(project =>
@@ -2597,6 +2663,165 @@ it('compresses only negotiated large catalogs, keeping the decoded bytes and res
   expect(await (await get('gzip','2')).text()).toBe(wire);
 });
 
+const largeCatalog = JSON.stringify({models: [{...modelInfo('large'), base_instructions: 'instruction '.repeat(6000)}]});
+it.each([
+  // Plain JSON is acceptable: by default, by name, or as an exception to a refused wildcard.
+  ['gzip', 'skip'], ['GZip', 'skip'], ['gzip, br;q=0.5', 'skip'], ['gzip, *', 'skip'], ['gzip, *;q=0.5', 'skip'],
+  ['identity, gzip', 'skip'], ['gzip, Identity;Q=0.001', 'skip'], ['gzip,, identity;q=1.000,', 'skip'],
+  ['gzip, *;q=0, identity;q=0.1', 'skip'], ['identity;q=1, gzip, *;q=0', 'skip'], ['gzip, identity, IDENTITY;q=0.5', 'skip'],
+  // Plain JSON is refused by name or by the wildcard.
+  ['gzip, identity;q=0', 'keep'], ['IDENTITY;Q=0.000 , gzip', 'keep'], ['gzip, identity\t;\tq=0.', 'keep'],
+  ['gzip, *;q=0', 'keep'], ['*;q=0.0, gzip;q=1', 'keep'], ['gzip, *, identity;q=0', 'keep'],
+  // Contradictory or malformed: nothing proves that plain JSON is acceptable.
+  ['gzip, identity;q=0, identity', 'keep'], ['gzip, identity;q=1, identity;q=0', 'keep'], ['gzip, *;q=0, *', 'keep'],
+  ['gzip, identity;q=2', 'keep'], ['gzip, identity;q=0.0001', 'keep'], ['gzip, identity;q=', 'keep'], ['gzip, identity;q=-0', 'keep'],
+  ['gzip, identity;level=1', 'keep'], ['gzip, *;q=none', 'keep'], ['gzip, ident ity', 'keep'], ['gzip, "identity"', 'keep'],
+] as const)('late in a read, %j lets the pool %s compression', async (offer, expected) => {
+  const f = await catalogFixture();
+  const read = async (version: string, spentMs: number) => {
+    f.send.mockImplementationOnce(async () => {
+      f.advance(spentMs);
+      return new Response(largeCatalog, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}});
+    });
+    const response = await f.hub.handle(new Request('https://pool.example/v1/models?client_version=' + version,
+      {headers: {authorization: 'Bearer ' + f.token, 'accept-encoding': offer}}), 'codex');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('vary')).toBe('Accept-Encoding');
+    const body = Buffer.from(await response.arrayBuffer()), coding = response.headers.get('content-encoding');
+    expect((coding === 'gzip' ? gunzipSync(body) : body).toString()).toBe(largeCatalog);
+    return coding;
+  };
+  expect(await read('early', 0)).toBe('gzip');
+  expect(await read('late', 4900)).toBe(expected === 'skip' ? null : 'gzip');
+});
+
+/** One real read through the hub, with every check before and after the response. */
+const negotiated = async (f: Awaited<ReturnType<typeof catalogFixture>>, headers: Record<string, string>, version = '1') => {
+  const response = await f.hub.handle(new Request('https://pool.example/v1/models?client_version=' + version,
+    {headers: {authorization: 'Bearer ' + f.token, ...headers}}), 'codex');
+  const body = Buffer.from(await response.arrayBuffer()), coding = response.headers.get('content-encoding');
+  return {status: response.status, coding, headers: response.headers, code: response.headers.get('x-bb-pool-error'),
+    text: (coding === 'gzip' ? gunzipSync(body) : body).toString()};
+};
+const smallCatalog = JSON.stringify({models: [modelInfo('small')]});
+const windowless = JSON.stringify({models: [{...modelInfo('windowless'), context_window: null}]});
+const idList = JSON.stringify({object: 'list', data: [{id: 'listed'}]});
+
+it.each([
+  // Any positive weight is enough once plain JSON is refused, also through the wildcard or the older name.
+  ['gzip, identity;q=0', largeCatalog], ['gzip;q=0.8, identity;q=0', largeCatalog], ['gzip;q=0.001, *;q=0', smallCatalog],
+  ['GZIP;Q=0.5, IDENTITY;Q=0', smallCatalog], ['x-gzip, identity;q=0', smallCatalog], ['br, *;q=0.1, identity;q=0', smallCatalog],
+  ['*, identity;q=0', smallCatalog], ['gzip;q=1, gzip;q=0.5, identity;q=0', smallCatalog], ['gzip, not valid, identity;q=0', smallCatalog],
+  ['gzip, *;q=0', windowless],
+] as const)('compresses any Codex catalog for a reader that refuses plain JSON (%j)', async (offer, body) => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(body, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}));
+  const strict = await negotiated(f, {'accept-encoding': offer});
+  expect(strict).toMatchObject({status: 200, coding: 'gzip', text: body});
+  expect(strict.headers.get('vary')).toBe('Accept-Encoding');
+});
+
+it.each([
+  // Nothing the reader accepts.
+  ['identity;q=0', {}, {}, largeCatalog], ['*;q=0', {}, {}, smallCatalog], ['br, identity;q=0', {}, {}, largeCatalog],
+  ['gzip;q=0, identity;q=0', {}, {}, largeCatalog], ['gzip;q=0, *', {}, {}, null],
+  ['gzip, gzip;q=0, identity;q=0', {}, {}, largeCatalog], ['gzip;q=2, identity;q=0', {}, {}, largeCatalog],
+  // Compression is forbidden by the reader, by the provider or by a validator of the exact bytes.
+  ['gzip, identity;q=0', {'cache-control': 'max-age=0, No-Transform'}, {}, largeCatalog],
+  ['gzip, identity;q=0', {}, {'cache-control': 'private, no-transform'}, largeCatalog],
+  ['gzip, *;q=0', {}, {etag: '"strong"'}, largeCatalog],
+  // Not a Codex catalog: passed on as it is or not at all.
+  ['gzip, identity;q=0', {}, {}, idList],
+] as const)('refuses rather than sends plain JSON where nothing acceptable is possible (%j, %j, %j)', async (offer, asked, answered, body) => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(body ?? largeCatalog, {headers: {'content-type': 'application/json', ...answered}}));
+  const strict = await negotiated(f, {'accept-encoding': offer, ...asked});
+  // A refused gzip alone does not refuse plain JSON.
+  if (body === null) return expect(strict).toMatchObject({status: 200, coding: null, text: largeCatalog});
+  expect(strict).toMatchObject({status: 406, coding: null, code: 'POOL_CATALOG_ENCODING'});
+  expect(JSON.parse(strict.text).error.code).toBe('POOL_CATALOG_ENCODING');
+  expect(strict.headers.get('vary')).toBe('Accept-Encoding');
+  expect(strict.headers.get('cache-control')).toBe('no-store');
+  expect(strict.headers.has('etag')).toBe(false);
+  for (const value of ['large', 'small', 'listed', 'instruction', 'strong']) expect(strict.text).not.toContain(value);
+  expect(f.diagnostics.mock.lastCall![0]).toMatchObject({status: 406, failure: 'unavailable', stage: 'delivery', sentBytes: undefined});
+  // The refusal says nothing about the catalog itself. Another reader still gets it, from the same download if that may be kept.
+  const plain = await negotiated(f, {'accept-encoding': 'identity'});
+  expect(plain).toMatchObject({status: 200, coding: null, text: body});
+  expect(f.send).toHaveBeenCalledTimes(body === idList ? 2 : 1);
+});
+
+it.each(['guard', 'token', 'account'] as const)('checks access after the response before it refuses the coding (%s)', async change => {
+  const f = await catalogFixture();
+  f.send.mockImplementationOnce(async () => {
+    if (change === 'guard') f.onGuard(async () => { throw new GuardRequiredError('codex'); });
+    if (change === 'token') await f.tokens.remove('external_fixture_legacy');
+    if (change === 'account') await f.accounts.setEnabled(f.id, false);
+    return new Response(largeCatalog, {headers: {'content-type': 'application/json', etag: '"strong"'}});
+  });
+  const strict = await negotiated(f, {'accept-encoding': 'gzip, identity;q=0'});
+  expect(strict.status).toBe(change === 'guard' ? 503 : 403);
+  expect(strict.code).not.toBe('POOL_CATALOG_ENCODING');
+  expect(f.hub.inFlightCount()).toBe(0);
+});
+
+it.each(['POOL_QUEUE_FULL', 'POOL_QUEUE_TIMEOUT'] as const)('refuses a reader without a compression place (%s) and blames no account', async code => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(largeCatalog, {headers: {'content-type': 'application/json'}}));
+  const {acquire} = AccountAdmission.prototype;
+  const full = vi.spyOn(AccountAdmission.prototype, 'acquire').mockImplementation(function (this: AccountAdmission, ...args) {
+    return args[0] === 'gzip' ? Promise.reject(new AdmissionUnavailable(code)) : acquire.apply(this, args);
+  });
+  const strict = await negotiated(f, {'accept-encoding': 'gzip, identity;q=0'});
+  expect(strict).toMatchObject({status: 503, coding: null, code});
+  expect(strict.text).not.toContain('instruction');
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.egressErrors).not.toHaveBeenCalled();
+  expect(f.hub.inFlightCount()).toBe(0);
+  full.mockRestore();
+  expect(await negotiated(f, {'accept-encoding': 'gzip, identity;q=0'})).toMatchObject({status: 200, coding: 'gzip', text: largeCatalog});
+});
+
+it('answers a failed compression with 503 for the reader that needs it and keeps the catalog for the others', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(largeCatalog, {headers: {'content-type': 'application/json'}}));
+  vi.spyOn(CodexModels.prototype as unknown as {compress(value: unknown, body: unknown, release: () => void): Promise<null>}, 'compress')
+    .mockImplementationOnce(async (_value, _body, release) => { release(); return null; });
+  const strict = await negotiated(f, {'accept-encoding': 'gzip;q=0.8, *;q=0'});
+  expect(strict).toMatchObject({status: 503, coding: null, code: 'POOL_CATALOG_ENCODING'});
+  expect(strict.headers.get('retry-after')).toBe('1');
+  expect(strict.text).not.toContain('instruction');
+  expect(f.diagnostics.mock.lastCall![0]).toMatchObject({status: 503, failure: 'unavailable', stage: 'delivery', sentBytes: undefined});
+  expect(f.timings.mock.lastCall![0].compression).toBe('failed');
+  expect(f.egressErrors).not.toHaveBeenCalled();
+  expect(await negotiated(f, {})).toMatchObject({status: 200, coding: null, text: largeCatalog});
+  expect(await negotiated(f, {'accept-encoding': 'gzip;q=0.8, *;q=0'})).toMatchObject({status: 200, coding: 'gzip', text: largeCatalog});
+  expect(f.send).toHaveBeenCalledTimes(1);
+});
+
+it('serves every reader of one no-store download in a form it accepts', async () => {
+  const f = await catalogFixture();
+  const hold = pendingCatalog();
+  const joined = vi.spyOn(CodexModels.prototype, 'read');
+  f.send.mockImplementationOnce(() => hold.result);
+  const offers = ['gzip', 'gzip, identity;q=0', 'br', 'identity;q=0', 'gzip;q=0.5, *;q=0', '', 'gzip, identity;q=0, identity'];
+  const reads = offers.map(offer => negotiated(f, offer ? {'accept-encoding': offer} : {}));
+  await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(offers.length));
+  hold.finish(new Response(largeCatalog, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}));
+  const results = await Promise.all(reads);
+  expect(results.map(r => [r.status, r.coding])).toEqual([
+    [200, 'gzip'], [200, 'gzip'], [200, null], [406, null], [200, 'gzip'], [200, null], [200, 'gzip']]);
+  expect(results.filter(r => r.status === 200).every(r => r.text === largeCatalog)).toBe(true);
+  expect(f.send).toHaveBeenCalledTimes(1);
+});
+
+it('keeps plain JSON for a header that does not clearly refuse it when gzip is not possible', async () => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(largeCatalog, {headers: {'content-type': 'application/json', etag: '"strong"'}}));
+  for (const offer of ['gzip, identity;q=0, identity', 'gzip, identity;q=2', 'gzip, *;q=0, *;q=1', 'gzip, not valid', 'gzip;q=0.5', 'br', '*'])
+    expect(await negotiated(f, {'accept-encoding': offer})).toMatchObject({status: 200, coding: null, text: largeCatalog});
+});
+
 it('requires explicit machine discovery delegation and never delegates inference or caller-selected projects', async () => {
   const f = await catalogFixture();
   await f.accounts.setProjects(f.id,{onlySelected:true,rules:[{projectId:'project',role:'inherit'}]});
@@ -2689,7 +2914,7 @@ it('holds gzip capacity until compression settles even after readers disconnect'
   const read = (key:string) => {
     const reader = new AbortController();
     const result = cache.read('account', key, reader.signal, new AbortController(), new CatalogTrace(Date.now()),
-      async () => new Response(wire,{headers:{'content-type':'application/json'}}), true);
+      async () => new Response(wire,{headers:{'content-type':'application/json'}}), {gzip: true, plain: true, background: false});
     return {reader, ...result!};
   };
   const abandoned = [read('first'), read('second')];
@@ -3034,6 +3259,187 @@ it('returns every download slot whenever a reader disconnects', async () => {
   expect(f.hub.inFlightCount()).toBe(0);
 });
 
+/** `count` reads of different catalogs, each held upstream until it is finished by hand. */
+function heldReads(f: Awaited<ReturnType<typeof catalogFixture>>, count: number, name: string, key: string) {
+  const holds = Array.from({length: count}, pendingCatalog);
+  for (const hold of holds) f.send.mockImplementationOnce(() => hold.result);
+  return {holds, reads: holds.map((_, i) => f.get(name + '-' + i, undefined, key))};
+}
+
+it('leaves an account two downloads and half of its reader places while BB refreshes machine lists', async () => {
+  const f = await catalogFixture();
+  const machine = await f.tokens.forHost('host'), session = await f.tokens.forThread('host', 'project', 'thread');
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  const background = heldReads(f, 2, 'machine', machine);
+  const waiting = Array.from({length: 10}, (_, i) => f.get('machine-later-' + i, undefined, machine));
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(12));
+  await settle();
+  expect(f.send).toHaveBeenCalledTimes(2);
+  // No more places for machine lists. Sessions still have all of theirs.
+  const refused = await f.get('machine-too-many', undefined, machine);
+  expect([refused.status, refused.headers.get('x-bb-pool-error')]).toEqual([503, 'POOL_QUEUE_FULL']);
+  const sessions = heldReads(f, 2, 'session', session);
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(4));
+  for (const hold of sessions.holds) hold.finish(catalog());
+  expect((await Promise.all(sessions.reads)).map(r => r.status)).toEqual([200, 200]);
+  await settle();
+  // Two free downloads, and the waiting machine lists may not take them.
+  expect(f.send).toHaveBeenCalledTimes(4);
+  for (const hold of background.holds) hold.finish(catalog());
+  expect((await Promise.all([...background.reads, ...waiting])).every(r => r.status === 200)).toBe(true);
+  expect(f.send).toHaveBeenCalledTimes(14);
+  expect(f.hub.inFlightCount()).toBe(0);
+});
+
+it('serves waiting sessions before machine lists and never runs more than two of those', async () => {
+  const f = await catalogFixture();
+  const machine = await f.tokens.forHost('host'), session = await f.tokens.forThread('host', 'project', 'thread');
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  const busy = heldReads(f, 4, 'busy', session);
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(4));
+  // Asked in this order; answered sessions first.
+  const order: string[] = [];
+  const later = [['m1', machine], ['m2', machine], ['m3', machine], ['s1', session], ['s2', session]] as const;
+  const holds = new Map(later.map(([name]) => [name as string, pendingCatalog()]));
+  f.send.mockImplementation((url: Parameters<typeof fetch>[0]) => {
+    const name = new URL(String(url)).searchParams.get('client_version')!;
+    order.push(name);
+    return holds.get(name)!.result;
+  });
+  const reads: Promise<unknown>[] = [];
+  for (const [index, [name, key]] of later.entries()) {
+    reads.push(f.get(name, undefined, key));
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(5 + index));
+    await settle();
+  }
+  expect(order).toEqual([]);
+  busy.holds[0]!.finish(catalog());
+  await vi.waitFor(() => expect(order).toEqual(['s1']));
+  busy.holds[1]!.finish(catalog());
+  await vi.waitFor(() => expect(order).toEqual(['s1', 's2']));
+  busy.holds[2]!.finish(catalog());
+  await vi.waitFor(() => expect(order).toEqual(['s1', 's2', 'm1']));
+  busy.holds[3]!.finish(catalog());
+  await vi.waitFor(() => expect(order).toEqual(['s1', 's2', 'm1', 'm2']));
+  holds.get('s1')!.finish(catalog());
+  holds.get('s2')!.finish(catalog());
+  await settle();
+  expect(order).toHaveLength(4);
+  holds.get('m1')!.finish(catalog());
+  await vi.waitFor(() => expect(order).toEqual(['s1', 's2', 'm1', 'm2', 'm3']));
+  for (const hold of holds.values()) hold.finish(catalog());
+  await Promise.all([...busy.reads, ...reads]);
+});
+
+it('takes the background class from the credential binding, never from request headers', async () => {
+  const f = await catalogFixture();
+  const machine = await f.tokens.forHost('host');
+  await f.accounts.setProjects(f.id, {onlySelected: false, rules: []});
+  f.settings.codexHostCatalogs = [{hostId: 'delegated', projectId: 'project'}];
+  const claims = {purpose: 'prefetch', 'sec-purpose': 'prefetch', priority: 'u=7, i', 'x-bb-host-id': 'host', 'x-bb-background': '1'};
+  const read = (version: string, key: string, headers: Record<string, string>) => f.hub.handle(
+    new Request('https://pool.example/v1/models?client_version=' + version, {headers: {...headers, authorization: 'Bearer ' + key}}), 'codex');
+  const started = async (name: string, key: string, headers: Record<string, string> = {}) => {
+    f.send.mockClear();
+    const holds = Array.from({length: 4}, pendingCatalog);
+    for (const hold of holds) f.send.mockImplementationOnce(() => hold.result);
+    const lookup = vi.spyOn(CodexModels.prototype, 'read').mockClear();
+    const reads = holds.map((_, i) => read(name + '-' + i, key, headers));
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(4));
+    await settle();
+    const count = f.send.mock.calls.length;
+    for (const hold of holds) hold.finish(catalog());
+    expect((await Promise.all(reads)).map(r => r.status)).toEqual([200, 200, 200, 200]);
+    return count;
+  };
+  // A session, a project and an issued client claim to be background: all four of their downloads start.
+  expect(await started('session', await f.tokens.forThread('host', 'project', 'thread'), claims)).toBe(4);
+  expect(await started('project', await f.tokens.forProject('host', 'project'), claims)).toBe(4);
+  expect(await started('client', f.token, claims)).toBe(4);
+  // A machine list claims to be urgent, and a delegated one is still a machine list.
+  expect(await started('machine', machine, {priority: 'u=0', purpose: 'interactive'})).toBe(2);
+  expect(await started('delegated', await f.tokens.forHost('delegated'))).toBe(2);
+  expect(f.diagnostics).toHaveBeenLastCalledWith(expect.objectContaining({scope: 'delegated'}));
+});
+
+it('returns background places when a machine reader disconnects at any step', async () => {
+  const f = await catalogFixture();
+  const machine = await f.tokens.forHost('host');
+  const abandoned = async (turns: number, name: string) => {
+    const reader = new AbortController();
+    const read = f.get(name, reader.signal, machine);
+    for (let i = 0; i < turns; i++) await new Promise(resolve => setImmediate(resolve));
+    reader.abort();
+    await read;
+  };
+  for (let turn = 0; turn < 12; turn++) await abandoned(turn, 'free-' + turn);
+  const busy = heldReads(f, 2, 'busy', machine);
+  await vi.waitFor(() => expect(f.send.mock.calls.filter(([url]) => String(url).includes('busy-'))).toHaveLength(2));
+  await Promise.all(Array.from({length: 10}, (_, turn) => abandoned(turn, 'queued-' + turn)));
+  const racing = Array.from({length: 8}, (_, turn) => abandoned(turn, 'racing-' + turn));
+  for (const hold of busy.holds) hold.finish(catalog());
+  await Promise.all([...racing, ...busy.reads]);
+  await settle();
+  f.send.mockClear();
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  // Twelve readers fit again, two of them download and the thirteenth is refused.
+  const again = heldReads(f, 2, 'again', machine);
+  const others = Array.from({length: 10}, (_, i) => f.get('others-' + i, undefined, machine));
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(12));
+  await settle();
+  expect(f.send).toHaveBeenCalledTimes(2);
+  expect((await f.get('too-many', undefined, machine)).status).toBe(503);
+  for (const hold of again.holds) hold.finish(catalog());
+  expect((await Promise.all([...again.reads, ...others])).every(r => r.status === 200)).toBe(true);
+  expect(f.hub.inFlightCount()).toBe(0);
+});
+
+it('repeats every access check of a machine list that waited for a background download', async () => {
+  const f = await catalogFixture();
+  const machine = await f.tokens.forHost('host');
+  const lookup = vi.spyOn(CodexModels.prototype, 'read');
+  const busy = heldReads(f, 2, 'busy', machine);
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2));
+  const waiting = f.get('late', undefined, machine);
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
+  await settle();
+  expect(f.send).toHaveBeenCalledTimes(2);
+  f.onGuard(async () => { throw new GuardRequiredError('codex'); });
+  busy.holds[0]!.finish(catalog());
+  const refused = await waiting;
+  expect([refused.status, refused.headers.get('x-bb-pool-error')]).toEqual([503, 'VPN_GUARD_BLOCKED']);
+  expect(f.send).toHaveBeenCalledTimes(2);
+  f.onGuard(async () => {});
+  // The refused reader gave its place back.
+  const next = heldReads(f, 1, 'next', machine);
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(3));
+  for (const hold of [busy.holds[1]!, ...next.holds]) hold.finish(catalog());
+  await Promise.all([...busy.reads, ...next.reads]);
+});
+
+it('does not label a plain catalog of the next account as gzip after the first one was refused', async () => {
+  const f = await catalogFixture();
+  await f.accounts.setEnabled(f.personal.id, true);
+  const large = JSON.stringify({models: [{...modelInfo('large'), base_instructions: 'instruction '.repeat(6000)}]});
+  const small = JSON.stringify({models: [modelInfo('small')]});
+  const json = {headers: {'content-type': 'application/json'}};
+  const used: string[] = [];
+  f.send.mockImplementation(async (_url, init) => {
+    used.push(new Headers(init?.headers).get('authorization')!);
+    if (used.length > 1) return new Response(small, json);
+    // The account leaves the project while its catalog is on the way.
+    const first = (await f.accounts.list()).find(a => used[0] === 'Bearer ' + (a.id === f.id ? 'fixture-permitted' : 'fixture-personal'))!;
+    await f.accounts.setEnabled(first.id, false);
+    return new Response(large, json);
+  });
+  const response = await f.hub.handle(new Request('https://pool.example/v1/models?client_version=1',
+    {headers: {authorization: 'Bearer ' + f.legacy, 'accept-encoding': 'gzip'}}), 'codex');
+  expect(response.status).toBe(200);
+  expect(new Set(used).size).toBe(2);
+  expect(response.headers.get('content-encoding')).toBeNull();
+  expect(await response.text()).toBe(small);
+});
+
 it.each(['gzip', 'br'] as const)('inflates a complete %s catalog in one pass and refuses a cut, damaged or oversized one', async coding => {
   const f = await catalogFixture();
   const pack = (value: string) => coding === 'br' ? brotliCompressSync(value) : gzipSync(value);
@@ -3100,7 +3506,7 @@ it('never runs a download without a slot while the clock crosses the lifetime on
     holds.push(() => { running--; resolve(catalog()); });
   });
   const read = (key: string) => cache.read('account', key, new AbortController().signal, new AbortController(),
-    new CatalogTrace(0), send, false, () => running < limit ? () => {} : null);
+    new CatalogTrace(0), send, undefined, () => running < limit ? () => {} : null);
   const first = read('edge')!;
   holds.shift()!();
   await first.response;
@@ -3126,7 +3532,7 @@ it.each(['throws', 'rejects'] as const)('returns the download slot when the tran
   const cache = new CodexModels(Date.now);
   let free = 4, returned = 0;
   const read = (key: string, send: () => Promise<Response>) => cache.read('account', key, new AbortController().signal,
-    new AbortController(), new CatalogTrace(Date.now()), send, false, () => {
+    new AbortController(), new CatalogTrace(Date.now()), send, undefined, () => {
       if (!free) return null;
       free--;
       return () => { free++; returned++; };
