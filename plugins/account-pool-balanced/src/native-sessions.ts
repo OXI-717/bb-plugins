@@ -12,6 +12,7 @@ import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,n
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
   type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainResult} from './native-management-wire.js';
+import type {NativeAddAccountResult} from './native-egress-wire.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeExecutionSchema=z.object({
@@ -532,6 +533,20 @@ export class NativeSessions {
     this.pruneSlots();
     return executor;
   });}
+  /** A new subscription on one machine: switched off, without automation, open to every project like other accounts.
+   * `projects` decides; the older `projectIds` must hold one entry, or an earlier version could not read the registry. */
+  async addAccount(label:string,hostId:string,anyProjectId:string):Promise<NativeAddAccountResult>{
+    return this.serial<NativeAddAccountResult>(()=>{
+      const same=(value?:string)=>value?.trim().toLowerCase()===label.trim().toLowerCase();
+      if(summarizeNativeAccounts(this.state).accounts.some(a=>same(a.label)))return {state:'refused',code:'label-exists'};
+      if(this.state.executors.length>=32)return {state:'refused',code:'executor-limit'};
+      const suffix=randomUUID().slice(0,8),accountId='native-account-'+suffix;
+      this.state.executors.push(nativeExecutorSchema.parse({id:'native-'+suffix,accountId,hostId,label:label.trim(),callerIds:[hostId],
+        catalogCallerIds:[],projectIds:[anyProjectId],projects:{onlySelected:false,rules:[]},enabled:false,autopilotAllowed:false}));
+      this.writePending=true;
+      return {state:'added',accountId};
+    });
+  }
   async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   async setProjects(accountId:string, projects:AccountProjects, expectedRevision:string){
     const parsed=nativeProjectsSchema.parse(projects);

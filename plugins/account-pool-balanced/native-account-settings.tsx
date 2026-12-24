@@ -8,6 +8,7 @@ import {AccountProjectsForm} from './account-projects-form';
 import type {NativeAccounts, NativeAccountUpdate} from './src/native-accounts.js';
 import {NATIVE_MAX_CONCURRENT_SESSIONS} from './src/contracts.js';
 import {NativeCallersForm, type NativeCallersAccess} from './native-callers-form';
+import {NativeExitForm, type NativeExitAccess} from './native-exit-form';
 import {NativePriorityReserveForm, type NativePriorityReserveAccess} from './native-priority-reserve-form';
 type Account=NativeAccounts['accounts'][number];
 type Projects=Array<{id:string;name:string}>;
@@ -92,7 +93,7 @@ export function NativeAccountRow({
     />
   );
 }
-export function NativeAccountSettings({account,revision,save,loadProjects,probe,callers,reserve}:{probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;callers?:NativeCallersAccess;reserve?:NativePriorityReserveAccess;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
+export function NativeAccountSettings({account,revision,save,loadProjects,probe,callers,reserve,exit}:{exit?:NativeExitAccess;probe?:(input:NativeProbeInput)=>Promise<NativeProbeResult>;callers?:NativeCallersAccess;reserve?:NativePriorityReserveAccess;account:Account;revision:string;save:(input:NativeAccountUpdate)=>Promise<void>;loadProjects:()=>Promise<Projects>}) {
   const priority = nativePriority(account);
   const capacity=account.maxConcurrentSessions??1;
   const busy=account.active+account.queued+account.uncertain>0;
@@ -149,6 +150,7 @@ export function NativeAccountSettings({account,revision,save,loadProjects,probe,
       <p className="pool-settings-help">Общий предел для этого аккаунта на всех машинах, включая автопилот. Повышение действует сразу, в том числе для очереди. Снизить предел можно, когда аккаунт освободится.</p>
       {reserve&&<NativePriorityReserveForm accountId={account.accountId} capacity={capacity} reserved={account.reservedSlots??0} access={reserve}/>}
     </section>
+    {exit&&<NativeExitForm accountId={account.accountId} busy={busy} access={exit}/>}
     <section className="pool-settings-section" aria-label="Доступ Google и модель">
       <h3 className="pool-settings-heading">Доступ Google и модель</h3>
       <p className="pool-settings-help">{account.executors.some(e=>e.enabled)?'Запуск разрешён настройками пула. Ответ Google пока не проверен этой страницей.':'Обычные сессии выключены. Адресная проверка запускается отдельно кнопкой ниже.'}</p>

@@ -11,7 +11,7 @@ import {CLIENT,EXECUTOR,startNativeOwnerPool,type NativeOwnerPool} from './nativ
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
 const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers',
-  'native.priorityReserve','native.updatePriorityReserve','remoteCodex.set',
+  'native.priorityReserve','native.updatePriorityReserve','native.addAccount','native.egress','native.setEgress','remoteCodex.set',
   'egress.scopeAccept','egress.scopeRevoke','egress.registerProxy',
   'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear'];
 

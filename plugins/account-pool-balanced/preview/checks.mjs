@@ -81,6 +81,21 @@ export async function checks(page, {name, expect}, check) {
 
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
+  if (name === 'google-exit') {
+    await page.locator('#pool-provider-agy').getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Имя аккаунта Google').fill('native@example.com');
+    await dialog.getByRole('button', {name: 'Добавить', exact: true}).click();
+    const form = page.getByRole('region', {name: 'Выходной узел'});
+    const picker = form.getByLabel('Выходной профиль Google');
+    await visible(picker);
+    check(await dialog.count() === 0, 'the dialog stays open after adding');
+    check(await picker.locator('option').count() === 2, 'an older version of the exit is offered');
+    await picker.selectOption('example-exit');
+    await visible(form.getByText(expect));
+    await form.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'priority-threads') {
     const summary = await row.innerText();
     check(summary.includes('19 / 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');

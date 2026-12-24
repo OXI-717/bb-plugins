@@ -12,6 +12,8 @@ import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExe
   type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
+import {nativeAddAccountInputSchema,nativeAddAccountResultSchema,nativeEgressInputSchema,nativeEgressViewSchema,nativeSetEgressInputSchema,
+  nativeSetEgressResultSchema,type NativeAddAccountResult,type NativeEgressRef,type NativeEgressView,type NativeSetEgressResult} from './native-egress-wire.js';
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -106,6 +108,9 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
   "native.priorityReserve": {input: nativePriorityReserveInputSchema, output: nativePriorityReserveSchema.nullable()},
   "native.updatePriorityReserve": {input: nativePriorityReserveUpdateInputSchema, output: nativePriorityReserveUpdateResultSchema},
+  "native.addAccount": {input: nativeAddAccountInputSchema, output: nativeAddAccountResultSchema},
+  "native.egress": {input: nativeEgressInputSchema, output: nativeEgressViewSchema.nullable()},
+  "native.setEgress": {input: nativeSetEgressInputSchema, output: nativeSetEgressResultSchema},
   "native.prefer": {input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
   "egress.registerProxy":{input:registerProxyInputSchema,output:z.object({id:z.string(),version:z.number().int().positive()}).strict()},
@@ -271,6 +276,9 @@ export interface NativeOwnerActions {
   updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
   priorityReserve(accountId:string):Promise<NativePriorityReserve|null>;
   updatePriorityReserve(input:NativePriorityReserveUpdateInput):Promise<NativePriorityReserveUpdateResult>;
+  addAccount(label:string):Promise<NativeAddAccountResult>;
+  egress(accountId:string):Promise<NativeEgressView|null>;
+  setEgress(input:{accountId:string;ref:NativeEgressRef|null}):Promise<NativeSetEgressResult>;
 }
 
 export function createRpcHandlers(
@@ -318,6 +326,9 @@ export function createRpcHandlers(
     "native.updateCallers": input => owner().updateCallers(input),
     "native.priorityReserve": ({accountId}) => owner().priorityReserve(accountId),
     "native.updatePriorityReserve": input => owner().updatePriorityReserve(input),
+    "native.addAccount": ({label}) => owner().addAccount(label),
+    "native.egress": ({accountId}) => owner().egress(accountId),
+    "native.setEgress": input => owner().setEgress(input),
     "native.probe": input=>nativeProbe(input),
     "native.updateAccount": input => nativeUpdateAccount(input),
     "native.prefer": ({executorId,expectedRevision}) => nativePrefer(executorId,expectedRevision),

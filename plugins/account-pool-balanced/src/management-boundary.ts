@@ -26,6 +26,7 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
   'native.priorityReserve', 'native.updatePriorityReserve',
   'egress.scopeAccept', 'egress.scopeRevoke', 'egress.registerProxy',
+  'native.addAccount', 'native.egress', 'native.setEgress',
 ]);
 
 export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, handlers: Handlers): void {

@@ -59,7 +59,7 @@ const rejected = {
 };
 
 export function fixture(name: string) {
-  const native = ["fresh", "stale", "never", "quota-error", "priority-threads"].includes(name);
+  const native = ["fresh", "stale", "never", "quota-error", "priority-threads", "google-exit"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)] : [];
   return {
@@ -74,13 +74,22 @@ export function fixture(name: string) {
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: native ? [nativeAccount(name)] : [],
       // Account settings open only with a version to save against.
-      ...(name === "priority-threads" ? {selectionRevision: "c".repeat(64)} : {}),
+      ...(name === "priority-threads" || name === "google-exit" ? {selectionRevision: "c".repeat(64)} : {}),
     }),
     "projects.list": rpc["projects.list"].output.parse([]),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, listed)),
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
       state: "saved", reserve: reserve(6, [...listed, longThread]), added: [longThread], removed: [],
     }),
+    "native.addAccount": rpc["native.addAccount"].output.parse({state: "added", accountId: "example"}),
+    "native.egress": rpc["native.egress"].output.parse({supported: true, ref: null, port: null, listening: false, lastConnectedAt: null}),
+    "native.setEgress": rpc["native.setEgress"].output.parse({state: "saved", egress: {
+      supported: true, ref: {id: "example-exit", version: 2}, port: 18460, listening: true, lastConnectedAt: null}}),
+    "egress.status": rpc["egress.status"].output.parse({schema: 1, bindings: {}, pins: {}, unassigned: {},
+      profiles: [1, 2].map(version => ({id: "example-exit", version, label: "Example exit", node: "example-exit", hostIds: ["example-host"],
+        transport: "ssh-connect", endpoint: "http://127.0.0.1:19081", dns: "remote", ipv4: true, ipv6: false, failure: "closed",
+        expectedExit: ["192.0.2.1"], assurance: "proxy-enforced"})),
+      displayNames: {"example-exit:2": `example-exit-${"a".repeat(60)}`}}),
     "config.get": rpc["config.get"].output.parse({}),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
   };
