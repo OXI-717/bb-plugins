@@ -538,6 +538,7 @@ export class NativeSessions {
     this.pruneSlots();
     return executor;
   });}
+  async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   /** Removes a disabled account without leases: its executors and every setting that names it or them.
    * Lease events and audit trails stay as history. */
   async removeAccount(accountId:string){
@@ -569,7 +570,6 @@ export class NativeSessions {
   }
   /** Every registered account, switched off or not. */
   async accountIds(){await this.tail;return new Set(this.state.executors.map(e=>e.accountId));}
-  async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   async setProjects(accountId:string, projects:AccountProjects, expectedRevision:string){
     const parsed=nativeProjectsSchema.parse(projects);
     if(parsed.rules.some(r=>r.role!=='inherit'))throw new NativeSessionError(400,'native-use-account-settings');
