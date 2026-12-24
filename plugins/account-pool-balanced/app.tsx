@@ -8,6 +8,7 @@ import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './poo
 import type { NativeAccounts } from "./src/native-accounts.js";
 import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
+import {accountErrorText, knownAccountError} from "./account-labels";
 import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
 import {
@@ -1951,6 +1952,7 @@ function AccountPoolSettings() {
                           }}
                           reserve={{
                             load: accountId => rpc.call("native.priorityReserve", { accountId }),
+                            threads: accountId => rpc.call("native.priorityThreads", { accountId }),
                             save: input => rpc.call("native.updatePriorityReserve", input),
                             saved: refreshNative,
                           }} />
@@ -2042,6 +2044,7 @@ function AccountPoolSettings() {
                             openBrowser={(url) => void openBrowser(account.id, url)}
                             browserPending={pending === `browser-${account.id}`}
                             browserNotice={browserNotice?.accountId === account.id ? browserNotice.text : null}
+                            hosts={status?.hosts ?? []}
                             refreshError={error ?? (browserError?.accountId === account.id ? browserError.text : null)}
                             threshold={threshold}
                             current={account.id === currentId(account.provider)}
@@ -2768,6 +2771,7 @@ function AccountCard({
   saveAutopilot,
   loadProjects,
   onPolicyUnsavedChange,
+  hosts,
   refreshError,
   threshold,
   current,
@@ -2789,6 +2793,7 @@ function AccountCard({
   savePolicy: (policy: AccountPolicy) => Promise<void>;
   saveWeekly: (change: WeeklyBudgetChange["change"], expected: WeeklyBudgetChange["expected"]) => Promise<void>;
   onPolicyUnsavedChange: (unsaved: boolean) => void;
+  hosts: PoolStatus["hosts"];
   refreshError: string | null;
   threshold: PoolThresholdConfig;
   current: boolean;
@@ -2833,14 +2838,17 @@ function AccountCard({
   const collection = quotaCollectionState(account, slots);
   const lent = drainsAllProjects(account);
   const projectAccess = lent ? "Временно все проекты" : account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
+  const storedError = account.error && accountErrorText(account.error);
+  // A check that fails for the stored reason would only repeat it.
+  const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="pool-settings-heading [overflow-wrap:anywhere]">{accountFullName(account)}</h3>
         <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>Свернуть</Button>
       </div>
-      {account.error && <p role="alert" className="text-sm text-destructive-text">{account.error}</p>}
-      {refreshError !== null ? <p role="alert" className="text-sm text-destructive-text">{refreshError}</p> : null}
+      {storedError && <p role="alert" className="text-sm text-destructive-text">{storedError}</p>}
+      {refreshText !== null && refreshText !== storedError ? <p role="alert" className="text-sm text-destructive-text">{refreshText}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
         <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
@@ -2900,7 +2908,7 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} hosts={hosts} />
           {modelRulesApply(account.provider) && <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />}
           <AccountProjectsForm account={account} loadProjects={loadProjects} save={saveProjects} onUnsavedChange={setProjectsUnsaved} />
           <AccountPolicyForm account={account} thresholds={poolThresholds(threshold, account.provider)} drainHours={inheritedDrainHours} save={savePolicy} onUnsavedChange={setQuotaUnsaved} />

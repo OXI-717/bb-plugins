@@ -64,6 +64,18 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'exit-unavailable') {
+    await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const card = claude.getByRole('region', {name: 'snapshot@example.com'});
+    await visible(card.getByRole('alert').filter({hasText: expect}));
+    await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
+    const exits = card.getByLabel('Выходной профиль');
+    await visible(card.getByText(/^Поддерживаемые машины: example-server, 1 без известного имени\./));
+    check((await exits.locator('option').allInnerTexts()).slice(1).join() === 'Управляемый выход north,Управляемый выход south', 'exits not told apart');
+    check(!/Assigned account|Managed exit|host_example/.test(await card.innerText()), 'internal text on the card');
+    await exits.scrollIntoViewIfNeeded();
+    return;
+  }
   if (name === 'status-fail') {
     const row = claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true});
     await visible(remaining(row));
@@ -90,19 +102,25 @@ export async function checks(page, {name, expect}, check) {
     const slots = form.getByLabel('Сколько сеансов держать свободными');
     await visible(slots);
     check(await slots.inputValue() === '5' && await slots.locator('option').count() === 24, 'wrong numbers offered');
-    const idle = form.getByText(/^Сеансов больше, чем тредов в списке/);
-    check(await idle.count() === 0, 'five threads for five sessions reported as idle');
-    await slots.selectOption('6');
+    const chosen = form.getByRole('checkbox', {checked: true});
+    await visible(chosen.first());
+    check(await chosen.count() === 5 && await form.getByRole('checkbox').count() === 9, 'wrong threads offered');
+    check((await form.innerText()).includes('в архиве BB'), 'a chosen thread hides that BB archived it');
+    const idle = form.getByText(/^Сеансов больше, чем выбранных тредов/);
     await visible(idle);
-    await form.getByLabel('Новый приоритетный тред').fill('thread-' + 'a'.repeat(73));
-    await form.getByRole('button', {name: 'Добавить', exact: true}).click();
+    check((await idle.innerText()).includes('(4)'), 'the archived thread counted as taking a session');
+    await slots.selectOption('6');
+    await form.getByRole('button', {name: 'Выбрать всех дирижёров', exact: true}).click();
+    await visible(form.getByText('Выбрано тредов: 7 из 32', {exact: true}));
     await visible(form.getByText('Остальным доступно не больше 18 из 24.', {exact: true}));
-    check(await idle.count() === 0, 'a sixth thread did not fill the sixth session');
-    await visible(form.getByText('Держать свободными: было 5, станет 6', {exact: true}));
+    check(await idle.count() === 0, 'two more threads did not fill the free sessions');
+    const changes = form.getByRole('status', {name: 'Несохранённые изменения'});
+    check(/было 5, станет 6[^]*Дирижёр \(Витрина[^]*; Дирижёр \(Биллинг/.test(await changes.innerText()), 'changes do not tell threads with one title apart');
     await form.getByRole('button', {name: 'Сохранить', exact: true}).click();
     await visible(form.getByRole('status').filter({hasText: expect}));
-    check(await form.getByRole('listitem').count() === 6 && await slots.inputValue() === '6', 'saved settings not shown');
+    check(await chosen.count() === 7 && await slots.inputValue() === '6', 'saved settings not shown');
     await visible(page.getByText('Держим свободными: 6 из 24', {exact: true}));
+    check(!/thread-(saved|conductor|other)/.test(await form.innerHTML()), 'thread identifiers on the page');
     // The whole form on a desktop screenshot, its result on a phone.
     await form.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
     return;

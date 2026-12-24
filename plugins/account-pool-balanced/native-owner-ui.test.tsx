@@ -3,7 +3,7 @@ import {cleanup, configure, fireEvent, waitFor, within} from '@testing-library/r
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {loadPluginApp, renderSlot} from '@get-bb/plugin-sdk/testing/app';
 import {NATIVE_LEASE_MS, NATIVE_OWNER_QUIET_MS} from './src/native-sessions.js';
-import {startNativeOwnerPool, type NativeOwnerPool} from './src/native-owner-test-fixture.js';
+import {answerThreads, startNativeOwnerPool, type FixtureThread, type NativeOwnerPool} from './src/native-owner-test-fixture.js';
 import type {NativeExecutorCallers, NativePriorityReserve} from './src/native-management-wire.js';
 
 // The shipped settings page against the shipped server: every click below goes
@@ -213,21 +213,26 @@ describe('keeping sessions free for priority threads', () => {
     expect(await target.pool.client('native.updatePriorityReserve', {accountId: 'subscription-one', expectedRevision: current.revision,
       reservedSlots, priorityThreadIds})).toMatchObject({state: 'saved'});
   };
-  async function editor(target: Target) {
+  // Titles come from BB, identifiers stay on the wire.
+  const priority = (count: number): FixtureThread[] => Array.from({length: count}, (_, index) =>
+    ({id: `thread-priority-${index + 1}`, title: `Priority ${index + 1}`, updatedAt: count - index}));
+  async function editor(target: Target, threads: FixtureThread[] = priority(2), conductors: string[] | null = null) {
+    answerThreads(target.pool.host.harness.sdk, threads, conductors);
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
     const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
     await form.findByLabelText('Сколько сеансов держать свободными');
+    await waitFor(() => expect(form.queryByText('Загружаю список тредов…')).toBeNull());
     return {slot, form};
   }
   type Form = ReturnType<typeof within>;
   const slots = (form: Form) => form.getByLabelText('Сколько сеансов держать свободными') as HTMLSelectElement;
   const choose = (form: Form, value: number) => fireEvent.change(slots(form), {target: {value: String(value)}});
-  const add = (form: Form, value: string) => {
-    fireEvent.change(form.getByLabelText('Новый приоритетный тред'), {target: {value}});
-    fireEvent.click(form.getByRole('button', {name: 'Добавить'}));
-  };
+  const tick = (form: Form, title: string) => form.getByRole('checkbox', {name: new RegExp(`^${title}`)}) as HTMLInputElement;
+  const toggle = (form: Form, title: string) => fireEvent.click(tick(form, title));
+  const chosen = (form: Form) => (form.queryAllByRole('checkbox') as HTMLInputElement[]).filter(box => box.checked)
+    .map(box => box.closest('label')!.querySelector('span')!.firstChild!.textContent);
   const saveButton = (form: Form) => form.getByRole('button', {name: 'Сохранить'}) as HTMLButtonElement;
 
   it('stores the number and the list while sessions run and shows what is left for the others', async () => {
@@ -240,25 +245,22 @@ describe('keeping sessions free for priority threads', () => {
     expect(saveButton(form).disabled).toBe(true);
     choose(form, 6);
     // Reserving for nobody would only waste sessions.
-    await form.findByText('Чтобы держать сеансы свободными, добавьте хотя бы один тред.');
+    await form.findByText('Чтобы держать сеансы свободными, выберите хотя бы один тред.');
     expect(saveButton(form).disabled).toBe(true);
-    add(form, 'thread one');
-    await form.findByText('Допустимы латинские буквы, цифры, дефис и подчёркивание, не больше 80 знаков.');
-    add(form, 'thread-priority-1');
-    add(form, 'thread-priority-1');
-    await form.findByText('Такая запись уже есть в этом списке.');
-    add(form, 'thread-priority-2');
-    expect(form.queryByText('Чтобы держать сеансы свободными, добавьте хотя бы один тред.')).toBeNull();
+    toggle(form, 'Priority 1');
+    toggle(form, 'Priority 2');
+    expect(form.getByText('Выбрано тредов: 2 из 32')).toBeTruthy();
+    expect(form.queryByText('Чтобы держать сеансы свободными, выберите хотя бы один тред.')).toBeNull();
     expect(form.getByText('Остальным доступно не больше 18 из 24.')).toBeTruthy();
     // A thread gets one session per account: two threads never fill six.
-    const idle = 'Сеансов больше, чем тредов в списке. У треда один сеанс на аккаунт, поэтому лишние будут простаивать.';
+    const idle = 'Сеансов больше, чем выбранных тредов, которые могут их занять (2). У треда один сеанс на аккаунт, поэтому лишние будут простаивать.';
     expect(form.getByText(idle)).toBeTruthy();
     choose(form, 2);
     expect(form.queryByText(idle)).toBeNull();
     choose(form, 6);
     const pending = within(form.getByRole('status', {name: 'Несохранённые изменения'}));
     expect(pending.getByText('Держать свободными: было 0, станет 6')).toBeTruthy();
-    expect(pending.getByText('Добавлено: thread-priority-1, thread-priority-2')).toBeTruthy();
+    expect(pending.getByText('Добавлено: Priority 1; Priority 2')).toBeTruthy();
     // Nothing reaches the server before the explicit save.
     expect((await target.snapshot()).priorityReserve).toBeUndefined();
     fireEvent.click(saveButton(form));
@@ -279,12 +281,13 @@ describe('keeping sessions free for priority threads', () => {
     // One session cannot be shared out, but the order of the queue still can be set.
     expect([...slots(form).options].map(option => option.value)).toEqual(['0']);
     expect(form.getByText('У аккаунта один сеанс, держать нечего. Треды из списка только идут первыми в очереди.')).toBeTruthy();
-    add(form, 'thread-priority-1');
+    toggle(form, 'Priority 1');
     fireEvent.click(saveButton(form));
     await form.findByText('Сохранено. Сеансы не держим, треды из списка идут первыми в очереди. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
     expect((await target.snapshot()).priorityReserve).toEqual({'subscription-one': {reservedSlots: 0, priorityThreadIds: ['thread-priority-1']}});
     expect(slot.queryByText(/^Приоритетным тредам/)).toBeNull();
-    fireEvent.click(form.getByRole('button', {name: 'Убрать thread-priority-1'}));
+    toggle(form, 'Priority 1');
+    expect(form.getByText('Удалено: Priority 1')).toBeTruthy();
     fireEvent.click(saveButton(form));
     await form.findByText('Сохранено. Приоритетных тредов нет, все сеансы общие. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
     expect((await target.snapshot()).priorityReserve).toBeUndefined();
@@ -294,10 +297,13 @@ describe('keeping sessions free for priority threads', () => {
     const target = await open();
     await setCapacity(target, 2);
     await setReserve(target, 1, Array.from({length: 31}, (_, index) => `thread-priority-${index + 1}`));
-    const {form} = await editor(target);
-    add(form, 'thread-priority-32');
-    add(form, 'thread-priority-33');
-    await form.findByText('В списке не может быть больше 32 записей.');
+    const {form} = await editor(target, priority(33));
+    expect(tick(form, 'Priority 33').disabled).toBe(false);
+    toggle(form, 'Priority 32');
+    expect(form.getByText('Это предел. Чтобы выбрать другой тред, снимите одну из отметок.')).toBeTruthy();
+    expect(tick(form, 'Priority 33').disabled).toBe(true);
+    // A chosen one can still be given up for another.
+    expect(tick(form, 'Priority 32').disabled).toBe(false);
     fireEvent.click(saveButton(form));
     await form.findByText(/^Сохранено\./);
     expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds).toHaveLength(32);
@@ -308,14 +314,13 @@ describe('keeping sessions free for priority threads', () => {
     await setCapacity(target, 8);
     const {form} = await editor(target);
     choose(form, 2);
-    add(form, 'thread-priority-1');
+    toggle(form, 'Priority 1');
     await setReserve(target, 1, ['thread-priority-2']);
     fireEvent.click(saveButton(form));
     await form.findByText('Предел сеансов или список тредов изменились в другой сессии. Ничего не сохранено. Загрузите актуальные настройки и повторите правку.');
     expect((await target.snapshot()).priorityReserve).toEqual({'subscription-one': {reservedSlots: 1, priorityThreadIds: ['thread-priority-2']}});
     fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
-    await form.findByText('thread-priority-2');
-    expect(form.queryByText('thread-priority-1')).toBeNull();
+    await waitFor(() => expect(chosen(form)).toEqual(['Priority 2']));
     expect(slots(form).value).toBe('1');
   });
 
@@ -324,11 +329,11 @@ describe('keeping sessions free for priority threads', () => {
     await setCapacity(target, 4);
     const {slot, form} = await editor(target);
     choose(form, 3);
-    add(form, 'thread-priority-1');
+    toggle(form, 'Priority 1');
     fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '24'}});
     await waitFor(() => expect(slots(form).options).toHaveLength(24));
     expect(slots(form).value).toBe('3');
-    expect(form.getByText('thread-priority-1')).toBeTruthy();
+    expect(chosen(form)).toEqual(['Priority 1']);
     choose(form, 6);
     fireEvent.click(saveButton(form));
     await form.findByText(/^Сохранено\. Держим свободными: 6, остальным доступно 18 из 24\./);
@@ -347,6 +352,7 @@ describe('keeping sessions free for priority threads', () => {
     let answer = () => {};
     const held = new Promise<void>(resolve => { answer = resolve; });
     target.pool.registrations['native.priorityReserve'] = async (...args) => { requests++; await held; return original(...args); };
+    answerThreads(target.pool.host.harness.sdk, priority(1));
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
@@ -356,7 +362,7 @@ describe('keeping sessions free for priority threads', () => {
     await waitFor(() => expect(requests).toBe(2));
     answer();
     const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
-    await form.findByText('thread-priority-1');
+    await waitFor(() => expect(chosen(form)).toEqual(['Priority 1']));
     expect(slots(form).value).toBe('2');
     expect(form.queryByRole('status', {name: 'Несохранённые изменения'})).toBeNull();
   });
@@ -366,20 +372,186 @@ describe('keeping sessions free for priority threads', () => {
     await setCapacity(target, 4);
     const {form} = await editor(target);
     choose(form, 2);
-    add(form, 'thread-priority-1');
+    toggle(form, 'Priority 1');
     fireEvent.click(form.getByRole('button', {name: 'Отменить правки'}));
     expect(slots(form).value).toBe('0');
-    expect(form.queryByText('thread-priority-1')).toBeNull();
+    expect(chosen(form)).toEqual([]);
     const original = target.pool.registrations['native.updatePriorityReserve']!;
     target.pool.registrations['native.updatePriorityReserve'] = () => { throw Error('connection lost'); };
-    add(form, 'thread-priority-1');
+    toggle(form, 'Priority 1');
     fireEvent.click(saveButton(form));
     await form.findByText('Сервер не выполнил сохранение или его результат неизвестен. Загрузите актуальные настройки и проверьте их.');
-    // The edit stays, so nothing has to be typed again.
-    expect(form.getByText('thread-priority-1')).toBeTruthy();
+    // The edit stays, so nothing has to be chosen again.
+    expect(chosen(form)).toEqual(['Priority 1']);
     target.pool.registrations['native.updatePriorityReserve'] = original;
     target.pool.registrations['native.priorityReserve'] = () => null;
     fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
     await form.findByText('Аккаунт не найден. Обновите страницу.');
+  });
+
+  it('tells threads apart by name, project, machine and time and shows no identifier', async () => {
+    const target = await open();
+    await setCapacity(target, 4);
+    const created = Date.UTC(2026, 0, 2, 9, 30);
+    const {slot, form} = await editor(target, [
+      {id: 'thread-same-1', title: 'Release', createdAt: created, updatedAt: 5},
+      {id: 'thread-same-2', title: 'Release', createdAt: created, projectId: 'project-two', updatedAt: 4},
+      {id: 'thread-same-3', title: 'Release', createdAt: created, updatedAt: 3},
+      {id: 'thread-nameless', title: null, createdAt: created, projectId: 'project-gone', hostId: 'host-gone', updatedAt: 2},
+      {id: 'thread-hidden', title: 'Hidden helper', visibility: 'hidden'}, {id: 'thread-archived', title: 'Old plan', archivedAt: 1},
+    ]);
+    const when = 'создан 02.01.2026, 12:30 МСК';
+    expect(form.getAllByRole('checkbox').map(box => (box as HTMLInputElement).labels![0]!.textContent)).toEqual([
+      `ReleaseExample project · One · ${when} · 1`,
+      `ReleaseSecond project · One · ${when}Проект не подключён к аккаунту, сеанс не займёт.`,
+      `ReleaseExample project · One · ${when} · 2`,
+      `Тред без названия${when}Проект не подключён к аккаунту, сеанс не займёт.`,
+    ]);
+    fireEvent.click(form.getAllByRole('checkbox')[2]!);
+    expect(form.getByText(`Добавлено: Release (Example project · One · ${when} · 2)`)).toBeTruthy();
+    expect(slot.container.textContent).not.toMatch(/thread-|project-gone|host-gone/);
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\./);
+    expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds).toEqual(['thread-same-3']);
+    // The saved one moves to the top and keeps the number it was chosen by.
+    const [first] = form.getAllByRole('checkbox') as HTMLInputElement[];
+    expect(first!.checked).toBe(true);
+    expect(first!.labels![0]!.textContent).toBe(`ReleaseExample project · One · ${when} · 2`);
+    expect(chosen(form)).toEqual(['Release']);
+  });
+
+  it('chooses every live conductor on top of the current choice, from the roles alone', async () => {
+    const target = await open();
+    await setCapacity(target, 24);
+    await setReserve(target, 1, ['thread-priority-2']);
+    const {form} = await editor(target, [...priority(2), {id: 'thread-claude', title: 'Main', providerId: 'claude-code'},
+      {id: 'thread-marked', title: 'Ordinary name'}, {id: 'thread-named', title: 'Дирижёр по названию'}, {id: 'thread-old', title: 'Old', archivedAt: 1}],
+    ['thread-priority-2', 'thread-marked', 'thread-claude', 'thread-old', 'thread-deleted']);
+    expect(form.getByText('Дирижёров среди доступных тредов: 3.')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', {name: 'Выбрать всех дирижёров'}));
+    expect(chosen(form).sort()).toEqual(['Main', 'Ordinary name', 'Priority 2']);
+    expect(form.getByText('Все дирижёры уже выбраны.')).toBeTruthy();
+    expect((form.getByRole('button', {name: 'Выбрать всех дирижёров'}) as HTMLButtonElement).disabled).toBe(true);
+    // The one on another provider never takes a session here, so three slots would stay partly idle.
+    expect(form.getByText('Работает не на Antigravity, сеанс этого аккаунта не займёт.')).toBeTruthy();
+    choose(form, 3);
+    expect(form.getByText(/^Сеансов больше, чем выбранных тредов, которые могут их занять \(2\)\./)).toBeTruthy();
+    choose(form, 2);
+    expect(form.queryByText(/^Сеансов больше/)).toBeNull();
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\./);
+    expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds.sort()).toEqual(['thread-claude', 'thread-marked', 'thread-priority-2']);
+  });
+
+  it('adds no conductor when not all of them fit, and none by guess when the roles are unknown', async () => {
+    const target = await open();
+    await setReserve(target, 0, Array.from({length: 30}, (_, index) => `thread-priority-${index + 1}`));
+    const extra = ['one', 'two', 'three'].map(name => ({id: `thread-${name}`, title: `Conductor ${name}`}));
+    const {form} = await editor(target, [...priority(30), ...extra], extra.map(thread => thread.id));
+    const all = form.getByRole('button', {name: 'Выбрать всех дирижёров'}) as HTMLButtonElement;
+    fireEvent.click(all);
+    expect(form.getByRole('alert').textContent).toBe('Дирижёров 3, вместе с выбранными получится 33. Больше 32 тредов нельзя, поэтому ничего не добавлено.');
+    expect(chosen(form)).toHaveLength(30);
+    expect(saveButton(form).disabled).toBe(true);
+    toggle(form, 'Priority 1 ?Example');
+    expect(form.queryByRole('alert')).toBeNull();
+    fireEvent.click(all);
+    expect(chosen(form)).toHaveLength(32);
+    answerThreads(target.pool.host.harness.sdk, [...priority(30), ...extra], []);
+    fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
+    await form.findByText('Среди доступных тредов дирижёров нет.');
+    answerThreads(target.pool.host.harness.sdk, [...priority(30), ...extra], null);
+    fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные настройки'}));
+    await form.findByText('Роли тредов сейчас недоступны. Отметьте нужные треды в списке.');
+    expect((form.getByRole('button', {name: 'Выбрать всех дирижёров'}) as HTMLButtonElement).disabled).toBe(true);
+    toggle(form, 'Conductor one');
+    expect(chosen(form)).toHaveLength(31);
+  });
+
+  it('keeps chosen threads that BB no longer lists until the owner drops them', async () => {
+    const target = await open();
+    await setCapacity(target, 8);
+    await setReserve(target, 2, ['thread-old', 'thread-gone', 'thread-lost', 'thread-priority-1']);
+    const {form} = await editor(target, [...priority(2), {id: 'thread-old', title: 'Old plan', archivedAt: 1}]);
+    expect(chosen(form)).toEqual(['Old plan', 'Тред без названия', 'Тред без названия', 'Priority 1']);
+    expect(form.getAllByText(/^не найден в BB/).map(node => node.textContent)).toEqual(['не найден в BB · 1', 'не найден в BB · 2']);
+    expect(form.getByText(/ · в архиве BB$/)).toBeTruthy();
+    const note = 'Недоступные треды остаются выбранными, пока вы не снимете отметку.';
+    expect(form.getByText(note)).toBeTruthy();
+    expect(saveButton(form).disabled).toBe(true);
+    // Only one of the four can take a session now.
+    expect(form.getByText(/^Сеансов больше, чем выбранных тредов, которые могут их занять \(1\)\./)).toBeTruthy();
+    toggle(form, 'Priority 2');
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\./);
+    expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds).toEqual(['thread-old', 'thread-gone', 'thread-lost', 'thread-priority-1', 'thread-priority-2']);
+    for (const box of form.getAllByRole('checkbox').slice(0, 3)) fireEvent.click(box);
+    expect(form.getByText(/^Удалено: Old plan; Тред без названия \(не найден в BB · 1\); Тред без названия \(не найден в BB · 2\)$/)).toBeTruthy();
+    expect(form.queryByText(note)).toBeNull();
+    fireEvent.click(saveButton(form));
+    await waitFor(async () => expect((await target.snapshot()).priorityReserve!['subscription-one']!.priorityThreadIds).toEqual(['thread-priority-1', 'thread-priority-2']));
+  });
+
+  it('keeps a thread that left the list after it was chosen', async () => {
+    const target = await open();
+    await setCapacity(target, 4);
+    const {slot, form} = await editor(target);
+    toggle(form, 'Priority 1');
+    // A new capacity reads the list again, and by then BB has archived the thread.
+    answerThreads(target.pool.host.harness.sdk, [{id: 'thread-priority-1', title: 'Priority 1', archivedAt: 1}, ...priority(2).slice(1)]);
+    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '8'}});
+    await form.findByText('не удалось проверить');
+    expect(chosen(form)).toEqual(['Тред без названия']);
+    toggle(form, 'Тред без названия');
+    expect(form.getByText('Выбрано тредов: 0 из 32')).toBeTruthy();
+    expect(form.queryByText('не удалось проверить')).toBeNull();
+  });
+
+  it('keeps the saved choice when BB gives no list, and still changes the number', async () => {
+    const target = await open();
+    await setCapacity(target, 8);
+    await setReserve(target, 1, ['thread-priority-1', 'thread-priority-2']);
+    const sdk = target.pool.host.harness.sdk;
+    answerThreads(sdk, priority(2));
+    sdk.stub('threads.list', async () => { throw Error('down'); });
+    const slot = target.page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
+    await form.findByText('Не удалось получить список тредов. Выбранные треды не изменены.');
+    expect(form.getByText('Выбрано тредов: 2 из 32')).toBeTruthy();
+    choose(form, 2);
+    fireEvent.click(saveButton(form));
+    await form.findByText(/^Сохранено\. Держим свободными: 2/);
+    expect((await target.snapshot()).priorityReserve!['subscription-one']).toEqual({reservedSlots: 2, priorityThreadIds: ['thread-priority-1', 'thread-priority-2']});
+    choose(form, 1);
+    answerThreads(sdk, priority(2));
+    fireEvent.click(form.getByRole('button', {name: 'Загрузить список ещё раз'}));
+    await waitFor(() => expect(chosen(form)).toEqual(['Priority 1', 'Priority 2']));
+    // Only the names were read again: the unsaved number is still there.
+    expect(slots(form).value).toBe('1');
+  });
+
+  it('finds any thread by its name, project or machine when the list is long', async () => {
+    const target = await open();
+    await setReserve(target, 0, ['thread-priority-60']);
+    const {form} = await editor(target, [...priority(60), {id: 'thread-far', title: 'Дальний план', projectId: 'project-two', hostId: 'host-two'}]);
+    // The saved one is on the page even though it is old.
+    expect(form.getAllByRole('checkbox')).toHaveLength(51);
+    expect(chosen(form)).toEqual(['Priority 60']);
+    expect(form.getByText('Показано 50 из 60 невыбранных тредов. Остальные найдёт поиск.')).toBeTruthy();
+    const search = (value: string) => fireEvent.change(form.getByRole('searchbox', {name: 'Найти тред'}), {target: {value}});
+    for (const query of [' дальний ПЛАН', 'second project', '· two']) {
+      search(query);
+      expect(form.getAllByRole('checkbox')).toHaveLength(1);
+      expect(tick(form, 'Дальний план')).toBeTruthy();
+    }
+    toggle(form, 'Дальний план');
+    search('нет такого');
+    expect(form.getByText('По этому запросу тредов нет.')).toBeTruthy();
+    // A search hides rows, never the choice.
+    expect(form.getByText('Выбрано тредов: 2 из 32')).toBeTruthy();
+    search('');
+    expect(chosen(form)).toEqual(['Priority 60', 'Дальний план']);
   });
 });

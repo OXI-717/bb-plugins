@@ -14,7 +14,7 @@
 
 - освобождение одного допуска Antigravity, остановку процесса которого не удалось подтвердить;
 - изменение списков вызывающих (`callerIds`, `catalogCallerIds`) у одного исполнителя;
-- просмотр и изменение сеансов, которые аккаунт Antigravity держит свободными для приоритетных тредов (`native.priorityReserve`, `native.updatePriorityReserve`);
+- просмотр и изменение сеансов, которые аккаунт Antigravity держит свободными для приоритетных тредов (`native.priorityReserve`, `native.updatePriorityReserve`), и список тредов BB для этого выбора (`native.priorityThreads`);
 - сохранение токена внешнего пула Codex, который закрепил администратор сервера (`remoteCodex.set`);
 - подключение, проверка и отключение подписки на внешний пул (`remoteSubscription.set`, `remoteSubscription.refresh`, `remoteSubscription.clear`).
 

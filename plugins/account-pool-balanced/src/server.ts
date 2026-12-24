@@ -16,6 +16,7 @@ import {PoolMaintenance} from './maintenance.js';
 import {PoolUpdate} from './pool-update.js';
 import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
+import {listPriorityThreads} from "./native-priority-threads.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable } from "./account-egress.js";
@@ -327,6 +328,10 @@ export function createAccountPoolPlugin(
         return result;
       },
       priorityReserve:accountId=>nativeSessions.priorityReserve(accountId),
+      priorityThreads:async accountId=>{
+        const reserve=await nativeSessions.priorityReserve(accountId);
+        return reserve&&listPriorityThreads(bb.sdk,reserve.priorityThreadIds,await nativeSessions.threadRule(accountId));
+      },
       updatePriorityReserve:async input=>{
         const result=await nativeSessions.updatePriorityReserve(input,'bb-client');
         if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({

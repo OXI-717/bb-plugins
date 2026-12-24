@@ -902,6 +902,40 @@ describe("Account Pool settings", () => {
     expect(slot.queryByRole("option", {name: "Тестовый выход"})).toBeNull();
   });
 
+  it("explains an unavailable exit once, with a readable exit and machine name", async () => {
+    const stored = "Assigned account egress unavailable; no fallback or replay.";
+    const selected = account({ status: "error", eligible: false, error: stored });
+    const snapshot = egressSnapshot(selected.id);
+    const [exit] = snapshot.profiles;
+    const prepared = { ...exit!, label: "Managed exit north-1", hostIds: ["host-one"] };
+    const slot = render([selected], {
+      "egress.status": () => ({ ...snapshot, profiles: [prepared, { ...prepared, id: "other-exit", version: 1 }] }),
+      // A check of the account fails for the same reason that is already on the card.
+      "account.refreshUsage": () => { throw Error(stored); },
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    await slot.findByRole("option", { name: "Управляемый выход north-1", selected: true });
+    expect(slot.getByRole("option", { name: "Управляемый выход north-1 · 2" })).toBeTruthy();
+    expect(slot.getByText(/^Поддерживаемые машины: bee\. При отказе запрос завершается\./)).toBeTruthy();
+    const card = within(slot.getByRole("region", { name: "person@example.com" }));
+    fireEvent.click(card.getByRole("button", { name: "Обновить квоты" }));
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "account.refreshUsage", input: { accountId: selected.id } }));
+    await waitFor(() => expect(card.getByRole("button", { name: "Обновить квоты" }).hasAttribute("disabled")).toBe(false));
+    const reason = "Назначенный выход аккаунта недоступен. Запрос не отправлен другим маршрутом и не повторён. Проверьте выходной профиль в разделе «Доступ и маршрут».";
+    expect(card.getAllByRole("alert").filter(alert => alert.textContent === reason)).toHaveLength(1);
+    expect(card.queryByText(/Assigned|Managed|host-one/)).toBeNull();
+    // The names are for reading only: choosing an exit still sends its own reference.
+    fireEvent.change(slot.getByRole("combobox", { name: "Выходной профиль" }), { target: { value: "other-exit" } });
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "egress.bind", input: { accountId: selected.id, ref: { id: "other-exit", version: 1 } } }));
+  });
+
+  it("keeps the text of an unknown account error off the page", async () => {
+    const slot = render([account({ status: "error", eligible: false, error: "Upstream refused org-fixture-1 with HTTP 403." })]);
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    expect(await slot.findByText(/^Последний запрос аккаунта завершился ошибкой \(HTTP 403\)\./)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("org-fixture-1");
+  });
+
   it("lists each exit once and keeps the assigned version until the user applies a change", async () => {
     const selected = account();
     const snapshot = egressSnapshot(selected.id);
@@ -925,7 +959,9 @@ describe("Account Pool settings", () => {
     expect(within(profile).getAllByRole("option").map(option => option.textContent)).toEqual([
       "Текущий маршрут Pooler", "Основной выход", "Другой выход",
     ]);
-    expect(slot.getByText(/Поддерживаемые хосты: previous-host/)).toBeTruthy();
+    // The machine is not among the pool's clients, so it has no name to show.
+    expect(slot.getByText(/^Поддерживаемые машины: 1 без известного имени\. /)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("previous-host");
     expect(slot.rpcCalls.some(({ method }) => method === "egress.bind")).toBe(false);
 
     fireEvent.click(slot.getByRole("button", { name: "Применить актуальную конфигурацию" }));

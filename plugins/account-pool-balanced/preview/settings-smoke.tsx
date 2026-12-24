@@ -34,7 +34,9 @@ if (scenario.startsWith("__canary_")) {
       "native.accounts": () => reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
         accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))},
       "projects.list": () => data["projects.list"],
+      "egress.status": () => data["egress.status"],
       "native.priorityReserve": () => data["native.priorityReserve"],
+      "native.priorityThreads": () => data["native.priorityThreads"],
       "native.updatePriorityReserve": () => {
         const result = data["native.updatePriorityReserve"];
         if (result.state === "saved") reservedSlots = result.reserve.reservedSlots;
