@@ -793,3 +793,31 @@ test('proxy failure bursts coalesce warnings, preserve diagnostics, and log reco
   assert.equal(h.warnings[2],'Federation request failed (alpha): Remote BB unavailable');
  }finally{await h.dispose();}
 });
+
+test('failing read with healthy project probe preserves warning cooldown until read actually succeeds',async()=>{
+ const h=harness();
+ try{
+  let failBootstrap=true;
+  h.setRemoteRequest((peer,path)=>{
+   if(peer==='alpha'&&path==='/api/v1/sidebar-bootstrap'&&failBootstrap)throw Error('Response exceeded limit');
+  });
+  for(let i=0;i<6;i++){
+   const res=await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap'});
+   assert.equal(res.status,503);
+   // Simulate the health probe succeeding between repeated read requests.
+   const chk=await(await h.request('/check',undefined,'GET')).json();
+   assert.equal(chk.servers.find(s=>s.serverId==='alpha').ok,false);
+  }
+  assert.equal(h.warnings.length,1);
+  assert.equal(h.warnings[0],'Federation request failed (alpha): Bridge worker unavailable');
+  assert.equal(h.infos.length,0);
+  // Once the failing read actually succeeds, recovery is logged with suppressed count.
+  failBootstrap=false;
+  const chkOk=await(await h.request('/check',undefined,'GET')).json();
+  assert.equal(chkOk.servers.find(s=>s.serverId==='alpha').ok,true);
+  const ok=await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap'});
+  assert.equal(ok.status,200);
+  assert.equal(h.infos.length,1);
+  assert.equal(h.infos[0],'Federation connection recovered (alpha) after Bridge worker unavailable (5 suppressed)');
+ }finally{await h.dispose();}
+});
