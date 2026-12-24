@@ -218,6 +218,51 @@ describe("thread-list plugin", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("does not render a hidden active thread during startup or after a failed read", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    const hidden = makeSidebarThread({ id: "thr_hidden", projectId: "proj_app", isHidden: true });
+    renderSlot(registration, { ...props(), activeThreadId: hidden.id }, {
+      sidebarThreads: { projects: PROJECTS, sections: SECTIONS, threads: [hidden] },
+      rpc: { listPreferences: async () => { throw Error("offline"); } },
+    });
+    expect(threadIds()).toEqual([]);
+    await screen.findByRole("alert");
+    expect(threadIds()).toEqual([]);
+  });
+
+  it("does not persist normalized mirror values before the layout arrives", async () => {
+    const key = "bb.thread-list.preferences.v1";
+    const raw = JSON.stringify({ chronologicalSort: "none", collapsedSections: ["threads", "threads"] });
+    window.localStorage.setItem(key, raw);
+    const write = vi.fn();
+    try {
+      renderList({}, {
+        pluginId: "thread-list",
+        rpc: {
+          listPreferences: () => new Promise(() => undefined),
+          setPreference: write,
+        },
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 210)); });
+      expect(write).not.toHaveBeenCalled();
+      expect(window.localStorage.getItem(key)).toBe(raw);
+    } finally {
+      window.localStorage.removeItem(key);
+    }
+  });
+
+  it("offers retry after a failed read on remount", async () => {
+    setPreferencesMirrorStorageForTest(null);
+    renderList({});
+    await screen.findByText("Pinned thread");
+    cleanup();
+    renderList({}, {
+      rpc: { listPreferences: async () => { throw Error("offline"); } },
+    });
+    await screen.findByRole("button", { name: "Retry sidebar settings" });
+    expect(threadIds()).toEqual([]);
+  });
+
   it("marks role rows from one list call and follows the realtime signal", async () => {
     setPreferencesMirrorStorageForTest(null);
     const slot = renderList({ organizationMode: "chronological" });

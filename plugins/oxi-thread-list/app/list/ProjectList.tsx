@@ -1590,6 +1590,7 @@ function ProjectListComponent({
   );
   useEffect(() => {
     if (
+      !preferencesReady ||
       haveSameOrder(
         collapsedSidebarSectionIdList,
         normalizedCollapsedSidebarSectionIds,
@@ -1601,13 +1602,14 @@ function ProjectListComponent({
   }, [
     collapsedSidebarSectionIdList,
     normalizedCollapsedSidebarSectionIds,
+    preferencesReady,
     setCollapsedSidebarSectionIdList,
   ]);
   useEffect(() => {
-    if (chronologicalSort === "none") {
+    if (preferencesReady && chronologicalSort === "none") {
       setChronologicalSort("updated");
     }
-  }, [chronologicalSort, setChronologicalSort]);
+  }, [chronologicalSort, preferencesReady, setChronologicalSort]);
   const pinnedSidebarState = useMemo(
     () =>
       buildPinnedSidebarState({
@@ -1704,9 +1706,13 @@ function ProjectListComponent({
   if (threadListStatus === "loading" || !preferencesReady) {
     // Only the open thread is known to be visible before the user's hidden
     // groups, collapse state and layout arrive. Keep reveal writes gated.
-    const active = threadListStatus === "ready"
-      ? threads.find(thread => thread.id === activeThreadId)
-      : undefined;
+    const active =
+      threadListStatus === "ready"
+        ? threads.find(
+            (thread) =>
+              thread.id === activeThreadId && isSidebarProjectThread(thread),
+          )
+        : undefined;
     return (
       <SidebarProjectsContext.Provider value={projects}>
         <SidebarProvidersContext.Provider value={providers}>

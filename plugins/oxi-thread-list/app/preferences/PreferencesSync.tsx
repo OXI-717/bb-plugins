@@ -10,6 +10,7 @@ import { PREFERENCES_CHANGED_CHANNEL } from "../../shared/preferences.js";
 import {
   applyRemotePreferenceSignal,
   attachPreferencesStore,
+  endPreferencesSession,
   hydratePreferences,
   hydratePreferencesFromMirror,
   preferencesReadyAtom,
@@ -37,6 +38,7 @@ export function usePreferencesSync(): void {
     }
     return () => {
       syncOwnerCount -= 1;
+      if (syncOwnerCount === 0) endPreferencesSession();
     };
   }, [pluginId, rpc, store]);
   useRealtime(PREFERENCES_CHANGED_CHANNEL, applyRemotePreferenceSignal);

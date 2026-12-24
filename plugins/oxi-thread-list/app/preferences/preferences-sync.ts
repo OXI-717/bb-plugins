@@ -187,6 +187,15 @@ export function hydratePreferencesFromMirror(): boolean {
   return true;
 }
 
+// The store can survive the last sidebar unmount. Invalidate the previous
+// read before a new owner can render or write a stale layout.
+export function endPreferencesSession(): void {
+  state.hydrateGeneration += 1;
+  const store = activeStore();
+  store.set(state.readyAtom, false);
+  store.set(preferenceReadFailedAtom, false);
+}
+
 export async function hydratePreferences(rpc: PreferencesRpc): Promise<void> {
   state.rpc = rpc;
   const generation = ++state.hydrateGeneration;
