@@ -97,6 +97,10 @@ transaction. Once dispatched, an acquire or release runs to completion.
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
+  A catalog acquire without `catalogProcess` always returns queued, even when the
+  slot is free: the first `poll` activates it. If the acquire reply is lost, the
+  client never learns the lease, starts nothing, and the slot frees itself within
+  30 seconds. A client that polls after that gets `403 native-lease-denied`.
 - `poll` repeats authorization and host network checks for the supplied `leaseId`.
   A current, active task lease has 8 seconds from HTTP entry, including
   authentication, decoding, enrollment, Guard and the serialized lease update.
