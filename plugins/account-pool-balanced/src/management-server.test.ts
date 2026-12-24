@@ -159,7 +159,7 @@ it('exposes local reset readiness only to the admitted project, without triggeri
   expect(publicFetch).toHaveBeenCalledTimes(3);
 }, 20_000);
 
-it('runs pool reads and writes while keeping the update caller checks', async () => {
+it('runs pool reads and writes, and has no installer methods', async () => {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'management-server-'));
   cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
   const upstream = vi.fn(async () => { throw Error('Unexpected upstream request'); });
@@ -186,28 +186,8 @@ it('runs pool reads and writes while keeping the update caller checks', async ()
       .resolves.toEqual({ label: 'Account Pooler', resources: [] });
   }
   await expect(call('provider-usage.v1.listResources', [])).rejects.toThrow();
-  const operationId = '11111111-1111-4111-8111-111111111111';
-  for (const bad of [{mode:'force'}, {mode:'pause',path:'x'}, {}])
-    await expect(call('update.start',bad)).rejects.toThrow();
-  for (const bad of [null,{operationId:'bad'},{operationId,force:true}])
-    await expect(call('update.cancel',bad)).rejects.toThrow();
-  await expect(call('update.cancel',{operationId})).rejects.toThrow();
-  await expect(call('update.start',{mode:'pause'})).rejects.toThrow();
-  const client={experimental_caller:{kind:'client'}};
-  const plugin={experimental_caller:{kind:'plugin',pluginId:'vpn-guard'}};
-  const unlock={key:'fixture',scope:'manage',ttlSeconds:60};
-  expect(await registered['management.unlock']!(unlock,client)).toMatchObject({scope:'manage',token:expect.any(String)});
-  expect(()=>registered['management.unlock']!(unlock,plugin)).toThrow();
-  for(const method of ['status.get','maintenance.status']){
-    const input={token:'obsolete',method,input:null};
-    expect(await registered['management.call']!(input,client)).toMatchObject({ok:true,result:expect.any(Object)});
-    await expect(registered['management.call']!(input,plugin)).rejects.toThrow();
-  }
-  await expect(call('management.call',{token:'obsolete',method:'config.set',input:{}})).rejects.toThrow();
-  expect(registered['management.lock']!({token:'obsolete'},client)).toBeNull();
-  expect(await registered['update.cancel']!({operationId},client)).toEqual({requested:false});
-  expect(await registered['update.start']!({mode:'pause'},client)).toEqual({error:'server-unavailable'});
-  for(const input of [null,{mode:'drain'}])expect(await call('update.start',input)).toEqual({error:'server-unavailable'});
+  // The old installer and its key exchange are gone.
+  expect(Object.keys(registered).filter(method => /^(update|management)\./.test(method))).toEqual([]);
   expect(upstream).not.toHaveBeenCalled();
 });
 

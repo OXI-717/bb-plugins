@@ -19,7 +19,7 @@ def validate(needs):
     allowed = ('success',) if smoke else ('success', 'skipped')
     if needs.get('ui-smoke', {}).get('result') not in allowed:
         raise ValueError('UI smoke did not succeed')
-    for name, output in [('pool-build', 'pool'), ('pool-tests', 'pool_tests'), ('upgrade-script', 'upgrade'),
+    for name, output in [('pool-build', 'pool'), ('pool-tests', 'pool_tests'),
                          ('auto-archive', 'archive'), ('oxi-op', 'op'),
                          ('cursor-gateway', 'cursor'),
                          ('provider-icons', 'provider_icons')]:

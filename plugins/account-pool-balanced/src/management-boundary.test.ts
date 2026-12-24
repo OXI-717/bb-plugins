@@ -17,23 +17,11 @@ it('permits owner UI RPCs while refusing untrusted plugin dispatch', async () =>
   const bb = { rpc: { register: (contract: unknown, handlers: Record<string, (input: unknown, context?: unknown) => unknown>) => registrations.push({ contract, handlers }) } } as unknown as Pick<BbPluginApi, 'rpc'>;
   const handlers = handlerFixture();
   registerManagementRpc(bb, handlers);
-  expect(registrations).toHaveLength(2);
+  expect(registrations).toHaveLength(1);
   const pool = registrations[0]!.handlers;
   for (const [method, handler] of Object.entries(pool)) {
-    if(method==='update.cancel'||method==='update.start'){
-      const input=method==='update.cancel'?{operationId:'11111111-1111-4111-8111-111111111111'}:{mode:'pause'};
-      for(const caller of [undefined,null,{}, {kind:'plugin'}, {kind:'plugin',pluginId:'vpn-guard'},
-        {kind:'client',pluginId:'pool'}, {kind:'client',pluginId:null}, {kind:'unknown'}])
-        expect(()=>handler(input,{experimental_caller:caller})).toThrow(PoolManagementLocked);
-      expect(()=>handler(input)).toThrow(PoolManagementLocked);
-      await handler(input,{experimental_caller:{kind:'client'}});
-      const spy=vi.mocked(handlers[method]);
-      expect(spy).toHaveBeenCalledExactlyOnceWith(input);
-      spy.mockClear();
-      if(method==='update.cancel')continue;
-    }
     const clientOnly = clientOnlyRpcMethods.has(method);
-    const input = method==='update.start'?{mode:'drain'}:{ threadId: 'owner-thread', projectId: 'owner-project' };
+    const input = { threadId: 'owner-thread', projectId: 'owner-project' };
     if (clientOnly) expect(() => handler(input)).toThrow(PoolManagementLocked);
     else await handler(input);
     await handler(input, { experimental_caller: { kind: 'client' } });
