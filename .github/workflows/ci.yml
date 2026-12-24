@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ['*/v*']
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +67,19 @@ jobs:
         run: |
           python3 scripts/check_hygiene.py --pr-metadata "$GITHUB_EVENT_PATH" \
             --git-range "${PR_BASE_SHA}..${PR_HEAD_SHA}"
+      - name: Check live-acceptance receipt against the PR head
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --no-renames --name-only -z "${PR_BASE_SHA}...${PR_HEAD_SHA}" > "$RUNNER_TEMP/changed"
+          python3 -I scripts/live_acceptance.py --event "$GITHUB_EVENT_PATH" --changed-files "$RUNNER_TEMP/changed"
+      - name: Check unified release against the PR base
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_unified_release.py --main-ref "$PR_BASE_SHA"
       - name: Test the hygiene scanner
         run: python3 -m unittest discover -s scripts -p test_check_hygiene.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

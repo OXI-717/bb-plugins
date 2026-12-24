@@ -34,6 +34,13 @@ doc links once per workflow. Secrets scans all fetched history. The separate `Pl
 workflow runs Linux tests on PRs touching its script, tests or workflow, and on
 manual request.
 
+On pull requests, `public-hygiene` also verifies the [acceptance receipt](live-acceptance.md)
+and runs `python3 scripts/check_unified_release.py` against the PR base.
+Run the latter locally from any directory by pointing Python at the script.
+It checks the working copy by default. Use `--tree HEAD` for the committed tree.
+Fetch the main and historical release refs before comparing their version floors.
+Explicit `--main-ref` and `--release-ref` values must resolve to readable catalogs.
+
 ## Browser checks
 
 `ui-smoke` selects only registered previews whose UI, frontend, preview,
