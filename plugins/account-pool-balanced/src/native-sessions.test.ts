@@ -116,7 +116,8 @@ it('keeps task heartbeats in memory but durably records expiry and release',asyn
   const restarted=new NativeSessions(kv,()=>61_000);
   await restarted.initialize();
   expect((await restarted.accounts()).accounts[0]).toMatchObject({active:0,uncertain:1});
-  await expect(restarted.request(caller,poll(active.leaseId!))).rejects.toThrow('native-stop-unconfirmed');
+  // The stored deadline is long past, because heartbeats are not stored. The owner still gets one term.
+  expect(await restarted.request(caller,poll(active.leaseId!))).toMatchObject({state:'active'});
 
   writes.mockClear();
   await sessions.request(caller,release(active.leaseId!));
@@ -272,6 +273,7 @@ describe('prepared native execution binding',()=>{
     await expect(sessions.request(caller,{...acquire(),execution})).rejects.toThrow();
     now+=NATIVE_LEASE_MS+1;
     await expect(sessions.request(catalog,poll(first.leaseId!))).rejects.toThrow('native-stop-unconfirmed');
+    await sessions.close();
     const restarted=new NativeSessions(kv,()=>now,async()=>{},()=>{});await restarted.initialize();
     expect((await restarted.snapshot()).leases[0].state).toBe('uncertain');
     await expect(restarted.request(catalog,{action:'release',leaseId:first.leaseId!,completed:true})).rejects.toThrow('native-stop-unconfirmed');

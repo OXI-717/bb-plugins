@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.160
+
+- Running Antigravity sessions survive an update or a restart of Pooler. The next confirmation from the same owner makes a session active again, after the usual checks. This already holds for the update to this version. A request that falls into the pause itself is answered by BB, and the session goes on only if the launcher repeats it. See [Updating Pooler](docs/updating.md#what-happens-to-antigravity-sessions) (#547).
+
 ## 0.4.159
 
 - Google (Antigravity) accounts: choose the exit node in the account settings and add accounts with a button, like the other providers. An exit can be changed only while the account has no sessions, and there is no direct or second route if it fails. Accounts keep their current launch settings until someone picks an exit. See [Antigravity](docs/native-agy.md) (#539).

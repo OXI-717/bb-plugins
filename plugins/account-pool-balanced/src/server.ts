@@ -1329,6 +1329,8 @@ export function createAccountPoolPlugin(
         if (timer !== null) clearTimeout(timer);
       }
     });
+    // BB runs these hooks last to first, so this one marks the stop before any check is cut off.
+    bb.onDispose(()=>{nativeSessions.stopping=true;});
     const budgetUnavailable = () => Response.json({error:'Pool budget evidence unavailable.'},{status:503,headers:{'cache-control':'no-store'}});
     for(const provider of ADDITIONAL_BUDGET_PROVIDERS)bb.http.route('GET',`/budget/${provider}`,async context=>{
       try {return await hub.providerBudget(context.req.raw,provider,await routing.isProviderEnabled(provider),threadId=>routing.isBypassed(threadId));}
