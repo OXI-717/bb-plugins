@@ -25,6 +25,13 @@ if(scenario==='events'){
   {at:Date.now()-5000,kind:'native_paused',pluginId:'provider-codex'},
   {at:Date.now(),kind:'automation_failed',reason:'controller_unavailable'}];
 }
+if(scenario==='controller'){
+ status.coordinateAutomations=true;status.automationControllerPath='/controller/oxi-auto';
+ status.automations.busy=true;status.automations.needsReconcile=true;
+ status.automations.error='Error: Automation controller refused the action. (action=resume, code=snapshot_changed)';
+ status.automations.status={schema:'oxi-auto/protection-status/1',blocked:true,holds:[],restoreRevision:'a'.repeat(64),recoveryPending:true,pausedCount:1,activeRuns:[],errors:[],legacyBlocked:false,
+  pendingRestore:[{id:'demo-schedule',projectId:'demo-project',name:'Demo schedule',phase:'paused'}]};
+}
 if(params.has('long'))status.hosts[0]!.name='Demo machine with a deliberately long name for layout verification';
 statusSchema.parse(status);
 const rpc={async call(method:string,input?:any){

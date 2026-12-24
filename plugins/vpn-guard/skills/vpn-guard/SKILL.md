@@ -37,6 +37,10 @@ traffic probe (`probe_failed`) right after connected evidence is confirmed for
 20 seconds before it acts on running work; new turns still wait at once. Other
 not-connected evidence and manual blocks act immediately. A controller failure
 is journalled as `automation_failed` only after 30 seconds of failed retries;
-the live `automations.error` shows it at once. In status,
+the live `automations.error` shows it at once and keeps the last failure while the
+next attempt runs; `code=<code>` there means the controller refused the action,
+for example `snapshot_changed` when schedules changed during recovery. Repeated
+failures slow down from one attempt in 5 seconds to one a minute, except for a
+hold that protection needs. In status,
 `hosts[].lastEvidenceAt` and `hosts[].unobservedSince` show when the last
 evidence arrived and since when the machine has been unobservable.

@@ -58,6 +58,15 @@ export async function checks(page, scenario, check) {
       await visible(machines.getByText(t.hostNotBlocked, {exact: true}));
       check(await machines.locator('button[aria-pressed=true]').count() === 1, 'host block scope');
       break;
+    case 'controllerProblem': {
+      const problem = main.locator('.vg-error[role=status]');
+      await visible(problem.locator('p'));
+      check(await main.locator('dd').filter({hasText: t.partial}).count() === 1, 'failure missing in overview');
+      check(await main.getByText(t.coordinating, {exact: true}).count() === 0, 'failure hidden by progress');
+      check(await main.getByText(t.retryAfter).count() === 0, 'stale retry time');
+      await problem.scrollIntoViewIfNeeded();
+      break;
+    }
     default: throw new Error('Missing scenario expectations');
   }
 }
