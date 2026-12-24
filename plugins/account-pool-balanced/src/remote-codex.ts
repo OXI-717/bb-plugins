@@ -68,6 +68,6 @@ export async function remoteCodexClient(raw: unknown, directory: string, base: s
     env: relay.env, ready: relay.ready, relay: relay.relay, admitting: relay.admitting, save,
     refusal: () => "Remote Codex unavailable for this project or machine.",
     status: () => ({ pin, configured: token !== null }),
-    dispose() { token = null; relay.invalidate(); },
+    dispose() { token = null; relay.close(); },
   };
 }

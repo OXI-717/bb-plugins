@@ -14,11 +14,30 @@ export function guardUnreadable(error:unknown):boolean {
     (error.failureReason==='timeout'||error.failureReason==='rpc_failed');
 }
 
+/**
+ * When a request ends because the plugin stops. An open response may finish. A login refresh
+ * may finish too, because the provider has possibly replaced the old token already.
+ */
+export type StopRule='at-once'|'before-response'|'never';
+
+/** How long open responses go on when no other version of the plugin has started. */
+const SUCCESSOR_WAIT_MS=30_000;
+type OpenResponses={active:Map<AbortController,PoolProvider>;keeper:object|null};
+/**
+ * An update leaves responses of the previous version open. All versions in this process share
+ * the list, so the running one checks the network for every response and can stop it.
+ */
+export function processOpenResponses():OpenResponses {
+  const key=Symbol.for('bb-plugin-account-pool-balanced/open-responses/1');
+  const scope=globalThis as unknown as Record<symbol,OpenResponses|undefined>;
+  return scope[key]??={active:new Map(),keeper:null};
+}
+
 export type StreamIdentity={requestId:string;threadId:string|null};
 export type CursorStream={requestId:string;threadId:string;bytesRead:number;contentType:string};
 
 export class NetworkFlights {
-  private readonly active=new Map<AbortController,PoolProvider>();
+  private readonly active:Map<AbortController,PoolProvider>;
   private readonly cursorBodies=new Map<AbortController,CursorStream>();
   private readonly unreadableSince=new Map<PoolProvider,number>();
   cursorStreams(threadId:string):CursorStream[]{return [...this.cursorBodies.values()].filter(s=>s.threadId===threadId).map(s=>({...s}));}
@@ -28,9 +47,19 @@ export class NetworkFlights {
     }
     return false;
   }
-  constructor(private readonly upstream:typeof fetch,private readonly stop:()=>AbortSignal,private readonly check:(provider:PoolProvider)=>Promise<void>,private readonly selectFetch:(provider:PoolProvider,drainable:boolean)=>typeof fetch=()=>upstream,private maintenance?:PoolMaintenance,private readonly now:()=>number=Date.now,
+  constructor(private readonly upstream:typeof fetch,private readonly stopped:()=>AbortSignal,private readonly check:(provider:PoolProvider)=>Promise<void>,private readonly selectFetch:(provider:PoolProvider,model:boolean)=>typeof fetch=()=>upstream,private maintenance?:PoolMaintenance,private readonly now:()=>number=Date.now,
     /** The pool's own requirement that holds without the Guard (its last answer, local VPN evidence). */
-    private readonly withoutGuard:(provider:PoolProvider)=>Promise<void>=async()=>{}) {}
+    private readonly withoutGuard:(provider:PoolProvider)=>Promise<void>=async()=>{},
+    private readonly open:OpenResponses={active:new Map(),keeper:null}) {this.active=open.active;}
+  /** This version checks the open responses from now on, including those of the previous one. */
+  start():void{this.open.keeper=this;}
+  /** Without a successor nobody would check the network for the responses that are still open. */
+  stop():void {
+    setTimeout(()=>{
+      if(this.open.keeper!==this)return;
+      for(const controller of [...this.active.keys()])controller.abort(new Error('Account Pooler stopped before the upstream response completed.'));
+    },SUCCESSOR_WAIT_MS).unref();
+  }
   /**
    * Null while an unanswered Guard read is still inside the grace for running responses;
    * otherwise the reason to stop them. Guard silence never suspends the pool's own
@@ -55,14 +84,18 @@ export class NetworkFlights {
     // A provider with no running response has nothing to tolerate: start afresh next time.
     for(const provider of this.unreadableSince.keys())if(![...this.active.values()].includes(provider))this.unreadableSince.delete(provider);
   }
-  async fetch(provider:PoolProvider,input:RequestInfo|URL,init?:RequestInit,drainable=false,admit?: (send:()=>Promise<Response>)=>Promise<Response>,requestCheck?:()=>Promise<void>, accountFetch?:typeof fetch,onBodyError?:(error:unknown,bytesRead:number)=>void,identity?:StreamIdentity):Promise<Response> {
+  async fetch(provider:PoolProvider,input:RequestInfo|URL,init?:RequestInit,onStop:StopRule='at-once',admit?: (send:()=>Promise<Response>)=>Promise<Response>,requestCheck?:()=>Promise<void>, accountFetch?:typeof fetch,onBodyError?:(error:unknown,bytesRead:number)=>void,identity?:StreamIdentity):Promise<Response> {
     const maintenanceSignal=this.maintenance?.signal;
     this.maintenance?.assertAllowed();
     const check=requestCheck??(()=>this.check(provider));
     await check();
     const owner=new AbortController();
-    const signal=AbortSignal.any([owner.signal,...(maintenanceSignal?[maintenanceSignal]:[]),...(drainable?[]:[this.stop()]),...(init?.signal?[init.signal]:[]),...(input instanceof Request?[input.signal]:[])]);
+    const signal=AbortSignal.any([owner.signal,...(maintenanceSignal?[maintenanceSignal]:[]),...(onStop==='at-once'?[this.stopped()]:[]),...(init?.signal?[init.signal]:[]),...(input instanceof Request?[input.signal]:[])]);
     signal.throwIfAborted();
+    const stopped=onStop==='before-response'?this.stopped():undefined;
+    stopped?.throwIfAborted();
+    const refuse=()=>owner.abort(stopped!.reason);
+    stopped?.addEventListener('abort',refuse,{once:true});
     this.active.set(owner,provider);
     let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
     let downstream:ReadableStreamDefaultController<Uint8Array>|undefined;
@@ -80,13 +113,14 @@ export class NetworkFlights {
     signal.addEventListener('abort',abort,{once:true});
     let response:Response|undefined;
     try {
-      const send=()=>{signal.throwIfAborted();this.maintenance?.assertAllowed();return (accountFetch??this.selectFetch(provider,drainable))(input,{...init,signal});};
+      const send=()=>{signal.throwIfAborted();this.maintenance?.assertAllowed();return (accountFetch??this.selectFetch(provider,onStop==='before-response'))(input,{...init,signal});};
       response=await (admit?admit(send):send());
       signal.throwIfAborted();
       // The request was admitted by a successful check just before dispatch. If the
       // repeat read merely gets no answer, the periodic enforcement decides within its grace.
       try{await check();}catch(error){const reason=await this.refusal(provider,error);if(reason!==null)throw reason;}
       signal.throwIfAborted();
+      stopped?.removeEventListener('abort',refuse);
       if(!response.body){finished=true;release();return response;}
       reader=response.body.getReader();
       const cursorBody=provider==='cursor'&&identity?.threadId?{requestId:identity.requestId,threadId:identity.threadId,bytesRead:0,contentType:['text/event-stream','application/connect+proto','application/connect+json'].includes(response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()??'')?response.headers.get('content-type')!.split(';')[0]!.trim().toLowerCase():'other'}:undefined;
@@ -108,6 +142,7 @@ export class NetworkFlights {
       });
       return new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
     } catch(error) {
+      stopped?.removeEventListener('abort',refuse);
       finished=true;release();owner.abort(error);
       void response?.body?.cancel(error).catch(()=>undefined);
       throw error;

@@ -768,7 +768,8 @@ export class AccountEgress {
     if(!profile||profile.transport!=='http-connect')throw new EgressUnavailable('profile_missing',{phase:'acquire'});
     return (await this.readProxy(profile)).href;
   }
+  /** Refuses new requests. Open responses finish, so do not wait for this during a stop. */
   async close() {
-    await Promise.all([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.destroy()));
+    await Promise.all([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.close()));
   }
 }

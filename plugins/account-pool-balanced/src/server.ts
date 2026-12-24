@@ -51,6 +51,7 @@ import { ExternalClients, combinedTokens } from "./external-clients.js";
 import { isLimitedClient } from "./client-limits.js";
 import { assertClientScopeRoutable } from "./client-scope.js";
 import { ClientUsage } from "./client-usage.js";
+import { processOpenResponses } from "./network-flights.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
@@ -120,7 +121,7 @@ export interface AccountPoolPluginOptions {
   cursorExchangeUrl?: string;
   cursorUsageUrl?: string;
   usageUrl?: string;
-  drainTimeoutMs?: number;
+  refreshStopMs?: number;
   maxAffinityBindings?: number;
   disposeTimeoutMs?: number;
   importCredentials?: () => Promise<ImportedClaudeCredentials>;
@@ -479,7 +480,7 @@ export function createAccountPoolPlugin(
     const egress=new AccountEgress(bb.storage.kv,async()=>{const id=await serverHost.identity();if(!id)throw Error("Pool server machine unknown");return id;},async id=>{const account=await accounts.get(id);return account?.provider==='claude'||account?.provider==='codex';},new ProxySecrets(path.join(secretDir,'account-proxies')),now,options.httpScopeEnforcement??createManagedConnectSource(now),routeHistory);
     await egress.initialize();
     if(egress.retiredDamaged)bb.log.error('Account Pooler: the saved list of retired egress profiles is damaged. Every version counts as retired until one is restored; current assignments are unchanged.');
-    bb.onDispose(()=>egress.close());
+    bb.onDispose(()=>{void egress.close().catch(()=>undefined);});
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
     // for one it cannot find, and an archived or idle conversation may still resume.
     bb.events.on('thread.deleted',async({thread})=>{
@@ -561,7 +562,8 @@ export function createAccountPoolPlugin(
       profileUrl: options.oauthProfileUrl,
       importClaudeCredentials: options.importCredentials,
       importCodexCredentials: options.importCodexCredentials,
-      drainTimeoutMs: options.drainTimeoutMs,
+      refreshStopMs: options.refreshStopMs,
+      openResponses: transport === null ? undefined : processOpenResponses(),
       maxAffinityBindings: options.maxAffinityBindings,
       onCatalog: event => {
         // The project has no allowed account: a setting to review, not an outage.
@@ -598,7 +600,7 @@ export function createAccountPoolPlugin(
       });
       bb.onDispose(async () => {
         await hub.stop();
-        await transport.destroy();
+        void transport.close().catch(() => undefined);
       });
     }
     bb.background.service("network-policy",{async start(signal){
@@ -621,7 +623,7 @@ export function createAccountPoolPlugin(
       (accountId) => hub.refreshUsage(accountId, true),
     );
     const remote = await remoteCodexClient(options.remoteCodex ?? remotePinFromEnv(), secretDir,
-      hubBasePath(bb.pluginId), hub.outboundFetch("codex"), now, maintenance);
+      hubBasePath(bb.pluginId), hub.relayFetch("codex"), now, maintenance);
     const reportSubscription = (state: RemoteSubscriptionStatus["state"]) => {
       const healthy = state === "active" || state === "none";
       bb.log[healthy ? "info" : "warn"](`Account Pooler external pool subscription: ${state}.`);
@@ -631,7 +633,7 @@ export function createAccountPoolPlugin(
     // The administrator's pin decides alone. The page's own subscription does not even start next to it.
     if (!remote) {
       subscription = await remoteSubscriptionClient({ directory: secretDir, base: hubBasePath(bb.pluginId),
-        send: hub.outboundFetch("codex"), now, maintenance, accounts, changed: reportSubscription });
+        send: hub.relayFetch("codex"), now, maintenance, accounts, changed: reportSubscription });
       if (subscription.status().state !== "none") reportSubscription(subscription.status().state);
     }
     const relayClient = remote ?? subscription!;

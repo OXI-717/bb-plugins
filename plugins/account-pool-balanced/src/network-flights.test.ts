@@ -35,7 +35,7 @@ it('cancels all retained responses on shutdown and releases exhausted bodies',as
 it('preserves drainable model streams during shutdown grace until their caller aborts',async()=>{
  const stop=new AbortController(),caller=new AbortController();
  const flights=new NetworkFlights(async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('first'));}})),()=>stop.signal,async()=>{});
- const response=await flights.fetch('claude','https://example.test',{signal:caller.signal},true);
+ const response=await flights.fetch('claude','https://example.test',{signal:caller.signal},'before-response');
  const reader=response.body!.getReader();await reader.read();stop.abort(Error('shutdown'));
  expect(flights.size).toBe(1);
  const pending=reader.read();const error=expect(pending).rejects.toThrow('drain timeout');caller.abort(Error('drain timeout'));await error;expect(flights.size).toBe(0);
@@ -43,7 +43,7 @@ it('preserves drainable model streams during shutdown grace until their caller a
 it('uses the request-bound check before dispatch and after headers without replay',async()=>{
  const stop=new AbortController();const checks:string[]=[];let sent=0;
  const flights=new NetworkFlights(async()=>{sent++;return new Response('ok');},()=>stop.signal,async()=>{throw Error('unbound check');});
- const response=await flights.fetch('cursor','https://synthetic.example',undefined,false,undefined,async()=>{checks.push(sent===0?'before':'after');});
+ const response=await flights.fetch('cursor','https://synthetic.example',undefined,'at-once',undefined,async()=>{checks.push(sent===0?'before':'after');});
  expect(await response.text()).toBe('ok');expect(checks).toEqual(['before','after']);expect(sent).toBe(1);
 });
 
@@ -52,7 +52,7 @@ it('identifies a policy abort mid-frame once with byte count, leaving other prov
  const error=Error('synthetic guard timeout');let blocked=false;
  const report=vi.fn();const stop=new AbortController();
  const flights=new NetworkFlights(async()=>new Response(new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array([0,0,0]));}})),()=>stop.signal,async p=>{if(blocked&&p==='cursor')throw error;});
- const response=await flights.fetch('cursor','https://synthetic.example',undefined,false,undefined,undefined,undefined,report);
+ const response=await flights.fetch('cursor','https://synthetic.example',undefined,'at-once',undefined,undefined,undefined,report);
  const other=await flights.fetch('kimi','https://synthetic.example');
  const reader=response.body!.getReader();await reader.read();
  const pending=expect(reader.read()).rejects.toBe(error);blocked=true;await flights.enforce();await pending;
@@ -64,7 +64,7 @@ it('reports body read errors while a throwing diagnostic cannot replace them',as
  const failure=Error('upstream body failed');let source!:ReadableStreamDefaultController<Uint8Array>;
  const report=vi.fn(()=>{throw Error('logger failed');});const stop=new AbortController();
  const flights=new NetworkFlights(async()=>new Response(new ReadableStream<Uint8Array>({start(c){source=c;}})),()=>stop.signal,async()=>{});
- const response=await flights.fetch('cursor','https://synthetic.example',undefined,false,undefined,undefined,undefined,report);
+ const response=await flights.fetch('cursor','https://synthetic.example',undefined,'at-once',undefined,undefined,undefined,report);
  const reading=expect(response.text()).rejects.toBe(failure);source.error(failure);await reading;
  expect(report).toHaveBeenCalledExactlyOnceWith(failure,0);expect(flights.size).toBe(0);
 });
@@ -72,11 +72,11 @@ it('reports body read errors while a throwing diagnostic cannot replace them',as
 it('does not report success, caller cancellation or a downstream cancel as body errors',async()=>{
  const report=vi.fn();const stop=new AbortController();let open=false;
  const flights=new NetworkFlights(async()=>new Response(open?new ReadableStream():new Uint8Array([1,2,3])),()=>stop.signal,async()=>{});
- const response=await flights.fetch('cursor','https://synthetic.example',undefined,false,undefined,undefined,undefined,report);await response.arrayBuffer();
+ const response=await flights.fetch('cursor','https://synthetic.example',undefined,'at-once',undefined,undefined,undefined,report);await response.arrayBuffer();
  open=true;const caller=new AbortController();
- const canceled=await flights.fetch('cursor','https://synthetic.example',{signal:caller.signal},false,undefined,undefined,undefined,report);
+ const canceled=await flights.fetch('cursor','https://synthetic.example',{signal:caller.signal},'at-once',undefined,undefined,undefined,report);
  const rejection=expect(canceled.text()).rejects.toThrow('caller');caller.abort(Error('caller'));await rejection;
- const downstream=await flights.fetch('cursor','https://synthetic.example',undefined,false,undefined,undefined,undefined,report);await downstream.body!.cancel();
+ const downstream=await flights.fetch('cursor','https://synthetic.example',undefined,'at-once',undefined,undefined,undefined,report);await downstream.body!.cancel();
  expect(report).not.toHaveBeenCalled();expect(flights.size).toBe(0);
 });
 
@@ -84,7 +84,7 @@ it('interrupts only the exact observed Cursor body once, without affecting its n
  const stop=new AbortController(),report=vi.fn();
  const upstream=vi.fn(async()=>new Response(new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array([0,0,0]));}})));
  const flights=new NetworkFlights(upstream,()=>stop.signal,async()=>{});
- const open=(provider:'cursor'|'kimi',requestId:string,threadId:string)=>flights.fetch(provider,'https://synthetic.example',undefined,true,undefined,undefined,undefined,report,{requestId,threadId});
+ const open=(provider:'cursor'|'kimi',requestId:string,threadId:string)=>flights.fetch(provider,'https://synthetic.example',undefined,'before-response',undefined,undefined,undefined,report,{requestId,threadId});
  const a=await open('cursor','request-a','thr_one'),b=await open('cursor','request-b','thr_two'),c=await open('kimi','request-c','thr_one');
  const reader=a.body!.getReader();await reader.read();
  expect(flights.cursorStreams('thr_one')).toEqual([{requestId:'request-a',threadId:'thr_one',bytesRead:3,contentType:'other'}]);
@@ -101,7 +101,7 @@ it('interrupts only the exact observed Cursor body once, without affecting its n
 it('does not expose or interrupt unknown, header-pending, completed or cancelled streams',async()=>{
  const stop=new AbortController();let respond!:(r:Response)=>void;
  const flights=new NetworkFlights(()=>new Promise<Response>(r=>{respond=r;}),()=>stop.signal,async()=>{});
- const pending=flights.fetch('cursor','https://synthetic.example',undefined,true,undefined,undefined,undefined,undefined,{requestId:'pending',threadId:'thr_one'});
+ const pending=flights.fetch('cursor','https://synthetic.example',undefined,'before-response',undefined,undefined,undefined,undefined,{requestId:'pending',threadId:'thr_one'});
  await vi.waitFor(()=>expect(respond).toBeTypeOf('function'));
  expect(flights.cursorStreams('thr_one')).toEqual([]);expect(flights.interruptCursorStream('pending','thr_one')).toBe(false);
  respond(new Response('ok'));const response=await pending;expect(await response.text()).toBe('ok');
