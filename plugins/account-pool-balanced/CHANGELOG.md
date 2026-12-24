@@ -5,6 +5,7 @@
 - Updating Pooler no longer needs a pause of the sessions. The old version stops at once, responses in progress arrive in full, and requests without a response get a 503 that Claude Code and Codex repeat. The update to this version still follows the old rules, later updates use the new ones. See [Updating Pooler](docs/updating.md).
 - A login refresh that is running during an update is saved before the new version starts.
 - The settings page shows the version and points to the ordinary BB update. The buttons that waited for or stopped every session are gone.
+- `bb pool` commands work directly, without an operator key or a temporary permit. `bb pool management unlock|execute|lock` still answers, so existing monitors keep working, but it is deprecated and no longer checks a key. Other installed plugins keep the same short list of allowed reads (#535).
 
 ## 0.4.155
 
