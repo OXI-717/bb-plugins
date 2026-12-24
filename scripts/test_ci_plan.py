@@ -576,8 +576,28 @@ class WorkflowContractTests(unittest.TestCase):
         command = 'python3 scripts/check_hygiene.py --pr-metadata "$GITHUB_EVENT_PATH"'
         self.assertIn(command, text)
         self.assertIn(command, critical)
-        # A new base widens the tested range, so old results do not count.
-        self.assertIn('        if: github.event.changes.base\n', text)
+
+    def test_text_check_requires_ci_after_a_base_change(self):
+        import subprocess
+        import tempfile
+        text = (Path(__file__).resolve().parents[1] / '.github/workflows/pr-text.yml').read_text()
+        script = text.split('        run: |\n')[1].split('      - uses:')[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / 'gh'
+            stub.write_text('#!/bin/bash\n[[ "$*" == */events* ]] && printf "$CHANGED" || printf "$STARTED"\n')
+            stub.chmod(0o755)
+            for changed, started, accepted in [
+                ('', '', True),
+                ('2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', False),
+                ('2026-01-02T00:00:00Z', '', False),
+                ('2026-01-01T00:00:00Z\\n2026-01-03T00:00:00Z', '2026-01-02T00:00:00Z', False),
+                ('2026-01-02T00:00:00Z', '2026-01-02T00:00:01Z', True),
+            ]:
+                with self.subTest(changed=changed, started=started):
+                    result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], capture_output=True, timeout=10,
+                                            env={'PATH': tmp + ':' + os.environ['PATH'], 'CHANGED': changed, 'STARTED': started,
+                                                 'REPO': 'o/r', 'NUMBER': '1', 'HEAD': 'h'})
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
     def test_browser_call_does_not_duplicate_the_extended_suite(self):
         workflows = Path(__file__).resolve().parents[1] / '.github/workflows'

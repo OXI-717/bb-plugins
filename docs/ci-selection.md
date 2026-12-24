@@ -45,8 +45,8 @@ different tree, more than 40 commits or a commit without a run selects the
 checks from the table below. Pull requests and manual runs never reuse a result.
 
 A pull request gets a new `CI` run when its commits change. A base branch
-change fails the text check until a new commit or a reopen starts `CI` for the
-new range.
+change fails the text check, also after later text edits, until a new commit or
+a reopen starts `CI` for the new range.
 
 `plan`, `public-hygiene`, `secrets`, `session-tree` and `release-gate` always
 run in CI. Linux and Mac `check` contexts for Pool and Catalog always exist

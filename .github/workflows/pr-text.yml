@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: pr-text-${{ github.ref }}
@@ -17,11 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require new checks after a base branch change
-        if: github.event.changes.base
+      - name: Require a CI run newer than the last base branch change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "The base branch changed. Push a commit or reopen the pull request to run CI for the new range."
-          exit 1
+          changed=$(gh api --paginate "repos/$REPO/issues/$NUMBER/events" --jq '.[] | select(.event == "base_ref_changed") | .created_at' | sort | tail -n 1)
+          test -n "$changed" || exit 0
+          started=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request" --jq '[.workflow_runs[].created_at] | max // ""')
+          if [[ ! "$started" > "$changed" ]]; then
+            echo "The base branch changed. Push a commit or reopen the pull request to run CI for the new range."
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
