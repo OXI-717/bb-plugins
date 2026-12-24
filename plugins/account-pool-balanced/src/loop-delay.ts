@@ -1,5 +1,20 @@
 import { monitorEventLoopDelay, performance, PerformanceObserver } from 'node:perf_hooks';
 
+/** One garbage collection pause of this process, on the performance.now() clock. */
+export interface GcPause { kind: number; start: number; ms: number }
+
+/** Node reports a pause in a later event-loop turn, never during it. */
+export function observeGc(callback: (pause: GcPause) => void): () => void {
+  const observer = new PerformanceObserver(list => {
+    try {
+      for (const entry of list.getEntries())
+        callback({kind: (entry as {detail?: {kind?: number}}).detail?.kind ?? 0, start: entry.startTime, ms: entry.duration});
+    } catch { /* Diagnostic only. */ }
+  });
+  observer.observe({ entryTypes: ['gc'] });
+  return () => observer.disconnect();
+}
+
 export interface LoopDelaySources {
   now(): number;
   histogram: { max: number; percentile(n: number): number; reset(): void; enable(): void; disable(): void };
@@ -13,13 +28,7 @@ const defaults = (): LoopDelaySources => ({
   histogram: monitorEventLoopDelay({ resolution: 20 }),
   utilization: () => performance.eventLoopUtilization(),
   memory: () => process.memoryUsage(),
-  observeGc(callback) {
-    const observer = new PerformanceObserver(list => {
-      try { for (const entry of list.getEntries()) callback(entry.duration); } catch { /* Diagnostic only. */ }
-    });
-    observer.observe({ entryTypes: ['gc'] });
-    return () => observer.disconnect();
-  },
+  observeGc: callback => observeGc(pause => callback(pause.ms)),
   schedule(callback) {
     const timer = setInterval(callback, 10_000);
     timer.unref();

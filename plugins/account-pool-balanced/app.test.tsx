@@ -738,6 +738,40 @@ describe("Account Pool settings", () => {
     expect(slot.queryByRole("option", {name: "Тестовый выход"})).toBeNull();
   });
 
+  it("explains an unavailable exit once, with a readable exit and machine name", async () => {
+    const stored = "Assigned account egress unavailable; no fallback or replay.";
+    const selected = account({ status: "error", eligible: false, error: stored });
+    const snapshot = egressSnapshot(selected.id);
+    const [exit] = snapshot.profiles;
+    const prepared = { ...exit!, label: "Managed exit north-1", hostIds: ["host-one"] };
+    const slot = render([selected], {
+      "egress.status": () => ({ ...snapshot, profiles: [prepared, { ...prepared, id: "other-exit", version: 1 }] }),
+      // A check of the account fails for the same reason that is already on the card.
+      "account.refreshUsage": () => { throw Error(stored); },
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    await slot.findByRole("option", { name: "Управляемый выход north-1", selected: true });
+    expect(slot.getByRole("option", { name: "Управляемый выход north-1 · 2" })).toBeTruthy();
+    expect(slot.getByText(/^Поддерживаемые машины: bee\. При отказе запрос завершается\./)).toBeTruthy();
+    const card = within(slot.getByRole("region", { name: "person@example.com" }));
+    fireEvent.click(card.getByRole("button", { name: "Обновить квоты" }));
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "account.refreshUsage", input: { accountId: selected.id } }));
+    await waitFor(() => expect(card.getByRole("button", { name: "Обновить квоты" }).hasAttribute("disabled")).toBe(false));
+    const reason = "Назначенный выход аккаунта недоступен. Запрос не отправлен другим маршрутом и не повторён. Проверьте выходной профиль в разделе «Доступ и маршрут».";
+    expect(card.getAllByRole("alert").filter(alert => alert.textContent === reason)).toHaveLength(1);
+    expect(card.queryByText(/Assigned|Managed|host-one/)).toBeNull();
+    // The names are for reading only: choosing an exit still sends its own reference.
+    fireEvent.change(slot.getByRole("combobox", { name: "Выходной профиль" }), { target: { value: "other-exit" } });
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "egress.bind", input: { accountId: selected.id, ref: { id: "other-exit", version: 1 } } }));
+  });
+
+  it("keeps the text of an unknown account error off the page", async () => {
+    const slot = render([account({ status: "error", eligible: false, error: "Upstream refused org-fixture-1 with HTTP 403." })]);
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    expect(await slot.findByText(/^Последний запрос аккаунта завершился ошибкой \(HTTP 403\)\./)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("org-fixture-1");
+  });
+
   it("lists each exit once and keeps the assigned version until the user applies a change", async () => {
     const selected = account();
     const snapshot = egressSnapshot(selected.id);
@@ -761,7 +795,9 @@ describe("Account Pool settings", () => {
     expect(within(profile).getAllByRole("option").map(option => option.textContent)).toEqual([
       "Текущий маршрут Pooler", "Основной выход", "Другой выход",
     ]);
-    expect(slot.getByText(/Поддерживаемые хосты: previous-host/)).toBeTruthy();
+    // The machine is not among the pool's clients, so it has no name to show.
+    expect(slot.getByText(/^Поддерживаемые машины: 1 без известного имени\. /)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("previous-host");
     expect(slot.rpcCalls.some(({ method }) => method === "egress.bind")).toBe(false);
 
     fireEvent.click(slot.getByRole("button", { name: "Применить актуальную конфигурацию" }));
@@ -2313,6 +2349,37 @@ describe("thread subscription indicator", () => {
     const button = await ui.findByRole("button", { name: "Подписка треда: Пул: ещё нет данных" });
     expect(button.textContent).toBe("Пул: ещё нет данных");
     expect(button.className).toContain("max-w-36");
+  });
+  it.each([
+    ["active", undefined, "активен"], ["queued", "account-capacity", "ждёт места"], ["queued", "guard-unavailable", "ждёт проверки VPN"],
+    ["uncertain", undefined, "стоп не подтверждён"], ["ended", undefined, "сеанс завершён"],
+  ] as const)("names the Antigravity account of a thread in phase %s %s", async (phase, waitReason, state) => {
+    const observedAt = Date.now();
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: false }, {
+      rpc: {
+        "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase, ...(waitReason ? { waitReason } : {}), since: observedAt, account: {
+          label: "Example Google", role: "reserve", used: 3, capacity: 8, reservedSlots: 1,
+          quota: { observedAt, rows: [{ group: "Example models", window: "weekly", remainingPercent: 40, resetAt: observedAt + 3_600_000 }] },
+          quotaStatus: { observedAt, stale: false, error: null },
+        } } }),
+        "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [] }),
+      },
+    });
+    const button = await ui.findByRole("button", { name: `Подписка треда: Example Google · ${state}` });
+    expect(button.textContent).toBe(`Example Google · ${state}`);
+    fireEvent.click(button);
+    expect(await ui.findByText("Роль в этом проекте: резервный")).toBeTruthy();
+    expect(ui.getByText("Занято мест: 3 из 8 · приоритетным тредам: 1")).toBeTruthy();
+    expect(ui.getByText("7 дней · Example models")).toBeTruthy();
+    expect(ui.queryByRole("region", { name: "Выбор аккаунта" })).toBeNull();
+  });
+  it("shows a removed Antigravity account without account details", async () => {
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {
+      rpc: { "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: 1800000000000, account: null } }) },
+    });
+    fireEvent.click(await ui.findByRole("button", { name: "Подписка треда: Удалённый аккаунт · сеанс завершён" }));
+    expect(await ui.findByText(/Последний аккаунт этого треда/)).toBeTruthy();
+    expect(ui.queryByText(/Занято мест/)).toBeNull();
   });
   it("renders a compact icon-only header button on narrow viewports without losing accessible label", async () => {
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {

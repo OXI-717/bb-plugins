@@ -8,6 +8,8 @@ New provider launches receive an opaque thread-scoped hub token bound to the BB 
 
 Thread token files use a separate prefix so the old strict token loader ignores their metadata during rollback. Existing host/project tokens and external clients keep their format and behavior. Rolling back can require a new provider launch to obtain a token understood by the old version. Rotation and host removal cover thread tokens too. Tokens and request contents are never shown in the header.
 
+Managed Antigravity threads are different: Google's official client sends the requests, so the account comes from the session lease of exactly this thread, project and machine. The header shows the account name from the settings card and the state: active, waiting for a slot or for VPN Guard, stop not confirmed, or ended. The dialog adds the role in this project, the used and available slots and the stored quotas. After the session ends the last account stays visible; Pooler keeps it for the 512 most recent threads. The reply contains no lease, account or executor identifiers, and there is no manual account choice for Antigravity.
+
 Bypassed or disabled pool routes do not claim a pooled account. A missing observation stays unknown. Removing an observed account shows it as removed rather than substituting a different account.
 
 

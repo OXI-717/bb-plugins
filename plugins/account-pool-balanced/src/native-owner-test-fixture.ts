@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse,makeThreadResponse} from '@get-bb/plugin-sdk/testing';
 import {createAccountPoolPlugin} from './server.js';
 
 /** The real plugin on the SDK's fake host, with synthetic identities only.
@@ -13,6 +13,28 @@ export const EXECUTOR={id:'executor-one',accountId:'subscription-one',hostId:'ho
   callerIds:['host-one'],catalogCallerIds:['host-one'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
 export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hostId:'host-two',label:'Second Google',
   callerIds:['host-two'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
+
+export interface FixtureThread {id:string;title:string|null;titleFallback?:string;projectId?:string;providerId?:string;
+  hostId?:string|null;createdAt?:number;updatedAt?:number;archivedAt?:number;visibility?:'visible'|'hidden'}
+/** BB's answers about threads as its server gives them: archived and hidden ones are
+ * outside the list, a deleted one is a 404. Null for the conductors: no role source. */
+export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>unknown):void},threads:FixtureThread[],conductors:string[]|null=null){
+  const whole=({hostId='host-one',...thread}:FixtureThread)=>({
+    ...makeThreadResponse({projectId:'project-one',providerId:'acp-agy',createdAt:Date.UTC(2026,0,1,12),...thread}),environmentHostId:hostId});
+  sdk.stub('threads.list',async(query:{archived?:boolean;includeHidden?:boolean}={})=>threads.map(whole).filter(thread=>
+    (query.archived!==false||thread.archivedAt===null)&&(query.includeHidden===true||thread.visibility==='visible')));
+  sdk.stub('threads.get',async({threadId}:{threadId:string})=>{
+    const found=threads.find(thread=>thread.id===threadId);
+    if(!found)throw Object.assign(new Error('Thread not found'),{status:404,code:'thread_not_found'});
+    const {environmentHostId,...thread}=whole(found);
+    return {...thread,environment:environmentHostId===null?null:{hostId:environmentHostId}};
+  });
+  sdk.stub('projects.list',async()=>[{id:'project-one',name:'Example project'},{id:'project-two',name:'Second project'}]);
+  sdk.stub('plugins.callRpc',async({pluginId,method,input,outputSchema}:{pluginId:string;method:string;input:unknown;outputSchema:{parse(value:unknown):unknown}})=>{
+    if(conductors===null||pluginId!=='oxi-thread-list'||method!=='listRoles'||JSON.stringify(input)!=='{"role":"conductor"}')throw Error('Plugin is not installed');
+    return outputSchema.parse({roles:Object.fromEntries(conductors.map(id=>[id,'conductor'])),threadIds:conductors});
+  });
+}
 
 export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));

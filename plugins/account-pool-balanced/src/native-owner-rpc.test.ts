@@ -5,13 +5,13 @@ import {PoolManagementLocked} from './management-denied.js';
 import {clientOnlyRpcMethods,registerManagementRpc} from './management-boundary.js';
 import {accountPoolRpcContract} from './rpc.js';
 import {NATIVE_LEASE_MS,NATIVE_OWNER_QUIET_MS} from './native-sessions.js';
-import {NATIVE_RELEASE_ACKNOWLEDGEMENT,type NativeExecutorCallers,type NativeLeaseDetail,type NativePriorityReserve} from './native-management-wire.js';
-import {CLIENT,EXECUTOR,startNativeOwnerPool,type NativeOwnerPool} from './native-owner-test-fixture.js';
+import {NATIVE_RELEASE_ACKNOWLEDGEMENT,type NativeExecutorCallers,type NativeLeaseDetail,type NativePriorityReserve,type NativePriorityThreads} from './native-management-wire.js';
+import {CLIENT,EXECUTOR,answerThreads,startNativeOwnerPool,type NativeOwnerPool} from './native-owner-test-fixture.js';
 
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
 const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers',
-  'native.priorityReserve','native.updatePriorityReserve','remoteCodex.set',
+  'native.priorityReserve','native.priorityThreads','native.updatePriorityReserve','remoteCodex.set',
   'egress.scopeAccept','egress.scopeRevoke','egress.registerProxy',
   'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear'];
 
@@ -240,6 +240,27 @@ describe('owner actions on the real plugin',()=>{
     const snapshot=JSON.parse((await target.runCli(['native','status','--json'])).stdout) as Record<string,unknown>;
     expect(snapshot).toMatchObject({priorityReserve:{'subscription-one':{reservedSlots:2,priorityThreadIds:['thread-priority-1']}},
       managementAudit:[{action:'priority-reserve-update',origin:'bb-client',accountId:'subscription-one',reservedSlots:{from:0,to:2},added:['thread-priority-1'],removed:[]}]});
+  });
+
+  it('names the threads for the reserve by the rules of the account and changes nothing',async()=>{
+    const target=await pool();
+    answerThreads(target.host.harness.sdk,[{id:'thread-agy',title:'Weekly review'},{id:'thread-project',title:'Other project',projectId:'project-two'},
+      {id:'thread-machine',title:'Other machine',hostId:'host-two'},{id:'thread-starting',title:'No machine yet',hostId:null},
+      {id:'thread-claude',title:'Other provider',providerId:'claude-code'},{id:'thread-kept',title:'Archived one',archivedAt:1}],['thread-agy','thread-kept']);
+    const {revision}=await target.client('native.priorityReserve',{accountId:'subscription-one'}) as NativePriorityReserve;
+    await target.client('native.updatePriorityReserve',{accountId:'subscription-one',expectedRevision:revision,reservedSlots:0,priorityThreadIds:['thread-kept','thread-gone']});
+    const before=await target.client('native.priorityReserve',{accountId:'subscription-one'});
+    const {threads,conductors}=await target.client('native.priorityThreads',{accountId:'subscription-one'}) as NativePriorityThreads;
+    expect(Object.fromEntries(threads.map(thread=>[thread.title??thread.state,thread.blocked]))).toEqual({
+      'Weekly review':null,'Other project':'project','Other machine':'machine','No machine yet':null,'Other provider':'provider','Archived one':null,'not-found':null});
+    expect(threads.find(thread=>thread.id==='thread-kept')).toEqual({id:'thread-kept',title:'Archived one',project:'Example project',machine:'One',
+      createdAt:Date.UTC(2026,0,1,12),state:'archived',blocked:null});
+    expect(conductors).toEqual(['thread-agy']);
+    // The rules belong to the account: the second one runs on the other machine.
+    const second=await target.client('native.priorityThreads',{accountId:'subscription-two'}) as NativePriorityThreads;
+    expect(Object.fromEntries(second.threads.map(thread=>[thread.title,thread.blocked]))).toMatchObject({'Weekly review':'machine','Other machine':null});
+    expect(await target.client('native.priorityThreads',{accountId:'subscription-none'})).toBeNull();
+    expect(await target.client('native.priorityReserve',{accountId:'subscription-one'})).toEqual(before);
   });
 
   it('reads and sets the reserve directly from the pool CLI',async()=>{

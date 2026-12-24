@@ -3,13 +3,13 @@ import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from 
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
-import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
+import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeThreadAccountSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
 import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
   nativeLeaseDetailSchema,nativePriorityReserveInputSchema,nativePriorityReserveSchema,nativePriorityReserveUpdateInputSchema,
-  nativePriorityReserveUpdateResultSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
+  nativePriorityReserveUpdateResultSchema,nativePriorityThreadsSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
   type NativeCallersUpdateInput,type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,
-  type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,
+  type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,type NativePriorityThreads,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
@@ -56,6 +56,9 @@ export const threadAccountStatusSchema = z.object({
   state: z.enum(["observed", "unobserved", "bypassed", "unsupported"]),
   account: accountSummarySchema.nullable(),
   lastUsedAt: z.number().nullable(),
+  // Managed Antigravity: the account comes from the thread's lease, because the
+  // official client sends the requests. The state stays "unobserved" for older readers.
+  native: nativeThreadAccountSchema.optional(),
 });
 export type ThreadAccountStatus = z.infer<typeof threadAccountStatusSchema>;
 
@@ -105,6 +108,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.executorCallers": {input: nativeExecutorCallersInputSchema, output: nativeExecutorCallersSchema.nullable()},
   "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
   "native.priorityReserve": {input: nativePriorityReserveInputSchema, output: nativePriorityReserveSchema.nullable()},
+  "native.priorityThreads": {input: nativePriorityReserveInputSchema, output: nativePriorityThreadsSchema.nullable()},
   "native.updatePriorityReserve": {input: nativePriorityReserveUpdateInputSchema, output: nativePriorityReserveUpdateResultSchema},
   "native.prefer": {input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
@@ -270,6 +274,7 @@ export interface NativeOwnerActions {
   executorCallers(accountId:string,executorId:string):Promise<NativeExecutorCallers|null>;
   updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
   priorityReserve(accountId:string):Promise<NativePriorityReserve|null>;
+  priorityThreads(accountId:string):Promise<NativePriorityThreads|null>;
   updatePriorityReserve(input:NativePriorityReserveUpdateInput):Promise<NativePriorityReserveUpdateResult>;
 }
 
@@ -317,6 +322,7 @@ export function createRpcHandlers(
     "native.executorCallers": ({accountId,executorId}) => owner().executorCallers(accountId,executorId),
     "native.updateCallers": input => owner().updateCallers(input),
     "native.priorityReserve": ({accountId}) => owner().priorityReserve(accountId),
+    "native.priorityThreads": ({accountId}) => owner().priorityThreads(accountId),
     "native.updatePriorityReserve": input => owner().updatePriorityReserve(input),
     "native.probe": input=>nativeProbe(input),
     "native.updateAccount": input => nativeUpdateAccount(input),

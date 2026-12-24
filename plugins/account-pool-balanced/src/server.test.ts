@@ -10420,6 +10420,76 @@ describe('catalog admission', () => {
     expect(calls).toEqual([expected,expected]);
   });
 
+  it('gives half of the download places to the machine list of BB and all of them to sessions, projects and issued clients', async () => {
+    const holds:Array<()=>void>=[];
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider:'codex',source:'import',
+      options:{importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'refresh',idToken:null,accountId:'fixture',email:null,expiresAt:null}),
+        fetch:async input=>{
+          if(new URL(String(input)).pathname!=='/models')return Response.json({});
+          await new Promise<void>(resolve=>{holds.push(resolve);});
+          return Response.json({data:[{id:'fixture-model'}]});
+        }}});
+    const api=f.host.harness.behavior;
+    const key=async(threadId:string|null,projectId:string|null)=>{
+      const env=await api.resolveProviderEnv('codex',{hostId:'host-one',threadId,projectId} as unknown as Parameters<typeof api.resolveProviderEnv>[1]);
+      return String(env.find(entry=>entry.name==='CODEX_POOL_AUTH_TOKEN')!.value);
+    };
+    const file=path.join(f.dataDir,'external.token');
+    expect((await api.runCli(['client','add','reader','--output',file])).exitCode).toBe(0);
+    const started=async(token:string)=>{
+      holds.length=0;
+      const reads=Array.from({length:4},(_,i)=>api.fetchHttp('GET',`/v1/models?client_version=1.0.${i}`,{headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}}));
+      // Wait until no further download starts.
+      for(let seen=-1;seen!==holds.length||!holds.length;){seen=holds.length;await new Promise(resolve=>setTimeout(resolve,60));}
+      const count=holds.length;
+      const statuses=Promise.all(reads.map(statusOf));
+      while(await Promise.race([statuses.then(()=>false),new Promise<true>(resolve=>setTimeout(()=>resolve(true),10))]))for(const release of holds.splice(0))release();
+      expect(await statuses).toEqual([200,200,200,200]);
+      return count;
+    };
+    expect(await started(await key(null,null))).toBe(2);
+    expect(await started(await key('thread-one','project-one'))).toBe(4);
+    expect(await started(await key(null,'project-one'))).toBe(4);
+    // An issued key without a project looks the same in the request. Only its record differs.
+    expect(await started((await fs.readFile(file,'utf8')).trim())).toBe(4);
+  });
+
+  it('writes a separate timing line for a slow Codex catalog and none after disposal',async()=>{
+    let release=()=>{};
+    const held=new Promise<void>(resolve=>{release=resolve;}),later=(ms:number)=>new Promise<void>(resolve=>{setTimeout(resolve,ms);});
+    const f=await createFixture({upstreamUrl:'https://upstream.example',provider:'codex',source:'import',
+      options:{importCodexCredentials:async()=>({accessToken:'synthetic',refreshToken:'refresh',idToken:null,accountId:'fixture',email:null,expiresAt:null}),
+        fetch:async input=>{
+          const url=new URL(String(input));
+          if(url.pathname!=='/models')return Response.json({});
+          await (url.searchParams.get('client_version')==='1.0.0'?later(1_050):held);
+          return Response.json({data:[{id:'fixture-model'}]});
+        }}});
+    const token=await catalogKey(f,'codex','CODEX_POOL_AUTH_TOKEN',null);
+    const read=(version:string)=>statusOf(f.host.harness.behavior.fetchHttp('GET','/v1/models?client_version='+version,
+      {headers:{'x-bb-account-pool-token':token,authorization:'Bearer machine'}}));
+    const lines=(prefix:string)=>f.host.harness.inspection.logEntries.filter(entry=>entry.message.startsWith(prefix))
+      .map(({level,message})=>({level,data:JSON.parse(message.slice(prefix.length))}));
+    const catalogLines=()=>lines('Account Pooler model catalog '),timingLines=()=>lines('Account Pooler catalog timing ');
+    expect(await read('1.0.0')).toBe(200);
+    await vi.waitFor(()=>expect(timingLines()).toHaveLength(1),{timeout:3_000});
+    const {level,data:timing}=timingLines()[0]!,slow=catalogLines()[0]!.data;
+    expect(level).toBe('debug');
+    expect([timing.arrivedAt,timing.totalMs,timing.status]).toEqual([slow.arrivedAt,slow.durationMs,slow.status]);
+    expect(timing).toMatchObject({endedIn:'delivery.handover',delivery:{guard:expect.any(Number),policy:expect.any(Number)},gc:{count:expect.any(Number)}});
+    expect(Object.keys(slow).sort()).toEqual(['arrivedAt','bypassReason','bytes','cache','dispatchBudgetMs','durationMs','failure','guard','loopLagMs','scope','sentBytes','stage','stageMs','status']);
+    // The next one is slow too, but the plugin goes before it ends.
+    const late=read('1.0.1');
+    await later(1_050);
+    await f.host.harness.lifecycle.dispose();
+    release();
+    await late.catch(()=>undefined);
+    await vi.waitFor(()=>expect(catalogLines()).toHaveLength(2));
+    expect(catalogLines()[1]!.data.durationMs).toBeGreaterThanOrEqual(1000);
+    await later(200);
+    expect(timingLines()).toHaveLength(1);
+  });
+
   it('asks each machine for the isolated Grok home once',async()=>{
     const calls:string[]=[];
     const f=await createFixture({upstreamUrl:'https://upstream.example',provider:'grok',apiKey:'synthetic-xai-key',

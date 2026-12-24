@@ -116,7 +116,19 @@ readers at a time. Readers with the same credential, account, request and route
 share a download already in progress. Each account runs at most four upstream
 downloads and queues twenty more, with 64 queued across the hub. A reader that
 waited for a download slot repeats every access check, including Guard, before
-the download starts. Authentication,
+the download starts.
+
+BB keeps a model list for each machine and refreshes it on its own, also when it
+starts or a machine connects. It usually answers from the saved list first. These
+background reads get at most half of an account's places: twelve readers and two
+downloads. They start a queued download only when no other reader waits for one.
+Pooler recognizes them by the credential it issued: the internal machine key,
+bound to no project or session. Request headers do not matter. Sessions, projects
+and issued clients are never background. A remote pool uses an issued client, so
+Pooler cannot tell its background reads from others. BB also reads this way when
+it has no saved list yet; that read has the same lower priority.
+
+Authentication,
 Guard, admission and transport share five seconds from HTTP arrival. Discovery does not
 reserve inference capacity, participate in inference retry pacing, or feed
 cached usage headers back into quota accounting. Account eligibility,
@@ -178,6 +190,27 @@ written for failures, repeated attempts and answers slower than a second.
 `arrivedAt` is the time Pooler received the request; time that BB's event loop was
 blocked before that is not visible to Pooler.
 
+A read that took at least a second can also get a debug line,
+`Account Pooler catalog timing`. Match it to the catalog line by `arrivedAt`, and by
+`totalMs`, which equals `durationMs` there. It adds:
+
+- `delivery`: the parts of that stage. `prepare` builds the response, `gzip` waits for
+  the shared compression, `guard` is the Guard check after the response, `policy` the
+  last account and credential check, `handover` the rest. `endedIn` names the last one.
+- `gzip`: `used`, `skipped` (too little time), `late` (not ready in time), `busy` (no free
+  place) or `failed`.
+- `loop`: the longest time a due timer waited for the event loop, and when.
+- `gc`: garbage collection pauses of the BB process during the read. It has their number,
+  their total, the milliseconds in each stage and the four longest with kind, start and
+  duration. Overlapping pauses count once. `n` numbers a pause, so the same one can be
+  recognized in the lines of several reads. `partial` means that older ones are missing.
+
+An overlap shows that two things happened at the same time, not that one caused the
+other. All offsets are milliseconds since the read arrived. The line contains no
+headers, bodies, names or identifiers. Pooler writes at most four in any minute;
+`suppressed` counts the ones left out. It waits a moment after the read, because Node
+reports a pause only afterwards.
+
 A gateway can add a label for matching its own log. Pooler accepts only an
 `X-Request-Id` of exactly 32 lowercase hexadecimal characters, such as nginx
 `$request_id`, and logs `gateway`, the first 16 hexadecimal characters of its
@@ -190,11 +223,32 @@ A 403 because no account is allowed for the project is logged separately as
 Errors, invalid payloads and expired entries never supply fallback data.
 The cache stores body bytes and reconstructs fresh responses with JSON
 content type and `Cache-Control: no-store`. Upstream cookies, request IDs
-and quota headers are never replayed. Clients offering gzip can receive a
-compressed catalog from 32 KiB up, including on an uncacheable fill.
-Each hub runs at most two compression jobs. Disconnects do not free a job
-slot until compression finishes. Under contention new fills use plain JSON.
-No-transform and the individual reader's encoding preference are respected.
+and quota headers are never replayed.
+
+Clients offering gzip can receive a compressed catalog from 32 KiB up, including on
+an uncacheable fill. Readers of one download share one compression, but each gets the
+form it accepts. Each hub runs at most two compression jobs, and at most one of them for
+background reads. A job waits for a worker thread and for BB's event loop twice, for the data and
+for the ending, not again for every 16 KiB of output. Disconnects do not free a job slot until
+compression finishes.
+
+`Accept-Encoding` decides what else is possible
+([RFC 9110 §12.5.3](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.3)):
+
+- Most clients also accept plain JSON. They get it when both jobs are taken or less than
+  half of the five seconds is left. Compression that is already finished is still used.
+  This saves one wait. It cannot help while the whole BB process stands still.
+- `identity;q=0`, or `*;q=0` without `identity`, refuses plain JSON. Such a reader never
+  gets it with HTTP 200. It waits for a compression job, may offer gzip with any weight,
+  and also receives small catalogs compressed.
+- A header that contradicts itself or does not parse is treated as unclear. The pool does
+  not skip compression to save time, but falls back to plain JSON when gzip is impossible.
+
+If a reader refuses plain JSON and gzip is impossible, it gets HTTP 406 with
+`POOL_CATALOG_ENCODING`. That is the case without a usable gzip offer, with `no-transform`
+in the request or the response, with a strong `ETag` and for a list of IDs. A failed
+compression gives 503 with the same code, and the next read tries again. Either answer
+follows the same checks after the response as a catalog and leaves it available to others.
 
 Codex compares the catalog `ETag` literally with `X-Models-Etag` on inference
 responses. A validated catalog carries one quoted upstream tag with at most
@@ -328,15 +382,16 @@ the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
 Open **Priority threads** on an account to keep some of its sessions free for
-chosen BB threads. Ordinary threads, workers and autopilot never take them. The
-change applies at once and stops no session. See
+BB threads chosen by title, or for all conductors. Ordinary threads, workers and
+autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).
 
 These actions use the BB client boundary. Any program with BB client RPC
 access can make the same calls as the settings page without a key or grant.
 Pooler requires explicit client attribution for `native.leaseDetail`,
 `native.releaseUncertain`, `native.executorCallers`, `native.updateCallers`,
-`native.priorityReserve` and `native.updatePriorityReserve`.
+`native.priorityReserve`, `native.priorityThreads` and
+`native.updatePriorityReserve`.
 Installed plugins have access to their existing allowlisted reads.
 
 Use `bb pool` directly for manual attestation, executor configuration, priority

@@ -6,10 +6,33 @@ type Stage = 'access' | 'routing' | 'queue' | 'guard' | 'headers' | 'body' | 'va
 type Failure = 'too-large' | 'partial' | 'invalid' | 'empty' | 'incomplete' | 'transport' | 'timeout' |
   'backoff' | 'canceled' | 'expired' | 'policy' | 'project-restricted' | 'upstream' | 'unavailable';
 
+/** The parts of `delivery`: a checked catalog is at hand, its response is not handed over yet. */
+type DeliveryStep = 'prepare' | 'gzip' | 'guard' | 'policy' | 'handover';
+type Point = Stage | `delivery.${DeliveryStep}` | 'later';
+
+/**
+ * Where a finished read spent its time, on the performance.now() clock. It holds stages and
+ * numbers of this process only: no header, body, name or identifier of a caller.
+ */
+export interface CatalogTimeline {
+  /** The same value as in the catalog line. */
+  arrivedAt: number;
+  status: number;
+  start: number;
+  end: number;
+  /** Each point lasts until the next one, the last until `end`. */
+  points: ReadonlyArray<{at: number; name: Point}>;
+  /** The longest time a due timer had to wait for the event loop. */
+  stall?: {from: number; to: number};
+  compression?: CatalogTrace['compression'];
+}
+
 /** Why this read asked Guard. */
 type GuardPhase = 'entry' | 'dispatch' | 'response';
 const MAX_GUARD_CHECKS = 6;
 const SLOW_MS = 1000, LAG_TICK_MS = 250;
+// Retries repeat stages. Time after the last point is still counted, as 'later'.
+const MAX_POINTS = 40;
 
 /**
  * Lets an operator match a gateway log line to this read. Only a gateway-generated value of
@@ -32,6 +55,8 @@ export class CatalogTrace {
   scope?: 'host' | 'project' | 'thread' | 'delegated';
   policyReason?: 'project' | 'schedule' | 'purpose' | 'unavailable';
   gzip = false;
+  /** What became of the shared compression; undefined when this read had no use for it. */
+  compression?: 'used' | 'skipped' | 'late' | 'busy' | 'failed';
   sentBytes?: number;
   ageMs?: number;
   bytes?: number;
@@ -41,6 +66,9 @@ export class CatalogTrace {
   private readonly guards: {phase: GuardPhase; at: number; link?: GuardLink; result?: GuardObservation}[] = [];
   private tick = this.start;
   private lag = 0;
+  private lagFrom = 0;
+  private readonly points: {at: number; name: Point}[] = [{at: this.start, name: 'access'}];
+  private finished = false;
   private lagTimer?: ReturnType<typeof setInterval>;
 
   constructor(readonly arrival: number, private readonly gateway?: string) {}
@@ -54,8 +82,11 @@ export class CatalogTrace {
   }
 
   private measureLag() {
-    const now = performance.now();
-    this.lag = Math.max(this.lag, now - this.tick - LAG_TICK_MS);
+    const now = performance.now(), due = this.tick + LAG_TICK_MS;
+    if (now - due > this.lag) {
+      this.lag = now - due;
+      this.lagFrom = due;
+    }
     this.tick = now;
   }
 
@@ -75,10 +106,27 @@ export class CatalogTrace {
   }
 
   mark(next: Stage) {
+    // A shared download goes on marking the read that started it, even after that one ended.
+    if (this.finished) return;
+    this.endStage();
+    this.stage = next;
+    this.enter(next === 'delivery' ? 'delivery.prepare' : next, this.since);
+  }
+
+  /** Splits `delivery` in the timeline. The catalog line still reports it as one stage. */
+  step(next: DeliveryStep) {
+    if (this.stage === 'delivery' && !this.finished) this.enter(`delivery.${next}`, performance.now());
+  }
+
+  private endStage() {
     const now = performance.now();
     this.ms[this.stage] = (this.ms[this.stage] ?? 0) + Math.round(now - this.since);
     this.since = now;
-    this.stage = next;
+  }
+
+  private enter(name: Point, at: number) {
+    if (this.points.length >= MAX_POINTS || this.points.at(-1)!.name === name) return;
+    this.points.push({at, name: this.points.length === MAX_POINTS - 1 ? 'later' : name});
   }
 
   refused(code: string | null) {
@@ -91,7 +139,8 @@ export class CatalogTrace {
   }
 
   finish(status: number) {
-    this.mark(this.stage);
+    this.endStage();
+    this.finished = true;
     const failure = status === 499 ? 'canceled' : this.failure === 'upstream' ? 'upstream' :
       status === 403 && this.policyReason === 'project' ? 'project-restricted' :
       status === 401 || status === 403 ? 'policy' :
@@ -102,6 +151,12 @@ export class CatalogTrace {
       stageMs: {...this.ms}, dispatchBudgetMs: this.remainingMs, cache: this.cache,
       scope: this.scope, policyReason: this.policyReason, bypassReason: this.bypassReason,
       ageMs: this.ageMs, bytes: this.bytes, sentBytes: status === 200 ? this.sentBytes : undefined};
+  }
+
+  /** Call after finish(). */
+  timeline(status: number): CatalogTimeline {
+    return {arrivedAt: this.arrival, status, start: this.start, end: this.since, points: this.points,
+      ...(this.lag > 0 ? {stall: {from: this.lagFrom, to: this.lagFrom + this.lag}} : {}), compression: this.compression};
   }
 }
 

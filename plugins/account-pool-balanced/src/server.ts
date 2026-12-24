@@ -4,6 +4,7 @@ import {readOperationalStatus,scopedReadiness} from './operational-status.js';
 import { CodexResetMonitor } from "./codex-reset-monitor.js";
 import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
+import {startCatalogTiming} from './catalog-timing.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {admittedByRules,projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
@@ -15,6 +16,7 @@ import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
 import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
+import {listPriorityThreads} from "./native-priority-threads.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
@@ -138,6 +140,7 @@ interface ProviderEnvScope {
   threadId: string | null;
 }
 
+const LEGACY_THREAD_FILES_KEPT_MS = 2 * 60_000;
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 function hubBasePath(pluginId: string): string {
@@ -324,6 +327,10 @@ export function createAccountPoolPlugin(
         return result;
       },
       priorityReserve:accountId=>nativeSessions.priorityReserve(accountId),
+      priorityThreads:async accountId=>{
+        const reserve=await nativeSessions.priorityReserve(accountId);
+        return reserve&&listPriorityThreads(bb.sdk,reserve.priorityThreadIds,await nativeSessions.threadRule(accountId));
+      },
       updatePriorityReserve:async input=>{
         const result=await nativeSessions.updatePriorityReserve(input,'bb-client');
         if(result.state==='refused')bb.log.warn('Account Pooler native owner action refused '+JSON.stringify({
@@ -416,6 +423,17 @@ export function createAccountPoolPlugin(
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
+    // BB can return to the previous version for 30 seconds after the start, so the files that
+    // version needs go only later. Disposal waits for the open step, because BB copies the
+    // directory right after it.
+    const legacyCleanup=new AbortController();
+    let legacyRemoval=Promise.resolve();
+    const legacyTimer=setTimeout(()=>{
+      legacyRemoval=hubTokens.removeLegacyThreadFiles(legacyCleanup.signal)
+        .catch(()=>bb.log.warn('Account Pooler: replaced thread key files could not be removed. The next start tries again.'));
+    },LEGACY_THREAD_FILES_KEPT_MS);
+    legacyTimer.unref();
+    bb.onDispose(()=>{clearTimeout(legacyTimer);legacyCleanup.abort();return legacyRemoval;});
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
       { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
@@ -512,6 +530,8 @@ export function createAccountPoolPlugin(
     };
     const logEgress = (event: EgressEvent) =>
       bb.log[event.reason === 'canceled' ? 'debug' : 'warn']('Account Pooler egress unavailable ' + JSON.stringify(event));
+    const catalogTiming = startCatalogTiming(line => bb.log.debug(line));
+    bb.onDispose(() => catalogTiming.stop());
     const hub = createHub({
       maintenance,
       codexResetSignals: resetSignals,
@@ -570,6 +590,7 @@ export function createAccountPoolPlugin(
         else if (event.durationMs >= 1000) bb.log.info(line);
         else bb.log.debug(line);
       },
+      onCatalogTiming: read => catalogTiming.record(read),
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onEgressUnavailable: logEgress,
       onUpstreamError: (provider, error, context) => {
@@ -840,6 +861,19 @@ export function createAccountPoolPlugin(
           return { state: "bypassed", ...empty };
         const hostId = "environment" in thread ? thread.environment?.hostId : undefined;
         if (!hostId) return { state: "unobserved", ...empty };
+        if (provider === "agy" && nativeSessions.managed()) {
+          // Google's own client sends the requests, so only the lease names the account.
+          const found = await nativeSessions.threadAccount({ hostId, projectId: thread.projectId, threadId });
+          if (!found) return { state: "unobserved", ...empty };
+          const { accountId, view } = found;
+          // A header polls this method: read the stored quota, never start a collection.
+          const targets = (await nativeQuota.inventory()).filter(target => target.accountId === accountId);
+          if (view.account && targets.length) {
+            const { quota, status } = nativeQuota.statusAccount(targets);
+            Object.assign(view.account, { ...(quota ? { quota } : {}), quotaStatus: status });
+          }
+          return { state: "unobserved", ...empty, native: view };
+        }
         const direct=hub.threadObservation(provider,hostId,threadId,thread.projectId);
         if(direct!==null){const account=(await operations.list()).find(item=>item.id===direct.accountId)??null;return {state:'observed',account,lastUsedAt:direct.lastUsedAt};}
         if(provider!=='codex'&&provider!=='claude')return {state:'unobserved',...empty};
