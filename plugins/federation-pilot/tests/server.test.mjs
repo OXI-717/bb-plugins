@@ -24,12 +24,12 @@ function harness(store=new Map(),filename=':memory:'){
  const remotes=[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true},{serverId:'beta',label:'Beta',projectId:'proj_beta',bridgeHostId:'host_bridge',sshTarget:'remote-beta',remotePort:38886,allowWrites:true}];
  const config={enabled:true,servers:JSON.stringify(remotes)};
  const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active',ownerStatus='active';
- const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map();let dispose,cli,configureAgent;
+ const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map(),warnings=[],infos=[];let dispose,cli,configureAgent;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
  const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,status:ownerStatus};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
- const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:()=>{}},onDispose:fn=>dispose=fn,
+ const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:msg=>warnings.push(msg),info:msg=>infos.push(msg)},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
    calls.push({method,...input});
    if(method==='sendMessage'){sends.push(input);return sendResponse(input);}
@@ -64,7 +64,7 @@ function harness(store=new Map(),filename=':memory:'){
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {bb,db,stops,sends,approvals,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,stops,sends,approvals,warnings,infos,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -763,4 +763,61 @@ test('upgrades the recorded 0.2.13 database and preserves state across reactivat
    else assert.equal(identity,origin);
   } finally {await h.dispose();}
  }
+});
+test('proxy failure bursts coalesce warnings, preserve diagnostics, and log recovery',async()=>{
+ const h=harness();
+ try{
+  h.failures.set('alpha','federation:ssh_unavailable');
+  for(let i=0;i<6;i++){
+   const res=await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/projects'});
+   assert.equal(res.status,503);
+  }
+  assert.equal(h.warnings.length,1);
+  assert.equal(h.warnings[0],'Federation request failed (alpha): SSH unavailable');
+  const diag=await(await h.request('/diagnostics',undefined,'GET')).json();
+  assert.equal(diag.failures.length,6);
+  // Neighbor failure on beta still logs immediately without interference from alpha.
+  h.failures.set('beta','federation:bridge_offline');
+  assert.equal((await h.request('/proxy',{serverId:'beta',method:'GET',path:'/api/v1/projects'})).status,503);
+  assert.equal(h.warnings.length,2);
+  assert.equal(h.warnings[1],'Federation request failed (beta): Bridge machine offline');
+  // Recover alpha via /check -> logs recovery with suppressed count, then next failure logs fresh.
+  h.failures.delete('alpha');
+  const chk=await(await h.request('/check',undefined,'GET')).json();
+  assert.equal(chk.servers.find(s=>s.serverId==='alpha').ok,true);
+  assert.equal(h.infos.length,1);
+  assert.equal(h.infos[0],'Federation connection recovered (alpha) after SSH unavailable (5 suppressed)');
+  h.failures.set('alpha','federation:remote_bb_unavailable');
+  assert.equal((await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/projects'})).status,503);
+  assert.equal(h.warnings.length,3);
+  assert.equal(h.warnings[2],'Federation request failed (alpha): Remote BB unavailable');
+ }finally{await h.dispose();}
+});
+
+test('failing read with healthy project probe preserves warning cooldown until read actually succeeds',async()=>{
+ const h=harness();
+ try{
+  let failBootstrap=true;
+  h.setRemoteRequest((peer,path)=>{
+   if(peer==='alpha'&&path==='/api/v1/sidebar-bootstrap'&&failBootstrap)throw Error('Response exceeded limit');
+  });
+  for(let i=0;i<6;i++){
+   const res=await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap'});
+   assert.equal(res.status,503);
+   // Simulate the health probe succeeding between repeated read requests.
+   const chk=await(await h.request('/check',undefined,'GET')).json();
+   assert.equal(chk.servers.find(s=>s.serverId==='alpha').ok,false);
+  }
+  assert.equal(h.warnings.length,1);
+  assert.equal(h.warnings[0],'Federation request failed (alpha): Bridge worker unavailable');
+  assert.equal(h.infos.length,0);
+  // Once the failing read actually succeeds, recovery is logged with suppressed count.
+  failBootstrap=false;
+  const chkOk=await(await h.request('/check',undefined,'GET')).json();
+  assert.equal(chkOk.servers.find(s=>s.serverId==='alpha').ok,true);
+  const ok=await h.request('/proxy',{serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap'});
+  assert.equal(ok.status,200);
+  assert.equal(h.infos.length,1);
+  assert.equal(h.infos[0],'Federation connection recovered (alpha) after Bridge worker unavailable (5 suppressed)');
+ }finally{await h.dispose();}
 });
