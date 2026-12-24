@@ -64,7 +64,7 @@ if [ "$1 $2" = "item get" ]; then cat "$dir/items/$3"; else cat "$dir/$2"; fi
     sdk: {
       projects: {get: async ({projectId}) => ({id: projectId, name: 'Example'})},
       threads: {
-        get: async ({threadId}) => ({id: threadId, projectId: threadId === other.threadId ? other.projectId : project, title: 'Example', environmentId: 'example-env'}),
+        get: async ({threadId}) => ({id: threadId, projectId: threadId === other.threadId ? other.projectId : project, title: 'Example', environmentId: 'example-env', originPluginId: state.origin ?? null}),
         send: async () => ({delivery: 'sent'}),
       },
       environments: {get: async ({environmentId}) => ({id: environmentId, hostId: state.session, path: dir})},
@@ -583,7 +583,8 @@ test('the hard limit stops new reads before op starts, keeps cached keys working
   const key = item => ({keys: {API_KEY: {item, field: 'credential'}}});
   for (const item of ['A', 'B', 'C', 'D']) await s.item(item, {credential: 'synthetic-secret-' + item});
   await s.run(key('A'));
-  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 1, totalUpstreamCalls24h: 1, softLimit: 2, hardLimit: 3, state: 'ok', totalWarningLimit: 4, totalState: 'ok'});
+  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 1, totalUpstreamCalls24h: 1, softLimit: 2, hardLimit: 3, state: 'ok', totalWarningLimit: 4, totalState: 'ok',
+    totalHardLimit: 900, totalEmergencyReserve: 100, totalReservedInFlight: 0, totalAvailableForNormal: 799, totalAvailableForEmergency: 899});
   const warnings = () => s.h.inspection.logEntries.filter(entry => entry.level === 'warn' && entry.message.includes('1Password')).length;
   assert.equal(warnings(), 0);
   t.mock.timers.setTime(start + 10 * minute);
@@ -629,7 +630,8 @@ test('the hard limit stops new reads before op starts, keeps cached keys working
 
 test('zero disables a limit, one project can have its own limits, and defaults apply to older settings', async t => {
   const s = await stand(t);
-  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 0, totalUpstreamCalls24h: 0, softLimit: 200, hardLimit: 300, state: 'ok', totalWarningLimit: 800, totalState: 'ok'});
+  assert.deepEqual(await budgetOf(s), {projectUpstreamCalls24h: 0, totalUpstreamCalls24h: 0, softLimit: 200, hardLimit: 300, state: 'ok', totalWarningLimit: 800, totalState: 'ok',
+    totalHardLimit: 900, totalEmergencyReserve: 100, totalReservedInFlight: 0, totalAvailableForNormal: 800, totalAvailableForEmergency: 900});
   assert.deepEqual((await s.cli(['status', '--profile', 'routine'])).cache, {
     enabled: true, ttlSeconds: 1800, maxEntries: 256, refreshCooldownSeconds: 60, hits: 0, misses: 0, evictions: 0, entriesCount: 0, unavailableMachines: 0});
   assert.equal((await s.cli(['diagnose', '--profile', 'routine'])).credentialCalls, 0);
@@ -767,6 +769,314 @@ else save(items.filter(item => item.id !== args[2]));
     assert.deepEqual([most, least], [upstreamCalls, upstreamCalls], method);
     assert.equal(upstreamCost(method, {route: desktopRoute(binary), ...input}), undefined);
   }
+});
+
+/** Calls that projects made a moment ago, as the plugin stores them. */
+const spent = calls => ({'upstream-calls': Object.keys(calls), ...Object.fromEntries(Object.entries(calls).map(([id, count]) => ['upstream-calls:' + id, [[Math.floor(Date.now() / minute), count]]]))});
+const key = (item, field = 'credential') => ({keys: {API_KEY: {item, field}}});
+const bothProjects = binary => [agentRoute(binary), agentRoute(binary, {projectId: 'other-project'})];
+const totals = async (s, ...names) => {const report = await budgetOf(s); return names.map(name => report[name]);};
+async function until(condition) {
+  for (const end = performance.now() + 10_000; !await condition(); await delay(5)) assert(performance.now() < end, 'waited in vain for ' + condition);
+}
+
+/** The outcome of work that must be refused before a card; a card would otherwise wait for an answer. */
+async function withoutCard(s, work) {
+  let settled = false;
+  const pending = work.finally(() => {settled = true;});
+  await until(() => settled || s.h.inspection.pendingInteractions.length);
+  const cards = [...s.h.inspection.pendingInteractions];
+  for (const card of cards) s.h.behavior.cancelInteraction(card.id);
+  assert.equal(cards.length, 0, 'a card was shown');
+  return pending;
+}
+
+test('four projects together stop at the shared limit without the reserve, and the refusal names the limit', async () => {
+  const {createBudget} = await import('./dist/test/budget.js');
+  const {errorCode} = await import('./dist/test/errors.js');
+  const saved = new Map();
+  const budget = createBudget({get: async name => saved.get(name), set: async (name, value) => {saved.set(name, value);}, delete: async name => {saved.delete(name);}});
+  const total = {hard: 900, reserve: 100};
+  const call = async (projectId, {most = 1, least = most, emergency = false, limit = total, calls = most} = {}) => {
+    try {
+      const reserved = await budget.reserve({projectId, most, least}, {soft: 200, hard: 300}, limit, emergency);
+      await reserved.settle(calls);
+      return 'ok';
+    } catch (error) {return errorCode(error);}
+  };
+  const made = {};
+  let last;
+  for (const projectId of ['p1', 'p2', 'p3', 'p4']) {
+    made[projectId] = 0;
+    while (made[projectId] < 400 && (last = await call(projectId)) === 'ok') made[projectId]++;
+    assert.equal(last, ['p3', 'p4'].includes(projectId) ? 'account-reserve-protected' : 'project-budget-exceeded', projectId);
+  }
+  assert.deepEqual(made, {p1: 300, p2: 300, p3: 200, p4: 0});
+  assert.deepEqual(await budget.usage('p3'), {project: 200, total: 800, reserved: 0});
+  assert.equal(await call('p1', {emergency: true}), 'project-budget-exceeded', 'the reserve does not lift the limit of a project');
+  assert.equal(await call('p4', {most: 101}), 'account-budget-exceeded', 'more than even the reserve has');
+  assert.equal(await call('p4', {most: 101, emergency: true}), 'account-budget-exceeded');
+  for (let index = 0; index < 100; index++) assert.equal(await call('p4', {emergency: true}), 'ok');
+  assert.equal(await call('p4', {emergency: true}), 'account-budget-exceeded', 'the shared limit holds for emergencies too');
+  assert.equal(await call('p4'), 'account-budget-exceeded');
+  assert.equal(await call('p4', {limit: {hard: 0, reserve: 100}}), 'ok', 'zero disables the shared limit');
+  assert.equal((await budget.usage('p4')).total, 901);
+});
+
+test('a reserve as large as the limit leaves nothing to ordinary commands, and no reserve leaves everything', async t => {
+  for (const [reserve, normal, code, state] of [[0, 3, 'account-budget-exceeded', 'exceeded'], [3, 0, 'account-reserve-protected', 'reserve'], [50, 0, 'account-reserve-protected', 'reserve']]) {
+    const s = await stand(t, {settings: {totalDailyUpstreamHardLimit: 3, totalDailyUpstreamEmergencyReserve: reserve, cacheTtlSeconds: 0}});
+    await s.item('A', {credential: 'synthetic-secret-1'});
+    assert.deepEqual(await totals(s, 'totalAvailableForNormal', 'totalAvailableForEmergency', 'totalEmergencyReserve'), [normal, 3, reserve]);
+    for (let index = 0; index < normal; index++) assert.equal((await s.run(key('A'))).exitCode, 0);
+    assert.equal((await s.run(key('A'))).code, code, 'reserve ' + reserve);
+    assert.equal(await s.count(), normal);
+    assert.deepEqual(await totals(s, 'totalState'), [state]);
+    for (let index = normal; index < 3; index++) assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+    assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).code, 'account-budget-exceeded');
+    assert.equal(await s.count(), 3);
+  }
+  const free = await stand(t, {settings: {totalDailyUpstreamHardLimit: 0}, kv: spent({'third-project': 5000})});
+  await free.item('A', {credential: 'synthetic-secret-1'});
+  assert.equal((await free.run(key('A'))).exitCode, 0);
+  assert.deepEqual(await totals(free, 'totalHardLimit', 'totalAvailableForNormal', 'totalAvailableForEmergency', 'totalState'), [0, null, null, 'warning']);
+});
+
+test('commands of several projects that run at once never pass the shared limit', async t => {
+  const s = await stand(t, {routes: bothProjects, kv: spent({'third-project': 797})});
+  for (const item of ['A', 'B', 'C', 'D']) await s.item(item, {credential: 'synthetic-secret-1'});
+  await s.file('hold', '');
+  const pair = {keys: {A: {item: 'A', field: 'credential'}, B: {item: 'B', field: 'credential'}}};
+  const first = s.run(pair);
+  await until(async () => await s.count() === 1);
+  assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalReservedInFlight', 'totalAvailableForNormal', 'totalAvailableForEmergency'), [797, 2, 1, 101]);
+  assert.equal((await s.run(pair, other)).code, 'account-reserve-protected', 'one call is left, two are needed');
+  const second = s.run(key('C'), other);
+  await until(async () => await s.count() === 2);
+  assert.equal((await s.run(key('D'))).code, 'account-reserve-protected');
+  assert.equal((await s.run(key('D'), other)).code, 'account-reserve-protected');
+  await s.remove('hold');
+  assert.deepEqual([(await first).upstreamCalls, (await second).upstreamCalls], [2, 1]);
+  assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalReservedInFlight', 'totalAvailableForNormal', 'totalState'), [800, 0, 0, 'reserve']);
+  assert.equal(await s.count(), 3);
+});
+
+test('failed and cancelled commands give back what they did not use and pay for what they did', async t => {
+  const s = await stand(t, {kv: spent({'third-project': 790})});
+  for (const item of ['A', 'B']) await s.item(item, {credential: 'synthetic-secret-1'});
+  const pair = {keys: {A: {item: 'A', field: 'credential'}, B: {item: 'B', field: 'credential'}}};
+  const state = () => totals(s, 'totalUpstreamCalls24h', 'totalReservedInFlight');
+  for (const [text, code, total] of [['[ERROR] unexpected', 'op-exit', 791], ['(429) Too Many Requests', 'op-rate-limited', 792]]) {
+    await s.file('fail', text);
+    assert.equal((await s.run(pair)).code, code);
+    assert.deepEqual(await state(), [total, 0], 'one of two reads was made: ' + code);
+  }
+  assert.equal((await agentTool(s, 'oxi_op_keys')).completed, false);
+  assert.deepEqual(await state(), [793, 0], 'the failed list');
+  await s.remove('fail');
+  await s.file('hold', '');
+  const cancel = new AbortController(), before = await s.count();
+  const working = s.run(pair, {...context, signal: cancel.signal});
+  await until(async () => await s.count() === before + 1);
+  assert.deepEqual(await state(), [793, 2]);
+  cancel.abort();
+  assert.equal((await working).completed, false);
+  await s.remove('hold');
+  assert.deepEqual(await state(), [794, 0], 'the cancelled read');
+});
+
+test('only an explicit manual request uses the emergency reserve, and never more than the shared limit', async t => {
+  const s = await stand(t, {kv: spent({'third-project': 800}), settings: {cacheTtlSeconds: 0}});
+  await s.item('A', {credential: 'synthetic-secret-1'});
+  const refused = await s.run(key('A'));
+  assert.deepEqual([refused.completed, refused.code], [false, 'account-reserve-protected']);
+  assert.match(refused.message, /reserve/);
+  const argv = ['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('A').keys)];
+  assert.match((await s.h.behavior.runCli(argv, context)).stderr, /\[account-reserve-protected\]/);
+  assert.equal(await s.count(), 0);
+  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).upstreamCalls, 1);
+  assert.equal((await s.h.behavior.runCli([...argv, '--use-emergency-reserve'], context)).exitCode, 0);
+  assert.equal(await s.count(), 2);
+  assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForNormal', 'totalAvailableForEmergency'), [802, 'reserve', 0, 98]);
+  const history = await s.history();
+  assert.deepEqual(history.map(row => [row.state, row.failureCode, row.useEmergencyReserve]).sort(), [
+    ['completed', undefined, true], ['completed', undefined, true], ['failed', 'account-reserve-protected', undefined], ['failed', 'account-reserve-protected', undefined]]);
+  const warnings = s.h.inspection.logEntries.filter(entry => entry.level === 'warn' && entry.message.startsWith('All projects'));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /last 100 .* 900/);
+
+  const full = await stand(t, {kv: spent({'third-project': 899})});
+  for (const item of ['A', 'B']) await full.item(item, {credential: 'synthetic-secret-1'});
+  assert.equal((await full.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+  const last = await full.run({...key('B'), useEmergencyReserve: true});
+  assert.equal(last.code, 'account-budget-exceeded');
+  assert.equal(await full.count(), 1);
+  assert.deepEqual(await totals(full, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForEmergency'), [900, 'exceeded', 0]);
+});
+
+test('a session started by an automation never gets the emergency reserve', async t => {
+  const s = await stand(t, {kv: spent({'third-project': 800})});
+  await s.item('A', {credential: 'synthetic-secret-1'});
+  s.state.origin = 'automations';
+  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).code, 'reserve-not-in-automation');
+  const cli = await s.h.behavior.runCli(['exec', '--argv', '["true"]', '--keys', JSON.stringify(key('A').keys), '--use-emergency-reserve'], context);
+  assert.equal(cli.exitCode, 1);
+  assert.match(cli.stderr, /\[reserve-not-in-automation\]/);
+  assert.deepEqual(await s.history(), []);
+  assert.equal(await s.count(), 0);
+  assert.equal((await s.run(key('A'))).code, 'account-reserve-protected', 'nor by leaving the option out');
+  s.state.origin = 'example-plugin';
+  assert.equal((await s.run({...key('A'), useEmergencyReserve: true})).exitCode, 0);
+});
+
+test('the emergency reserve is refused where the service account is not used', async t => {
+  const s = await stand(t, {routes: binary => [agentRoute(binary), desktopRoute(binary, {profile: 'default'})]});
+  for (const input of [{profile: 'default', useEmergencyReserve: true}, {useEmergencyReserve: true, fallbackDesktop: true}])
+    assert.equal(JSON.parse(await withoutCard(s, s.h.behavior.callAgentTool('oxi_op_exec', exec(input), context))).code, 'invalid-input');
+  assert.equal(await s.count(), 0);
+});
+
+test('keys in memory work without any shared budget left, and a cold read names the limit that stopped it', async t => {
+  // One call is open to ordinary commands, one more is the reserve.
+  const s = await stand(t, {routes: bothProjects, settings: {totalDailyUpstreamHardLimit: 2, totalDailyUpstreamEmergencyReserve: 1}});
+  for (const item of ['A', 'B', 'C']) await s.item(item, {credential: 'synthetic-secret-' + item, another: 'synthetic-secret-1'});
+  await s.run(key('A'));
+  const warm = async () => {
+    for (const input of [{}, {useEmergencyReserve: true}, {refresh: true}]) {
+      const result = await s.run({...key('A'), ...input});
+      assert.deepEqual([result.exitCode, result.upstreamCalls, result.cache.hits], [0, 0, 1], JSON.stringify(input));
+    }
+  };
+  await warm();
+  assert.equal((await s.run(key('B'))).code, 'account-reserve-protected');
+  assert.equal((await s.run(key('A', 'another'))).code, 'account-reserve-protected', 'a field that is not in memory is a read');
+  assert.equal((await s.run({keys: {A: {item: 'A', field: 'credential'}, B: {item: 'B', field: 'credential'}, C: {item: 'C', field: 'credential'}}})).code, 'account-budget-exceeded', 'two reads do not fit into the reserve either');
+  assert.equal((await s.run({...key('B'), useEmergencyReserve: true})).upstreamCalls, 1);
+  assert.deepEqual(await totals(s, 'totalUpstreamCalls24h', 'totalState', 'totalAvailableForEmergency'), [2, 'exceeded', 0]);
+  await warm();
+  assert.equal((await s.run(key('B'))).upstreamCalls, 0, 'what an emergency read is reused too');
+  for (const input of [{}, {useEmergencyReserve: true}]) assert.equal((await s.run({...key('C'), ...input})).code, 'account-budget-exceeded');
+  assert.equal(await s.count(), 2);
+  const states = (await s.history()).filter(row => row.failureCode?.startsWith('account-')).map(row => row.state);
+  assert.deepEqual(states, Array(5).fill('failed'), 'a refusal leaves nothing to review');
+});
+
+test('the project limit is named first when it alone would have refused the read', async t => {
+  const s = await stand(t, {routes: bothProjects, settings: {projectDailyUpstreamHardLimit: 1, totalDailyUpstreamHardLimit: 2, totalDailyUpstreamEmergencyReserve: 0}});
+  for (const item of ['A', 'B']) await s.item(item, {credential: 'synthetic-secret-1'});
+  await s.run(key('A'));
+  assert.equal((await s.run(key('B'))).code, 'project-budget-exceeded');
+  assert.equal((await s.run({...key('B'), useEmergencyReserve: true})).code, 'project-budget-exceeded');
+  await s.run(key('A'), other);
+  assert.equal((await s.run(key('B'))).code, 'project-budget-exceeded');
+  await s.h.behavior.setSettings({projectDailyUpstreamHardLimit: 2});
+  assert.equal((await s.run(key('B'))).code, 'account-budget-exceeded');
+  assert.equal(await s.count(), 2);
+});
+
+test('operations that need several calls respect the shared limit as a whole', async t => {
+  const vault = 'a'.repeat(26);
+  const s = await stand(t, {kv: spent({'third-project': 797}), routes: binary => [
+    agentRoute(binary, {vaultId: vault, operations: [{name: 'deploy', argv: ['true'], references: Object.fromEntries(['A', 'B', 'C', 'D'].map(name => [name, `op://${vault}/${name}/f`]))}]}),
+    agentRoute(binary, {profile: 'intake', vaultId: vault, requireApproval: true, allowAgentCommands: false}),
+  ]});
+  const total = async () => (await totals(s, 'totalUpstreamCalls24h'))[0];
+  const cli = (...argv) => s.h.behavior.runCli(argv, context);
+  for (const item of ['A', 'B', 'C']) await s.item(item, {f: 'x', g: 'y'});
+  await s.file('get', JSON.stringify({id: vault}));
+  await s.file('ratelimit', '');
+  // Three calls are left; each of these needs more.
+  for (const argv of [['store', 'New', '--profile', 'intake'], ['verify', '--profile', 'intake'], ['run', 'deploy', '--profile', 'routine']])
+    assert.match((await withoutCard(s, cli(...argv))).stderr, /account-reserve-protected/, argv.join(' '));
+  assert.equal(await s.count(), 0);
+  await s.file('list', JSON.stringify(['A', 'B', 'C'].map(id => ({id, title: id}))));
+  assert.equal((await agentTool(s, 'oxi_op_keys')).code, 'account-reserve-protected');
+  assert.deepEqual([await s.count(), await total()], [1, 798], 'the list stops before the items and pays for itself');
+  assert.equal((await s.run({keys: {A: {item: 'A', field: 'f'}, B: {item: 'A', field: 'g'}}})).upstreamCalls, 1, 'fields of one item are one call');
+  assert.match((await cli('service-health', '--budget', '2')).stderr, /account-reserve-protected/);
+  assert.equal((await cli('service-health', '--budget', '1')).exitCode, 0);
+  assert.equal(await total(), 800);
+  for (const argv of [['service-health', '--budget', '1'], ['check', '--profile', 'routine'], ['keys']])
+    assert.match((await cli(...argv)).stderr, /account-reserve-protected/, argv.join(' '));
+  assert.equal(await s.count(), 3);
+});
+
+test('two fields of one item set aside one call, two items set aside two', async t => {
+  const s = await stand(t, {settings: {cacheTtlSeconds: 0}});
+  for (const item of ['A', 'B']) await s.item(item, {f: 'x', g: 'y'});
+  for (const [second, calls] of [['A', 1], ['B', 2]]) {
+    const before = await s.count();
+    await s.file('hold', '');
+    const working = s.run({keys: {F: {item: 'A', field: 'f'}, G: {item: second, field: 'g'}}});
+    await until(async () => await s.count() > before);
+    assert.deepEqual(await totals(s, 'totalReservedInFlight'), [calls]);
+    await s.remove('hold');
+    assert.equal((await working).upstreamCalls, calls);
+  }
+});
+
+test('calls that run out while a card waits stop the approved work and name the limit', async t => {
+  for (const [calls, argv] of [[796, ['store', 'New', '--profile', 'intake']], [799, ['service-health', '--budget', '1', '--profile', 'intake']]]) {
+    const s = await stand(t, {kv: spent({'third-project': calls}), routes: binary => [agentRoute(binary), agentRoute(binary, {profile: 'intake', requireApproval: true, allowAgentCommands: false})]});
+    await s.item('A', {credential: 'synthetic-secret-1'});
+    const work = s.h.behavior.runCli(argv, context);
+    await until(() => s.h.inspection.pendingInteractions.length);
+    await s.run(key('A'));
+    const result = await approve(s, () => work);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /account-reserve-protected/, argv[0]);
+    assert.equal(await s.count(), 1, 'only the other command');
+  }
+});
+
+test('work that is never refused is set aside in full, so nothing else takes its calls', async () => {
+  const {createBudget} = await import('./dist/test/budget.js');
+  const {upstreamCost} = await import('./dist/test/upstream.js');
+  const budget = createBudget({get: async () => undefined, set: async () => {}, delete: async () => {}});
+  const total = {hard: 3, reserve: 1}, limits = {soft: 0, hard: 1};
+  const route = agentRoute('op');
+  for (const [method, calls] of [['deleteSelftest', 3], ['runPrepared', 1]]) {
+    const cost = upstreamCost(method, {route});
+    assert.deepEqual([cost.most, cost.unrefused], [calls, true]);
+    const reserved = await budget.reserve(cost, limits, total);
+    assert.equal(reserved.granted, calls);
+    assert.equal((await budget.usage(project)).reserved, calls);
+    await reserved.settle(calls);
+  }
+  assert.deepEqual(await budget.usage(project), {project: 4, total: 4, reserved: 0});
+  await assert.rejects(budget.reserve({projectId: 'other-project', most: 1, least: 1}, limits, total, true), /account-budget-exceeded/);
+});
+
+test('the shared limits are bounded settings, and the reports contact nothing and name no key', async t => {
+  const s = await stand(t, {kv: spent({'third-project': 850})});
+  await s.h.behavior.setSettings({totalDailyUpstreamWarningLimit: 0});
+  for (const command of ['diagnose', 'status']) {
+    const report = await s.cli([command, '--profile', 'routine']);
+    assert.deepEqual(report.budget24h, {
+      projectUpstreamCalls24h: 0, totalUpstreamCalls24h: 850, softLimit: 200, hardLimit: 300, state: 'ok', totalWarningLimit: 0, totalState: 'reserve',
+      totalHardLimit: 900, totalEmergencyReserve: 100, totalReservedInFlight: 0, totalAvailableForNormal: 0, totalAvailableForEmergency: 50}, command);
+    if (command === 'diagnose') assert.equal(report.credentialCalls, 0);
+    assert(!secretText.test(JSON.stringify(report)));
+  }
+  assert.equal(await s.count(), 0);
+  for (const name of ['totalDailyUpstreamHardLimit', 'totalDailyUpstreamEmergencyReserve']) {
+    for (const value of [-1, 1.5, 100_001, 'x']) await assert.rejects(async () => s.h.behavior.setSettings({[name]: value}), undefined, name + ' ' + value);
+    for (const value of [0, 100_000]) await s.h.behavior.setSettings({[name]: value});
+  }
+});
+
+test('setup of several projects asks for approval only if the shared limit covers all of them', async t => {
+  const names = ['project-1', 'project-2'];
+  const s = await stand(t, {kv: spent({'third-project': 750}), routes: binary => [
+    desktopRoute(binary, {profile: 'default'}), ...names.map(projectId => desktopRoute(binary, {projectId, profile: 'default', vaultId: 'vault-' + projectId})),
+  ]});
+  const automate = projects => s.h.behavior.runCli(['automate', '--projects', projects.join(','), '--profile', 'default', '--host', 'machine-a', '--session-hosts', JSON.stringify({'machine-a': s.binary})], context);
+  // Fifty calls are left and each project can need thirty.
+  assert.match((await withoutCard(s, automate(names))).stderr, /account-reserve-protected/);
+  const one = automate(names.slice(0, 1));
+  await until(() => s.h.inspection.pendingInteractions.length);
+  s.h.behavior.cancelInteraction(s.h.inspection.pendingInteractions[0].id);
+  assert.match((await one).stdout, /^Cancelled/);
 });
 
 test('the process that holds the cache is kept while it has entries, and released afterwards', async t => {

@@ -2,7 +2,7 @@ import {publishNote} from './registry.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { budgetExceeded, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson } from './errors.js';
+import { budgetRefusal, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson, type Available } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile, open } from 'node:fs/promises';
@@ -335,12 +335,12 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
 export type KeyReference = {item: string; field: string};
 // Titles and field labels only; values are never returned by this listing.
 export const listedItems = 200;
-export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity) {
+export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity, available: Available = {project: maxCalls}) {
     const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
     if (!Array.isArray(items)) throw new Error('Invalid item list');
     const entries = items.slice(0, listedItems).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
     // The list itself was one call. Stop here if the items do not fit, instead of reading some of them.
-    if (entries.length + 1 > maxCalls) throw budgetExceeded();
+    if (entries.length + 1 > maxCalls) throw budgetRefusal(entries.length + 1, available);
     const result: {item: string; fields: string[]}[] = new Array(entries.length);
     let next = 0;
     let failed = false;

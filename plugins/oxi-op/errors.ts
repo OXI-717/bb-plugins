@@ -46,8 +46,17 @@ export class OpError extends CodedError {
 // Name why a key could not be read without repeating anything the provider or the item said.
 export const keyReadFailure = (error: unknown, message: string, fallback: string) =>
     error instanceof CodedError ? new CodedError(error.code, message, error.reason) : new CodedError(fallback, message);
-export const budgetExceeded = () =>
-    new CodedError('project-budget-exceeded', 'The daily 1Password budget of this project is used up; 1Password was not contacted');
+/** Daily calls that are still free: for this project, and for all projects down to the last one. */
+export type Available = {project?: number; account?: number};
+const budgetCodes = ['project-budget-exceeded', 'account-budget-exceeded', 'account-reserve-protected'];
+/** A refusal of the daily budget comes before op starts, so there is nothing to review or clean up. */
+export const isBudgetRefusal = (error: unknown) => budgetCodes.includes(errorCode(error) ?? '');
+/** Name the limit that stands in the way of work which needs this many calls. */
+export function budgetRefusal(calls: number, {project = Infinity, account = Infinity}: Available) {
+    if (calls > project) return new CodedError('project-budget-exceeded', 'The daily 1Password budget of this project is used up; no key was read');
+    if (calls > account) return new CodedError('account-budget-exceeded', 'The daily 1Password budget of all projects together is used up; no key was read');
+    return new CodedError('account-reserve-protected', 'The rest of the daily 1Password budget of all projects is reserved for manual emergencies; no key was read');
+}
 // How many op calls a failed host call had made. The tag stands before the message, so caller text
 // further on cannot imitate it, and its colon keeps it apart from a code.
 const upstreamTag = /^([^[]*)\[upstream:(\d{1,6})\] /;

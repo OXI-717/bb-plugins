@@ -4,9 +4,9 @@ import { z } from 'zod';
 import {taskContract,assignmentSchema} from './task-contract.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import { CodedError, errorCode, opReason, takeUpstreamCalls } from './errors.js';
-import {budgetState, createBudget, type State} from './budget.js';
-import {cacheSettings, limitSettings, projectLimits} from './limits.js';
+import { CodedError, errorCode, isBudgetRefusal, opReason, takeUpstreamCalls } from './errors.js';
+import {budgetState, createBudget, totalAvailable, type State} from './budget.js';
+import {cacheSettings, limitSettings, projectLimits, totalLimits} from './limits.js';
 import {changedVaults, upstreamCost} from './upstream.js';
 import {parseInput, parseJson} from './validation.js';
 import { cardText, contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
@@ -31,14 +31,14 @@ export default function plugin(bb: BbPluginApi) {
     // Owner approval on a Mac can take minutes (fingerprint prompts, many op calls); the SDK
     // default of 30 seconds cut working calls off. Calls may run up to 15 minutes.
     // Every host call passes here, so no service account work escapes the daily budget and no write
-    // leaves an older key in memory.
-    const host: typeof rawHost = {...rawHost, call: async (method, input, options) => {
+    // leaves an older key in memory. Only the client for manual emergencies may use the reserve.
+    const budgetedHost = (emergency: boolean): typeof rawHost => ({...rawHost, call: async (method, input, options) => {
         const cost = upstreamCost(method, input);
         const send = (extra = {}) => rawHost.call(method, {...input, ...extra} as typeof input, {timeoutMs: 15 * 60_000, ...options});
         try {
             if (!cost) return await send();
-            const limits = projectLimits(await settings.get(), cost.projectId);
-            const reserved = await budget.reserve(cost.projectId, cost.most, cost.least, limits);
+            const values = await settings.get();
+            const reserved = await budget.reserve(cost, projectLimits(values, cost.projectId), totalLimits(values), emergency);
             const requestId = method === 'exec' ? randomUUID() : undefined;
             const bounded = method === 'exec' || method === 'listKeys';
             // An answer that was lost counts as if everything possible had been spent.
@@ -47,7 +47,7 @@ export default function plugin(bb: BbPluginApi) {
             try {
                 const {upstreamCalls, ...result} = await send({
                     ...(requestId ? {requestId} : {}),
-                    ...(limits.hard && bounded ? {maxUpstreamCalls: reserved.granted} : {}),
+                    ...(bounded ? {maxUpstreamCalls: reserved.granted, upstreamAvailable: reserved.available} : {}),
                 }) as {upstreamCalls?: number};
                 calls = upstreamCalls;
                 return (method === 'exec' ? {...result, upstreamCalls: calls ?? worst} : result) as Awaited<ReturnType<typeof send>>;
@@ -64,7 +64,8 @@ export default function plugin(bb: BbPluginApi) {
         } finally {
             for (const vaultId of new Set(changedVaults(method, input))) retireKeys(vaultId);
         }
-    }};
+    }});
+    const host = budgetedHost(false), emergencyHost = budgetedHost(true);
     const budget = createBudget(bb.storage.kv);
     const reported = new Map<string, State>();
     /** Warn when a level is reached, once until it changes. */
@@ -76,23 +77,34 @@ export default function plugin(bb: BbPluginApi) {
         };
         level('project:' + projectId, now.state, 'Project ' + projectId + ' made ' + now.projectUpstreamCalls24h + ' service-account calls to 1Password in 24 hours; ' +
             (now.state === 'exceeded' ? 'its hard limit is ' + now.hardLimit + ', only keys in memory work until older calls leave the window' : 'its soft limit is ' + now.softLimit));
-        level('total', now.totalState, 'All projects made ' + now.totalUpstreamCalls24h + ' service-account calls to 1Password in 24 hours; the warning limit is ' + now.totalWarningLimit);
+        level('total', now.totalState, 'All projects made ' + now.totalUpstreamCalls24h + ' service-account calls to 1Password in 24 hours; ' +
+            (now.totalState === 'exceeded' ? 'the hard limit is ' + now.totalHardLimit + ', only keys in memory work until older calls leave the window'
+                : now.totalState === 'reserve' ? 'the last ' + now.totalEmergencyReserve + ' calls below the hard limit of ' + now.totalHardLimit + ' are kept for manual emergencies'
+                    : 'the warning limit is ' + now.totalWarningLimit));
     }
     async function budgetReport(projectId: string) {
         const values = await settings.get();
         const {soft, hard} = projectLimits(values, projectId);
-        const {project, total} = await budget.usage(projectId);
+        const {project, total, reserved} = await budget.usage(projectId);
+        const limits = totalLimits(values);
+        const available = totalAvailable(total + reserved, limits);
+        const orNull = (calls: number) => Number.isFinite(calls) ? calls : null;
         return {budget24h: {
             projectUpstreamCalls24h: project, totalUpstreamCalls24h: total, softLimit: soft, hardLimit: hard, state: budgetState(project, {soft, hard}),
-            totalWarningLimit: values.totalDailyUpstreamWarningLimit, totalState: budgetState(total, {soft: values.totalDailyUpstreamWarningLimit, hard: 0}),
+            totalWarningLimit: values.totalDailyUpstreamWarningLimit, totalState: budgetState(total, {soft: values.totalDailyUpstreamWarningLimit, ...limits}),
+            // Null means that the shared limit is off. The project limit applies on top of these.
+            totalHardLimit: limits.hard, totalEmergencyReserve: limits.reserve, totalReservedInFlight: reserved,
+            totalAvailableForNormal: orNull(available.normal), totalAvailableForEmergency: orNull(available.emergency),
         }};
     }
-    /** Refuse before a form opens or a setup starts if the work behind it would be refused anyway. */
-    async function requireBudget(method: string, input: object) {
-        const cost = upstreamCost(method, input);
-        if (!cost) return;
-        const reserved = await budget.reserve(cost.projectId, cost.most, cost.least, projectLimits(await settings.get(), cost.projectId));
-        await reserved.settle(0);
+    /** Refuse before a form opens or a setup starts if the work behind it, taken together, would be refused anyway. */
+    async function requireBudget(method: string, ...inputs: object[]) {
+        const values = await settings.get();
+        const held: Awaited<ReturnType<typeof budget.reserve>>[] = [];
+        try {
+            for (const cost of inputs.map(input => upstreamCost(method, input)))
+                if (cost) held.push(await budget.reserve(cost, projectLimits(values, cost.projectId), totalLimits(values)));
+        } finally {for (const reserved of held) await reserved.settle(0);}
     }
     // Keys in memory stay on the machines that read them. The server only decides which are still
     // valid: a new epoch retires them even on a machine that misses the reset.
@@ -199,10 +211,16 @@ export default function plugin(bb: BbPluginApi) {
         });
         try {return await card;} finally {activeForms.delete(formRequestId);}
     };
+    const budgetAdvice = ' No key was read. Keys already in memory still work without refresh. Do not retry in a loop: calls become available as older ones leave the 24-hour window, or the owner can ';
+    const budgetMessages: Record<string, string> = {
+        'project-budget-exceeded': 'This project has used up its daily 1Password calls.' + budgetAdvice + 'raise the limit in Oxi Op settings.',
+        'account-budget-exceeded': 'All projects together do not have enough daily 1Password calls left for this, not even in the emergency reserve.' + budgetAdvice + 'ask for emergency desktop access.',
+        'account-reserve-protected': 'All projects together have used up the daily 1Password calls of ordinary commands; the rest is a reserve for manual emergencies.' + budgetAdvice + 'explicitly ask for an urgent command with useEmergencyReserve. Never set it on your own.',
+    };
     // BB resumes an idle agent for a fulfilled tool result, including a reported failure.
     const toolOutcome = async (work: () => Promise<string>) => {
         try {return await work();}
-        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});if(error instanceof FallbackRefusal)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded==='project-budget-exceeded')return JSON.stringify({completed:false,code:coded,message:'This project has used up its daily 1Password calls, so 1Password was not contacted. Keys already in memory still work without refresh. Do not retry in a loop: calls become available as older ones leave the 24-hour window, or the owner can raise the limit in Oxi Op settings.'});if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
+        catch (error) {if(error instanceof OperationFailure)return JSON.stringify({completed:false,code:error.code,message:error.message});if(error instanceof FallbackRefusal)return JSON.stringify({completed:false,code:error.code,message:error.message});const coded=errorCode(error);if(coded&&Object.hasOwn(budgetMessages,coded))return JSON.stringify({completed:false,code:coded,message:budgetMessages[coded]});if(coded&&coded!=='project-not-connected')return JSON.stringify({completed:false,code:coded,opFailure:opReason(error),message:'Operation failed ('+coded+'). Inspect oxi_op_history before retrying; no secret values are included.'});if(coded==='project-not-connected')return JSON.stringify({completed:false,code:'project_not_connected',message:'This BB project or access profile is not connected to 1Password in Oxi Op, so no form was opened and nothing was requested. Ask the owner to connect it in Oxi Op. Never ask for passwords in chat.'});return JSON.stringify({completed: false, message: 'Operation failed. Inspect oxi_op_history before retrying; no secret values are included.'});}
     };
     const configuredRoutes = (raw: string) => parseJson(z.array(routeSchema), raw, 'routes setting', routeFields);
     const accessFor = async (projectId: string, profile: string) => {
@@ -321,7 +339,7 @@ export default function plugin(bb: BbPluginApi) {
             if (JSON.stringify(current)!==JSON.stringify(configured)) throw new Error();
             stored=await host.call('store',{...access,title,...value},{hostId:credentialHost(route),signal:ctx.signal});
         }
-        catch(error) {if(errorCode(error)==='project-budget-exceeded')throw error;const parsed=storeFailureCode.safeParse(errorCode(error));throw new CodedError(parsed.success?parsed.data:'store-host-failed','Credential storage did not complete; inspect history before retrying');}
+        catch(error) {if(isBudgetRefusal(error))throw error;const parsed=storeFailureCode.safeParse(errorCode(error));throw new CodedError(parsed.success?parsed.data:'store-host-failed','Credential storage did not complete; inspect history before retrying');}
         if ('failed' in stored) {
             const code=storeFailureCode.safeParse(stored.code);
             throw new CodedError(code.success?code.data:'store-host-failed','Credential storage did not complete',stored.reason);
@@ -444,7 +462,7 @@ export default function plugin(bb: BbPluginApi) {
             }));
             await requireHost(executionHostId, 'execution', ctx);
             // Approved accounts that cannot be proven would stay half configured.
-            for (const {projectId} of projects) await requireBudget('activation', {projectId});
+            await requireBudget('activation', ...projects.map(({projectId}) => ({projectId})));
             const execution = await displayContext({...configured, hostId: executionHostId}, ctx);
             const machineNames = await Promise.all(Object.entries(sessionHosts).map(async ([hostId, opPath]) => (await displayContext({...configured, hostId}, ctx)).hostLabel + ' (' + opPath + ')'));
             type Project = (typeof projects)[number];
@@ -891,10 +909,14 @@ export default function plugin(bb: BbPluginApi) {
         const agent = resolveRoute(routes, projectId, profile);
         return {route: fallbackRoute(routes, projectId, agent), agent, owner: resolveRoute(routes, projectId)};
     }
-    async function execAgentCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, {refresh, fallbackDesktop}: {refresh: boolean; fallbackDesktop: boolean}, ctx: OperationContext) {
+    async function execAgentCommand(argv: string[], keys: Record<string, {item: string; field: string}>, profile: string, timeoutSeconds: number, {refresh, fallbackDesktop, useEmergencyReserve}: {refresh: boolean; fallbackDesktop: boolean; useEmergencyReserve: boolean}, ctx: OperationContext) {
+        if (useEmergencyReserve && fallbackDesktop) throw new FallbackRefusal('invalid-input', '--use-emergency-reserve cannot be combined with --fallback-desktop (useEmergencyReserve with fallbackDesktop): desktop access does not use the service account or its daily calls');
         if (fallbackDesktop && refresh) throw new FallbackRefusal('invalid-input', '--fallback-desktop cannot be combined with --refresh or --no-cache (fallbackDesktop with refresh): it does not use the keys kept in memory, so there is nothing to refresh');
         if (fallbackDesktop) return execCriticalCommand(argv, keys, profile, timeoutSeconds, ctx, true);
+        // Checked on the server, so an automation cannot write the option into its own command.
+        if (useEmergencyReserve && (await sessionMachine(ctx)).originPluginId === 'automations') throw new FallbackRefusal('reserve-not-in-automation', 'A session started by an automation cannot use the emergency reserve of daily 1Password calls; nothing was read');
         const configuredRoute = (await accessFor(ctx.projectId, profile)).route;
+        if (useEmergencyReserve && configuredRoute.authentication === 'desktop') throw new FallbackRefusal('invalid-input', '--use-emergency-reserve (useEmergencyReserve) works only with a service account profile such as routine: a desktop profile does not use its daily calls');
         if (configuredRoute.authentication === 'desktop') return execCriticalCommand(argv, keys, profile, timeoutSeconds, ctx);
         const {route, cwd, serviceAccountToken} = await agentAccess(profile, ctx);
         const label = 'Команда агента: ' + (argv[0].split('/').at(-1) ?? 'command').slice(0, 60) + ' (' + Object.keys(keys).join(', ') + ')';
@@ -902,12 +924,12 @@ export default function plugin(bb: BbPluginApi) {
             await progress('running');
             const cache = await cachePolicy(route.vaultId);
             if (cache.ttlSeconds) cacheMachines.add(route.hostId);
-            const result = await host.call('exec', {route, serviceAccountToken, argv, keys, ...(cwd ? {cwd} : {}), timeoutSeconds, cache, refresh}, {hostId: route.hostId, signal: ctx.signal});
+            const result = await (useEmergencyReserve ? emergencyHost : host).call('exec', {route, serviceAccountToken, argv, keys, ...(cwd ? {cwd} : {}), timeoutSeconds, cache, refresh}, {hostId: route.hostId, signal: ctx.signal});
             return JSON.stringify({completed: true, ...result});
-        }, label);
+        }, label, useEmergencyReserve ? {useEmergencyReserve} : {});
     }
     bb.agents.registerTool({name: 'oxi_op_keys', description: 'List the agent keys of the current project (item titles and field names only, never values). Works on the machine of this session without owner approval when the project has automatic agent access.', parameters: z.object({profile: z.string().min(1).max(80).default('routine')}).strict(), execute: ({profile}, ctx) => toolOutcome(() => listAgentKeys(profile, ctx))});
-    bb.agents.registerTool({name: 'oxi_op_exec', description: 'Run a command on this session machine with project keys in environment variables. With the default agent profile (routine) it needs no approval. With a critical profile such as default, the owner approves one card naming the command and entries, then 1Password on the owner Mac; use it for one-off work like SSH with a root password (for example sshpass -e with SSHPASS). Map each variable to an item title and field (oxi_op_keys lists agent keys; for critical entries use the exact title the owner gave). Agent keys are reused from memory for a limited time; pass refresh:true only after the target service rejected a key that was replaced in 1Password, never on every run. Pass fallbackDesktop:true only when the owner explicitly asks for emergency manual access while the service account is blocked (op-rate-limited, project-budget-exceeded): the owner approves a card and 1Password on the owner Mac reads the same agent vault. Never set it on your own after a failure, in a loop or in an automation; it cannot be combined with refresh. Key values are removed from the returned output; never print, save or commit them.', parameters: z.object({argv: z.array(z.string()).min(1).max(200), keys: keysSchema, timeoutSeconds: z.number().int().min(1).max(600).default(120), profile: z.string().min(1).max(80).default('routine'), refresh: z.boolean().default(false), fallbackDesktop: z.boolean().default(false)}).strict(), execute: ({argv, keys, timeoutSeconds, profile, refresh, fallbackDesktop}, ctx) => toolOutcome(() => execAgentCommand(argv, keys, profile, timeoutSeconds, {refresh, fallbackDesktop}, ctx))});
+    bb.agents.registerTool({name: 'oxi_op_exec', description: 'Run a command on this session machine with project keys in environment variables. With the default agent profile (routine) it needs no approval. With a critical profile such as default, the owner approves one card naming the command and entries, then 1Password on the owner Mac; use it for one-off work like SSH with a root password (for example sshpass -e with SSHPASS). Map each variable to an item title and field (oxi_op_keys lists agent keys; for critical entries use the exact title the owner gave). Agent keys are reused from memory for a limited time; pass refresh:true only after the target service rejected a key that was replaced in 1Password, never on every run. Pass fallbackDesktop:true only when the owner explicitly asks for emergency manual access while the service account is blocked (op-rate-limited, project-budget-exceeded, account-budget-exceeded): the owner approves a card and 1Password on the owner Mac reads the same agent vault. Never set it on your own after a failure, in a loop or in an automation; it cannot be combined with refresh. Pass useEmergencyReserve:true only when the owner explicitly asks for an urgent command after account-reserve-protected: it may use the last daily service-account calls that are kept for manual emergencies, and is refused in sessions started by an automation. Key values are removed from the returned output; never print, save or commit them.', parameters: z.object({argv: z.array(z.string()).min(1).max(200), keys: keysSchema, timeoutSeconds: z.number().int().min(1).max(600).default(120), profile: z.string().min(1).max(80).default('routine'), refresh: z.boolean().default(false), fallbackDesktop: z.boolean().default(false), useEmergencyReserve: z.boolean().default(false)}).strict(), execute: ({argv, keys, timeoutSeconds, profile, refresh, fallbackDesktop, useEmergencyReserve}, ctx) => toolOutcome(() => execAgentCommand(argv, keys, profile, timeoutSeconds, {refresh, fallbackDesktop, useEmergencyReserve}, ctx))});
     bb.agents.registerTool({ name: 'oxi_op_run', description: 'Run an owner-configured operation using current project secrets. Only a completion result is returned; command output and secret values are suppressed. Missing routing requires project setup; never fall back to Keychain, chat or shell password commands.', parameters: z.object({ operation: z.string().min(1), profile: profileParameter }).strict(), execute: ({operation, profile}, ctx) => toolOutcome(() => runConfigured(operation, profile, ctx)) });
     async function inspectVault(kind: 'inventory' | 'check' | 'verify', profile: string, registryTitle: string | undefined, ctx: OperationContext) {
         const configuredAccess = await accessFor(ctx.projectId, profile);
@@ -1024,14 +1046,14 @@ export default function plugin(bb: BbPluginApi) {
                     if (JSON.stringify(await accessFor(ctx.projectId,input.options.profile))!==JSON.stringify(configured))
                         throw new CodedError('routes-changed','Service profile changed');
                     const report=await host.call('serviceHealth',{...configured,route,budget},{hostId:route.hostId,signal:ctx.signal})
-                        .catch(error=>{throw errorCode(error)==='project-budget-exceeded'?error:new CodedError('health-unverified','Service check unavailable');});
+                        .catch(error=>{throw isBudgetRefusal(error)?error:new CodedError('health-unverified','Service check unavailable');});
                     return {exitCode:0,stdout:JSON.stringify({at:new Date().toISOString(),budget,...report})};
                 },
             }),
             diagnose:cliCommand({summary:'Inspect routing and machine availability without contacting 1Password',options:{profile:{type:'string',description:'Configured access profile',default:'default'}},async run(input,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await diagnose(ctx.projectId,input.options.profile,ctx.signal))};}}),
             automate:cliCommand({summary:'Approve issuing agent-reader and key-intake service accounts for project automation vaults',options:{notify:notifyOption,projects:{type:'string',description:'Comma-separated exact target BB project IDs',required:true},profile:{type:'string',description:'Existing owner desktop setup profile in this session project',required:true},host:{type:'string',description:'Default execution machine ID used for scope proofs',required:true},'session-hosts':{type:'string',description:'JSON object of allowed machine IDs to absolute op paths',required:true},'resume-only':{type:'boolean',description:'Only continue from tokens an earlier approval saved; never open a new approval',default:false},reissue:{type:'boolean',description:'Replace configured agent access with new accounts after one approval',default:false},'expires-in':{type:'string',description:'Optional account lifetime such as 90d; accounts never expire by default'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const hosts=parseJson(sessionHostsSchema, input.options['session-hosts'], '--session-hosts');const context={projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal};return interactiveCli(context,input.options.notify,()=>automate(input.options.projects.split(',').map(x=>x.trim()).filter(Boolean),input.options.profile,input.options.host,hosts,context,input.options['resume-only'],{reissue:input.options.reissue,expiresIn:input.options['expires-in']===undefined?undefined:parseInput(z.string().regex(/^[1-9][0-9]{0,3}[dhw]$/), input.options['expires-in'], '--expires-in')}));}}),
             keys:cliCommand({summary:'List agent key titles and field names for this project; never values',options:{profile:{type:'string',description:'Agent access profile',default:'routine'}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');return {exitCode:0,stdout:await listAgentKeys(input.options.profile,{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal})};}}),
-            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'},refresh:{type:'boolean',description:'Read the keys from 1Password again unless they were read within the cooldown',default:false},'no-cache':{type:'boolean',description:'Same as --refresh',default:false},'fallback-desktop':{type:'boolean',description:'Emergency manual access to the keys of an agent profile: the owner approves a card and 1Password on the owner Mac (Touch ID), without the service account. Not with --refresh or --no-cache',default:false}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const text=await execAgentCommand(argv,keys,input.options.profile,seconds,{refresh:input.options.refresh||input.options['no-cache'],fallbackDesktop:input.options['fallback-desktop']},{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal});if(text.startsWith('Cancelled'))return {exitCode:1,stdout:text};const result=JSON.parse(text);return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
+            exec:cliCommand({summary:'Run a command on this session machine with project agent keys; values are concealed in output',options:{argv:{type:'string',description:'JSON array: program and arguments',required:true},keys:{type:'string',description:'JSON object: VARIABLE to {item, field}',required:true},timeout:{type:'string',description:'Seconds, 1-600',default:'120'},profile:{type:'string',description:'Agent access profile',default:'routine'},refresh:{type:'boolean',description:'Read the keys from 1Password again unless they were read within the cooldown',default:false},'no-cache':{type:'boolean',description:'Same as --refresh',default:false},'fallback-desktop':{type:'boolean',description:'Emergency manual access to the keys of an agent profile: the owner approves a card and 1Password on the owner Mac (Touch ID), without the service account. Not with --refresh or --no-cache',default:false},'use-emergency-reserve':{type:'boolean',description:'Manual emergencies only: may use the last daily service-account calls that ordinary commands cannot. Refused in sessions started by an automation',default:false}},async run(input,ctx){if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');const argv=parseJson(z.array(z.string()).min(1).max(200), input.options.argv, '--argv');const keys=parseJson(keysSchema, input.options.keys, '--keys', ['item','field']);const seconds=parseInput(z.coerce.number().int().min(1).max(600), input.options.timeout, '--timeout');const text=await execAgentCommand(argv,keys,input.options.profile,seconds,{refresh:input.options.refresh||input.options['no-cache'],fallbackDesktop:input.options['fallback-desktop'],useEmergencyReserve:input.options['use-emergency-reserve']},{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal});if(text.startsWith('Cancelled'))return {exitCode:1,stdout:text};const result=JSON.parse(text);return {exitCode:result.exitCode===0?0:1,stdout:JSON.stringify(result)};}}),
             'cache-clear':cliCommand({summary:'Forget the agent keys of this project kept in memory, so the next command reads 1Password again',async run(_,ctx){if(!ctx.projectId)throw new Error('Run in a BB project');return {exitCode:0,stdout:JSON.stringify(await clearProjectCache(ctx.projectId))};}}),
             selftest:cliCommand({summary:'Prove agent keys of this session project end to end on listed machines with one synthetic key; never opens a form',options:{hosts:{type:'string',description:'Comma-separated machine IDs from the agent route',required:true}},async run(input,ctx){
                 if(!ctx.projectId)throw new Error('Run in a BB project');
