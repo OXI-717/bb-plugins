@@ -246,6 +246,22 @@ export class NativeQuota {
     return work;
   }
 
+  /** Drops the saved data of accounts that are no longer registered. */
+  retain(registered: () => Promise<ReadonlySet<string>>): Promise<void> {
+    const write = this.writeTail.then(async () => {
+      if (this.loadFailed) throw Error('Native quota storage unavailable.');
+      const accounts = await registered();
+      const known = (entry: {accountId:string}) => accounts.has(entry.accountId);
+      const {reports,failures,alerts} = this.state;
+      const next: State = {version:1,reports:reports.filter(known),failures:failures.filter(known),alerts:alerts.filter(known)};
+      if (next.reports.length === reports.length && next.failures.length === failures.length && next.alerts.length === alerts.length) return;
+      await this.options.storage?.save(next);
+      this.state = next;
+    });
+    this.writeTail = write.then(()=>{},()=>{});
+    return write;
+  }
+
   private record(target: NativeQuotaTarget, result: State['reports'][number] | NativeQuotaError) {
     const write = this.writeTail.then(async () => {
       const signal = this.lifetime.signal;
