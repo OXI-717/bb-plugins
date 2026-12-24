@@ -1,12 +1,12 @@
 import {rpcDiagnosticSchema} from './remote-evidence.js';
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import {automationInputSchema,automationStatusSchema} from './automation-contract.js';
+import {automationInputSchema,automationReplySchema,automationStatusSchema} from './automation-contract.js';
 import {guardEventSchema} from './event-journal.js';
 
 export const evidenceSchema=z.object({state:z.enum(['connected','disconnected','unknown']),assurance:z.enum(['verified_ipv4','system_ipv4','unverified','invalid']),source:z.enum(['incy','tailscale']).optional(),reason:z.string(),updatedAt:z.number().nullable(),probeAt:z.number().nullable(),failedProbeAt:z.number().int().nonnegative().optional()});
 export const hostContract = defineRpcContract({
-  automation: {input:automationInputSchema,output:automationStatusSchema},
+  automation: {input:automationInputSchema,output:automationReplySchema},
   // `timing` is optional: older host workers omit it and older servers strip it.
   readState: { input: z.null(), output: z.object({ state: z.enum(['connected','disconnected','unknown']),evidence:evidenceSchema.optional(),timing:z.object({executionMs:z.number().nonnegative().finite()}).optional() }) },
 });

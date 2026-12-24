@@ -86,7 +86,7 @@ export function GuardPage() {
     <section><h2>{t.overview}</h2>
       <dl className="vg-overview">
         <div><dt>{t.pool}</dt><dd>{!statusFresh?t.unknown:status?.pool.linked===true?`${t.linked} · ${t.verifiedPolicy}`:status?.pool.linked===false?t.notLinked:t.unavailable}</dd></div>
-        <div><dt>{t.automations}</dt><dd>{!statusFresh?t.unknown:status?.automations.busy?(status.automations.needsReconcile?t.coordinating:t.checking):!status?.coordinateAutomations&&!status?.automations.held&&!status?.automations.needsReconcile?t.notLinked:status?.automations.error||status?.automations.status?.activeRuns.length?t.partial:status?.automations.needsReconcile&&status?.coordinateAutomations?t.coordinating:!status?.coordinateAutomations?t.notLinked:!status.automations.status?t.unknown:status.automations.status.blocked?t.paused:t.available}</dd></div>
+        <div><dt>{t.automations}</dt><dd>{!statusFresh?t.unknown:status?.automations.needsReconcile&&status.automations.error?t.partial:status?.automations.busy?(status.automations.needsReconcile?t.coordinating:t.checking):!status?.coordinateAutomations&&!status?.automations.held&&!status?.automations.needsReconcile?t.notLinked:status?.automations.error||status?.automations.status?.activeRuns.length?t.partial:status?.automations.needsReconcile&&status?.coordinateAutomations?t.coordinating:!status?.coordinateAutomations?t.notLinked:!status.automations.status?t.unknown:status.automations.status.blocked?t.paused:t.available}</dd></div>
         <div><dt>{t.nativeState}</dt><dd>{!statusFresh?t.unknown:needsNativeRecovery?t.pendingRecovery:t.noNativeRecovery}</dd></div>
       </dl>
       <p className="vg-help">{t.hostBlockHelp}</p>
@@ -106,15 +106,15 @@ export function GuardPage() {
       {!status?.coordinateAutomations&&<p className="vg-help">{t.controllerOptional}</p>}
       {status?.coordinateAutomations&&<>
       {status.automations.busy&&<p className="vg-help" role="status">{t.coordinatingHelp}</p>}
-      {!!status.automations.retryAt&&<p className="vg-help">{t.retryAfter}: {eventTime(status.automations.retryAt,language)}</p>}
+      {!status.automations.busy&&!!status.automations.retryAt&&<p className="vg-help">{t.retryAfter}: {eventTime(status.automations.retryAt,language)}</p>}
       {status?.automations.status?.holds.map(hold=><p className="vg-help" key={hold.owner}>{hold.owner.startsWith('vpn-guard:')?t.guardHold:hold.owner==='emergency'?t.emergencyHold:t.manualHold}</p>)}
       {!!status?.automations.status?.legacyBlocked&&<p className="vg-help">{t.legacyPause}</p>}
-      {!!status?.automations.error&&<div className="vg-error" role="status">{t.partial}<details><summary>{t.errorDetails}</summary><pre className="vg-error-detail">{status.automations.error}</pre></details></div>}
+      {!!status?.automations.error&&<div className="vg-error" role="status">{t.partial}<p>{readableError(status.automations.error,language)}</p><details><summary>{t.errorDetails}</summary><pre className="vg-error-detail">{status.automations.error}</pre></details></div>}
       {!!status?.automations.status?.errors.length&&<details><summary>{t.errorDetails}</summary><pre className="vg-error-detail">{status.automations.status.errors.join("\n")}</pre></details>}
       {!!status?.automations.status?.activeRuns.length&&<details><summary>{t.activeRun}: {status.automations.status.activeRuns.length}</summary><pre className="vg-error-detail">{status.automations.status.activeRuns.join("\n")}</pre></details>}
       <div className="vg-actions">
-        <button disabled={!ready||automationActionBusy||status.automations.busy||!status.coordinateAutomations} onClick={()=>void automationChange('pause')}>{t.pauseAutomations}</button>
-        <button disabled={!ready||automationActionBusy||status.automations.busy||!status.coordinateAutomations||status.manualBlock||status.automations.held||status.hosts.some(h=>h.id===(status.automationHostId??status.serverHostId)&&h.selected&&(!isHostReady(h)||status.manualBlockHostIds.includes(h.id)))} onClick={()=>void automationChange('resume')}>{t.resumeAutomations}</button>
+        <button disabled={!ready||automationActionBusy||!status.coordinateAutomations} onClick={()=>void automationChange('pause')}>{t.pauseAutomations}</button>
+        <button disabled={!ready||automationActionBusy||(status.automations.busy&&status.automations.needsReconcile)||!status.coordinateAutomations||status.manualBlock||status.automations.held||status.hosts.some(h=>h.id===(status.automationHostId??status.serverHostId)&&h.selected&&(!isHostReady(h)||status.manualBlockHostIds.includes(h.id)))} onClick={()=>void automationChange('resume')}>{t.resumeAutomations}</button>
       </div>
       <p className="vg-help">{t.restoreAutomationsHelp}</p>
       {!!status?.automations.status?.pendingRestore.length&&<details><summary>{t.restoreInventory}</summary>{status.automations.status.pendingRestore.map(r=><p className="vg-help" key={r.projectId+':'+r.id}>{r.name}</p>)}</details>}

@@ -268,3 +268,55 @@ it('toggles only the chosen machine using a server-owned host ID',async()=>{
  fireEvent.click(slot.getByRole('button',{name:'Снять блок: Demo laptop'}));
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'setHostManualBlock',input:{hostId:'demo-laptop',blocked:false}}));
 });
+
+function failedRecovery(error:string,automations:Partial<ReturnType<typeof guardFixture>['automations']>={}) {
+ const status=guardFixture();status.coordinateAutomations=true;
+ Object.assign(status.automations,{needsReconcile:true,error,retryAt:Date.now()+20_000,...automations});
+ return status;
+}
+const refusedRecovery='Error: Automation controller refused the action. (action=resume, code=snapshot_changed)';
+
+it('keeps the reason of a failed recovery in view while the next attempt runs',async()=>{
+ const status=failedRecovery(refusedRecovery,{busy:true,retryAt:Date.now()-1_000});
+ const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>status}});
+ await slot.findByText('Расписания изменились во время восстановления. Следующая попытка возьмёт свежий список.');
+ // Once in the overview and once next to the reason.
+ expect(slot.getAllByText(/Блокировка или действие выполнены не полностью/)).toHaveLength(2);
+ expect(slot.queryByText('Применяется')).toBeNull();
+ expect(slot.queryByText(/Следующая попытка не раньше/)).toBeNull();
+});
+
+it('announces the next attempt only between attempts',async()=>{
+ const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>failedRecovery(refusedRecovery)}});
+ await slot.findByText(/Следующая попытка не раньше/);
+});
+
+it.each([
+ ['ru','Error: Automation controller timed out. (action=resume)','Контроллер не успел закончить за отведённое время. Следующая попытка начнётся автоматически.'],
+ ['ru','Error: Automation controller unavailable.','Контроллер не дал понятного ответа. Следующая попытка начнётся автоматически.'],
+ ['ru','Error: Automation controller refused the action. (action=resume, code=hold_active)','Действует другая пауза или блокировка. Снимите её, чтобы возобновить расписания.'],
+ ['en','Error: Automation controller refused the action. (action=hold, code=journal_invalid)','The pause journal on the controller machine is damaged and needs a manual review.'],
+ ['en','Error: Automation controller timed out. (action=status)','The controller did not finish in time. The next attempt starts automatically.'],
+ ['en','Error: Automation controller refused the action. (action=hold, code=future_code)','Action failed. Check the error details.'],
+])('explains a controller problem in %s: %s',async(language,error,explanation)=>{
+ localStorage.setItem('vpn-guard-language',language);
+ const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>failedRecovery(error)}});
+ await slot.findByText(explanation);
+ // The exact error stays available for diagnosis.
+ expect(slot.getByText(error)).toBeTruthy();
+});
+
+it.each([
+ ['applies a change',true,false],
+ ['only checks its state',false,true],
+])('keeps Pause available while the controller %s',async(_case,needsReconcile,resumeAvailable)=>{
+ const status=guardFixture();status.coordinateAutomations=true;
+ Object.assign(status.automations,{busy:true,needsReconcile});
+ const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>status,automationAction:()=>status}});
+ const pause=await slot.findByRole('button',{name:'Приостановить'}) as HTMLButtonElement;
+ await waitFor(()=>expect(pause.disabled).toBe(false));
+ // A recovery in progress needs no second one.
+ expect((slot.getByRole('button',{name:'Возобновить'}) as HTMLButtonElement).disabled).toBe(!resumeAvailable);
+ fireEvent.click(pause);
+ await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'automationAction',input:{action:'pause'}}));
+});
