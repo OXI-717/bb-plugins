@@ -5035,17 +5035,15 @@ describe("Account Pool plugin", () => {
     },
   );
 
-  it("finishes a successful in-flight fetch during graceful hub shutdown", async () => {
-    const gate = deferred();
+  it("lets the client repeat a request that has no response when the hub stops", async () => {
     const started = deferred();
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",
       options: {
-        fetch: async () => {
+        fetch: (_input, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
           started.resolve();
-          await gate.promise;
-          return Response.json({});
-        },
+        }),
       },
     });
     const request = fixture.host.harness.behavior.fetchHttp(
@@ -5064,9 +5062,10 @@ describe("Account Pool plugin", () => {
       );
       expect(status.accepting).toBe(false);
     });
-    gate.resolve();
     const response = await request;
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-bb-pool-error")).toBe("POOL_SHUTTING_DOWN");
+    expect(response.headers.get("retry-after")).toBe("1");
     await response.text();
     await fixture.service.done;
   });

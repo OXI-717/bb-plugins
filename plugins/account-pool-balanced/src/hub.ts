@@ -904,8 +904,12 @@ export class AccountPoolHub {
     // A provider may already have replaced the token. Its answer has to reach the disk first.
     const refreshes = [...this.refreshes.values()].map(flight => flight.result);
     if (refreshes.length === 0) return;
-    const timeout = setTimeout(() => this.refreshStop.abort(new Error("Account Pooler stopped.")), this.options.refreshStopMs);
-    await Promise.allSettled(refreshes);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    // A refresh can also be waiting for the Guard, which this signal does not interrupt.
+    const deadline = new Promise<void>(resolve => {
+      timeout = setTimeout(() => { this.refreshStop.abort(new Error("Account Pooler stopped.")); resolve(); }, this.options.refreshStopMs);
+    });
+    await Promise.race([Promise.allSettled(refreshes), deadline]);
     clearTimeout(timeout);
   }
 
@@ -2521,6 +2525,8 @@ export class AccountPoolHub {
                 accounts: this.options.accounts,
                 quotas: this.options.quotas,
                 fetch: async (input, init) => {
+                  // Do not spend the refresh token during a stop: the next version can do it in peace.
+                  if (!refreshStarted) this.stopped.signal.throwIfAborted();
                   refreshStarted = true;
                   const response = await this.accountFetch(account, route, beforeSend, 'never')(input, { ...init, signal: AbortSignal.any([this.refreshStop.signal, ...(init?.signal ? [init.signal] : [])]) });
                   refreshStatus = response.status;

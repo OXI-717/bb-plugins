@@ -11,7 +11,7 @@ import { AccountStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from ".
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
 
-async function pool(fetch: typeof globalThis.fetch, secret: AccountSecret = { kind: "api-key", apiKey: "synthetic" }) {
+async function pool(fetch: typeof globalThis.fetch, secret: AccountSecret = { kind: "api-key", apiKey: "synthetic" }, refreshStopMs?: number) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "live-update-"));
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir });
   cleanups.push(async () => { await host.harness.lifecycle.dispose(); await fs.rm(dir, { recursive: true, force: true }); });
@@ -23,7 +23,7 @@ async function pool(fetch: typeof globalThis.fetch, secret: AccountSecret = { ki
   const settings = accountPoolConfigSchema.parse({ vpnOnlyProviders: [] });
   const quotas = new QuotaStore(db, Date.now);
   const hub = createHub({ route: "/pool", accounts, quotas, affinity: new PoolAffinityStore(db), getSettings: () => settings,
-    hubTokens: { authenticate: async () => "host", list: async () => [] }, fetch });
+    hubTokens: { authenticate: async () => "host", list: async () => [] }, fetch, refreshStopMs });
   const internal = hub as unknown as { forward: Function; options: { adapters: Map<string, unknown> } };
   const send = () => internal.forward(new Request("http://localhost/v1/messages", { method: "POST", body: "{}" }),
     new TextEncoder().encode("{}"), internal.options.adapters.get("claude"), "host", "project") as Promise<Response>;
@@ -66,6 +66,8 @@ it("releases a request that still waits for the provider, so that the client can
   expect(sent).toHaveBeenCalledTimes(1);
 });
 
+const expired: AccountSecret = { kind: "oauth", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 };
+
 it("saves a refreshed login before the next version starts", async () => {
   let answer!: (response: Response) => void;
   const token = vi.fn();
@@ -73,7 +75,7 @@ it("saves a refreshed login before the next version starts", async () => {
     if (!String(input).includes("/token")) return Response.json({});
     token();
     return new Promise<Response>(resolve => { answer = resolve; });
-  }, { kind: "oauth", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 });
+  }, expired);
   const waiting = send();
   await vi.waitFor(() => expect(token).toHaveBeenCalledTimes(1));
   let stopped = false;
@@ -84,6 +86,31 @@ it("saves a refreshed login before the next version starts", async () => {
   await stopping;
   expect(await accounts.readSecret(account.id)).toMatchObject({ accessToken: "new-access", refreshToken: "new-refresh" });
   expect((await waiting).status).toBe(503);
+});
+
+it("does not wait longer than the limit for a login refresh that ignores the stop", async () => {
+  let token: AbortSignal | undefined;
+  const { hub, send } = await pool((_input, init) => { token = init!.signal!; return new Promise(() => {}); }, expired, 50);
+  void send();
+  await vi.waitFor(() => expect(token).toBeDefined());
+  await hub.stop();
+  expect(token!.aborted).toBe(true);
+});
+
+it("does not spend the login of an account after the stop", async () => {
+  const sent = vi.fn(async () => Response.json({}));
+  const { hub, send, accounts } = await pool(sent, expired);
+  let release!: () => void;
+  const read = accounts.readSecret.bind(accounts), gate = new Promise<void>(resolve => { release = resolve; });
+  const reading = vi.spyOn(accounts, "readSecret").mockImplementation(async id => { await gate; return read(id); });
+  const waiting = send();
+  await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+  const stopping = hub.stop();
+  release();
+  await stopping;
+  expect((await waiting).status).toBe(503);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(sent).not.toHaveBeenCalled();
 });
 
 const flights = (open: ReturnType<typeof processOpenResponses>, check: () => Promise<void> = async () => {}) => {
