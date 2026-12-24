@@ -1,6 +1,6 @@
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {afterEach,expect,it,vi} from 'vitest';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createAccountPoolPlugin} from './server.js';
@@ -20,10 +20,6 @@ async function fixture(){
   cleanups.push(async()=>{await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});});
   await createAccountPoolPlugin({fetch:vi.fn(async()=>Response.json({}))})(host.bb);
   const {runCli,callRpc}=host.harness.behavior;
-  const key=(await readFile(path.join(dataDir,'plugins','pool-test','secrets','accounts','management','operator.env'),'utf8')).trim().split('=')[1]!;
-  const unlock=async(scope:'manage'|'read')=>(await callRpc('management.unlock',{key,scope,ttlSeconds:60}) as {token:string}).token;
-  const admin=await unlock('manage');
-  const execute=(token:string,argv:string[])=>runCli(['management','execute','--request',JSON.stringify({token,argv})],context);
   const add=async(projectId:string,used:number)=>{
     const a=await callRpc('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-value-'+projectId},label:projectId,priority:100}) as {id:string};
     await callRpc('account.setProjects',{accountId:a.id,projects:{onlySelected:true,rules:[{projectId,role:'reserve'}]}});
@@ -33,9 +29,9 @@ async function fixture(){
   };
   const configure=async(id:string,accountId:string,p:string)=>{
     const entry={id,accountId,hostId:'host-one',enabled:true,projectIds:[p],callerIds:[id],catalogCallerIds:[id]};
-    expect((await execute(admin,['native','configure',JSON.stringify(entry)])).exitCode).toBe(0);
+    expect((await runCli(['native','configure',JSON.stringify(entry)])).exitCode).toBe(0);
   };
-  return {runCli,callRpc,unlock,execute,add,configure,get,admin};
+  return {runCli,callRpc,add,configure,get};
 }
 
 it('limits quotas, effective roles, mixed native executors and readiness IDs to the bound project',async()=>{
@@ -44,7 +40,7 @@ it('limits quotas, effective roles, mixed native executors and readiness IDs to 
   await f.configure('other-worker','foreign-native','other');
   await f.configure('other-shared','shared-native','other');
   await f.configure('own-worker','shared-native','alpha');
-  expect((await f.execute(f.admin,['native','mode','managed'])).exitCode).toBe(0);
+  expect((await f.runCli(['native','mode','managed'])).exitCode).toBe(0);
   for(const args of [status,[...status,'--project','alpha']]){
     const response=await f.runCli(args,context);
     expect(response.exitCode).toBe(0);
@@ -91,22 +87,23 @@ it('refuses missing, mismatched and forged scopes and unbound RPC input',async()
     await expect(f.callRpc(method,{projectId:'other'})).rejects.toThrow();
 });
 
-it('requires a current read grant for overview, foreign projects and exact legacy monitor shape',async()=>{
-  const f=await fixture();
-  const foreign=await f.add('other',.13);
-  const token=await f.unlock('read');
-  const all=[...status,'--all-projects'];
-  const overview=JSON.parse((await f.execute(token,all)).stdout);
-  expect(overview).toMatchObject({scope:'all',projectId:null,accounts:[{accountId:foreign}]});
-  const monitor=JSON.parse((await f.execute(token,['status','--read-only','--monitor','--json'])).stdout);
-  expect(Object.keys(monitor).sort()).toEqual(['accounts','httpInFlight','native','sampledAt','schemaVersion']);
-  expect(monitor.accounts[0].accountId).toBe(foreign);
-  expect(JSON.parse((await f.execute(token,[...status,'--project','other'])).stdout)).toMatchObject({scope:'project',projectId:'other',accounts:[{accountId:foreign}]});
-  expect((await f.execute(token,[...all,'--project','alpha'])).exitCode).toBe(1);
-  expect(await f.callRpc('management.call',{token,method:'status.readOnly',input:{projectId:'other'}})).toMatchObject({ok:true,result:{scope:'project',projectId:'other',accounts:[{accountId:foreign}]}});
-  expect(await f.callRpc('management.call',{token,method:'readiness.get',input:{projectId:'other'}})).toMatchObject({
-    ok:true,result:expect.arrayContaining([expect.objectContaining({scope:'project',projectId:'other',provider:'claude',accountIds:[foreign]})]),
-  });
-  await f.callRpc('management.lock',{token});
-  expect((await f.execute(token,all)).exitCode).toBe(1);
+it('preserves the monitor schema and explicit standalone overview without a grant', async () => {
+  const f = await fixture();
+  const foreign = await f.add('other', .13);
+  const all = [...status, '--all-projects'];
+  const overview = JSON.parse((await f.runCli(all)).stdout);
+  expect(overview).toMatchObject({ scope: 'all', projectId: null, accounts: [{ accountId: foreign }] });
+
+  const argv = ['status', '--read-only', '--monitor', '--json'];
+  const direct = await f.runCli(argv);
+  const legacy = await f.runCli(['management', 'execute', '--request', JSON.stringify({ token: 'obsolete', argv })]);
+  for (const result of [direct, legacy]) {
+    expect(result.exitCode).toBe(0);
+    const monitor = JSON.parse(result.stdout);
+    expect(Object.keys(monitor).sort()).toEqual(['accounts', 'httpInFlight', 'native', 'sampledAt', 'schemaVersion']);
+    expect(monitor).toMatchObject({ schemaVersion: 1, accounts: [{ accountId: foreign }] });
+  }
+  const foreignRequest = { token: 'obsolete', argv: [...status, '--project', 'other'] };
+  expect((await f.runCli(['management', 'execute', '--request', JSON.stringify(foreignRequest)], context)).exitCode).toBe(1);
+  expect((await f.runCli([...all, '--project', 'alpha'])).exitCode).toBe(1);
 });

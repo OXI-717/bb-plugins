@@ -106,9 +106,9 @@ outside a thread. If a long turn needs another request after its handle expires,
 fresh turn.
 
 **Who can manage it.** Only a BB client can connect, check or disconnect. The server refuses
-`remoteSubscription.set`, `remoteSubscription.refresh` and `remoteSubscription.clear` without
-a caller, from any plugin, and through `management.call` even with a manage grant. It cannot
-tell the settings page from another program that has client access to this BB. See
+`remoteSubscription.set`, `remoteSubscription.refresh` and `remoteSubscription.clear` unless
+BB identifies the caller as a client. Any program connected as a BB client can
+make the same calls as the settings page. See
 [management access](management-access.md).
 
 The pinned client below takes precedence. If any of its startup variables is set, or a

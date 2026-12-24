@@ -12,7 +12,6 @@ bb pool account add --provider codex --import
 bb pool account add --provider grok --login
 bb pool account login-poll --session <id> --provider grok
 printf '%s\n' "$ANTHROPIC_API_KEY" | bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]
-bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]
 bb pool account list [--json]
 bb pool account remove <id>
 bb pool account enable <id>
@@ -49,10 +48,8 @@ Codex image generation and editing use the same authenticated pool route.
 Tokens are never printed. `status` prunes tokens for unenrolled machines and
 shows token timestamps plus recently routed threads whose machines need a
 local Claude login before the pool can be disabled safely. Rotation keeps the
-prior token valid for ten minutes. Agents should pipe API keys to
-`--api-key-stdin`;
-`--api-key <key>` is an unsafe compatibility form that exposes the key in
-process arguments, shell history, and agent transcripts. Prefer `--import` for
+prior token valid for ten minutes. Pipe API keys to
+`--api-key-stdin`. Use `--import` for
 an existing Claude Code login. The CLI Codex import path reads
 `~/.codex/auth.json` on the bb server host. OAuth quota refreshes on add or
 enable and every five minutes while an account is idle. Use

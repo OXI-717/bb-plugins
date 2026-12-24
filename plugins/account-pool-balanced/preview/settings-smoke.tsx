@@ -29,7 +29,6 @@ if (scenario.startsWith("__canary_")) {
       "remoteSubscription.set": () => subscription = data["remoteSubscription.set"],
       "remoteSubscription.refresh": () => { throw new Error("Внешний пул не принял токен."); },
       "config.get": () => data["config.get"],
-      "update.status": () => data["update.status"],
       // The server reports the reserve in force, so a saved one shows on the next read.
       "native.accounts": () => reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
         accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))},

@@ -68,7 +68,6 @@ const HELP = [
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
   "  bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]  Unsafe: exposes the key in process arguments.",
   "  bb pool account list [--json]",
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
@@ -82,6 +81,8 @@ const HELP = [
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
   "  bb pool status --read-only [--project <id>] --json",
+  "  bb pool status --read-only --monitor --json",
+  "  bb pool status --read-only --all-projects --json",
   "  bb pool readiness --read-only [--project <id>] --json",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
@@ -435,7 +436,7 @@ export function registerPoolCli(
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]\nUnsafe compatibility form: bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -729,7 +730,7 @@ export function registerPoolCli(
             Number(apiKey !== undefined);
           if (sourceCount !== 1)
             throw new Error(
-              "Choose exactly one of --draft, --login, --import, --api-key-stdin, or --api-key <key>.",
+              "Choose exactly one of --draft, --login, --import, or --api-key-stdin.",
             );
           if (flags.values.get("provider") === "agy") {
             throw new Error("Use Antigravity login in the Pooler UI; local login/import and API keys are not supported.");

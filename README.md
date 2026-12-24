@@ -34,7 +34,7 @@ bb marketplace refresh oxi-public
 bb plugin update <plugin-id>
 ```
 
-> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). For safe pool upgrades on a BB host, see [scripts/UPGRADE-POOL.md](scripts/UPGRADE-POOL.md).
+> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). The update command above also works for a pool under load, see [Updating Pooler](plugins/account-pool-balanced/docs/updating.md).
 
 ---
 

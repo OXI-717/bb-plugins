@@ -291,7 +291,7 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
       cancel();
       // Still engaged: a launch that is already on its way gets a refused handle, not a local login.
       disposed = true;
-      relay.invalidate();
+      relay.close();
     },
   };
 }
