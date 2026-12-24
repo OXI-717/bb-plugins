@@ -556,8 +556,11 @@ export class NativeSessions {
       // An empty record switches the selection to its older rules, which ignore project
       // rules. Write down one default the other accounts already have, so their choice stays.
       if(executors.length&&Object.keys(this.state.accountRouting).length&&!Object.keys(accountRouting).length){
-        const kept=executors[0]!.accountId;
-        accountRouting[kept]={role:'primary',priority:Math.min(...executors.filter(e=>e.accountId===kept).map(e=>this.routing(e).priority))};
+        // The default depends on the host, a stored priority does not: take an account whose executors share one.
+        // If none does, the lowest keeps every choice; only a tie that had no choice can get one.
+        const priorities=(account:string)=>new Set(executors.filter(e=>e.accountId===account).map(e=>this.routing(e).priority));
+        const {accountId:kept}=executors.find(e=>priorities(e.accountId).size===1)??executors[0]!;
+        accountRouting[kept]={role:'primary',priority:Math.min(...priorities(kept))};
       }
       Object.assign(this.state,{executors,preferredExecutors,accountRouting});
       this.pruneSlots();

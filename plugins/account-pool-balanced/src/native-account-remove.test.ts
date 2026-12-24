@@ -153,6 +153,18 @@ describe('removing a native account',()=>{
     await target.restart();
     expect(await choices()).toEqual(['kept-one','wide-one']);
   });
+
+  it('does not settle an open choice on another machine',async()=>{
+    // kept-one is preferred on its host, kept-two is not: one stored priority cannot describe both.
+    const only=(executor:object,hostId:string)=>({...executor,callerIds:[hostId]});
+    const rival={...only(keptElsewhere,'host-two'),id:'rival-one',accountId:'account-rival'};
+    const target=await fixture(stateRecord({executors:[old,only(kept,'host-one'),only(keptElsewhere,'host-two'),rival],
+      preferredExecutors:{'host-one':'kept-one'},accountRouting:{'account-old':routing(1,'Old card')},accountConcurrency:{'account-old':16}}),undefined);
+    const choices=async()=>[await target.sessions.executorFor(caller),await target.sessions.executorFor({...caller,hostId:'host-two'})];
+    expect(await choices()).toEqual(['kept-one',null]);
+    await target.sessions.removeAccount('account-old');
+    expect(await choices()).toEqual(['kept-one',null]);
+  });
 });
 
 describe('quota data of a removed account',()=>{
