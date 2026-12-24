@@ -13,8 +13,10 @@ def active_rows(result):
 
 
 def linux_rows(result):
-    return [{k: row[k] for k in ('os', 'plugin')}
-            for row in result['matrix']['include'] if row['run']]
+    """List the packages CI runs. Pool has its own jobs outside the matrix."""
+    pool = [{'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'}] if result['pool'] else []
+    return pool + [{k: row[k] for k in ('os', 'plugin')}
+                   for row in result['matrix']['include'] if row['run']]
 
 
 class PlanTests(unittest.TestCase):
@@ -108,7 +110,7 @@ class PlanTests(unittest.TestCase):
             pdir = root / 'plugins' / plugin
             # Browser bundle entrypoints (TSX UI modules and browser preview shims):
             # traverse their full transitive runtime dependency graph.
-            queue = [f.resolve() for f in pdir.rglob('*') if f.is_file() and (
+            queue = [f.resolve() for f in pdir.rglob('*') if 'node_modules' not in f.parts and f.is_file() and (
                 (f.suffix == '.tsx' and not f.name.endswith('.test.tsx'))
                 or (f.relative_to(pdir).as_posix() == 'preview/sdk.ts')
             )]
@@ -326,10 +328,11 @@ class RequiredContextTests(unittest.TestCase):
                 result = plan(paths)
                 rows = result['matrix']['include']
                 self.assertTrue(result['check'])
-                self.assertEqual({(r['os'], r['plugin']) for r in rows}, required)
+                self.assertEqual({(r['os'], r['plugin']) for r in rows},
+                                 required - {('ubuntu-latest', 'account-pool-balanced')})
                 self.assertEqual({(r['os'], r['plugin']) for r in active_rows(result)}, active)
                 self.assertTrue(all(r['os'] == 'ubuntu-latest' for r in linux_rows(result)))
-                self.assertEqual(len(rows), 4)
+                self.assertEqual(len(rows), 3)
 
     def test_only_linux_runs_in_protected_matrix(self):
         full = plan([], full=True)
@@ -358,7 +361,7 @@ class RequiredContextTests(unittest.TestCase):
 
     def test_workflow_names_and_step_gates(self):
         workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('\n  check:\n')[1].split('\n  session-tree:')[0]
+        job = workflow.split('\n  check:\n')[1].split('\n  pool-build:')[0]
         self.assertIn('name: check (${{ matrix.os }}, ${{ matrix.plugin }})', job)
         self.assertIn("runs-on: ${{ matrix.run && matrix.os || 'ubuntu-latest' }}", job)
         self.assertNotIn('    if:', job.split('    strategy:')[0])
@@ -366,14 +369,43 @@ class RequiredContextTests(unittest.TestCase):
         for step in job.split('      - ')[1:]:
             self.assertIn('if: matrix.run', step)
 
+    def test_pool_context_reports_its_selected_jobs(self):
+        import subprocess
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  pool-check:\n')[1].split('\n  session-tree:')[0]
+        self.assertIn('    name: check (ubuntu-latest, account-pool-balanced)\n    if: always()\n'
+                      '    needs: [plan, pool-build, pool-tests]\n', job)
+        script = job.split('        run: |\n')[1]
+
+        def accepts(plan_result, build, tests):
+            return subprocess.run(['bash', '-ec', script], capture_output=True, timeout=10, env={
+                **os.environ, 'PLAN': plan_result, 'BUILD': build, 'TESTS': tests}).returncode == 0
+
+        self.assertTrue(accepts('success', 'true/success', 'true/success'))
+        self.assertTrue(accepts('success', 'true/success', 'false/skipped'))
+        self.assertTrue(accepts('success', 'false/skipped', 'false/skipped'))
+        for values in [('failure', '/skipped', '/skipped'), ('success', '/skipped', 'true/success'),
+                       ('success', 'true/skipped', 'true/success'), ('success', 'true/success', 'true/failure'),
+                       ('success', 'true/success', 'true/cancelled'), ('success', 'true/success', 'true/skipped')]:
+            with self.subTest(values=values):
+                self.assertFalse(accepts(*values))
+
+    def test_pool_shards_cover_the_whole_suite(self):
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  pool-tests:\n')[1].split('\n\n')[0]
+        shards = json.loads(re.search(r'shard: (\[.*\])', job)[1])
+        count = int(re.search(r'POOL_TEST_SHARD: \$\{\{ matrix.shard \}\}/(\d+)\n', job)[1])
+        self.assertEqual(shards, list(range(1, count + 1)))
+        self.assertIn('run: npm test -- --shard="$POOL_TEST_SHARD"', job)
+
 
 class ReleaseGateTests(unittest.TestCase):
     def test_linux_jobs_block_independently_of_mac(self):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in [
-            'plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script',
-            'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
-        outputs = dict(check='true', upgrade='true', op='true', archive='false',
+            'plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'pool-check', 'pool-build',
+            'pool-tests', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
+        outputs = dict(check='true', pool='true', pool_tests='true', upgrade='true', op='true', archive='false',
                        cursor='false', provider_icons='false', ui_smoke='[]')
         needs['plan']['outputs'] = outputs
         validate(needs)
@@ -391,7 +423,7 @@ class ReleaseGateTests(unittest.TestCase):
         for result in ('cancelled', 'failure'):
             with self.assertRaises(ValueError):
                 validate({**needs, 'ui-smoke': {'result': result}})
-        for name in ('check', 'upgrade-script', 'oxi-op'):
+        for name in ('check', 'pool-check', 'pool-build', 'pool-tests', 'upgrade-script', 'oxi-op'):
             for bad in ('skipped', 'failure', 'cancelled'):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
                     validate({**needs, name: {'result': bad}})
@@ -404,11 +436,12 @@ class ReleaseGateTests(unittest.TestCase):
     def test_selected_skips_fail_and_unselected_skips_pass(self):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in ['plan', 'public-hygiene', 'secrets', 'session-tree',
-                 'check', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
-        needs['plan']['outputs'] = dict(check='true', upgrade='true', archive='false', op='false', cursor='true',
+                 'check', 'pool-check', 'pool-build', 'pool-tests', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
+        needs['plan']['outputs'] = dict(check='true', pool='true', pool_tests='false', upgrade='true', archive='false', op='false', cursor='true',
                                         provider_icons='true', ui_smoke='["vpn-guard"]')
         needs['auto-archive']['result'] = 'skipped'
         needs['oxi-op']['result'] = 'skipped'
+        needs['pool-tests']['result'] = 'skipped'
         validate(needs)
         for name in ['plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script', 'cursor-gateway', 'provider-icons', 'ui-smoke']:
             with self.subTest(name=name):
@@ -502,7 +535,7 @@ class WorkflowContractTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         critical = (root / '.github/workflows/ci.yml').read_text()
         extended = (root / '.github/workflows/ci-extended.yml').read_text()
-        self.assertIn('run: npm test', critical)
+        self.assertIn('run: npm test\n', critical)
         self.assertNotIn('testNamePattern', critical)
         self.assertIn('run: npm test', extended)
         self.assertNotIn('  pull_request:', extended)
@@ -519,6 +552,32 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('steps.select.outputs.cursor', critical)
         self.assertIn('release-gate:\n    if: always()', critical)
         self.assertIn('session-tree, cursor-gateway, provider-icons, ui-smoke]', critical)
+
+    def test_slow_passes_run_at_night_and_not_on_pull_requests(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        nightly = (workflows / 'nightly.yml').read_text()
+        self.assertIn('  schedule:\n', nightly)
+        self.assertEqual(nightly.count('uses: ./.github/workflows/ci-extended.yml'), 2)
+        self.assertIn('ui_plugins: ${{ needs.plan.outputs.ui_smoke }}', nightly)
+        extended = (workflows / 'ci-extended.yml').read_text()
+        # Two calls from one workflow must not cancel each other.
+        self.assertIn("${{ inputs.ui_plugins && 'browser' || 'packages' }}\n", extended)
+        for path in ('nightly.yml', 'stand.yml'):
+            with self.subTest(path=path):
+                self.assertNotIn('pull_request', (workflows / path).read_text())
+
+    def test_text_edits_recheck_the_text_without_new_test_runs(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        critical = (workflows / 'ci.yml').read_text()
+        self.assertIn('    types: [opened, synchronize, reopened]\n', critical)
+        text = (workflows / 'pr-text.yml').read_text()
+        self.assertIn('    types: [edited]\n', text)
+        self.assertIn('\n  public-hygiene:\n', text)
+        command = 'python3 scripts/check_hygiene.py --pr-metadata "$GITHUB_EVENT_PATH"'
+        self.assertIn(command, text)
+        self.assertIn(command, critical)
+        # A new base widens the tested range, so old results do not count.
+        self.assertIn('        if: github.event.changes.base\n', text)
 
     def test_browser_call_does_not_duplicate_the_extended_suite(self):
         workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
@@ -583,7 +642,7 @@ class WorkflowContractTests(unittest.TestCase):
             with self.subTest(workflow=workflow_path):
                 self.assertEqual(workflow.count('node scripts/check-manifests.mjs'), 1)
                 self.assertEqual(workflow.count('node scripts/check-vpn-contract.mjs'), 1)
-                matrix = re.split(r'\n  (?:session-tree|upgrade-script):', workflow.split('\n  check:\n')[1], maxsplit=1)[0]
+                matrix = re.split(r'\n  (?:pool-build|upgrade-script):', workflow.split('\n  check:\n')[1], maxsplit=1)[0]
                 self.assertEqual(matrix.count('run: npx vitest run'), 1)
                 self.assertEqual(matrix.count('run: npm test'), 1)
                 hygiene = workflow.split('\n  public-hygiene:\n')[1].split('\n  check:')[0]
@@ -686,13 +745,13 @@ class CliTests(unittest.TestCase):
             self.assertTrue(result['upgrade_mac'])
             self.assertFalse(result['cursor'])
             self.assertEqual(len(active_rows(result)), 2)
-            self.assertEqual(len(result['matrix']['include']), 4)
+            self.assertEqual(len(result['matrix']['include']), 3)
             git('tag', 'account-pool-balanced/v0.0.1', base)
             git('tag', 'account-pool-balanced/v0.0.2')
             result = event('push', 'refs/tags/account-pool-balanced/v0.0.2')
             self.assertEqual(result['ui_smoke'], [])
             self.assertEqual(len(active_rows(result)), 2)
-            self.assertEqual(len(result['matrix']['include']), 4)
+            self.assertEqual(len(result['matrix']['include']), 3)
 
             main = 'refs/heads/main'
             main_push = event('push', main, base)

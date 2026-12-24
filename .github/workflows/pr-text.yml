@@ -1,0 +1,40 @@
+name: PR text
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-text-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The protected name: a bad title or description blocks the merge.
+  public-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require new checks after a base branch change
+        if: github.event.changes.base
+        run: |
+          echo "The base branch changed. Push a commit or reopen the pull request to run CI for the new range."
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check public paths and credentials
+        run: python3 scripts/check_hygiene.py
+      - name: Check PR title, body and commit messages
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/check_hygiene.py --pr-metadata "$GITHUB_EVENT_PATH" \
+            --git-range "${PR_BASE_SHA}..${PR_HEAD_SHA}"

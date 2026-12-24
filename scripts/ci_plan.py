@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release
+from ci_reuse import range_tested
+from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release, version_only
 
 PLUGINS = ['account-pool-balanced', 'automation-catalog', 'vpn-guard', 'oxi-projects',
            'model-connections', 'federation-pilot', 'pool-maintenance', 'oxi-browser']
@@ -161,14 +162,17 @@ def plan(paths, full=False, version_paths=()):
     if full:
         selected, mac = set(PLUGINS), set(PLUGINS)
         upgrade = upgrade_mac = op = archive = session_tree = provider_icons = True
+    pool = 'account-pool-balanced' in selected
+    # Pool has its own Linux jobs, which include its protected context.
     # Only Linux runs in CI. Keep the two legacy Mac context names as
     # inactive rows until branch protection no longer requires them.
     matrix = [{'os': 'ubuntu-latest', 'plugin': plugin, 'run': plugin in selected}
-              for plugin in PLUGINS if plugin in selected or plugin in REQUIRED_CHECK_PLUGINS]
+              for plugin in PLUGINS if plugin != 'account-pool-balanced'
+              and (plugin in selected or plugin in REQUIRED_CHECK_PLUGINS)]
     matrix.extend({'os': 'macos-latest', 'plugin': plugin, 'run': False}
                   for plugin in PLUGINS if plugin in REQUIRED_CHECK_PLUGINS)
     mac_matrix = [{'os': 'macos-latest', 'plugin': plugin} for plugin in PLUGINS if plugin in mac]
-    return {'matrix': {'include': matrix}, 'check': bool(matrix),
+    return {'matrix': {'include': matrix}, 'check': bool(matrix), 'pool': pool, 'pool_tests': pool,
             'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
             'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'op_mac': op,
             'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
@@ -227,6 +231,12 @@ def full_plan_with_ui():
 
 
 def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
+    if event == 'push':
+        # A merge keeps the content that its pull request has tested. A tag
+        # needs that proof for every commit since the previous release.
+        base = push_before if ref == 'refs/heads/main' else tag_baseline(ref, head)
+        if range_tested(base, head):
+            return plan([])
     result = range_plan(event, ref, head, pr_base, push_before, dispatch_full)
     if event == 'push' and ref == 'refs/heads/main':
         result['ui_smoke'] = SMOKE_PLUGINS
@@ -263,6 +273,8 @@ def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
     result = plan(paths, full=full, version_paths=versions)
     # Cursor only depends on the gateway inputs and unverified metadata.
     result['cursor'] = cursor_required(paths, versions)
+    # The same code has passed on main. Its types and build are still checked.
+    result['pool_tests'] = result['pool'] and not version_only(paths, versions)
     return result
 
 
