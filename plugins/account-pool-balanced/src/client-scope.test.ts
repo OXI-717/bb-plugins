@@ -2799,6 +2799,33 @@ it('answers a failed compression with 503 for the reader that needs it and keeps
   expect(f.send).toHaveBeenCalledTimes(1);
 });
 
+it.each(['gzip', 'gzip, identity;q=0'])('stops during compression at once: %j gets a 503 to repeat, a delivered catalog stays whole', async offer => {
+  const f = await catalogFixture();
+  f.send.mockImplementation(async () => new Response(largeCatalog, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}));
+  const delivered = await f.hub.handle(new Request('https://pool.example/v1/models?client_version=1',
+    {headers: {authorization: 'Bearer ' + f.token, 'accept-encoding': offer}}), 'codex');
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const compress = vi.spyOn(CodexModels.prototype as unknown as {compress(value: unknown, body: Uint8Array, release: () => void): Promise<Uint8Array>}, 'compress')
+    .mockImplementation(async (_value, body, release) => { await held; release(); return new Uint8Array(gzipSync(body)); });
+  const joined = vi.spyOn(CodexModels.prototype, 'read');
+  const waiting = [negotiated(f, {'accept-encoding': offer}, '2'), negotiated(f, {'accept-encoding': offer}, '2')];
+  try {
+    await vi.waitFor(() => expect([joined.mock.calls.length, compress.mock.calls.length > 0]).toEqual([2, true]));
+    const began = performance.now();
+    await f.hub.stop();
+    expect(performance.now() - began).toBeLessThan(500);
+  } finally { finish(); }
+  for (const read of await Promise.all(waiting)) {
+    expect(read).toMatchObject({status: 503, coding: null, code: 'POOL_SHUTTING_DOWN'});
+    expect(read.headers.get('retry-after')).toBe('1');
+    expect(read.text).not.toContain('instruction');
+  }
+  expect(delivered.headers.get('content-encoding')).toBe('gzip');
+  expect(gunzipSync(Buffer.from(await delivered.arrayBuffer())).toString()).toBe(largeCatalog);
+  expect(f.hub.inFlightCount()).toBe(0);
+});
+
 it('serves every reader of one no-store download in a form it accepts', async () => {
   const f = await catalogFixture();
   const hold = pendingCatalog();
