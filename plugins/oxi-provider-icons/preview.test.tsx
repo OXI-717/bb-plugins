@@ -8,6 +8,7 @@ vi.mock("@get-bb/plugin-sdk/app", async () => await import("./preview/sdk.js"));
 
 const REGISTERED_IDS = [
   "acp-agy",
+  "acp-oxi-google-ultra",
   "acp-opencode-kimi",
   "acp-oxi-cursor",
   "acp-oxi-devin-pool",
@@ -20,7 +21,7 @@ const BUILTIN_IDS = ["codex", "claude-code", "acp-cursor"];
 const UNKNOWN_IDS = ["acp-demo-unknown"];
 
 describe("preview page: live-DOM model-picker replica", () => {
-  it("renders the drawer with the host markup and eleven provider tabs", async () => {
+  it("renders the drawer with the host markup and twelve provider tabs", async () => {
     const root = document.createElement("div");
     root.id = "root";
     document.body.append(root);
@@ -64,7 +65,7 @@ describe("preview page: live-DOM model-picker replica", () => {
     }
 
     const buttons = drawer?.querySelectorAll("button[data-provider-id]");
-    expect(buttons?.length).toBe(11);
+    expect(buttons?.length).toBe(12);
     for (const id of [...REGISTERED_IDS, ...BUILTIN_IDS, ...UNKNOWN_IDS]) {
       expect(
         drawer?.querySelector(`button[data-provider-id="${id}"]`),
@@ -94,7 +95,7 @@ describe("preview page: live-DOM model-picker replica", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     const wraps = document.querySelectorAll('[data-fixture="icon-wrap"]');
-    expect(wraps.length).toBe(11);
+    expect(wraps.length).toBe(12);
     for (const wrap of wraps) {
       for (const cls of [
         "inline-flex",
@@ -151,11 +152,11 @@ describe("preview page: live-DOM model-picker replica", () => {
         counts.unknown += 1;
       }
     }
-    expect(counts).toEqual({ registered: 7, builtin: 3, unknown: 1 });
+    expect(counts).toEqual({ registered: 8, builtin: 3, unknown: 1 });
 
     // Usage header mirrors the same provider set through size-6 wrappers.
     const usageWraps = document.querySelectorAll('[data-fixture="usage-wrap"]');
-    expect(usageWraps.length).toBe(11);
+    expect(usageWraps.length).toBe(12);
     for (const wrap of usageWraps) {
       expect(wrap.className).toContain("size-6");
       expect(wrap.className).toContain("min-w-max");
