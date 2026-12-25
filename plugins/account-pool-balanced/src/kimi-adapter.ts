@@ -1,13 +1,71 @@
+import type { AccountQuota, LimitWindow } from "./contracts.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
 import { kimiQuotaFromUsages } from "./kimi-usage.js";
-import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
+import {
+  isQuotaRejection,
+  MONTHLY_WINDOW_MINUTES,
+  quotaFromHeaders,
+} from "./quota.js";
 import { parseRequestBody } from "./request-body.js";
 
 export const KIMI_MOUNT_PREFIX = "kimi/";
 
 const USAGE_REQUEST_TIMEOUT_MS = 10_000;
+const KIMI_MONTHLY_LIMIT_MESSAGE = /monthly usage limit|billing cycle/iu;
+
+function kimiMonthlyQuotaRejection(
+  accountId: string,
+  status: number,
+  body: Uint8Array,
+  previous: AccountQuota,
+  now: number,
+): AccountQuota | null {
+  if (status !== 429 || body.byteLength === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const error = (parsed as { error?: unknown }).error;
+  if (error === null || typeof error !== "object" || Array.isArray(error)) {
+    return null;
+  }
+  const { type, message } = error as { type?: unknown; message?: unknown };
+  if (
+    type !== "exceeded_current_quota_error" ||
+    typeof message !== "string" ||
+    !KIMI_MONTHLY_LIMIT_MESSAGE.test(message)
+  ) {
+    return null;
+  }
+  const monthlyWindow: LimitWindow = {
+    slot: "secondary",
+    windowMinutes: MONTHLY_WINDOW_MINUTES,
+    utilization: 1,
+    resetAt: null,
+    status: "rejected",
+    observedAt: now,
+    source: "header",
+  };
+  return {
+    ...previous,
+    accountId,
+    limitWindows: [
+      ...previous.limitWindows.filter(
+        (window) => window.windowMinutes !== MONTHLY_WINDOW_MINUTES,
+      ),
+      monthlyWindow,
+    ],
+    observedAt: now,
+    providerBudgetEvidence: undefined,
+  };
+}
 
 const ALLOWED_REQUEST_HEADERS = new Set([
   "accept",
@@ -55,6 +113,9 @@ export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapt
     },
     quotaFromHeaders,
     isQuotaRejection,
+    quotaRejectionFromBody(accountId, status, _headers, body, previous, now) {
+      return kimiMonthlyQuotaRejection(accountId, status, body, previous, now);
+    },
     async refreshSecret(context) {
       return { secret: context.secret, refreshed: false };
     },
@@ -82,7 +143,10 @@ export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapt
         context.quotas.get(context.account.id),
         context.now(),
       );
-      if (quota !== null) context.quotas.put(quota);
+      if (quota !== null) {
+        context.quotas.put(quota);
+        return "observed";
+      }
     },
     errorResponse(status, message, headers, request) {
       return poolErrorResponse("kimi", status, message, headers, request);

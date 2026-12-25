@@ -138,6 +138,14 @@ export interface ProviderAdapter {
     now: number,
   ): AccountQuota;
   isQuotaRejection(headers: Headers): boolean;
+  quotaRejectionFromBody?(
+    accountId: string,
+    status: number,
+    headers: Headers,
+    body: Uint8Array,
+    previous: AccountQuota,
+    now: number,
+  ): AccountQuota | null;
   refreshSecret(
     context: AdapterSecretContext,
   ): Promise<{ secret: AccountSecret; refreshed: boolean }>;

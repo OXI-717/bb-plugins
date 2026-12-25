@@ -125,4 +125,71 @@ describe("compact Account Pooler usage inventory", () => {
     await expect(fetch({ resourceId: exhausted.id, refresh: true })).rejects.toThrow("Usage resource no longer exists.");
     expect(hub.refreshUsage).toHaveBeenCalledWith(exhausted.id, true, true);
   });
+
+  it("reports Kimi monthly limit alongside 5h and weekly windows like OpenCode Go", async () => {
+    const now = Date.parse("2026-09-17T08:00:00.000Z");
+    const kimi = {
+      id: "kimi-one",
+      provider: "kimi",
+      label: "kimi-one",
+      email: null,
+      subscriptionType: null,
+      rateLimitTier: null,
+      accountUuid: null,
+      enabled: true,
+      eligible: false,
+      status: "exhausted",
+      error: null,
+      fiveHourUtilization: 0.1,
+      fiveHourResetAt: now + 3_600_000,
+      sevenDayUtilization: 0.25,
+      sevenDayResetAt: now + 86_400_000,
+      limitWindows: [
+        {
+          slot: "primary",
+          windowMinutes: 300,
+          utilization: 0.1,
+          resetAt: now + 3_600_000,
+          status: null,
+          observedAt: now,
+          source: "usage",
+        },
+        {
+          slot: "secondary",
+          windowMinutes: 43_200,
+          utilization: 1,
+          resetAt: null,
+          status: "rejected",
+          observedAt: now,
+          source: "header",
+        },
+      ],
+      familyWeekly: {},
+      observedAt: now,
+    };
+    const hub = {
+      status: vi.fn(async () => ({ accounts: [kimi] })),
+      assertUsageAllowed: vi.fn(async () => {}),
+      refreshUsage: vi.fn(async () => {}),
+    };
+    const register = vi.fn();
+    registerUsageSource(
+      { rpc: { register } } as unknown as Parameters<typeof registerUsageSource>[0],
+      hub as unknown as Parameters<typeof registerUsageSource>[1],
+      false,
+    );
+    const handlers = register.mock.calls[0]![1] as {
+      [usageFetchMethod]: (input: { resourceId: string; refresh: boolean }) => Promise<UsageMeasurement>;
+    };
+    await expect(handlers[usageFetchMethod]({ resourceId: kimi.id, refresh: false })).resolves.toMatchObject({
+      usage: {
+        status: "ok",
+        windows: [
+          { id: "primary", kind: "five-hour", label: "Five-hour limit", usedPercent: 10 },
+          { id: "secondary", kind: "custom", label: "Monthly limit", usedPercent: 100, resetsAt: null },
+          { id: "weekly", kind: "weekly", label: "Weekly limit", usedPercent: 25 },
+        ],
+      },
+    });
+  });
 });
