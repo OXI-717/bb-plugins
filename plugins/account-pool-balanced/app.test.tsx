@@ -1637,6 +1637,20 @@ describe("Account Pool settings", () => {
     );
   });
 
+  it("keeps cross-exit failover off by default and reflects the saved setting", async () => {
+    const slot = render([account()], {
+      "config.set": (patch: Partial<AccountPoolConfig>) => config(patch),
+    });
+    const toggle = await slot.findByRole("switch", { name: "Переход между выходами" });
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({
+      method: "config.set", input: { pinnedFailover: true },
+    }));
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  });
+
   it("switches balanced routing and saves drain hours and rest days", async () => {
     const slot = render([account()], {
       "config.set": () => config({ routingStrategy: "balanced" }),

@@ -17,6 +17,15 @@ export async function checks(page, {name, expect}, check) {
       style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent';
   }), 'missing plugin styles');
 
+  if (name === 'routing') {
+    const toggle = page.getByRole('switch', {name: expect, exact: true});
+    await visible(toggle);
+    check(await toggle.getAttribute('aria-checked') === 'false', 'cross-exit failover enabled by default');
+    await toggle.click();
+    await visible(page.getByRole('switch', {name: expect, checked: true}));
+    await toggle.evaluate(el => el.scrollIntoView({block: 'center'}));
+    return;
+  }
   if (name === 'empty') {
     await visible(page.getByRole('heading', {name: expect}));
     const add = page.getByRole('button', {name: 'Войти в Claude', exact: true});

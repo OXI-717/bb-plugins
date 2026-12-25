@@ -1139,11 +1139,13 @@ function DialogFrame({
 }
 
 function ConfigFieldRow({
+  compact = false,
   label,
   description,
   error,
   children,
 }: {
+  compact?: boolean;
   label: string;
   description: string;
   error: string | null;
@@ -1157,7 +1159,7 @@ function ConfigFieldRow({
           {description}
         </div>
       </div>
-      <div className="w-80 max-w-[50%] shrink-0">
+      <div className={compact ? "shrink-0" : "w-80 max-w-[50%] shrink-0"}>
         {children}
         {error === null ? null : (
           <p className="mt-1 text-xs text-destructive-text" role="alert">
@@ -2084,6 +2086,7 @@ function AccountPoolSettings() {
         </div>
         <div className="divide-y divide-border border-t border-border">
           <ConfigFieldRow
+            compact
             label="Балансировка"
             description="Учитывает загрузку и остаток квоты доступных аккаунтов. При выключенной балансировке Pooler выбирает по приоритету."
             error={null}
@@ -2097,6 +2100,19 @@ function AccountPoolSettings() {
                   routingStrategy: enabled ? "balanced" : "sequential",
                 })
               }
+            />
+          </ConfigFieldRow>
+          <ConfigFieldRow
+            compact
+            label="Переход между выходами"
+            description="По умолчанию при исчерпании квоты тред может перейти только на аккаунт с тем же сетевым выходом. Если включить, Pooler временно выберет доступный аккаунт проекта с его собственным выходом. После сброса квоты тред вернётся на исходный аккаунт. Ручной выбор сохраняется всегда."
+            error={null}
+          >
+            <Switch
+              checked={config?.pinnedFailover === true}
+              disabled={config === null || pending !== null}
+              aria-label="Переход между выходами"
+              onCheckedChange={(enabled) => void saveRouting({ pinnedFailover: enabled })}
             />
           </ConfigFieldRow>
           <div className="py-2.5">

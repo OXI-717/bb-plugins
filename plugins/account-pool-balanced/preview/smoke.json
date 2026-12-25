@@ -7,6 +7,7 @@
   "lang": "ru",
   "screens": [
     {"width": 390, "height": 844, "touch": true},
+    {"width": 1280, "height": 900, "touch": false},
     {"width": 1440, "height": 900, "touch": false}
   ],
   "themes": ["light", "dark"],
@@ -15,6 +16,7 @@
     {"name": "__canary_overflow", "failure": "overflow"}
   ],
   "scenarios": [
+    {"name": "routing", "expect": "Переход между выходами"},
     {"name": "fresh", "expect": "Замер · 14:59"},
     {"name": "stale", "expect": "Замер устарел · 14:54"},
     {"name": "never", "expect": "Ждём первый замер квоты"},
