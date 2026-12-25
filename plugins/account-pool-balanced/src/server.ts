@@ -303,7 +303,8 @@ export function createAccountPoolPlugin(
       let direct:(()=>void)|undefined;
       if(currentSettings.vpnGuardEnabled){
         if(budget?.renews)direct=await nativeDirectHosts.renew(hostId,generation,budget);
-        if(!direct)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+        if(direct&&budget)budget.direct=true;
+        else await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
       }
       budget?.check();
       if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');

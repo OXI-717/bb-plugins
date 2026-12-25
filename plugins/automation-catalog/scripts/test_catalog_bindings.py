@@ -147,6 +147,19 @@ HELP = "example: {OLD}"
             with self.subTest(line=line):
                 self.assertEqual(self.uses(automation(env=env, **self.script(line + '\n', interpreter))), [])
 
+    def test_only_a_real_environment_read_makes_a_fallback_overridden(self):
+        for interpreter, line in (
+                ('python3', f'T = config.get("CORE", "{OLD}")'), ('python3', f"T = config.get('CORE') or '{OLD}'"),
+                ('python3', f'T = self.environ.get("CORE", "{OLD}")'), ('python3', f'T = env["CORE"] or "{OLD}"'),
+                ('node', f'const t = settings.env.CORE || "{OLD}"'), ('node', f"const t = map.get('CORE') ?? '{OLD}'")):
+            with self.subTest(line=line):
+                self.assertEqual(self.uses(automation(env={'CORE': LIVE}, **self.script(line + '\n', interpreter))),
+                                 [('script', 'script', 'address', OLD)])
+        for line in (f'T = environ.get("CORE", "{OLD}")', f'T = getenv("CORE", "{OLD}")',
+                     f'T = os.environ["CORE"] or "{OLD}"'):
+            with self.subTest(line=line):
+                self.assertEqual(self.uses(automation(env={'CORE': LIVE}, **self.script(line + '\n'))), [])
+
     def test_id_as_a_directory_label_outside_thread_storage_is_not_a_binding(self):
         self.assertEqual(self.uses(automation(env={'STATE': f'/data/monitor/{OLD}'})), [])
         self.assertEqual(self.uses(automation(env={'URL': f'https://bb.invalid/api/threads/{OLD}/messages'})),
@@ -279,6 +292,33 @@ class SourceBlipTests(ScanCase):
         bb.permanent, bb.fail = [], set()
         self.assertEqual(self.scan(bb, first)['parts']['roles']['records'], [])
 
+    def test_unverified_thread_keeps_its_finding_after_moving_to_another_field(self):
+        bb = FakeBB(automation(workingDirectory=f'/data/thread-storage/{OLD}/x'), automation('auto_other'))
+        first = self.scan(bb)
+        removal = first['parts']['bindings']['records'][0]['removal']
+        del bb.threads[OLD]
+        bb.fail = {'thread show'}
+        for moved in (automation(env={'STATE': f'/data/thread-storage/{OLD}/x'}),
+                      automation('auto_other', env={'STATE': f'/data/thread-storage/{OLD}/x'})):
+            with self.subTest(automation=moved['automation']['id']):
+                bb.automations = [moved]
+                again = self.scan(bb, first)['parts']['bindings']
+                self.assertEqual(again['records'], [dict(
+                    automation=moved['automation']['id'], where='env', field='STATE', use='storage', thread=OLD,
+                    status='archived', removal=removal)])
+                self.assertTrue(again['complete'])
+        bb.automations = [automation(targetThreadId=OLD)]
+        record, = self.scan(bb, first)['parts']['bindings']['records']
+        self.assertEqual((record['use'], record['status'], 'removal' in record), ('address', 'archived', False))
+        # A source mention is not promoted to an address before the thread is verified.
+        mention = [dict(first['parts']['bindings']['records'][0], use='reference')]
+        weak = dict(first, parts=dict(bindings=dict(at=NOW, records=mention, complete=True)))
+        self.assertEqual([r['use'] for r in self.scan(bb, weak)['parts']['bindings']['records']], ['reference'])
+        # A thread without an earlier finding stays unknown, and a removed binding is gone.
+        self.assertEqual(self.scan(bb)['parts']['bindings']['records'], [])
+        bb.automations = [automation(targetThreadId=LIVE)]
+        self.assertEqual(self.scan(bb, first)['parts']['bindings']['records'], [])
+
     def test_unreadable_script_holds_only_its_own_records(self):
         bb = self.broken_state()
         first = self.scan(bb)
@@ -405,6 +445,14 @@ class AuditCycleTests(ScanCase):
             self.cycle()
             self.assertEqual(self.cards(), dict(address='blocked', reference='active'))
             self.assertEqual(self.published[-1]['runs'], [])
+
+    def test_moved_binding_of_an_unverified_thread_keeps_its_card_open(self):
+        self.cycle()
+        self.now += 3_600_000
+        del self.bb.threads[OLD]
+        self.bb.fail, self.bb.automations = {'thread show'}, [automation(env={'NEW_PLACE': OLD})]
+        self.assertEqual(self.cycle()['bindings']['status'], 'partial')
+        self.assertEqual((self.cards(), self.published[-1]['runs']), (dict(address='blocked'), []))
 
     def lose_cache(self):
         self.config.with_name('binding-cache.json').unlink()

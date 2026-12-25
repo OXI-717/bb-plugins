@@ -136,6 +136,7 @@ export function fixture(name: string) {
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
           ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
     ]
+    : name === "exit-fixed" ? [{...httpAccount(0, false), provider: "cursor"}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
   return {
@@ -167,7 +168,7 @@ export function fixture(name: string) {
         expectedExit: ["192.0.2.1"], assurance: "proxy-enforced"})),
       displayNames: {"example-exit:2": `example-exit-${"a".repeat(60)}`}} : {
       schema: 1, profiles: [exit("exit-one", "north"), exit("exit-two", "south")],
-      bindings: Object.fromEntries(accounts.map(({id}) => [id, {id: "exit-one", version: 1}])),
+      bindings: Object.fromEntries(accounts.filter(({provider}) => provider !== "cursor").map(({id}) => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),

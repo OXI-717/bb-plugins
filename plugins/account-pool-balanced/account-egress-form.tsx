@@ -11,6 +11,7 @@ export type EgressSnapshot=z.output<typeof egressDisplayStateSchema>;
 type Snapshot=z.output<typeof egressDisplayStateSchema>;
 type Hosts=Parameters<typeof machineNames>[1];
 
+const POOL_ROUTE='Текущий маршрут Pooler';
 type Ref={id:string;version:number}|null|undefined;
 /** The newest version of every profile a person may choose, plus the assigned one. */
 export function selectableProfiles(state:Snapshot|null,ref:Ref){
@@ -38,14 +39,20 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
  save:(ref:{id:string;version:number}|null)=>void;
 }){
  const ref=state?.bindings[accountId];
- const supported=provider==='claude'||provider==='codex';
  const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
  const latestProfiles = selectableProfiles(state, ref);
  const latestSelected = ref && latestProfiles.get(ref.id);
  const names = exitNames(state?.profiles ?? [], state?.displayNames);
+ // The server assigns an exit to these two providers only. The others see their route, not a control that never works.
+ if(provider!=='claude'&&provider!=='codex')return <section className="pool-settings-section" aria-label="Выходной профиль">
+   <div className="pool-settings-field"><span>Выходной профиль</span>
+     <span className="min-w-0 break-words">{state?ref&&names.get(`${ref.id}:${ref.version}`)||POOL_ROUTE:error?'Неизвестен':'Загрузка…'}</span></div>
+   <p className="pool-settings-help">Выбор выхода для этого провайдера пока не поддержан.</p>
+   {error&&<p role="alert">{error}</p>}
+ </section>;
  return <section className="pool-settings-section">
    <label className="pool-settings-field"><span>Выходной профиль</span>
-     <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль" disabled={!state||pending||!supported}
+     <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль" disabled={!state||pending}
        value={latestSelected?.id ?? ''} onChange={event=>{
          const {value} = event.currentTarget;
          if (value === '') {
@@ -55,7 +62,7 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
          const profile = latestProfiles.get(value);
          if (profile) save({id:profile.id,version:profile.version});
        }}>
-       <option value="">Текущий маршрут Pooler</option>
+       <option value="">{POOL_ROUTE}</option>
        {Array.from(latestProfiles.values(), profile=>
          <option key={profile.id} value={profile.id}>
            {names.get(`${profile.id}:${profile.version}`)}
@@ -63,8 +70,8 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
        )}
      </select>
    </label>
-   <p className="pool-settings-help">{supported?'Изменение применяется к новым разговорам. Начатые продолжают по прежнему маршруту.':'Для официального клиента этого провайдера поддержка транспорта ещё не подтверждена.'}</p>
-   {supported && selected && latestSelected && selected.version < latestSelected.version &&
+   <p className="pool-settings-help">Изменение применяется к новым разговорам. Начатые продолжают по прежнему маршруту.</p>
+   {selected && latestSelected && selected.version < latestSelected.version &&
      <Button size="sm" type="button" disabled={pending}
        onClick={()=>save({id:latestSelected.id,version:latestSelected.version})}>Применить актуальную конфигурацию</Button>}
    {selected?.transport==='http-connect'&&<p className="pool-settings-help">Прокси: {selected.endpoint}</p>}

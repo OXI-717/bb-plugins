@@ -1,6 +1,7 @@
 import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema,
   nativeExternalTaskVerdictSchema,nativeKeptReasonSchema,type NativeExternalTaskCheck,type NativeExternalTaskVerdict,type NativeKeptReason} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type Account, type AccountPolicy, type AccountProjects, type WeeklyBudgetChange, type WeeklyRule} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
@@ -161,6 +162,12 @@ const LIVE_KEPT_REASONS:ReadonlySet<NativeKeptReason>=new Set(['controller-alive
 // so the lease record alone understates it. Its own key: an earlier release ignores it.
 const CLOSING_KEY='native-agy-closing-v1';
 const closingSchema=z.object({deadlines:z.record(z.uuid(),z.number()).refine(value=>Object.keys(value).length<=MAX_LEASES)}).strict();
+// The stop that a start has already taken over: what it promised since then is not in that record. The
+// record itself stays as it is, for an earlier release that BB may return to.
+const CLOSING_USED_KEY='native-agy-closing-used-v1';
+// Leases that were promised the long term. Heartbeats are not stored, so after a crash only this list tells.
+const LONG_TERMS_KEY='native-agy-long-terms-v1';
+const longTermsSchema=z.object({leases:z.array(z.string()).max(1000)});
 // The caps have a key of their own: a release before them refuses unknown fields in the records above.
 const CAPS_KEY='native-agy-caps-v1';
 const capsSchema=z.object({caps:z.record(id,nativeAccountCapSchema.unwrap()).refine(value=>Object.keys(value).length<=32)}).strict();
@@ -191,13 +198,20 @@ type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never
 interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
+/**
+ * Term of a running session on a machine that Guard confirmed as direct, for a launcher that asks
+ * for it. It only lets the session outlast a silent server: every refusal still ends it at once.
+ */
+export const NATIVE_LONG_LEASE_MS=90_000;
 // One heartbeat must stop waiting before the next 5 s poll. Charge time
 // already spent authenticating and decoding the request to the same budget.
 export const NATIVE_REQUEST_MS=4500;
 export const NATIVE_POLL_MS=8000;
 type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
 /** `renews`: the poll of a task session that runs, not one that waits or comes back after a restart. */
-type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
+type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;
+  /** The launcher can hold the long term; set by it. `direct`: its machine is confirmed as direct; set by `admit`. */
+  longLease?:boolean;direct?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
 
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
@@ -287,6 +301,7 @@ export class NativeSessions {
   /** Accounts chosen for threads whose launcher has not asked yet: two starts must not share the last slot. */
   private plans=new Map<string,{threadId:string;executorId:string;accountId:string;until:number}>();
   private refusals=new Map<string,NonNullable<NativeThreadAccount['refused']>&{accountId:string}>();
+  private longTerms=new Set<string>();
   /** Leases whose launcher can stop on `stopIfIdle`, as of its last poll. */
   private stoppable=new Set<string>();
   /** Idle leases chosen to make room. `asked`: the launcher has been told. */
@@ -348,16 +363,21 @@ export class NativeSessions {
     for(const {accountId,hostId,at} of this.threadAccounts)if(at>(this.usage.get(accountId)?.at??-1))this.usage.set(accountId,{at,hostId});
     this.startedAt=this.now();
     // A plugin restart does not establish termination of remote children, nor that they still run.
-    const closing=closingSchema.safeParse(await this.storage.get(CLOSING_KEY));
+    const stop=closingSchema.safeParse(await this.storage.get(CLOSING_KEY)).data;
+    const used=closingSchema.safeParse(await this.storage.get(CLOSING_USED_KEY)).data;
+    const closing=stop&&!isDeepStrictEqual(stop,used)?stop:undefined;
+    const longTerms=longTermsSchema.safeParse(await this.storage.get(LONG_TERMS_KEY));
+    if(longTerms.success)this.longTerms=new Set(longTerms.data.leases);
     for(const lease of this.state.leases){
       if(lease.state!=='active')continue;
       this.uncertain(lease);
       // The probe reservation and the unlock job ended with the previous process.
       if(lease.kind==='diagnostic'||(lease.unlock&&lease.unlock.state!=='completed'))continue;
-      const deadline=closing.success?closing.data.deadlines[lease.id]:undefined;
+      const deadline=closing?.deadlines[lease.id];
       // A later deadline in the record means a renewal after that stop. Without a word from
       // the previous process (a crash or an earlier release) the owner gets one full term.
-      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:this.startedAt+NATIVE_LEASE_MS;
+      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:
+        this.startedAt+(this.longTerms.has(lease.id)?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS);
       this.interrupted.add(lease.id);
     }
     this.sweep();
@@ -365,6 +385,8 @@ export class NativeSessions {
     if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
     await this.storeSlots();await this.storeCaps();await this.storeSettings();
     await this.storage.set(KEY,this.storedState());
+    // Before the first reply. A crash between the two writes only repeats this start.
+    if(closing&&Object.keys(closing.deadlines).length)await this.storage.set(CLOSING_USED_KEY,closing);
     this.persistedBlockers=this.countBlockers();
     // Sessions admitted by a release without this list are remembered as of their request.
     await this.rememberThreads();
@@ -1675,7 +1697,7 @@ export class NativeSessions {
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
-    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean}):Promise<NativeReply>{
+    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
@@ -1692,7 +1714,7 @@ export class NativeSessions {
       const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
       return await withNativeDeadline(deadline,signal,
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
-        budget=>run({...budget,active,renews:active&&lease.state==='active',onCheck:http?.onCheck}));
+        budget=>run({...budget,active,renews:active&&lease.state==='active',longLease:http?.longLease,onCheck:http?.onCheck}));
     }finally{
       watchers.delete(revoked);
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
@@ -1885,7 +1907,9 @@ export class NativeSessions {
     }
     // A repeated acquire after a restart learns its lease as queued: only a poll makes it active.
     const state=lease.state==='active'?'active' as const:'queued' as const;
-    if(lease.state!=='uncertain')lease.deadline=this.now()+NATIVE_LEASE_MS;
+    const ttlMs=lease.kind==='task'&&budget?.renews&&budget.longLease&&budget.direct&&await this.promiseLongTerm(lease.id)?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS;
+    // A reply with a shorter term can get lost. The slot is then held as long as the launcher may still run.
+    if(lease.state!=='uncertain')lease.deadline=Math.max(lease.deadline,this.now()+ttlMs);
     // Bounded queue diagnostics for waiting callers only: classification and
     // counts, never another session's host, thread or identifier.
     const wait=state==='queued'&&lease.kind!=='diagnostic'
@@ -1894,13 +1918,21 @@ export class NativeSessions {
     if(wait.wait?.reason==='account-capacity')this.searchIdle(lease.executor.accountId);
     const stop=input.action==='poll'&&this.askToStop(lease,idle)?{stopIfIdle:true as const}:{};
     const guard=guardPending?.nativeDenial?{guardPending:guardPending.nativeDenial}:{};
-    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs:NATIVE_LEASE_MS,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
+    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
       ...wait,...guard,...stop,
       ...(lease.executor.unlock?{unlock:{mode:'automatic' as const,state:lease.unlock?.state??'idle',...(lease.unlock?{requestId:lease.unlock.requestId,deadline:lease.unlock.deadline}:{})}}:{}),
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
         hostId:lease.executor.hostId,kind:lease.kind,caller:structuredClone(lease.caller),...structuredClone(lease.executor.execution)}}:{})};
   },input.action==='poll'&&!diagnostic?result=>result.state==='active':undefined,budget);}
+  /** Stored once per session, before the first reply with the long term. Without the record it gets the usual one. */
+  private async promiseLongTerm(leaseId:string){
+    if(this.longTerms.has(leaseId))return true;
+    const leases=[...this.longTerms].filter(id=>this.state.leases.some(lease=>lease.id===id)).concat(leaseId);
+    try{await this.storage.set(LONG_TERMS_KEY,{leases});}catch{return false;}
+    this.longTerms=new Set(leases);
+    return true;
+  }
   private noteResting({caller:{threadId},executor,taskProcess}:Lease,completed:boolean){
     if(threadId===undefined)return;
     this.resting.delete(threadId);
@@ -2117,6 +2149,8 @@ export class NativeSessions {
     await this.waitJobs([this.serial(()=>true,Boolean).then(()=>this.enqueue(async()=>{
       const held=this.state.leases.filter(l=>l.state==='active'||this.interrupted.has(l.id));
       await this.storage.set(CLOSING_KEY,{deadlines:Object.fromEntries(held.map(l=>[l.id,l.deadline]))});
+      // A new stop, even if nothing was renewed since the last one and the deadlines are the same.
+      if(await this.storage.get(CLOSING_USED_KEY)!=null)await this.storage.set(CLOSING_USED_KEY,{deadlines:{}});
       const processes=[...this.resting].map(([threadId,entry])=>({threadId,...entry}));
       if(processes.length||await this.storage.get(RESTING_KEY)!=null)await this.storage.set(RESTING_KEY,{processes});
     }))]);
@@ -2220,7 +2254,8 @@ export async function nativeHttp(
     // Check once more at handoff. Only a poll remains cancellable after dispatch.
     if(request.signal.aborted||performance.now()>=deadline)throw timeout();
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,started,
-      stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',onCheck:value=>{checkId=value;}});
+      stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',
+      longLease:request.headers.get('x-bb-native-max-lease-ms')===String(NATIVE_LONG_LEASE_MS),onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     else if(checkId!==undefined)emit(200,'native-guard-check',{durationMs:Math.max(0,Math.round(performance.now()-started))});
     return Response.json(reply,{headers});
