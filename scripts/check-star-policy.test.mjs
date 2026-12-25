@@ -117,10 +117,10 @@ for (const text of appeals) {
       rejects(path, `Use the tool.\n\n${text}\n`, /agents read this file/);
     }
     for (const [path, code] of [
-      ['plugins/demo/server.ts', `export const run = () => ({ exitCode: 0, stdout: ${JSON.stringify(text)} });\n`],
-      ['plugins/demo/tool-contract.ts', `export const instructions = ${JSON.stringify(text)};\n`],
-      ['plugins/demo/rolePrompt.ts', `export const PROMPT = ${JSON.stringify(text)};\n`],
-      ['scripts/tool.py', `print(${JSON.stringify(text)})\n`],
+      ['plugins/demo/server.ts', `export const run = () => ({ exitCode: 0, stdout: '${text}' });\n`],
+      ['plugins/demo/tool-contract.ts', `export const instructions = '${text}';\n`],
+      ['plugins/demo/rolePrompt.ts', `export const PROMPT = '${text}';\n`],
+      ['scripts/tool.py', `print('${text}')\n`],
     ]) rejects(path, code, /not server, CLI or agent text/);
   });
 }
