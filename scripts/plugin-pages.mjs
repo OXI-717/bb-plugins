@@ -13,7 +13,7 @@ export const UNFINISHED_PAGES = ['oxi-projects'];
 const VISIBLE_RUSSIAN_TITLES = { 'oxi-projects': ['Задача проекта'] };
 
 /** Icon names in released interfaces that wait for the next version of the plugin. */
-const KNOWN_WRONG_ICONS = { 'vpn-guard': ['Shield'] };
+const KNOWN_WRONG_ICONS = {};
 
 const CYRILLIC = /[\u0400-\u04FF]/;
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'coverage', 'test', 'tests', 'preview', 'skills', 'docs']);
@@ -218,9 +218,9 @@ function iconFailures(dir, manifest, icons) {
 }
 
 /** Finds icon names in the interface that BB would replace with a lightning bolt. */
-function interfaceIconFailures(files, id, manifest, icons) {
+function interfaceIconFailures(files, id, manifest, icons, wrongIcons) {
   const failures = [];
-  const wrong = new Set(KNOWN_WRONG_ICONS[id]);
+  const wrong = new Set(wrongIcons[id]);
   const unused = new Set(wrong);
   const check = (file, start, end, pattern) => {
     // Only names written in place. A name that comes from data or a call is not checked.
@@ -281,7 +281,7 @@ function overviewFailures(text) {
 }
 
 /** Checks plugins/<id> for each ID. Every failure is one line that starts with the plugin ID. */
-export function checkPluginPages(root, ids, { icons, unfinished = UNFINISHED_PAGES }) {
+export function checkPluginPages(root, ids, { icons, unfinished = UNFINISHED_PAGES, wrongIcons = KNOWN_WRONG_ICONS }) {
   const failures = unfinished.filter((id) => !ids.includes(id))
     .map((id) => `${id}: UNFINISHED_PAGES in scripts/plugin-pages.mjs names an unknown plugin`);
   for (const id of ids) {
@@ -294,7 +294,7 @@ export function checkPluginPages(root, ids, { icons, unfinished = UNFINISHED_PAG
     // One failure is enough to keep an unfinished plugin, reading its code takes longer.
     if (!unfinished.includes(id) || !found.length) {
       const files = readSources(dir);
-      found.push(...labelFailures(files, id), ...interfaceIconFailures(files, id, manifest, icons));
+      found.push(...labelFailures(files, id), ...interfaceIconFailures(files, id, manifest, icons, wrongIcons));
     }
     if (!unfinished.includes(id)) failures.push(...found.map((failure) => `${id}: ${failure}`));
     else if (!found.length) failures.push(`${id}: the page follows all rules now, remove the plugin from UNFINISHED_PAGES in scripts/plugin-pages.mjs`);
