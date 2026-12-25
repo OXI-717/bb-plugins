@@ -1,14 +1,75 @@
 // @vitest-environment jsdom
 import {readFileSync,readdirSync} from 'node:fs';
 import {cleanup,fireEvent,waitFor} from '@testing-library/react';
-import {afterEach,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {loadPluginApp,renderSlot} from '@get-bb/plugin-sdk/testing/app';
 import {guardFixture} from './ui-fixture.js';
 import {configurationSchema,rpcContract} from './contract.js';
 import {copy} from './copy.js';
 
 const app=await loadPluginApp(()=>import('./app.js'));
-afterEach(()=>{cleanup();localStorage.clear();});
+// The panel follows the browser language; most expectations below are Russian.
+const browserLanguage=(language:string)=>vi.spyOn(navigator,'language','get').mockReturnValue(language);
+beforeEach(()=>{browserLanguage('ru-RU');});
+afterEach(()=>{cleanup();vi.restoreAllMocks();localStorage.clear();});
+
+describe('interface language',()=>{
+ const open=()=>renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>guardFixture()}});
+ const shown=(slot:ReturnType<typeof open>)=>({
+  lang:slot.getByRole('main').getAttribute('lang'),
+  pressed:['RU','EN'].filter(name=>slot.getByRole('button',{name}).getAttribute('aria-pressed')==='true'),
+  refresh:!!slot.queryByRole('button',{name:/^(Обновить статус|Обновляем…)$/}),
+ });
+ const russian={lang:'ru',pressed:['RU'],refresh:true},english={lang:'en',pressed:['EN'],refresh:false};
+
+ it.each([
+  ['ru-RU',russian],['ru',russian],['en-US',english],['de-DE',english],['rue',english],
+ ])('follows a %s browser and saves nothing',async(language,expected)=>{
+  browserLanguage(language);
+  const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(expected);
+  expect(localStorage.length).toBe(0);
+ });
+
+ it.each([['ru','de-DE',russian],['en','ru-RU',english]])('keeps %s saved by an older Guard in a %s browser',async(saved,language,expected)=>{
+  browserLanguage(language);localStorage.setItem('vpn-guard-language',saved);
+  const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(expected);
+ });
+
+ it.each([['RU','en-US',russian],['EN','ru-RU',english]])('keeps a manual %s choice after reopening in a %s browser',async(name,language,expected)=>{
+  browserLanguage(language);
+  const first=open();await first.findAllByText('Demo machine');
+  fireEvent.click(first.getByRole('button',{name}));
+  expect(shown(first)).toEqual(expected);
+  // The key is public to the other plugins, so its name is fixed here.
+  expect(localStorage.getItem('oxi-ui-language')).toBe(name.toLowerCase());
+  cleanup();
+  const second=open();await second.findAllByText('Demo machine');
+  expect(shown(second)).toEqual(expected);
+ });
+
+ it('prefers the common choice to the older Guard key',async()=>{
+  localStorage.setItem('vpn-guard-language','ru');localStorage.setItem('oxi-ui-language','en');
+  const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(english);
+ });
+
+ it('ignores an unknown saved value',async()=>{
+  localStorage.setItem('oxi-ui-language','de');
+  const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(russian);
+ });
+
+ it.each([['ru-RU',russian,'EN',english],['de-DE',english,'RU',russian]])('still opens and switches in a %s browser without storage',async(language,initial,name,next)=>{
+  browserLanguage(language);
+  vi.spyOn(window,'localStorage','get').mockImplementation(()=>{throw new DOMException('denied','SecurityError');});
+  const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(initial);
+  fireEvent.click(slot.getByRole('button',{name}));
+  expect(shown(slot)).toEqual(next);
+ });
+});
 
 it('shows manual refresh progress and gets fresh data after an existing read',async()=>{
  let finish!:(value:ReturnType<typeof guardFixture>)=>void;
@@ -172,7 +233,7 @@ it('labels historical stops without claiming they still wait and only navigates 
  expect(slot.rpcCalls.every(c=>c.method==='status')).toBe(true);
 });
 it('explains historical stops in English',async()=>{
- localStorage.setItem('vpn-guard-language','en');const status=guardFixture();status.stoppedThreadIds=['demo-thread-a'];
+ localStorage.setItem('oxi-ui-language','en');const status=guardFixture();status.stoppedThreadIds=['demo-thread-a'];
  const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>status}});
  await slot.findByText('Previously stopped by Guard');expect(slot.getByText(/not a count of threads currently blocked/)).toBeTruthy();
 });
@@ -301,7 +362,7 @@ it.each([
  ['en','Error: Automation controller timed out. (action=status)','The controller did not finish in time. The next attempt starts automatically.'],
  ['en','Error: Automation controller refused the action. (action=hold, code=future_code)','Action failed. Check the error details.'],
 ])('explains a controller problem in %s: %s',async(language,error,explanation)=>{
- localStorage.setItem('vpn-guard-language',language);
+ localStorage.setItem('oxi-ui-language',language);
  const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>failedRecovery(error)}});
  await slot.findByText(explanation);
  // The exact error stays available for diagnosis.
@@ -327,7 +388,7 @@ const starText={ru:'Звезда на GitHub',en:'Star on GitHub'};
 type StarState='loading'|'error'|'empty'|'normal';
 it.each((['ru','en'] as const).flatMap(language=>(['loading','error','empty','normal'] as StarState[]).map(state=>({language,state}))))(
  'ends the $language description with one quiet GitHub link: $state',async({language,state})=>{
-  localStorage.setItem('vpn-guard-language',language);
+  localStorage.setItem('oxi-ui-language',language);
   const status=()=>{
     if(state==='loading')return new Promise<ReturnType<typeof guardFixture>>(()=>{});
     if(state==='error')throw new Error('synthetic status unavailable');

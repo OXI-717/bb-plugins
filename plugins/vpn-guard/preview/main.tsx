@@ -1,10 +1,12 @@
 import {createRoot} from 'react-dom/client';
 import {GuardPage} from '../app.js';
 import {copy} from '../copy.js';
+import {readUiLanguage,saveUiLanguage} from '../ui-language.js';
 
 const params=new URLSearchParams(location.search);
-const language=params.get('lang')==='en'?'en':'ru';
-localStorage.setItem('vpn-guard-language',language);
+const requested=params.get('lang');
+if(requested==='ru'||requested==='en')saveUiLanguage(requested);
+const language=readUiLanguage();
 Object.assign(window,{previewCopy:copy[language]});
 document.documentElement.dataset.theme=params.get('theme')==='dark'?'dark':'light';
 const width=Number(params.get('pane'));
