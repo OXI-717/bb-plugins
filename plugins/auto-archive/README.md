@@ -44,11 +44,11 @@ The timestamp persists across reloads and upgrades. Preview reports
 `backlogRoots`: currently quiet roots older than the threshold whose entire
 live tree was already inactive before installation, including protected roots.
 
-Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep (or `null` with `plannedBranchesNote` if none has run yet).
+Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep that checked both roots and child branches (or `null` with `plannedBranchesNote` if none has run yet). A sweep without child branches and `prune` do not change that plan.
 
 ### Quiet child branches
 
-Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean or confirmed-missing workspace and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
+Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean workspace or one [confirmed missing](#missing-directories), and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
 
 Use `bb auto-archive run --dry-run --list-ids` to see every planned branch ID
 grouped by root and child. Regular previews report both counts even when the
@@ -246,12 +246,31 @@ The plugin uses `sdk.environments.status` on the environment's owning host.
 Any `workingTree.hasUncommittedChanges` (including untracked files) protects
 that thread and its ancestors. This also protects ordinary Git checkouts.
 Non-Git environments explicitly reported as non-worktrees need no Git guard.
-A directory confirmed absent by the owning host (`path_not_found`) does not
-protect the thread on its own; other protections (pin, permanent, keep list,
-hidden, queued/running work, recent activity, live descendants) still apply.
 Offline or unreachable hosts, permission errors, and any other unreadable or
-unknown workspace status protect the tree. No local
-filesystem or worktree deletion is performed.
+unknown workspace status protect the tree. The plugin itself deletes no
+workspace, but see below for what BB does after an archive.
+
+### Missing directories
+
+A removed directory and one on a disconnected disk look the same: the owning
+host answers `path_not_found`. A missing directory therefore keeps protecting
+its thread until real passes have found the same path on the same machine
+missing in an unbroken series that began at least one hour ago. With hourly
+passes this takes the second or third one. The count starts again when the
+directory is back, its status is unknown, the path or machine differs, or the
+last observation is more than three hours old. Previews apply the same rule but
+never start or advance the count, and neither do passes with `dryRun=true`.
+After confirmation only the workspace guard is lifted; pin, permanent, keep
+list, hidden, queued or running work, recent activity and live descendants still
+protect the thread.
+
+**Remaining risk:** a disk can stay disconnected for longer than that. The
+archived thread can be restored, but BB retires a managed worktree once no live
+thread uses it, by default five minutes after the archive, and removes its
+directory together with uncommitted and untracked files. If the disk returns
+before that removal, those files are lost; if it returns later, they stay on the
+disk but BB no longer tracks the worktree. Mark threads whose worktrees live on
+a removable disk as permanent, or commit their work before disconnecting it.
 
 Operations are serialized within the plugin. Before writes, before each
 archive entry point and after branch detachment, the plugin rechecks activity,

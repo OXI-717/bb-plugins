@@ -18,7 +18,7 @@ and preview detaching it and pruning quiet ancestors and side branches.
 This explicit command can include pre-install backlog; the hourly sweep cannot.
 
 Pinned, 📌-prefixed, permanent thread metadata, kept and dirty-workspace threads protect their ancestors.
-`status` counts pinned / pinPrefix / permanent / keepThreadIds independently from live thread list and metadata without probing events or workspaces; overlaps count in each reason, and `plannedBranches` / `plannedBranchesAt` come from the last completed sweep (`null` with a note if none has run yet).
+`status` counts pinned / pinPrefix / permanent / keepThreadIds independently from live thread list and metadata without probing events or workspaces; overlaps count in each reason, and `plannedBranches` / `plannedBranchesAt` come from the last completed sweep that also checked child branches (`null` with a note if none has run yet).
 Active children preserve the tree unless parent-only detachment is enabled.
 Lifecycle owner and hidden-source links cannot be cleared through the public
 API: a blocking dependency must be reported, never bypassed with database edits.

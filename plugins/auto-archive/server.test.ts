@@ -120,7 +120,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   const status = JSON.parse(result.stdout);
   expect(status.plannedBranches).toBeNull();
   expect(status.plannedBranchesAt).toBeNull();
-  expect(status.plannedBranchesNote).toMatch(/no completed sweep/i);
+  expect(status.plannedBranchesNote).toMatch(/no completed full sweep/i);
   expect(events).not.toHaveBeenCalled();
   expect(envStatus).not.toHaveBeenCalled();
   expect(status.exclusions).toEqual({
@@ -156,7 +156,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   expect(update).not.toHaveBeenCalled();
 });
 
-it("status reads plannedBranches and timestamp from last-sweep without probing 200 threads or environments", async () => {
+it("status reads plannedBranches and timestamp from the last full plan without probing 200 threads or environments", async () => {
   const liveRows = Array.from({ length: 200 }, (_, i) => ({
     id: `thr_live_${i}`,
     title: i < 3 ? `📌 pinned ${i}` : `thread ${i}`,
@@ -189,7 +189,8 @@ it("status reads plannedBranches and timestamp from last-sweep without probing 2
   const data = new Map<string, unknown>([
     ["installed-at", 123],
     ["permanent-migration-v1", true],
-    ["last-sweep", { at: lastAt, plannedBranches: { root: 4, child: 17 } }],
+    ["last-full-plan", { at: lastAt, plannedBranches: { root: 4, child: 17 } }],
+    ["last-sweep", { at: lastAt + 1, plannedBranches: { root: 4, child: 0 } }],
   ]);
   const list = vi.fn(async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
     allRows
@@ -440,6 +441,14 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
     running = service.mock.calls[1][1].start(controller.signal);
     await vi.advanceTimersByTimeAsync(0);
     expect(data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 1, child: 0 } });
+    // That pass did not look at children, so status keeps the last full plan and its time.
+    const reloaded = JSON.parse(
+      (await register.mock.calls[1][0].run(["status"], { signal: controller.signal })).stdout,
+    );
+    expect(reloaded).toMatchObject({
+      plannedBranches: { root: 1, child: 1 },
+      plannedBranchesAt: Date.parse("2026-01-20T22:30:00Z"),
+    });
 
     // Advance 15m to 23:00Z (next UTC hour): child sweep runs again!
     await vi.advanceTimersByTimeAsync(15 * 60_000);
@@ -447,7 +456,7 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
     expect(data.get("last-sweep")).toMatchObject({ at: at23, plannedBranches: { root: 1, child: 1 } });
     expect(data.get("last-child-sweep-hour")).toBe("2026-01-20T23");
 
-    // status reads plannedBranches and its timestamp from last-sweep without probing events.
+    // status reads plannedBranches and its timestamp from the last full plan without probing events.
     eventsList.mockClear();
     const statusOut = JSON.parse(
       (await register.mock.calls[1][0].run(["status"], { signal: controller.signal })).stdout,
@@ -482,6 +491,97 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
     await running;
     vi.useRealTimers();
   }
+});
+
+/** A root with an active branch and one child quiet for seven hours. */
+function sweepHost(initial: [string, unknown][] = [], settings: Record<string, unknown> = {}) {
+  const data = new Map<string, unknown>([["installed-at", 1], ["permanent-migration-v1", true], ...initial]);
+  const row = (id: string, parentThreadId: string | null, hoursAgo: number) => ({
+    id, parentThreadId, title: id, titleFallback: null, lifecycleOwnerThreadId: null, sourceThreadId: null,
+    archivedAt: null as number | null, deletedAt: null, visibility: "visible", pinnedAt: null,
+    latestAttentionAt: Date.now() - hoursAgo * 3_600_000, status: "idle",
+    queuedWork: "none", hasPendingInteraction: false, activity: {},
+  });
+  const rows = [row("root", null, 0), row("branch", "root", 0), row("leaf", "branch", 7), row("target", "root", 0)];
+  const archive = vi.fn(async ({ threadId }: { threadId: string }) => {
+    rows.find((r) => r.id === threadId)!.archivedAt = Date.now();
+  });
+  const service = vi.fn();
+  const register = vi.fn();
+  const bb = {
+    settings: { define: (defs: Record<string, { default: unknown }>) => ({
+      get: async () => ({ ...Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])), ...settings }),
+    }) },
+    storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => { data.set(k, v); } } },
+    background: { service }, cli: { register }, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    sdk: { threads: {
+      list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
+        rows.filter((r) => archived === undefined || archived === (r.archivedAt !== null)).slice(offset, offset + limit),
+      archive, events: { list: async () => [] },
+      experimental_listPluginMetadata: async () => ({ threads: [] }),
+    } },
+  } as unknown as BbPluginApi;
+  const cli = async (...args: string[]) =>
+    JSON.parse((await register.mock.calls.at(-1)![0].run(args, { signal: new AbortController().signal })).stdout);
+  /** Loads the plugin again and starts its background service. */
+  const start = async () => {
+    await plugin(bb);
+    const controller = new AbortController();
+    const running = service.mock.calls.at(-1)![1].start(controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    return async () => { controller.abort(); await running; };
+  };
+  return { bb, data, rows, archive, cli, start };
+}
+
+it("status reports no plan rather than zero children until a full pass has run", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-20T22:30:00Z"));
+  try {
+    // 0.2.12 left only last-sweep, which may come from a pass without children or from prune.
+    const h = sweepHost([
+      ["last-child-sweep-hour", "2026-01-20T22"],
+      ["last-sweep", { at: 5, plannedBranches: { root: 3, child: 0 } }],
+    ]);
+    const stop = await h.start();
+    expect(h.data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 0, child: 0 } });
+    expect(await h.cli("status")).toMatchObject({
+      plannedBranches: null, plannedBranchesAt: null, plannedBranchesNote: expect.stringMatching(/no completed full sweep/i),
+    });
+    expect((await h.cli("run", "--dry-run")).plannedBranches).toEqual({ root: 0, child: 1 });
+    expect(await h.cli("status")).toMatchObject({ plannedBranches: { root: 0, child: 1 }, plannedBranchesAt: Date.now() });
+    await stop();
+  } finally { vi.useRealTimers(); }
+});
+
+it("prune does not replace the sweep plan shown by status", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-20T22:30:00Z"));
+  try {
+    const h = sweepHost();
+    await plugin(h.bb);
+    await h.cli("run", "--dry-run");
+    const plannedAt = Date.now();
+    vi.advanceTimersByTime(60_000);
+    await h.cli("prune", "target", "--dry-run");
+    expect(await h.cli("status")).toMatchObject({ plannedBranches: { root: 0, child: 1 }, plannedBranchesAt: plannedAt });
+  } finally { vi.useRealTimers(); }
+});
+
+it("a failed pass leaves no hour mark, so a reload in the same hour checks children again", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-20T22:30:00Z"));
+  try {
+    const h = sweepHost([], { dryRun: false });
+    h.archive.mockRejectedValueOnce(new Error("archive failed"));
+    const stop = await h.start();
+    expect(h.archive).toHaveBeenCalledTimes(1);
+    expect(h.data.get("last-child-sweep-hour")).toBeUndefined();
+    await stop();
+    await (await h.start())();
+    expect(h.rows[2].archivedAt).toBe(Date.now());
+    expect(h.data.get("last-child-sweep-hour")).toBe("2026-01-20T22");
+  } finally { vi.useRealTimers(); }
 });
 
 it("refuses to run two sweep or retention passes concurrently", async () => {

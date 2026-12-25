@@ -33,7 +33,7 @@ function describeError(error: unknown): string {
   return detail ? `${error} (${detail})` : String(error);
 }
 
-/** Extracts planned branch counts and their timestamp from a saved sweep report. */
+/** Extracts planned branch counts and their timestamp from the saved full plan. */
 function extractPlannedBranches(
   last: unknown,
 ): { plannedBranches: { root: number; child: number }; at: number } | null {
@@ -223,7 +223,12 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const operation = await runOperation(bb, await resolve(), options);
       const report = summarize(operation);
-      await bb.storage.kv.set("last-sweep", { at: Date.now(), ...report });
+      const at = Date.now();
+      await bb.storage.kv.set("last-sweep", { at, ...report });
+      // Prune and passes without children do not plan every branch: their zero
+      // would mean "not checked".
+      if (options.targetId === undefined && options.includeChildren !== false)
+        await bb.storage.kv.set("last-full-plan", { at, plannedBranches: report.plannedBranches });
       if (options.listIds) {
         const plannedBranchIds: { root: string[]; child: string[] } = { root: [], child: [] };
         for (const action of operation.actions) plannedBranchIds[action.scope ?? "root"].push(action.rootId);
@@ -462,7 +467,7 @@ export default async function plugin(bb: BbPluginApi) {
             const exclusions = await exclusionStatus(bb, config, ctx.signal);
             const last = await bb.storage.kv.get("last-sweep");
             const lastRetention = await bb.storage.kv.get("last-retention");
-            const lastPlan = extractPlannedBranches(last);
+            const lastPlan = extractPlannedBranches(await bb.storage.kv.get("last-full-plan"));
             const report = {
               config,
               exclusions,
@@ -472,7 +477,7 @@ export default async function plugin(bb: BbPluginApi) {
                 ? {}
                 : {
                     plannedBranchesNote:
-                      "No completed sweep yet; run `bb auto-archive run --dry-run` for a live plan.",
+                      "No completed full sweep yet; run `bb auto-archive run --dry-run` for a live plan.",
                   }),
               last,
               lastRetention,

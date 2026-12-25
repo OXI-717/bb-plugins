@@ -106,14 +106,19 @@ function host(
     outcome: "available",
     workspace: { workingTree: { hasUncommittedChanges: false } },
   }));
+  const data = new Map<string, unknown>();
   const bb = {
+    storage: { kv: {
+      get: async (key: string) => data.get(key),
+      set: async (key: string, value: unknown) => { data.set(key, structuredClone(value)); },
+    } },
     sdk: {
       threads: { list, update, archive, events: { list: events },
         experimental_listPluginMetadata: vi.fn(async () => ({ threads: [] })) },
       environments: { status },
     },
   } as unknown as BbPluginApi;
-  return { bb, rows, list, update, archive, events, status };
+  return { bb, data, rows, list, update, archive, events, status };
 }
 it("dry-run never updates or archives even when prune can detach", async () => {
   const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now }]);
@@ -161,65 +166,155 @@ it("child turn events protect root even with old attention timestamp", async () 
     (await runOperation(h.bb, config, { now, dryRun: true })).actions,
   ).toEqual([]);
 });
-it("distinguishes path_not_found from unreadable or offline environment status", async () => {
+const HOUR = 3_600_000;
+const gone = (workspacePath = "/synthetic/worktrees/gone") => ({
+  outcome: "unavailable",
+  failure: { code: "path_not_found", message: "Directory does not exist", workspacePath },
+}) as never;
+const present = (hasUncommittedChanges: boolean) => ({
+  outcome: "available",
+  workspace: { workingTree: { hasUncommittedChanges } },
+}) as never;
+const rootsOf = async (h: ReturnType<typeof host>, at: number, dryRun = true) =>
+  (await runOperation(h.bb, config, { now: at, dryRun })).actions.map((a) => a.rootId);
+
+it("protects a missing directory until real passes have seen it missing for an hour", async () => {
   const h = host();
-  h.status.mockResolvedValue({
-    outcome: "unavailable",
-    failure: {
-      code: "path_not_found",
-      message: "Directory does not exist",
-      workspacePath: "/synthetic/worktrees/gone",
-    },
-  } as never);
-  const snapshots = await collect(h.bb, config, now);
-  expect(snapshots[0].workspace).toBe("missing");
-  expect(
-    (await runOperation(h.bb, config, { now, dryRun: true })).actions.map((a) => a.rootId),
-  ).toEqual(["root"]);
+  h.status.mockResolvedValue(gone());
+  // Previews neither start nor advance the count.
+  expect(await rootsOf(h, now)).toEqual([]);
+  expect(h.data.size).toBe(0);
+  expect(await rootsOf(h, now + HOUR)).toEqual([]);
+  expect(await rootsOf(h, now + HOUR, false)).toEqual([]);
+  const recorded = structuredClone([...h.data]);
+  expect(recorded).toHaveLength(1);
+  expect(await rootsOf(h, now + 2 * HOUR - 1)).toEqual([]);
+  expect(await rootsOf(h, now + 2 * HOUR - 1, false)).toEqual([]);
+  h.data.clear();
+  for (const [key, value] of recorded) h.data.set(key, value);
+  // The preview, the pass and its rechecks reach the same decision.
+  expect(await rootsOf(h, now + 2 * HOUR)).toEqual(["root"]);
+  expect([...h.data]).toEqual(recorded);
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(await rootsOf(h, now + 2 * HOUR, false)).toEqual(["root"]);
+  expect(h.archive).toHaveBeenCalledTimes(1);
+});
 
-  // Other protections still apply even when the working directory is missing.
-  const pinnedHost = host({ pinnedAt: 1 });
-  pinnedHost.status.mockResolvedValue({
-    outcome: "unavailable",
-    failure: {
-      code: "path_not_found",
-      message: "Directory does not exist",
-      workspacePath: "/synthetic/worktrees/gone",
-    },
-  } as never);
-  expect(
-    (await runOperation(pinnedHost.bb, config, { now, dryRun: true })).actions,
-  ).toEqual([]);
+it("counts absence across consecutive passes, not from the latest one", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  for (const minutes of [0, 20, 40]) expect(await rootsOf(h, now + minutes * 60_000, false)).toEqual([]);
+  expect(await rootsOf(h, now + HOUR, false)).toEqual(["root"]);
+});
 
-  // Every non-path_not_found unavailability code and host failure remains unknown and protects.
+it("does not record absence while the dryRun setting is on", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await runOperation(h.bb, { ...config, dryRun: true }, { now });
+  expect(h.data.size).toBe(0);
+});
+
+it.each([
+  ["the directory came back", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce(present(true)), 1],
+  ["the status is unknown", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce({ outcome: "unavailable", failure: { code: "unknown" } } as never), 1],
+  ["the machine is unreachable", (h: ReturnType<typeof host>) => h.status.mockRejectedValueOnce(new Error("offline")), 1],
+  ["another directory is missing", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce(gone("/synthetic/worktrees/other")), 1],
+  ["another machine reports it", (h: ReturnType<typeof host>) => { Object.assign(h.rows[0], { environmentHostId: "host_b" }); }, 1, true],
+  ["the last observation is stale", () => {}, 3.01, true],
+  ["the clock went back", () => {}, -5, true],
+] as [string, (h: ReturnType<typeof host>) => unknown, number, boolean?][])("starts the count again when %s", async (_name, change, hours, restarted = false) => {
+  const h = host({ environmentHostId: "host_a" });
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  change(h);
+  const second = now + hours * HOUR;
+  expect(await rootsOf(h, second, false)).toEqual([]);
+  // One more hour is not enough unless the new series itself is an hour old.
+  expect(await rootsOf(h, second + HOUR - 1)).toEqual([]);
+  expect(await rootsOf(h, second + HOUR)).toEqual(restarted ? ["root"] : []);
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["reappears", (h: ReturnType<typeof host>) => h.status.mockResolvedValue(present(true))],
+  ["cannot be checked", (h: ReturnType<typeof host>) => h.status.mockRejectedValue(new Error("offline"))],
+])("stops when a missing directory %s before the archive and forgets its absence", async (_name, change) => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  for (const reads of [1, 2]) {
+    h.status.mockReset();
+    for (let i = 0; i < reads; i++) h.status.mockResolvedValueOnce(gone());
+    change(h);
+    await expect(rootsOf(h, now + HOUR, false)).rejects.toThrow("changed");
+    expect(h.archive).not.toHaveBeenCalled();
+    h.status.mockResolvedValue(gone());
+    expect(await rootsOf(h, now + HOUR + 1)).toEqual([]);
+    // Seed the same confirmed state for the next variant.
+    h.data.clear();
+    await rootsOf(h, now, false);
+  }
+});
+
+it("does not trust earlier absence after the directory was seen during the same pass", async () => {
+  const h = host({ environmentId: "env_a" });
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  h.status.mockReset();
+  h.status.mockResolvedValueOnce(present(false)).mockResolvedValueOnce(present(false)).mockResolvedValue(gone());
+  await expect(rootsOf(h, now + HOUR, false)).rejects.toThrow("changed");
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it("forgets environments that left and ignores a damaged record", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  const [[key, value]] = [...h.data];
+  expect(JSON.stringify(value)).toContain("env_example");
+  h.rows[0].environmentId = "env_next";
+  await rootsOf(h, now + HOUR, false);
+  expect(JSON.stringify(h.data.get(key))).not.toContain("env_example");
+  h.rows[0].environmentId = "env_example";
+  for (const bad of [null, "x", 7, [], { env_example: null }, { env_example: { since: 0 } },
+    { env_example: { ...(value as Record<string, object>).env_example, since: "0" } }]) {
+    h.data.set(key, bad);
+    expect(await rootsOf(h, now + HOUR)).toEqual([]);
+  }
+});
+
+it("bounds the absence record", async () => {
+  const h = host({}, Array.from({ length: 1_100 }, (_, i) => ({ environmentId: "env_" + String(i).padStart(4, "0") })));
+  h.status.mockResolvedValue(gone("/synthetic/" + "x".repeat(4_000)));
+  await rootsOf(h, now, false);
+  const [value] = [...h.data.values()];
+  expect(Object.keys(value as object)).toHaveLength(1_000);
+  expect(JSON.stringify(value).length).toBeLessThan(256 * 1024);
+});
+
+it("confirmed absence lifts only the workspace guard; other failures keep protecting", async () => {
+  const pinned = host();
+  pinned.status.mockResolvedValue(gone());
+  await rootsOf(pinned, now, false);
+  pinned.rows[0].pinnedAt = 1;
+  expect(await rootsOf(pinned, now + HOUR, false)).toEqual([]);
+
+  const h = host();
   for (const code of [
-    "unknown",
-    "permission_denied",
-    "not_git_repo",
-    "unknown_environment",
-    "workspace_type_mismatch",
-  ] as const) {
+    "unknown", "permission_denied", "not_git_repo", "unknown_environment", "workspace_type_mismatch",
+  ]) {
     h.status.mockResolvedValue({
       outcome: "unavailable",
-      failure: {
-        code,
-        message: "check failed",
-        workspacePath: "/synthetic/worktrees/check",
-      },
+      failure: { code, message: "check failed", workspacePath: "/synthetic/worktrees/check" },
     } as never);
-    const snap = await collect(h.bb, config, now);
-    expect(snap[0].workspace).toBe("unknown");
-    expect(
-      (await runOperation(h.bb, config, { now, dryRun: true })).actions,
-    ).toEqual([]);
+    for (const at of [now, now + HOUR]) {
+      expect((await collect(h.bb, config, at))[0].workspace).toBe("unknown");
+      expect(await rootsOf(h, at, false)).toEqual([]);
+    }
   }
-
-  // Unreachable host (rejected RPC) remains unknown and protects.
   h.status.mockRejectedValue(new Error("host offline"));
-  expect((await collect(h.bb, config, now))[0].workspace).toBe("unknown");
-  expect(
-    (await runOperation(h.bb, config, { now, dryRun: true })).actions,
-  ).toEqual([]);
+  for (const at of [now, now + HOUR]) expect(await rootsOf(h, at, false)).toEqual([]);
+  expect(h.archive).not.toHaveBeenCalled();
 });
 
 it("dirty and unavailable environment status protect the whole tree", async () => {

@@ -1,4 +1,5 @@
 import { readInventory } from "./inventory.js";
+import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -76,6 +77,7 @@ export async function collect(
   now: number,
   signal?: AbortSignal,
   childRootId?: string,
+  absences?: MissingWorkspaces,
 ): Promise<Snapshot[]> {
   // Archived intermediaries still carry cascade edges to live descendants.
   const { rows, changed } = await readInventory(bb, {}, signal);
@@ -120,27 +122,33 @@ export async function collect(
         at = NaN;
       } // Unknown activity protects the tree.
       if (t.environmentId) {
-        let status = statuses.get(t.environmentId);
+        const environmentId = t.environmentId;
+        let status = statuses.get(environmentId);
         if (!status) {
           status = bb.sdk.environments
-            .status({ environmentId: t.environmentId, signal })
+            .status({ environmentId, signal })
             .then((result): Snapshot["workspace"] => {
+              // A disk that is briefly offline looks the same, so a missing
+              // directory protects its thread until earlier passes confirm it.
+              if (result.outcome === "unavailable" && result.failure?.code === "path_not_found")
+                return absences?.missing(
+                  environmentId, t.environmentHostId ?? null, result.failure.workspacePath,
+                ) ? "missing" : "unknown";
+              absences?.notMissing(environmentId);
               if (result.outcome === "available")
                 return result.workspace.workingTree.hasUncommittedChanges
                   ? "dirty"
                   : "clean";
-              if (
-                result.outcome === "unavailable" &&
-                result.failure?.code === "path_not_found"
-              )
-                return "missing";
               return result.outcome === "not_applicable" &&
                 t.environmentIsWorktree === false
                 ? "clean"
                 : "unknown";
             })
-            .catch(() => "unknown" as const);
-          statuses.set(t.environmentId, status);
+            .catch(() => {
+              absences?.notMissing(environmentId);
+              return "unknown" as const;
+            });
+          statuses.set(environmentId, status);
         }
         workspace = await status;
       } else if (t.environmentIsWorktree) workspace = "unknown";
@@ -171,24 +179,41 @@ export async function collect(
   // Completion order must not affect plans or revalidation fingerprints.
   return snapshots.sort((a, b) => a.id.localeCompare(b.id));
 }
+interface OperationOptions {
+  dryRun?: boolean;
+  targetId?: string;
+  signal?: AbortSignal;
+  now?: number;
+  includeChildren?: boolean;
+}
 export async function runOperation(
   bb: BbPluginApi,
   config: Config & { dryRun: boolean },
-  options: {
-    dryRun?: boolean;
-    targetId?: string;
-    signal?: AbortSignal;
-    now?: number;
-    includeChildren?: boolean;
-  } = {},
+  options: OperationOptions = {},
 ): Promise<Report> {
   const now = options.now ?? Date.now();
   const dryRun = config.dryRun || options.dryRun === true;
+  const absences = await MissingWorkspaces.load(bb, now);
+  try {
+    return await operate(bb, config, { ...options, now, dryRun }, absences);
+  } finally {
+    // A directory seen again must be forgotten even if the pass then failed.
+    if (!dryRun) await absences.save(bb);
+  }
+}
+async function operate(
+  bb: BbPluginApi,
+  config: Config,
+  options: OperationOptions & { now: number; dryRun: boolean },
+  absences: MissingWorkspaces,
+): Promise<Report> {
+  const { now, dryRun } = options;
   const build = (rows: Snapshot[]) =>
     options.targetId
       ? planPrune(rows, config, now, options.targetId)
       : planSweep(rows, config, now, options.includeChildren);
-  const snapshots = await collect(bb, config, now, options.signal);
+  const snapshots = await collect(bb, config, now, options.signal, undefined, absences);
+  absences.forgetUnobserved();
   const plan = build(snapshots);
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
@@ -218,7 +243,7 @@ export async function runOperation(
   if (dryRun || (!plan.actions.length && !plan.detachIds.length)) return report;
   // Public APIs offer no atomic conditional archive. Re-read before changing
   // anything, and again after detaching, to narrow the unavoidable race.
-  const current = await collect(bb, config, now, options.signal);
+  const current = await collect(bb, config, now, options.signal, undefined, absences);
   if (
     JSON.stringify(affectedSnapshots(current, plan)) !==
     JSON.stringify(affectedSnapshots(snapshots, plan))
@@ -234,7 +259,7 @@ export async function runOperation(
     // Compare to a fresh plan before each action. Any pin, activity, dirty
     // checkout or newly attached descendant aborts the remaining operation.
     const revalidate = async () => planRoot(
-      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined),
+      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences),
       config,
       now,
       action.rootId,
