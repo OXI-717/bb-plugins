@@ -60,6 +60,8 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
   };
   return {
     ...summary, native,
+    // As for every provider, an account whose places are all taken works: the others wait in its queue.
+    eligible: summary.eligible || (summary.enabled && native.admission?.state === "slots-full" && !native.uncertain),
     ...(failed && !fiveHour && !weekly ? { quotaCollection: "error" as const } : {}),
     quotaStale: { fiveHour: !!fiveHour && (failed || fiveHour.stale), weekly: !!weekly && (failed || weekly.stale) },
     limits: { other: 1, fiveHour: fiveHour?.limit ?? 1, weekly: weekly?.limit ?? 1 },

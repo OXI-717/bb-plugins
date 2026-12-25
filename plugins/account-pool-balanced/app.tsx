@@ -417,6 +417,7 @@ function statusPresentation(
       dot: "bg-warning",
     };
   }
+  if (account.status === "ready" && account.stuckSessions) return { label: "Ошибка", dot: "bg-destructive" };
   if (account.status === "ready" && !account.eligible)
     return {
       label:
@@ -435,7 +436,7 @@ function statusPresentation(
       dot: "bg-destructive",
     };
   }
-  if (account.status === "error" || account.stuckSessions)
+  if (account.status === "error")
     return { label: account.error?.includes("[OAUTH_REAUTH_REQUIRED]") ? "Нужна авторизация" : "Ошибка", dot: "bg-destructive" };
   if (account.status === "disabled")
     return { label: "Выключен", dot: "bg-muted-foreground" };
@@ -2118,20 +2119,21 @@ function AccountPoolSettings() {
                               key={account.id}
                               className="border-t border-border"
                             >
-                              <td className="py-1 pr-3 whitespace-nowrap">
+                              <td className="py-1 pr-3 align-top [overflow-wrap:anywhere]">
                                 {accountFullName(account)}
                               </td>
-                              <td className="py-1 pr-3 whitespace-nowrap">
+                              <td className="py-1 pr-3 align-top">
                                 {opens === null
-                                  ? "сброс неизвестен"
+                                  // This reserve has no hours of its own set, so the reset does not open it.
+                                  ? account.drainHours === null ? "без основных аккаунтов" : "сброс неизвестен"
                                   : opens <= Date.now()
                                     ? "уже открыто"
                                     : moment(opens)}
                               </td>
-                              <td className="py-1 pr-3 whitespace-nowrap">
+                              <td className="py-1 pr-3 align-top">
                                 {reset === null ? "—" : moment(reset)}
                               </td>
-                              <td className="py-1">
+                              <td className="py-1 align-top">
                                 {percent(account.weeklySpending?.ceiling ?? account.capLimit)}
                               </td>
                             </tr>

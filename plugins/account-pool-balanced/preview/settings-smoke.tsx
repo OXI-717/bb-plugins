@@ -38,6 +38,7 @@ if (scenario.startsWith("__canary_")) {
   let reads = 0;
   let subscription = data["status.get"].remoteSubscription;
   let reservedSlots: number | undefined;
+  let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
     rpc: {
       "status.get": () => {
@@ -54,9 +55,11 @@ if (scenario.startsWith("__canary_")) {
         accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))},
       "projects.list": () => data["projects.list"],
       "native.addAccount": () => data["native.addAccount"],
-      "native.egress": () => data["native.egress"],
-      "native.setEgress": () => data["native.setEgress"],
-      "egress.status": () => data["egress.status"],
+      "account.setEmail": () => ({account: null}),
+      "egress.bind": input => { bound = input as typeof bound; return null; },
+      // The exit in force comes with the next read, as from the server.
+      "egress.status": () => bound?.ref ? {...data["egress.status"], bindings: {[bound.accountId]: bound.ref}} : data["egress.status"],
+      "native.egress": () => bound?.ref ? {...data["native.egress"], ref: bound.ref, port: 18460, listening: true} : data["native.egress"],
       "native.priorityReserve": () => data["native.priorityReserve"],
       "native.priorityThreads": () => data["native.priorityThreads"],
       "native.updatePriorityReserve": () => {

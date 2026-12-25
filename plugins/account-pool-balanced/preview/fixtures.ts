@@ -20,7 +20,8 @@ function httpAccount(index: number, long: boolean) {
     representativeClaim: null, familyWeekly: {fable: null, sonnet: null, opus: null, haiku: null, other: null},
     limitWindows: [], observedAt: now, heldUntil: null, error: null, successfulRequests: 0,
     resetCredits: null, inFlight: 0, capLimit: null, eligible: true, capReached: false,
-    drainOpensAt: null, status: "ready",
+    drainOpensAt: null, status: "ready", concurrencyLimit: 2,
+    weeklySpending: {mode: "pool", ceiling: 0.98, utilization: 0.63, resetAt: now + 24 * hour, nextChangeAt: null},
   };
 }
 
@@ -56,7 +57,9 @@ export function googleSummary(account: Google): NonNullable<Google["summary"]> {
     status: !enabled ? "disabled" : state === "exhausted" ? "exhausted" : "ready",
     eligible: enabled && (state === "open" || state === "quota-unknown"),
     capReached: state === "reserve-only", capLimit: cap ? weekly?.limit ?? null : null, drainOpensAt: null,
-    drainHours: null, unavailable: ["requests", "modelRules", "proxy"],
+    ...(state === "schedule" ? {policy: {enabled: true, schedule: {timeZone: "UTC", intervals: [{days: [0, 1, 2, 3, 4, 5, 6], start: "15:00", end: "23:00"}]}}} : {}),
+    drainHours: null, unavailable: ["requests", "modelRules"],
+    weeklySpending: {mode: "pool", ceiling: weekly?.limit ?? 1, utilization: weekly?.utilization ?? null, resetAt: weekly?.resetAt ?? null, nextChangeAt: null},
   });
 }
 export function googleAccount(more: Partial<Google> = {}): Google {
@@ -93,7 +96,10 @@ export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
 function nativeAccounts(name: string): Google[] {
   const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
   switch (name) {
-    case "fresh": case "google-exit": return [googleAccount()];
+    case "fresh": return [googleAccount()];
+    // A prepared account that has never signed in.
+    case "google-exit": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
+      executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] })];
     case "stale": return [googleAccount(googleStates["quota-unknown"])];
     case "never": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null },
       quotaStatus: { observedAt: null, stale: false, error: null }, admission: { state: "quota-unknown", opensAt: null } })];
@@ -203,15 +209,13 @@ export function fixture(name: string) {
     }),
     "native.addAccount": rpc["native.addAccount"].output.parse({state: "added", accountId: "example"}),
     "native.egress": rpc["native.egress"].output.parse({supported: true, ref: null, port: null, listening: false, lastConnectedAt: null}),
-    "native.setEgress": rpc["native.setEgress"].output.parse({state: "saved", egress: {
-      supported: true, ref: {id: "example-exit", version: 2}, port: 18460, listening: true, lastConnectedAt: null}}),
     "egress.status": rpc["egress.status"].output.parse(name === "google-exit" ? {schema: 1, bindings: {}, pins: {}, unassigned: {},
       profiles: [1, 2].map(version => ({id: "example-exit", version, label: "Example exit", node: "example-exit", hostIds: ["example-host"],
         transport: "ssh-connect", endpoint: "http://127.0.0.1:19081", dns: "remote", ipv4: true, ipv6: false, failure: "closed",
         expectedExit: ["192.0.2.1"], assurance: "proxy-enforced"})),
       displayNames: {"example-exit:2": `example-exit-${"a".repeat(60)}`}} : {
       schema: 1, profiles: [exit("exit-one", "north"), exit("exit-two", "south")],
-      bindings: Object.fromEntries(accounts.map(({id}) => [id, {id: "exit-one", version: 1}])),
+      bindings: Object.fromEntries([...accounts.flatMap(({id, provider}) => provider === "cursor" ? [] : id), "example"].map(id => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),

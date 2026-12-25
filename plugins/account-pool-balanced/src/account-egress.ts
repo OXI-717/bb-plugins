@@ -72,6 +72,8 @@ const timezonesKey = 'account-egress-timezones-v1';
 const retiredSchema = z.array(refKeySchema).max(128);
 const retiredKey = 'account-egress-retired-v1';
 export const egressDisplayStateSchema = egressStateSchema.extend({
+  /** Antigravity accounts of the official client included. Their bindings are stored apart. */
+  bindings: z.record(accountRefSchema, refSchema),
   displayNames: displayNamesSchema.optional(),
   /** Timezones the operator set for exits whose country has several. */
   timezones: timezonesSchema.optional(),
