@@ -12,7 +12,7 @@ node scripts/ui-smoke/run.mjs automation-catalog
 Scenarios: `live` (no warning), `archived`, `missing`, `unavailable`,
 `discussion-error` (a discussion refused because the parent is archived), and
 the list states `loading`, `error` and `empty`. Every scenario also checks the
-single repository link beside the title.
+single repository link below the header actions.
 
 `build.mjs` generates the Tailwind utilities from the plugin sources over the
 BB palette in `theme.css`, so the run needs no BB installation. Generated files

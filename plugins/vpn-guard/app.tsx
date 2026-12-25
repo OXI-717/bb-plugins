@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { definePluginApp, useRpc, useSdk, type StandardSchemaV1InferOutput } from '@get-bb/plugin-sdk/app';
+import { definePluginApp, experimental_Icon as Icon, useRpc, useSdk, type StandardSchemaV1InferOutput } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './contract.js';
 import { copy, readableError, type Language } from './copy.js';
 import { createStatusRequests, createStatusReads } from './status-requests.js';
@@ -68,7 +68,8 @@ export function GuardPage() {
     <header className="vg-header"><h1>{t.title}</h1><div className="vg-languages" role="group" aria-label={t.language}>
       {(['ru','en'] as const).map(l=><button key={l} type="button" className="vg-language" aria-pressed={language===l} onClick={()=>chooseLanguage(l)}>{l.toUpperCase()}</button>)}
     </div></header>
-    <p className="vg-help">{t.description}</p>
+    <p className="vg-help"><span className="vg-lead">{t.description}</span>{' '}
+      <a className="vg-star" href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"><Icon name="GithubLogo" className="vg-star-mark" aria-hidden/><span>{t.starOnGitHub}</span><Icon name="ExternalLink" className="vg-star-external" aria-hidden/></a></p>
     {status&&!statusFresh&&<p role="status" className="vg-error">{t.cachedStatus}</p>}
     {error&&<div role="alert" className="vg-error"><p>{readableError(error,language)}</p><details><summary>{t.errorDetails}</summary><pre className="vg-error-detail">{error}</pre></details></div>}
     <section><div className="vg-section-heading"><h2>{t.control}</h2>
@@ -142,7 +143,6 @@ export function GuardPage() {
       <ol className="vg-events">{status?.events?.slice().reverse().map((entry,index)=><li key={`${entry.at}:${index}`}><time className="vg-help" dateTime={new Date(entry.at).toISOString()}>{eventTime(entry.at,language)}</time><p>{eventText(entry,language,status.hosts.find(h=>h.id===entry.hostId)?.name)}</p></li>)}</ol>
     </details>
     <details className="vg-section"><summary>{t.limits}</summary><p className="vg-help">{t.limitText}</p></details>
-    <footer className="vg-help vg-footer"><a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer">{t.starOnGitHub}</a></footer>
   </main>;
 }
 export default definePluginApp(app=>{

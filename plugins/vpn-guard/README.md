@@ -6,6 +6,17 @@ If a host cannot be read, running protected threads stop only after 90 seconds o
 
 Optional global suspension for built-in Codex and Claude plugins requires explicit opt-in and automatically restores only confirmed Guard-owned disables after VPN recovers across all selected hosts. `Send-now` bypasses admission queuing; active connections and bridge processes are not guaranteed to terminate immediately. See [operations and limits](docs/operations.md) and the [shared UI standard](../../docs/plugin-ui-standard.md). Built from the public BB Plugin SDK; state reading follows Account Pooler policy (MIT).
 
+VPN Guard controls BB dispatch and pool admission; it does not replace an OS-level network kill switch. It works on its own or with Account Pool, and needs no external automation controller. Every protected machine needs a trusted writer of its VPN state, described in [operations](docs/operations.md).
+
+## Install
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install vpn-guard@oxi-public
+```
+
+Requires BB 0.46+ and Node/npm. Nothing is enforced until you select machines and switch to Enforce.
+
 ## Plugin-only network protection
 
 Enable `bb pool config set vpnGuardEnabled true` (**Obey VPN Guard**) after upgrading both plugins and select the pool server host inside VPN Guard. Guard covers native and pooled Cursor/Devin/Grok aliases and supplies an uncached network decision for the pool server:
@@ -15,3 +26,12 @@ Enable `bb pool config set vpnGuardEnabled true` (**Obey VPN Guard**) after upgr
 - Automatic recovery uses ordinary BB admission and preserves manual blocks and newer user activity. See [recovery policy](../../docs/pool-errors.md) and [implemented guarantees and limits](../../docs/vpn-plugin-protection-limits.md).
 - `networkDecision` and `networkDecisionV2` accept `grok` as a protected provider under the same pool, VPN, and manual-block checks; unknown provider names remain rejected by the contract.
 - No BB core rebuild or OS firewall change is required; direct/native `Send-now` and independent maintenance remain outside the strict guarantee.
+
+## Works well with
+
+Install any of these with `bb plugin install <id>@oxi-public`. The [plugin stacks](../../README.md#3-curated-plugin-stacks) show complete sets.
+
+- [OXI Account Pool](../account-pool-balanced/README.md) (`account-pool-balanced`): fail-closed VPN checks on pooled requests and account refreshes.
+- [OXI Model Connections](../model-connections/README.md) (`model-connections`): switch to an unprotected local or pooled route when the VPN drops.
+- [OXI 1Password](../oxi-op/README.md) (`oxi-op`): combine machine VPN admission with project-scoped secret approvals.
+- [OXI Projects](../oxi-projects/README.md) (`oxi-projects`): bind repositories and tasks to each project.

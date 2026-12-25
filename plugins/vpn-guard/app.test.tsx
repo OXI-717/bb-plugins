@@ -5,6 +5,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {loadPluginApp,renderSlot} from '@get-bb/plugin-sdk/testing/app';
 import {guardFixture} from './ui-fixture.js';
 import {configurationSchema,rpcContract} from './contract.js';
+import {copy} from './copy.js';
 
 const app=await loadPluginApp(()=>import('./app.js'));
 // The panel follows the browser language; most expectations below are Russian.
@@ -383,10 +384,10 @@ it.each([
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'automationAction',input:{action:'pause'}}));
 });
 
-const starText={ru:'★ Поставить звезду на GitHub',en:'★ Star on GitHub'};
+const starText={ru:'Звезда на GitHub',en:'Star on GitHub'};
 type StarState='loading'|'error'|'empty'|'normal';
 it.each((['ru','en'] as const).flatMap(language=>(['loading','error','empty','normal'] as StarState[]).map(state=>({language,state}))))(
- 'ends the $language panel with one plain GitHub link: $state',async({language,state})=>{
+ 'ends the $language description with one quiet GitHub link: $state',async({language,state})=>{
   localStorage.setItem('oxi-ui-language',language);
   const status=()=>{
     if(state==='loading')return new Promise<ReturnType<typeof guardFixture>>(()=>{});
@@ -402,10 +403,13 @@ it.each((['ru','en'] as const).flatMap(language=>(['loading','error','empty','no
   const link=links[0]!;
   expect(link.textContent).toBe(starText[language]);
   expect(Object.fromEntries(link.getAttributeNames().map(name=>[name,link.getAttribute(name)]))).toEqual({
-    href:'https://github.com/OXI-717/bb-plugins',target:'_blank',rel:'noopener noreferrer',
+    class:'vg-star',href:'https://github.com/OXI-717/bb-plugins',target:'_blank',rel:'noopener noreferrer',
   });
-  // Last in the page, outside every control group, collapsed section and warning.
-  expect(slot.getByRole('main').lastElementChild?.contains(link)).toBe(true);
+  expect(link.querySelectorAll('[aria-hidden=true]')).toHaveLength(2);
+  // In the description under the title, outside every control group, collapsed section and warning.
+  expect(link.parentElement?.previousElementSibling?.matches('header')).toBe(true);
+  expect(link.parentElement?.textContent).toBe(`${copy[language].description} ${starText[language]}`);
+  expect(slot.container.querySelector('footer')).toBeNull();
   expect(link.closest('section,details,[role=alert],[role=status]')).toBeNull();
   expect(link.parentElement?.querySelector('button,input')).toBeNull();
   expect(slot.rpcCalls.every(call=>call.method==='status')).toBe(true);
@@ -424,5 +428,5 @@ it('keeps the GitHub request out of agent instructions and machine output',()=>{
  const skills=readdirSync(`${root}/skills`,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile()).map(entry=>`${entry.parentPath}/${entry.name}`);
  expect(skills.length).toBeGreaterThan(0);
  for(const file of [...skills,...['server.ts','host.ts','contract.ts'].map(name=>`${root}/${name}`)])
-  expect(readFileSync(file,'utf8'),file).not.toMatch(/★|star on github|поставить звезду|user\/starred/iu);
+  expect(readFileSync(file,'utf8'),file).not.toMatch(/★|star on github|звезд[ау] на github|поставить звезду|user\/starred/iu);
 });
