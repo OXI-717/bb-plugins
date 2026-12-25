@@ -104,6 +104,7 @@ import {
   QUOTA_MIGRATIONS,
   QuotaStore,
   RoutingStore,
+  grokSignInEmail,
 } from "./store.js";
 
 export interface AccountPoolPluginOptions {
@@ -662,6 +663,7 @@ export function createAccountPoolPlugin(
       onCatalogTiming: read => catalogTiming.record(read),
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onEgressUnavailable: logEgress,
+      onQuotaFailure: event => bb.log.warn("Account Pooler quota check failed " + JSON.stringify(event)),
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
         const code = context.egressAttempt || diagnostic.category === 'policy' ? diagnostic.code : transportErrorCode(error);
@@ -796,7 +798,8 @@ export function createAccountPoolPlugin(
       now,
       command: options.grokLoginCommand,
       args: options.grokLoginArgs,
-      addAccount: (credentials) => operations.addGrokOAuth(credentials),
+      assertTarget: async accountId => { grokSignInEmail(await accounts.get(accountId)); },
+      addAccount: (credentials, accountId) => operations.addGrokOAuth(credentials, accountId),
     });
     if (!subscription?.engaged() && (await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
@@ -948,6 +951,7 @@ export function createAccountPoolPlugin(
       },
       snapshot:projectId=>readOperationalStatus({
         accounts,quotas,nativeSessions,nativeQuota,now,httpInFlight:()=>hub.inFlightCount(),
+        quotaCheck:accountId=>hub.quotaCheck(accountId),
         nativeAdmission:()=>maintenance.nativeAdmission,
       },projectId===null?undefined:{id:projectId,enabled:p=>operations.isRoutingEnabled(p)}),
       readiness:async projectId=>{

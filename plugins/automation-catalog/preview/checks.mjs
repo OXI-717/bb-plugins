@@ -2,9 +2,9 @@ const SETTINGS = "/settings/plugins/automation-catalog";
 const REPOSITORY = "https://github.com/OXI-717/bb-plugins";
 const visible = locator => locator.waitFor({ state: "visible" });
 
-// One quiet repository link beside the title, on one line and apart from the actions.
+// One quiet repository link in the explanation below the header actions, on one line.
 async function repositoryLink(page, main, check) {
-  const link = main.getByRole("link", { name: "★ Поставить звезду на GitHub", exact: true });
+  const link = main.getByRole("link", { name: "Звезда на GitHub", exact: true });
   check(await link.count() === 1, "expected one repository link");
   if (await link.count() !== 1) return;
   check(await link.evaluate((el, href) => el.getAttribute("href") === href && el.target === "_blank" &&
@@ -14,11 +14,14 @@ async function repositoryLink(page, main, check) {
   await link.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
-  check(await link.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).boxShadow !== "none"),
-    "repository link has no visible focus");
+  check(await link.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none" &&
+    parseFloat(getComputedStyle(el).outlineOffset) > 0), "repository link has no visible focus");
   await link.blur();
   const create = main.getByRole("button", { name: "Создать автоматизацию", exact: true });
   check(await create.isVisible() && await create.isEnabled(), "actions are not available");
+  check(await link.evaluate(el => [...document.querySelectorAll("main header button")]
+    .every(button => button.getBoundingClientRect().bottom <= el.getBoundingClientRect().top)),
+    "repository link is not below the header actions");
 }
 
 export async function checks(page, { name, expect }, check) {

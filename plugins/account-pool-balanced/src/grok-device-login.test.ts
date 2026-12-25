@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { access } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { GrokDeviceLogin } from "./grok-device-login.js";
 
@@ -32,4 +32,23 @@ it("terminates and removes an abandoned Grok login at expiry", async () => {
     login.dispose();
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ["EACCES: permission denied, open '/private/accounts/account.json'", "Grok credentials could not be saved. Start again."],
+  ["Grok — вы вошли в другой аккаунт", "Grok — вы вошли в другой аккаунт Start again."],
+])("shows only its own save errors: %s", async (thrown, message) => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+  const addAccount = vi.fn().mockRejectedValue(new Error(thrown));
+  const login = new GrokDeviceLogin({
+    addAccount,
+    spawnLogin: env => {
+      void writeFile(`${env.GROK_HOME}/auth.json`, JSON.stringify({ session: { key: "a", refresh_token: "r", oidc_client_id: "c" } }))
+        .then(() => { child.stdout.write("https://login.example code: TEST"); child.emit("close", 0); });
+      return child as unknown as ReturnType<NonNullable<ConstructorParameters<typeof GrokDeviceLogin>[0]["spawnLogin"]>>;
+    },
+  });
+  const { sessionId } = await login.start("target-account");
+  expect(await login.poll({ sessionId })).toEqual({ status: "error", message });
+  expect(addAccount).toHaveBeenCalledWith(expect.objectContaining({ accessToken: "a" }), "target-account");
 });

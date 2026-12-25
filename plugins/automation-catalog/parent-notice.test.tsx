@@ -21,6 +21,7 @@ vi.mock("@get-bb/plugin-sdk/app", async () => {
       });
     },
     useBbNavigate: () => sdk.navigate,
+    experimental_Icon: () => null,
     experimental_NewThreadComposer: (props: unknown) => { sdk.composer(props); return <div>Editable composer</div>; },
   };
 });
