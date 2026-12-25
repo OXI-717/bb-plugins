@@ -2401,11 +2401,11 @@ describe("thread subscription indicator", () => {
     });
     const button = await ui.findByRole("button", { name: "Подписка треда: Пул: ещё нет данных" });
     expect(button.textContent).toBe("Пул: ещё нет данных");
-    expect(button.className).toContain("max-w-36");
+    expect(button.className).toContain("max-w-60");
   });
   it.each([
-    ["active", undefined, "активен"], ["queued", "account-capacity", "ждёт места"], ["queued", "guard-unavailable", "ждёт проверки VPN"],
-    ["uncertain", undefined, "стоп не подтверждён"], ["ended", undefined, "сеанс завершён"],
+    ["active", undefined, "готов"], ["queued", "account-capacity", "ждёт места"], ["queued", "guard-unavailable", "ждёт проверки VPN"],
+    ["uncertain", undefined, "стоп не подтверждён"], ["ended", undefined, "готов"],
   ] as const)("names the Antigravity account of a thread in phase %s %s", async (phase, waitReason, state) => {
     const observedAt = Date.now();
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: false }, {
@@ -2423,8 +2423,8 @@ describe("thread subscription indicator", () => {
     const button = await ui.findByRole("button", { name: `Подписка треда: Example Google · ${state}` });
     expect(button.textContent).toBe(`Example Google · ${state}`);
     fireEvent.click(button);
-    expect(await ui.findByText("Роль в этом проекте: резервный")).toBeTruthy();
-    expect(ui.getByText("Занято мест: 3 из 8 · приоритетным тредам: 1")).toBeTruthy();
+    expect(await ui.findByText(/^Резерв в этом проекте · Antigravity · квоты обновлены /)).toBeTruthy();
+    expect(ui.getByText(/Открытых сеансов аккаунта: 3 из 8\./)).toBeTruthy();
     expect(await ui.findByText("7 дней")).toBeTruthy();
     expect(ui.getByText(/60% · осталось 40% .* потолок 90%/)).toBeTruthy();
     expect(ui.queryByRole("region", { name: "Выбор аккаунта" })).toBeNull();
@@ -2433,9 +2433,9 @@ describe("thread subscription indicator", () => {
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {
       rpc: { "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: 1800000000000, account: null } }) },
     });
-    fireEvent.click(await ui.findByRole("button", { name: "Подписка треда: Удалённый аккаунт · сеанс завершён" }));
-    expect(await ui.findByText(/Последний аккаунт этого треда/)).toBeTruthy();
-    expect(ui.queryByText(/Занято мест/)).toBeNull();
+    fireEvent.click(await ui.findByRole("button", { name: "Подписка треда: Удалённый аккаунт · сейчас недоступен" }));
+    expect(await ui.findByText(/Последний подтверждённый сеанс: Удалённый аккаунт/)).toBeTruthy();
+    expect(ui.queryByText(/Открытых сеансов|в этом проекте/)).toBeNull();
   });
   it("renders a compact icon-only header button on narrow viewports without losing accessible label", async () => {
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {

@@ -64,6 +64,8 @@ export function googleSummary(account: Google): NonNullable<Google["summary"]> {
 }
 export function googleAccount(more: Partial<Google> = {}): Google {
   const account = googleFields(more);
+  // A reply has no empty fields: the fake host refuses `undefined`.
+  if (account.quota === undefined) delete account.quota;
   return more.summary ? account : {...account, summary: googleSummary(account)};
 }
 function googleFields(more: Partial<Google>): Google {

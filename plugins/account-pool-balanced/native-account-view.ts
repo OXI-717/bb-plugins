@@ -129,7 +129,7 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : "Удалённый аккаунт";
   const at = clock(since, Date.now());
-  const rule = pinned && !refused ? " Тред закреплён за аккаунтом: здесь его история."
+  const rule = historyLost ? "" : pinned && !refused ? " Тред закреплён за аккаунтом: здесь его история."
     : phase === "ended" ? " Аккаунт выбирается по правилам пула." : "";
   const open = account ? ` Открытых сеансов аккаунта: ${account.used} из ${account.capacity}.` : "";
   const view = (state: string, details: string) => ({

@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EgressControl } from "./account-egress-form";
-import { NativeExitForm } from "./native-exit-form";
 
 afterEach(cleanup);
 
@@ -21,7 +20,7 @@ const state = {
   schema: 1 as const, profiles: [proxy, named], bindings: { [accountId]: original },
   pins: { conversation: { accountId, ref: original } }, unassigned: {}, assignmentBlocked: false,
 };
-const props = { accountId, provider: "codex" as const, pending: false, error: "", state };
+const props = { accountId, pending: false, error: "", state };
 
 it("shows an account proxy only on its bound account, including after a picker change", () => {
   const save = vi.fn();
@@ -84,14 +83,17 @@ it("offers no retired profile, but keeps the assigned one without asking for a r
   expect(view.getByRole("button", { name: "Применить актуальную конфигурацию" })).toBeTruthy();
 });
 
-it("names a prepared exit of a Google account as the other accounts do", async () => {
+it("names a prepared exit as its display name or by its place", () => {
   const prepared = { ...named, id: "prepared-egress", label: "Managed exit north-1" };
-  const access = {
-    profiles: async () => ({ ...state, profiles: [prepared, named], displayNames: { [named.id + ":1"]: "Team route" } }),
-    load: async () => ({ supported: true, ref: null, port: null, listening: false, lastConnectedAt: null }),
-    save: vi.fn(),
-  };
-  const view = render(<NativeExitForm accountId="subscription-one" busy={false} access={access} />);
-  await view.findByRole("option", { name: "Управляемый выход north-1" });
+  const view = render(<EgressControl {...props} save={vi.fn()} state={{ ...state, profiles: [prepared, named], displayNames: { [named.id + ":1"]: "Team route" } }} />);
+  expect(view.getByRole("option", { name: "Управляемый выход north-1" })).toBeTruthy();
   expect(view.getByRole("option", { name: "Team route" })).toBeTruthy();
+});
+
+it("shows the route as text with the reason when the account cannot choose", () => {
+  const view = render(<EgressControl {...props} accountId={otherId} save={vi.fn()} unavailable="Выбор выхода пока не поддержан." />);
+  expect(view.container.textContent).toBe("Выходной профильТекущий маршрут PoolerВыбор выхода пока не поддержан.");
+  view.rerender(<EgressControl {...props} save={vi.fn()} unavailable="Выбор выхода пока не поддержан." />);
+  expect(view.container.textContent).toContain(proxy.label);
+  expect(view.queryByRole("combobox")).toBeNull();
 });

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ACCOUNT_POOL_CONFIG, EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
-import type { NativeAccounts } from "./src/native-accounts.js";
+import { PREVIEW_NOW, googleAccount, googleStates } from "./preview/fixtures";
 import { nativeSummary } from "./native-account-view";
 import {
   PoolOverviewStrip,
@@ -14,7 +14,6 @@ afterEach(cleanup);
 
 const DEFAULT_THRESHOLD = DEFAULT_ACCOUNT_POOL_CONFIG;
 const NOW = 1_800_000_000_000;
-const OPEN = { admission: { state: "open" as const, opensAt: null } };
 
 function makeAccount(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
@@ -109,56 +108,30 @@ describe("pool-overview-strip", () => {
     expect(!!view.queryByRole("button", { name: /Внимание \(перейти\).*Codex/ })).toBe(!ready);
   });
 
-  it("keeps native leases distinct from HTTP requests without lease details", () => {
-    const kpi = summarizeProviderKpis({
-      provider: "agy", loadError: null,
-      routingEnabled: true, threshold: DEFAULT_THRESHOLD,
-      accounts: [{
-        ...OPEN, accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
-        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
-        active: 3, queued: 4, uncertain: 2,
-      }].map(nativeSummary),
-    });
-    const overview = summarizePoolOverview([{ title: "Antigravity", kpi }]);
-    expect(overview).toMatchObject({ inFlight: 0, queued: 0, readyAccounts: 0,
-      leases: { active: 3, queued: 4, uncertain: 2 }, attentionProviders: ["Antigravity"] });
+  const google = (more: Parameters<typeof googleAccount>[0] = {}) => summarizeProviderKpis({
+    provider: "agy", loadError: null, routingEnabled: true, threshold: DEFAULT_THRESHOLD, now: PREVIEW_NOW, accounts: [nativeSummary(googleAccount(more))],
+  });
+
+  it("counts Google sessions like the requests of the other accounts", () => {
+    const overview = summarizePoolOverview([{ title: "Antigravity", kpi: google({ active: 3, queued: 4 }) }]);
+    expect(overview).toMatchObject({ inFlight: 3, queued: 4, readyAccounts: 1, attentionProviders: [] });
     const view = render(<PoolOverviewStrip overview={overview} loading={false} />);
-    expect(view.container.textContent).toContain("Запросы сейчас0");
-    expect(view.container.textContent).toContain("Сеансы Antigravity · открыто 3 · в очереди 4 · зависло 2");
+    expect(view.container.textContent).toContain("В работе сейчас3/ 4 в очереди");
   });
 
-  it.each(["stale", "error", "exhausted", "reserve-only"])("does not claim Google capacity on %s quota", reason => {
-    const window = { utilization: reason === "exhausted" ? 1 : 0.2, resetAt: NOW + 100, observedAt: NOW, stale: reason === "stale", limit: null };
-    const kpi = summarizeProviderKpis({
-      provider: "agy", loadError: null, routingEnabled: true, threshold: DEFAULT_THRESHOLD, now: NOW,
-      accounts: [nativeSummary({
-        accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
-        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
-        active: 0, queued: 0, uncertain: 0,
-        quotaStatus: { observedAt: NOW, stale: reason === "stale", error: reason === "error" ? "collection-failed" : null },
-        quotaWindows: { fiveHour: { ...window, utilization: 0.4, stale: false }, weekly: window },
-        admission: { state: reason === "exhausted" || reason === "reserve-only" ? reason : "quota-unknown", opensAt: null },
-      })],
-    });
-    expect(kpi.ready).toBe(0);
-    expect(kpi.hasQuotaData).toBe(reason === "exhausted" || reason === "reserve-only");
+  it("asks for attention when a stop is not confirmed", () => {
+    expect(summarizePoolOverview([{ title: "Antigravity", kpi: google({ uncertain: 2 }) }]).attentionProviders).toEqual(["Antigravity"]);
+  });
+
+  it.each([
+    ["stale", { ...googleStates["quota-unknown"] }, true],
+    ["error", { quotaStatus: { observedAt: PREVIEW_NOW, stale: false, error: "collection-failed" as const } }, true],
+    ["exhausted", googleStates.exhausted, false],
+    ["reserve-only", googleStates["reserve-only"], false],
+  ])("does not call the pool healthy on %s quota", (_name, more, ready) => {
+    const kpi = google(more);
+    expect(kpi.ready).toBe(ready ? 1 : 0);
     expect(summarizePoolOverview([{ title: "Antigravity", kpi }]).attentionProviders).toEqual(["Antigravity"]);
-  });
-
-  it("excludes a native account waiting for network admission without counting its lease as HTTP", () => {
-    const kpi = summarizeProviderKpis({
-      provider: "agy", loadError: null,
-      routingEnabled: true, threshold: DEFAULT_THRESHOLD,
-      accounts: [{
-        ...OPEN, accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
-        projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
-        active: 0, queued: 1, uncertain: 0,
-        leases: [{ phase: "queued", waitReason: "guard-unavailable", kind: "task", ageMs: 200,
-          executorId: "worker", hostId: "fixture", leaseId: "11111111-1111-4111-8111-111111111111",
-          sessionId: "22222222-2222-4222-8222-222222222222" }],
-      }].map(nativeSummary),
-    });
-    expect(kpi).toMatchObject({ ready: 0, queued: 0, leases: { queued: 1 }, tone: "err" });
   });
 
   it("counts only selectable rows in a mixed pool and keeps work totals", () => {
@@ -257,37 +230,8 @@ describe("pool-overview-strip", () => {
     expect(codexKpi.tone).toBe("err");
     expect(codexKpi.errored).toBe(1);
 
-    const nativeRows: NativeAccounts["accounts"] = [
-      {
-        ...OPEN, accountId: "native-1",
-        label: "Antigravity One",
-        role: "primary",
-        active: 1,
-        queued: 2,
-        uncertain: 0,
-        executors: [{ id: "executor-1", enabled: true, autopilotAllowed: false }],
-        projects: { onlySelected: false, rules: [] },
-        projectsRevision: "revision-1",
-        mixedProjects: false,
-      },
-    ];
-    const agyKpi = summarizeProviderKpis({
-      provider: "agy",
-      accounts: nativeRows.map(nativeSummary),
-      loadError: null,
-      routingEnabled: true,
-      threshold: DEFAULT_THRESHOLD,
-      now: NOW,
-    });
-    expect(agyKpi).toMatchObject({
-      tone: "ok",
-      total: 1,
-      enabled: 1,
-      ready: 1,
-      inFlight: 0,
-      queued: 0,
-      leases: { active: 1, queued: 2, uncertain: 0 },
-    });
+    const agyKpi = google({ active: 1, queued: 2 });
+    expect(agyKpi).toMatchObject({ tone: "ok", total: 1, enabled: 1, ready: 1, inFlight: 1, queued: 2 });
 
     const overview = summarizePoolOverview([
       { title: "Claude", kpi: claudeKpi },
@@ -300,9 +244,8 @@ describe("pool-overview-strip", () => {
       totalAccounts: 4,
       readyProviders: 2,
       configuredProviders: 3,
-      inFlight: 2,
-      queued: 1,
-      leases: { active: 1, queued: 2, uncertain: 0 },
+      inFlight: 3,
+      queued: 3,
       attentionProviders: ["Codex"],
     });
   });
