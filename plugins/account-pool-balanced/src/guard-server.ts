@@ -3,11 +3,31 @@ import {z} from 'zod';
 import {providerSchema} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import {sharedFlight} from './shared-flight.js';
+import {NATIVE_GUARD_V4_RETRY_MS,unknownGuardMethod} from './native-guard.js';
 import {bindGuardNetworkDecision,createGuardNetworkCheck,guardStageSchema,GuardHostLostError,type GuardRead,type GuardDiagnostic} from './guard-network.js';
 
 export interface GuardServerAccess {
   serverHost:(signal:AbortSignal)=>Promise<string|null>;
   decision:(hostId:string,provider:z.infer<typeof providerSchema>,signal:AbortSignal)=>Promise<unknown>;
+}
+type GuardDecision=GuardServerAccess['decision'];
+/**
+ * Asks for the V5 decision, which keeps an unanswered check apart from a refusal. A Guard
+ * without it is asked for V2, whose refusals all stay hard, and for V5 again a minute later.
+ */
+export function guardDecision(v5:GuardDecision,v2:GuardDecision):GuardDecision {
+  let missingUntil=-Infinity;
+  return async(hostId,provider,signal)=>{
+    if(performance.now()>=missingUntil){
+      try{return await v5(hostId,provider,signal);}
+      catch(error){
+        if(!unknownGuardMethod(error))throw error;
+        missingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;
+        signal.throwIfAborted();
+      }
+    }
+    return v2(hostId,provider,signal);
+  };
 }
 type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
 type BeforeGuardStage=(stage:GuardServerStage,signal:AbortSignal,attempt:1|2)=>Promise<void>|undefined;
