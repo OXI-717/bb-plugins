@@ -12,6 +12,8 @@ import {
   DropdownMenuSubContent,
   DropdownMenuPortal,
 } from "@/components/ui/dropdown-menu";
+import { saveUiLanguage } from "../../ui-language.js";
+import { useCopy, useUiLanguage } from "../copy.js";
 import type { SidebarSectionId } from "../model/sidebar-section-id.js";
 import type { HeaderCreationActions } from "./SidebarHeaderControls.js";
 import { ThreadListVisibilityMenuItems } from "./ThreadListVisibility.js";
@@ -41,7 +43,7 @@ const SIDEBAR_SORT_OPTIONS = [
   { label: "Alphabetical", sort: "alpha", direction: "ascending" },
 ] as const;
 
-type SidebarViewPage = "organize" | "sort" | "filter";
+export type SidebarViewPage = "organize" | "sort" | "filter" | "language";
 
 export function SidebarHeaderMenuContents({
   creation,
@@ -58,6 +60,7 @@ export function SidebarHeaderMenuContents({
   onPageChange: (page: SidebarViewPage | null) => void;
   children?: ReactNode;
 }) {
+  const t = useCopy();
   if (compact && page) {
     return (
       <>
@@ -90,6 +93,7 @@ export function SidebarHeaderMenuContents({
           { page: "organize", label: "Organize", icon: "Layers" },
           { page: "sort", label: "Sort by", icon: "ArrowUpDown" },
           { page: "filter", label: "Filter", icon: "SlidersHorizontal" },
+          { page: "language", label: t.language, icon: "Globe" },
         ] as const
       ).map((item) =>
         compact ? (
@@ -138,6 +142,8 @@ export function SidebarHeaderMenuContents({
 }
 
 function SidebarViewItems({ page }: { page: SidebarViewPage }) {
+  const t = useCopy();
+  const language = useUiLanguage();
   const [lifecycles, setLifecycles] = useAtom(sidebarThreadLifecyclesAtom);
   const [organization, setOrganization] = useAtom(sidebarOrganizationModeAtom);
   const [projectMachines, setProjectMachines] = useAtom(projectMachineGroupingAtom);
@@ -190,6 +196,28 @@ function SidebarViewItems({ page }: { page: SidebarViewPage }) {
       </DropdownMenuGroup>
     );
   }
+  if (page === "language") {
+    return (
+      <DropdownMenuGroup aria-label={t.language}>
+        {(["ru", "en"] as const).map((option) => (
+          <DropdownMenuItem
+            key={option}
+            role="menuitemradio"
+            aria-checked={language === option}
+            onSelect={(event) => {
+              event.preventDefault();
+              saveUiLanguage(option);
+            }}
+          >
+            {option.toUpperCase()}
+            <span className="ml-auto inline-flex size-4 shrink-0 items-center justify-center">
+              {language === option && <Icon name="Check" className="size-4" />}
+            </span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuGroup>
+    );
+  }
   if (page === "organize") {
     return (
       <>
@@ -226,7 +254,7 @@ function SidebarViewItems({ page }: { page: SidebarViewPage }) {
               setProjectMachines(!projectMachines);
             }}
           >
-            Машины внутри проектов
+            {t.machines.insideProjects}
             <span className="ml-auto inline-flex size-4 shrink-0 items-center justify-center">
               {projectMachines && <Icon name="Check" className="size-4" />}
             </span>

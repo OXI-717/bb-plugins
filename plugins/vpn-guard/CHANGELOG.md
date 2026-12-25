@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.51
+
+- An open panel follows a language chosen in another OXI plugin or in another tab at once, without a reload (#605).
+- The navigation entry uses an icon that BB has (#602).
+
 ## 0.1.50
 
 - A check of a direct machine whose caller left before the time was over no longer writes `VPN Guard late check`. Real late checks are still logged. No decision and no time limit changes (#600).

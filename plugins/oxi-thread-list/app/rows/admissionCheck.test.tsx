@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { actionContext, actionData, makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../model/fixtures.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
-const { admissionLabel } = await import("./actionNames.js");
+const admissionLabel = "Проверить допуск исполнителя";
 const { experimental_useAppPanel, useBbNavigate, useSdk } = await import("@get-bb/plugin-sdk/app");
 const action = app.threadActions.find(a => a.id === "check-executor-admission")!;
 const Report = app.appOverlays.find(o => o.id === "executor-admission")!.component;

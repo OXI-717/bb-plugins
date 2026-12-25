@@ -1,17 +1,14 @@
+import type { Copy } from "../copy.js";
+
 /**
- * Names of our thread actions in the interface. The `title` of a registration
- * is English, because BB prints it on the plugin page.
+ * The name of a registered action in the row action editor. The `title` of our
+ * own registrations is always English, because BB prints it on the plugin page.
  */
-export const continueLabel = "Продолжить";
-export const admissionLabel = "Проверить допуск исполнителя";
-export const restartSessionLabel = "Перезапустить сессию";
-
-const names: Readonly<Record<string, string>> = {
-  "oxi-thread-list/continue-header": continueLabel,
-  "oxi-thread-list/check-executor-admission": admissionLabel,
-  "oxi-thread-list/restart-session": restartSessionLabel,
-};
-
-/** The name of a registered action in the row action editor. */
-export const actionName = (registration: { key: string; title: string }) =>
-  names[registration.key] ?? registration.title;
+export function actionName(registration: { key: string; title: string }, t: Copy): string {
+  switch (registration.key) {
+    case "oxi-thread-list/continue-header": return t.continue.label;
+    case "oxi-thread-list/check-executor-admission": return t.admission.label;
+    case "oxi-thread-list/restart-session": return t.restart.label;
+    default: return registration.title;
+  }
+}

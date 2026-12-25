@@ -2,11 +2,13 @@ import { useAtom } from "jotai";
 import { Icon } from "@/components/ui/icon";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { useCopy } from "../copy.js";
 import { projectMachineOverridesAtom } from "../preferences/atoms.js";
 
 export function ProjectMachineMenu({ projectId, surface }: {
   projectId: string; surface: "context" | "dropdown";
 }) {
+  const t = useCopy().machines;
   const [overrides, setOverrides] = useAtom(projectMachineOverridesAtom);
   const selected = Object.hasOwn(overrides, projectId) ? overrides[projectId] : "inherit";
   const Item = surface === "context" ? ContextMenuItem : DropdownMenuItem;
@@ -14,11 +16,11 @@ export function ProjectMachineMenu({ projectId, surface }: {
   const Separator = surface === "context" ? ContextMenuSeparator : DropdownMenuSeparator;
   return <>
     <Separator />
-    <Label>Машины в этом проекте</Label>
+    <Label>{t.inThisProject}</Label>
     {([
-      ["inherit", "Как в общих настройках"],
-      ["machines", "Группировать по машинам"],
-      ["plain", "Без групп машин"],
+      ["inherit", t.inherit],
+      ["machines", t.group],
+      ["plain", t.plain],
     ] as const).map(([value, label]) => <Item key={value}
       role="menuitemradio" aria-checked={selected === value}
       onSelect={(event) => {

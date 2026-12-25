@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { definePluginApp, experimental_Icon as Icon, useRpc, useSdk, type StandardSchemaV1InferOutput } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './contract.js';
 import { copy, readableError, type Language } from './copy.js';
 import { createStatusRequests, createStatusReads } from './status-requests.js';
-import {readUiLanguage,saveUiLanguage} from './ui-language.js';
+import {readUiLanguage,saveUiLanguage,subscribeUiLanguage} from './ui-language.js';
 import {eventText,eventTime} from './event-copy.js';
 import {StoppedThreads} from './stopped-threads.js';
 import './app.css';
@@ -14,7 +14,7 @@ type Status = StandardSchemaV1InferOutput<(typeof rpcContract)['status']['output
 function isHostReady(host:Status['hosts'][number]){return host.available&&(host.networkMode==='direct'||host.vpn==='connected');}
 export function GuardPage() {
   const rpc=useRpc<typeof rpcContract>();
-  const [language,setLanguage]=useState<Language>(readUiLanguage);
+  const language:Language=useSyncExternalStore(subscribeUiLanguage,readUiLanguage,readUiLanguage);
   const t=copy[language];
   const [status,setStatus]=useState<Status|null>(null);
   const [statusFresh,setStatusFresh]=useState(false);
@@ -57,16 +57,13 @@ export function GuardPage() {
     if(selected) ids.add(id); else ids.delete(id);
     await change(()=>rpc.call('setHosts',{hostIds:[...ids]}));
   }
-  function chooseLanguage(next:Language) {
-    setLanguage(next);saveUiLanguage(next);
-  }
   const ready=!!status&&!busy&&statusFresh;
   const selectedHosts=status?.hosts.filter(host=>host.selected)??[];
   const canRestore=ready&&!status.manualBlock&&selectedHosts.every(isHostReady);
   const needsNativeRecovery=!!status&&(status.ownedDisabledPlugins.length>0||status.ambiguousPluginChanges.length>0);
   return <main className="vpn-guard" lang={language}>
     <header className="vg-header"><h1>{t.title}</h1><div className="vg-languages" role="group" aria-label={t.language}>
-      {(['ru','en'] as const).map(l=><button key={l} type="button" className="vg-language" aria-pressed={language===l} onClick={()=>chooseLanguage(l)}>{l.toUpperCase()}</button>)}
+      {(['ru','en'] as const).map(l=><button key={l} type="button" className="vg-language" aria-pressed={language===l} onClick={()=>saveUiLanguage(l)}>{l.toUpperCase()}</button>)}
     </div></header>
     <p className="vg-help"><span className="vg-lead">{t.description}</span>{' '}
       <a className="vg-star" href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"><Icon name="GithubLogo" className="vg-star-mark" aria-hidden/><span>{t.starOnGitHub}</span><Icon name="ExternalLink" className="vg-star-external" aria-hidden/></a></p>

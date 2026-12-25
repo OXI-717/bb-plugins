@@ -11,7 +11,8 @@ import {
   useThreadHealthReasons,
   type ThreadHealthReason,
 } from "./threadHealth.js";
-import { continueLabel as label } from "./actionNames.js";
+import { copy, currentCopy, useUiLanguage, type Copy } from "../copy.js";
+import type { UiLanguage } from "../../ui-language.js";
 
 const pending = new Set<string>();
 
@@ -32,7 +33,7 @@ async function continueThread(
       thread.visibility !== "visible"
     ) return;
     if (thread.runtime.displayStatus === "waiting-for-host") {
-      toast.error("Машина недоступна. Попробуйте позже.");
+      toast.error(currentCopy().continue.offline);
       return;
     }
     if (thread.queuedMessageCount > 0) return;
@@ -55,11 +56,11 @@ async function continueThread(
     if (result.delivery === "queued") {
       const wait = "queuedMessage" in result ? result.queuedMessage.waitingOn : result.waitingOn;
       if (wait?.kind === "host-offline") {
-        toast.error("Машина недоступна. Продолжение поставлено в очередь.");
+        toast.error(currentCopy().continue.queuedOffline);
       }
     }
   } catch {
-    toast.error("Не удалось продолжить тред. Проверьте подключение и повторите попытку.");
+    toast.error(currentCopy().continue.failed);
   } finally {
     // A fast response can arrive between clicks, before the row status updates.
     if (dispatched) setTimeout(() => pending.delete(threadId), 500);
@@ -71,21 +72,23 @@ export function makeContinueAction(
   sdk: PluginBrowserBbSdk,
   thread: Pick<PluginThreadActionTarget, "id" | "archivedAt" | "status">,
   reason: ThreadHealthReason,
+  t: Copy,
 ) {
   if (!reason || thread.archivedAt !== null) return null;
   if (thread.status !== "idle" && thread.status !== "error") return null;
   if (reason === "manual-stop" && thread.status !== "idle") return null;
-  return { label, icon: "Play", run: () => continueThread(sdk, thread.id, reason) };
+  return { label: t.continue.label, icon: "Play", run: () => continueThread(sdk, thread.id, reason) };
 }
 
-export const continueHeaderAction: PluginThreadActionRegistration<
-  ReadonlyMap<string, ThreadHealthReason>
-> = {
+export const continueHeaderAction: PluginThreadActionRegistration<{
+  reasons: ReadonlyMap<string, ThreadHealthReason>;
+  language: UiLanguage;
+}> = {
   id: "continue-header",
   placement: "header",
   title: "Continue thread",
   icon: "Play",
   group: experimental_THREAD_ACTION_GROUPS.state,
-  useData: ({ threadIds }) => useThreadHealthReasons(threadIds),
-  item: ({ thread, data, sdk }) => makeContinueAction(sdk, thread, data.get(thread.id) ?? null),
+  useData: ({ threadIds }) => ({ reasons: useThreadHealthReasons(threadIds), language: useUiLanguage() }),
+  item: ({ thread, data, sdk }) => makeContinueAction(sdk, thread, data.reasons.get(thread.id) ?? null, copy[data.language]),
 };
