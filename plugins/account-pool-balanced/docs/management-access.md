@@ -69,6 +69,12 @@ egress используют явно указанный сервером тип 
 - `bb pool status --read-only --monitor --json` возвращает исходную схему v1
   с полями `schemaVersion`, `sampledAt`, `httpInFlight`, `accounts` и `native`.
   Этот же запрос работает через старый `management execute` с прежним JSON.
+  Если последняя проверка квоты аккаунта не дала данных, у него есть
+  `quotaCollection`: `error` или `no-data`. При ошибке `quotaFailure` называет
+  причину, если она известна, а `quotaFailedSince` время первой ошибки подряд.
+  Для общих подписок ошибка остаётся в `quotaStatus.error`, время в том же
+  `quotaFailedSince`. После перезапуска пула отсчёт у обычных аккаунтов
+  начинается заново. Этих полей нет, когда квота собирается.
 - `bb pool status --read-only --all-projects --json` возвращает полный снимок
   с `scope: "all"` и `projectId: null`.
 
