@@ -1,6 +1,6 @@
 import { EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
 import type { NativeAccounts, NativeAccountUpdate, NativeThreadAccount } from "./src/native-accounts.js";
-import type { NativeAccountAdmission } from "./src/native-quota-wire.js";
+import type { NativeAccountAdmission, NativeQuotaReason } from "./src/native-quota-wire.js";
 
 export type NativeAccount = NativeAccounts["accounts"][number];
 
@@ -92,13 +92,29 @@ const QUOTA_ERROR = {
   "storage-unavailable": ["Pooler не смог прочитать или сохранить замеры",
     "Проверьте свободное место на сервере BB и журнал Pooler."],
 } as const;
+const RETRY = "Pooler повторит через несколько минут.";
+/** The reason is known: what happened, and what to do. */
+const QUOTA_REASON: Record<NativeQuotaReason, readonly [string, string]> = {
+  "unsupported-machine": ["на машине аккаунта квоты прочитать нельзя", "Квоты читает только машина с Linux. Подключите этот аккаунт на сервере Pooler: для замера его можно оставить выключенным."],
+  "launcher-missing": ["на машине аккаунта нет пускателя Antigravity", "Установите пускатель Antigravity на эту машину."],
+  "launcher-outdated": ["нужно обновить пускатель на машине аккаунта", "Обновите пускатель Antigravity на этой машине: прежний не умеет читать квоты выключенного аккаунта."],
+  "profile-missing": ["на машине аккаунта нет его профиля", "Подключите аккаунт на этой машине заново или удалите его из Pooler."],
+  "guard-denied": ["VPN Guard не разрешил проверку", "Проверьте VPN на машине аккаунта и решение VPN Guard."],
+  "guard-unanswered": ["VPN Guard не ответил", `${RETRY} Если не поможет, проверьте VPN Guard.`],
+  "admission-failed": ["проверка не дождалась допуска Pooler", `${RETRY} Если не поможет, посмотрите занятые места аккаунта.`],
+  "client-failed": ["Antigravity не показал квоты", `${RETRY} Если не поможет, проверьте вход в Antigravity на машине аккаунта.`],
+  "client-timeout": ["Antigravity не ответил вовремя", `${RETRY} Если не поможет, проверьте сеть аккаунта.`],
+  "report-unreadable": ["ответ Antigravity не удалось разобрать", "Обновите пускатель Antigravity на машине аккаунта: формат ответа мог измениться."],
+};
+const quotaProblem = (status: NativeAccount["quotaStatus"]) =>
+  status?.error === "collection-failed" && status.reason ? QUOTA_REASON[status.reason] : status?.error ? QUOTA_ERROR[status.error] : null;
 /** What to do about a failed reading; null while there is nothing to do. */
 export function readingAdvice({ quotaStatus }: Pick<NativeAccount, "quotaStatus">) {
-  return quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error][1] : null;
+  return quotaProblem(quotaStatus)?.[1] ?? null;
 }
 /** When the scales were read. An old reading says so before its time. */
 export function readingText({ quotaWindows, quotaStatus }: Pick<NativeAccount, "quotaWindows" | "quotaStatus">, now = Date.now()) {
-  const problem = quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error][0] : null;
+  const problem = quotaProblem(quotaStatus)?.[0] ?? null;
   const read = [quotaWindows?.fiveHour, quotaWindows?.weekly].filter(window => window != null);
   if (read.length === 0) return problem ? `Замера нет: ${problem}` : "Ждём первый замер квоты";
   const old = problem !== null || read.some(window => window.stale);

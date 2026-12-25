@@ -603,7 +603,7 @@ export function registerPoolCli(
           // accounts summary (counts, capacity, lease phases and ages), never
           // executor configuration, credentials or stored event history.
           else if(argv[1]==='leases'&&argv.length===3&&argv[2]==='--json')result=await nativeSessions.accounts();
-          else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!));
+          else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!),{origin:'operator-cli',threadId:ctx.threadId??undefined});
           else if(argv[1]==='remove'&&argv.length===4&&argv[3]==='--confirmed')result=await nativeSessions.removeAccount(argv[2]!);
           else if(argv[1]==='prefer'&&argv.length===3){await nativeSessions.prefer(argv[2]!, (await nativeSessions.accounts()).selectionRevision);result={executorId:argv[2]!};}
           else if(argv[1]==='mode'&&argv.length===3&&['managed','off'].includes(argv[2]!))result=await nativeSessions.setManaged(argv[2]==='managed');
@@ -702,7 +702,7 @@ export function registerPoolCli(
               expectedRevision: native.selectionRevision,
               cap,
             });
-            await nativeSessions.updateAccount(input);
+            await nativeSessions.updateAccount(input,{origin:'operator-cli',threadId:ctx.threadId??undefined});
             return {
               exitCode: 0,
               stdout: `Set ${own.label ?? own.accountId} cap to ${formatCap(cap)}.\n`,

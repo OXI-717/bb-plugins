@@ -89,7 +89,8 @@ export function registerUsageSource(bb: BbPluginApi, hub: AccountPoolHub, privat
       async [usageListMethod]() {
         if (privateInventory) return { label: 'Provider access', resources: [] };
         const { accounts } = await hub.status();
-        const targets = await nativeQuota?.inventory() ?? [];
+        // An account that takes no chats anywhere is measured, but not offered as a source of usage.
+        const targets = (await nativeQuota?.inventory() ?? []).filter(target => !target.paused);
         const native = [...new Map(targets.map(target => [target.accountId, target])).values()];
         return {
           label: "Account Pooler",
