@@ -21,13 +21,14 @@ function keyed(entries:[string,unknown][]=[]){
   return {data,get:async<T>(key:string)=>structuredClone(data.get(key)) as T,
     set:async(key:string,value:unknown)=>{data.set(key,structuredClone(value));}};
 }
-type Reply={status:number;leaseId?:string;state?:string;stopIfIdle?:true;error?:string;opensAt:string|null;wait?:{reason:string}};
+type Reply={status:number;leaseId?:string;state?:string;ttlMs?:number;stopIfIdle?:true;error?:string;opensAt:string|null;wait?:{reason:string}};
 async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<string,object>}={}){
   let now=START;
   const readings=new Map<string,NativeQuotaView|undefined>(),busy=new Set<string>(),rejections:NativeHttpRejection[]=[];
   const turnState=vi.fn(async({threadId}:{threadId:string})=>({finished:!busy.has(threadId),since:Number(threadId.split('-').at(-1))||0}));
   const start=async()=>{
-    const next=new NativeSessions(kv,()=>now);
+    // Guard has confirmed the machine as direct. Only a launcher that asks for the long term gets it.
+    const next=new NativeSessions(kv,()=>now,async(_hostId,_caller,budget)=>{if(budget)budget.direct=true;});
     next.turnState=turnState;
     await next.initialize();
     next.setQuotaSource(accountId=>readings.get(accountId));
@@ -50,7 +51,8 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
   const target={
     kv,readings,busy,turnState,rejections,update,send,
     get sessions(){return sessions;},now:()=>now,at:(value:number)=>{now=value;},
-    restart:async()=>{await sessions.close();sessions=await start();},
+    /** An update stops the old version first; a crash does not. */
+    restart:async(how:'update'|'crash'='update')=>{if(how==='update')await sessions.close();sessions=await start();},
     use:(name:string,short:number,week?:number)=>{readings.set(`account-${name}`,quota(now,short,week));},
     role:(name:string,role:'primary'|'reserve',priority=0)=>update(name,{role,priority}),
     move:(threadId:string,name:string,seen:string)=>sessions.moveThread({hostId:'host-one',projectId:'project-one',threadId},`account-${name}`,`account-${seen}`),
@@ -79,6 +81,7 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
   return target;
 }
 const STOPS={'x-bb-native-stop-if-idle':'1'};
+const LONG={...STOPS,'x-bb-native-max-lease-ms':'90000'};
 
 describe('one account',()=>{
   it.each([[59,200,undefined],[60,409,'native-quota-reserved'],[75,409,'native-quota-reserved'],[100,409,'native-quota-exhausted']])(
@@ -325,6 +328,7 @@ describe('a chat moved by the owner',()=>{
   const begun=async()=>{
     const target=await fixture({names:['one','two']});
     const {leaseId}=await target.launch('thread-1');
+    await target.poll('thread-1',leaseId!,STOPS);
     return {...target,target,leaseId:leaseId!};
   };
 
@@ -382,6 +386,7 @@ describe('a chat moved by the owner',()=>{
     const target=await fixture({names:['one','two']});
     const request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
     const running=await target.send(thread('thread-1'),request);
+    await target.poll('thread-1',running.leaseId!,STOPS);
     await target.move('thread-1','two','one');
     const next=await target.launch('thread-1');
     expect(next).toMatchObject({executorId:'executor-two',state:'active'});
@@ -496,6 +501,235 @@ describe('a chat that has begun',()=>{
     await target.sessions.configure(executor('one'));
     expect((await target.header('thread-1'))?.refused).toBeUndefined();
     expect(await target.launch('thread-1')).toMatchObject({state:'active'});
+  });
+});
+
+describe('the process that a moved chat leaves behind',()=>{
+  const begun=async(headers:Record<string,string>|null=STOPS,threadId='thread-1')=>{
+    const target=await fixture({names:['one','two']});
+    const asked:unknown[]=[];
+    target.sessions.onIdleStopAsked=entry=>{asked.push(entry);};
+    const leaseId=(await target.launch(threadId)).leaseId!;
+    if(headers)await target.poll(threadId,leaseId,headers);
+    return {target,asked,leaseId,poll:(own=STOPS as Record<string,string>)=>target.poll(threadId,leaseId,own)};
+  };
+  const other=async(target:Awaited<ReturnType<typeof fixture>>)=>(await target.choices('thread-1')).accounts.find(a=>a.accountId==='account-two')!;
+
+  it('is asked to stop when it is idle, although nobody waits for its slot',async()=>{
+    const {target,asked,leaseId,poll}=await begun();
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    // Only the launcher's own report ends it, and until then it is asked again.
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    expect(asked).toEqual([{accountId:'account-one',threadId:'thread-1',reason:'moved'}]);
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await target.header('thread-1')).toMatchObject({historyLost:{reason:'moved',pending:false}});
+  });
+
+  it('finishes its answer first',async()=>{
+    const {target,poll}=await begun();
+    target.busy.add('thread-1');
+    await target.move('thread-1','two','one');
+    for(let i=0;i<3;i++){const reply=await poll();expect(reply.state).toBe('active');expect(reply.stopIfIdle).toBeUndefined();}
+    target.busy.delete('thread-1');
+    expect((await poll()).stopIfIdle).toBe(true);
+  });
+
+  it('answers a message that arrives together with the move, and stops after it',async()=>{
+    const {target,leaseId,poll}=await begun();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    // The message was at the launcher first, so it ignored the request and goes on.
+    target.busy.add('thread-1');
+    const reply=await poll();
+    expect(reply).toMatchObject({status:200,state:'active'});
+    expect(reply.stopIfIdle).toBeUndefined();
+    expect(await target.choice('thread-1')).toBe('executor-two');
+    target.busy.delete('thread-1');
+    expect((await poll()).stopIfIdle).toBe(true);
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('is asked nothing while BB does not answer',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    target.turnState.mockRejectedValueOnce(Error('offline'));
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    expect((await poll()).stopIfIdle).toBe(true);
+  });
+
+  it('is asked after a failed turn and in a priority thread too',async()=>{
+    const {target,poll}=await begun();
+    target.turnState.mockResolvedValue({finished:false,failed:true,since:0} as never);
+    // Without a move a failed turn proves nothing.
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    const priority=await fixture({names:['one','two'],capacity:4});
+    await priority.reserve(1,['thread-1']);
+    const lease=(await priority.launch('thread-1')).leaseId!;
+    await priority.poll('thread-1',lease,STOPS);
+    await priority.move('thread-1','two','one');
+    expect((await priority.poll('thread-1',lease,STOPS)).stopIfIdle).toBe(true);
+  });
+
+  it('keeps the chat where it is when its launcher cannot stop, until that process has ended',async()=>{
+    const {target,leaseId,poll}=await begun({});
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-launcher-outdated');
+    expect(await target.choice('thread-1')).toBe('executor-one');
+    expect((await poll({})).stopIfIdle).toBeUndefined();
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+    // The launcher has been updated meanwhile, or the process is gone.
+    await poll();
+    expect((await other(target)).blocked).toBeUndefined();
+    await poll({});
+    await target.release('thread-1',leaseId);
+    expect((await other(target)).blocked).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('is not judged before its launcher has been heard, also after a restart',async()=>{
+    const {target,poll}=await begun(null);
+    for(let round=0;round<2;round++){
+      expect(await other(target)).toMatchObject({blocked:'unconfirmed'});
+      await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-process-unconfirmed');
+      await poll();
+      expect((await other(target)).blocked).toBeUndefined();
+      await target.restart();
+    }
+  });
+
+  it('is still asked after a restart of Pooler',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    await target.restart();
+    // The first poll only makes the session active again.
+    expect(await poll()).toMatchObject({state:'active'});
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+  });
+
+  it('holds the chat too when it keeps no slot between prompts, until its host reports the end',async()=>{
+    const {target,leaseId}=await begun(null,'thread-2');
+    await target.release('thread-2',leaseId);
+    const lease=await target.acquire('thread-1','one',{'x-bb-native-task-process':`${BOOT}/4321`});
+    await target.rest('thread-1',lease.leaseId!);
+    // Nobody can ask this process anything: it does not poll.
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-launcher-outdated');
+    const stopped=vi.fn(async()=>{throw Error('offline');});
+    target.sessions.processStopped=stopped;
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    target.sessions.processStopped=async()=>true;
+    expect(stopped).toHaveBeenCalledWith('host-one',expect.objectContaining({groupId:4321}));
+    await target.move('thread-1','two','one');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('goes on with the whole history when the owner moves the chat back in time',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    const [one,two]=(await target.choices('thread-1')).accounts;
+    expect(one).toMatchObject({accountId:'account-one',keepsHistory:true});
+    expect(two!.keepsHistory).toBeUndefined();
+    expect(one!.blocked).toBeUndefined();
+    // Going back needs nothing from the launcher.
+    await poll({});
+    await target.move('thread-1','one','two');
+    const reply=await poll();
+    expect(reply.state).toBe('active');
+    expect(reply.stopIfIdle).toBeUndefined();
+    expect(await target.header('thread-1')).toMatchObject({phase:'active',pinned:true});
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+    await target.restart();
+    expect((await poll()).stopIfIdle).toBeUndefined();
+  });
+});
+
+describe('a moved chat whose process was promised ninety seconds',()=>{
+  const moved=async()=>{
+    const target=await fixture({names:['one','two']});
+    const leaseId=(await target.launch('thread-1')).leaseId!;
+    const poll=()=>target.poll('thread-1',leaseId,LONG),pass=(ms:number)=>target.at(target.now()+ms);
+    expect(await poll()).toMatchObject({state:'active',ttlMs:90_000});
+    await target.move('thread-1','two','one');
+    return {target,leaseId,poll,pass};
+  };
+  const lost=async(target:Awaited<ReturnType<typeof fixture>>)=>(await target.header('thread-1'))?.historyLost;
+
+  it('stops at its next heartbeat, and nobody waits for the rest of the term',async()=>{
+    const {target,leaseId,poll,pass}=await moved();
+    pass(5_000);
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await target.acquire('thread-2')).toMatchObject({state:'active'});
+    expect(await lost(target)).toMatchObject({reason:'moved',pending:false});
+  });
+
+  it('is asked to stop after a silence that only the long term outlasts, once its answer is finished',async()=>{
+    const {target,poll,pass}=await moved();
+    target.busy.add('thread-1');
+    pass(80_000);
+    const reply=await poll();
+    expect(reply).toMatchObject({state:'active',ttlMs:90_000});
+    expect(reply.stopIfIdle).toBeUndefined();
+    target.busy.delete('thread-1');
+    pass(80_000);
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+  });
+
+  it.each(['still runs','has stopped'])('loses nothing when the owner moves it back before the next message, and its process %s',async how=>{
+    const {target,leaseId,poll,pass}=await moved();
+    expect(await poll()).toMatchObject({stopIfIdle:true});
+    if(how==='has stopped')await target.release('thread-1',leaseId);
+    await target.move('thread-1','one','two');
+    expect(await lost(target)).toBeUndefined();
+    if(how==='has stopped'){
+      expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
+      expect(await lost(target)).toBeUndefined();
+      return;
+    }
+    // Neither the earlier request nor a crash brings the stop back, and the long term goes on.
+    for(let round=0;round<2;round++){
+      pass(80_000);
+      expect((await poll()).state).toBe('active');
+      const reply=await poll();
+      expect(reply).toMatchObject({state:'active',ttlMs:90_000});
+      expect(reply.stopIfIdle).toBeUndefined();
+      expect(await target.choice('thread-1')).toBe('executor-one');
+      await target.restart('crash');
+    }
+    expect(await lost(target)).toBeUndefined();
+  });
+
+  it('is still asked to stop when Pooler crashes right after the move',async()=>{
+    const {target,leaseId,poll,pass}=await moved();
+    await target.restart('crash');
+    pass(80_000);
+    // The first heartbeat only makes the session active again, for the usual term.
+    const first=await poll();
+    expect(first).toMatchObject({state:'active',ttlMs:30_000});
+    expect(first.stopIfIdle).toBeUndefined();
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await lost(target)).toMatchObject({reason:'moved',pending:false});
+  });
+
+  it('does not hold the chat when Pooler crashes right after the move and the process never comes back',async()=>{
+    const {target,poll,pass}=await moved();
+    await target.restart('crash');
+    pass(90_000);
+    expect(await poll()).toMatchObject({status:409,error:'native-stop-unconfirmed'});
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    // The old slot stays taken until the end of that process is confirmed.
+    expect(await target.acquire('thread-2')).toMatchObject({state:'queued',wait:{reason:'uncertain'}});
   });
 });
 
@@ -615,6 +849,9 @@ describe('room for waiting sessions',()=>{
     await target.poll('thread-20',waiting.leaseId!);
     await settle();
     expect(await round()).toEqual(['thread-5']);
+    // A turn that failed meanwhile makes no room for others: its owner may still want to retry there.
+    target.turnState.mockResolvedValueOnce({finished:false,failed:true,since:0} as never);
+    expect(await round()).toEqual([]);
     // A prompt that arrived at the launcher first wins: it goes on, and the slot stays with it.
     target.busy.add('thread-5');
     expect(await target.poll('thread-5',own.get('thread-5')!,STOPS)).toMatchObject({state:'active'});
