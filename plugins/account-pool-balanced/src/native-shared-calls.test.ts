@@ -104,6 +104,7 @@ describe('the common commands',()=>{
     expect(await target.cli('account','reorder','agy',OTHER,ID)).toMatchObject({exitCode:0});
     expect(await target.summary()).toMatchObject({priority:2});
     expect(await target.cli('account','model-rules',ID)).toMatchObject({exitCode:1,text:expect.stringMatching(/модел/i)});
+    expect(await target.cli('browser','open',ID)).toMatchObject({exitCode:1,text:expect.stringContaining('официальный клиент')});
     expect((await target.cli('account','role','subscription-none','reserve')).exitCode).toBe(1);
   });
 

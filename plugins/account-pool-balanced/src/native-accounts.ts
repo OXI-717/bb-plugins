@@ -45,7 +45,7 @@ export const nativeLeaseSummarySchema = z.object({
 export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
 
 export { NATIVE_UNAVAILABLE_TEXT } from './native-quota-wire.js';
-export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy']);
+export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy', 'browser']);
 export type NativeUnavailable = z.infer<typeof nativeUnavailableSchema>;
 
 /** The account in the shape every other provider has: the same fields, computed by the same code. */

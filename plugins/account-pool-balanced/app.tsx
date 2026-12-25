@@ -636,7 +636,7 @@ const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
 const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
-const browserUnavailable = (account: PoolAccount) => account.unavailable ? "Недоступно. Вход хранит официальный клиент на машине аккаунта." : undefined;
+const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.browser}` : undefined;
 
 type AccountAction =
   | "browser"
