@@ -30,6 +30,7 @@ import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-l
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
+import {quotaMachines} from "./quota-machines.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
 import {NativeDirectHosts,NATIVE_DIRECT_CHECK_MS} from './native-direct-hosts.js';
 import {sharedFlight} from "./shared-flight.js";
@@ -400,9 +401,14 @@ export function createAccountPoolPlugin(
       ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json
     `);
     const browserHost=bb.hosts.experimental_client({contract:browserHostContract});
+    const quotaMachinesNow=quotaMachines({server:signal=>serverHost.identity(signal),hosts:signal=>bb.sdk.hosts.list({signal})},now);
     const nativeQuota=new NativeQuota(
-      ()=>nativeSessions.quotaTargets(),
-      (target,signal)=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000,signal}),
+      async()=>{
+        const {server,unsupported}=await quotaMachinesNow();
+        return (await nativeSessions.quotaTargets(server)).map(target=>unsupported.has(target.hostId)?{...target,unsupported:true}:target);
+      },
+      (target,signal)=>nativeSessions.readQuota(target,
+        reading=>browserHost.call('nativeQuota',{...target,reading},{hostId:target.hostId,timeoutMs:80_000,signal})),
       now,notifyNative,{
         storage:{
           load:async()=>{
@@ -412,6 +418,7 @@ export function createAccountPoolPlugin(
           save:async state=>{writeNativeQuota.run(JSON.stringify(state));},
         },
         canCollect:()=>maintenance.nativeAdmission==='open',
+        onFailure:event=>bb.log.warn('Account Pooler native quota check failed '+JSON.stringify(event)),
         onThresholds:(events,signal)=>{
           // Keep the full set in read-only status. Coalesce levels crossed in
           // a single observation into one push and send only fixed fields.

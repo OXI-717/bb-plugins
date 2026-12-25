@@ -26,10 +26,10 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
       {group:'display@example.invalid',window:'fiveHour',remainingPercent:90,resetAt:now+500},
       {group:'display@example.invalid',window:'weekly',remainingPercent:70,resetAt:now+1000},
     ]}));
-  const nativeQuota=new NativeQuota(async()=>[target],collect,()=>sampledAt);
+  const nativeQuota=new NativeQuota(async()=>[{...target,label:'private@example.invalid'}],collect,()=>sampledAt);
   const read=(provider:Account['provider']=account.provider, observation=quota)=>readOperationalStatus({
     accounts:{list:async()=>[{...account,provider}]},quotas:{get:()=>observation},
-    nativeSessions:{accounts:async()=>native,quotaTargets:async()=>[{...target,label:'private@example.invalid'}]},nativeQuota,
+    nativeSessions:{accounts:async()=>native},nativeQuota,
     now:()=>sampledAt,httpInFlight:()=>2,nativeAdmission:()=>'open',
   });
   expect((await read()).native.accounts[0].windows).toEqual([]);
@@ -91,7 +91,7 @@ it('projects only admitted native reports, roles and quota alerts',async()=>{
       accountId:'visible',role:'primary',active:0,queued:0,uncertain:0,projectsRevision:'r',mixedProjects:false,
       projects:{onlySelected:true,rules:[{projectId:'alpha',role:'reserve'}]},
       executors:[{id:'visible-worker',enabled:true,autopilotAllowed:false}],
-    }]}),quotaTargets:async()=>targets.map(t=>({...t,label:undefined}))},
+    }]})},
     nativeQuota:quota,now:()=>now,httpInFlight:()=>1,nativeAdmission:()=>'open',
   },{id:'alpha',enabled:async()=>true});
   expect(snapshot.native.accounts).toMatchObject([{accountId:'visible',role:'reserve',windows:[{remainingPercent:9},{remainingPercent:50}]}]);
@@ -121,7 +121,7 @@ it('reports global roles only for visible accounts and keeps credentials out of 
       {...nativeAccount('google-on',true),role:'primary'},
       {...nativeAccount('google-reserve',true),role:'reserve',label:'fixture@example.invalid',credentials:'synthetic-input'},
       nativeAccount('google-off',false),nativeAccount('google-held',false,[lease]),
-    ]}) as never,quotaTargets:async()=>[]},
+    ]}) as never},
     nativeQuota:new NativeQuota(async()=>[],async()=>({})),
     now:()=>now,httpInFlight:()=>0,nativeAdmission:()=>'open',
   });

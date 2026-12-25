@@ -102,6 +102,19 @@ describe("a Google account in the common list", () => {
     expect(text).toMatch(advice);
   });
 
+  it.each([
+    ["unsupported-machine", "на машине аккаунта квоты прочитать нельзя", /можно оставить выключенным/],
+    ["launcher-outdated", "нужно обновить пускатель на машине аккаунта", /Обновите пускатель/],
+    ["profile-missing", "на машине аккаунта нет его профиля", /заново или удалите/],
+    ["guard-denied", "VPN Guard не разрешил проверку", /Проверьте VPN/],
+  ] as const)("names the known reason of a failed reading: %s", async (reason, text, advice) => {
+    const { row, section } = open([googleAccount({ quotaStatus: { observedAt: PREVIEW_NOW - 60_000, stale: false, error: "collection-failed", reason } })]);
+    fireEvent.click(await row());
+    const card = section().getByRole("region", { name: "native@example.com" }).textContent!;
+    expect(card).toContain(`Замер устарел · 14:59 · ${text}. `);
+    expect(card).toMatch(advice);
+  });
+
   it("marks the account that got the newest session and says when it began", async () => {
     const { row, slot } = open([
       googleAccount(googleSessions(180)),

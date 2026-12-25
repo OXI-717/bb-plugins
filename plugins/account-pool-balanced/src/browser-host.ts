@@ -1,5 +1,5 @@
 import {nativeCatalogProcessSchema,nativeExternalTaskCheckSchema,nativeExternalTaskVerdictSchema,nativeLinuxTaskProcessSchema,nativeProbeLaunchSchema,nativeProbeResultSchema} from './native-probe-wire.js';
-import {nativeQuotaReportSchema,nativeQuotaTargetSchema} from './native-quota-wire.js';
+import {nativeQuotaAnswerSchema,nativeQuotaRequestSchema} from './native-quota-wire.js';
 import {defineRpcContract} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
 import {access} from 'node:fs/promises';
@@ -25,7 +25,7 @@ const rowSchema=z.object({accountId:z.string(),provider:z.string(),label:z.strin
 export const browserHostContract=defineRpcContract({
  nativeProbeCapabilities:{input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)}).strict(),output:z.object({protocol:z.union([z.literal(0),z.literal(1)])}).strict()},
  nativeProbe:{input:nativeProbeLaunchSchema,output:nativeProbeResultSchema},
- nativeQuota:{input:nativeQuotaTargetSchema,output:nativeQuotaReportSchema},
+ nativeQuota:{input:nativeQuotaRequestSchema,output:nativeQuotaAnswerSchema},
  linuxTaskProcessStatus:{input:nativeLinuxTaskProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
  catalogProcessStatus:{input:nativeCatalogProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
  externalTaskStatus:{input:nativeExternalTaskCheckSchema,output:nativeExternalTaskVerdictSchema},
