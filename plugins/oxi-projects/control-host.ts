@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {realpath} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {z} from 'zod';
+import {copy} from './copy';
 import type {Reading} from './control-contract';
 
 function output(command:string, args:string[], signal:AbortSignal, report=false):Promise<string> {
@@ -29,5 +30,5 @@ export async function inspectRules(path:string,signal:AbortSignal):Promise<Readi
   const [rules]=z.tuple([report]).parse(audit);
   const {tokens,limits,complete}=context.info.budget;
   return {state:complete && context.status==='ok' && rules.status==='ok'?'ok':'attention',
-    summary:`Контекст ≈ ${tokens} / ${limits.total_tokens} токенов · правила: ${rules.status}`,revision};
+    summary:copy.ru.server.contextSummary(String(tokens),String(limits.total_tokens))+rules.status,revision};
 }

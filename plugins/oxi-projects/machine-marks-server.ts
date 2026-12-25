@@ -1,5 +1,6 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 import {createHash} from 'node:crypto';
+import {copy} from './copy';
 import {machineMarksContract} from './machine-marks-contract';
 import {MACHINE_MARKS_SETTING,defaultMachineMarksConfig,parseMachineMarksConfig} from './machine-marks';
 import {readMachineRoster} from './machine-roster';
@@ -13,12 +14,12 @@ export function setupMachineMarks(bb:BbPluginApi){
   machineMarksRead:async()=>{
    const value=await read();
    const hosts=await readMachineRoster(bb);
-   if(hosts.length>200)throw Error('Список содержит больше 200 машин. Настройки не изменены.');
-   return {...value,hosts,error:value.config?null:'Сохранённая настройка значков повреждена. Исправьте её перед включением.'};
+   if(hosts.length>200)throw Error(copy.ru.server.rosterTooLong);
+   return {...value,hosts,error:value.config?null:copy.ru.server.marksDamaged};
   },
   machineMarksSave:async input=>{
    const task=queue.then(async()=>{
-    if((await read()).revision!==input.revision)throw Error('Настройки изменились в другом окне. Загрузите их заново.');
+    if((await read()).revision!==input.revision)throw Error(copy.ru.server.marksChanged);
     await settings.experimental_set({threadMachineMarks:JSON.stringify(input.config)});
     return {saved:true as const};
    });queue=task.catch(()=>{});return task;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { copy, type Copy } from "../copy";
 const t = z.string().max(2000),
   n = z.number().finite().nullable();
 export const taskSchema = z.object({
@@ -65,6 +66,12 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 2000) : "");
 const num = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
+// The autopilot source names the phases in Russian; the page compares them and
+// shows its own words.
+export const DEV_PHASE = copy.ru.autopilot.phases.dev;
+export const REVIEW_PHASE = copy.ru.autopilot.phases.review;
+export const phaseName = (t: Copy, phase: string) =>
+  phase === DEV_PHASE ? t.autopilot.phases.dev : phase === REVIEW_PHASE ? t.autopilot.phases.review : phase;
 export function normalizeRun(value: unknown): Run {
   const r = obj(value),
     trace = obj(r.decision_trace),
@@ -72,7 +79,7 @@ export function normalizeRun(value: unknown): Run {
   return runSchema.parse({
     project: str(r.project),
     at: str(r.cycle_ts),
-    phase: r.phase === "dev-sweep" ? "Задачи" : "Ревью",
+    phase: r.phase === "dev-sweep" ? DEV_PHASE : REVIEW_PHASE,
     engine: str(r.engine) || str(trace.engine),
     reason: str(r.skipped_reason) || str(r.budget_reason),
     candidates: num(trace.candidates_seen),
@@ -102,74 +109,56 @@ export function normalizeRun(value: unknown): Run {
     summary: str(r.text),
   });
 }
+export type WorkSummary = {
+  label: string;
+  reason: string;
+  tone: "muted" | "warning" | "success" | "error";
+  /** The project is stopped on purpose: signals of its host do not change that. */
+  stopped?: true;
+};
 export function workSummary(
+  t: Copy,
   state: string,
   runs: Run[],
   local: boolean,
   now = Date.now(),
-): {
-  label: string;
-  reason: string;
-  tone: "muted" | "warning" | "success" | "error";
-} {
+): WorkSummary {
+  const texts = t.autopilot.summary;
+  const say = ([label, reason]: readonly string[]) => ({ label: label!, reason: reason! });
   if (state === "paused")
-    return {
-      label: "На паузе",
-      reason: "Установлена остановка проекта",
-      tone: "muted",
-    };
+    return { ...say(texts.paused), tone: "muted", stopped: true };
   if (state === "disabled")
-    return {
-      label: "Выключен",
-      reason: "Автопилот отключён в конфигурации",
-      tone: "muted",
-    };
+    return { ...say(texts.disabled), tone: "muted", stopped: true };
   if (!local)
-    return {
-      label: "Нужна проверка хоста",
-      reason: "Открой проект: запросим диагностику среды хоста",
-      tone: "warning",
-    };
+    return { ...say(texts.remote), tone: "warning" };
   const latest = runs[0];
   if (!latest)
-    return {
-      label: "Нет отчётов",
-      reason: "Не найден отчёт о работе проекта",
-      tone: "warning",
-    };
+    return { ...say(texts.noReports), tone: "warning" };
   if (
     !Number.isFinite(Date.parse(latest.at)) ||
     now - Date.parse(latest.at) > 2 * 3600_000
   )
-    return {
-      label: "Давно нет отчёта",
-      reason: "Последний результат устарел; текущая работа неизвестна",
-      tone: "warning",
-    };
+    return { ...say(texts.stale), tone: "warning" };
   if (latest.reason)
     return {
-      label: "Есть ограничение",
+      label: texts.limited,
       reason: latest.reason,
       tone: "warning",
     };
-  const dev = runs.find((r) => r.phase === "Задачи");
+  const dev = runs.find((r) => r.phase === DEV_PHASE);
   if (dev && now - Date.parse(dev.at) <= 2 * 3600_000) {
     if (dev.reason)
       return {
-        label: "Отбор приостановлен",
+        label: texts.selectionPaused,
         reason: dev.reason,
         tone: "warning",
       };
-    if (dev.tasks.some((t) => /fail|blocked|gave_up|parked/.test(t.status)))
-      return {
-        label: "Есть ошибки",
-        reason: "В последнем запуске задач есть неуспешные результаты",
-        tone: "error",
-      };
+    if (dev.tasks.some((task) => /fail|blocked|gave_up|parked/.test(task.status)))
+      return { ...say(texts.failures), tone: "error" };
     if ((dev.launched ?? 0) > 0)
       return {
-        label: "Задачи запускались",
-        reason: `Последний отбор: запущено ${dev.launched}; исходы ниже`,
+        label: texts.launched,
+        reason: texts.launchedReason(dev.launched ?? 0),
         tone: "success",
       };
     if (
@@ -179,24 +168,20 @@ export function workSummary(
       dev.filters.length === 0
     )
       return {
-        label: "Нет подходящих задач",
-        reason: "Последний отбор завершён: 0 кандидатов",
+        label: texts.noTasks,
+        reason: texts.noCandidates,
         tone: "muted",
       };
     if ((dev.candidates ?? 0) > 0)
       return {
-        label: "Кандидаты не запущены",
+        label: texts.notLaunched,
         reason:
           dev.filters.join(" · ") ||
-          `Кандидатов: ${dev.candidates}; причина запуска не записана`,
+          texts.notLaunchedReason(dev.candidates ?? 0),
         tone: "warning",
       };
   }
-  return {
-    label: "Последний цикл завершён",
-    reason: "Результат ревью и отбор задач — в карточке проекта",
-    tone: "muted",
-  };
+  return { ...say(texts.finished), tone: "muted" };
 }
 export function normalizeDetail(
   raw: Record<string, unknown>,
@@ -250,29 +235,30 @@ export function normalizeDetail(
             : null,
         };
       }),
-    errors: (prs.length>100?[`Список PR усечён: источник вернул ${prs.length}, показаны 100`]:[]).concat(arr(live.skipped_repos)
-      .map((v) => `Не удалось проверить PR: ${str(v)}`)
+    errors: (prs.length>100?[copy.ru.server.prListCut(String(prs.length))]:[]).concat(arr(live.skipped_repos)
+      .map((v) => copy.ru.server.prNotChecked + str(v))
       ).concat(arr(raw.fleet_warnings).map(str))
       .slice(0, 100),
   });
 }
 
 export function observedSummary(
+  t: Copy,
   observation: { at: string; rows: string[]; datedRows?: {at:string;row:string}[] } | undefined,
-  base: ReturnType<typeof workSummary>,
+  base: WorkSummary,
   now = Date.now(),
   latestSelectionAt?: string,
-): ReturnType<typeof workSummary> {
+): WorkSummary {
+  const texts = t.autopilot.summary;
   if (
     !observation ||
     now - Date.parse(observation.at) > 300_000 ||
-    base.label === "На паузе" ||
-    base.label === "Выключен"
+    base.stopped
   )
     return base;
   const blocker = observation.rows.find((r) => r.startsWith("Protection hold:") || r.startsWith("STOP.") || r.startsWith("STOP,"));
   if (blocker) return {
-    label: blocker.startsWith("Protection hold:") ? "Остановлен защитой" : "Остановлен на хосте",
+    label: blocker.startsWith("Protection hold:") ? texts.protected : texts.stopped,
     reason: blocker,
     tone: "warning",
   };
@@ -293,14 +279,14 @@ export function observedSummary(
     ) || rows[0];
   if (!reason) return base;
   if (reason.startsWith("STOP."))
-    return { label: "Остановлен на хосте", reason, tone: "warning" };
+    return { label: texts.stopped, reason, tone: "warning" };
   if (reason.includes("устарел") || reason.includes("неизвест"))
-    return { label: "Нет свежего результата", reason, tone: "warning" };
+    return { label: texts.noFreshResult, reason, tone: "warning" };
   if (reason.includes("очередь пуста"))
-    return { label: "Нет подходящих задач", reason, tone: "muted" };
+    return { label: texts.noTasks, reason, tone: "muted" };
   if (reason.includes("запущено 0") || reason.includes("отложен"))
-    return { label: "Задачи не запущены", reason, tone: "warning" };
-  return { label: "Есть отчёт хоста", reason, tone: "muted" };
+    return { label: texts.tasksNotLaunched, reason, tone: "warning" };
+  return { label: texts.hostReport, reason, tone: "muted" };
 }
 
 export const PROJECT_DETAIL_FRESH_MS = 1_800_000;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { copy } from "../copy";
 // Provider-neutral configuration. References identify saved credentials; never embed secrets.
 const id = z.string().min(1).max(160);
 const base = { id, label: z.string().min(1).max(120) };
@@ -28,7 +29,7 @@ export const integrationSchema = z.discriminatedUnion("kind", [
             !u.search &&
             !u.hash
           );
-        }, "Нужен URL Jira без учётных данных"),
+        }, copy.ru.server.jiraUrl),
       projectKeys: z
         .array(z.string().regex(/^[A-Z][A-Z0-9_]*$/))
         .min(1)

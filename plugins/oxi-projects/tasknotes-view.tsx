@@ -3,8 +3,9 @@ import {useRpc, Markdown} from '@get-bb/plugin-sdk/app';
 import type {notesContract, Note} from './tasknotes-contract';
 import {WorkActions} from './work-actions';
 import {Button} from './components/ui/button';
+import {useCopy} from './use-copy';
 
-const groups = ['Свои действия', 'Ожидания', 'Командные вопросы', 'Уточнения', 'Без разметки'] as const;
+const groups = ['own', 'waiting', 'team', 'unclear', 'unmarked'] as const;
 function group(row: Note) {
   const action = row.team_action;
   if (
@@ -13,55 +14,52 @@ function group(row: Note) {
     (typeof action === 'string' && action.trim()) ||
     (Array.isArray(action) && action.some((item) => item.trim()))
   )
-    return groups[2];
+    return 'team';
   if (row.attribution_confident === true) {
-    if (row.direction === 'owed_by_me') return groups[0];
-    if (row.direction === 'waiting_on') return groups[1];
+    if (row.direction === 'owed_by_me') return 'own';
+    if (row.direction === 'waiting_on') return 'waiting';
   }
-  return row.direction || row.attribution_confident === false ? groups[3] : groups[4];
+  return row.direction || row.attribution_confident === false ? 'unclear' : 'unmarked';
 }
 
 function Metadata({row}: {row: Note}) {
+  const texts = useCopy().notes, names = texts.fields;
   const meetings = [...new Set([row.source_meeting, ...(row.source_meetings ?? [])].filter(Boolean))];
   const action = row.team_action;
   const fields = [
-    ['Встречи', meetings.join(', ')],
-    ['Ссылка на встречу', row.meeting_link],
+    [names.meetings, meetings.join(', ')],
+    [names.meetingLink, row.meeting_link],
     [
-      'Направление',
-      row.direction === 'owed_by_me'
-        ? 'от меня'
-        : row.direction === 'waiting_on'
-          ? 'жду ответа'
-          : row.direction === 'uncertain'
-            ? 'неясно'
-            : row.direction,
+      names.direction,
+      row.direction && Object.hasOwn(texts.directions, row.direction)
+        ? texts.directions[row.direction as keyof typeof texts.directions]
+        : row.direction,
     ],
     [
-      'Атрибуция',
+      names.attribution,
       row.attribution_confident === true
-        ? 'подтверждена'
+        ? texts.attributionConfirmed
         : row.attribution_confident === false
-          ? 'не подтверждена'
+          ? texts.attributionUnconfirmed
           : row.direction
-            ? 'неизвестна'
+            ? texts.attributionUnknown
             : null,
     ],
     [
-      'Командное действие',
+      names.teamAction,
       Array.isArray(action)
         ? action.join(', ')
         : typeof action === 'boolean'
           ? action
-            ? 'да'
-            : 'нет'
+            ? texts.yes
+            : texts.no
           : action,
     ],
-    ['Запланировано', row.scheduled],
-    ['Срок', row.due],
-    ['Проверенный тикет', row.verified_ticket],
-    ['Роль дирижёра', row.conductor_role],
-    ['Связанный тред', row.related_thread],
+    [names.scheduled, row.scheduled],
+    [names.due, row.due],
+    [names.ticket, row.verified_ticket],
+    [names.conductor, row.conductor_role],
+    [names.thread, row.related_thread],
   ].filter(([, value]) => value);
   return fields.length ? (
     <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
@@ -82,16 +80,17 @@ export function TaskNotesView(props: Props) {
   );
 }
 function Notes({projectId, connections}: Props) {
+  const t = useCopy(), texts = t.notes;
   const [connection, setConnection] = useState(connections[0]?.id ?? '');
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState('');
-  if (!connection) return <p>TaskNotes не подключён.</p>;
+  if (!connection) return <p>{texts.notConnected}</p>;
   return (
     <div className="p-4 space-y-3 [overflow-wrap:anywhere]">
       <div className="flex gap-2">
         <select
           className="min-w-0 bg-background"
-          aria-label="Хранилище TaskNotes"
+          aria-label={texts.vault}
           value={connection}
           onChange={(event) => setConnection(event.target.value)}
         >
@@ -102,13 +101,13 @@ function Notes({projectId, connections}: Props) {
           ))}
         </select>
         <Button variant="outline" onClick={() => setRevision((current) => current + 1)}>
-          Обновить
+          {t.common.refresh}
         </Button>
       </div>
       <input
-        aria-label="Поиск TaskNotes"
+        aria-label={texts.search}
         className="w-full rounded border border-border bg-background p-2"
-        placeholder="Поиск по задачам, статусам и тегам"
+        placeholder={texts.searchPlaceholder}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
@@ -124,6 +123,7 @@ function Notes({projectId, connections}: Props) {
 
 type Scope = {projectId: string; connectionId: string};
 function Listing({projectId, connectionId, query}: Scope & {query: string}) {
+  const t = useCopy(), texts = t.notes;
   const rpc = useRpc<typeof notesContract>();
   const [listing, setListing] = useState<{tasks: Note[]; skipped: number} | null>(null);
   const [error, setError] = useState(false);
@@ -142,21 +142,21 @@ function Listing({projectId, connectionId, query}: Scope & {query: string}) {
       live = false;
     };
   }, [rpc, projectId, connectionId]);
-  if (error) return <p role="alert">Не удалось загрузить задачи TaskNotes.</p>;
-  if (!listing) return <p role="status">Загружаем локальные задачи…</p>;
+  if (error) return <p role="alert">{texts.loadFailed}</p>;
+  if (!listing) return <p role="status">{texts.loading}</p>;
   const visible = listing.tasks.filter((row) =>
     [row.title, row.status, ...row.tags].join(' ').toLowerCase().includes(query.toLowerCase()),
   );
   return (
     <>
-      {listing.skipped > 0 && <p role="status">Пропущено: {listing.skipped}. Список неполный.</p>}
+      {listing.skipped > 0 && <p role="status">{texts.skipped(listing.skipped)}</p>}
       {!visible.length && (
         <p>
           {listing.tasks.length
-            ? 'Ничего не найдено.'
+            ? texts.nothingFound
             : listing.skipped
-              ? 'Нет доступных задач.'
-              : 'В этом подключении локальных задач нет.'}
+              ? texts.noneAvailable
+              : texts.none}
         </p>
       )}
       {groups.map((name) => {
@@ -164,7 +164,7 @@ function Listing({projectId, connectionId, query}: Scope & {query: string}) {
         return rows.length ? (
           <div key={name} className="space-y-1">
             <h3 className="font-medium">
-              {name} · {rows.length}
+              {texts.groups[name]} · {rows.length}
             </h3>
             {rows.map((row) => (
               <section key={row.path} className="rounded border border-border">
@@ -179,7 +179,7 @@ function Listing({projectId, connectionId, query}: Scope & {query: string}) {
                   </span>
                   <Metadata row={row} />
                   <span className="block text-xs text-muted-foreground">
-                    {selected === row.path ? 'Свернуть' : 'Открыть описание'}
+                    {selected === row.path ? t.common.collapse : texts.openDescription}
                   </span>
                 </button>
                 {selected === row.path && (
@@ -195,6 +195,7 @@ function Listing({projectId, connectionId, query}: Scope & {query: string}) {
 }
 
 function Detail({projectId, connectionId, row}: Scope & {row: Note}) {
+  const texts = useCopy().notes;
   const rpc = useRpc<typeof notesContract>();
   const [value, setValue] = useState<Note | null>(null);
   const [error, setError] = useState(false);
@@ -217,11 +218,11 @@ function Detail({projectId, connectionId, row}: Scope & {row: Note}) {
   return (
     <div className="border-t border-border p-3 space-y-3">
       {error ? (
-        <p role="alert">Не удалось открыть задачу.</p>
+        <p role="alert">{texts.readFailed}</p>
       ) : value ? (
-        <article aria-label={`Подробности: ${row.title}`} className="space-y-3">
+        <article aria-label={texts.details(row.title)} className="space-y-3">
           <Metadata row={{...row, ...value}} />
-          <Markdown content={value.details || 'Описание отсутствует.'} />
+          <Markdown content={value.details || texts.noBody} />
           <WorkActions
             reference={{
               projectId,
@@ -233,7 +234,7 @@ function Detail({projectId, connectionId, row}: Scope & {row: Note}) {
           <p className="text-xs text-muted-foreground">{value.path}</p>
         </article>
       ) : (
-        <p role="status">Загружаем описание…</p>
+        <p role="status">{texts.loadingDescription}</p>
       )}
     </div>
   );

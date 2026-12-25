@@ -1,8 +1,11 @@
+import {copy} from '../copy';
+const said=copy.ru.server;
 export type CliFailureKind='cancelled'|'timeout'|'response_too_large'|'authentication'|'rate_limit'|'forbidden'|'not_found'|'network'|'unknown';
 export class GithubCliError extends Error{
  readonly kind:CliFailureKind;
- constructor(kind:CliFailureKind,error:unknown,stage?:string){
-  super(cliFailureMessage(kind,error)+(stage?` Этап: ${stage}.`:''));this.name='GithubCliError';this.kind=kind;
+ /** `stage`: one of the ` Этап: …` texts, it ends the message. */
+ constructor(kind:CliFailureKind,error:unknown,stage=''){
+  super(cliFailureMessage(kind,error)+stage);this.name='GithubCliError';this.kind=kind;
  }
 }
 export function cliFailureKind(error:unknown,stderr:string):CliFailureKind{
@@ -19,18 +22,18 @@ export function cliFailureKind(error:unknown,stderr:string):CliFailureKind{
 }
 export function cliFailureMessage(kind:CliFailureKind,error:unknown):string{
  const messages:Record<Exclude<CliFailureKind,'unknown'>,string>={
-  cancelled:'GitHub CLI: запрос отменён.',
-  timeout:'GitHub CLI: истекло время ожидания ответа.',
-  response_too_large:'GitHub CLI: ответ превышает допустимый объём.',
-  authentication:'GitHub CLI: ошибка авторизации (HTTP 401). Проверьте вход выбранного аккаунта.',
-  rate_limit:'GitHub CLI: GitHub ограничил частоту запросов (лимит API). Обновите позже.',
-  forbidden:'GitHub CLI: доступ запрещён. Проверьте права выбранного аккаунта и SSO.',
-  not_found:'GitHub CLI: репозиторий не найден или недоступен выбранному аккаунту.',
-  network:'GitHub CLI: временная ошибка соединения с GitHub.'
+  cancelled:said.cliCancelled,
+  timeout:said.cliTimeout,
+  response_too_large:said.cliTooLarge,
+  authentication:said.cliAuthentication,
+  rate_limit:said.cliRateLimit,
+  forbidden:said.cliForbidden,
+  not_found:said.cliNotFound,
+  network:said.cliNetwork
  };
  if(kind!=='unknown')return messages[kind];
  const code=(error as {code?:unknown})?.code;
- return `GitHub CLI: запрос не выполнен${typeof code==='number'?` (код ${code})`:''}. Обновите данные; если ошибка повторится, нужна диагностика GitHub CLI.`;
+ return typeof code==='number'?said.cliUnknownCode(String(code)):said.cliUnknown;
 }
 export function isRetryableGithubRead(args:readonly string[]):boolean{
  // Only a concrete REST read with an explicit option allowlist. GraphQL,

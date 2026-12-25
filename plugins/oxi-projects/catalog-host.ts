@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {copy} from './copy';
 import {parseAutopilotRepos,type CatalogLocal} from './catalog-contract';
 
 const GITHUB_REMOTE=/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/;
@@ -16,7 +17,7 @@ function origin(path:string,signal:AbortSignal){return new Promise<string|null>(
 async function tracker(path:string){try{return TRACKER.exec(await readFile(join(path,'AGENTS.md'),'utf8'))?.[1]??'null';}catch{return null;}}
 
 export async function readCatalogLocal(sourcePaths:string[],signal:AbortSignal):Promise<CatalogLocal> {
- const home=process.env.HOME;if(!home)throw Error('HOME не задан на хосте');
+ const home=process.env.HOME;if(!home)throw Error(copy.ru.server.noHome);
  const autopilot=parseAutopilotRepos(await readFile(join(home,'.task-runner','autopilot.conf'),'utf8'));
  const paths=[...new Set(Object.values(autopilot).flat())];
  const origins=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await origin(p,signal)] as const)));

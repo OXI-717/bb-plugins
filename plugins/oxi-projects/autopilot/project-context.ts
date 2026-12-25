@@ -1,3 +1,4 @@
+import {copy} from "../copy";
 import {isFreshProjectDetail,freshProjectSignals} from "./work";
 import type {z} from "zod";
 import type {rpcContract} from "./contract";
@@ -5,7 +6,7 @@ type Status=z.infer<typeof rpcContract.status.output>;
 type Detail=z.infer<typeof rpcContract.project.output>;
 export function projectAnalysisContext(status:Status,sourceId:string,project:string,detail:Detail,timeZone="UTC"):string{
  const snapshot=status.snapshots.find(s=>s.source.id===sourceId),p=snapshot?.data?.status.projects.find(p=>p.name===project);
- if(!snapshot||!p)throw Error("Проект отсутствует в источнике");
+ if(!snapshot||!p)throw Error(copy.ru.server.projectNotInSource);
  const recent=(stamp:string|null|undefined)=>{const age=Date.now()-Date.parse(stamp??"");return Number.isFinite(age)&&age>=-60000&&age<300000;};
  const sourceFresh=!snapshot.error&&recent(snapshot.updatedAt);
  const fresh=!detail.error&&detail.data?.project===project&&isFreshProjectDetail(detail.data);

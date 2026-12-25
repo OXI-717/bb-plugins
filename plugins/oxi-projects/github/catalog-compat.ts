@@ -1,7 +1,8 @@
 import {z} from 'zod';
+import {copy} from '../copy';
 import {project,login} from './contract';
 export class LegacyAccountSelectionError extends Error {
- constructor(){super('Старые настройки репозиториев не содержат выбранный аккаунт. Укажи account явно для каждого репозитория в прежнем каталоге и перезагрузи плагин; исходные настройки сохранены.');}
+ constructor(){super(copy.ru.server.catalogNoAccount);}
 }
 export function parseProjectCatalog(raw:string){
  return z.array(z.record(z.string(),z.unknown())).parse(JSON.parse(raw)).map(value=>{
