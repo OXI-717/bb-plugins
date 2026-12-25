@@ -161,6 +161,21 @@ describe("the card of a Google account", () => {
       .getByText("Новые сеансы закрыла группа моделей «Example», окно 7 дней.")).toBeTruthy();
   });
 
+  it("compares each group of models with its own limit", async () => {
+    const quota = googleQuota(0.1, 0.7, { limits: [0.8, 0.5] });
+    const weekly = quota.quotaWindows.weekly;
+    const group = (name: string, utilization: number, limit: number, closed: boolean) => ({ group: name, utilization, resetAt: weekly.resetAt, limit, closed });
+    const line = (name: string, used: number) => ({ group: name, window: "weekly" as const, remainingPercent: 100 - used, resetAt: weekly.resetAt });
+    const { section, row } = open([googleAccount({ ...quota, quota: { ...quota.quota, rows: [line("First", 70), line("Second", 60)] },
+      quotaWindows: { ...quota.quotaWindows, weekly: { ...weekly, group: "Second", groups: [group("First", 0.7, 0.75, false), group("Second", 0.6, 0.5, true)] } } })]);
+    fireEvent.click(await row());
+    const card = section().getByRole("region", { name: "native@example.com" }).textContent!;
+    const [, first, second] = card.split("7 дней · ");
+    expect(first).toContain("потолок 75%");
+    expect(first).not.toContain("потолок достигнут");
+    expect(second).toContain("потолок 50%");
+  });
+
   it.each([
     ["a main account", {}, "Основной", "обычные чаты всех проектов. Автопилот не допущен."],
     ["a reserve with a limit", { role: "reserve", cap: { early: 0.5, late: 0.9 } }, "Резерв",

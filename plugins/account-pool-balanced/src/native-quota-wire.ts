@@ -50,6 +50,8 @@ export const nativeQuotaWindowSchema = z.object({
     utilization: z.number().min(0).max(1),
     resetAt: nativeQuotaRowSchema.shape.resetAt,
     closed: z.boolean(),
+    /** The share allowed to this group now. It differs from `limit` above when the groups reset at different times. */
+    limit: z.number().min(0).max(1).nullable().optional(),
   }).strict()).max(128).optional(),
 }).strict();
 /** Null for a window that was never measured. */

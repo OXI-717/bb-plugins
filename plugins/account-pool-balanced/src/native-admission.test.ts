@@ -103,6 +103,14 @@ describe('the reason a client can show',()=>{
     expect(spent.closedBy).toEqual({group:GEMINI,window:'fiveHour'});
     expect(assessNativeQuota(reading(row('fiveHour',10),row('weekly',10)),flat,NOW).closedBy).toBeNull();
   });
+
+  it('states the cap of each group, which depends on its own reset',()=>{
+    const {weekly}=assessNativeQuota(reading(row('weekly',50,NOW+42*HOUR),row('weekly',70,NOW+126*HOUR,OTHER),row('fiveHour',0)),{early:.4,late:.8},NOW).windows;
+    expect(weekly).toMatchObject({group:OTHER,groups:[{group:GEMINI,closed:false},{group:OTHER,closed:true}]});
+    expect(weekly!.groups!.map(({limit})=>limit)).toEqual([expect.closeTo(.7),expect.closeTo(.5)]);
+    expect(weekly!.limit).toBeCloseTo(.5);
+    expect(nativeQuotaWindowsSchema.safeParse({fiveHour:null,weekly}).success).toBe(true);
+  });
 });
 
 describe('a cap of zero: a personal reserve',()=>{

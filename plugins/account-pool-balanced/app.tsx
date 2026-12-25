@@ -2817,7 +2817,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
           </div>
         ) : groups > 1 ? <>{rows.map(row => (
           <QuotaDetail key={JSON.stringify([row.group, row.window])} label={`${row.window === "fiveHour" ? "5 часов" : "7 дней"} · ${row.group}`}
-            quota={shared(1 - row.remainingPercent / 100, row.resetAt, null)} threshold={limits[row.window]} stale={account.quotaStale?.[row.window]} />
+            quota={shared(1 - row.remainingPercent / 100, row.resetAt, null)} threshold={account.native?.quotaWindows?.[row.window]?.groups?.find(({ group }) => group === row.group)?.limit ?? 1} stale={account.quotaStale?.[row.window]} />
         ))}</> : <>
           {account.limitWindows.map(window => (
             <QuotaDetail

@@ -42,7 +42,7 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,cap:Progress
     const [row]=rows.filter(r=>r.window===name).sort((a,b)=>Number(b.resetAt>now)-Number(a.resetAt>now)||
       Number(b.closedUntil!==null)-Number(a.closedUntil!==null)||b.used-a.used);
     return row?{utilization:row.used,resetAt:row.resetAt,observedAt:reading!.observedAt,stale:!recent||row.resetAt<=now,limit:row.limit,group:row.group,
-      groups:rows.filter(r=>r.window===name).map(r=>({group:r.group,utilization:r.used,resetAt:r.resetAt,closed:recent&&(r.spent||r.closedUntil!==null)}))}:null;
+      groups:rows.filter(r=>r.window===name).map(r=>({group:r.group,utilization:r.used,resetAt:r.resetAt,limit:r.limit,closed:recent&&(r.spent||r.closedUntil!==null)}))}:null;
   };
   const windows={fiveHour:shown('fiveHour'),weekly:shown('weekly')};
   const known=recent&&rows.some(row=>row.resetAt>now);
