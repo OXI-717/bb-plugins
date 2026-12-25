@@ -106,6 +106,7 @@ import {
   QUOTA_MIGRATIONS,
   QuotaStore,
   RoutingStore,
+  grokSignInEmail,
 } from "./store.js";
 
 export interface AccountPoolPluginOptions {
@@ -822,7 +823,8 @@ export function createAccountPoolPlugin(
       now,
       command: options.grokLoginCommand,
       args: options.grokLoginArgs,
-      addAccount: (credentials) => operations.addGrokOAuth(credentials),
+      assertTarget: async accountId => { grokSignInEmail(await accounts.get(accountId)); },
+      addAccount: (credentials, accountId) => operations.addGrokOAuth(credentials, accountId),
     });
     if (!subscription?.engaged() && (await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
