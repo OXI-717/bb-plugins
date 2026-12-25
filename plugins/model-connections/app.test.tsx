@@ -7,13 +7,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { ComponentType } from "react";
 import type {
   ExperimentalProviderModelPickerValue,
   NewThreadComposerProps,
+  PluginThreadHeaderActionProps,
 } from "@get-bb/plugin-sdk/app";
 import { classifyConnections } from "./catalog";
 import plugin, { ConnectionsPanel } from "./app";
-const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn() }));
+const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn(), openThreadPanel: vi.fn() }));
 // The real BB client walks the input before sending and refuses anything JSON
 // would drop or change. Without this check a mock accepts { hostId: undefined }.
 function assertJsonInput(value: unknown, path = "$input"): void {
@@ -34,7 +36,7 @@ const client = {
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   definePluginApp: (setup: unknown) => setup,
   useRpc: () => client,
-  useBbNavigate: () => ({ toThread: state.toThread }),
+  useBbNavigate: () => ({ toThread: state.toThread, openThreadPanel: state.openThreadPanel }),
   experimental_Icon: ({ name, "aria-hidden": hidden }: { name: string; "aria-hidden"?: boolean }) => (
     <span data-icon={name} aria-hidden={hidden} />
   ),
@@ -125,6 +127,7 @@ beforeEach(() => {
   localStorage.clear();
   state.call.mockReset();
   state.toThread.mockReset();
+  state.openThreadPanel.mockReset();
   state.call.mockImplementation(async (method: string) =>
     method === "catalog"
       ? snapshot()
@@ -366,5 +369,33 @@ describe("repository link", () => {
     fireEvent.click(screen.getByText("Создать тред"));
     await screen.findByText("Отправить новый тред");
     expect(screen.queryAllByRole("link")).toHaveLength(0);
+  });
+});
+
+describe("thread header button", () => {
+  const name = "OXI Model Connections";
+  function header(isCompactViewport: boolean) {
+    let Header: ComponentType<PluginThreadHeaderActionProps> | undefined;
+    const slots = new Proxy({}, {
+      get: (_, slot) => (registration: { component: typeof Header }) => {
+        if (slot === "experimental_threadHeaderAction") Header = registration.component;
+      },
+    });
+    (plugin as unknown as (app: unknown) => void)({ slots });
+    if (!Header) throw Error("the header button is not registered");
+    return render(<Header threadId="thread-one" projectId="project" isCompactViewport={isCompactViewport} />);
+  }
+
+  it.each([
+    { view: "an icon on a compact viewport", compact: true, text: "" },
+    { view: "an icon with its label elsewhere", compact: false, text: name },
+  ])("is $view, keeps its name and opens the panel", ({ compact, text }) => {
+    header(compact);
+    const button = screen.getByRole("button", { name });
+    expect(button.getAttribute("aria-label")).toBe(name);
+    expect(button.textContent).toBe(text);
+    expect(button.querySelector('[data-icon="Layers"]')).not.toBeNull();
+    fireEvent.click(button);
+    expect(state.openThreadPanel).toHaveBeenCalledExactlyOnceWith({ actionId: "connections", title: name });
   });
 });
