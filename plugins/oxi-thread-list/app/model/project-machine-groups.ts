@@ -5,7 +5,8 @@ import { getCollapsedChildActivity } from "./thread-activity.js";
 export interface ProjectMachineGroup {
   key: string;
   hostId: string | null;
-  label: string;
+  /** The name of the machine; null when there is none or it is unknown. */
+  label: string | null;
   items: ProjectThreadItem[];
 }
 
@@ -34,7 +35,7 @@ export function groupProjectRootsByMachine(
     if (!group) {
       group = {
         key: projectMachineKey(projectId, hostId), hostId,
-        label: node.thread.host?.name?.trim() || (hostId === null ? "Без машины" : "Неизвестная машина"),
+        label: node.thread.host?.name?.trim() || null,
         items: [],
       };
       groups.set(hostId, group);
@@ -80,6 +81,7 @@ export function groupProjectRootsByMachine(
   }
   return [...groups.values()].sort((a, b) =>
     Number(a.hostId === null) - Number(b.hostId === null) ||
-    a.label.localeCompare(b.label) || a.key.localeCompare(b.key),
+    Number(a.label === null) - Number(b.label === null) ||
+    (a.label ?? "").localeCompare(b.label ?? "") || a.key.localeCompare(b.key),
   );
 }

@@ -1,10 +1,8 @@
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { atom, createStore } from "jotai";
 import { toast } from "sonner";
-import {
-  THREAD_ROLE_LABELS,
-  type AssignedThreadRole,
-} from "../../shared/thread-roles.js";
+import type { AssignedThreadRole } from "../../shared/thread-roles.js";
+import { currentCopy } from "../copy.js";
 import {
   isRoleSavePending,
   setThreadRole,
@@ -179,38 +177,24 @@ export async function sendRolePrompt(
   }
 }
 
-const failureMessages: Record<Exclude<RolePromptFailure, "busy">, string> = {
-  gone: "Тред архивирован или удалён. Промпт не отправлен.",
-  "host-offline": "Машина недоступна. Промпт не отправлен, попробуйте позже.",
-  "thread-busy": "Тред сейчас работает. Дождитесь окончания хода и повторите.",
-  "role-saving": "Роль ещё сохраняется. Повторите, когда она сохранится.",
-  "read-failed":
-    "Не удалось проверить состояние треда. Проверьте подключение и повторите попытку.",
-  "assign-failed": "Не удалось сохранить роль. Промпт не отправлен.",
-  "assign-timeout":
-    "Сохранение роли не подтвердилось вовремя. Промпт не отправлен, проверьте роль и повторите.",
-  "send-failed": "Не удалось отправить промпт роли. Повторите попытку.",
-};
-
 export function reportRolePromptOutcome(outcome: RolePromptOutcome) {
+  const t = currentCopy().roles;
   if (!outcome.ok) {
-    if (outcome.reason !== "busy") toast.error(failureMessages[outcome.reason]);
+    if (outcome.reason !== "busy") toast.error(t.failures[outcome.reason]);
     return;
   }
-  const label = THREAD_ROLE_LABELS[outcome.role];
+  const label = t.names[outcome.role];
   switch (outcome.delivery) {
     case "sent":
-      toast.success(`Промпт роли «${label}» отправлен.`);
+      toast.success(t.sent(label));
       return;
     case "queued":
-      toast.success(`Промпт роли «${label}» поставлен в очередь.`);
+      toast.success(t.queued(label));
       return;
     case "host-offline":
-      toast.warning(`Машина недоступна. Промпт роли «${label}» поставлен в очередь.`);
+      toast.warning(t.queuedOffline(label));
       return;
     case "unconfirmed":
-      toast.warning(
-        `Отправка промпта роли «${label}» не подтвердилась вовремя. Проверьте тред, прежде чем повторять.`,
-      );
+      toast.warning(t.unconfirmed(label));
   }
 }

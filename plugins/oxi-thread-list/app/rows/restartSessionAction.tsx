@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { useThreadIndex, type ThreadIndex } from "../model/sidebar-thread-index.js";
-import { restartSessionLabel } from "./actionNames.js";
+import { copy, currentCopy, useCopy, useUiLanguage } from "../copy.js";
+import type { UiLanguage } from "../../ui-language.js";
 
 export const recoveryPrompt =
   "Контекст сессии перезапущен. Кратко сверься с текущей задачей и правилами проекта и продолжи работу.";
@@ -167,33 +168,21 @@ export async function restartSession(
   }
 }
 
-const failureMessages: Record<Exclude<RestartFailure, "busy">, string> = {
-  gone: "Тред архивирован или удалён. Перезапуск отменён.",
-  "host-offline": "Машина недоступна. Попробуйте позже.",
-  "read-failed": "Не удалось проверить состояние треда. Проверьте подключение и повторите попытку.",
-  "stop-failed": "Не удалось остановить сессию. Контекст не очищен.",
-  "stop-timeout": "Сессия не остановилась вовремя. Контекст не очищен, повторите попытку позже.",
-  "clear-failed": "Сессия остановлена, но очистить контекст не удалось. Повторите попытку.",
-};
-
 export function reportRestartOutcome(outcome: RestartOutcome) {
+  const t = currentCopy().restart;
   if (!outcome.ok) {
-    if (outcome.reason !== "busy") toast.error(failureMessages[outcome.reason]);
+    if (outcome.reason !== "busy") toast.error(t.failures[outcome.reason]);
     return;
   }
   if (outcome.recovery === "failed") {
-    toast.warning("Сессия перезапущена, контекст очищен. Сообщение для восстановления отправить не удалось.");
+    toast.warning(t.recoveryFailed);
     return;
   }
   if (outcome.recovery === "unconfirmed") {
-    toast.warning("Сессия перезапущена, контекст очищен. Отправка сообщения для восстановления не подтвердилась вовремя, проверьте тред.");
+    toast.warning(t.recoveryUnconfirmed);
     return;
   }
-  toast.success(
-    outcome.recovery === "sent"
-      ? "Сессия перезапущена, контекст очищен. Модель попросили восстановить контекст."
-      : "Сессия перезапущена, контекст очищен.",
-  );
+  toast.success(outcome.recovery === "sent" ? t.recoverySent : t.done);
 }
 
 type Request = { threadId: string; title: string | null; sdk: PluginBrowserBbSdk };
@@ -210,6 +199,7 @@ export function RestartSessionDialog() {
 }
 
 function RestartSessionDialogContent({ request }: { request: Request }) {
+  const t = useCopy().restart;
   const pending = useAtomValue(pendingAtom, { store });
   const [recover, setRecover] = useState(false);
   const checkboxId = useId();
@@ -229,14 +219,14 @@ function RestartSessionDialogContent({ request }: { request: Request }) {
       className="session-tree-admission sm:max-w-md"
       compactContentClassName="session-tree-admission"
     >
-      <DialogTitle>Перезапустить сессию?</DialogTitle>
+      <DialogTitle>{t.question}</DialogTitle>
       {request.title && <DialogDescription className="session-tree-admission-description break-words">
         {request.title}
       </DialogDescription>}
       <div className="flex flex-col gap-2 text-sm">
-        <div>Зависший процесс будет остановлен и выгружен, а контекст модели очищен на этом же треде.</div>
+        <div>{t.effect}</div>
         <div className="session-tree-admission-description">
-          Дочерние треды, история переписки и привязки сохранятся. Тред останется готовым к новому сообщению.
+          {t.kept}
         </div>
       </div>
       <div className="flex items-start gap-2 text-sm">
@@ -248,23 +238,27 @@ function RestartSessionDialogContent({ request }: { request: Request }) {
           className="mt-0.5"
         />
         <label htmlFor={checkboxId} className="cursor-pointer select-none">
-          Сразу попросить восстановить контекст
+          {t.recover}
           <span className="session-tree-admission-description block text-xs">
-            Отправит короткое сообщение в этот тред и запустит новый ход модели.
+            {t.recoverDetail}
           </span>
         </label>
       </div>
       <DialogFooter>
-        <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
+        <Button variant="outline" disabled={busy} onClick={close}>{t.cancel}</Button>
         <Button disabled={busy} onClick={() => void confirm()}>
-          {busy ? "Перезапускаем…" : restartSessionLabel}
+          {busy ? t.busy : t.label}
         </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
 }
 
-export type RestartSessionData = { index: ThreadIndex; pending: ReadonlySet<string> };
+export type RestartSessionData = {
+  index: ThreadIndex;
+  pending: ReadonlySet<string>;
+  language: UiLanguage;
+};
 
 // "menu" placement covers the row menu, its right-click menu, the compact
 // long-press drawer and the open thread header's menu at every width.
@@ -277,17 +271,18 @@ export const restartSessionAction: PluginThreadActionRegistration<RestartSession
     const { status, threads } = experimental_useSidebarThreads();
     const index = useThreadIndex(threads, status === "ready");
     const pending = useAtomValue(pendingAtom, { store });
-    return { index, pending };
+    return { index, pending, language: useUiLanguage() };
   },
   item({ thread, data, sdk }) {
     if (thread.archivedAt !== null) return null;
     const row = data.index.get(thread.id);
     if (row && (row.isHidden || row.archivedAt !== null)) return null;
     const busy = data.pending.has(thread.id);
+    const t = copy[data.language].restart;
     return {
       icon: "ArrowReloadHorizontal",
-      label: restartSessionLabel,
-      detail: busy ? "Перезапуск уже выполняется…" : "Остановить процесс и очистить контекст",
+      label: t.label,
+      detail: busy ? t.detailBusy : t.detail,
       disabled: busy,
       run: () => {
         if (isRestartPending(thread.id)) return;
