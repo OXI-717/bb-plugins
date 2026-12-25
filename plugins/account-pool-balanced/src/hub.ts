@@ -12,7 +12,7 @@ import type { ClientLease, ClientLimitRefusal, ClientUsage } from "./client-usag
 import { cursorRpc, isCursorControl, isModelRequest, isTokenCount } from "./request-kind.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./account-egress.js";
-import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
+import { providerBudgetQuota, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
 import {AccountStartPacing, RECOVERY_WINDOW_MS} from "./account-start-pacing.js";
 import { AccountAdmission, AdmissionUnavailable, ACCOUNT_QUEUE_MAX_WAIT_MS } from "./account-admission.js";
 import {createAgyAdapter} from "./agy-adapter.js";
@@ -63,6 +63,7 @@ import {
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
 import {
+  neuralDeepQuotaFromUsages,
   opencodeGoQuotaFromUsages,
   zaiQuotaFromUsages,
 } from "./openai-compatible-usage.js";
@@ -3344,7 +3345,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
@@ -3510,7 +3511,7 @@ export function createHub(options: {
         usagesUrl: "https://api.neuraldeep.ru/v1/limits",
         // Strict chat session/week ratios and provider admission, not RPM totals
         // or a made-up weekly mapping for unrelated entitlements.
-        parseUsages: (accountId,payload,previous,now) => ({...previous,accountId,providerBudgetEvidence:providerEvidenceFromUsage('neuraldeep',payload,now)}),
+        parseUsages: neuralDeepQuotaFromUsages,
         guardRequestBody: (suffix, body) => suffix === "chat/completions" && !isChatCompletionsBody(body)
           ? "NeuralDeep requires a Chat Completions messages array." : null,
       }),

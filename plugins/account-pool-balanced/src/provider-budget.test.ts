@@ -156,6 +156,10 @@ it('actual existing NeuralDeep collector stores numeric evidence and cached read
  expect(fetch).toHaveBeenCalledTimes(1);expect(fetch.mock.calls[0]?.[0]).toBe('https://api.neuraldeep.ru/v1/limits');
  const quotas=new QuotaStore(host.bb.storage.database());expect(budget('neuraldeep',quotas.get(account.id),now).budgetReady).toBe(true);
  expect(quotas.get(account.id).fiveHourUtilization).toBeNull();expect(quotas.get(account.id).sevenDayUtilization).toBeNull();
+ expect(quotas.get(account.id).limitWindows).toEqual([
+  {slot:'primary',windowMinutes:null,utilization:.25,status:null,resetAt:null,observedAt:now,source:'usage'},
+  {slot:'secondary',windowMinutes:10080,utilization:.4,status:null,resetAt:null,observedAt:now,source:'usage'},
+ ]);
  expect(quotas.get(account.id).providerBudgetEvidence?.chatRequests?.session).toEqual({remaining:75,limit:100});
 
  fetch.mockResolvedValueOnce(Response.json({}, {status:503}));

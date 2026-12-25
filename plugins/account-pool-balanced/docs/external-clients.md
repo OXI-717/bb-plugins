@@ -370,9 +370,10 @@ setting is available in its provider card; this release preserves prior choices.
 This does not remove existing local keys or change a client's configuration.
 
 Only native Chat Completions and model discovery are registered; Responses is
-not translated. Subscription-window budgets are unknown: `/limits` reports
-model entitlements and request capacity, which are not five-hour or weekly
-percentages. No general budget attestation is advertised. Provider error holds
+not translated. `/v1/limits` reports the remaining chat requests of the session and
+of the week, without a reset time. Pool thresholds, account policies and progressive
+limits apply to these two windows; at a ceiling the client gets
+`POOL_QUOTA_THRESHOLD` without a reset time. No five-hour percentage is derived. Provider error holds
 remain reactive, and unlimited-volume plans are not represented as 100% quota.
 See the [official protocol documentation](https://neuraldeep.ru/docs).
 
