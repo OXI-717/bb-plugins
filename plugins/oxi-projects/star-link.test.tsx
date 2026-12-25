@@ -13,12 +13,17 @@ const REPOSITORY = 'https://github.com/OXI-717/bb-plugins';
 const marker = /★|star on github|поставить звезду|github\.com\/OXI-717\/bb-plugins|user\/starred/iu;
 afterEach(() => {cleanup(); localStorage.clear();});
 
-it.each([null, 'proj_example'])('ends the project settings with one plain GitHub link (project %s)', projectId => {
+it.each([null, 'proj_example'])('ends the project settings with one quiet GitHub link (project %s)', projectId => {
   const slot = renderSlot(settings, {}, {context: {projectId}});
   const links = slot.getAllByRole('link');
   expect(links).toHaveLength(1);
   const link = links[0]!;
-  expect(link.textContent).toBe('★ Star on GitHub');
+  expect(link.textContent).toBe('Star on GitHub');
+  expect(slot.getByRole('link', {name: 'Star on GitHub'})).toBe(link);
+  // The logo and the arrow are decoration; the underlined words are the name.
+  expect([...link.children].map(part => part.getAttribute('data-icon') ?? part.textContent)).toEqual(['Github', 'Star on GitHub', 'ExternalLink']);
+  expect(link.querySelectorAll('[aria-hidden=true]')).toHaveLength(2);
+  expect(link.children[1]!.className).toMatch(/(^| )underline( |$)/);
   expect(link.getAttribute('href')).toBe(REPOSITORY);
   expect(link.getAttribute('target')).toBe('_blank');
   expect(link.getAttribute('rel')).toBe('noopener noreferrer');
@@ -78,7 +83,8 @@ it('ships the GitHub request once, only inside the settings section', () => {
   const source = readFileSync(join(root, 'app.tsx'), 'utf8');
   const section = source.match(/\nfunction TaskboardSettingsInfo\(\) \{[\s\S]*?\n\}\n/u)?.[0] ?? '';
   expect(section.split(REPOSITORY)).toHaveLength(2);
-  expect(section.split('★')).toHaveLength(2);
+  expect(section).not.toContain('★');
+  expect(section.match(/star on github/giu)).toHaveLength(1);
   expect(source.replace(section, '')).not.toMatch(marker);
   // One declaration and one registration: no other surface renders the section.
   expect(source.match(/\bTaskboardSettingsInfo\b/gu)).toHaveLength(2);
