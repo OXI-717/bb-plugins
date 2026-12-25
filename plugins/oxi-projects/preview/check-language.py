@@ -109,6 +109,48 @@ def switch_board(page, url, output, name):
     page.screenshot(path=output / f"switched-board-{name}.png", animations="disabled")
 
 
+def switch_drafts(page, url, output, name):
+    """Real clicks on the switch keep what is typed but not saved in the four forms of the board."""
+    def typed(label, value):
+        field = page.get_by_label(re.compile(label)).first
+        assert field.input_value() == value, (label, field.input_value())
+
+    show(page, url, "board:manage")
+    drafts = {
+        r"^(Название набора|Preset name for) Example one$": "Мой набор",
+        r"^(Порядок статусов|Workflow status order)": "Готово",
+        r"^(Ключ API Linear|Linear API key)": "Example draft",
+        r"^(Ключ команды Linear|Linear team key)": "НОВЫЙ",
+    }
+    for label, value in drafts.items():
+        page.get_by_label(re.compile(label)).first.fill(value)
+    for language, heading in (("RU", "Подключения проекта"), ("EN", "Project connections")):
+        page.get_by_role("button", name=language, exact=True).click()
+        page.get_by_role("heading", name=heading).wait_for()
+        page.wait_for_timeout(500)
+        for label, value in drafts.items():
+            typed(label, value)
+    page.screenshot(path=output / f"drafts-settings-{name}.png", full_page=True, animations="disabled")
+    # The dialog of a new task covers the switch, so another tab changes the language.
+    other = page.context.new_page()
+    show(other, url, "board:all")
+    show(page, url, "board:create")
+    drafts = {r"^(Заголовок|Title)$": "Моя задача", r"^(Описание|Description)$": "Мой текст"}
+    for label, value in drafts.items():
+        page.get_by_label(re.compile(label)).fill(value)
+    page.get_by_role("button", name=re.compile(r"^(Приоритет|Priority): ")).click()
+    page.get_by_text("High", exact=True).last.click()
+    for language, button in (("RU", "Приоритет: High"), ("EN", "Priority: High")):
+        other.get_by_role("button", name=language, exact=True).click()
+        page.get_by_role("button", name=button).wait_for()
+        page.wait_for_timeout(500)
+        page.get_by_role("button", name=button).wait_for()
+        for label, value in drafts.items():
+            typed(label, value)
+    page.screenshot(path=output / f"drafts-create-{name}.png", animations="disabled")
+    other.close()
+
+
 def switch(page, url, output, name):
     """The choice on the page works at once, reaches an open tab and survives a reload."""
     other = page.context.new_page()
@@ -127,7 +169,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--chromium")
-    parser.add_argument("--only", choices=("panel", "board"), help="only the panels or only the task board")
+    parser.add_argument("--only", choices=("panel", "board", "switch"), help="only the panels, the task board or the language switch")
     parser.add_argument("--size", choices=tuple(SIZES), help="only one of the two window sizes")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -166,6 +208,7 @@ def main():
             current = context(viewport, "light", "en-US")
             switch(current.new_page(), url.replace("dark", "light"), args.output, size)
             switch_board(current.new_page(), url.replace("dark", "light"), args.output, size)
+            switch_drafts(current.new_page(), url.replace("dark", "light"), args.output, size)
             current.close()
             print(size, "done", flush=True)
         browser.close()

@@ -13,7 +13,7 @@ vi.mock('./browse-cache', async original => ({...await original<object>(), brows
 import {loadPluginApp} from '@get-bb/plugin-sdk/testing/app';
 import {projectBoardSettingsSchema} from './board-settings';
 import {copy} from './copy';
-import {boards, openBoard, type Board} from './preview/board-scenes';
+import {boards, openBoard, type Board, type Step} from './preview/board-scenes';
 import {settle, walk} from './preview/open-board';
 import {serverText} from './server-text';
 import {saveUiLanguage, type UiLanguage} from './ui-language';
@@ -90,11 +90,30 @@ describe('a change of the language', () => {
       cleanup();
     }
   });
-  it('keeps what a person typed', async () => {
-    await open({...boards.create!, steps: [boards.create!.steps[0]!, [/^Заголовок$/, 'Моя задача'], [/^Описание$/, 'Мой текст']]});
-    change('en');
-    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Моя задача');
-    expect((screen.getByLabelText('Description') as HTMLTextAreaElement).value).toBe('Мой текст');
+  const api: Step = [/^Ключ API Linear/, 'Example draft'], priority = [/^Приоритет: /, /^High$/];
+  it.each<[string, Board, [ru: RegExp, en: RegExp, value: string][]]>([
+    ['a new task', {...boards.create!, steps: [boards.create!.steps[0]!, [/^Заголовок$/, 'Моя задача'], [/^Описание$/, 'Мой текст'], ...priority]},
+      [[/^Заголовок$/, /^Title$/, 'Моя задача'], [/^Описание$/, /^Description$/, 'Мой текст']]],
+    ['the name of a preset', {...boards.manage!, steps: [[/^Название набора Example one$/, 'Мой набор']]},
+      [[/^Название набора Example one$/, /^Preset name for Example one$/, 'Мой набор']]],
+    ['the board preferences', {...boards.manage!, steps: [[/^Порядок статусов$/, 'Готово']]},
+      [[/^Порядок статусов$/, /^Workflow status order$/, 'Готово']]],
+    ['the connection', {...boards.manage!, steps: [api, [/^Ключ команды Linear/, 'НОВЫЙ']]},
+      [[/^Ключ API Linear/, /^Linear API key/, 'Example draft'], [/^Ключ команды Linear/, /^Linear team key/, 'НОВЫЙ']]],
+    ['a new preset', {...boards['preset-save']!, steps: [...boards['preset-save']!.steps, [/^Название набора$/, 'Мой набор']]},
+      [[/^Название набора$/, /^Preset name$/, 'Мой набор']]],
+    ['the credentials', {...boards.credentials!, steps: [api]}, [[/^Ключ API Linear/, /^Linear API key/, 'Example draft']]],
+  ])('keeps what a person typed and asks the server nothing: %s', async (name, board, fields) => {
+    const slot = await open(board);
+    const value = (label: RegExp) => (screen.getByLabelText(label) as HTMLInputElement).value;
+    const asked = slot.inspection.rpcCalls.length;
+    for (const language of ['en', 'ru', 'en'] as const) {
+      change(language);
+      await settle(80);
+      expect(fields.map(([ru, en]) => value(language === 'ru' ? ru : en))).toEqual(fields.map(([,, typed]) => typed));
+    }
+    if (name === 'a new task') expect(screen.getByRole('button', {name: 'Priority: High'})).toBeTruthy();
+    expect(slot.inspection.rpcCalls).toHaveLength(asked);
     expect(words().filter(word => russian.test(word))).toEqual([]);
   });
   it('keeps the filter for tasks without an assignee, and the saved preset does not depend on it', async () => {
