@@ -84,6 +84,8 @@ jobs:
         if: (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser')
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+      - name: Check the built plugin against the star policy
+        run: node scripts/check-star-policy.mjs
       - name: Ensure checks leave tracked files clean
         run: git diff --exit-code
 
@@ -124,4 +126,5 @@ jobs:
         working-directory: plugins/oxi-op
       - run: npm exec --yes --package=bb-app@0.48.1 -- bb plugin build .
         working-directory: plugins/oxi-op
+      - run: node scripts/check-star-policy.mjs
       - run: git diff --exit-code
