@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.46
+
+- For a direct machine, "could not check in time" is now told apart from a refusal, so Account Pooler does not cut off open responses because of a short stall of the BB server. The log names the cause: the check was late, reading the machine list failed, or the machine is not connected. Manual blocks, other refusals and machines that require VPN work as before. The full effect needs Account Pooler 0.4.164; the two plugins can be updated in any order (#569).
+
 ## 0.1.45
 
 - Add one plain link to the plugin repository on GitHub below the last section of the panel, in Russian and English. It opens only on click; the panel makes no requests to GitHub. Admission, host and server behaviour is unchanged.

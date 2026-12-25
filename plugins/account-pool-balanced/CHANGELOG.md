@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.164
+
+- Pooler's internal thresholds no longer stop team keys. A team key is an external key with a project and chosen accounts, not one for `autopilot`. The thresholds keep room for the work of this BB, so such a key can now use that room too; to hold some back, set a remaining limit for the key. A refusal saved earlier for a key stays in force. The key's own limits, provider refusals and a fully spent window stop it as before. When an account reaches a threshold, its card says how many team keys go on, how many stop earlier at a limit of their own and how many are stopped. After a return to an older version the thresholds apply to these keys again, unless an exception is saved for the key. See [Client account scope](CLIENT-ACCOUNT-SCOPE.md) (#568).
+- Open responses are no longer cut off when VPN Guard could not check a direct machine in time, for example while the BB server stalls for a few seconds. Pooler repeats the check once. If there is still no confirmation, open responses go on for a limited time (30 seconds from the first failed check) and new requests get a temporary refusal. The log names the cause: a late check, a machine that is not connected, or a refusal. Refusals and machines that require VPN work as before. This needs VPN Guard 0.1.46; the two plugins can be updated in any order. See [VPN policy](docs/vpn-policy.md#a-direct-machine-that-guard-could-not-check-in-time) (#569).
+
 ## 0.4.163
 
 - Antigravity accounts follow the same quota rules as other providers. `bb pool account cap <id> <early> <late>` limits both windows, the five-hour and the weekly one: at the limit only priority threads start, and an exhausted window is closed for everyone. A new chat goes to a permitted account that can start it, a reserve account only when the main ones cannot or were nearly spent at the last reading, and a limit of `0 0` keeps ordinary chats out for good. A chat that has begun stays with the account that holds its history. A refusal gives the reason and the time. No account has a limit until its owner sets one. See [Antigravity](docs/native-agy.md#quota-and-the-choice-of-an-account) (#561).

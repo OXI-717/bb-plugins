@@ -546,7 +546,7 @@ export const accountSummarySchema = accountSchema.extend({
   }).strict().optional(),
 });
 
-export type AccountSummary= z.infer<typeof accountSummarySchema>;
+export type AccountSummary = z.infer<typeof accountSummarySchema>;
 
 export const hubTokenSummarySchema = z
   .object({
