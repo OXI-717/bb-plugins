@@ -49,6 +49,7 @@ import {
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerPoolCli } from "./cli.js";
+import { CatalogMemory } from "./catalog-memory.js";
 import { ExternalClients, combinedTokens } from "./external-clients.js";
 import { isLimitedClient } from "./client-limits.js";
 import { assertClientScopeRoutable } from "./client-scope.js";
@@ -598,6 +599,7 @@ export function createAccountPoolPlugin(
       affinity: new PoolAffinityStore(db),
       hubTokens: combinedTokens(hubTokens, externalClients.tokens),
       clientUsage,
+      catalogMemory: new CatalogMemory(now),
       onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
       isMachineToken: token => hubTokens.validatesCredential(token),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
