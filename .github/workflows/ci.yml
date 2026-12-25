@@ -84,6 +84,10 @@ jobs:
           node scripts/check-manifests.mjs
           node scripts/check-vpn-contract.mjs
           node --test scripts/check-manifests.test.mjs
+      - name: Check that nothing stars the repository or asks agents to
+        run: |
+          node scripts/check-star-policy.mjs
+          node --test scripts/check-star-policy.test.mjs
       - name: Test read-only Claude host diagnostics
         run: python3 -m unittest discover -s plugins/account-pool-balanced/scripts -p test_claude_host_doctor.py -v
       - name: Check documentation links
@@ -145,6 +149,9 @@ jobs:
         if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser')
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+      - name: Check the built plugin against the star policy
+        if: matrix.run
+        run: node scripts/check-star-policy.mjs
       - name: Projects compatibility with BB 0.52
         if: matrix.run && matrix.plugin == 'oxi-projects' && matrix.os == 'ubuntu-latest'
         working-directory: plugins/oxi-projects
@@ -175,6 +182,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm exec --yes --package=bb-app@0.46.1 -- bb plugin build .
+      - run: node scripts/check-star-policy.mjs
+        working-directory: .
       - run: git diff --exit-code
 
   pool-tests:
@@ -258,6 +267,8 @@ jobs:
           npm run typecheck
           npx vitest run --maxWorkers=2 app.test.tsx app/rows/ThreadRow.test.tsx app/selection/useThreadSelectionMenu.test.tsx
           npm exec --yes --package=bb-app@0.52.0 -- bb plugin build .
+      - run: node scripts/check-star-policy.mjs
+        if: needs.plan.outputs.session_tree == 'true'
       - run: git diff --exit-code
         if: needs.plan.outputs.session_tree == 'true'
       - name: Report unchanged Session Tree
@@ -319,6 +330,7 @@ jobs:
         working-directory: plugins/auto-archive
       - run: npm exec --yes --package=bb-app@0.46.1 -- bb plugin build .
         working-directory: plugins/auto-archive
+      - run: node scripts/check-star-policy.mjs
       - run: git diff --exit-code
 
   oxi-op:
@@ -341,6 +353,7 @@ jobs:
         working-directory: plugins/oxi-op
       - run: npm exec --yes --package=bb-app@0.48.1 -- bb plugin build .
         working-directory: plugins/oxi-op
+      - run: node scripts/check-star-policy.mjs
       - run: git diff --exit-code
 
   provider-icons:
@@ -370,6 +383,7 @@ jobs:
         working-directory: plugins/oxi-provider-icons
       - run: npm exec --yes --package=bb-app@0.50.1 -- bb plugin build .
         working-directory: plugins/oxi-provider-icons
+      - run: node scripts/check-star-policy.mjs
       - run: git diff --exit-code
 
   ui-smoke:

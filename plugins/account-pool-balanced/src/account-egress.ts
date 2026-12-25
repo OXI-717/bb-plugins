@@ -1,8 +1,9 @@
 import { deflateSync, inflateSync } from 'node:zlib';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ProxySecrets, parseProxyUrl } from './proxy-secrets.js';
 import { HttpScopeAcceptances, httpScopeAcceptInputSchema, profileFingerprint, type HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { z } from 'zod';
+import { ianaTimezone } from './browser-profiles.js';
 import { Pool, ProxyAgent, type Dispatcher } from 'undici';
 import { describeTransportError } from './transport-diagnostics.js';
 import { egressDiagnostic, type EgressDiagnostic, type EgressPhase, type EgressReason } from './egress-diagnostics.js';
@@ -42,6 +43,15 @@ export const registerProxyInputSchema = z.object({
 export type EgressProfile = z.infer<typeof egressProfileSchema>;
 const refSchema = z.object({id, version:z.number().int().positive()}).strict();
 type ProfileRef = z.infer<typeof refSchema>;
+export interface BrowserExit {
+  /** With its credentials. It goes to the browser's machine only when that machine can reach it. */
+  proxyUrl:string;
+  timezone?:string;
+  /** Set when only the pool server can reach the exit. Names this account on this exit. */
+  serverKey?:string;
+}
+const serverExitKey=(accountId:string,profile:EgressProfile)=>
+  createHash('sha256').update(JSON.stringify([accountId,profile.id,profile.version,profile.endpoint])).digest('hex').slice(0,24);
 const refKey = (ref: ProfileRef) => `${ref.id}:${ref.version}`;
 const refKeySchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}:[1-9]\d*$/);
 export const egressStateSchema = z.object({schema:z.literal(1),profiles:z.array(egressProfileSchema).max(128),
@@ -55,10 +65,15 @@ export const egressStateSchema = z.object({schema:z.literal(1),profiles:z.array(
 const displayNameSchema = z.string().trim().min(1).max(120);
 const displayNamesSchema = z.record(refKeySchema, displayNameSchema);
 const displayNamesKey = 'account-egress-display-names-v1';
+const timezonesSchema = z.record(refKeySchema, z.string().max(128).refine(value => ianaTimezone(value) !== null));
+/** Kept apart from the profiles: an earlier version refuses a registry with a field it does not know. */
+const timezonesKey = 'account-egress-timezones-v1';
 const retiredSchema = z.array(refKeySchema).max(128);
 const retiredKey = 'account-egress-retired-v1';
 export const egressDisplayStateSchema = egressStateSchema.extend({
   displayNames: displayNamesSchema.optional(),
+  /** Timezones the operator set for exits whose country has several. */
+  timezones: timezonesSchema.optional(),
   /** Decisions kept in the plugin database: their number and how many conversations hold each profile. */
   archived: z.object({decisions: z.number().int().positive(), pins: z.record(refKeySchema, z.number().int().positive())}).strict().optional(),
   retired: retiredSchema.optional(),
@@ -224,6 +239,7 @@ const CAPACITY_REACHED='Egress tracking capacity reached; new assignments requir
 export class AccountEgress {
   private state:z.infer<typeof egressStateSchema> = {schema:1,profiles:[],bindings:{},pins:{},unassigned:{},assignmentBlocked:false};
   private displayNames: z.infer<typeof displayNamesSchema> = {};
+  private timezones: z.infer<typeof timezonesSchema> = {};
   private readonly agents = new Map<string,{ dispatcher: ProxyAgent; options: { uri: string; token?: string } }>();
   private readonly freshAgents = new Set<ProxyAgent>();
   private readonly sessions = new Map<string,{accountId:string;route:AccountRoute}>();
@@ -253,6 +269,8 @@ export class AccountEgress {
     const displayNames = await this.kv.get(displayNamesKey);
     const parsedNames = displayNamesSchema.safeParse(displayNames);
     if (parsedNames.success) this.displayNames = parsedNames.data;
+    const timezones = timezonesSchema.safeParse(await this.kv.get(timezonesKey));
+    if (timezones.success) this.timezones = timezones.data;
     const retired = await this.kv.get(retiredKey), list = retiredSchema.safeParse(retired);
     if (retired !== undefined) this.retired = list.success ? new Set(list.data) : null;
     await this.scopeAcceptances.initialize();
@@ -312,6 +330,7 @@ export class AccountEgress {
     const {decisions} = this.history ?? {}, archived = decisions?.count(), retired = this.retiredVersions();
     return {
       ...this.snapshot(), displayNames: {...this.displayNames},
+      ...(Object.keys(this.timezones).length ? {timezones: {...this.timezones}} : {}),
       ...(archived ? {archived: {decisions: archived, pins: decisions!.profiles()}} : {}),
       ...(retired.size ? {retired: [...retired]} : {}), ...(this.retiredDamaged ? {retiredDamaged: true as const} : {}),
     };
@@ -325,6 +344,18 @@ export class AccountEgress {
       const next = {...this.displayNames, [`${id}:${version}`]: displayNameSchema.parse(name)};
       await this.kv.set(displayNamesKey, next);
       this.displayNames = next;
+    });
+  }
+  /** The browser of an account on this exit uses this timezone. Null returns to detection. */
+  setTimezone(ref: z.input<typeof refSchema>, timezone: string | null) {
+    return this.update(async () => {
+      const key = refKey(refSchema.parse(ref));
+      if (!this.state.profiles.some(profile => refKey(profile) === key)) throw new Error('Egress profile not found.');
+      if (timezone !== null && ianaTimezone(timezone) === null) throw new Error('Use an IANA timezone, for example Europe/Berlin.');
+      const {[key]: _previous, ...others} = this.timezones;
+      const next = timezone === null ? others : {...others, [key]: timezone};
+      await this.kv.set(timezonesKey, next);
+      this.timezones = next;
     });
   }
   get retiredDamaged(): boolean { return this.retired === null; }
@@ -772,12 +803,22 @@ export class AccountEgress {
     }
     return route;
   }
-  async browserProxy(accountId:string):Promise<string|undefined>{
+  /** The assigned exit as a browser needs it. Undefined only for an account without an exit. */
+  async browserExit(accountId:string):Promise<BrowserExit|undefined>{
     const route=await this.acquire(accountId);
     if(!route.assigned)return undefined;
     const profile=route.profile;
-    if(!profile||profile.transport!=='http-connect')throw new EgressUnavailable('profile_missing',{phase:'acquire'});
-    return (await this.readProxy(profile)).href;
+    if(!profile)throw new EgressUnavailable('profile_missing',{phase:'acquire'});
+    const timezone=this.timezones[refKey(profile)],shared=timezone===undefined?{}:{timezone};
+    return profile.transport==='http-connect'?{proxyUrl:(await this.readProxy(profile)).href,...shared}
+      // This address exists on the pool server only.
+      :{proxyUrl:new URL(profile.endpoint).href,...shared,serverKey:serverExitKey(accountId,profile)};
+  }
+  /** The loopback address behind a server key, while the account still uses that exit. */
+  serverExit(accountId:string,key:string):URL|null{
+    const ref=this.state.bindings[accountId];
+    const profile=ref&&this.state.profiles.find(p=>refKey(p)===refKey(ref));
+    return profile?.transport==='ssh-connect'&&serverExitKey(accountId,profile)===key?new URL(profile.endpoint):null;
   }
   /** Refuses new requests. Open responses finish, so do not wait for this during a stop. */
   async close() {

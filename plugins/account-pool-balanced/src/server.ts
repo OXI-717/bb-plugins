@@ -84,7 +84,9 @@ import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
-import { openAccountBrowser, listBrowserProfiles } from "./browser-profiles.js";
+import { BrowserExitHost } from "./browser-exit-host.js";
+import { BrowserExitTunnels, POOL_SERVER } from "./browser-exit-tunnels.js";
+import { openAccountBrowser, listBrowserProfiles, checkBrowserExit, BrowserLaunchError } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
 import { CodexDeviceLogin } from "./codex-device-login.js";
@@ -778,15 +780,36 @@ export function createAccountPoolPlugin(
         "Add and enable a Claude, Codex, or Grok account in the Account Pooler settings.",
       );
     }
+    // Its own name keeps it apart from the host worker of the same machine.
+    const localExits=new BrowserExitHost(undefined,undefined,'bb-pool-exit-s-');
+    const exitTunnels=new BrowserExitTunnels({
+      call:(method,input,call)=>(call.hostId===POOL_SERVER?localExits.handlers[method](input as never,call):browserHost.call(method,input as never,call)) as never,
+      endpoint:(accountId,key)=>egress.serverExit(accountId,key),
+      assigned:async(accountId,key)=>(await egress.browserExit(accountId))?.serverKey===key,
+      kv:bb.storage.kv,
+      onEvent:event=>bb.log[event==='restored'?'info':'warn'](`Account Pooler: the exit tunnel of an account browser was ${event}.`),
+    });
+    bb.onDispose(()=>{exitTunnels.dispose();localExits.dispose();});
+    bb.background.service('browser-exit',{async start(signal){
+      await exitTunnels.resume();
+      if(!signal.aborted)await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+    }});
     const browser=createBrowserRouter({
       getHostId:()=>config.get().browserHostId,
-      proxyForAccount:id=>egress.browserProxy(id),
+      exitForAccount:id=>egress.browserExit(id),
+      exitTimezone:(account,exit)=>checkBrowserExit({provider:account.provider,proxyUrl:exit.proxyUrl,timezone:exit.timezone,
+        logGeo:line=>bb.log.warn(line)}),
+      tunnels:exitTunnels,
       routedAccountIds:()=>Object.keys(egress.snapshot().bindings),
       listHosts:()=>bb.sdk.hosts.list(),accounts:()=>operations.list(),
       callHost:(method,input,hostId)=>method==='open'
         ? browserHost.call('open',browserHostContract.open.input.parse(input),{hostId,timeoutMs:60000})
         : browserHost.call('list',browserHostContract.list.input.parse(input),{hostId,timeoutMs:10000}),
-      localOpen:async(query,url)=>openAccountBrowser({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),query,url,proxyUrl:await egress.browserProxy(query),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId,vpnStatusFile:config.get().vpnStatusFile}),
+      localOpen:async(query,url,{proxyUrl,timezone,exitKey:key})=>{
+        const socketPath=key&&localExits.socketPath(key);
+        if(key&&(!socketPath||!timezone))throw new BrowserLaunchError('exit_tunnel_unavailable','The tunnel to the exit is not up.');
+        return openAccountBrowser({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),query,url,...(key&&socketPath&&timezone?{exit:{key,socketPath,timezone}}:{proxyUrl,timezone}),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId,vpnStatusFile:config.get().vpnStatusFile});
+      },
       localList:async()=>listBrowserProfiles({accounts:await operations.list(),routedAccountIds:Object.keys(egress.snapshot().bindings),dataDir:bb.server.experimental_dataDir,pluginId:bb.pluginId}),
     });
     maintenanceActivity=()=>hub.maintenanceActivity()+nativeSessions.upgradeBlockers()+relayClient.admitting();

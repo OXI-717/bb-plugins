@@ -262,8 +262,10 @@ CLI results are JSON and previews are bounded; summary counts describe the
 full plan, while detailed lists may be truncated. `bb plugin logs auto-archive`
 shows a summary of each background pass. In the `retention:` line, `off` marks an
 action that is not enabled, and up to five errors follow in full. If the caller
-of `status` or `permanent list` stops waiting, the log notes after how many
-seconds; this is not a plugin error.
+of `status`, `permanent list` or a command with `--dry-run` stops waiting, the
+log notes after how many seconds; this is not a plugin error. Without the flag
+an interrupted `run`, `prune` or `retention` is reported as an error, even while
+the `dryRun` setting is true.
 
 ## Development
 
