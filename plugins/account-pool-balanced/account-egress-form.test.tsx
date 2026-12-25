@@ -84,6 +84,26 @@ it("offers no retired profile, but keeps the assigned one without asking for a r
   expect(view.getByRole("button", { name: "Применить актуальную конфигурацию" })).toBeTruthy();
 });
 
+it.each(["cursor", "kimi", "zai", "neuraldeep", "opencode-go", "devin", "grok"] as const)("shows the route of a %s account as a value with one line of explanation", (provider) => {
+  const view = render(<EgressControl {...props} provider={provider} save={vi.fn()} state={{ ...state, bindings: {} }} />);
+  const block = view.getByRole("region", { name: "Выходной профиль" });
+  expect([...block.querySelectorAll("span, p")].map(line => line.textContent))
+    .toEqual(["Выходной профиль", "Текущий маршрут Pooler", "Выбор выхода для этого провайдера пока не поддержан."]);
+  expect(block.querySelector("select, input, button")).toBeNull();
+});
+
+it("claims no route before it is known and names one that was assigned", () => {
+  const view = render(<EgressControl {...props} provider="cursor" save={vi.fn()} state={null} />);
+  const text = () => view.getByRole("region", { name: "Выходной профиль" }).textContent;
+  expect(text()).toContain("Загрузка…");
+  view.rerender(<EgressControl {...props} provider="cursor" save={vi.fn()} state={null} error="Не удалось получить профили выхода." />);
+  expect(text()).toContain("Неизвестен");
+  expect(view.getByRole("alert").textContent).toBe("Не удалось получить профили выхода.");
+  expect(text()).not.toContain("Текущий маршрут Pooler");
+  view.rerender(<EgressControl {...props} provider="cursor" save={vi.fn()} state={{ ...state, bindings: { [accountId]: replacement } }} />);
+  expect(text()).toContain(named.label);
+});
+
 it("names a prepared exit of a Google account as the other accounts do", async () => {
   const prepared = { ...named, id: "prepared-egress", label: "Managed exit north-1" };
   const access = {
