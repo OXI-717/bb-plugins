@@ -370,6 +370,7 @@ export function createCodexAdapter(options: {
         family: parsed.family,
         affinityId: parsed.affinityId,
         parentAffinityId: parsed.parentAffinityId,
+        codex: parsed.codex,
         forAccount: () => body,
       };
     },

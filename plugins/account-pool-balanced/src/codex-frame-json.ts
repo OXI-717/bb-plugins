@@ -61,7 +61,8 @@ export function frameJson(bytes: Uint8Array, mode: 'projection' | 'syntax' = 'pr
             if (object && (++fields > 512 || Object.hasOwn(object, key))) invalid();
             // Only skip known request echoes in the response itself. The same
             // names inside extensions must not hide an action or a delta.
-            const echo = response && ['instructions','tools','input'].includes(key);
+            // Where the counted tokens came from is a list of any length and says nothing about output.
+            const echo = response && ['instructions','tools','input'].includes(key) || field==='usage' && key==='attribution';
             const child = syntax ? value(depth+1,false) : field==='headers'
               ? value(depth+1,false,'',false,true)
               : value(depth+1, keep && !echo, key, depth===0 && key==='response');

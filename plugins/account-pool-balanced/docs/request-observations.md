@@ -178,6 +178,35 @@ large counts alone cannot make stale failures current. Output remains below the
 BB one-MiB CLI limit at admitted capacity; persisted data limits remain unchanged.
 
 
+## Codex token counts and the prompt cache (0.4.172)
+
+`bb pool history --json` has a `codexUsage` part: how many input, cached, output and reasoning tokens the
+answers of Codex reported, by hour, account and key. BB on its own machines is counted the same way as an
+issued key, so both can be compared. The counts are read from the `usage` of the finished answer while it
+passes through. The answer is neither delayed nor changed.
+
+- `rows` are hours. Each names the account, the hash of the machine or key, the kind of request (`responses`,
+  `compact` or `models`), the model, the mode (`effort`), the speed (`tier`) and the version of Codex.
+  `withoutUsage` counts answers that reported no tokens, for example because they were interrupted.
+- `day` sums up the last 24 hours by account, by key and by key on each account. `cachedShare` is the share of
+  the input that came from the cache, `averageInputTokens` is the input of one answer. Both are `null` when no
+  answer reported its tokens: not measured is not zero.
+- `clients` names the machines and keys behind the hashes. An issued key is `external_<name>`.
+
+`--offset` and `--limit` apply to these rows too, with their own `nextOffset`. `bb pool client limits <name>`
+shows the last 24 hours of one key as `usage.codexLast24h`, and the card of a Codex account shows them for the
+account, for BB and for each key.
+
+No text, session, thread, address or key is stored. The caller chooses the model, mode, speed and version, so
+they must be short identifiers, and one key gets at most 16 combinations an hour on an account. The rest is
+counted in one row without names (`overflow`). The counts are kept for 14 days in a file of their own,
+`codex-usage.json`, with at most 16,384 rows. An older version of Pooler ignores this file and keeps the rest
+of the history.
+
+Since the same version reads of a model list are not among `requests` and `attempts`. They are counted in
+`catalogRequests`, `catalogAttempts` and `catalogErrors`. Their refusals (401, 403, 429, 5xx) still count for
+the account. `catalogSplitStartedAt` says from when. Hours before it have both together.
+
 ## Claude service-error continuity and authorization refresh evidence (0.4.49)
 
 A Claude HTTP 503 received before a successful response is returned is passed back

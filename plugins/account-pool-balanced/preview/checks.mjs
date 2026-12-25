@@ -142,6 +142,16 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'codex-cache') {
+    const codex = page.locator('#pool-provider-codex');
+    await codex.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const day = codex.getByRole('region', {name: 'Кэш Codex за 24 часа'});
+    await visible(day);
+    const text = await day.innerText();
+    check(text.includes(expect) && text.includes('41,2% из кэша') && text.includes('не измерено'), 'the card does not show the cache of each key');
+    await day.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'team-keys') {
     await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
     const note = claude.getByRole('note', {name: expect});

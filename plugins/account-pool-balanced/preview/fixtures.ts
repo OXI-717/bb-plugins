@@ -164,6 +164,11 @@ const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeTh
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
+    : name === "codex-cache" ? [{...httpAccount(0, false), provider: "codex", codexDay: {
+      total: {responses: 1_240, withUsage: 1_180, cachedShare: 0.964, averageInputTokens: 120_400},
+      bb: {responses: 900, withUsage: 900, cachedShare: 0.97, averageInputTokens: 104_300},
+      keys: [{name: "example-team", responses: 300, withUsage: 280, cachedShare: 0.412, averageInputTokens: 172_800},
+        {name: `long-${"name-".repeat(12)}key`, responses: 40, withUsage: 0, cachedShare: null, averageInputTokens: null}], moreKeys: 0}}]
     // The pool's own threshold is reached while the provider still has room.
     : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
       teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]

@@ -3,9 +3,11 @@ import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimelin
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
+import { accountDay, dayFigures } from './codex-usage-history.js';
+import { codexVersion, requestKind, type CodexTokens } from './codex-usage.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
-import { inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
+import { clientHash, inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
 import { headerReadings, reserveRefusal, savedReadings } from "./account-remaining.js";
@@ -539,6 +541,18 @@ export class AccountPoolHub {
 
   observations(limit=100) { return this.options.journal?.snapshot(limit) ?? { unavailable:true }; }
   trafficDiagnostics(from:number,to:number){return this.options.journal?.historySummary(from,to)??{unavailable:true as const};}
+  /** Token counts of Codex answers, with the machines and keys behind the hashes of this page. */
+  async codexUsage(offset = 0, limit = 100) {
+    const usage = this.options.journal?.codexUsage(offset,limit);
+    if (!usage) return { unavailable:true as const };
+    const shown = new Set([...usage.rows, ...usage.day.clients].map(row => row.clientHash));
+    const clients = (await this.options.hubTokens.list()).map(({hostId}) => ({clientHash:clientHash(hostId),hostId})).filter(row => shown.has(row.clientHash));
+    return { ...usage, clients };
+  }
+  codexClientDay(hostId: string) {
+    const row = this.options.journal?.codexUsageDay().clients.find(row => row.clientHash === clientHash(hostId));
+    return row ? dayFigures(row) : { responses:0, withUsage:0, cachedShare:null, averageInputTokens:null };
+  }
   trafficHistory(offset = 0, limit = 100) { return this.options.journal?.historySnapshot(offset,limit) ?? { unavailable:true as const }; }
   private observe(trace: Trace, fields: Partial<Observation>): void {
     try {
@@ -1153,13 +1167,15 @@ export class AccountPoolHub {
     };
     const activeFor = (provider: PoolProvider) => this.activeAccounts.get(provider)?.accountId ??
       [...this.activeAccounts].filter(([key]) => key.startsWith(`${provider}:`)).at(-1)?.[1].accountId ?? null;
+    const hosts = await this.options.hubTokens.list();
+    const day = this.options.journal?.codexUsageDay();
     return {
       route: this.options.route,
       vpn: { state: vpnState, blockedProviders,guardEnabled:settings.vpnGuardEnabled,assurance:vpnEvidence.assurance,reason:vpnEvidence.reason },
       enabledAccountCount: accounts.filter((account) => account.enabled).length,
       inFlight: this.inFlightCount(),
       accepting: this.accepting,
-      hosts: await this.options.hubTokens.list(),
+      hosts,
       activeAccounts: {
         claude: activeFor("claude"),
         codex: activeFor("codex"),
@@ -1205,6 +1221,7 @@ export class AccountPoolHub {
           eligible: eligibleIds.has(account.id),
           status: accountStatus(account, quota, limits, now),
           ...(team ? { teamKeys: team } : {}),
+          ...(day && account.provider === "codex" ? { codexDay: accountDay(day, account.id, hosts.map(host => host.hostId)) } : {}),
         };
       }),
     };
@@ -1318,7 +1335,9 @@ export class AccountPoolHub {
       (adapter.provider === "codex" || (purpose === undefined && scopedProvider(adapter.provider))) &&
       this.options.hubTokens.allowsQuotaException?.(credential ?? null, accountScope) === true;
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
-    const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
+    const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"), {
+      kind: requestKind(adapter.provider, request.method, new URL(request.url).pathname),
+      ...(adapter.provider === "codex" ? { version: codexVersion(request.headers), labels: parsed.codex } : {}) });
     const startedAt = this.options.now();
     const admissionDeadline = catalogTrace ? catalogTrace.arrival + CATALOG_TIMEOUT_MS : startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS;
     let attempt = 0;
@@ -2849,6 +2868,7 @@ export class AccountPoolHub {
     const openedAt=this.options.now();
     let upstreamStatus:number|null=null;
     const metrics: Partial<Observation> = {};
+    let tokens: CodexTokens | null = null;
     let completed=false, early=false;
     let finishHealth: ((outcome:HealthOutcome)=>boolean|undefined) | null = null;
     let codexSseOverload: CodexSseOverload | null = null;
@@ -2879,7 +2899,7 @@ export class AccountPoolHub {
         metrics.breaker='open';
       }
       const finalOutcome = canceled ? 'canceled' : codexSseOverload !== null || metrics.codexFailureEvent ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
-      this.observe(trace,{...metrics,event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
+      this.observe(trace,{...metrics,...(trace.codexLabels ? {codexUsage:{...trace.codexLabels,tokens}} : {}),event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
         outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
         ...(codexSseOverload === null ? {} : {codexSseOverload,
           retry_skip_reason:controller.signal.aborted && outcome === 'canceled' && admission.retry.reason !== 'retry_scheduled'
@@ -3123,6 +3143,7 @@ export class AccountPoolHub {
             inferEventStream: request.method==='POST' && mountedPathSuffix(request)==='v1/responses',
             maxWaitMs: replayPrelude ? Math.max(0, replayPrelude.deadline - performance.now()) : 0,
             onJsonCompleted: ()=>{ completed=true; },
+            onUsage: counted=>{ tokens=counted; },
             requestBytes:body.byteLength, signal:controller.signal,
             onEvent: event=>{
               const ms=Math.max(0,this.options.now()-openedAt);
@@ -3134,9 +3155,13 @@ export class AccountPoolHub {
             onOverload: code => { codexSseOverload ??= code; },
           })
         : null;
+      // Only read on the way: no wait, no retry and no health decision.
+      const compact = trace.requestKind === 'compact' && account.provider === 'codex'
+        ? await inspectCodexSse(forwarded, {maxWaitMs:0, requestBytes:body.byteLength, signal:controller.signal, onUsage:counted=>{ tokens=counted; }})
+        : null;
       admission.retry.reason ??= inspected?.reason;
       return {
-        response: inspected?.response ?? forwarded, controller, release,
+        response: inspected?.response ?? compact?.response ?? forwarded, controller, release,
         inferredEventStream: inspected?.eventStream,
         inspectedCodexResponses: inspected !== null, codexEarlyOverload: inspected?.overload ?? null,
         ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}),

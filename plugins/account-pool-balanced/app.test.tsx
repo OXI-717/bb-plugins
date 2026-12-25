@@ -138,6 +138,49 @@ function status(
   };
 }
 
+describe("the Codex cache in the account card", () => {
+  const figures = (responses: number, withUsage: number, cachedShare: number | null, averageInputTokens: number | null) =>
+    ({ responses, withUsage, cachedShare, averageInputTokens });
+  const open = async (codexDay?: AccountSummary["codexDay"]) => {
+    const ui = render([account({ provider: "codex", ...(codexDay ? { codexDay } : {}) })]);
+    fireEvent.click(await ui.findByRole("button", { name: "Открыть person@example.com" }));
+    await ui.findByRole("region", { name: "person@example.com" });
+    return ui;
+  };
+  const rows = (section: HTMLElement) => [...section.querySelectorAll("dl > div")].map(row =>
+    [...row.children].map(cell => cell.textContent!.replace(/\s/g, " ")));
+  const day = { total: figures(40, 30, 0.964, 120_400), bb: figures(20, 20, 0.97, 100_000), moreKeys: 2,
+    keys: [{ name: "team", ...figures(15, 10, 0, 161_200) }, { name: "silent", ...figures(5, 0, null, null) }] };
+  afterEach(() => { document.documentElement.removeAttribute("lang"); });
+
+  it("shows the account, BB and each key, and tells zero from not measured", async () => {
+    const section = (await open(day)).getByRole("region", { name: "Кэш Codex за 24 часа" });
+    expect(rows(section)).toEqual([
+      ["Весь аккаунт", "96,4% из кэша · в среднем 120 400 токенов на входе · измерено ответов: 30 из 40"],
+      ["BB", "97% из кэша · в среднем 100 000 токенов на входе"],
+      ["Ключ team", "0% из кэша · в среднем 161 200 токенов на входе · измерено ответов: 10 из 15"],
+      ["Ключ silent", "не измерено"],
+    ]);
+    expect(section.textContent).toContain("Ещё ключей: 2");
+  });
+
+  it("says the same in English", async () => {
+    document.documentElement.lang = "en";
+    const section = (await open({ ...day, moreKeys: 0 })).getByRole("region", { name: "Codex cache over 24 hours" });
+    expect(rows(section)).toEqual([
+      ["Whole account", "96.4% from cache · 120,400 input tokens on average · answers measured: 30 of 40"],
+      ["BB", "97% from cache · 100,000 input tokens on average"],
+      ["Key team", "0% from cache · 161,200 input tokens on average · answers measured: 10 of 15"],
+      ["Key silent", "not measured"],
+    ]);
+    expect(section.textContent).not.toContain("More keys");
+  });
+
+  it("is absent when the server does not count", async () => {
+    expect((await open()).queryByRole("region", { name: "Кэш Codex за 24 часа" })).toBeNull();
+  });
+});
+
 describe("team keys behind a reached pool threshold", () => {
   const open = async (overrides: Partial<AccountSummary>) => {
     const row = account({ provider: "codex", status: "exhausted", eligible: false, fiveHourUtilization: 0.99,

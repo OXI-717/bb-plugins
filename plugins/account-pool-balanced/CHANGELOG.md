@@ -9,6 +9,11 @@
 - An issued key no longer sees the organization of the account. It still gets the quota headers, so Claude Code keeps warning about a limit.
 - **After the update copy `acp-pool.mjs` and `devin-pool.mjs` again** where they are installed as separate files. An old copy keeps losing headers.
 
+Also new:
+
+- Pooler counts the input, cached, output and reasoning tokens of Codex answers by hour, account and key. The card of a Codex account shows for the last 24 hours what share of the input came from the cache and how large a request is on average, for the account, for BB and for each key. `bb pool history --json` has the details, and `bb pool client limits <name>` the last 24 hours of one key. An answer that reported no tokens is "not measured", not 0%. See [token counts](docs/request-observations.md#codex-token-counts-and-the-prompt-cache-04172).
+- Reads of a model list are no longer counted as requests to a model in the statistics. They have counters of their own. Hours before the update keep both together.
+
 Also fixed:
 
 - **A moved Antigravity chat starts on its new account with the next message.** Before, a chat that its old account had refused was still refused after the move, message after message, until it was stopped in BB by hand. Pooler now unloads the chat once itself: at once when it is idle, after the answer when one is running.

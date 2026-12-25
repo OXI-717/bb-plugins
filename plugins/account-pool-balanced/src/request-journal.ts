@@ -1,10 +1,13 @@
 import { publicModelSchema } from './public-model.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { providerSchema } from './contracts.js';
 import { codexQuotaObservationSchema } from './codex-quota-observation.js';
+import { clientHash } from './client-scope.js';
+import { CodexUsageHistory } from './codex-usage-history.js';
+import { codexUsageSchema, requestKindSchema, type CodexLabels, type RequestKind } from './codex-usage.js';
 import { TrafficHistory } from './traffic-history.js';
 export const MAX_ROWS=2048, TTL_MS=86400000, MAX_BYTES=2*1024*1024;
 // Background persistence cadence. Each snapshot rewrites a whole file on the server's
@@ -30,6 +33,7 @@ export const observationSchema=z.object({
  oauthCode:z.enum(['invalid_grant','invalid_request','invalid_client','unauthorized_client','unsupported_grant_type','invalid_scope']).nullable().optional(),
  clientVersion:z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/).nullable().optional(),
  codexQuota:codexQuotaObservationSchema.optional(),
+ requestKind:requestKindSchema.optional(),codexUsage:codexUsageSchema.optional(),
  retry_skip_reason:z.enum([
    'disabled','project','attempt_limit','route','identity','affinity','turn_state','model_pin','unsafe_request',
    'mime','chunk_limit','byte_limit','deadline','output','unknown_frame','missing_terminal',
@@ -43,14 +47,17 @@ export const observationSchema=z.object({
  codexSseOverload:z.enum(['server_is_overloaded','service_unavailable_error']).optional(),
 }).strip();
 export type Observation=z.infer<typeof observationSchema>;
-export type Trace=Pick<Observation,'requestId'|'provider'|'clientHash'|'projectId'|'threadId'|'model'|'modelFamily'|'clientVersion'>;
-export function newTrace(provider:Observation['provider'],host:string,project:string|null,thread:string|null,model:unknown,family:Observation['modelFamily'],userAgent:string|null=null):Trace {
+export type Trace=Pick<Observation,'requestId'|'provider'|'clientHash'|'projectId'|'threadId'|'model'|'modelFamily'|'clientVersion'|'requestKind'>
+ /** Kept only with the end of an answer, not with every event. */
+ &{codexLabels?:CodexLabels};
+export function newTrace(provider:Observation['provider'],host:string,project:string|null,thread:string|null,model:unknown,family:Observation['modelFamily'],userAgent:string|null=null,codex:{kind?:RequestKind;version?:string|null;labels?:CodexLabels}={}):Trace {
  const parsed=observationSchema.shape.model.safeParse(model);
  // Self-reported version only; never use it as trusted machine identity or log raw headers.
- const version=provider==='claude'&&userAgent!==null&&userAgent.length<=256?/(?:^|\s)claude-cli\/(\d{1,5}\.\d{1,5}\.\d{1,5})(?=\s|$)/.exec(userAgent)?.[1]??null:null;
- return {requestId:randomUUID(),provider,clientHash:createHash('sha256').update(host).digest('hex').slice(0,24),
+ const version=provider==='claude'&&userAgent!==null&&userAgent.length<=256?/(?:^|\s)claude-cli\/(\d{1,5}\.\d{1,5}\.\d{1,5})(?=\s|$)/.exec(userAgent)?.[1]??null:codex.version??null;
+ return {requestId:randomUUID(),provider,clientHash:clientHash(host),
  projectId:binding('proj').safeParse(project).success?project:null,threadId:binding('thr').safeParse(thread).success?thread:null,
- model:parsed.success?parsed.data:null,modelFamily:family,clientVersion:version};
+ model:parsed.success?parsed.data:null,modelFamily:family,clientVersion:version,
+ ...(codex.kind?{requestKind:codex.kind}:{}),...(codex.labels?{codexLabels:codex.labels}:{})};
 }
 /** No disk I/O in record(): one bounded async snapshot at a time, outside forwarding. */
 export class RequestJournal {
@@ -58,10 +65,10 @@ export class RequestJournal {
  private evicted=0;private failures=0;private dirty=false;private closed=false;
  private timer:ReturnType<typeof setTimeout>|null=null;private writing:Promise<void>|null=null;
  private historySnapshotAt=Number.NEGATIVE_INFINITY;
- private readonly history:TrafficHistory;
- constructor(private readonly file:string,private readonly now=Date.now){this.history=new TrafficHistory(path.join(path.dirname(file),'history.json'),now);}
+ private readonly history:TrafficHistory;private readonly usage:CodexUsageHistory;
+ constructor(private readonly file:string,private readonly now=Date.now){this.history=new TrafficHistory(path.join(path.dirname(file),'history.json'),now);this.usage=new CodexUsageHistory(path.join(path.dirname(file),'codex-usage.json'),now);}
  async initialize():Promise<void>{
-  await this.history.initialize();
+  await this.history.initialize();await this.usage.initialize();
   try {
    await fs.mkdir(path.dirname(this.file),{recursive:true,mode:0o700});
    await fs.chmod(path.dirname(this.file),0o700);
@@ -77,7 +84,7 @@ export class RequestJournal {
  record(input:unknown):void{
   try{
    const parsed=observationSchema.safeParse(input);if(!parsed.success||this.closed)return;
-   this.history.record(parsed.data);
+   this.history.record(parsed.data);this.usage.record(parsed.data);
    this.prune();if(this.rows.length>=MAX_ROWS){this.rows.shift();this.evicted++;}
    this.rows.push(parsed.data);this.dirty=true;this.schedule();
   }catch{this.failures++;}
@@ -89,7 +96,8 @@ export class RequestJournal {
    if(r.at<now-3600000)continue;
    const at=Math.floor(r.at/60000)*60000;
    const b=minutes.get(at)??{at,logicalRequests:0,attempts:0,upstream429:0,localHeld429:0,upstream403Holds:0};
-   if(r.event==='request')b.logicalRequests++;if(r.event==='attempt')b.attempts++;
+   const inference=r.requestKind!=='models';
+   if(inference&&r.event==='request')b.logicalRequests++;if(inference&&r.event==='attempt')b.attempts++;
    if(r.event==='upstream'&&r.status===429)b.upstream429++;if(r.event==='local-held'&&r.status===429)b.localHeld429++;
    if(r.event==='hold'&&r.holdSource==='upstream403')b.upstream403Holds++;
    minutes.set(at,b);
@@ -97,12 +105,13 @@ export class RequestJournal {
   const providers=new Map<string,{provider:Observation['provider'];requests:number;attempts:number;upstream429:number;localHeld429:number;queueWaits:number;queueFailures:number;accounts:Map<string,{accountId:string;attempts:number;upstream429:number;peakInFlight:number}>}>();
   for(const r of this.rows){
    const p=providers.get(r.provider)??{provider:r.provider,requests:0,attempts:0,upstream429:0,localHeld429:0,queueWaits:0,queueFailures:0,accounts:new Map()};
-   if(r.event==='request')p.requests++;if(r.event==='attempt')p.attempts++;
+   const inference=r.requestKind!=='models';
+   if(inference&&r.event==='request')p.requests++;if(inference&&r.event==='attempt')p.attempts++;
    if(r.event==='upstream'&&r.status===429)p.upstream429++;
    if(r.event==='local-held'&&r.status===429)p.localHeld429++;
    if(r.event==='queue-wait'){p.queueWaits++;if(r.status===503)p.queueFailures++;}
    if(r.accountId){const a=p.accounts.get(r.accountId)??{accountId:r.accountId,attempts:0,upstream429:0,peakInFlight:0};
-    if(r.event==='attempt')a.attempts++;if(r.event==='upstream'&&r.status===429)a.upstream429++;
+    if(inference&&r.event==='attempt')a.attempts++;if(r.event==='upstream'&&r.status===429)a.upstream429++;
     a.peakInFlight=Math.max(a.peakInFlight,r.accountInFlight);p.accounts.set(r.accountId,a);}
    providers.set(r.provider,p);
   }
@@ -118,6 +127,8 @@ export class RequestJournal {
  }
  historySummary(from:number,to:number){return this.history.periodSummary(from,to);}
  historySnapshot(offset = 0, limit = 100){return this.history.snapshot(offset,limit);}
+ codexUsage(offset = 0, limit = 100){return this.usage.snapshot(offset,limit);}
+ codexUsageDay(){return this.usage.day();}
  private prune():void{
   const now=this.now();
   // Compact in place: record() runs for every event, including when all rows survive.
@@ -133,10 +144,10 @@ export class RequestJournal {
  private async snapshotDue():Promise<void>{
   const now=Date.now(),history=now-this.historySnapshotAt>=HISTORY_SNAPSHOT_INTERVAL_MS;
   if(history)this.historySnapshotAt=now;
-  await Promise.all([this.flushRecent(),...(history?[this.history.flush()]:[])]);
+  await Promise.all([this.flushRecent(),...(history?[this.history.flush(),this.usage.flush()]:[])]);
  }
  async flush():Promise<void>{
-  await Promise.all([this.flushRecent(),this.history.flush()]);
+  await Promise.all([this.flushRecent(),this.history.flush(),this.usage.flush()]);
  }
  private async flushRecent():Promise<void>{
   if(this.writing!==null)return this.writing;this.prune();if(!this.dirty)return;this.dirty=false;
@@ -146,7 +157,7 @@ export class RequestJournal {
   }catch{this.failures++;await fs.rm(this.file+'.tmp',{force:true}).catch(()=>{this.failures++;});}})();
   try{await this.writing;}finally{this.writing=null;}
  }
- async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();}
+ async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();await this.usage.close();}
 }
 
 // Never copy arbitrary MIME tokens, boundaries or parameters to diagnostics.

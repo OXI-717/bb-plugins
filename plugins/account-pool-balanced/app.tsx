@@ -29,6 +29,7 @@ import { modelRulesApply, type ModelRules } from "./src/model-rules.js";
 import { ProviderWeeklyForm, WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
+import { CodexDay } from "./codex-day";
 import { TeamKeysNotice } from "./team-keys-notice";
 import { policyThresholds, poolThresholds, reserveHours, scheduleAllows, type PoolThresholdConfig, type QuotaThresholds } from "./src/account-policy.js";
 import { drainsAllProjects } from "./src/project-policy.js";
@@ -2932,6 +2933,7 @@ function AccountCard({
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />
       </div>
+      <CodexDay day={account.codexDay} locale={pageLocale()} />
       <WeeklyBudgetForm account={account} cap={account.weeklyBudget || account.weeklySpending?.inherited ? null : cap} noQuota={noQuota} save={saveWeekly} deadline={timestamp => moment(timestamp) + " МСК"} />
       <details>
         <summary>Доступ и маршрут <span>{role} · {projectAccess}</span></summary>

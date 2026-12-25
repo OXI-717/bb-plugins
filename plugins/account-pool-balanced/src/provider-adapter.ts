@@ -7,6 +7,7 @@ import type {
   ModelFamily,
   PoolProvider,
 } from "./contracts.js";
+import type { CodexLabels } from "./codex-usage.js";
 import { retryAfterMilliseconds } from "./quota.js";
 import type { AccountStore, QuotaStore } from "./store.js";
 
@@ -113,6 +114,7 @@ export interface ProviderAdapter {
     family: ModelFamily;
     affinityId: string | null;
     parentAffinityId: string | null;
+    codex?: CodexLabels;
     forAccount: (account: Account, secret: AccountSecret) => Uint8Array;
   };
   upstreamUrl(
