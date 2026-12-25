@@ -1,3 +1,4 @@
+import { copy } from "../copy.js";
 import { hostname } from "node:os";
 import * as sdk from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -102,7 +103,7 @@ export async function refreshBbCatalog(
   const current = catalog.list();
   const source = current.sources.find((item) => item.managedHere);
   if (!source) {
-    const message = "Источник BB не подключён к каталогу";
+    const message = copy.ru.server.sourceNotConnected;
     // Older supported BB hosts do not expose structured refusals.
     const RpcRefusal: unknown = Reflect.get(sdk, "experimental_PluginRpcRefusal");
     if (typeof RpcRefusal === "function") {
@@ -133,7 +134,7 @@ export async function refreshBbCatalog(
       } catch { /* Keep the host explicitly unknown; never reuse stale routing. */ }
     }
     const targetHost = hostId === undefined ? undefined : hostNames.get(hostId);
-    const executionHost = item.execution.mode === "script" ? hostname() : targetHost ?? "Хост не определён";
+    const executionHost = item.execution.mode === "script" ? hostname() : targetHost ?? copy.ru.collected.unknownHost;
     const previous = previousTasks.get(item.id);
     const schedule = item.trigger.triggerType === "schedule"
       ? `${item.trigger.cron ?? ""} ${item.trigger.timezone ?? ""}`.trim()

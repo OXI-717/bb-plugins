@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { modelLabel, projectLabel, unlinkedProject } from "./execution";
+import { copy } from "../copy";
+import { modelLabel as modelLabelIn, projectLabel as projectLabelIn, unlinkedProject } from "./execution";
 import { emptyFilters, matchesFilters } from "./filters";
 import type { CatalogTask } from "../src/catalog-types";
+const modelLabel = (task: CatalogTask) => modelLabelIn(copy.ru, task);
+const projectLabel = (task: CatalogTask) => projectLabelIn(copy.ru, task);
 const task = { name: "Example", id: "example", projectId: null, host: "worker", executor: "python3" } as CatalogTask;
 describe("execution and project transparency", () => {
   it("never treats scripts as proof of no model costs", () => {

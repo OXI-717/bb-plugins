@@ -53,7 +53,7 @@ class PlanTests(unittest.TestCase):
         catalog = 'plugins/automation-catalog/'
         for path in ('app.tsx', 'audit.tsx', 'preview/main.tsx', 'components/ui/motion.ts',
                      'components/ui/coarse-pointer-sizing.ts', 'lib/presentation.ts',
-                     'lib/triage.ts', 'src/catalog-types.ts', 'src/audit-types.ts',
+                     'lib/triage.ts', 'copy.ts', 'use-copy.ts', 'ui-language.ts', 'src/catalog-types.ts', 'src/audit-types.ts',
                      'package.json', 'tsconfig.json', 'components.json'):
             with self.subTest(path=path):
                 self.assertEqual(plan([catalog + path])['ui_smoke'], ['automation-catalog'])

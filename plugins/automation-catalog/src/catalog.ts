@@ -1,3 +1,4 @@
+import { copy } from "../copy.js";
 import { attentionFingerprint, health } from "../lib/operations.js";
 import { createDiscovery, readDefinition, definitionSchema, discoverySchema } from "./discovery";
 import { composeRequestSchema, hostRequest } from "./compose";
@@ -247,9 +248,9 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
       return db.transaction(() => {
         const detail = this.detail({ key });
         const task = detail.task;
-        if (fingerprint !== attentionFingerprint(task)) throw new Error("Состояние изменилось. Обновите карточку и проверьте новый результат.");
-        if (note !== null && !health({ ...task, review: null }, detail.source).attention)
-          throw new Error("У этой записи нет сбоя, требующего разбора.");
+        if (fingerprint !== attentionFingerprint(task)) throw new Error(copy.ru.server.stateChanged);
+        if (note !== null && !health(copy.ru, { ...task, review: null }, detail.source).attention)
+          throw new Error(copy.ru.server.nothingToReview);
         db.prepare("UPDATE automation_catalog_tasks SET data = ? WHERE key = ?").run(
           JSON.stringify({ ...entry(key), review: note === null ? null : { fingerprint, note, at: Date.now() } }), key);
         return { ok: true as const };
@@ -283,7 +284,7 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
     entry,
     recordedRun(key: string, runId: string) {
       const row = db.prepare("SELECT data FROM automation_catalog_runs WHERE task_key = ? AND id = ?").get(key, runId);
-      if (!row) throw new Error("Запуск не найден в истории этой автоматизации.");
+      if (!row) throw new Error(copy.ru.server.runNotFound);
       return decode(row, catalogRunSchema);
     },
     publish(input: unknown, localBbServerUrl?: string) {
@@ -569,14 +570,14 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
   async function composeContext(taskKey?: string) {
     const state = await inspectParent();
     if (state.status === "unavailable") throw state.cause;
-    if (state.status === "archived") throw new Error("Родительский тред каталога архивирован. Выберите действующий тред в настройках плагина.");
+    if (state.status === "archived") throw new Error(copy.ru.server.parentArchived);
     if (state.status === "missing") throw new Error(state.configured
-      ? "Родительский тред каталога не найден. Выберите действующий тред в настройках плагина."
-      : "Укажите родительский тред каталога в настройках плагина перед созданием обсуждения.");
+      ? copy.ru.server.parentNotFound
+      : copy.ru.server.parentUnset);
     const { parent } = state;
     const detail = taskKey ? catalog.detail({ key: taskKey, offset: 0, limit: 1 }) : null;
-    if (detail?.task.missing) throw new Error("Автоматизация удалена из источника. Создание обсуждения недоступно.");
-    return { parentThreadId: parent.id, parentTitle: parent.title || "Каталог автоматизаций", projectId: detail?.source.managedHere && detail.task.projectId ? detail.task.projectId : parent.projectId };
+    if (detail?.task.missing) throw new Error(copy.ru.server.automationRemoved);
+    return { parentThreadId: parent.id, parentTitle: parent.title ?? "", projectId: detail?.source.managedHere && detail.task.projectId ? detail.task.projectId : parent.projectId };
   }
   async function bbCli(...args: string[]) {
     const serverUrl = bb.server.loopbackBaseUrl;
@@ -621,9 +622,9 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
       const result = db.transaction(() => {
         const result = catalog.review(key, fingerprint, note);
         audits.append({ key, idempotencyKey: randomUUID(), outcome: note === null ? "not-run" : "partial", decision: "undecided",
-          summary: note === null ? "Снята отметка разбора сбоя" : "Разобран сохранённый сбой",
-          checks: note ?? "Проверка выполнения не проводилась. Сбой возвращён во внимание.",
-          changes: note === null ? "Удалена отметка разбора конкретного сбоя." : "Отмечен разбор конкретного сбоя; это не подтверждение успешного выполнения.",
+          summary: note === null ? copy.ru.journal.reviewUndone : copy.ru.journal.reviewDone,
+          checks: note ?? copy.ru.journal.reviewUndoneChecks,
+          changes: note === null ? copy.ru.journal.reviewUndoneChanges : copy.ru.journal.reviewDoneChanges,
           evidence: [fingerprint],
         }, note === null ? "action" : "audit");
         return result;
@@ -641,8 +642,8 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
     catalog_forget_missing: ({ key }) => {
       const result = db.transaction(() => {
         audits.append({ key, idempotencyKey: randomUUID(), outcome: "not-run", decision: "delete",
-          summary: "Удалена отсутствующая карточка каталога", checks: "Удаляется сохранённая проекция; исходный планировщик не изменяется.",
-          changes: "Удалены карточка и история запусков из каталога. Журнал проверок и решений сохранён.",
+          summary: copy.ru.journal.forgotten, checks: copy.ru.journal.forgottenChecks,
+          changes: copy.ru.journal.forgottenChanges,
         }, "action");
         return catalog.forgetMissing(key);
       })();
@@ -654,9 +655,9 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
       const result = await manageBbCatalog(catalog, bbCli, key, action, () => {
         audits.append({ key, idempotencyKey: randomUUID(),
           outcome: "not-run", decision: action === "pause" ? "disable" : action === "delete" ? "delete" : "keep",
-          summary: action === "pause" ? "Отключено через каталог" : action === "delete" ? "Удалено через каталог" : "Включено через каталог",
-          checks: "Штатная команда BB завершилась успешно. Выполнение самой задачи не проверялось.",
-          changes: `Действие в BB: ${action}`, evidence: [`BB automation ${action}: ${key}`],
+          summary: action === "pause" ? copy.ru.journal.paused : action === "delete" ? copy.ru.journal.deleted : copy.ru.journal.resumed,
+          checks: copy.ru.journal.managedChecks,
+          changes: copy.ru.journal[`${action}Change`], evidence: [`BB automation ${action}: ${key}`],
         }, "action");
       });
       bb.realtime.publish("automation-catalog", { sourceId });
@@ -666,7 +667,7 @@ export function registerCatalog(bb: BbPluginApi, db: Db) {
     catalog_parent_status: async () => ({ status: (await inspectParent()).status }),
     catalog_compose: async ({ request, title, parentThreadId, taskKey }) => {
       const context = await composeContext(taskKey);
-      if (context.parentThreadId !== parentThreadId) throw new Error("Привязка каталога изменилась. Откройте черновик заново.");
+      if (context.parentThreadId !== parentThreadId) throw new Error(copy.ru.server.parentChanged);
       const thread = await bb.sdk.threads.spawn({
         ...hostRequest(request),
         title,

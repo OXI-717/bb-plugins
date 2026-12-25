@@ -14,6 +14,15 @@ Scenarios: `live` (no warning), `archived`, `missing`, `unavailable`,
 the list states `loading`, `error` and `empty`. Every scenario also checks the
 single repository link below the header actions.
 
+`check-language.py` opens the `states` scenario, which has every state, schedule
+and registry warning, in a Russian and in a German browser. It checks that the
+English page has no Russian text and that a changed language reaches an open tab:
+
+```sh
+node preview/build.mjs
+python3 preview/check-language.py /tmp/catalog-language
+```
+
 `build.mjs` generates the Tailwind utilities from the plugin sources over the
 BB palette in `theme.css`, so the run needs no BB installation. Generated files
 in `preview/dist/` are ignored by Git.

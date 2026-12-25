@@ -3,9 +3,9 @@ import { respond } from "./fixtures";
 
 const scenario = new URLSearchParams(location.search).get("scenario") ?? "live";
 const rpc = {
-  async call(method: string) {
+  async call(method: string, input?: { key?: string }) {
     if (scenario === "loading" && method === "catalog_list") return new Promise(() => {});
-    const answer = structuredClone(respond(scenario, method));
+    const answer = structuredClone(respond(scenario, method, input));
     // Lets the checks tell a quiet screen from one still waiting for the status.
     if (method === "catalog_parent_status") document.documentElement.dataset.parentChecked = "true";
     return answer;

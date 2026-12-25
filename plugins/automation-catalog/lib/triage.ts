@@ -1,20 +1,21 @@
+import { copy, type Copy } from "../copy";
 import type { CatalogList, CatalogTask } from "../src/catalog-types";
 import type { ComposeIntent } from "../compose";
 import { matchesFilters, type Filters } from "./filters";
 import { health } from "./operations";
 import type { createPresentation } from "./presentation";
 
-export function triageCandidates(data: CatalogList, filters: Filters, now: number, discovered?: ReadonlySet<string>, display?: ReturnType<typeof createPresentation>): CatalogTask[] {
-  return data.tasks.filter(task => matchesFilters(task, { ...filters, state: "" }, discovered, display?.(task)) &&
-    health(task, data.sources.find(source => source.id === task.sourceId), now).attention);
-
+export function triageCandidates(t: Copy, data: CatalogList, filters: Filters, now: number, discovered?: ReadonlySet<string>, display?: ReturnType<typeof createPresentation>): CatalogTask[] {
+  return data.tasks.filter(task => matchesFilters(task, { ...filters, state: "" }, discovered, display?.(t, task)) &&
+    health(t, task, data.sources.find(source => source.id === task.sourceId), now).attention);
 }
 
+// The request goes to an agent: its text does not depend on the interface language.
 export function triageIntent(data: CatalogList, tasks: CatalogTask[], filters: Filters, now: number): ComposeIntent {
   const scope = { ...filters, state: "" };
   const records = tasks.slice(0, 40).map(task => {
     const source = data.sources.find(s => s.id === task.sourceId);
-    const status = health(task, source, now);
+    const status = health(copy.ru, task, source, now);
     return {
       key: task.key, id: task.id, name: task.name, sourceId: task.sourceId,
       scheduler: task.scheduler, host: task.host, hostLabel: task.hostLabel,
@@ -29,7 +30,7 @@ export function triageIntent(data: CatalogList, tasks: CatalogTask[], filters: F
     };
   });
   return {
-    title: `Разбор и очистка автоматизаций · ${tasks.length}`,
+    title: t => t.list.triageTitle(tasks.length),
     draftKey: `automation-catalog:triage:${now}`,
     prompt: `Разбери проблемные автоматизации и кандидатов на очистку из каталога. Снимок от ${new Date(now).toISOString()}. Найдено: ${tasks.length}. Показаны первые ${records.length} из ${tasks.length}.
 Область: выбранные поиск, источник, тип, хост и проект; все разделы состояний и страницы. Обычная пауза сама по себе не является проблемой.
