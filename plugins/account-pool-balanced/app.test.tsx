@@ -2419,7 +2419,7 @@ describe("thread subscription indicator", () => {
     });
     const button = await ui.findByRole("button", { name: "Подписка треда: Пул: ещё нет данных" });
     expect(button.textContent).toBe("Пул: ещё нет данных");
-    expect(button.className).toContain("max-w-36");
+    expect(button.className).toContain("max-w-60");
   });
   it.each([
     ["active", undefined, "готов"], ["queued", "account-capacity", "ждёт места"], ["queued", "guard-unavailable", "ждёт проверки VPN"],

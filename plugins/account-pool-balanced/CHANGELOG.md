@@ -13,7 +13,6 @@ Also new:
 - "Обновить квоты" is in the same place for every provider, now also for Antigravity: first under "Аккаунт и действия" and in the menu of the row. It shows that it waits, then the result: new numbers or the reason why there are none (#591).
 - A new Antigravity account is added from the same menu and dialog as the others. Grok accounts can be prepared before sign-in and signed in again from the page (#591).
 - The thread header names a refusal by the personal schedule of an Antigravity account and says when it opens (#591).
-- The button in the thread header keeps the state of the account whole and shortens the name, for every provider. It is as wide as before for the others and narrower for Antigravity, so that it does not cover the thread menu (#591).
 - The owner journal also records who changed the permission for automation of an Antigravity account. 0.4.170 does not know this entry: after a rollback its journal starts from empty (#586).
 
 ## 0.4.170

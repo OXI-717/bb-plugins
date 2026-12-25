@@ -3420,8 +3420,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       className={
         isCompactViewport
           ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
-          // BB keeps no room for the thread menu beside this row: a wider button covers it.
-          : "flex max-w-36 shrink min-w-0 text-xs text-muted-foreground"
+          : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
       }
       title={details}
       aria-label={`Подписка треда: ${label}`}
@@ -3445,7 +3444,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
         </svg>
       ) : <>
         <span className="min-w-0 truncate">{heading}</span>
-        {state && <span className="max-w-full shrink-0 overflow-hidden text-ellipsis whitespace-pre"> · {state}</span>}
+        {state && <span className="shrink-0 whitespace-pre"> · {state}</span>}
       </>}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
