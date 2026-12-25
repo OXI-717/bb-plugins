@@ -184,9 +184,12 @@ an integer exit code and optional stdout and stderr strings. Projects owns
 thread preparation, launch and attachment for work references.
 
 Administrators can configure an absolute GitHub account credential directory
-as an alternative to CLI account storage. It must be an owner-only directory
+in addition to CLI account storage. It must be an owner-only directory
 containing owner-only regular files named for the selected logins. The server
-checks each selected identity with GitHub before accessing the repository.
+checks the identity of each file with GitHub before accessing the repository.
+An account without a file uses its `gh` login. If its file exists but is unsafe,
+empty, rejected or belongs to another login, the request fails with an error
+instead of switching to `gh`.
 
 ### Project Control tab
 
