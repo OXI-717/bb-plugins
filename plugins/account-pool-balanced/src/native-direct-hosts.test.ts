@@ -1,7 +1,11 @@
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {createAccountPoolPlugin} from './server.js';
+import {HubTokenStore} from './store.js';
 
 // Synthetic identities only.
 const hostId='host-one';
@@ -11,16 +15,27 @@ const LATE:Verdict={allowed:false,temporary:true,reason:'timeout'};
 const unknownMethod=()=>Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
 const after=(ms:number,verdict:Verdict)=>()=>new Promise<Verdict>(resolve=>{setTimeout(()=>resolve(verdict),ms);});
 const never=()=>new Promise<never>(()=>{});
-const realTimeout=setTimeout;
 const LONG='x-bb-native-max-lease-ms';
 
-beforeEach(()=>{vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','Date','performance']});});
-afterEach(()=>{vi.useRealTimers();});
+/** Requests in their key check. About once a minute it writes the last use of the key to a real file. */
+const keyChecks=new Set<Promise<unknown>>();
+const {authenticateContext}=HubTokenStore.prototype;
+beforeEach(()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','Date','performance']});
+  vi.spyOn(HubTokenStore.prototype,'authenticateContext').mockImplementation(function(this:HubTokenStore,token){
+    const check=authenticateContext.call(this,token),done=()=>{keyChecks.delete(check);};
+    keyChecks.add(check);check.then(done,done);
+    return check;
+  });
+});
+afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();keyChecks.clear();});
 
 /** `v5` answers the renewal of a running session, `v4` every other check. */
 async function fixture({initial=DIRECT,olderGuard=false}={}){
   const state={v4:async():Promise<Verdict>=>initial,v5:async():Promise<Verdict>=>initial,calls:[] as string[]};
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{
+  // Its own directory: the shared default one keeps the key of an earlier test, last used on that test's clock.
+  const dataDir=await mkdtemp(join(tmpdir(),'native-direct-hosts-'));
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{
     hosts:{list:async()=>[{id:hostId,name:'One'}],get:async({hostId:target}:{hostId:string})=>makeHostResponse({id:target})},
     plugins:{callRpc:async(request:{method:string;input?:unknown})=>{
       const input=request.input as {hostId:string;checkId?:string};
@@ -64,19 +79,21 @@ async function fixture({initial=DIRECT,olderGuard=false}={}){
     const from=performance.now();let done=false;
     const result=work.finally(()=>{done=true;});result.catch(()=>{});
     await settle();
-    while(!done){
-      // A file read on a busy machine must not cost the request its whole fake term.
-      await new Promise(resolve=>realTimeout(resolve,5));
-      if(!done){await vi.advanceTimersByTimeAsync(100);await settle();}
-    }
+    while(!done){await vi.advanceTimersByTimeAsync(100);await settle();}
     return {...await result,ms:performance.now()-from};
   };
   const pass=async(ms:number)=>{await vi.advanceTimersByTimeAsync(ms);await settle();};
   const lines=(text:string)=>host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).filter(line=>line.includes(text));
-  return {state,cli,other,release,configure,acquire,poll,longPoll,timed,pass,lines,dispose:()=>host.harness.lifecycle.dispose()};
+  return {state,cli,other,release,configure,acquire,poll,longPoll,timed,pass,lines,
+    dispose:async()=>{await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});}};
 }
-/** Real turns of the event loop: file and stream work does not follow the fake clock. */
-const settle=async()=>{for(let turn=0;turn<6;turn++)await new Promise(resolve=>setImmediate(resolve));};
+/** Real turns of the event loop: stream work does not follow the fake clock, and that clock stands still while a file is written. */
+const settle=async()=>{
+  do{
+    await Promise.allSettled(keyChecks);
+    for(let turn=0;turn<6;turn++)await new Promise(resolve=>setImmediate(resolve));
+  }while(keyChecks.size);
+};
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 const using=async(options:Parameters<typeof fixture>[0],work:(f:Fixture)=>Promise<void>)=>{
   const f=await fixture(options);
