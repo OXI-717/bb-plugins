@@ -51,7 +51,7 @@ describe("a Google account in the common list", () => {
       googleAccount({ accountId: "b", label: "second@example.com", admission: { state: "reserve-only", opensAt: null } }),
     ]);
     expect(within(await row()).getByText("Исчерпан, новые сеансы с 3 янв., 15:00")).toBeTruthy();
-    expect(within(await row("second")).getByText("Остаток для приоритетных тредов")).toBeTruthy();
+    expect(within(await row("second")).getByText("Только приоритетные треды")).toBeTruthy();
   });
 
   it("draws the same scales as Claude and Codex, with the limit of each window", async () => {

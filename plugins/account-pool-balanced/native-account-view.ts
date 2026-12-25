@@ -60,7 +60,8 @@ export function admissionText({ state, opensAt }: NativeAccountAdmission, now = 
   const from = opensAt === null ? null : clock(opensAt, now);
   switch (state) {
     case "open": return "В работе";
-    case "reserve-only": return `Остаток для приоритетных тредов${from ? `, обычные с ${from}` : ""}`;
+    // Without a time the limit is zero: ordinary threads never start here.
+    case "reserve-only": return from ? `Остаток для приоритетных тредов, обычные с ${from}` : "Только приоритетные треды";
     case "exhausted": return `Исчерпан${from ? `, новые сеансы с ${from}` : ""}`;
     case "quota-unknown": return "Остаток неизвестен, выбирается последним";
     case "slots-full": return `Все места заняты${from ? `, свободно с ${from}` : ""}`;
