@@ -174,7 +174,7 @@ it('actual existing NeuralDeep collector stores numeric evidence and cached read
  expect(fetch).toHaveBeenCalledTimes(4);
 });
 
-it('routes by the NeuralDeep windows without saving them, also after a restart',()=>{
+it('keeps the NeuralDeep windows for routing apart from the row that older versions read',()=>{
  const db=new Database(':memory:');for(const sql of QUOTA_MIGRATIONS)db.exec(sql);cleanup.push(()=>db.close());
  let at=now;const quotas=new QuotaStore(db,()=>at);
  const windows=[
@@ -186,11 +186,13 @@ it('routes by the NeuralDeep windows without saving them, also after a restart',
  expect(new QuotaStore(db,()=>at).get(id).limitWindows).toEqual(windows);
  quotas.put({...quotas.get(id),providerBudgetEvidence:undefined});
  expect(quotas.get(id).limitWindows).toEqual(windows);
+ // A failed check has cleared the evidence, and the pool restarts.
+ expect(new QuotaStore(db,()=>at).get(id).limitWindows).toEqual(windows);
  // An older version reads the row itself.
  expect(db.prepare('SELECT limit_windows_json FROM account_quota').pluck().all()).toEqual(['[]']);
  at+=PROVIDER_BUDGET_MAX_AGE_MS;expect(quotas.get(id).limitWindows).toEqual(windows);
  at+=1;expect(quotas.get(id).limitWindows).toEqual([]);
- at=now;quotas.remove(id);expect(quotas.get(id).limitWindows).toEqual([]);
+ at=now;quotas.remove(id);expect(quotas.get(id).limitWindows).toEqual([]);expect(new QuotaStore(db,()=>at).get(id).limitWindows).toEqual([]);
 });
 
 it('Claude rejection status cannot become positive numeric headroom, including scoped limits',()=>{
