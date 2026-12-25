@@ -132,7 +132,7 @@ bb.cli.register(defineCli({ name: 'demo', summary: 'Show the demo', commands: {
 `,
   'server.test.ts': "defineCli({ summary: 'Тест' });\n",
 };
-function pages(changes = {}, unfinished = []) {
+function pages(changes = {}, unfinished = [], wrongIcons = {}) {
   const root = mkdtempSync(join(tmpdir(), 'oxi-plugin-page-'));
   try {
     for (const [path, content] of Object.entries({ ...page, ...changes })) {
@@ -140,7 +140,7 @@ function pages(changes = {}, unfinished = []) {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
     }
-    return checkPluginPages(root, ['demo'], { icons, unfinished });
+    return checkPluginPages(root, ['demo'], { icons, unfinished, wrongIcons });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 const rejects = (changes, ...messages) => {
@@ -204,12 +204,12 @@ test('icon names in the interface exist in BB', () => {
   })), []);
 });
 test('an allowed wrong icon has to be needed', () => {
-  assert.ok(!check().stderr);
-  const res = check((_edit, root) => {
-    const file = join(root, 'plugins/vpn-guard/app.tsx');
-    writeFileSync(file, readFileSync(file, 'utf8').replace("icon:'Shield'", "icon:'Lock'"));
-  });
-  assert.match(res.stderr, /vpn-guard: KNOWN_WRONG_ICONS .* does not need "Shield" any more/);
+  const allowed = (code) => pages({ 'app.tsx': code }, [], { demo: ['Shield'] });
+  assert.deepEqual(allowed('<Icon name="Shield" />'), []);
+  assert.match(allowed('<Icon name="RefreshCw" />; <Icon name="Shield" />').join(), /^demo: app\.tsx:1: BB has no icon "RefreshCw"[^,]*$/);
+  const fixed = allowed('<Icon name="Lock" />');
+  assert.equal(fixed.length, 1);
+  assert.match(fixed[0], /^demo: KNOWN_WRONG_ICONS .* does not need "Shield" any more/);
 });
 test('the title of a registration is English', () => {
   const app = (code) => ({ 'app.tsx': code });
