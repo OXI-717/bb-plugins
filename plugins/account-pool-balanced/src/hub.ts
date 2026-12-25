@@ -13,7 +13,7 @@ import type { ClientLease, ClientLimitRefusal, ClientUsage } from "./client-usag
 import { cursorRpc, isCursorControl, isModelRequest, isTokenCount } from "./request-kind.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./account-egress.js";
-import { providerBudgetQuota, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
+import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
 import {AccountStartPacing, RECOVERY_WINDOW_MS} from "./account-start-pacing.js";
 import { AccountAdmission, AdmissionUnavailable, ACCOUNT_QUEUE_MAX_WAIT_MS } from "./account-admission.js";
 import {createAgyAdapter} from "./agy-adapter.js";
@@ -67,7 +67,6 @@ import {
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
 import {
-  neuralDeepQuotaFromUsages,
   opencodeGoQuotaFromUsages,
   zaiQuotaFromUsages,
 } from "./openai-compatible-usage.js";
@@ -3555,7 +3554,7 @@ export function createHub(options: {
         usagesUrl: "https://api.neuraldeep.ru/v1/limits",
         // Strict chat session/week ratios and provider admission, not RPM totals
         // or a made-up weekly mapping for unrelated entitlements.
-        parseUsages: neuralDeepQuotaFromUsages,
+        parseUsages: (accountId,payload,previous,now) => ({...previous,accountId,providerBudgetEvidence:providerEvidenceFromUsage('neuraldeep',payload,now)}),
         guardRequestBody: (suffix, body) => suffix === "chat/completions" && !isChatCompletionsBody(body)
           ? "NeuralDeep requires a Chat Completions messages array." : null,
       }),

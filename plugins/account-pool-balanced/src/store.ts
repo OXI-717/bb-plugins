@@ -1,4 +1,4 @@
-import type {cursorUsageDetails} from './provider-budget.js';
+import {neuralDeepWindows,type cursorUsageDetails} from './provider-budget.js';
 import type { RemainingReading } from "./account-remaining.js";
 import { clientAccountScopeSchema, isExternalClient, type ClientAccountScope } from "./client-scope.js";
 import { changeClientLimits, clientLimitsSchema, NO_CLIENT_LIMITS, savedClientLimitsSchema, type ClientLimits, type ClientPolicy } from "./client-limits.js";
@@ -19,12 +19,14 @@ import {
   hubTokenSummarySchema,
   modelRulesApply,
   providerSchema,
+  PROVIDER_BUDGET_MAX_AGE_MS,
   quotaSchema,
   resetCreditsSchema,
   type Account,
   type AccountQuota,
   type AccountSecret,
   type HubTokenSummary,
+  type LimitWindow,
   type PoolProvider,
   type ResetCredits,
 } from "./contracts.js";
@@ -1447,6 +1449,10 @@ export class QuotaStore {
     if (row === undefined) {
       return quotaSchema.parse({ accountId, ...EMPTY_QUOTA });
     }
+    const evidence: AccountQuota["providerBudgetEvidence"] = row.provider_budget_evidence_json == null ? undefined
+      : JSON.parse(row.provider_budget_evidence_json);
+    // Known only from the saved evidence after a restart.
+    if (evidence?.provider === "neuraldeep" && !this.neuralDeep.has(accountId)) this.neuralDeep.set(accountId, neuralDeepWindows(evidence));
     return quotaSchema.parse({
       accountId: row.account_id,
       fiveHourUtilization: row.five_hour_utilization,
@@ -1457,10 +1463,11 @@ export class QuotaStore {
       sevenDayStatus: row.seven_day_status,
       representativeClaim: row.representative_claim,
       familyWeekly: JSON.parse(row.family_weekly_json),
-      limitWindows: JSON.parse(row.limit_windows_json),
+      limitWindows: this.neuralDeep.get(accountId)?.filter(window => this.now() - window.observedAt <= PROVIDER_BUDGET_MAX_AGE_MS)
+        ?? JSON.parse(row.limit_windows_json),
       ...(row.codex_usage_evidence_json == null ? {} : { codexUsageEvidence: JSON.parse(row.codex_usage_evidence_json) }),
       ...(row.zai_usage_evidence_json == null ? {} : { zaiUsageEvidence: JSON.parse(row.zai_usage_evidence_json) }),
-      ...(row.provider_budget_evidence_json == null ? {} : { providerBudgetEvidence: JSON.parse(row.provider_budget_evidence_json) }),
+      ...(evidence === undefined ? {} : { providerBudgetEvidence: evidence }),
       observedAt: row.observed_at,
       heldUntil: row.held_until,
       error: row.error,
@@ -1475,6 +1482,11 @@ export class QuotaStore {
     const cached=this.cursorDetails.get(accountId);
     return cached?.observedAt===observedAt ? cached.details : undefined;
   }
+
+  // The windows of the last NeuralDeep answer. They outlive the evidence, which every check clears first,
+  // so the ceilings hold during a check and after a failed one. NeuralDeep reports no reset, so only their
+  // age ends them. They are not saved: an older version would never renew or end them.
+  private readonly neuralDeep = new Map<string, LimitWindow[]>();
 
   // The latest complete reading of each window, for clients that must leave part of the quota.
   // The saved row cannot hold them, and the first usage check after a restart brings new ones.
@@ -1496,6 +1508,8 @@ export class QuotaStore {
 
   put(quota: AccountQuota, cursorDetails?:ReturnType<typeof cursorUsageDetails>): void {
     const value = quotaSchema.parse(quota);
+    if (value.providerBudgetEvidence?.provider === "neuraldeep")
+      this.neuralDeep.set(value.accountId, neuralDeepWindows(value.providerBudgetEvidence));
     this.db
       .prepare(
         `INSERT INTO account_quota (
@@ -1533,7 +1547,7 @@ export class QuotaStore {
         value.sevenDayStatus,
         value.representativeClaim,
         JSON.stringify(value.familyWeekly),
-        JSON.stringify(value.limitWindows),
+        JSON.stringify(this.neuralDeep.has(value.accountId) ? [] : value.limitWindows),
         value.observedAt,
         value.heldUntil,
         value.error,
@@ -1550,6 +1564,7 @@ export class QuotaStore {
   remove(accountId: string): void {
     this.cursorDetails.delete(accountId);
     this.readings.delete(accountId);
+    this.neuralDeep.delete(accountId);
     this.db
       .prepare("DELETE FROM account_quota WHERE account_id = ?")
       .run(accountId);

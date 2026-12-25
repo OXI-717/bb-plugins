@@ -1346,14 +1346,12 @@ describe("Account Pool plugin", () => {
     await running;
     expect(await current()).toMatchObject({ eligible: false, quotaCollection: "error" });
 
-    // No reset is reported, so a reading that cannot be renewed ends by age.
-    limits = () => Response.json({}, { status: 503 });
+    // No reset is reported, so a reading ends by age, without another check.
     now += PROVIDER_BUDGET_MAX_AGE_MS;
-    await refresh();
     expect(await current()).toMatchObject({ eligible: false });
     now += 1;
-    await refresh();
     expect(await current()).toMatchObject({ eligible: true, limitWindows: [] });
+    expect(await send()).toMatchObject({ status: 200 });
     limits = answer;
     await refresh();
     expect(await current()).toMatchObject({ eligible: false });
