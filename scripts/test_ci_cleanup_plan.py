@@ -1,4 +1,4 @@
-"""The cleanup plan names only rebuildable caches and worktrees with a merged pull request."""
+"""The cleanup plan names only rebuildable caches, worktrees with a merged pull request and idle dependencies."""
 import json
 import os
 import subprocess
@@ -71,6 +71,51 @@ class CleanupPlan(unittest.TestCase):
         self.assertEqual([item["relpath"] for item in self.plan()["worktrees"]], [".worktrees/done"])
         self.git(self.root, "reflog", "expire", "--all")  # what `git gc` does to every log
         self.assertEqual([item["relpath"] for item in self.plan()["worktrees"]], [".worktrees/done"])
+
+    def restorable(self):
+        return [item["relpath"] for item in self.plan()["restorable"]]
+
+    def install(self, tree, *folders):
+        for folder in folders:
+            (tree / folder / "node_modules/pkg").mkdir(parents=True)
+
+    def test_dependencies_of_idle_copies_whatever_the_pull_request(self):
+        plugin = "plugins/one"
+        self.install(self.tree("merged", days=5), plugin)
+        self.install(self.tree("open", days=9, merged=False), "plugins/two", plugin, "scripts/ui-smoke")
+        self.install(self.tree("fresh", days=2, merged=False), plugin)
+        locked = self.tree("locked", merged=False)
+        self.install(locked, plugin)
+        self.git(self.root, "worktree", "lock", str(locked))
+        detached = self.tree("detached", days=7, merged=False)
+        self.install(detached, plugin)
+        self.git(detached, "switch", "-q", "--detach", days=7)
+        self.install(self.root, plugin)
+        expected = [".worktrees/open/plugins/one/node_modules", ".worktrees/open/plugins/two/node_modules",
+                    ".worktrees/open/scripts/ui-smoke/node_modules", ".worktrees/detached/plugins/one/node_modules",
+                    ".worktrees/merged/plugins/one/node_modules"]
+        self.assertEqual(self.restorable(), expected)
+        self.assertEqual([item["relpath"] for item in self.plan()["worktrees"]], [".worktrees/merged"])
+        self.git(self.root, "reflog", "expire", "--all")  # what `git gc` does: every log file is new now
+        self.assertEqual(self.restorable(), expected)
+
+    def test_only_installed_directories_are_restorable(self):
+        tree = self.tree("open", merged=False)
+        self.install(tree, ".", "plugins/one/lib", ".qa/visual")
+        for name in ("plugins/one/dist", "plugins/one/coverage", ".cache", ".secrets"):
+            (tree / name).mkdir(parents=True)
+        (tree / "plugins/file").mkdir()
+        (tree / "plugins/file/node_modules").write_text("")
+        (tree / "plugins/link").mkdir()
+        (tree / "plugins/link/node_modules").symlink_to(tree / "node_modules")
+        self.assertEqual(self.restorable(), [])
+
+    def test_the_list_never_gets_too_long(self):
+        for name, days in (("newer", 5), ("older", 9)):
+            self.install(self.tree(name, days=days, merged=False), *(f"plugins/p{number}" for number in range(300)))
+        found = self.restorable()
+        self.assertEqual(len(found), 500)
+        self.assertEqual(sum(path.startswith(".worktrees/older/") for path in found), 300)
 
     def test_no_answer_from_github_is_an_error(self):
         self.tree("done")

@@ -111,6 +111,30 @@ export function checkStarPolicy(root) {
       if (count > 1) fail(path, `a card may ask for a star once, found ${count}`);
       continue;
     }
+    if (path === 'marketplace.json') {
+      const raw = read(path);
+      const text = normalize(raw);
+      for (const rule of STARRING) {
+        const match = rule.exec(text);
+        if (match) fail(path, `code must not star a repository: ${JSON.stringify(match[0])}`);
+      }
+      let doc;
+      try { doc = JSON.parse(raw); } catch { doc = null; }
+      if (doc && Array.isArray(doc.plugins)) {
+        const withoutOverviews = structuredClone(doc);
+        for (const entry of withoutOverviews.plugins) {
+          if (typeof entry?.overview === 'string') {
+            const count = [...entry.overview.matchAll(APPEAL)].length;
+            if (count > 1) fail(path, `a card may ask for a star once, found ${count} (${entry.id ?? 'unknown'})`);
+            delete entry.overview;
+          }
+        }
+        if (normalize(JSON.stringify(withoutOverviews)).search(APPEAL) !== -1) {
+          fail(path, 'only overview cards in marketplace.json may ask for a star');
+        }
+        continue;
+      }
+    }
     if (NOT_CODE.test(path)) continue;
     const source = read(path);
     if (source.includes('\0')) continue;

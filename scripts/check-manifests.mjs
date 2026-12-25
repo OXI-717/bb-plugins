@@ -32,12 +32,15 @@ const VALID_CATEGORIES = new Set([
 // .bb/plugins.json so the official community crawler avoids ID collisions.
 const CRAWLER_EXCLUDED_IDS = new Set(['auto-archive']);
 
+const MARKETPLACE_V2_SCHEMA = 'https://getbb.app/schemas/marketplace-v2.schema.json';
+const MAX_MARKETPLACE_OVERVIEW_CHARS = 4000;
 const marketplace = read('marketplace.json');
 const collection = read('.bb/plugins.json');
 const seen = new Set();
 const releaseTags = new Set();
 assert.equal(marketplace.name, 'oxi-public');
-assert.equal(marketplace.schemaVersion, 1);
+assert.equal(marketplace.$schema, MARKETPLACE_V2_SCHEMA, 'marketplace.json must use the v2 schema URL');
+assert.equal(marketplace.schemaVersion, 2, 'marketplace.json must use schemaVersion 2');
 assert.equal(collection.schemaVersion, 1);
 assert.equal(
   collection.plugins.length,
@@ -72,6 +75,11 @@ for (const entry of marketplace.plugins) {
   const market = manifest.bbMarketplace;
   assert(market && typeof market === 'object' && !Array.isArray(market), `missing bbMarketplace: ${entry.id}`);
   assert(VALID_CATEGORIES.has(market.category), `invalid bbMarketplace.category: ${entry.id}`);
+  assert.equal(
+    entry.category,
+    market.category,
+    `category mismatch for ${entry.id}: update marketplace.json or ${source.subdir}/package.json so both match`,
+  );
   if (market.secondaryCategories !== undefined) {
     assert(Array.isArray(market.secondaryCategories) && market.secondaryCategories.length <= 3, `invalid secondaryCategories: ${entry.id}`);
     const secSeen = new Set();
@@ -100,6 +108,21 @@ for (const entry of marketplace.plugins) {
   for (const match of overview.matchAll(MD_LINK_RE)) {
     assert(match[1].startsWith('https://'), `PLUGIN_OVERVIEW.md link must be https:// (${match[1]}): ${entry.id}`);
   }
+  assert.equal(
+    typeof entry.overview,
+    'string',
+    `missing overview for ${entry.id}: update marketplace.json to match ${overviewPath}`,
+  );
+  assert.equal(
+    entry.overview,
+    overview,
+    `overview mismatch for ${entry.id}: update marketplace.json or ${overviewPath} so both match`,
+  );
+  const overviewChars = [...entry.overview.replace(/\n$/u, '')].length;
+  assert(
+    overviewChars <= MAX_MARKETPLACE_OVERVIEW_CHARS,
+    `overview for ${entry.id} has ${overviewChars} characters (max ${MAX_MARKETPLACE_OVERVIEW_CHARS}): shorten ${overviewPath} and marketplace.json`,
+  );
   assert(existsSync(`${source.subdir}/README.md`), `missing README.md: ${entry.id}`);
   releaseTags.add(`${entry.id}/v${manifest.version}`);
 }

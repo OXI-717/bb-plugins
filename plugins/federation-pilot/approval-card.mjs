@@ -1,5 +1,6 @@
 import {createElement as h, useRef, useState} from 'react';
 import {stopApprovalTarget} from './approval-contract.ts';
+import {useCopy, useUiLanguage} from './use-copy.mjs';
 
 const row = {display:'flex', flexWrap:'wrap', gap:8, marginTop:12};
 const button = {
@@ -8,6 +9,8 @@ const button = {
 };
 
 function ApprovalCard({interaction, submit, cancel, action}) {
+  const language = useUiLanguage();
+  const t = useCopy().approval;
   const target = stopApprovalTarget.safeParse(interaction.payload);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -26,16 +29,16 @@ function ApprovalCard({interaction, submit, cancel, action}) {
       setBusy(false);
     }
   }
-  return h('div', null,
+  return h('div', {lang:language},
     target.success
       ? h('div', {style:{overflowWrap:'anywhere'}},
-          h('p', null, action==='stop'?'Stop the current active turn on this remote BB thread?':'Send a message to this remote BB thread?'),
+          h('p', null, action==='stop'?t.stopPrompt:t.sendPrompt),
           h('p', null, `${target.data.serverId} / ${target.data.projectId} / ${target.data.threadId}`))
-      : h('p', null, 'The remote target could not be verified.'),
-    failed && h('p', {role:'alert'}, 'BB could not submit your decision.'),
+      : h('p', null, t.unverifiedTarget),
+    failed && h('p', {role:'alert'}, t.submitFailed),
     h('div', {style:row},
-      h('button', {type:'button', style:button, disabled:busy, onClick:()=>answer('deny')}, target.success ? 'Deny' : 'Cancel'),
-      target.success && h('button', {type:'button', style:button, disabled:busy, onClick:()=>answer('approve')}, action==='stop'?'Approve stop':'Approve send'),
+      h('button', {type:'button', style:button, disabled:busy, onClick:()=>answer('deny')}, target.success ? t.deny : t.cancel),
+      target.success && h('button', {type:'button', style:button, disabled:busy, onClick:()=>answer('approve')}, action==='stop'?t.approveStop:t.approveSend),
     ),
   );
 }

@@ -18,7 +18,9 @@ const Settings = () => <main data-bb-plugin="oxi-projects">
   {app.settingsSections.map(({id, title, description, component: Section}) =>
     <section key={id}><h2>{title}</h2><p className="host-description">{description}</p><Section/></section>)}
 </main>;
-const slot = shown ? renderSlot({component: () => <div data-bb-plugin="oxi-projects">{shown.element}</div>} as never, {}, {
+// ?board=<name>: one state of the task board from board-scenes.tsx.
+const board = params.has('board') ? await import('./board-scenes') : undefined;
+const slot = board ? board.openBoard(app, board.boards[params.get('board')!]!) : shown ? renderSlot({component: () => <div data-bb-plugin="oxi-projects">{shown.element}</div>} as never, {}, {
   context: {projectId: 'proj_example', threadId: 'thr_example'},
   settings: {threadMachineMarks: JSON.stringify({enabled: true, hosts: {host_a: {kind: 'local'}}})},
   sidebarThreads: {threads: [{id: 'thr_known', host: {id: 'host_a', name: 'Example laptop'}}]},

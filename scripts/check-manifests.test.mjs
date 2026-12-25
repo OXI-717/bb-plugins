@@ -63,6 +63,8 @@ test('all packages and a matching release tag pass', () => {
   assert.equal(check(undefined, { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: `federation-pilot/v${version}` }).status, 0);
 });
 const cases = {
+  'v1 schema version': (m) => { m.schemaVersion = 1; },
+  'wrong schema url': (m) => { m.$schema = 'https://getbb.app/schemas/marketplace.schema.json'; },
   'missing OXI prefix': (m) => { m.plugins[0].displayName = 'Account Pool'; },
   'non-English description': (m) => { m.plugins[0].description = 'Описание плагина'; },
   'empty description': (m) => { m.plugins[0].description = ''; },
@@ -70,6 +72,8 @@ const cases = {
   'commit pin': (m) => { m.plugins[0].source.git.commit = 'abc123'; },
   'wrong tag prefix': (m) => { m.plugins[0].source.git.tagPrefix = 'other/'; },
   'wrong range': (m) => { m.plugins[0].source.git.range = '^99.0.0'; },
+  'missing category': (m) => { delete m.plugins[0].category; },
+  'missing overview': (m) => { delete m.plugins[0].overview; },
   'missing package listing': (m) => { m.plugins.pop(); },
   'duplicate listing': (m) => { m.plugins[1] = m.plugins[0]; },
 };
@@ -96,6 +100,47 @@ test('rejects crawler-excluded fork inside .bb/plugins.json', () => {
 test('rejects missing or invalid bbMarketplace category', () => {
   assert.notEqual(check(edit => edit('plugins/vpn-guard/package.json', d => { delete d.bbMarketplace; })).status, 0);
   assert.notEqual(check(edit => edit('plugins/vpn-guard/package.json', d => { d.bbMarketplace.category = 'not-a-category'; })).status, 0);
+  const drift = check(edit => edit('plugins/vpn-guard/package.json', d => { d.bbMarketplace.category = 'utilities'; }));
+  assert.notEqual(drift.status, 0);
+  assert.match(drift.stderr, /marketplace\.json/);
+  assert.match(drift.stderr, /plugins\/vpn-guard\/package\.json/);
+});
+test('rejects category or overview drift in one file and names the file to update', () => {
+  const fromPlugin = check((_edit, root) => {
+    const file = join(root, 'plugins/auto-archive/PLUGIN_OVERVIEW.md');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}Extra line.\n`);
+  });
+  assert.notEqual(fromPlugin.status, 0);
+  assert.match(fromPlugin.stderr, /marketplace\.json/);
+  assert.match(fromPlugin.stderr, /plugins\/auto-archive\/PLUGIN_OVERVIEW\.md/);
+
+  const fromCatalog = check(edit => edit('marketplace.json', m => {
+    const entry = m.plugins.find(p => p.id === 'auto-archive');
+    entry.overview = `${entry.overview}Extra line.\n`;
+  }));
+  assert.notEqual(fromCatalog.status, 0);
+  assert.match(fromCatalog.stderr, /marketplace\.json/);
+  assert.match(fromCatalog.stderr, /plugins\/auto-archive\/PLUGIN_OVERVIEW\.md/);
+
+  const catalogCat = check(edit => edit('marketplace.json', m => {
+    m.plugins.find(p => p.id === 'auto-archive').category = 'utilities';
+  }));
+  assert.notEqual(catalogCat.status, 0);
+  assert.match(catalogCat.stderr, /marketplace\.json/);
+  assert.match(catalogCat.stderr, /plugins\/auto-archive\/package\.json/);
+});
+test('rejects an overview longer than 4000 characters even for unfinished pages', () => {
+  const longText = `${'a'.repeat(4001)}\n`;
+  const res = check((edit, root) => {
+    writeFileSync(join(root, 'plugins/oxi-projects/PLUGIN_OVERVIEW.md'), longText);
+    edit('marketplace.json', m => {
+      m.plugins.find(p => p.id === 'oxi-projects').overview = longText;
+    });
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /4000/);
+  assert.match(res.stderr, /plugins\/oxi-projects\/PLUGIN_OVERVIEW\.md/);
+  assert.match(res.stderr, /marketplace\.json/);
 });
 test('rejects empty, non-English, or relative-link PLUGIN_OVERVIEW.md and missing README.md', () => {
   assert.notEqual(check((_edit, root) => writeFileSync(join(root, 'plugins/vpn-guard/PLUGIN_OVERVIEW.md'), '\n')).status, 0);
@@ -106,7 +151,13 @@ test('rejects empty, non-English, or relative-link PLUGIN_OVERVIEW.md and missin
 test('runs the page rules on the listed plugins', () => {
   const card = 'plugins/pool-maintenance/PLUGIN_OVERVIEW.md';
   assert.ok(!UNFINISHED_PAGES.includes('pool-maintenance'));
-  const res = check((_edit, root) => writeFileSync(join(root, card), `${'a'.repeat(500)}\n\n${STAR_LINE}\n`));
+  const text = `${'a'.repeat(500)}\n\n${STAR_LINE}\n`;
+  const res = check((edit, root) => {
+    writeFileSync(join(root, card), text);
+    edit('marketplace.json', m => {
+      m.plugins.find(p => p.id === 'pool-maintenance').overview = text;
+    });
+  });
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /pool-maintenance: PLUGIN_OVERVIEW\.md may have 500 characters/);
 });
