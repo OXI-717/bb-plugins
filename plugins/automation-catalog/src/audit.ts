@@ -1,3 +1,4 @@
+import { copy } from "../copy";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "./data";
@@ -23,12 +24,12 @@ export function createAuditJournal(db: Db, task: (key: string) => CatalogTask) {
       const input = auditAppendSchema.parse(value);
       const { key, idempotencyKey, ...body } = input;
       const request = JSON.stringify({ kind, ...body });
-      if (Buffer.byteLength(request, "utf8") > 32_000) throw new Error("Запись аудита превышает 32 КБ.");
+      if (Buffer.byteLength(request, "utf8") > 32_000) throw new Error(copy.ru.server.auditTooLarge);
       return db.transaction(() => {
         const previous = db.prepare("SELECT request, data FROM automation_catalog_audits WHERE task_key=? AND request_key=?").get(key, idempotencyKey);
         if (previous) {
           if (z.object({ request: z.string() }).parse(previous).request !== request)
-            throw new Error("Ключ повторного запроса уже использован для другой записи.");
+            throw new Error(copy.ru.server.auditKeyUsed);
           return decode(previous);
         }
         let identity: AuditRecord["task"];
@@ -38,7 +39,7 @@ export function createAuditJournal(db: Db, task: (key: string) => CatalogTask) {
         } catch (cause) {
           if (!(cause instanceof Error) || cause.message !== "External automation not found") throw cause;
           const latest = db.prepare("SELECT data FROM automation_catalog_audits WHERE task_key=? ORDER BY seq DESC LIMIT 1").get(key);
-          if (!latest) throw new Error("Автоматизация не найдена: нужен существующий каталог или сохранённый аудит.");
+          if (!latest) throw new Error(copy.ru.server.auditNoTask);
           identity = decode(latest).task;
         }
         const now = Date.now();

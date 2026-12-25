@@ -4,9 +4,9 @@ import type { catalogRpcContract } from "./src/catalog";
 import type { AuditList, AuditRecord } from "./src/audit-types";
 import { Button } from "./components/ui/button";
 import { timestamp } from "./lib/operations";
+import { journalText, serverText, taskName } from "./lib/server-text";
+import { useCopy, useUiLanguage } from "./use-copy";
 
-export const outcomeLabels = { passed: "Проверка прошла", partial: "Проверено частично", failed: "Проверка не прошла", "not-run": "Выполнение не проверено" };
-export const decisionLabels = { keep: "Оставить", disable: "Отключить", delete: "Удалить", replace: "Заменить", defer: "Отложить", delegate: "Передано исполнителю", undecided: "Решение не принято" };
 function evidenceUrl(value: string) {
   if (value.startsWith("/plugins/")) return value;
   try {
@@ -15,32 +15,34 @@ function evidenceUrl(value: string) {
   } catch { return null; }
 }
 export function AuditCard({ record, presentInCatalog = true, taskTitle, onSelect }: { record: AuditRecord; presentInCatalog?: boolean; taskTitle?: string; onSelect?: () => void }) {
+  const t = useCopy();
   const navigate = useBbNavigate();
   return <article className="rounded-md border p-3 space-y-2 text-sm">
     <header className="flex flex-wrap justify-between gap-2">
-      {onSelect ? <button className="font-semibold text-left underline" onClick={onSelect}>{taskTitle ?? (/^OXI · \w[\w-]* · host_/.test(record.task.name) ? "Предупреждение реестра" : record.task.name)}</button> : <h4 className="font-semibold">{record.summary}</h4>}
-      <span className="text-xs text-muted-foreground">{record.kind === "action" ? "Изменение настройки" : "Аудит"} · {timestamp(record.checkedAt)}</span>
+      {onSelect ? <button className="font-semibold text-left underline" onClick={onSelect}>{taskTitle ?? (/^OXI · \w[\w-]* · host_/.test(record.task.name) ? t.registryWarning : taskName(t, record.task.name))}</button> : <h4 className="font-semibold">{journalText(t, record.summary)}</h4>}
+      <span className="text-xs text-muted-foreground">{record.kind === "action" ? t.audit.action : t.audit.audit} · {timestamp(t, record.checkedAt)}</span>
     </header>
-    {onSelect && <p>{record.summary}</p>}
-    <p>{outcomeLabels[record.outcome]} · {decisionLabels[record.decision]}</p>
-    {!presentInCatalog && <p className="text-xs text-muted-foreground">Карточка удалена из каталога. История сохранена.</p>}
+    {onSelect && <p>{journalText(t, record.summary)}</p>}
+    <p>{t.audit.outcomes[record.outcome]} · {t.audit.decisions[record.decision]}</p>
+    {!presentInCatalog && <p className="text-xs text-muted-foreground">{t.audit.cardDeleted}</p>}
     <dl className="space-y-2">
-      <div><dt className="font-medium">Что проверено</dt><dd className="whitespace-pre-wrap break-words">{record.checks}</dd></div>
-      {record.changes && <div><dt className="font-medium">Что изменено</dt><dd className="whitespace-pre-wrap break-words">{record.changes}</dd></div>}
-      {record.remaining && <div><dt className="font-medium">Что осталось</dt><dd className="whitespace-pre-wrap break-words">{record.remaining}</dd></div>}
-      {!!record.evidence.length && <div><dt className="font-medium">Подтверждения</dt><dd><ul className="list-disc pl-5">{record.evidence.map((value, index) => {
+      <div><dt className="font-medium">{t.audit.checked}</dt><dd className="whitespace-pre-wrap break-words">{journalText(t, record.checks)}</dd></div>
+      {record.changes && <div><dt className="font-medium">{t.audit.changed}</dt><dd className="whitespace-pre-wrap break-words">{journalText(t, record.changes)}</dd></div>}
+      {record.remaining && <div><dt className="font-medium">{t.audit.remaining}</dt><dd className="whitespace-pre-wrap break-words">{record.remaining}</dd></div>}
+      {!!record.evidence.length && <div><dt className="font-medium">{t.audit.evidence}</dt><dd><ul className="list-disc pl-5">{record.evidence.map((value, index) => {
         const url = evidenceUrl(value);
         return <li key={index} className="break-words">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline">{value}</a> : value}</li>;
       })}</ul></dd></div>}
     </dl>
     <footer className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>Записано: {timestamp(record.recordedAt)}</span>
-      {record.authorThreadId && <Button size="sm" variant="outline" onClick={() => navigate.toThread(record.authorThreadId!)}>Открыть тред проверки</Button>}
+      <span>{t.audit.recorded(timestamp(t, record.recordedAt))}</span>
+      {record.authorThreadId && <Button size="sm" variant="outline" onClick={() => navigate.toThread(record.authorThreadId!)}>{t.audit.openThread}</Button>}
     </footer>
   </article>;
 }
 
 export function AuditPanel({ taskKey, archive = false, taskTitle }: { taskKey?: string; archive?: boolean; taskTitle?: (key: string) => string | undefined }) {
+  const t = useCopy();
   const rpc = useRpc<typeof catalogRpcContract>();
   const navigate = useBbNavigate();
   const [data, setData] = useState<AuditList | null>(null);
@@ -73,40 +75,42 @@ export function AuditPanel({ taskKey, archive = false, taskTitle }: { taskKey?: 
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); }
   }
-  return <section aria-label="История проверок и решений" className="space-y-3 rounded-md border p-3">
+  return <section aria-label={t.audit.history} className="space-y-3 rounded-md border p-3">
     <header className="flex flex-wrap justify-between gap-2">
-      <h3 className="font-semibold">История проверок и решений</h3>
+      <h3 className="font-semibold">{t.audit.history}</h3>
       <div className="flex flex-wrap gap-2">
-        {!archive && <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: `audits/${taskKey}` })}>Открыть журнал задачи</Button>}
-        {taskKey && <Button size="sm" variant="outline" onClick={() => setEditing(v => !v)} aria-expanded={editing}>Добавить запись</Button>}
+        {!archive && <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: `audits/${taskKey}` })}>{t.audit.openJournal}</Button>}
+        {taskKey && <Button size="sm" variant="outline" onClick={() => setEditing(v => !v)} aria-expanded={editing}>{t.audit.add}</Button>}
       </div>
     </header>
-    {archive && <label className="block text-sm">Поиск по задачам и записям<input className="mt-1 w-full rounded-md border bg-background p-2" value={query} onChange={e => { setQuery(e.target.value); setOffset(0); }} maxLength={300} /></label>}
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {archive && <label className="block text-sm">{t.audit.search}<input className="mt-1 w-full rounded-md border bg-background p-2" value={query} onChange={e => { setQuery(e.target.value); setOffset(0); }} maxLength={300} /></label>}
+    {error && <p role="alert" className="text-sm text-destructive">{serverText(t, error)}</p>}
     {editing && <form className="rounded-md border p-3" onSubmit={e => { e.preventDefault(); void save(); }}><fieldset disabled={pending} className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm">Результат проверки<select className="mt-1 w-full rounded-md border bg-background p-2" value={form.outcome} onChange={e => edit(f => ({ ...f, outcome: e.target.value as AuditRecord["outcome"] }))}>{Object.entries(outcomeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
-        <label className="text-sm">Решение<select className="mt-1 w-full rounded-md border bg-background p-2" value={form.decision} onChange={e => edit(f => ({ ...f, decision: e.target.value as AuditRecord["decision"] }))}>{Object.entries(decisionLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+        <label className="text-sm">{t.audit.outcome}<select className="mt-1 w-full rounded-md border bg-background p-2" value={form.outcome} onChange={e => edit(f => ({ ...f, outcome: e.target.value as AuditRecord["outcome"] }))}>{Object.entries(t.audit.outcomes).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+        <label className="text-sm">{t.audit.decision}<select className="mt-1 w-full rounded-md border bg-background p-2" value={form.decision} onChange={e => edit(f => ({ ...f, decision: e.target.value as AuditRecord["decision"] }))}>{Object.entries(t.audit.decisions).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       </div>
-      {([ ["summary", "Краткий итог", 2000], ["checks", "Что и как проверено", 4000], ["changes", "Что изменено", 4000], ["remaining", "Что осталось сделать", 4000], ["evidence", "Подтверждения — по одному на строку", 16000] ] as const).map(([key, label, maxLength]) => <label className="block text-sm" key={key}>{label}<textarea className="mt-1 min-h-20 w-full rounded-md border bg-background p-2" value={form[key]} required={key === "summary" || key === "checks"} maxLength={maxLength} onChange={e => edit(f => ({ ...f, [key]: e.target.value }))} /></label>)}
-      <p className="text-xs text-muted-foreground">Предыдущие записи сохраняются. Уточнение или новое решение добавляйте отдельной записью.</p>
-      <Button type="submit" size="sm" disabled={pending}>{pending ? "Сохраняем…" : "Сохранить запись"}</Button>
+      {([ ["summary", 2000], ["checks", 4000], ["changes", 4000], ["remaining", 4000], ["evidence", 16000] ] as const).map(([key, maxLength]) => <label className="block text-sm" key={key}>{t.audit.fields[key]}<textarea className="mt-1 min-h-20 w-full rounded-md border bg-background p-2" value={form[key]} required={key === "summary" || key === "checks"} maxLength={maxLength} onChange={e => edit(f => ({ ...f, [key]: e.target.value }))} /></label>)}
+      <p className="text-xs text-muted-foreground">{t.audit.appendOnly}</p>
+      <Button type="submit" size="sm" disabled={pending}>{pending ? t.audit.saving : t.audit.save}</Button>
     </fieldset></form>}
-    {data && !data.total && <p className="text-sm text-muted-foreground">Записей аудита пока нет. Это не подтверждение работоспособности.</p>}
+    {data && !data.total && <p className="text-sm text-muted-foreground">{t.audit.empty}</p>}
     {data?.records.map(record => <AuditCard key={record.id} record={record} taskTitle={taskTitle?.(record.key)} presentInCatalog={record.presentInCatalog} onSelect={!taskKey ? () => navigate.toPluginPanel("catalog", { subPath: `audits/${record.key}` }) : undefined} />)}
     {data && data.total > pageSize && <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" disabled={!offset} onClick={() => setOffset(v => Math.max(0, v - pageSize))}>Назад</Button>
-      <span className="text-xs">{offset + 1}–{Math.min(offset + pageSize, data.total)} из {data.total}</span>
-      <Button size="sm" variant="outline" disabled={offset + pageSize >= data.total} onClick={() => setOffset(v => v + pageSize)}>Дальше</Button>
+      <Button size="sm" variant="outline" disabled={!offset} onClick={() => setOffset(v => Math.max(0, v - pageSize))}>{t.audit.previous}</Button>
+      <span className="text-xs">{t.audit.range(offset + 1, Math.min(offset + pageSize, data.total), data.total)}</span>
+      <Button size="sm" variant="outline" disabled={offset + pageSize >= data.total} onClick={() => setOffset(v => v + pageSize)}>{t.audit.next}</Button>
     </div>}
   </section>;
 }
 
 export function AuditPage({ taskKey, taskTitle }: { taskKey?: string; taskTitle?: (key: string) => string | undefined }) {
+  const t = useCopy();
+  const language = useUiLanguage();
   const navigate = useBbNavigate();
-  return <main className="mx-auto max-w-5xl space-y-4 p-4 h-full overflow-y-auto">
-    <header className="flex flex-wrap justify-between gap-2"><h1 className="text-xl font-semibold">Журнал аудитов</h1><Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog")}>К каталогу</Button></header>
-    <p className="text-sm text-muted-foreground">Проверки, изменения и решения по автоматизациям. История остаётся доступной после удаления задачи.</p>
+  return <main lang={language} className="mx-auto max-w-5xl space-y-4 p-4 h-full overflow-y-auto">
+    <header className="flex flex-wrap justify-between gap-2"><h1 className="text-xl font-semibold">{t.audit.title}</h1><Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog")}>{t.audit.toCatalog}</Button></header>
+    <p className="text-sm text-muted-foreground">{t.audit.intro}</p>
     <AuditPanel key={taskKey ?? "all"} taskKey={taskKey} taskTitle={taskTitle} archive />
   </main>;
 }

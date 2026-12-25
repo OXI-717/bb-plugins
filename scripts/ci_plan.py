@@ -44,7 +44,7 @@ POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'src/account-poli
            'src/native-management-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
            'src/agy-wire.ts', 'src/progressive-cap.ts'}
-CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
+CATALOG_UI = {'copy.ts', 'use-copy.ts', 'ui-language.ts', 'src/catalog-types.ts', 'src/audit-types.ts'}
 
 
 def smoke_plugins(paths, version_paths=()):

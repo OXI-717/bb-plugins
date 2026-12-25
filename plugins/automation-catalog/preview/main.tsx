@@ -19,5 +19,5 @@ createRoot(document.getElementById("root")!).render(
         {scenario === "__canary_throw" && <ThrowCanary />}
         {scenario === "__canary_overflow" && <div style={{ width: 2000, height: 1 }} />}
       </main>
-    : <CatalogPage />,
+    : <CatalogPage subPath={params.get("path") ?? ""} />,
 );

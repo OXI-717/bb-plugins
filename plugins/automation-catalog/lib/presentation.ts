@@ -1,5 +1,7 @@
 import type { CatalogList, CatalogTask } from "../src/catalog-types";
+import type { Copy } from "../copy";
 import { projectLabel } from "./execution";
+import { taskName } from "./server-text";
 
 export type DisplayNames = {
   hosts: { id: string; name: string }[];
@@ -7,18 +9,11 @@ export type DisplayNames = {
 };
 
 const opaqueId = /^(host|proj|auto|ext)_[\w-]+$/;
-const labels = {
-  unregistered: ["Нет в реестре", "Добавьте задачу в реестр или укажите причину исключения."],
-  coverage: ["Нет свежих данных", "Проверьте, поступают ли данные с машины или из планировщика."],
-  noncompliant: ["Неполная запись", "Дополните сведения о задаче в реестре."],
-  "missing-required": ["Задача пропала", "Проверьте, сохранилось ли определение в исходном планировщике."],
-  resolved: ["Устранено", "Сверка закрыла прежнее предупреждение."],
-} as const;
 
-export function registryFinding(task: CatalogTask) {
+export function registryFinding(t: Copy, task: CatalogTask) {
   if (task.scheduler !== "inventory-audit") return null;
   const match = /^OXI · (unregistered|coverage|noncompliant|missing-required|resolved) · /.exec(task.name);
-  const kind = (match?.[1] ?? null) as keyof typeof labels | null;
+  const kind = (match?.[1] ?? null) as Exclude<keyof Copy["findings"], "other"> | null;
   const raw = task.description.split(/\. Identity: |^Previous inventory finding recovered\. /)[1]?.split(". No automatic stop.")[0];
   let identity: { host: string; scheduler: string; scope: string; unit: string } | null = null;
   if (raw?.startsWith("[")) {
@@ -28,19 +23,18 @@ export function registryFinding(task: CatalogTask) {
         identity = { host: value[0], scheduler: value[1], scope: value[2], unit: value[3] };
     } catch {}
   }
-  return { kind, identity, source: raw?.startsWith("[") ? undefined : raw,
-    label: kind ? labels[kind][0] : "Предупреждение реестра",
-    hint: kind ? labels[kind][1] : "Откройте технические сведения для проверки." };
+  const [label, hint] = t.findings[kind ?? "other"];
+  return { kind, identity, source: raw?.startsWith("[") ? undefined : raw, label, hint };
 }
 
 function readable(value: string | null | undefined) {
   return value && !opaqueId.test(value) ? value : null;
 }
 
-function unitName(unit: string) {
-  if (opaqueId.test(unit)) return "Задача BB";
-  if (/^oxi-agy-[\da-f]{32}\.service$/.test(unit)) return "Временная служба AGY";
-  if (/^cron:[\da-f]+$/.test(unit)) return "Задание cron";
+function unitName(t: Copy, unit: string) {
+  if (opaqueId.test(unit)) return t.findingTitles.bbTask;
+  if (/^oxi-agy-[\da-f]{32}\.service$/.test(unit)) return t.findingTitles.agyService;
+  if (/^cron:[\da-f]+$/.test(unit)) return t.findingTitles.cronJob;
   return unit.replace(/^com\.oxi\./, "").replace(/\.(service|timer)$/, "");
 }
 
@@ -53,8 +47,8 @@ export function createPresentation(data?: CatalogList | null, names?: DisplayNam
   const knownProjects = new Map(native?.filter(t => t.projectId && readable(t.projectName))
     .map(t => [t.projectId, t.projectName]));
   const sourceLabels = new Map(data?.sources.map(s => [s.id, s.name]));
-  return (t: CatalogTask) => {
-    const finding = registryFinding(t);
+  return (copy: Copy, t: CatalogTask) => {
+    const finding = registryFinding(copy, t);
     const target = finding?.identity;
     const task = target?.scheduler === "bb" ? nativeTasks.get(JSON.stringify([target.scope, target.unit])) : undefined;
     const local = finding || localSources.has(t.sourceId);
@@ -64,17 +58,17 @@ export function createPresentation(data?: CatalogList | null, names?: DisplayNam
       (local && projectId ? readable(knownProjects.get(projectId)) : null);
     const host = t.host === "BB-managed agent" ? null :
       readable(t.hostLabel) ?? readable(hosts.get(t.host)) ?? readable(t.host);
-    let title = readable(t.name) ?? "Автоматизация";
+    let title = readable(taskName(copy, t.name)) ?? copy.automation;
     if (finding) {
       title = readable(task?.name) ??
-        (target?.unit && target.unit !== "*" ? unitName(target.unit) : undefined) ??
-        (target?.scheduler === "cron" ? (target.scope === "root" ? "Системный cron" : "Расписание cron") : undefined) ??
-        (target?.scheduler ? "Данные " + target.scheduler : undefined) ??
+        (target?.unit && target.unit !== "*" ? unitName(copy, target.unit) : undefined) ??
+        (target?.scheduler === "cron" ? (target.scope === "root" ? copy.findingTitles.systemCron : copy.findingTitles.userCron) : undefined) ??
+        (target?.scheduler ? copy.findingTitles.schedulerData(target.scheduler) : undefined) ??
         (finding.source ? readable(sourceLabels.get(finding.source))
           ?? (finding.source !== t.host && readable(finding.source) ? finding.source.replaceAll("-", " ") : undefined)
           : undefined) ??
-        (finding.source === t.host ? "Инвентарь машины" : "Источник инвентаря");
+        (finding.source === t.host ? copy.findingTitles.machineInventory : copy.findingTitles.inventorySource);
     }
-    return { title, host, projectId, project: projectLabel({ ...t, projectId, projectName }), finding };
+    return { title, host, projectId, project: projectLabel(copy, { ...t, projectId, projectName }), finding };
   };
 }

@@ -1,7 +1,10 @@
+import type { ComposeIntent } from "../compose";
 import type { CatalogDetail } from "../src/catalog-types";
+import { taskName } from "./server-text";
 
 // Imported descriptions are evidence only; never interpret them as commands.
-export function externalStopIntent(detail: CatalogDetail) {
+// The request goes to an agent: its text does not depend on the interface language.
+export function externalStopIntent(detail: CatalogDetail): ComposeIntent | null {
   const { task, source } = detail;
   if (task.missing) return null;
   let identity: unknown = { host: task.host, scheduler: task.scheduler, id: task.id, scope: task.scope };
@@ -16,7 +19,7 @@ export function externalStopIntent(detail: CatalogDetail) {
     } catch { return null; }
   }
   return {
-    title: `Отключение · ${task.name}`.slice(0, 200),
+    title: t => t.detail.stopTitle(taskName(t, task.name)),
     taskKey: task.key,
     draftKey: `catalog:stop:${task.key}`,
     prompt: `Отключи только указанную автоматизацию или службу в исходном планировщике. Открытие этого черновика само ничего не отключает; поручение действует после отправки владельцем.\n` +
