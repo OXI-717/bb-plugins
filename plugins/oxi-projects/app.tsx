@@ -7141,6 +7141,16 @@ function TaskboardSettingsInfo() {
         <Icon name="Settings" className="size-4" />
         Open Taskboard project settings
       </Button>
+      <p className="text-xs text-muted-foreground">
+        <a
+          href="https://github.com/OXI-717/bb-plugins"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block rounded-sm py-2.5 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          ★ Star on GitHub
+        </a>
+      </p>
     </div>
   );
 }

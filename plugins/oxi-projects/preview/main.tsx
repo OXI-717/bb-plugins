@@ -1,0 +1,28 @@
+import {loadPluginApp, renderSlot} from '@get-bb/plugin-sdk/testing/app';
+
+const params = new URLSearchParams(location.search);
+const scenario = params.get('scenario') ?? 'default';
+document.documentElement.classList.add(params.get('theme') === 'dark' ? 'dark' : 'light');
+
+const marks = {
+  config: {enabled: true, hosts: {host_a: {kind: 'local'}}}, revision: 'a'.repeat(64), error: null,
+  hosts: [{id: 'host_a', name: 'Example laptop'}, {id: 'host_b', name: 'Example server'}]
+};
+const app = await loadPluginApp(() => import('../app'));
+// The host renders every registered section under its own title, in registration order.
+const Settings = () => <main data-bb-plugin="oxi-projects">
+  <h1>OXI Projects</h1>
+  {app.settingsSections.map(({id, title, description, component: Section}) =>
+    <section key={id}><h2>{title}</h2><p className="host-description">{description}</p><Section/></section>)}
+</main>;
+const slot = renderSlot({component: Settings} as never, {}, {
+  context: {projectId: 'proj_example'},
+  rpc: {
+    machineMarksRead: () => {
+      if (scenario === 'loading') return new Promise(() => {});
+      if (scenario === 'error') throw new Error('Synthetic outage');
+      return marks;
+    }
+  }
+} as never);
+document.getElementById('root')!.append(slot.container);
