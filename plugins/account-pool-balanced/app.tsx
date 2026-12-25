@@ -645,6 +645,10 @@ const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
 const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.browser}` : undefined;
 
+/** Pooler can sign the same account in again. A Google account it holds itself can only be added anew. */
+const canSignInAgain = (account: PoolAccount) =>
+  account.kind === "oauth" && (["claude", "codex", "grok"].includes(account.provider) || account.native !== undefined);
+
 /** A finished check of the quota: what the page knew before it and why it failed. */
 type QuotaCheck = { accountId: string; observedAt: number | null; error: string | null };
 /** What a check gave, in the same words for every provider. The row and the card say it. */
@@ -3054,7 +3058,7 @@ function AccountCard({
               <DropdownMenuItem disabled={pending || !!account.draft} onSelect={() => act("toggle")}>
                 {account.enabled ? "Выключить" : "Включить"}
               </DropdownMenuItem>
-              {["claude", "codex", "grok", "agy"].includes(account.provider) && account.kind === "oauth" && (
+              {canSignInAgain(account) && (
                 <DropdownMenuItem disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onSelect={reauthorize}>
                   {account.draft || account.awaitsSignIn ? "Войти в аккаунт" : "Авторизоваться заново"}
                 </DropdownMenuItem>

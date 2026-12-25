@@ -353,6 +353,21 @@ describe("a check of the quota, the same for every provider", () => {
     expect(within(block).getByRole("status").textContent).toBe("Новые квоты не получены. Провайдер отказал (HTTP 403).");
   });
 
+  it("offers to sign in again only where the server can do it", async () => {
+    const base = fixture("providers")["status.get"], agy = { ...base.accounts[0]!, provider: "agy" as const, email: "held@example.com", kind: "oauth" as const };
+    const actions = async (slot: ReturnType<typeof open>["slot"], email: string) => {
+      fireEvent.click(await slot.findByRole("button", { name: `Открыть ${email}` }));
+      fireEvent.pointerDown(within(slot.getByRole("region", { name: email })).getByRole("button", { name: "Другие действия аккаунта" }));
+      return (await slot.findAllByRole("menuitem")).map(item => item.textContent!.trim());
+    };
+    // The official client signs in; a Google account that Pooler holds itself has no such call.
+    const managed = open([googleAccount()]);
+    expect(await actions(managed.slot, "native@example.com")).toEqual(["Выключить", "Авторизоваться заново", "Удалить"]);
+    managed.slot.unmount();
+    const held = open([], { "status.get": () => ({ ...base, accounts: [agy] }), "native.accounts": () => ({ managed: false, selectionRevision: revision, accounts: [] }) });
+    expect(await actions(held.slot, "held@example.com")).toEqual(["Выключить", "Удалить"]);
+  });
+
   it("answers in the closed row when it was started from the menu there", async () => {
     const { slot } = pool([googleAccount()], { "account.refreshUsage": () => { throw Error("Провайдер отказал (HTTP 403)."); } });
     fireEvent.pointerDown(await slot.findByRole("button", { name: "Действия: devin@example.com" }));
