@@ -862,10 +862,11 @@ export class NativeSessions {
     this.quotaReading=reading;this.workWeek=week;this.poolRules=pool;}
   /** The account as such, or for one chat: `projectId` decides whether it is a reserve there, as for other
    * providers. The pool's own reserve cap is about new chats. Other providers move a begun one to the next
-   * account; here its history is on this one, so it goes on until the quota or a limit of the owner ends it. */
-  private quotaVerdict(accountId:string,chat?:{projectId:string|null;begun:boolean}){
+   * account; here its history is on this one, so it goes on until the quota or a limit of the owner ends it.
+   * The machines of one account may have different project rules: `executor` is the one that would run the chat. */
+  private quotaVerdict(accountId:string,chat?:{executor:Executor;projectId:string|null;begun:boolean}){
     const now=this.now(),settings=this.settings.get(accountId)??{},cap=this.caps.get(accountId)??null;
-    const executor=this.state.executors.find(e=>e.accountId===accountId);
+    const executor=chat?.executor??this.state.executors.find(e=>e.accountId===accountId);
     const reserve=!chat?.begun&&executor!==undefined&&projectRole({projects:executor.projects,role:this.routing(executor).role},chat?.projectId??null)==='reserve';
     return assessNativeQuota(this.quotaReading(accountId),{cap,reserveCap:reserve?DEFAULT_RESERVE_CAP:null,policy:settings.policy,weeklyBudget:nativeWeeklyBudget(settings,cap,this.poolRules().weeklyRule),
       drain:settings.drain!==undefined},now,this.workWeek(now));
@@ -881,13 +882,13 @@ export class NativeSessions {
    * a process that already runs is not a start. */
   private quotaRefusal(lease:Pick<Lease,'kind'|'executor'|'caller'|'taskProcess'>){
     if(lease.kind!=='task'||this.isResting(lease))return null;
-    const verdict=this.quotaVerdict(lease.executor.accountId,this.chat(lease.caller,lease.executor.accountId));
+    const verdict=this.quotaVerdict(lease.executor.accountId,this.chat(lease.caller,lease.executor));
     if(verdict.state==='schedule')return {reason:'schedule' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt};
     if(verdict.state==='exhausted')return {reason:'exhausted' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt};
     return verdict.state==='reserve-only'&&!this.isPriority(lease)?{reason:'reserve-only' as const,opensAt:verdict.opensAt}:null;
   }
-  private chat({threadId,projectId}:NativeCaller,accountId:string){
-    return {projectId,begun:threadId!==undefined&&this.begunOn.get(threadId)===accountId};
+  private chat({threadId,projectId}:NativeCaller,executor:Executor){
+    return {executor,projectId,begun:threadId!==undefined&&this.begunOn.get(threadId)===executor.accountId};
   }
   /** The home of a chat is read from the store; its quota is judged where nothing can be read. */
   private noteHome({threadId}:NativeCaller,home:ThreadHome|undefined){
@@ -922,7 +923,8 @@ export class NativeSessions {
     if(!noted)return undefined;
     const executors=this.state.executors.filter(e=>e.accountId===noted.accountId&&e.callerIds.includes(scope.hostId));
     if(noted.reason==='account-unavailable')return executors.some(e=>this.allowed(e,scope))?undefined:noted;
-    const current=executors[0]&&this.quotaRefusal({kind:'task',executor:executors[0],caller:scope});
+    const executor=executors.find(e=>this.allowed(e,scope))??executors[0];
+    const current=executor&&this.quotaRefusal({kind:'task',executor,caller:scope});
     return current?{...noted,...current}:undefined;
   }
   /** A slot is free for this caller, counting those who wait and those just sent here. */
@@ -939,7 +941,7 @@ export class NativeSessions {
   }
   /** One answer for an ordinary session, for the owner and the interface. */
   private accountAdmission(executor:Executor,chat?:{projectId:string|null;begun:boolean}):NativeAccountAdmission{
-    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId,chat);
+    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId,chat&&{...chat,executor});
     if(state==='exhausted'||state==='reserve-only'||state==='schedule')return {state,opensAt,closedBy};
     // An unconfirmed stop holds the whole account and counts as a full one.
     if(!this.hasRoom(executor,{hostId:executor.hostId,projectId:null},false))return {state:'slots-full',opensAt:null,closedBy:null};
@@ -950,7 +952,7 @@ export class NativeSessions {
   private choose(all:Executor[],caller:NativeCaller):Executor|undefined{
     const {projectId}=caller;
     const judged=all.map(executor=>{
-      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId,this.chat(caller,executor.accountId));
+      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId,this.chat(caller,executor));
       const priority=this.isPriority({kind:'task',executor,caller});
       const closed=state==='exhausted'||state==='schedule'||(state==='reserve-only'&&!priority);
       return {executor,known,nearlySpent,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,

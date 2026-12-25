@@ -338,6 +338,23 @@ describe('a reserve account without a cap of its own',()=>{
     expect((await target.account('two')).admission).toMatchObject({state:'open'});
   });
 
+  it('is one where the machine that runs the chat has it as a reserve for the project',async()=>{
+    const target=await fixture();
+    const on=(role:'primary'|'reserve')=>({onlySelected:false,rules:[{projectId:'project-one',role}]});
+    await target.sessions.configure(executor('one',{projects:on('primary')}));
+    await target.sessions.configure(executor('one',{id:'executor-other',hostId:'host-two',callerIds:['host-two'],projects:on('reserve')}));
+    target.use('one',10,80);
+    const start=async(hostId:string,threadId:string)=>{
+      const caller={hostId,projectId:'project-one',threadId},executorId=await target.sessions.executorFor(caller);
+      return {executorId,...await target.send(caller,{action:'acquire',executorId,sessionId:randomUUID()})};
+    };
+    expect(await start('host-two','thread-1')).toMatchObject({executorId:'executor-other',status:409,error:'native-quota-reserved'});
+    expect((await target.sessions.threadAccount({hostId:'host-two',projectId:'project-one',threadId:'thread-1'}))?.view.refused).toMatchObject({reason:'reserve-only'});
+    expect(await start('host-one','thread-2')).toMatchObject({executorId:'executor-one',status:200});
+    target.use('one',10,50);
+    expect(await start('host-two','thread-3')).toMatchObject({executorId:'executor-other',status:200});
+  });
+
   it('lets priority threads use what it keeps',async()=>{
     const target=await pair();
     const {revision}=(await target.sessions.priorityReserve('account-two'))!;
