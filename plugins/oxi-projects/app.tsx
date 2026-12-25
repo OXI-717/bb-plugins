@@ -291,7 +291,8 @@ function ManageHeaderAction({ subPath }: PluginNavPanelProps) {
         }
       >
         <Icon name="Settings" className="size-4" />
-        {texts.manage}
+        {/* The page header of BB has no room for labels on a phone. */}
+        <span className="max-sm:sr-only">{texts.manage}</span>
       </Button>
     </div>
   );
@@ -1175,7 +1176,9 @@ function DirectCreateIssueAction({
         name={variant === 'labeled' ? 'ListTodo' : 'Plus'}
         className="size-4"
       />
-      {variant === 'labeled' ? texts.button : null}
+      {variant === 'labeled' ? (
+        <span className="max-sm:sr-only">{texts.button}</span>
+      ) : null}
     </Button>
   );
   return (

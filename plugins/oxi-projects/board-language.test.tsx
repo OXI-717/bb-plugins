@@ -142,6 +142,15 @@ it('shows and finds a label of the tracker named like a built-in property', asyn
   expect(screen.getAllByRole('menuitemcheckbox').map(item => item.textContent)).toEqual(['constructor']);
 });
 
+it('gives the settings English names, because BB shows one name to everyone', () => {
+  const definitions = readdirSync('.').filter(file => /-server\.ts$|^server\.ts$/.test(file)).map(file => readFileSync(file, 'utf8'))
+    .flatMap(source => source.split('settings.define(').slice(1).map(rest => rest.slice(0, rest.indexOf('});'))));
+  const labels = definitions.flatMap(text => [...text.matchAll(/label: ?'([^']+)'/g)].map(found => found[1]!));
+  expect(labels).toContain('Project memory (oxi-memory)');
+  expect(labels.length).toBeGreaterThan(8);
+  expect(labels.filter(label => russian.test(label))).toEqual([]);
+});
+
 describe('English answers', () => {
   const answers = Object.entries(copy.en.answers) as [keyof typeof copy.en.answers, unknown][];
   const filled = (text: unknown, value: (index: number) => string): string =>
