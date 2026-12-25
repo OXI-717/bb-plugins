@@ -1,8 +1,9 @@
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
-import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
+import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
-import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
+import { inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
 import { headerReadings, reserveRefusal, savedReadings } from "./account-remaining.js";
@@ -171,6 +172,8 @@ interface HubOptions {
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "teamKeyThresholds" | "clientPolicy">>;
   /** Counts the requests of issued clients. Without it a client that has limits is refused. */
   clientUsage?: Pick<ClientUsage, "admit">;
+  /** The last catalogs, for issued clients. Without it each of their reads goes to the provider. */
+  catalogMemory?: CatalogMemory;
   onClientLimit?: (event: ClientLimitEvent) => void;
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -254,6 +257,17 @@ class ClientPolicyDenied extends Error {
 type ClientReserve = (account: Account, quota: AccountQuota, family: ModelFamily, now: number) => ClientLimitReason | null;
 
 /** A model request of an issued client that its own limits let through. */
+type ClientContext = NonNullable<Awaited<ReturnType<HubTokenStore["authenticateContext"]>>>;
+/** Only shapes the headers that describe a catalog request. No request is sent with it. */
+const KIND_SECRET: AccountSecret = { kind: "oauth", accessToken: "-", refreshToken: "-", expiresAt: null };
+const memoryKey = (account: Account, kind: string, route: AccountRoute) =>
+  catalogKey([account.id, kind, route.profile && [route.profile.id, route.profile.version]]);
+/** The caller group whose choices of an account are kept together. */
+function affinityHostOf(hostId: string, projectId: string | null, purpose?: "autopilot", accountScope?: ClientAccountScope): string {
+  const legacy = projectId === null ? hostId : JSON.stringify([hostId, projectId]);
+  const purposeHost = purpose ? JSON.stringify([legacy, "purpose", purpose]) : legacy;
+  return accountScope ? JSON.stringify([purposeHost, "account-scope", accountScope]) : purposeHost;
+}
 interface ClientAdmission { hostId: string; lease?: ClientLease; reserve?: ClientReserve }
 
 class ClientReserveDenied extends ClientPolicyDenied {
@@ -537,11 +551,14 @@ export class AccountPoolHub {
         quotaEvidence:null,holdSource:null,heldUntil:null,outcome:null,failover:null,errorClass:null,...fields });
     } catch { /* Observability must not alter requests or streams. */ }
   }
-  async handle(request: Request, provider: PoolProvider): Promise<Response> {
+  handle(request: Request, provider: PoolProvider): Promise<Response> { return this.serve(request, provider); }
+
+  /** `refreshes` marks a catalog read without a caller, for the memory of this account only. */
+  private async serve(request: Request, provider: PoolProvider, refreshes?: string): Promise<Response> {
     if (provider !== 'codex' || request.method !== 'GET' ||
         !['/v1/models', this.options.route + '/v1/models'].includes(new URL(request.url).pathname))
       return this.handleRequest(request, provider);
-    const trace = new CatalogTrace(this.options.now(), gatewayLabel(request.headers));
+    const trace = new CatalogTrace(this.options.now(), gatewayLabel(request.headers), refreshes);
     const stopWatching = trace.watchLoop();
     // Bound the reader from HTTP entry, including credential lookup and the
     // first Guard read. Other readers may still own the shared transport.
@@ -621,11 +638,12 @@ export class AccountPoolHub {
       this.forward(request, body, adapter, context.hostId!, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
     try {
       try {
-        if (catalogTrace) return await this.serveCatalog(request, provider, catalogTrace, async entry => {
-          const body = new Uint8Array(await request.arrayBuffer());
-          const refusal = adapter.guardRequest?.(request, body);
-          return refusal ?? await forward(body, entry);
-        });
+        if (catalogTrace) return await this.rememberedCatalog(request, adapter, context as ClientContext, token, catalogTrace) ??
+          await this.serveCatalog(request, provider, catalogTrace, async entry => {
+            const body = new Uint8Array(await request.arrayBuffer());
+            const refusal = adapter.guardRequest?.(request, body);
+            return refusal ?? await forward(body, entry);
+          });
         await this.assertNetworkAllowed(provider);
       }
       catch (error) {
@@ -641,6 +659,104 @@ export class AccountPoolHub {
       // An answer that is still being delivered keeps its own hold on the slot.
       client?.lease?.release();
     }
+  }
+
+  /**
+   * Answers a client with an issued key from the catalog that the provider last gave the account it
+   * would use now. Nothing leaves the server, so neither Guard nor the exit is asked. Every check of
+   * the key and the account still holds. Null: the request takes the ordinary way, which also words
+   * any refusal.
+   */
+  private async rememberedCatalog(request: Request, adapter: ProviderAdapter, context: ClientContext, credential: string | null, trace: CatalogTrace): Promise<Response | null> {
+    const memory = this.options.catalogMemory;
+    if (!memory || trace.refreshes !== undefined || !isExternalClient(context.hostId)) return null;
+    try {
+      const { hostId, projectId, purpose, accountScope } = context;
+      const { signal } = request;
+      const { family, affinityId } = adapter.parseRequest(new Uint8Array(), request.headers, request);
+      // A conversation has its own account and exit. Only the ordinary way may look them up.
+      if (affinityId !== null) return null;
+      const kindFor = (account: Account) => catalogKind(adapter.upstreamUrl(request, this.options.getSettings()), request.headers,
+        adapter.requestHeaders(request.headers, account, KIND_SECRET));
+      const tokens = this.options.hubTokens;
+      const issuance = tokens.catalogRevision?.(credential);
+      const quotaException = () => accountScope !== undefined && tokens.allowsQuotaException?.(credential, accountScope) === true;
+      const accounts = (await this.options.accounts.list()).filter(account =>
+        account.provider === adapter.provider && account.codexAccountId !== undefined && inClientScope(account.id, accountScope));
+      if (!accounts.some(account => memory.knows(kindFor(account)))) return null;
+      trace.mark('routing');
+      trace.scope = projectId === null ? 'host' : 'project';
+      const selected = await this.select(adapter.provider, new Set(accounts.map(account => account.id)), new Set(), family, null, null, null,
+        { binding: null, active: null, pinnedAccountId: null }, projectId, signal, purpose, false, null,
+        accountScope ? affinityHostOf(hostId, projectId, purpose, accountScope) : undefined, null, [], quotaException, false, true);
+      if (selected === null) return null;
+      const { account } = selected;
+      const route = await this.acquireRoute(account);
+      if (route.assigned !== (route.profile !== null) || (route.assigned && !route.assertCurrent)) return null;
+      const kind = kindFor(account);
+      const key = memoryKey(account, kind, route);
+      let entry = memory.find(key);
+      if (!entry) return null;
+      if (memory.ageOf(entry) >= MEMORY_REFRESH_MS) {
+        const refresh = () => memory.refresh(account.id, key, () => this.refreshCatalog(request, account.id));
+        let flight = refresh();
+        if (memory.ageOf(entry) >= MEMORY_FRESH_MS) {
+          trace.mark('shared');
+          while (flight) {
+            const spare = trace.arrival + MEMORY_WAIT_MS - this.options.now();
+            const ended = spare > 0 && await inTime(flight.done.then(() => true), spare, signal);
+            // A refresh for another kind of request went first. Ours follows it if there is time.
+            if (!ended || flight.key === key) break;
+            flight = refresh();
+          }
+          signal.throwIfAborted();
+          entry = memory.find(key);
+          if (!entry) return null;
+        }
+      }
+      const { value } = entry;
+      trace.mark('delivery');
+      const response = await this.catalogs.render(value,
+        { gzip: acceptsCatalogGzip(request.headers), plain: acceptsPlainCatalog(request.headers), background: false }, signal, trace);
+      const { value: current } = await this.options.accounts.withSnapshot(rows => {
+        signal.throwIfAborted();
+        this.assertClientCredential(credential, accountScope);
+        const latest = rows.find(row => row.id === account.id);
+        if (!this.modelAdmissionOpen() || this.stopped.signal.aborted || issuance === undefined || issuance !== tokens.catalogRevision?.(credential) ||
+            !latest || !clientRouteBound(route, accountScope) || memoryKey(latest, kindFor(latest), route) !== key) return false;
+        route.assertCurrent?.();
+        return this.eligibleEntries(adapter.provider, projectId, rows.filter(row => inClientScope(row.id, accountScope)), family,
+          this.options.now(), purpose, false, quotaException()).eligible.some(row => row.account.id === account.id) && memory.use(key, entry!);
+      });
+      if (!current) return null;
+      trace.ageMs = memory.ageOf(entry);
+      trace.cache = trace.ageMs < MEMORY_FRESH_MS ? 'memory' : 'stale';
+      return this.catalogResponse(adapter, request, response, trace);
+    } catch (error) {
+      if (request.signal.aborted) throw error;
+      return null;
+    }
+  }
+
+  /** One read on behalf of the client that found the memory old, with all the checks of an ordinary one. */
+  private async refreshCatalog(request: Request, accountId: string): Promise<void> {
+    const headers = new Headers(request.headers);
+    // Nobody reads this response, and the label belongs to the request of the client.
+    headers.delete('accept-encoding');
+    headers.delete('x-request-id');
+    const response = await this.serve(new Request(request.url, { headers }), 'codex', accountId);
+    void response.body?.cancel().catch(() => undefined);
+    // A refusal of the provider has already erased it. An unanswered Guard check is not a refusal.
+    const code = response.headers.get('x-bb-pool-error');
+    if (code === 'VPN_REQUIRED' || code === 'VPN_GUARD_BLOCKED') this.options.catalogMemory?.forget(accountId);
+  }
+
+  /** The last step of a catalog: the coding that was chosen, or the refusal to encode it. */
+  private catalogResponse(adapter: ProviderAdapter, request: Request, outgoing: Response, trace: CatalogTrace): Response {
+    if (trace.gzip && outgoing.status === 200) outgoing.headers.set('content-encoding', 'gzip');
+    // Only CodexModels sets this. It copies no such header from upstream.
+    return outgoing.headers.has('x-bb-pool-error') ? this.errorResponse(adapter, request, outgoing.status,
+      'The model catalog is not available in a content coding this request accepts.', outgoing.headers) : outgoing;
   }
 
   /**
@@ -1118,10 +1234,12 @@ export class AccountPoolHub {
     // BB reads the list it keeps per machine with the internal machine token: no session or
     // project. The stored binding decides this, never a header. Nobody waits for most of these
     // reads: BB answers from its saved list and refreshes it afterwards.
-    const background = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
+    const machine = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
       this.options.isMachineToken?.(credential ?? null) === true;
+    const refreshes = catalogTrace?.refreshes;
+    const background = machine || refreshes !== undefined;
     // Only an explicit binding can delegate this exact metadata GET to a project.
-    const discovery = background &&
+    const discovery = machine &&
       /^\?client_version=[a-zA-Z0-9._-]{1,64}$/.test(new URL(request.url).search)
       ? this.options.getSettings().codexHostCatalogs?.find(row => row.hostId === hostId)
       : undefined;
@@ -1169,12 +1287,11 @@ export class AccountPoolHub {
     let failure: FailureSummary | null = null;
     let reserveDenied: ClientLimitReason | undefined;
     const accounts = (await this.options.accounts.list()).filter(
-      (account) => account.provider === adapter.provider && inClientScope(account.id,accountScope),
+      (account) => account.provider === adapter.provider && inClientScope(account.id,accountScope) &&
+        (refreshes === undefined || account.id === refreshes),
     );
     const candidateIds = new Set(accounts.map((account) => account.id));
-    const legacyAffinityHost = projectId === null ? hostId : JSON.stringify([hostId, projectId]);
-    const purposeHost = purpose ? JSON.stringify([legacyAffinityHost, "purpose", purpose]) : legacyAffinityHost;
-    const affinityHost = accountScope ? JSON.stringify([purposeHost,"account-scope",accountScope]) : purposeHost;
+    const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
@@ -1606,12 +1723,7 @@ export class AccountPoolHub {
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
           if (catalog && response.status !== 401) {
-            const outgoing = this.clientResponse(upstream, false);
-            if (catalogTrace.gzip && response.status === 200) outgoing.headers.set('content-encoding', 'gzip');
-            // Only CodexModels sets this. It copies no such header from upstream.
-            if (!outgoing.headers.has('x-bb-pool-error')) return result(outgoing);
-            return result(this.errorResponse(adapter, request, response.status,
-              'The model catalog is not available in a content coding this request accepts.', outgoing.headers));
+            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false), catalogTrace));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -2183,12 +2295,16 @@ export class AccountPoolHub {
     const url = new URL("models", request.url);
     const version = new URL(request.url).searchParams.get("client_version") ?? "";
     url.searchParams.set("client_version", CLIENT_VERSION.test(version) ? version : CODEX_CATALOG_CLIENT_VERSION);
+    const headers = new Headers({ [POOL_TOKEN_HEADER]: token, accept: "application/json" });
+    // The same client then shares one remembered catalog between this read and its own GET /v1/models.
+    const agent = request.headers.get("user-agent");
+    if (agent !== null) headers.set("user-agent", agent);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), SUBSCRIPTION_CATALOG_TIMEOUT_MS);
     const interrupted = () => request.signal.aborted || deadline.signal.aborted;
     try {
       const response = await this.handle(new Request(url, {
-        headers: { [POOL_TOKEN_HEADER]: token, accept: "application/json" },
+        headers,
         signal: AbortSignal.any([request.signal, deadline.signal]),
       }), "codex");
       if (response.ok) return codexCatalogModels(await response.json()) ?? [];
@@ -2768,6 +2884,8 @@ export class AccountPoolHub {
       const transport = catalog ? new AbortController() : undefined;
       const lifetime = controller.signal;
       let catalogRead: CatalogRead | undefined;
+      const memory = catalog ? this.options.catalogMemory : undefined;
+      const kind = memory && catalogKind(url, request.headers, headers);
       let fillSlot: (() => void) | null = null;
       const revision = catalog ? this.options.accounts.catalogRevision(account.id) : 0;
       // Use the store's canonical field order for newly refreshed OAuth credentials too.
@@ -2838,12 +2956,17 @@ export class AccountPoolHub {
                 const key = catalogIdentity(accounts);
                 if (delivery) {
                   if (!catalogRead?.accept(key)) throw new ClientPolicyDenied();
+                  const known = catalogRead.result();
+                  if (known && memory) memory.remember(memoryKey(account, kind!, route), {...known, accountId: account.id, kind: kind!});
                   return {response: send()};
                 }
                 if (!catalogTrace) throw new ClientPolicyDenied();
                 catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
                 const read = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
-                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal),
+                  () => abortable(this.catalogs.observe(account.id, send().then(response => {
+                    if (response.status === 401 || response.status === 403) memory?.forget(account.id);
+                    return response;
+                  })), transport.signal),
                   {gzip: acceptsCatalogGzip(request.headers), plain: acceptsPlainCatalog(request.headers), background}, () => {
                     // The download owns the slot from here on.
                     const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id, background);
@@ -3258,6 +3381,7 @@ export function createHub(options: {
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: HubOptions["hubTokens"];
   clientUsage?: HubOptions["clientUsage"];
+  catalogMemory?: HubOptions["catalogMemory"];
   onClientLimit?: HubOptions["onClientLimit"];
   getSettings: () => AccountPoolConfig;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
@@ -3385,6 +3509,7 @@ export function createHub(options: {
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,
     hubTokens: options.hubTokens,
     clientUsage: options.clientUsage,
+    catalogMemory: options.catalogMemory,
     onClientLimit: options.onClientLimit,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,

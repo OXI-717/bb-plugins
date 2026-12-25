@@ -235,7 +235,7 @@ it('reports expired native leases through pool status until the operator confirm
 });
 
 it('shares in-flight native Guard checks per host without caching completed decisions and distinguishes block vs unavailability',async()=>{
-  let decision:{allowed:boolean;reason:string;temporary?:boolean}={allowed:true,reason:'direct'};
+  let decision:{allowed:boolean;reason:string;temporary?:boolean}={allowed:true,reason:'connected'};
   let rpcMode:'resolve'|'deferred'|'fail'|'legacy'|'legacy-late'='resolve';
   let monotonicNow=0;
   let rpcCalls=0;
@@ -337,7 +337,7 @@ it('shares in-flight native Guard checks per host without caching completed deci
     } finally {clock.mockRestore();}
 
     rpcMode='deferred';
-    decision={allowed:true,reason:'direct'};
+    decision={allowed:true,reason:'connected'};
     releaseDeferred=undefined;
     const pendingPolicy=post(tokA,{action:'poll',leaseId:leaseA.leaseId});
     const resumeGuard=await vi.waitFor(()=>{

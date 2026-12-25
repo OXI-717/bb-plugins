@@ -330,13 +330,16 @@ it('serves 4 parallel catalog reads in time while BB answers its configuration i
   const issued=await host.harness.behavior.runCli(['client','add','fixture','--project','project-one','--output',path.join(dataDir,'client.token')]);
   expect(issued.exitCode,issued.stderr).toBe(0);
   const token=(await fs.readFile(path.join(dataDir,'client.token'),'utf8')).trim().split('=').at(-1)!;
+  // A catalog of a version that was read before is answered from memory, without Guard and the provider.
+  let version='1.0.0';
   const read=async()=>{
     const began=performance.now();
-    const response=await host.harness.behavior.fetchHttp('GET','/v1/models?client_version=1.0.0',{headers:{authorization:`Bearer ${token}`}});
+    const response=await host.harness.behavior.fetchHttp('GET',`/v1/models?client_version=${version}`,{headers:{authorization:`Bearer ${token}`}});
     await response.arrayBuffer();
     return {status:response.status,ms:performance.now()-began};
   };
   expect((await read()).status).toBe(200);
+  version='2.0.0';
   delay=2702;config.mockClear();get.mockClear();callRpc.mockClear();
   const rows=await Promise.all(Array.from({length:4},read));
   expect(rows.map(row=>row.status)).toEqual([200,200,200,200]);
@@ -348,7 +351,10 @@ it('serves 4 parallel catalog reads in time while BB answers its configuration i
   expect(get.mock.invocationCallOrder.at(-1)).toBeGreaterThan(callRpc.mock.invocationCallOrder.at(-1)!);
 
   // Guard needs a connected machine, not only a known one.
-  get.mockImplementation(async({hostId})=>makeHostResponse({id:hostId,status:'disconnected'}));upstream.mockClear();
+  get.mockImplementation(async({hostId})=>makeHostResponse({id:hostId,status:'disconnected'}));upstream.mockClear();callRpc.mockClear();
+  expect((await read()).status).toBe(200);
+  expect(callRpc).not.toHaveBeenCalled();expect(upstream).not.toHaveBeenCalled();
+  version='3.0.0';
   expect((await read()).status).toBe(503);expect(upstream).not.toHaveBeenCalled();
   get.mockImplementation(async({hostId})=>makeHostResponse({id:hostId}));
   expect((await read()).status).toBe(200);

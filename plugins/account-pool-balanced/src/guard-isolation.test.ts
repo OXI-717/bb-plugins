@@ -34,7 +34,7 @@ function fixture(mode:'active-poll'|'native'='active-poll'){
         fail:error=>{close();reject(error);}};
       calls.push(call);auto?.(call);
     }),
-    v4:{available:()=>true,markMissing:()=>{}},poll:{available:()=>true,markMissing:()=>{}}};
+    v4:{available:()=>true,markMissing:()=>{}},poll:{available:()=>true,markMissing:()=>{}},v5:{available:()=>true,markMissing:()=>{}}};
   const check=createGuardNetworkCheck(nativeGuardRead(HOST,access),mode==='native'?4500:CHECK_MS,event=>events.push(event),mode);
   /** One poll as `NativeSessions` runs it: its signal fires at its own deadline. */
   const poll=(budget=POLL_MS)=>{
