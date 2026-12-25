@@ -97,11 +97,17 @@ def without_comments(source, interpreter):
 
 
 def is_overridden(before, name):
-    """True only when the ID is the built-in fallback of this configured variable."""
+    """True only when the ID is the built-in fallback of this configured variable.
+
+    Only os.environ, os.getenv, process.env and shell expansion read the environment;
+    the same key in any other mapping is not affected by the variable.
+    """
     name = re.escape(name)
-    lookup = rf'(?:\benv(?:iron)?(?:\.|\[["\']){name}(?:["\']\])?|(?:\.get|\bgetenv)\(\s*["\']{name}["\']\s*\))'
+    getter = r'(?<![\w.])(?:os\.)?(?:environ\.get|getenv)'
+    lookup = (rf'(?:(?<![\w.])(?:os\.environ|environ|process\.env)\[["\']{name}["\']\]'
+              rf'|(?<![\w.])process\.env\.{name}|{getter}\(\s*["\']{name}["\']\s*\))')
     return bool(re.search(rf'{lookup}\s*(?:\|\||\?\?|\bor\b)\s*["\'`][^"\'`]*$', before)
-                or re.search(rf'(?:\.get|\bgetenv)\(\s*["\']{name}["\']\s*,\s*["\'][^"\']*$', before)
+                or re.search(rf'{getter}\(\s*["\']{name}["\']\s*,\s*["\'][^"\']*$', before)
                 or re.search(rf'\$\{{{name}:?[-=][^}}]*$', before))
 
 
@@ -241,6 +247,29 @@ def previous_records(cache, part):
     return list((cache.get('parts', {}).get(part) or {}).get('records', []))
 
 
+def carried_over(previous, found, threads):
+    """Earlier findings of threads not verified now, at the places where they are used now.
+
+    The finding belongs to the thread, so moving the ID to another field does not close it.
+    A thread known only as a source to read does not become an address before it is verified.
+    """
+    known = {}
+    for row in previous:
+        known.setdefault(row['thread'], []).append(row)
+    records = {}
+    for row in found:
+        rows = known.get(row['thread'])
+        if row['thread'] in threads or not rows:
+            continue
+        if all(old['use'] == 'reference' for old in rows):
+            row = dict(row, use='reference')
+        record = dict(row, status=rows[0]['status'])
+        if row['use'] == 'storage':
+            record['removal'] = next((old['removal'] for old in rows if 'removal' in old), 'unknown')
+        records[tuple(row.values())] = record
+    return list(records.values())
+
+
 def is_complete(cache, part):
     """Whether absence from this part is evidence: every use was verified or carried over."""
     return (cache.get('parts', {}).get(part) or {}).get('complete') is True
@@ -290,9 +319,9 @@ def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS, opened=()):
                     row['removal'] = ('unknown' if row['status'] == 'missing' or settings is None else
                                       removal_estimate(stale[row['thread']], row['thread'], settings['values']))
         current = {item['id'] for item in enabled}
-        records += [row for row in previous_records(cache, 'bindings') if row['automation'] in current and (
-            row['automation'] in unreadable and row['where'] == 'script'
-            or row['thread'] not in threads and any(all(row[k] == new[k] for k in new) for new in found))]
+        previous = previous_records(cache, 'bindings')
+        records += [row for row in previous if row['automation'] in current & unreadable and row['where'] == 'script']
+        records += carried_over(previous, found, threads)
         gap = bool(unreadable) or any(row['thread'] not in threads for row in found)
         parts['bindings'] = dict(at=now, records=records, complete=not gap or is_complete(cache, 'bindings'))
     if roles is not None and permanent is not None and threads is not None:
