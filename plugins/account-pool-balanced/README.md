@@ -118,7 +118,12 @@ servers can still read and save their settings. Older servers ignore these
 rules and scoped exceptions. Reload open panels after a version change and
 review saved policies when upgrading again.
 
-See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions),
+These thresholds protect the work of this BB. They do not stop external team keys, which
+are issued for named accounts: such a key works on Codex and Claude until the provider
+refuses or its own remaining limit is reached. An operator can put the thresholds back in
+force for one key.
+
+See [pool thresholds and team keys](CLIENT-ACCOUNT-SCOPE.md#pool-thresholds-and-team-keys),
 [changing the accounts behind an issued client key](CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
 and [limits of one client key](CLIENT-ACCOUNT-SCOPE.md#limits-of-one-client-key).
 
