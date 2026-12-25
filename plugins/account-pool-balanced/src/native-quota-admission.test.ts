@@ -764,6 +764,9 @@ describe('room for waiting sessions',()=>{
     await target.poll('thread-20',waiting.leaseId!);
     await settle();
     expect(await round()).toEqual(['thread-5']);
+    // A turn that failed meanwhile makes no room for others: its owner may still want to retry there.
+    target.turnState.mockResolvedValueOnce({finished:false,failed:true,since:0} as never);
+    expect(await round()).toEqual([]);
     // A prompt that arrived at the launcher first wins: it goes on, and the slot stays with it.
     target.busy.add('thread-5');
     expect(await target.poll('thread-5',own.get('thread-5')!,STOPS)).toMatchObject({state:'active'});
