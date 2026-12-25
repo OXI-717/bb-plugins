@@ -25,7 +25,15 @@ function standardWindows(provider: PoolProvider, quota: AccountQuota, at: number
   if(provider!=='kimi') add(300,remaining(quota.fiveHourUtilization),quota.fiveHourResetAt,quota.observedAt);
   if(provider!=='cursor') add(10_080,remaining(quota.sevenDayUtilization),quota.sevenDayResetAt,quota.observedAt);
   for (const window of quota.limitWindows)
-    add(window.windowMinutes,remaining(window.utilization),window.resetAt,window.observedAt);
+    add(
+      window.windowMinutes,
+      remaining(
+        window.utilization ??
+          (window.status?.toLowerCase() === "rejected" ? 1 : null),
+      ),
+      window.resetAt,
+      window.observedAt,
+    );
   const evidence=quota.providerBudgetEvidence;
   if(evidence) for (const window of evidence.windows) {
     if(window.id.startsWith('family:') || window.id.startsWith('group:')) continue;

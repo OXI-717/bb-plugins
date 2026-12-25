@@ -178,7 +178,7 @@ function formatLimitWindows(windows: readonly LimitWindow[]): string {
   return windows
     .map(
       (window) =>
-        `${formatWindowLabel(window)}=${formatUtilization(window.utilization)} ${formatReset(window.resetAt)}`,
+        `${formatWindowLabel(window)}=${formatUtilization(window.utilization ?? (window.status?.toLowerCase() === "rejected" ? 1 : null))} ${window.resetAt === null ? "reset unknown" : formatReset(window.resetAt)}`,
     )
     .join("; ");
 }
