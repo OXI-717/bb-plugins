@@ -16,7 +16,8 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
             'provider-budget', 'codex-budget', 'zai-budget', 'usage-error', 'hub'}
 # OP's native task integration fixture loads these Pooler modules directly.
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
-                   'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors'}
+                   'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
+                   'native-admission', 'progressive-cap'}
 
 
 POOL = 'plugins/account-pool-balanced/'
@@ -42,7 +43,7 @@ POOL_UI = {'reset-credit-status.ts', 'src/account-policy.ts', 'src/balancer.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
            'src/native-management-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
-           'src/agy-wire.ts'}
+           'src/agy-wire.ts', 'src/progressive-cap.ts'}
 CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
 
 

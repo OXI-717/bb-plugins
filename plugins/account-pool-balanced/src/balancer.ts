@@ -1,6 +1,19 @@
 import { reserveHours, scheduleAllows } from "./account-policy.js";
 import type { Account, AccountPolicy } from "./contracts.js";
 import type { AccountQuota } from "./contracts.js";
+import {
+  CALENDAR_WEEK,
+  allowedUtilization,
+  clampFraction,
+  remainingShare,
+  remainingWorkMs,
+  workingMs,
+  type ProgressiveCap,
+  type QuotaWindow,
+  type WorkWeek,
+} from "./progressive-cap.js";
+
+export { CALENDAR_WEEK, type WorkWeek } from "./progressive-cap.js";
 
 const MINUTE_MS = 60 * 1_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -10,81 +23,11 @@ const SESSION_SOFT_CEILING = 0.8;
 const IN_FLIGHT_WEIGHT = 0.25;
 export const DEFAULT_RESERVE_CAP = { early: 0.15, late: 0.98 };
 
-export interface WorkWeek {
-  restDays: readonly number[];
-  offsetMinutes: number;
-}
-
-export const CALENDAR_WEEK: WorkWeek = { restDays: [], offsetMinutes: 0 };
-
-export interface QuotaWindow {
-  utilization: number;
-  resetAt: number | null;
-  lengthMs: number;
-}
-
-export interface ProgressiveCap {
-  early: number;
-  late: number;
-}
-
 interface PoolMembership extends Pick<Account, "weeklyBudget"> {
   policy?: AccountPolicy;
   role: "primary" | "reserve";
   cap: ProgressiveCap | null;
   drainOnce?: boolean;
-}
-
-function clampFraction(value: number): number {
-  return Math.min(1, Math.max(0, value));
-}
-
-function workingMs(from: number, to: number, week: WorkWeek): number {
-  if (to <= from) return 0;
-  if (week.restDays.length === 0) return to - from;
-  const offset = week.offsetMinutes * MINUTE_MS;
-  let total = 0;
-  let cursor = from;
-  while (cursor < to) {
-    const local = cursor + offset;
-    const end = Math.min(
-      Math.floor(local / DAY_MS) * DAY_MS + DAY_MS - offset,
-      to,
-    );
-    if (!week.restDays.includes(new Date(local).getUTCDay()))
-      total += end - cursor;
-    cursor = end;
-  }
-  return total;
-}
-
-function remainingWorkMs(
-  window: QuotaWindow,
-  now: number,
-  week: WorkWeek,
-): number | null {
-  if (window.resetAt === null) return null;
-  return workingMs(
-    Math.max(now, window.resetAt - window.lengthMs),
-    window.resetAt,
-    week,
-  );
-}
-
-function remainingShare(
-  window: QuotaWindow,
-  now: number,
-  week: WorkWeek,
-): number | null {
-  if (window.resetAt === null) return null;
-  const total = workingMs(
-    window.resetAt - window.lengthMs,
-    window.resetAt,
-    week,
-  );
-  if (total === 0)
-    return clampFraction((window.resetAt - now) / window.lengthMs);
-  return clampFraction((remainingWorkMs(window, now, week) ?? 0) / total);
 }
 
 function quotaWindows(quota: AccountQuota, now: number): QuotaWindow[] {
@@ -180,36 +123,6 @@ export function rankByBalance<
     }))
     .sort((left, right) => right.score - left.score || left.index - right.index)
     .map(({ candidate }) => candidate);
-}
-
-function allowedUtilization(
-  cap: ProgressiveCap,
-  weekly: QuotaWindow | null,
-  now: number,
-  week: WorkWeek,
-): number {
-  const share = weekly === null ? null : remainingShare(weekly, now, week);
-  if (share === null) return cap.early;
-  return cap.late - (cap.late - cap.early) * share;
-}
-
-/** The share a progressive cap allows in one window at this moment. It only grows until the reset. */
-export function windowAllowance(cap: ProgressiveCap, window: QuotaWindow, now: number, week: WorkWeek = CALENDAR_WEEK): number {
-  return allowedUtilization(cap, window, now, week);
-}
-
-/** When a window that has reached its cap falls below it again: as the cap grows, at the latest at the reset. */
-export function windowOpensAt(cap: ProgressiveCap, window: QuotaWindow & { resetAt: number }, now: number, week: WorkWeek = CALENDAR_WEEK): number {
-  const below = (at: number) => window.utilization < allowedUtilization(cap, window, at, week);
-  let closed = now;
-  let open = window.resetAt;
-  if (!below(open - 1)) return open;
-  while (open - closed > 1_000) {
-    const middle = Math.round((closed + open) / 2);
-    if (below(middle)) open = middle;
-    else closed = middle;
-  }
-  return open;
 }
 
 function effectiveCap(account: PoolMembership): ProgressiveCap | null {
