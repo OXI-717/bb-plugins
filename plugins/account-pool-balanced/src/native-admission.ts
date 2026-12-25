@@ -1,4 +1,4 @@
-import {CALENDAR_WEEK,windowAllowance,windowOpensAt,type ProgressiveCap,type WorkWeek} from './balancer.js';
+import {CALENDAR_WEEK,allowedUtilization,windowOpensAt,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {nativeQuotaMaxAgeMs,type NativeAccountAdmission,type NativeQuotaView,type NativeQuotaWindows} from './native-quota-wire.js';
 
 type Row=NativeQuotaView['rows'][number];
@@ -28,7 +28,7 @@ export interface NativeQuotaVerdict {
 export function assessNativeQuota(reading:NativeQuotaView|undefined,cap:ProgressiveCap|null,now:number,week:WorkWeek=CALENDAR_WEEK):NativeQuotaVerdict{
   const rows=(reading?.rows??[]).map(row=>{
     const window={utilization:(100-row.remainingPercent)/100+EXACT,resetAt:row.resetAt,lengthMs:LENGTH_MS[row.window]};
-    const current=row.resetAt>now,limit=cap&&current?windowAllowance(cap,window,now,week):null;
+    const current=row.resetAt>now,limit=cap&&current?allowedUtilization(cap,window,now,week):null;
     return {...row,used:(100-row.remainingPercent)/100,limit,spent:current&&row.remainingPercent<=0,
       closedUntil:cap&&limit!==null&&window.utilization>=limit?windowOpensAt(cap,window,now,week):null};
   });

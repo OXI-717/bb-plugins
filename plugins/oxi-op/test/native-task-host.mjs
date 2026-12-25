@@ -11,16 +11,12 @@ import hostEntry from '../dist/test/host.js';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export async function poolModules(){
  const temp=await mkdtemp(join(root,'dist','task-harness-'));
- const localSource=join(root,'../account-pool-balanced/src');
- // Follows the imports of the two entry modules, so a new Pooler module needs no change here.
- const names=new Set(['native-sessions','native-unlock-rpc']);
- for(const name of names){
+ for(const name of ['native-sessions','native-admission','progressive-cap','native-probe-wire','native-management-wire','native-accounts','native-quota-wire','native-unlock-rpc','contracts','project-policy','network-errors']){
+  const localSource=join(root,'../account-pool-balanced/src');
   const directory=['native-unlock-rpc','native-quota-wire'].includes(name)
     ? localSource : process.env.OXI_TEST_POOL_SOURCE??localSource;
   const source=await readFile(join(directory,name+'.ts'),'utf8');
-  const output=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-  for(const [,next] of output.matchAll(/from\s*['"]\.\/([\w-]+)\.js['"]/g))names.add(next);
-  await writeFile(join(temp,name+'.js'),output);
+  await writeFile(join(temp,name+'.js'),ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
  }
  return {...await import(pathToFileURL(join(temp,'native-sessions.js'))),...await import(pathToFileURL(join(temp,'native-unlock-rpc.js'))),cleanup:()=>rm(temp,{recursive:true})};
 }

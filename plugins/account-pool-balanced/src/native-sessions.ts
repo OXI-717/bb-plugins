@@ -13,7 +13,7 @@ import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,n
   type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {NativeAddAccountResult} from './native-egress-wire.js';
-import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './balancer.js';
+import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {assessNativeQuota} from './native-admission.js';
 import {nativeAccountCapSchema,type NativeAccountAdmission,type NativeQuotaView} from './native-quota-wire.js';
 
