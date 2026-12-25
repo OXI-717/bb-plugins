@@ -248,6 +248,12 @@ export const nativeRequestSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('release'),leaseId:z.string().uuid(),stopped:z.literal(true).optional(),completed:z.literal(true).optional()}).strict()
     .refine(value=>(value.stopped===true)!==(value.completed===true)),
 ]);
+/** The common calls take any integer. The saved registry does not, and one it cannot read stops the next start. */
+function nativePriority(value:number){
+  const parsed=nativeAccountRoutingSchema.shape.priority.safeParse(value);
+  if(!parsed.success)throw new Error('Приоритет аккаунта Antigravity — целое число от -10000 до 10000.');
+  return parsed.data;
+}
 export class NativeSessionError extends Error {constructor(readonly status:number,readonly code:string,readonly detail?:NativeRejectionDetail){super(code);}}
 
 /** Bounded queue view for admission diagnostics: fixed enum and integers only. */
@@ -1033,6 +1039,7 @@ export class NativeSessions {
    * `projects` decides; the older `projectIds` must hold one entry, or an earlier version could not read the registry. */
   async addAccount(label:string,hostId:string,anyProjectId:string,{email,priority=100}:{email?:string;priority?:number}={}):Promise<NativeAddAccountResult>{
     return this.serial<NativeAddAccountResult>(()=>{
+      const checked=nativePriority(priority);
       const same=(value?:string)=>value?.trim().toLowerCase()===label.trim().toLowerCase();
       if(summarizeNativeAccounts(this.state).accounts.some(a=>same(a.label)))return {state:'refused',code:'label-exists'};
       if(this.state.executors.length>=32)return {state:'refused',code:'executor-limit'};
@@ -1042,7 +1049,7 @@ export class NativeSessions {
       // The first stored routing entry switches the older selection rules off for every account, so
       // it is written only where such entries are in use already or there is nobody else to affect.
       if(Object.keys(this.state.accountRouting).length||this.state.executors.length===1)
-        this.state.accountRouting={...this.state.accountRouting,[accountId]:{role:'primary',priority}};
+        this.state.accountRouting={...this.state.accountRouting,[accountId]:{role:'primary',priority:checked}};
       if(email)this.patchSettings(accountId,{email});
       this.writePending=true;
       return {state:'added',accountId};
@@ -1183,7 +1190,7 @@ export class NativeSessions {
     if(account.enabled!==enabled)this.applyUpdate({accountId,machines:{enabled}});
   });}
   setRole(accountId:string,role:Account['role']){return this.change(accountId,()=>{this.applyUpdate({accountId,role});});}
-  setPriority(accountId:string,priority:number){return this.change(accountId,()=>{this.applyUpdate({accountId,priority});});}
+  setPriority(accountId:string,priority:number){return this.change(accountId,()=>{this.applyUpdate({accountId,priority:nativePriority(priority)});});}
   setCap(accountId:string,cap:Account['cap']){return this.change(accountId,()=>{this.applyUpdate({accountId,cap});});}
   setAutopilotAllowed(accountId:string,autopilotAllowed:boolean,expected:boolean){return this.change(accountId,account=>{
     if(account.autopilotAllowed!==expected)throw new NativeSessionError(409,'native-selection-changed');
