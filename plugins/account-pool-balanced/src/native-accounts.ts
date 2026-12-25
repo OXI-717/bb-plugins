@@ -58,8 +58,8 @@ export const nativeAccountSummarySchema = accountSummarySchema.extend({
   id: accountRefSchema,
   /** Unknown, not zero: see `unavailable`. */
   successfulRequests: z.null(),
-  /** Hours before the weekly reset when this reserve joins the primary accounts. Null: only when no primary one can work. */
-  drainHours: z.number().nullable(),
+  /** Hours before the weekly reset when this account, as a reserve, joins the primary ones: its own or the pool's. */
+  drainHours: z.number(),
   unavailable: z.array(nativeUnavailableSchema),
 });
 export type NativeAccountSummary = z.infer<typeof nativeAccountSummarySchema>;

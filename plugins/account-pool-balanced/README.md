@@ -381,11 +381,12 @@ gets one best-effort notification per observation with newly crossed levels.
 Already recorded events remain deduplicated if shutdown or account disablement
 interrupts push delivery. These events are only notifications. They never decide where or whether a session starts.
 
-Whether an account can start a session follows from its last measurement and its optional
-spending cap, set with `bb pool account cap <account-id> <early> <late>`. At the cap only
+Whether an account can start a session follows from its last measurement and its
+limits, the same as for Claude and Codex: a cap set with `bb pool account cap <account-id> <early> <late>`, a weekly
+rule, personal limits and a schedule. At a limit only
 priority threads start; an exhausted window is closed for everyone. A new chat then goes
-to another permitted account, and a chat that has begun waits for its own one. A reserve account is used only when the primary ones cannot work, and a cap of `0 0`
-closes it to ordinary chats. See
+to another permitted account, and a chat that has begun waits for its own one. A reserve account is used when the primary ones cannot work and shortly before its weekly reset, within the common reserve cap of
+15% to 98%. A cap of `0 0` closes it to ordinary chats. See
 [Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 
 The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.

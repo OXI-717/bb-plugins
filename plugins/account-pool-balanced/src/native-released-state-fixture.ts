@@ -1,5 +1,6 @@
-/** What 0.4.166 itself stored for three synthetic accounts: a cap with project roles, 24 sessions with a reserve
- * for one priority thread, and a personal reserve closed for everyone else. One chat has begun on the first. */
+/** What 0.4.167 itself stored for four synthetic accounts: a cap with project roles, 24 sessions with a reserve
+ * for one priority thread, a personal reserve closed for everyone else, and a reserve without a cap of its own.
+ * One chat has begun on the first. */
 export const RELEASED_STATE:Record<string,unknown>={
  "native-agy-sessions-v1": {
   "managed": true,
@@ -58,6 +59,20 @@ export const RELEASED_STATE:Record<string,unknown>={
     ],
     "autopilotAllowed": true,
     "enabled": true
+   },
+   {
+    "id": "executor-four",
+    "accountId": "account-four",
+    "hostId": "host-one",
+    "callerIds": [
+     "host-one"
+    ],
+    "catalogCallerIds": [],
+    "projectIds": [
+     "project-one"
+    ],
+    "autopilotAllowed": true,
+    "enabled": true
    }
   ],
   "leases": [],
@@ -101,6 +116,10 @@ export const RELEASED_STATE:Record<string,unknown>={
    "account-three": {
     "role": "reserve",
     "priority": 3
+   },
+   "account-four": {
+    "role": "reserve",
+    "priority": 4
    }
   },
   "accountConcurrency": {

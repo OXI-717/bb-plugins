@@ -3,7 +3,7 @@ import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProces
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type Account, type AccountPolicy, type AccountProjects, type WeeklyBudgetChange, type WeeklyRule} from './contracts.js';
+import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type Account, type AccountPolicy, type AccountProjects, type WeeklyBudgetChange} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {drainsAllProjects,projectRole,projectTier} from './project-policy.js';
@@ -16,9 +16,10 @@ import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,n
 import type {NativeAddAccountResult} from './native-egress-wire.js';
 import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {assessNativeQuota} from './native-admission.js';
-import {drainOpensAt} from './balancer.js';
+import {DEFAULT_RESERVE_CAP,drainOpensAt} from './balancer.js';
+import {reserveHours} from './account-policy.js';
 import {changeWeeklyBudget} from './weekly-budget.js';
-import {nativeAccountQuota,nativeDrainHours,nativeSettingsRecordSchema,nativeSummary,nativeUsageRecordSchema,nativeWeeklyBudget,NATIVE_SETTINGS_KEY,NATIVE_USAGE_KEY,
+import {nativeAccountQuota,nativeSettingsRecordSchema,nativeSummary,NO_POOL_RULES,nativeUsageRecordSchema,nativeWeeklyBudget,NATIVE_SETTINGS_KEY,NATIVE_USAGE_KEY,
   type NativeSettings,type NativeUsage} from './native-settings.js';
 import {nativeAccountCapSchema,type NativeAccountAdmission,type NativeQuotaView} from './native-quota-wire.js';
 
@@ -302,6 +303,8 @@ export class NativeSessions {
   private plans=new Map<string,{threadId:string;executorId:string;accountId:string;until:number}>();
   private refusals=new Map<string,NonNullable<NativeThreadAccount['refused']>&{accountId:string}>();
   private longTerms=new Set<string>();
+  /** Chats that asked for a start lately, and the account that has their history. */
+  private begunOn=new Map<string,string>();
   /** Leases whose launcher can stop on `stopIfIdle`, as of its last poll. */
   private stoppable=new Set<string>();
   /** Idle leases chosen to make room. `asked`: the launcher has been told. */
@@ -473,7 +476,7 @@ export class NativeSessions {
       return {currentAccountId:home?.accountId??null,accounts:[...new Set(permitted.map(e=>e.accountId))].map(accountId=>{
         const executor=permitted.find(e=>e.accountId===accountId)!,{label,role}=this.routing(executor) as {label?:string;role:'primary'|'reserve'};
         const name=label??executor.label;
-        return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor)};
+        return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor,scope.projectId)};
       })};
     });
   }
@@ -812,13 +815,17 @@ export class NativeSessions {
   }
   private quotaReading:(accountId:string)=>NativeQuotaView|undefined=()=>undefined;
   private workWeek:(now:number)=>WorkWeek=()=>CALENDAR_WEEK;
-  private weeklyRule:()=>WeeklyRule|undefined=()=>undefined;
-  /** `rule`: the common weekly rule for Antigravity accounts. */
-  setQuotaSource(reading:(accountId:string)=>NativeQuotaView|undefined,week:(now:number)=>WorkWeek=()=>CALENDAR_WEEK,rule:()=>WeeklyRule|undefined=()=>undefined){
-    this.quotaReading=reading;this.workWeek=week;this.weeklyRule=rule;}
-  private quotaVerdict(accountId:string){
+  private poolRules:()=>NativePoolRules=()=>NO_POOL_RULES;
+  setQuotaSource(reading:(accountId:string)=>NativeQuotaView|undefined,week:(now:number)=>WorkWeek=()=>CALENDAR_WEEK,pool:()=>NativePoolRules=()=>NO_POOL_RULES){
+    this.quotaReading=reading;this.workWeek=week;this.poolRules=pool;}
+  /** The account as such, or for one chat: `projectId` decides whether it is a reserve there, as for other
+   * providers. The pool's own reserve cap is about new chats. Other providers move a begun one to the next
+   * account; here its history is on this one, so it goes on until the quota or a limit of the owner ends it. */
+  private quotaVerdict(accountId:string,chat?:{projectId:string|null;begun:boolean}){
     const now=this.now(),settings=this.settings.get(accountId)??{},cap=this.caps.get(accountId)??null;
-    return assessNativeQuota(this.quotaReading(accountId),{cap,policy:settings.policy,weeklyBudget:nativeWeeklyBudget(settings,cap,this.weeklyRule()),
+    const executor=this.state.executors.find(e=>e.accountId===accountId);
+    const reserve=!chat?.begun&&executor!==undefined&&projectRole({projects:executor.projects,role:this.routing(executor).role},chat?.projectId??null)==='reserve';
+    return assessNativeQuota(this.quotaReading(accountId),{cap,reserveCap:reserve?DEFAULT_RESERVE_CAP:null,policy:settings.policy,weeklyBudget:nativeWeeklyBudget(settings,cap,this.poolRules().weeklyRule),
       drain:settings.drain!==undefined},now,this.workWeek(now));
   }
   /** "Until used up" ends with the quota, like for other providers. Called after each measurement. */
@@ -832,10 +839,21 @@ export class NativeSessions {
    * a process that already runs is not a start. */
   private quotaRefusal(lease:Pick<Lease,'kind'|'executor'|'caller'|'taskProcess'>){
     if(lease.kind!=='task'||this.isResting(lease))return null;
-    const verdict=this.quotaVerdict(lease.executor.accountId);
+    const verdict=this.quotaVerdict(lease.executor.accountId,this.chat(lease.caller,lease.executor.accountId));
     if(verdict.state==='schedule')return {reason:'schedule' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt};
     if(verdict.state==='exhausted')return {reason:'exhausted' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt};
     return verdict.state==='reserve-only'&&!this.isPriority(lease)?{reason:'reserve-only' as const,opensAt:verdict.opensAt}:null;
+  }
+  private chat({threadId,projectId}:NativeCaller,accountId:string){
+    return {projectId,begun:threadId!==undefined&&this.begunOn.get(threadId)===accountId};
+  }
+  /** The home of a chat is read from the store; its quota is judged where nothing can be read. */
+  private noteHome({threadId}:NativeCaller,home:ThreadHome|undefined){
+    if(threadId===undefined)return;
+    this.begunOn.delete(threadId);
+    if(!home)return;
+    if(this.begunOn.size>=4*MAX_LEASES)this.begunOn.delete(this.begunOn.keys().next().value!);
+    this.begunOn.set(threadId,home.accountId);
   }
   private isResting({caller,executor,taskProcess}:Pick<Lease,'executor'|'caller'|'taskProcess'>){
     const entry=caller.threadId===undefined?undefined:this.resting.get(caller.threadId);
@@ -878,8 +896,8 @@ export class NativeSessions {
     return active+lane.filter(l=>l.state==='queued').length+planned<capacity;
   }
   /** One answer for an ordinary session, for the owner and the interface. */
-  private accountAdmission(executor:Executor):NativeAccountAdmission{
-    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId);
+  private accountAdmission(executor:Executor,projectId:string|null=null):NativeAccountAdmission{
+    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId,{projectId,begun:false});
     if(state==='exhausted'||state==='reserve-only'||state==='schedule')return {state,opensAt,closedBy};
     // An unconfirmed stop holds the whole account and counts as a full one.
     if(!this.hasRoom(executor,{hostId:executor.hostId,projectId:null},false))return {state:'slots-full',opensAt:null,closedBy:null};
@@ -890,7 +908,7 @@ export class NativeSessions {
   private choose(all:Executor[],caller:NativeCaller):Executor|undefined{
     const {projectId}=caller;
     const judged=all.map(executor=>{
-      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId);
+      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId,this.chat(caller,executor.accountId));
       const priority=this.isPriority({kind:'task',executor,caller});
       const closed=state==='exhausted'||state==='schedule'||(state==='reserve-only'&&!priority);
       return {executor,known,nearlySpent,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
@@ -923,9 +941,9 @@ export class NativeSessions {
   }
   private tier(executor:Executor,projectId:string|null){
     const {accountId}=executor,tier=projectTier({...executor,...this.routing(executor),...this.draining(accountId)},projectId)??Infinity;
-    // A reserve joins the primary accounts some hours before its weekly reset, if the owner set such hours for it.
-    const hours=tier===2||tier===5?nativeDrainHours(this.settings.get(accountId)?.policy):null;
-    if(hours===null)return tier;
+    if(tier!==2&&tier!==5)return tier;
+    // Some hours before its weekly reset a reserve joins the primary accounts, so that the rest is not lost.
+    const hours=reserveHours({policy:this.settings.get(accountId)?.policy},this.poolRules().reserveDrainHours);
     const now=this.now(),opens=drainOpensAt(nativeAccountQuota(accountId,this.quotaVerdict(accountId).windows),now,hours*3_600_000,this.workWeek(now));
     return opens!==null&&opens<=now?tier-1:tier;
   }
@@ -1124,7 +1142,10 @@ export class NativeSessions {
       ...(policy?{policy}:{}),...(weeklyBudget?{weeklyBudget}:{}),...(drainAllProjects?{drainAllProjects}:{})};
   }
   account(accountId:string){return this.serial(()=>this.registered(accountId)?this.asAccount(accountId):null);}
-  setEnabled(accountId:string,enabled:boolean){return this.change(accountId,()=>{this.applyUpdate({accountId,machines:{enabled}});});}
+  /** An account that is on already stays as it is: a machine that the owner switched off on its own is not switched on. */
+  setEnabled(accountId:string,enabled:boolean){return this.change(accountId,account=>{
+    if(account.enabled!==enabled)this.applyUpdate({accountId,machines:{enabled}});
+  });}
   setRole(accountId:string,role:Account['role']){return this.change(accountId,()=>{this.applyUpdate({accountId,role});});}
   setPriority(accountId:string,priority:number){return this.change(accountId,()=>{this.applyUpdate({accountId,priority});});}
   setCap(accountId:string,cap:Account['cap']){return this.change(accountId,()=>{this.applyUpdate({accountId,cap});});}
@@ -1265,7 +1286,7 @@ export class NativeSessions {
     },()=>now);
     const accounts=view.accounts.map(account=>{
       const row={...account,...this.budgetView(account.accountId)},{accountId}=account;
-      return {...row,summary:nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),rule:this.weeklyRule(),
+      return {...row,summary:nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
         proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})};
     });
     return {...view,accounts,selectionRevision:this.selectionRevision()};
@@ -1785,7 +1806,11 @@ export class NativeSessions {
     budget?.check();
     return this.serial<NativeReply>(async()=>{
     // Once more inside the lane: the owner can move the chat while the checks above wait.
-    if(startsOn!==undefined&&!begun())this.assertNotMoved(await this.threadHome(caller),startsOn);
+    if(startsOn!==undefined&&!begun()){
+      const home=await this.threadHome(caller);
+      this.assertNotMoved(home,startsOn);
+      this.noteHome(caller,home);
+    }
     if(input.action==='release'){
       if(!this.state.leases.some(l=>l.id===input.leaseId)){
         // The lease is gone. Its owner, and nobody else, gets the same
