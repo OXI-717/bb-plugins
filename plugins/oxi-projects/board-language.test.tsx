@@ -125,6 +125,8 @@ describe('English answers', () => {
   it.each(answers)('has its own Russian text: %s', (key, text) => {
     const own = filled(copy.ru.answers[key], index => `value-${index}`), source = filled(text, index => `value-${index}`);
     expect(own).toMatch(russian);
+    // No value of the message is lost.
+    if (typeof text === 'function') for (let index = 0; index < text.length; index++) expect(own).toContain(`value-${index}`);
     expect(serverText(copy.ru, source)).toBe(own);
     expect(serverText(copy.en, source)).toBe(source);
   });
