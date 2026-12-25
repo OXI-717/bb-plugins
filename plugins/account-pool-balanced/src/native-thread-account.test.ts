@@ -30,7 +30,8 @@ describe('the account of one managed thread',()=>{
     f.clock(2000);
     const own=await f.acquire();
     expect(await read()).toEqual({phase:'queued',since:2000,waitReason:'account-capacity',
-      account:{label:'Example Google',role:'primary',used:1,capacity:1}});
+      account:{label:'Example Google',role:'primary',used:1,capacity:1,
+        quotaWindows:{fiveHour:null,weekly:null},admission:{state:'slots-full',opensAt:null,closedBy:null}}});
     await f.release(blocker.leaseId!,'thread-two');
     f.clock(3000);
     await f.native.request(scope,{action:'poll',leaseId:own.leaseId!});
@@ -102,7 +103,14 @@ describe('thread.account for Antigravity',()=>{
       expect(active).toMatchObject({...none,native:{phase:'active',account:{label:'Example Google',role:'primary',used:1,capacity:1,quotaStatus:{observedAt:null}}}});
       for(const secret of [lease.token,lease.leaseId,EXECUTOR.id,EXECUTOR.accountId,'project-one','host-one'])expect(JSON.stringify(active)).not.toContain(secret);
       for(const threadId of ['thread-two','thread-foreign','thread-remote'])expect(await read(threadId)).toEqual(none);
-      expect(await pool.client('thread.accountChoices',{threadId:'thread-one'})).toMatchObject({available:false});
+      const choices=await pool.client('thread.accountChoices',{threadId:'thread-one'});
+      expect(choices).toMatchObject({available:false,accounts:[],native:{currentAccountId:EXECUTOR.accountId,
+        accounts:[{accountId:EXECUTOR.accountId,label:'Example Google',role:'primary',admission:{state:'slots-full'}}]}});
+      const move={threadId:'thread-one',accountId:EXECUTOR.accountId,expectedAccountId:EXECUTOR.accountId};
+      // The loss of the history has to be accepted in the request itself.
+      await expect(pool.client('native.moveThread',move)).rejects.toThrow();
+      await expect(pool.client('native.moveThread',{...move,historyLoss:'accepted',accountId:'account-unknown'})).rejects.toThrow('native-executor-denied');
+      expect(await pool.client('native.moveThread',{...move,historyLoss:'accepted'})).toMatchObject({currentAccountId:EXECUTOR.accountId});
       await pool.client('bypass.set',{threadId:'thread-one',bypassed:true});
       expect(await read()).toEqual({...none,state:'bypassed'});
       await pool.client('bypass.set',{threadId:'thread-one',bypassed:false});

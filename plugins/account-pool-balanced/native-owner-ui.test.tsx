@@ -44,10 +44,16 @@ describe('releasing one uncertain lease from the settings page', () => {
     const other = await pool.admit({hostId: 'host-two', projectId: 'project-one', threadId: 'thread-two'}, 'executor-two');
     pool.advance(NATIVE_LEASE_MS + NATIVE_OWNER_QUIET_MS);
     const slot = page();
+    for (const name of ['Example Google', 'Second Google']) {
+      fireEvent.click(await slot.findByRole('button', {name: `Открыть ${name}`}));
+      await slot.findByRole('button', {name: /^Освободить без подтверждения остановки: /});
+    }
+    fireEvent.click(slot.getByRole('button', {name: 'Открыть Example Google'}));
     const openers = await slot.findAllByRole('button', {name: /^Освободить без подтверждения остановки: /});
-    expect(openers).toHaveLength(2);
+    // The card offers only the places of its own account.
+    expect(openers).toHaveLength(1);
     // The ordinary host check stays where it was.
-    expect(slot.getAllByRole('button', {name: 'Проверить процесс и освободить'})).toHaveLength(2);
+    expect(slot.getAllByRole('button', {name: 'Проверить процесс и освободить'})).toHaveLength(1);
     expect(slot.queryByText(/attest-stopped/)).toBeNull();
     fireEvent.click(slot.getByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'}));
     const dialog = within(await slot.findByRole('dialog'));
@@ -57,20 +63,21 @@ describe('releasing one uncertain lease from the settings page', () => {
     expect(dialog.getByText('One (host-one)')).toBeTruthy();
     expect(dialog.getByText('One (host-one) · проект project-one · тред thread-one')).toBeTruthy();
     expect(dialog.getByText('1 мин')).toBeTruthy();
-    expect(dialog.getByText('у допуска нет проверяемой привязки к процессу')).toBeTruthy();
+    expect(dialog.getByText('у сеанса нет проверяемой привязки к процессу')).toBeTruthy();
     expect(dialog.getByText('У пула нет доказательства, что процесс остановлен.')).toBeTruthy();
     // Opening the dialog releases nothing.
     expect(calls(slot, 'native.releaseUncertain')).toEqual([]);
     expect((await snapshot()).leases).toHaveLength(2);
-    fireEvent.click(dialog.getByRole('button', {name: 'Освободить этот допуск'}));
-    await slot.findByText('Допуск освобождён по вашему подтверждению, без доказательства остановки. Действие записано в журнал пула.');
+    fireEvent.click(dialog.getByRole('button', {name: 'Освободить это место'}));
+    await slot.findByText('Место освобождено по вашему подтверждению, без доказательства остановки. Действие записано в журнал пула.');
     expect(slot.queryByRole('dialog')).toBeNull();
     expect(calls(slot, 'native.releaseUncertain')).toHaveLength(1);
     const after = await snapshot();
     expect(after.leases.map(item => item.id)).toEqual([other.leaseId]);
     expect(after.managementAudit).toMatchObject([{action: 'lease-emergency-release', leaseId: lease.leaseId, origin: 'bb-client', reason: 'no-binding'}]);
     await waitFor(() => expect(slot.queryByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'})).toBeNull());
-    expect(slot.getByRole('button', {name: 'Освободить без подтверждения остановки: executor-two'})).toBeTruthy();
+    fireEvent.click(slot.getByRole('button', {name: 'Открыть Second Google'}));
+    expect(await slot.findByRole('button', {name: 'Освободить без подтверждения остановки: executor-two'})).toBeTruthy();
   });
 
   it('offers no confirmation for a session that is still in contact and leaves it alone', async () => {
@@ -79,10 +86,11 @@ describe('releasing one uncertain lease from the settings page', () => {
     pool.advance(NATIVE_LEASE_MS);
     expect((await lease.poll()).status).toBe(409);
     const slot = page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'}));
     const dialog = within(await slot.findByRole('dialog'));
-    await dialog.findByText(/Освободить этот допуск сейчас нельзя: сеанс только что обращался к пулу по этому допуску\./);
-    expect(dialog.queryByRole('button', {name: 'Освободить этот допуск'})).toBeNull();
+    await dialog.findByText(/Освободить это место сейчас нельзя: сеанс только что обращался к пулу\./);
+    expect(dialog.queryByRole('button', {name: 'Освободить это место'})).toBeNull();
     fireEvent.click(dialog.getAllByRole('button', {name: 'Закрыть'}).at(-1)!);
     await waitFor(() => expect(slot.queryByRole('dialog')).toBeNull());
     expect(calls(slot, 'native.releaseUncertain')).toEqual([]);
@@ -94,14 +102,15 @@ describe('releasing one uncertain lease from the settings page', () => {
     const lease = await pool.admit();
     pool.advance(NATIVE_LEASE_MS + NATIVE_OWNER_QUIET_MS);
     const slot = page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'}));
     const dialog = within(await slot.findByRole('dialog'));
-    const confirm = await dialog.findByRole('button', {name: 'Освободить этот допуск'});
+    const confirm = await dialog.findByRole('button', {name: 'Освободить это место'});
     expect((await lease.poll()).status).toBe(409);
     fireEvent.click(confirm);
-    await dialog.findByText('Есть признак работающего процесса. Допуск сохранён. Признак: сеанс только что обращался к пулу по этому допуску.');
+    await dialog.findByText('Есть признак работающего процесса. Место остаётся занятым. Признак: сеанс только что обращался к пулу.');
     // The refreshed data withdraws the confirmation button.
-    await waitFor(() => expect(dialog.queryByRole('button', {name: 'Освободить этот допуск'})).toBeNull());
+    await waitFor(() => expect(dialog.queryByRole('button', {name: 'Освободить это место'})).toBeNull());
     expect((await snapshot()).leases).toMatchObject([{id: lease.leaseId, state: 'uncertain'}]);
     expect((await snapshot()).managementAudit).toBeUndefined();
   });
@@ -111,12 +120,13 @@ describe('releasing one uncertain lease from the settings page', () => {
     const lease = await pool.admit();
     pool.advance(NATIVE_LEASE_MS + NATIVE_OWNER_QUIET_MS);
     const slot = page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
     fireEvent.click(await slot.findByRole('button', {name: 'Освободить без подтверждения остановки: executor-one'}));
     const dialog = within(await slot.findByRole('dialog'));
-    const confirm = await dialog.findByRole('button', {name: 'Освободить этот допуск'});
+    const confirm = await dialog.findByRole('button', {name: 'Освободить это место'});
     expect((await pool.runCli(['native', 'attest-stopped', lease.leaseId, '--confirmed'])).exitCode).toBe(0);
     fireEvent.click(confirm);
-    await dialog.findByText('Этого допуска уже нет: он освобождён раньше. Ничего не изменено.');
+    await dialog.findByText('Это место уже свободно: его освободили раньше. Ничего не изменено.');
     expect((await snapshot()).managementAudit).toBeUndefined();
   });
 });
@@ -172,7 +182,7 @@ describe('editing who may start work on one executor', () => {
     expect(await target.pool.client('native.updateCallers', {accountId: 'subscription-one', executorId: 'executor-one',
       expectedRevision: current.revision, callerIds: ['host-one', 'host-four'], catalogCallerIds: ['host-one']})).toMatchObject({state: 'saved'});
     fireEvent.click(form.getByRole('button', {name: 'Сохранить списки'}));
-    await form.findByText('Настройки исполнителя изменились в другой сессии. Ничего не сохранено. Загрузите актуальные списки и повторите правку.');
+    await form.findByText('Настройки машины изменились в другой сессии. Ничего не сохранено. Загрузите актуальные списки и повторите правку.');
     expect((await target.snapshot()).executors[0]!.callerIds).toEqual(['host-one', 'host-four']);
     fireEvent.click(form.getByRole('button', {name: 'Загрузить актуальные списки'}));
     const reloaded = await form.findByRole('list', {name: 'Запуск задач'});
@@ -195,7 +205,7 @@ describe('editing who may start work on one executor', () => {
     const target = await open();
     await target.pool.admit();
     const {slot, form} = await editor(target);
-    await form.findByText('У исполнителя есть сеансы: активных 1, в очереди 0, без подтверждения остановки 0. Списки можно изменить, когда они завершатся.');
+    await form.findByText('На этой машине есть сеансы: активных 1, в очереди 0, без подтверждения остановки 0. Списки можно изменить, когда они завершатся.');
     expect((form.getByRole('group', {name: 'Запуск задач'}) as HTMLFieldSetElement).disabled).toBe(true);
     expect((form.getByRole('button', {name: 'Сохранить списки'}) as HTMLButtonElement).disabled).toBe(true);
     expect(calls(slot, 'native.updateCallers')).toEqual([]);
@@ -339,7 +349,7 @@ describe('keeping sessions free for priority threads', () => {
     await form.findByText(/^Сохранено\. Держим свободными: 6, остальным доступно 18 из 24\./);
     // The capacity cannot be lowered into the reserve, and the page says what to do first.
     fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '6'}});
-    await slot.findByText('Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.');
+    await within(slot.getByRole('region', {name: 'Example Google'})).findByText('Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.');
     expect((await target.pool.client('native.accounts', null) as {accounts: Array<{maxConcurrentSessions: number}>}).accounts[0]!.maxConcurrentSessions).toBe(24);
   });
 
@@ -568,15 +578,16 @@ describe('adding a Google account and choosing its exit', () => {
     await configure(1);
     const slot = page();
     const google = within((await slot.findByText('Example Google')).closest('[id="pool-provider-agy"]') as HTMLElement);
-    fireEvent.click(google.getByRole('button', {name: 'Добавить аккаунт'}));
+    fireEvent.pointerDown(google.getByRole('button', {name: 'Добавить аккаунт'}));
+    fireEvent.click(await slot.findByText('Добавить без входа…'));
     const dialog = within(await slot.findByRole('dialog'));
-    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя аккаунта Google'}), {target: {value: 'Example Google'}});
-    fireEvent.click(dialog.getByRole('button', {name: 'Добавить'}));
+    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя нового аккаунта'}), {target: {value: 'Example Google'}});
+    fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
     await dialog.findByText('Аккаунт с таким именем уже есть.');
-    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя аккаунта Google'}), {target: {value: 'third@example.com'}});
+    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя нового аккаунта'}), {target: {value: 'third@example.com'}});
     // The button stays off until the refused request has fully ended.
-    await waitFor(() => expect(dialog.getByRole('button', {name: 'Добавить'}).hasAttribute('disabled')).toBe(false));
-    fireEvent.click(dialog.getByRole('button', {name: 'Добавить'}));
+    await waitFor(() => expect(dialog.getByRole('button', {name: 'Создать и настроить'}).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
     const picker = await slot.findByRole('combobox', {name: 'Выходной профиль Google'});
     expect(slot.queryByRole('dialog')).toBeNull();
     const added = (await snapshot()).executors.at(-1);
@@ -590,7 +601,7 @@ describe('adding a Google account and choosing its exit', () => {
     expect(slot.queryByRole('button', {name: 'Применить актуальную конфигурацию'})).toBeNull();
     // A newer version of the assigned exit is applied with one button, as for other accounts.
     await configure(2);
-    const label = 'Настроить приоритет: third@example.com';
+    const label = 'Открыть third@example.com';
     fireEvent.click(slot.getByRole('button', {name: label}));
     fireEvent.click(await slot.findByRole('button', {name: label}));
     fireEvent.click(await slot.findByRole('button', {name: 'Применить актуальную конфигурацию'}));
@@ -601,7 +612,7 @@ describe('adding a Google account and choosing its exit', () => {
   it('explains why an account on another machine has no exit choice', async () => {
     const {page} = await open();
     const slot = page();
-    fireEvent.click(await slot.findByRole('button', {name: 'Настроить приоритет: Second Google'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Second Google'}));
     await slot.findByText('Выбор узла работает для аккаунтов, которые запускаются на сервере пула.');
     expect(slot.getByRole('combobox', {name: 'Выходной профиль Google'}).hasAttribute('disabled')).toBe(true);
   });

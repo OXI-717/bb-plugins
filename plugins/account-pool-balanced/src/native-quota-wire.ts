@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {accountCapSchema} from './contracts.js';
 
 export const nativeQuotaMaxAgeMs = 5 * 60_000;
 
@@ -30,3 +31,51 @@ export const nativeQuotaStatusSchema = z.object({
   error: z.union([nativeQuotaErrorSchema, z.literal('storage-unavailable')]).nullable(),
 }).strict();
 export type NativeQuotaError = z.infer<typeof nativeQuotaErrorSchema>;
+
+/** One quota window as the other providers report it: the share used, not the rest. */
+export const nativeQuotaWindowSchema = z.object({
+  /** Google measures several model groups. This is the one closest to closing the window. */
+  utilization: z.number().min(0).max(1),
+  resetAt: nativeQuotaRowSchema.shape.resetAt,
+  observedAt: nativeQuotaViewSchema.shape.observedAt,
+  /** The measurement is too old, or the window has been reset since. */
+  stale: z.boolean(),
+  /** Share that ordinary sessions may use now; null while the account has no cap. */
+  limit: z.number().min(0).max(1).nullable(),
+  /** The model group the numbers above belong to. */
+  group: nativeQuotaRowSchema.shape.group.optional(),
+  /** Every model group in this window. `closed`: this one holds new sessions back now. */
+  groups: z.array(z.object({
+    group: nativeQuotaRowSchema.shape.group,
+    utilization: z.number().min(0).max(1),
+    resetAt: nativeQuotaRowSchema.shape.resetAt,
+    closed: z.boolean(),
+    /** The share allowed to this group now. It differs from `limit` above when the groups reset at different times. */
+    limit: z.number().min(0).max(1).nullable().optional(),
+  }).strict()).max(128).optional(),
+}).strict();
+/** Null for a window that was never measured. */
+export const nativeQuotaWindowsSchema = z.object({
+  fiveHour: nativeQuotaWindowSchema.nullable(),
+  weekly: nativeQuotaWindowSchema.nullable(),
+}).strict();
+export type NativeQuotaWindows = z.infer<typeof nativeQuotaWindowsSchema>;
+
+/** May the account start an ordinary session now? One answer; clients show it and calculate nothing.
+ * `reserve-only`: the cap is reached, only its priority threads start. Without a time the cap is zero: always so.
+ * `exhausted`: no quota is left for anyone.
+ * `slots-full`: quota is there, but no slot is free.
+ * `quota-unknown`: sessions start, although no other account with fresh quota was available. */
+export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'quota-unknown', 'slots-full']);
+export const nativeAccountAdmissionSchema = z.object({
+  state: nativeAdmissionStateSchema,
+  /** When ordinary sessions can start again by the clock; null if they can now or if no time is known. */
+  opensAt: z.number().int().positive().nullable(),
+  /** The model group and window that keep the account closed until then; null if none does. */
+  closedBy: z.object({group: nativeQuotaRowSchema.shape.group, window: nativeQuotaRowSchema.shape.window}).strict().nullable().optional(),
+}).strict();
+export type NativeAdmissionState = z.infer<typeof nativeAdmissionStateSchema>;
+export type NativeAccountAdmission = z.infer<typeof nativeAccountAdmissionSchema>;
+
+/** The spending cap, the same record as for other providers. Null: no cap. */
+export const nativeAccountCapSchema = accountCapSchema;
