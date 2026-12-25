@@ -1,6 +1,6 @@
 import {scheduleAllows} from './account-policy.js';
 import type {Account,AccountPolicy} from './contracts.js';
-import {scheduleOpensAt} from './native-settings.js';
+import {overrideHolds,scheduleOpensAt} from './native-settings.js';
 import {CALENDAR_WEEK,allowedUtilization,windowOpensAt,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {nativeQuotaMaxAgeMs,type NativeAccountAdmission,type NativeQuotaView,type NativeQuotaWindows} from './native-quota-wire.js';
 import {currentWeeklyBudget} from './weekly-budget.js';
@@ -12,8 +12,6 @@ const LENGTH_MS:Record<Row['window'],number>={fiveHour:5*HOUR_MS,weekly:7*24*HOU
 const EXACT=1e-9;
 /** Used share from which an old measurement no longer speaks for the account. */
 const NEARLY_SPENT=.9;
-/** The client tells the time left, so the same reset moves a little between two measurements. */
-const SAME_RESET_MS=10*60_000;
 
 /** The limits of one account. Without any of them only an exhausted window closes it. */
 export interface NativeLimits {
@@ -58,7 +56,7 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:Nativ
   const drain=limits.drain===true,policy=limits.policy?.enabled&&!drain?limits.policy:undefined;
   const budget=drain?undefined:limits.weeklyBudget,cap=drain||budget?null:limits.cap??null,reserveCap=drain||budget||cap?null:limits.reserveCap??null;
   const fiveHourKeep=kept(policy?.fiveHourKeep),weeklyKeep=budget?null:kept(policy?.weeklyKeep);
-  const overridden=!!budget?.override&&(reading?.rows??[]).some(row=>row.window==='weekly'&&Math.abs(row.resetAt-budget.override!.resetAt)<=SAME_RESET_MS);
+  const overridden=overrideHolds(budget,(reading?.rows??[]).filter(row=>row.window==='weekly'));
   const rows=(reading?.rows??[]).map(row=>{
     const used=(100-row.remainingPercent)/100,window={utilization:used+EXACT,resetAt:row.resetAt,lengthMs:LENGTH_MS[row.window]};
     const current=row.resetAt>now,bounds:{limit:number;until:()=>number}[]=[];

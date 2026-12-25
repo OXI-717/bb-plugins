@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.49
+
+- The panel opens in the language of the browser: Russian for a Russian browser and English for any other. A choice made with the RU/EN switch goes first and is remembered, and a choice saved by an earlier version is kept. The choice is stored under one key that other OXI plugins will share. Admission, host and server behaviour is unchanged (#590).
+
 ## 0.1.48
 
 - The GitHub link of the panel is now a quiet line in the description under the title, in the style of BB's own Source block, and no longer a footer. The plugin page in BB has a short overview, its own shield icon instead of a name BB does not know, and no screenshots; installation and companion plugins are described in the README. Admission, host and server behaviour is unchanged.

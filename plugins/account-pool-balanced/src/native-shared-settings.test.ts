@@ -102,6 +102,8 @@ describe('the weekly rule',()=>{
     // The client tells the time left, so the same reset moves a little.
     target.use('one',10,50,START+80*HOUR+60_000);
     expect(await target.launch('thread-2')).toMatchObject({status:200});
+    // What is shown is what is enforced, and the stored rule is not touched.
+    expect(await target.summary()).toMatchObject({weeklySpending:{mode:'override',ceiling:.7},weeklyBudget:{override:{ceiling:70,resetAt:START+80*HOUR}}});
     await expect(target.sessions.setWeeklyBudget({accountId:'account-one',expected,change:{kind:'clear-override'}})).rejects.toThrow('Недельное правило изменилось');
     await target.sessions.setWeeklyBudget({accountId:'account-one',expected:(await target.summary()).weeklyBudget!,change:{kind:'clear-override'}});
     expect(await target.launch('thread-3')).toMatchObject({status:409});
@@ -334,6 +336,23 @@ describe('a reserve account without a cap of its own',()=>{
     target.common(undefined);
     await target.sessions.setDrainOnce('account-two',true);
     expect((await target.account('two')).admission).toMatchObject({state:'open'});
+  });
+
+  it('is one where the machine that runs the chat has it as a reserve for the project',async()=>{
+    const target=await fixture();
+    const on=(role:'primary'|'reserve')=>({onlySelected:false,rules:[{projectId:'project-one',role}]});
+    await target.sessions.configure(executor('one',{projects:on('primary')}));
+    await target.sessions.configure(executor('one',{id:'executor-other',hostId:'host-two',callerIds:['host-two'],projects:on('reserve')}));
+    target.use('one',10,80);
+    const start=async(hostId:string,threadId:string)=>{
+      const caller={hostId,projectId:'project-one',threadId},executorId=await target.sessions.executorFor(caller);
+      return {executorId,...await target.send(caller,{action:'acquire',executorId,sessionId:randomUUID()})};
+    };
+    expect(await start('host-two','thread-1')).toMatchObject({executorId:'executor-other',status:409,error:'native-quota-reserved'});
+    expect((await target.sessions.threadAccount({hostId:'host-two',projectId:'project-one',threadId:'thread-1'}))?.view.refused).toMatchObject({reason:'reserve-only'});
+    expect(await start('host-one','thread-2')).toMatchObject({executorId:'executor-one',status:200});
+    target.use('one',10,50);
+    expect(await start('host-two','thread-3')).toMatchObject({executorId:'executor-other',status:200});
   });
 
   it('lets priority threads use what it keeps',async()=>{

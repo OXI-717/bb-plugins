@@ -130,6 +130,15 @@ describe('the common commands',()=>{
     expect(await target.summary(added.id)).toMatchObject({priority:50});
   });
 
+  it('clear the address of an account that is named after it',async()=>{
+    const target=await pool(),email='new@example.com';
+    const {id}=await target.client('account.add',{provider:'agy',source:{kind:'draft',email},label:null,priority:50}) as Account;
+    expect(await target.client('account.setEmail',{accountId:id,email:null,expectedEmail:email})).toMatchObject({account:{label:email,email:null}});
+    expect(await target.summary(id)).toMatchObject({label:email,email:null});
+    expect(await target.host.bb.storage.kv.get('native-agy-settings-v1')).toMatchObject({accounts:{[id]:{email:null}}});
+    expect(await target.client('account.setEmail',{accountId:id,email:'other@example.com',expectedEmail:null})).toMatchObject({account:{email:'other@example.com'}});
+  });
+
   it('refuse a priority the saved registry cannot hold, so the next start still reads it',async()=>{
     const target=await pool(),{kv}=target.host.bb.storage,range=/-10000 до 10000/;
     await target.client('account.setPriority',{accountId:ID,priority:-10000});
