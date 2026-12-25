@@ -122,6 +122,25 @@ describe("Devin usage", () => {
     expect(String(error)).not.toContain("sensitive");
   });
 
+  it.each([
+    ["a Guard refusal", { reason: "guard-refused" }, new GuardRequiredError("devin")],
+    ["a Guard without an answer", { reason: "guard-unanswered" }, new GuardRequiredError("devin", true, "timeout")],
+    ["a missing VPN", { reason: "vpn-required" }, new VpnRequiredError("devin")],
+    ["a missing exit", { reason: "egress-unavailable" }, new EgressUnavailable("transport_missing")],
+  ] as const)("keeps %s that stops the answer after its headers", async (_name, failure, refusal) => {
+    let chunks = 0;
+    const f = fixture(() => new Response(new ReadableStream({
+      pull(controller) {
+        if (chunks++) controller.error(refusal);
+        else controller.enqueue(Uint8Array.from(both.slice(0, 8)));
+      },
+    }), { headers: proto }));
+    const error: unknown = await f.refresh().then(() => null, reason => reason);
+    expect(error).toBe(refusal);
+    expect(quotaFailure(error)).toEqual(failure);
+    expect(f.quota()).toMatchObject({ observedAt: null, limitWindows: [{ utilization: 1 }] });
+  });
+
   it("rejects an oversized declared length before decoding a valid body", async () => {
     const f = fixture(() => new Response(Uint8Array.from(both), {
       headers: { ...proto, "content-length": String(1024 * 1024 + 1) },

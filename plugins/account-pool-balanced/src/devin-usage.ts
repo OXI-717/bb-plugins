@@ -1,5 +1,5 @@
 import type { LimitWindow, QuotaFailure } from "./contracts.js";
-import { QuotaRequestError } from "./quota-failure.js";
+import { networkRefusal, QuotaRequestError } from "./quota-failure.js";
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_FIELDS = 4096;
@@ -32,7 +32,8 @@ export async function readDevinStatus(response: Response, signal: AbortSignal): 
     }
   } catch (error) {
     cancel();
-    if (error instanceof QuotaRequestError) throw error;
+    // The pool can also withdraw its permission after the headers arrived.
+    if (error instanceof QuotaRequestError || networkRefusal(error)) throw error;
     // The body broke off. Its error can include details of the connection.
     throw new QuotaRequestError("Devin quota request failed.", { reason: "network" });
   } finally {
