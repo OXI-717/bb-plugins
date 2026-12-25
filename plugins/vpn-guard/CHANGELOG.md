@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.50
+
+- A check of a direct machine whose caller left before the time was over no longer writes `VPN Guard late check`. Real late checks are still logged. No decision and no time limit changes (#600).
+
 ## 0.1.49
 
 - The panel opens in the language of the browser: Russian for a Russian browser and English for any other. A choice made with the RU/EN switch goes first and is remembered, and a choice saved by an earlier version is kept. The choice is stored under one key that other OXI plugins will share. Admission, host and server behaviour is unchanged (#590).

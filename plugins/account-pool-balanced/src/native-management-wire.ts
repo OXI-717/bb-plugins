@@ -158,8 +158,12 @@ export const nativeManagementAuditSchema=z.discriminatedUnion('action',[
     accountId:id,executorId:id,added:callerDiff,removed:callerDiff}).strict(),
   z.object({at:z.number(),action:z.literal('priority-reserve-update'),origin:z.enum(['bb-client','operator-cli']),
     accountId:id,reservedSlots:z.object({from:slotCount,to:slotCount}).strict(),added:threadList,removed:threadList}).strict(),
+  // `threadId` is the BB thread that ran the CLI, if there was one.
+  z.object({at:z.number(),action:z.literal('executor-enabled-update'),origin:z.enum(['bb-client','operator-cli']),
+    accountId:id,executorId:id,hostId:id,enabled:z.object({from:z.boolean(),to:z.boolean()}).strict(),threadId:id.optional()}).strict(),
 ]);
 export type NativeManagementAudit=z.infer<typeof nativeManagementAuditSchema>;
+export interface NativeManagementActor {origin:'bb-client'|'operator-cli';threadId?:string;}
 
 /** Added and removed entries of one list, in the order they are shown. */
 export function diffCallers(before:readonly string[],after:readonly string[]){

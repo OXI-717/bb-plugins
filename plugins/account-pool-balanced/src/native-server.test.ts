@@ -5,6 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {it,expect,vi} from 'vitest';
 import {nativeAccountsSchema} from './native-accounts.js';
+import {nativeQuotaTargetSchema} from './native-quota-wire.js';
 import {createAccountPoolPlugin} from './server.js';
 
 function nativeTestHosts(...ids:string[]) {
@@ -777,7 +778,7 @@ it('collects quota on its background service, publishes read-only windows and co
     sdk:{hosts:nativeTestHosts(target.hostId),plugins:{callRpc:notify}},
     experimental_callHostRpc:async({method,input,hostId})=>{
       expect(method).toBe('nativeQuota');
-      expect(input).toEqual(target);
+      expect(input).toEqual({...target,reading:expect.stringMatching(/^[0-9a-f-]{36}$/)});
       expect(hostId).toBe(target.hostId);
       return {...target,schema:'oxi/native-account-quota/1',observedAt:now,rows};
     },
@@ -864,7 +865,7 @@ it('retains quota reports for a valid inventory larger than a plugin KV value',a
     pluginId:'account-pool',
     sdk:{hosts:nativeTestHosts(hostId)},
     experimental_callHostRpc:async({input})=>({
-      ...input as object,schema:'oxi/native-account-quota/1',observedAt:now,rows,
+      ...nativeQuotaTargetSchema.strip().parse(input),schema:'oxi/native-account-quota/1',observedAt:now,rows,
     }),
   });
   const {behavior,lifecycle}=host.harness;

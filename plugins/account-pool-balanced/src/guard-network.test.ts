@@ -42,12 +42,12 @@ it('reports only safe failure categories instead of leaking RPC errors',async()=
   await expect(createGuardNetworkCheck(async()=>({allowed:true}))('codex')).rejects.toMatchObject({failureReason:'invalid_decision'});
 });
 
-it('denies protected calls on manual block and ignores Chinese calls',async()=>{
+it('denies calls on manual block',async()=>{
   const read=vi.fn(async()=>({schema:'bb-vpn-guard/network-decision/1',allowed:false,reason:'manual_block'}));
   const check=createGuardNetworkCheck(read);
   await expect(check('codex')).rejects.toThrow('VPN_GUARD_BLOCKED');
   await expect(check('cursor')).rejects.toThrow('VPN_GUARD_BLOCKED');
-  await check('kimi');await check('zai');expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(2);
 });
 it('fails closed on missing Guard, invalid decision or timeout',async()=>{
   for(const read of [async()=>{throw Error('not installed');},async()=>({allowed:true}),async()=>({schema:'other',allowed:true,reason:'connected'})]) {
@@ -77,8 +77,9 @@ it('gates OpenCode Go as well as Devin, leaving only Kimi and Z.ai exempt',async
  const read=vi.fn(async()=>({schema:'bb-vpn-guard/network-decision/1',allowed:false,reason:'manual_block'}));
  const check=createGuardNetworkCheck(read);
  for(const p of ['codex','claude','cursor','devin','opencode-go'] as const)await expect(check(p)).rejects.toThrow('VPN_GUARD_BLOCKED');
- await check('kimi');await check('zai');expect(read).toHaveBeenCalledTimes(5);
+ expect(read).toHaveBeenCalledTimes(5);
  const config=accountPoolConfigSchema.parse({vpnGuardEnabled:true,vpnOnlyProviders:[]});
+ const exempt=createVpnPolicy(()=>config,Date.now,undefined,check);await exempt.assert('kimi');await exempt.assert('zai');expect(read).toHaveBeenCalledTimes(5);
  await expect(createVpnPolicy(()=>config,Date.now,undefined,check).assert('opencode-go')).rejects.toThrow('VPN_GUARD_BLOCKED');
 });
 
@@ -171,7 +172,7 @@ it('isolates pending permissions by provider and checker instance',async()=>{
  const check=createGuardNetworkCheck(read);const cursor=check('cursor');await Promise.resolve();
  await expect(check('claude')).rejects.toMatchObject({code:'VPN_GUARD_BLOCKED'});
  await expect(createGuardNetworkCheck(async()=>({schema:'bb-vpn-guard/network-decision/1',allowed:false,reason:'manual_block'}))('cursor')).rejects.toMatchObject({code:'VPN_GUARD_BLOCKED'});
- await check('kimi');await check('zai');expect(read).toHaveBeenCalledTimes(2);
+ expect(read).toHaveBeenCalledTimes(2);
  finish({schema:'bb-vpn-guard/network-decision/1',allowed:true,reason:'observe'});await cursor;
 });
 
