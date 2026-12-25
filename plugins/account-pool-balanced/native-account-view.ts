@@ -9,8 +9,6 @@ export type NativeAccount = NativeAccounts["accounts"][number];
  * fields, and the markup asks only them, never which provider it is. `native` is for the few
  * controls and requests that only the official Google client needs. */
 export type PoolAccount = AccountSummary & {
-  /** Working hours before the weekly reset when this reserve joins; null: only when no main account can work. */
-  drainHours?: number | null;
   /** What the client of this account does not allow. */
   unavailable?: NativeUnavailable[];
   native?: NativeAccount;
@@ -22,8 +20,8 @@ export type PoolAccount = AccountSummary & {
   quotaGroups?: Array<{ group: string; window: "fiveHour" | "weekly"; utilization: number; resetAt: number | null; limit: number }>;
   /** When a closed account opens, when the server knows it. */
   opensAt?: number | null;
-  /** A reserve without a ceiling of its own is not held to the common one. */
-  freeReserve?: boolean;
+  /** The smooth ceiling holds the short window too, and only priority threads go past it. */
+  capsBothWindows?: boolean;
   /** What went wrong and what to do about it. */
   notice?: string;
   /** The provider does not tell the address, so the owner writes it. */
@@ -69,7 +67,7 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
       group, window, utilization: 1 - remainingPercent / 100, resetAt,
       limit: native.quotaWindows?.[window]?.groups?.find(entry => entry.group === group)?.limit ?? 1,
     })) } : {}),
-    opensAt: native.admission?.opensAt ?? null, freeReserve: true,
+    opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
     ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` }
       : native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
     stuckSessions: native.uncertain, manualEmail: true,

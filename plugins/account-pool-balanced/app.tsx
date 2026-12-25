@@ -654,7 +654,7 @@ type AccountAction =
   | "remove";
 
 function capCurve(account: PoolAccount) {
-  return account.cap ?? (account.role === "reserve" && !account.freeReserve ? DEFAULT_RESERVE_CAP : null);
+  return account.cap ?? (account.role === "reserve" ? DEFAULT_RESERVE_CAP : null);
 }
 function capText(account: PoolAccount): string | null {
   if (account.capLimit === null) return null;
@@ -2139,8 +2139,7 @@ function AccountPoolSettings() {
                               </td>
                               <td className="py-1 pr-3 align-top">
                                 {opens === null
-                                  // This reserve has no hours of its own set, so the reset does not open it.
-                                  ? account.drainHours === null ? "без основных аккаунтов" : "сброс неизвестен"
+                                  ? "сброс неизвестен"
                                   : opens <= Date.now()
                                     ? "уже открыто"
                                     : moment(opens)}
@@ -2459,8 +2458,8 @@ function AccountPoolSettings() {
             {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
             <p className="text-sm text-muted-foreground">
               Основные аккаунты берут трафик как обычно. Резервные включаются,
-              только когда ни один основной не подходит{selectedAccount.freeReserve ? `${selectedAccount.drainHours === null ? "" : " или близок недельный сброс"}.`
-                : " или близок недельный сброс, и всегда остаются под своим недельным потолком."}
+              только когда ни один основной не подходит или близок недельный сброс, и всегда остаются под
+              своим недельным потолком.
             </p>
             <div className="flex gap-2">
               {(["primary", "reserve"] as const).map((role) => (
@@ -2528,10 +2527,10 @@ function AccountPoolSettings() {
               предела, который растёт от значения в начале недели к значению у
               сброса по мере рабочего времени. Доли от 0 до 1.
               {selectedAccount.cap === null &&
-              selectedAccount.role === "reserve" && !selectedAccount.freeReserve
+              selectedAccount.role === "reserve"
                 ? " Резервные аккаунты работают от 0.15 до 0.98, пока потолок не задан."
                 : ""}
-              {selectedAccount.freeReserve ? " Тот же потолок действует и на окно 5 часов. Остаток после него расходуют только приоритетные треды." : ""}
+              {selectedAccount.capsBothWindows ? " Тот же потолок действует и на окно 5 часов. Остаток после него расходуют только приоритетные треды." : ""}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <Input
@@ -2880,8 +2879,7 @@ function AccountCard({
   const [quotaUnsaved, setQuotaUnsaved] = useState(false);
   useEffect(() => { onPolicyUnsavedChange(projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved); }, [projectsUnsaved, rulesUnsaved, quotaUnsaved,emailUnsaved, onPolicyUnsavedChange]);
   const inheritedDrainHours = drainHours;
-  const joinsBeforeReset = account.drainHours !== null;
-  drainHours = account.drainHours ?? reserveHours(account, drainHours);
+  drainHours = reserveHours(account, drainHours);
   const cap = capSummary(account);
   const noQuota = quotaCollectionState(account, usesScopedQuota(account) ? scopedQuotaSlots(account) : quotaSlots(account, threshold)) !== null;
   const providerId = parts.accountId ??
@@ -2925,7 +2923,7 @@ function AccountCard({
           </div>
           {account.role === "reserve" && !account.drainOnce ? (
             <p className="text-sm text-muted-foreground">
-              {`Используется, только когда ни один основной аккаунт не подходит${joinsBeforeReset ? `, или за ${drainHours} рабочих часов до его недельного сброса` : ""}.`}
+              {`Используется, только когда ни один основной аккаунт не подходит, или за ${drainHours} рабочих часов до его недельного сброса.`}
             </p>
           ) : null}
           <section className="pool-settings-section">
