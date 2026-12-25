@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import {readFileSync,readdirSync} from 'node:fs';
 import {cleanup,fireEvent,waitFor} from '@testing-library/react';
 import {afterEach,expect,it} from 'vitest';
 import {loadPluginApp,renderSlot} from '@get-bb/plugin-sdk/testing/app';
@@ -319,4 +320,48 @@ it.each([
  expect((slot.getByRole('button',{name:'Возобновить'}) as HTMLButtonElement).disabled).toBe(!resumeAvailable);
  fireEvent.click(pause);
  await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'automationAction',input:{action:'pause'}}));
+});
+
+const starText={ru:'★ Поставить звезду на GitHub',en:'★ Star on GitHub'};
+type StarState='loading'|'error'|'empty'|'normal';
+it.each((['ru','en'] as const).flatMap(language=>(['loading','error','empty','normal'] as StarState[]).map(state=>({language,state}))))(
+ 'ends the $language panel with one plain GitHub link: $state',async({language,state})=>{
+  localStorage.setItem('vpn-guard-language',language);
+  const status=()=>{
+    if(state==='loading')return new Promise<ReturnType<typeof guardFixture>>(()=>{});
+    if(state==='error')throw new Error('synthetic status unavailable');
+    return state==='empty'?{...guardFixture(),hosts:[],events:[]}:guardFixture();
+  };
+  const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status}});
+  if(state==='error')await slot.findByRole('alert');
+  if(state==='empty')await slot.findByText(language==='ru'?'Машины для защиты не выбраны.':'No protected machines selected.');
+  if(state==='normal')await slot.findAllByText('Demo machine');
+  const links=slot.getAllByRole('link');
+  expect(links).toHaveLength(1);
+  const link=links[0]!;
+  expect(link.textContent).toBe(starText[language]);
+  expect(Object.fromEntries(link.getAttributeNames().map(name=>[name,link.getAttribute(name)]))).toEqual({
+    href:'https://github.com/OXI-717/bb-plugins',target:'_blank',rel:'noopener noreferrer',
+  });
+  // Last in the page, outside every control group, collapsed section and warning.
+  expect(slot.getByRole('main').lastElementChild?.contains(link)).toBe(true);
+  expect(link.closest('section,details,[role=alert],[role=status]')).toBeNull();
+  expect(link.parentElement?.querySelector('button,input')).toBeNull();
+  expect(slot.rpcCalls.every(call=>call.method==='status')).toBe(true);
+});
+
+it('switches the GitHub link with the panel language without duplicating it',async()=>{
+ const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>guardFixture()}});
+ await slot.findAllByText('Demo machine');
+ expect(slot.getByRole('link').textContent).toBe(starText.ru);
+ fireEvent.click(slot.getByRole('button',{name:'EN'}));
+ expect(slot.getByRole('link').textContent).toBe(starText.en);
+});
+
+it('keeps the GitHub request out of agent instructions and machine output',()=>{
+ const root=import.meta.dirname;
+ const skills=readdirSync(`${root}/skills`,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile()).map(entry=>`${entry.parentPath}/${entry.name}`);
+ expect(skills.length).toBeGreaterThan(0);
+ for(const file of [...skills,...['server.ts','host.ts','contract.ts'].map(name=>`${root}/${name}`)])
+  expect(readFileSync(file,'utf8'),file).not.toMatch(/★|star on github|поставить звезду|user\/starred/iu);
 });

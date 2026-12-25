@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.45
+
+- Add one plain link to the plugin repository on GitHub below the last section of the panel, in Russian and English. It opens only on click; the panel makes no requests to GitHub. Admission, host and server behaviour is unchanged.
+
 ## 0.1.44
 
 - Let routine background automation `status` checks rest after slow controller responses (`min(60 s, 2 × duration)`, keeping the normal 5 s loop for fast responses) and stop ordinary reconcile ticks from queuing an immediate back-to-back check while a routine check is still running (#523).

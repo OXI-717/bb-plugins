@@ -144,6 +144,7 @@ export function GuardPage() {
       <ol className="vg-events">{status?.events?.slice().reverse().map((entry,index)=><li key={`${entry.at}:${index}`}><time className="vg-help" dateTime={new Date(entry.at).toISOString()}>{eventTime(entry.at,language)}</time><p>{eventText(entry,language,status.hosts.find(h=>h.id===entry.hostId)?.name)}</p></li>)}</ol>
     </details>
     <details className="vg-section"><summary>{t.limits}</summary><p className="vg-help">{t.limitText}</p></details>
+    <footer className="vg-help vg-footer"><a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer">{t.starOnGitHub}</a></footer>
   </main>;
 }
 export default definePluginApp(app=>{
