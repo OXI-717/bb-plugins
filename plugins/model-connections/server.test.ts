@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createFakePluginHost,
   makeThreadResponse,
@@ -385,5 +385,124 @@ describe("model connections RPC", () => {
       "Подключение изменилось",
     );
     expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+  });
+});
+
+describe("time limits on a loaded machine", () => {
+  // AbortSignal.timeout uses a native timer that a fake clock cannot move.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")), ms);
+      return controller.signal;
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  const signalOf = (raw: unknown) => z.object({ signal: z.instanceof(AbortSignal) }).parse(raw).signal;
+  // Like the SDK request: answers after a delay or rejects as soon as its signal aborts.
+  const answerAfter = <T,>(ms: number, raw: unknown, value: T) =>
+    new Promise<T>((resolve, reject) => {
+      const signal = signalOf(raw);
+      const abort = () => reject(signal.reason);
+      if (signal.aborted) return abort();
+      signal.addEventListener("abort", abort, { once: true });
+      setTimeout(() => resolve(value), ms);
+    });
+  const engine = (id: string, displayName: string) => ({
+    id, displayName, available: true, logoUrl: null, icon: { glyph: "Bot" },
+  });
+  const slowEngines = (f: Awaited<ReturnType<typeof setup>>, ms: number) => {
+    f.harness.sdk.stub("providers.list", async (raw: unknown) =>
+      answerAfter(ms, raw, [engine("codex", "Codex"), engine("pi", "Pi")]));
+    f.harness.sdk.stub("system.providerStates", async (raw: unknown) =>
+      answerAfter(ms, raw, {
+        providers: [{ providerId: "codex", status: "ready" }, { providerId: "pi", status: "ready" }],
+      }));
+  };
+  const slowPool = (f: Awaited<ReturnType<typeof setup>>, delays: { status: number; account: number }) =>
+    f.harness.sdk.stub("plugins.callRpc", async (raw: unknown) => {
+      const { method } = z.object({ method: z.string() }).parse(raw);
+      return method === "thread.account"
+        ? answerAfter(delays.account, raw, { state: "unobserved" })
+        : answerAfter(delays.status, raw, {
+            routing: { codex: true, claude: true, cursor: true, devin: true, kimi: true, zai: true, "opencode-go": true },
+            accounts: [{ provider: "codex", enabled: true }],
+          });
+    });
+  // Settles within the given fake time, otherwise reports that it is still waiting.
+  async function within<T>(ms: number, call: Promise<T>) {
+    let outcome: { value: T } | { error: string } | "waiting" = "waiting";
+    call.then(
+      (value) => { outcome = { value }; },
+      (error: unknown) => { outcome = { error: error instanceof Error ? error.message : String(error) }; },
+    );
+    await vi.advanceTimersByTimeAsync(ms);
+    return outcome as { value: T } | { error: string } | "waiting";
+  }
+  const catalogWithin = async (f: Awaited<ReturnType<typeof setup>>, ms: number, input: object) => {
+    const outcome = await within(ms, f.harness.behavior.callRpc("catalog", input));
+    if (outcome === "waiting" || "error" in outcome) throw Error(`no catalog: ${JSON.stringify(outcome)}`);
+    return catalogOutput.parse(outcome.value);
+  };
+
+  it("lists connections when the engines answer in 10 seconds", async () => {
+    const f = await setup();
+    slowEngines(f, 10_000);
+    const data = await catalogWithin(f, 10_100, { threadId: "thread-one" });
+    expect(data.poolAvailable).toBe(true);
+    expect(data.connections).toMatchObject([
+      { id: "codex", group: "pool", selectable: true },
+      { id: "pi", group: "local", selectable: true },
+    ]);
+  });
+  it("keeps local connections and closes pooled ones when the pool needs more than 8 seconds", async () => {
+    const f = await setup();
+    slowEngines(f, 7_000);
+    slowPool(f, { status: 9_000, account: 0 });
+    const data = await catalogWithin(f, 8_100, { hostId: "host-one" });
+    expect(data.poolAvailable).toBe(false);
+    expect(data.connections).toMatchObject([
+      { id: "codex", group: "pool", selectable: false, detail: "Пул недоступен" },
+      { id: "pi", group: "local", selectable: true },
+    ]);
+  });
+  it("refuses to apply or create through a pool that did not answer", async () => {
+    const f = await setup();
+    slowPool(f, { status: 9_000, account: 0 });
+    for (const [method, input] of [["apply", apply], ["create", create()]] as const)
+      expect(await within(8_100, f.harness.behavior.callRpc(method, input)))
+        .toEqual({ error: expect.stringContaining("Подключение изменилось") });
+    expect(f.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
+    expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+  });
+  it("gives the thread route its own 8 seconds and closes the engine when it stays unknown", async () => {
+    const f = await setup();
+    slowEngines(f, 100);
+    slowPool(f, { status: 6_000, account: 6_000 });
+    const slow = await catalogWithin(f, 12_100, { threadId: "thread-one" });
+    expect(slow.connections[0]).toMatchObject({ id: "codex", selectable: true });
+    slowPool(f, { status: 6_000, account: 9_000 });
+    const late = await catalogWithin(f, 14_100, { threadId: "thread-one" });
+    expect(late.connections).toMatchObject([
+      { id: "codex", selectable: false, detail: "Маршрут треда не подтверждён" },
+      { id: "pi", group: "local", selectable: true },
+    ]);
+  });
+  it("never waits longer than 20 seconds in total for the pool", async () => {
+    const f = await setup();
+    slowEngines(f, 19_000);
+    slowPool(f, { status: 100, account: 5_000 });
+    const data = await catalogWithin(f, 20_100, { threadId: "thread-one" });
+    expect(data.connections[0]).toMatchObject({ id: "codex", selectable: false });
+  });
+  it("explains a required request that takes longer than 20 seconds", async () => {
+    const f = await setup();
+    slowEngines(f, 21_000);
+    expect(await within(20_100, f.harness.behavior.callRpc("catalog", { hostId: "host-one" })))
+      .toEqual({ error: expect.stringContaining("BB не ответил за 20 секунд") });
   });
 });
