@@ -7,8 +7,9 @@ Start with `bb auto-archive status` and `bb auto-archive run --dry-run`.
 Root inactivity defaults to 14 days, with `dryRun=true`, `detachActiveDescendants=false`,
 and `keepThreadIds='[]'` (JSON string array).
 
-Child branches are checked daily from `childMinDepth=3` (root depth 1) after
-`childInactivityDays=1`. A permanent or active parent can have eligible quiet
+Child branches are checked hourly from `childMinDepth=3` (root depth 1) after
+`childInactivityHours=6` (or legacy `childInactivityDays * 24` when
+`childInactivityHours` is unset and `childInactivityDays` was explicitly set). A permanent or active parent can have eligible quiet
 children. Mark a child itself permanent to keep it. Check root and child counts
 and use `bb auto-archive run --dry-run --list-ids` for their complete ID lists.
 
@@ -17,7 +18,7 @@ and preview detaching it and pruning quiet ancestors and side branches.
 This explicit command can include pre-install backlog; the hourly sweep cannot.
 
 Pinned, 📌-prefixed, permanent thread metadata, kept and dirty-workspace threads protect their ancestors.
-`status` counts pinned / pinPrefix / permanent / keepThreadIds independently; overlaps count in each reason.
+`status` counts pinned / pinPrefix / permanent / keepThreadIds independently from live thread list and metadata without probing events or workspaces; overlaps count in each reason, and `plannedBranches` / `plannedBranchesAt` come from the last completed sweep (`null` with a note if none has run yet).
 Active children preserve the tree unless parent-only detachment is enabled.
 Lifecycle owner and hidden-source links cannot be cleared through the public
 API: a blocking dependency must be reported, never bypassed with database edits.

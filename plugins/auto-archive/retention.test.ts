@@ -1225,7 +1225,7 @@ describe("retention --dry-run single /proc snapshot vs fresh check on real remov
           limit: 200,
           now: NOW,
           activeStorageOptions: { platform: "linux", procRoot },
-        } as Parameters<typeof runRetention>[2],
+        },
       );
       expect(procSpy.scans).toBe(1);
       expect(procSpy.realProcScans).toBe(0);
@@ -1276,7 +1276,7 @@ describe("retention --dry-run single /proc snapshot vs fresh check on real remov
           limit: 10,
           now: NOW,
           activeStorageOptions: { platform: "linux", procRoot, procTimeoutMs },
-        } as Parameters<typeof runRetention>[2],
+        },
       );
       expect(procSpy.scans).toBe(1);
       expect(procSpy.realProcScans).toBe(0);
@@ -1316,7 +1316,7 @@ describe("retention --dry-run single /proc snapshot vs fresh check on real remov
           limit: 10,
           now: NOW,
           activeStorageOptions: { platform: "linux", procRoot },
-        } as Parameters<typeof runRetention>[2],
+        },
       );
       expect(procSpy.realProcScans).toBe(0);
       // Fresh check per candidate + fresh pre-removal recheck (3 + 3 = 6), never a cached snapshot.
@@ -1359,7 +1359,7 @@ describe("retention --dry-run single /proc snapshot vs fresh check on real remov
           limit: 10,
           now: NOW,
           activeStorageOptions: { platform: "linux", procRoot },
-        } as Parameters<typeof runRetention>[2],
+        },
       );
       expect(procSpy.realProcScans).toBe(0);
       expect(procSpy.scans).toBeGreaterThanOrEqual(2);

@@ -1,7 +1,10 @@
 // Tree-aware selection for the MIT Auto Archive fork (upstream: Shane Logsdon).
+export const HOUR = 3_600_000;
 export const DAY = 86_400_000;
 export const MAX_UNARCHIVE_EXTENSIONS = 5;
 export const MAX_RETENTION_DAYS = 36_500;
+export const MAX_RETENTION_HOURS = MAX_RETENTION_DAYS * 24;
+export const DEFAULT_CHILD_INACTIVITY_HOURS = 6;
 
 export function effectiveRetentionDays(
   baseDays: number,
@@ -21,6 +24,24 @@ export function effectiveRetentionDays(
   );
 }
 
+export function effectiveRetentionMs(
+  baseMs: number,
+  unarchiveCount = 0,
+  multiplier = 1,
+): number {
+  const safeBase = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : DAY;
+  const safeCount =
+    Number.isFinite(unarchiveCount) && unarchiveCount > 0
+      ? Math.min(Math.floor(unarchiveCount), MAX_UNARCHIVE_EXTENSIONS)
+      : 0;
+  const safeMult =
+    Number.isFinite(multiplier) && multiplier > 1 ? multiplier : 1;
+  return Math.min(
+    MAX_RETENTION_DAYS * DAY,
+    safeBase * Math.pow(safeMult, safeCount),
+  );
+}
+
 export interface Snapshot {
   id: string;
   title: string | null;
@@ -32,7 +53,7 @@ export interface Snapshot {
   latestAttentionAt: number;
   status: string;
   pinnedAt: number | null;
-  workspace: "clean" | "dirty" | "unknown";
+  workspace: "clean" | "dirty" | "missing" | "unknown";
   permanent?: boolean;
   busy?: boolean;
   archived?: boolean;
@@ -41,12 +62,38 @@ export interface Snapshot {
 }
 export interface Config {
   inactivityDays: number;
+  childInactivityHours?: number;
   childInactivityDays?: number;
   childMinDepth?: number;
   sinceInstallAt: number;
   keepThreadIds: string[];
   detachActiveDescendants: boolean;
   unarchiveGraceMultiplier?: number;
+}
+
+/**
+ * Effective child branch threshold in hours. Explicit `childInactivityHours`
+ * takes precedence over legacy `childInactivityDays` (days * 24); if neither
+ * is provided, the default is 6 hours. Invalid explicit values fail closed.
+ */
+export function resolveChildInactivityHours(
+  config: Pick<Config, "childInactivityHours" | "childInactivityDays">,
+): number | null {
+  if (config.childInactivityHours !== undefined) {
+    return Number.isFinite(config.childInactivityHours) &&
+      config.childInactivityHours >= 1 &&
+      config.childInactivityHours <= MAX_RETENTION_HOURS
+      ? config.childInactivityHours
+      : null;
+  }
+  if (config.childInactivityDays !== undefined) {
+    return Number.isFinite(config.childInactivityDays) &&
+      config.childInactivityDays >= 1 &&
+      config.childInactivityDays <= MAX_RETENTION_DAYS
+      ? config.childInactivityDays * 24
+      : null;
+  }
+  return DEFAULT_CHILD_INACTIVITY_HOURS;
 }
 export interface Action {
   scope?: "child";
@@ -169,7 +216,7 @@ function protectedThread(t: Snapshot, c: Config, allowPermanentAncestor = false)
     (permanent && !allowPermanentAncestor) ||
     Object.values(other).some(Boolean) ||
     t.visibility === "hidden" ||
-    t.workspace !== "clean"
+    (t.workspace !== "clean" && t.workspace !== "missing")
   );
 }
 const effectiveActivityAt = (t: Snapshot) => {
@@ -183,13 +230,8 @@ const effectiveActivityAt = (t: Snapshot) => {
   }
   return t.latestAttentionAt;
 };
-const active = (t: Snapshot, now: number, c: Config) => {
-  const days = effectiveRetentionDays(
-    c.inactivityDays,
-    t.unarchiveCount ?? 0,
-    c.unarchiveGraceMultiplier ?? 1,
-  );
-  const cutoff = now - days * DAY;
+const activeWithWindowMs = (t: Snapshot, now: number, windowMs: number) => {
+  const cutoff = now - windowMs;
   const at = effectiveActivityAt(t);
   return (
     !Number.isFinite(at) ||
@@ -197,6 +239,22 @@ const active = (t: Snapshot, now: number, c: Config) => {
     !["idle", "error"].includes(t.status) ||
     t.busy === true
   );
+};
+const active = (t: Snapshot, now: number, c: Config) => {
+  const days = effectiveRetentionDays(
+    c.inactivityDays,
+    t.unarchiveCount ?? 0,
+    c.unarchiveGraceMultiplier ?? 1,
+  );
+  return activeWithWindowMs(t, now, days * DAY);
+};
+const activeChild = (t: Snapshot, now: number, childHours: number, c: Config) => {
+  const windowMs = effectiveRetentionMs(
+    childHours * HOUR,
+    t.unarchiveCount ?? 0,
+    c.unarchiveGraceMultiplier ?? 1,
+  );
+  return activeWithWindowMs(t, now, windowMs);
 };
 
 // Retention is global: a quiet leaf may be reached from an active branch in
@@ -270,12 +328,8 @@ function childActions(
   excludedRoots: ReadonlySet<string>,
 ): Action[] {
   const minDepth = config.childMinDepth ?? 3;
-  const days = config.childInactivityDays ?? 1;
-  if (
-    !Number.isSafeInteger(minDepth) || minDepth < 2 ||
-    !Number.isFinite(days) || days < 1
-  ) return [];
-  const childConfig = { ...config, inactivityDays: days };
+  const hours = resolveChildInactivityHours(config);
+  if (!Number.isSafeInteger(minDepth) || minDepth < 2 || hours === null) return [];
   const counts = new Map<string, number>();
   const children = new Map<string, Snapshot[]>();
   const queue: { thread: Snapshot; depth: number }[] = [];
@@ -315,7 +369,7 @@ function childActions(
     if (
       !thread.archived &&
       (protectedThread(thread, config) ||
-        active(thread, now, childConfig) ||
+        activeChild(thread, now, hours, config) ||
         effectiveActivityAt(thread) < config.sinceInstallAt)
     ) continue;
     if ((children.get(thread.id) ?? []).every((child) => safe.has(child.id))) {

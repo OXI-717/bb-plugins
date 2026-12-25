@@ -152,16 +152,16 @@ describe("archive policy", () => {
   });
   it("allows archiving a quiet thread when its working directory is definitely missing, while keeping dirty, unknown and other protections", () => {
     const rows = [
-      t("missing-root", { workspace: "missing" as Snapshot["workspace"] }),
+      t("missing-root", { workspace: "missing" }),
       t("dirty-root", { workspace: "dirty" }),
       t("unknown-root", { workspace: "unknown" }),
-      t("missing-pinned", { workspace: "missing" as Snapshot["workspace"], pinnedAt: 1 }),
-      t("missing-permanent", { workspace: "missing" as Snapshot["workspace"], permanent: true }),
-      t("missing-kept", { workspace: "missing" as Snapshot["workspace"] }),
-      t("missing-hidden", { workspace: "missing" as Snapshot["workspace"], visibility: "hidden" }),
-      t("missing-busy", { workspace: "missing" as Snapshot["workspace"], busy: true }),
-      t("missing-running", { workspace: "missing" as Snapshot["workspace"], status: "running" }),
-      t("missing-with-live-child", { workspace: "missing" as Snapshot["workspace"] }),
+      t("missing-pinned", { workspace: "missing", pinnedAt: 1 }),
+      t("missing-permanent", { workspace: "missing", permanent: true }),
+      t("missing-kept", { workspace: "missing" }),
+      t("missing-hidden", { workspace: "missing", visibility: "hidden" }),
+      t("missing-busy", { workspace: "missing", busy: true }),
+      t("missing-running", { workspace: "missing", status: "running" }),
+      t("missing-with-live-child", { workspace: "missing" }),
       t("live-child", { parentThreadId: "missing-with-live-child", latestAttentionAt: now }),
     ];
     expect(
@@ -394,21 +394,21 @@ describe("child inactivity", () => {
     expect(ids(planSweep([t("young-root", { latestAttentionAt: now - 6 * HOUR })], config, now))).toEqual([]);
     expect(ids(planSweep([t("young-root", { latestAttentionAt: now - 13 * DAY })], config, now))).toEqual([]);
     // Non-power-of-two hour boundary (7h) must remain exact without day-fraction rounding drift.
-    const cfg7h = { ...config, childInactivityHours: 7 } as Config;
+    const cfg7h: Config = { ...config, childInactivityHours: 7 };
     expect(ids(planSweep(branch({ latestAttentionAt: now - 7 * HOUR }), cfg7h, now))).toEqual(["worker"]);
     expect(ids(planSweep(branch({ latestAttentionAt: now - 7 * HOUR + 1 }), cfg7h, now))).toEqual([]);
     // Legacy childInactivityDays remains compatible when childInactivityHours is unset.
     expect(ids(planSweep(branch({ latestAttentionAt: now - DAY }), { ...config, childInactivityDays: 2 }, now))).toEqual([]);
     expect(ids(planSweep(branch({ latestAttentionAt: now - 2 * DAY }), { ...config, childInactivityDays: 2 }, now))).toEqual(["worker"]);
     // Explicit childInactivityHours takes precedence over legacy childInactivityDays.
-    const both = { ...config, childInactivityHours: 6, childInactivityDays: 2 } as Config;
+    const both: Config = { ...config, childInactivityHours: 6, childInactivityDays: 2 };
     expect(ids(planSweep(branch({ latestAttentionAt: now - 6 * HOUR }), both, now))).toEqual(["worker"]);
     // Invalid childInactivityHours fails closed.
     for (const bad of [0, -1, NaN, Infinity]) {
-      expect(ids(planSweep(branch({ latestAttentionAt: now - 10 * DAY }), { ...config, childInactivityHours: bad } as Config, now))).toEqual([]);
+      expect(ids(planSweep(branch({ latestAttentionAt: now - 10 * DAY }), { ...config, childInactivityHours: bad }, now))).toEqual([]);
     }
     // Missing working copy does not protect a quiet child by itself.
-    expect(ids(planSweep(branch({ workspace: "missing" as Snapshot["workspace"] }), config, now))).toEqual(["worker"]);
+    expect(ids(planSweep(branch({ workspace: "missing" }), config, now))).toEqual(["worker"]);
   });
 
   it("extends the hourly child threshold with unarchiveGraceMultiplier", () => {

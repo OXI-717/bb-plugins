@@ -44,18 +44,11 @@ The timestamp persists across reloads and upgrades. Preview reports
 `backlogRoots`: currently quiet roots older than the threshold whose entire
 live tree was already inactive before installation, including protected roots.
 
-Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently (counts may overlap).
+Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep (or `null` with `plannedBranchesNote` if none has run yet).
 
 ### Quiet child branches
 
-Once per UTC day the sweep also checks branches at depth 3 or deeper (the root
-has depth 1). The default child threshold is one day. An active or permanent
-parent can keep working while its quiet child branch is archived. To preserve
-a child orchestrator, mark the child itself **Permanent thread**. Each live
-thread in a child archive must be idle or in error, have a clean workspace
-and pass the protection, activity and unarchive-grace checks. A child archive
-leaves active work attached. An ambiguous ownership path is skipped. Every live
-thread in a child branch must have activity at or after installation.
+Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean or confirmed-missing workspace and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
 
 Use `bb auto-archive run --dry-run --list-ids` to see every planned branch ID
 grouped by root and child. Regular previews report both counts even when the
@@ -66,7 +59,9 @@ detailed lists are truncated. A manual preview can be run at any time.
 ```sh
 bb plugin config auto-archive set inactivityDays 14
 bb plugin config auto-archive set childMinDepth 3
-bb plugin config auto-archive set childInactivityDays 1
+bb plugin config auto-archive set childInactivityHours 6
+# Legacy override (used only when childInactivityHours is unset):
+# bb plugin config auto-archive set childInactivityDays 1
 bb plugin config auto-archive set keepThreadIds '["thr_example"]'
 bb plugin config auto-archive set detachActiveDescendants false
 bb plugin config auto-archive set dryRun true
@@ -83,6 +78,12 @@ bb auto-archive status
 
 `keepThreadIds` is a JSON array in a string setting. Invalid settings fail
 closed. `childMinDepth` must be an integer of at least 2.
+`childInactivityHours` accepts finite numbers from 1 through 876000 (default `6`
+when both `childInactivityHours` and `childInactivityDays` are empty).
+Precedence for child branch inactivity: explicit `childInactivityHours` wins;
+otherwise an explicit legacy `childInactivityDays` (`days * 24` hours) is kept
+so existing configurations do not silently change; otherwise the 6-hour default
+applies. Any non-empty setting is still validated fail-closed.
 `childInactivityDays`, `inactivityDays`, `clearArchivedFilesAfterDays`, and
 `exportDeleteAfterDays` accept finite numbers from 1 through 36500.
 `unarchiveGraceMultiplier` accepts 1 through 10 (default `2`).
@@ -163,7 +164,12 @@ under one of these reasons:
   changes them.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
-exclude active directories, and repeats them right before removal. Export +
+exclude active directories, and repeats them right before removal. On Linux,
+`retention --dry-run` collects active paths from `/proc` once and reuses that
+snapshot across preview candidates (any snapshot failure or incompleteness fails
+closed as `active-use-check-failed`). Real cleanup and deletion never reuse a
+preview snapshot and always run a fresh per-directory check right before
+removing files or deleting a thread. Export +
 delete applies them before the export and again right before deletion; an active
 thread also blocks deletion of its owners. Threads skipped by the first check do
 not use up `retentionMaxPerRun`; instead, each action stops its pass after 100
@@ -240,7 +246,11 @@ The plugin uses `sdk.environments.status` on the environment's owning host.
 Any `workingTree.hasUncommittedChanges` (including untracked files) protects
 that thread and its ancestors. This also protects ordinary Git checkouts.
 Non-Git environments explicitly reported as non-worktrees need no Git guard.
-Offline, missing or unknown workspace status protects the tree. No local
+A directory confirmed absent by the owning host (`path_not_found`) does not
+protect the thread on its own; other protections (pin, permanent, keep list,
+hidden, queued/running work, recent activity, live descendants) still apply.
+Offline or unreachable hosts, permission errors, and any other unreadable or
+unknown workspace status protect the tree. No local
 filesystem or worktree deletion is performed.
 
 Operations are serialized within the plugin. Before writes, before each

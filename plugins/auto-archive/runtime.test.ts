@@ -6,8 +6,10 @@ import {
   collect,
   parseKeep,
   parseDays,
+  parseHours,
   parseChildMinDepth,
   parseGraceMinutes,
+  resolveChildThreshold,
   summarize,
 } from "./runtime.js";
 import { INVENTORY_PAGE } from "./inventory.js";
@@ -274,6 +276,13 @@ it("asks only for the metadata of live threads", async () => {
 it("rejects malformed settings before destructive actions", () => {
   for (const value of ["0", "NaN", "Infinity", "-5"])
     expect(() => parseDays(value)).toThrow();
+  for (const value of ["", " ", "0", "-1", "NaN", "Infinity", "876001", "abc"])
+    expect(() => parseHours(value)).toThrow("childInactivityHours");
+  expect(["1", "6", "12.5", "876000"].map((v) => parseHours(v))).toEqual([1, 6, 12.5, 876000]);
+  expect(resolveChildThreshold("", "")).toEqual({ childInactivityHours: 6 });
+  expect(resolveChildThreshold("", "2")).toEqual({ childInactivityHours: 48, childInactivityDays: 2 });
+  expect(resolveChildThreshold("6", "2")).toEqual({ childInactivityHours: 6, childInactivityDays: 2 });
+  expect(() => resolveChildThreshold("6", "0")).toThrow("childInactivityDays");
   for (const value of ["", "1", "0", "2.5", "Infinity", "invalid"])
     expect(() => parseChildMinDepth(value)).toThrow("childMinDepth");
   expect(parseChildMinDepth("2")).toBe(2);

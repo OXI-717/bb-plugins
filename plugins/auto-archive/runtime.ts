@@ -2,19 +2,26 @@ import { readInventory } from "./inventory.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  DEFAULT_CHILD_INACTIVITY_HOURS,
+  MAX_RETENTION_HOURS,
   countThreadExclusions,
   affectedSnapshots,
   owners,
   planRoot,
   planPrune,
   planSweep,
+  resolveChildInactivityHours,
   type Config,
   type Plan,
   type Snapshot,
 } from "./policy.js";
 
 export interface Report extends Plan {
-  config: { childMinDepth: number; childInactivityDays: number };
+  config: {
+    childMinDepth: number;
+    childInactivityHours: number;
+    childInactivityDays?: number;
+  };
   dryRun: boolean;
   scanned: number;
   archivedRoots: number;
@@ -117,15 +124,20 @@ export async function collect(
         if (!status) {
           status = bb.sdk.environments
             .status({ environmentId: t.environmentId, signal })
-            .then((result) => {
+            .then((result): Snapshot["workspace"] => {
               if (result.outcome === "available")
                 return result.workspace.workingTree.hasUncommittedChanges
-                  ? ("dirty" as const)
-                  : ("clean" as const);
+                  ? "dirty"
+                  : "clean";
+              if (
+                result.outcome === "unavailable" &&
+                result.failure?.code === "path_not_found"
+              )
+                return "missing";
               return result.outcome === "not_applicable" &&
                 t.environmentIsWorktree === false
-                ? ("clean" as const)
-                : ("unknown" as const);
+                ? "clean"
+                : "unknown";
             })
             .catch(() => "unknown" as const);
           statuses.set(t.environmentId, status);
@@ -180,11 +192,16 @@ export async function runOperation(
   const plan = build(snapshots);
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
+  const childInactivityHours =
+    resolveChildInactivityHours(config) ?? DEFAULT_CHILD_INACTIVITY_HOURS;
   const report: Report = {
     ...plan,
     config: {
       childMinDepth: config.childMinDepth ?? 3,
-      childInactivityDays: config.childInactivityDays ?? 1,
+      childInactivityHours,
+      ...(config.childInactivityDays !== undefined
+        ? { childInactivityDays: config.childInactivityDays }
+        : {}),
     },
     dryRun,
     scanned,
@@ -258,6 +275,49 @@ export function parseDays(raw: string, fieldName = "inactivityDays"): number {
   if (!Number.isFinite(value) || value < 1 || value > 36500)
     throw new Error(`${fieldName} must be between 1 and 36500`);
   return value;
+}
+export function parseHours(
+  raw: string,
+  fieldName = "childInactivityHours",
+): number {
+  const trimmed = raw.trim();
+  const value = Number(trimmed);
+  if (!trimmed || !Number.isFinite(value) || value < 1 || value > MAX_RETENTION_HOURS)
+    throw new Error(`${fieldName} must be between 1 and ${MAX_RETENTION_HOURS}`);
+  return value;
+}
+/**
+ * Priority for child branch inactivity:
+ * 1. Explicit non-empty `childInactivityHours` wins.
+ * 2. Otherwise explicit non-empty legacy `childInactivityDays` (days * 24).
+ * 3. Otherwise default 6 hours.
+ * Any non-empty setting is validated fail-closed even if overridden.
+ */
+export function resolveChildThreshold(
+  rawHours: string | undefined,
+  rawDays: string | undefined,
+): { childInactivityHours: number; childInactivityDays?: number } {
+  const hoursTrimmed = (rawHours ?? "").trim();
+  const daysTrimmed = (rawDays ?? "").trim();
+  const parsedHours = hoursTrimmed
+    ? parseHours(hoursTrimmed, "childInactivityHours")
+    : undefined;
+  const parsedDays = daysTrimmed
+    ? parseDays(daysTrimmed, "childInactivityDays")
+    : undefined;
+  if (parsedHours !== undefined) {
+    return {
+      childInactivityHours: parsedHours,
+      ...(parsedDays !== undefined ? { childInactivityDays: parsedDays } : {}),
+    };
+  }
+  if (parsedDays !== undefined) {
+    return {
+      childInactivityHours: parsedDays * 24,
+      childInactivityDays: parsedDays,
+    };
+  }
+  return { childInactivityHours: DEFAULT_CHILD_INACTIVITY_HOURS };
 }
 export function parseChildMinDepth(raw: string): number {
   const value = Number(raw);

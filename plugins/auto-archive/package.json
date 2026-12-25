@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-auto-archive",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "type": "module",
   "license": "MIT",
   "private": true,

@@ -2,6 +2,7 @@ import { migratePermanentThreads, recordThreadUnarchived } from "./permanent.js"
 // Fork of bb-plugin-auto-archive 0.1.0 by Shane Logsdon, MIT (see LICENSE).
 import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  exclusionStatus,
   liveThreadProtection,
   runOperation,
   parseDays,
@@ -11,6 +12,7 @@ import {
   parseMaxPerRun,
   parseGraceMinutes,
   parseOriginPluginIds,
+  resolveChildThreshold,
   summarize,
 } from "./runtime.js";
 import { validateExportDir } from "./export.js";
@@ -31,6 +33,34 @@ function describeError(error: unknown): string {
   return detail ? `${error} (${detail})` : String(error);
 }
 
+/** Extracts planned branch counts and their timestamp from a saved sweep report. */
+function extractPlannedBranches(
+  last: unknown,
+): { plannedBranches: { root: number; child: number }; at: number } | null {
+  if (!last || typeof last !== "object") return null;
+  const record = last as Record<string, unknown>;
+  const at = record.at;
+  const pb = record.plannedBranches;
+  if (
+    typeof at !== "number" ||
+    !Number.isFinite(at) ||
+    !pb ||
+    typeof pb !== "object"
+  ) {
+    return null;
+  }
+  const { root, child } = pb as Record<string, unknown>;
+  if (
+    typeof root !== "number" ||
+    !Number.isFinite(root) ||
+    typeof child !== "number" ||
+    !Number.isFinite(child)
+  ) {
+    return null;
+  }
+  return { plannedBranches: { root, child }, at };
+}
+
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     inactivityDays: {
@@ -43,10 +73,15 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Minimum child branch depth (root is level 1)",
       default: "3",
     },
+    childInactivityHours: {
+      type: "string",
+      label: "Child branch inactivity threshold (hours; empty uses legacy days or 6)",
+      default: "",
+    },
     childInactivityDays: {
       type: "string",
-      label: "Child branch inactivity threshold (days)",
-      default: "1",
+      label: "Legacy child branch inactivity threshold (days; used only when hours is empty)",
+      default: "",
     },
     keepThreadIds: {
       type: "string",
@@ -121,10 +156,15 @@ export default async function plugin(bb: BbPluginApi) {
   const sinceInstallAt = installedAt;
   const resolve = async () => {
     const s = await settings.get();
+    const { childInactivityHours, childInactivityDays } = resolveChildThreshold(
+      s.childInactivityHours,
+      s.childInactivityDays,
+    );
     return {
       inactivityDays: parseDays(s.inactivityDays, "inactivityDays"),
       childMinDepth: parseChildMinDepth(s.childMinDepth ?? "3"),
-      childInactivityDays: parseDays(s.childInactivityDays ?? "1", "childInactivityDays"),
+      childInactivityHours,
+      ...(childInactivityDays !== undefined ? { childInactivityDays } : {}),
       keepThreadIds: parseKeep(s.keepThreadIds),
       sinceInstallAt,
       detachActiveDescendants: s.detachActiveDescendants,
@@ -218,10 +258,10 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       while (!signal.aborted) {
         try {
-          const day = new Date().toISOString().slice(0, 10);
-          const includeChildren = await bb.storage.kv.get("last-child-sweep-day") !== day;
+          const hour = new Date().toISOString().slice(0, 13);
+          const includeChildren = await bb.storage.kv.get("last-child-sweep-hour") !== hour;
           const r = await execute({ signal, includeChildren });
-          if (includeChildren) await bb.storage.kv.set("last-child-sweep-day", day);
+          if (includeChildren) await bb.storage.kv.set("last-child-sweep-hour", hour);
           bb.log.info(
             `sweep: ${r.candidateCount} candidates, ${r.archivedRoots} roots and ${r.archivedChildren} child branches archived, dryRun=${r.dryRun}`,
           );
@@ -419,13 +459,23 @@ export default async function plugin(bb: BbPluginApi) {
           options: { json: options.json },
           run: (_input, ctx) => readOnly("status", ctx.signal, async () => {
             const config = await resolve();
-            const preview = summarize(await runOperation(bb, config, { dryRun: true, signal: ctx.signal }));
+            const exclusions = await exclusionStatus(bb, config, ctx.signal);
+            const last = await bb.storage.kv.get("last-sweep");
+            const lastRetention = await bb.storage.kv.get("last-retention");
+            const lastPlan = extractPlannedBranches(last);
             const report = {
               config,
-              exclusions: preview.exclusions,
-              plannedBranches: preview.plannedBranches,
-              last: await bb.storage.kv.get("last-sweep"),
-              lastRetention: await bb.storage.kv.get("last-retention"),
+              exclusions,
+              plannedBranches: lastPlan ? lastPlan.plannedBranches : null,
+              plannedBranchesAt: lastPlan ? lastPlan.at : null,
+              ...(lastPlan
+                ? {}
+                : {
+                    plannedBranchesNote:
+                      "No completed sweep yet; run `bb auto-archive run --dry-run` for a live plan.",
+                  }),
+              last,
+              lastRetention,
             };
             return { exitCode: 0, stdout: JSON.stringify(report, null, 2) };
           }),
