@@ -70,7 +70,7 @@ it('opens the browser of an account on an SSH exit through that exit only, on th
   await call('config.set',{browserHostId:'mac-browser'});
   await call('browser.open',{accountId});
   await call('browser.open',{accountId});
-  expect(asked).toEqual(['geo.example']); // The second click asks nothing again.
+  expect(asked.sort()).toEqual(['claude.ai','geo.example']); // The second click asks nothing again.
   expect(opened).toHaveLength(2);expect(opened[1]).toEqual(opened[0]);
   expect(opened[0]).toMatchObject({timezone:'Europe/Helsinki',exitKey:expect.stringMatching(/^[a-f0-9]{24}$/)});
   expect(JSON.stringify(opened)).not.toContain('127.0.0.1');
@@ -81,7 +81,7 @@ it('opens the browser of an account on an SSH exit through that exit only, on th
   await call('egress.bind',{accountId,ref:{id:profile.id,version:2}});
   await expect(call('browser.open',{accountId})).rejects.toThrow('Полностью закройте его');
   stopBrowser();
-  await vi.waitFor(async()=>{await expect(call('browser.open',{accountId})).rejects.toThrow('список разрешённых доменов');},{timeout:10_000,interval:100});
+  await vi.waitFor(async()=>{await expect(call('browser.open',{accountId})).rejects.toThrow('без которых вход не работает: claude.ai.');},{timeout:10_000,interval:100});
   expect(opened).toHaveLength(2);expect(local).toHaveBeenCalledTimes(2);
 },30_000);
 

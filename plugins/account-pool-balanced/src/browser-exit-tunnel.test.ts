@@ -269,6 +269,16 @@ it.each([
   expect(shown).not.toMatch(/private detail|Assigned account egress|\[browser:/);
   expect(f.callHost).not.toHaveBeenCalled();expect(f.localOpen).not.toHaveBeenCalled();
 });
+it('names the closed sign-in addresses, also when the other machine found them, and repeats nothing else',async()=>{
+  const refusal=Error('Remote RPC: private-host does not admit: cdn.openai.com, sentinel.openai.com, private.example [browser:exit_hosts_closed]');
+  const remote=router({exitForAccount:async()=>({proxyUrl:'http://proxy.example:1/'}),callHost:vi.fn(async()=>{throw refusal;})});
+  const server=router({exitTimezone:async()=>{throw refusal;}});
+  for(const f of [remote,server]){
+    const shown=await message(f.value.open(account.id));
+    expect(shown).toContain('вход не работает: cdn.openai.com, sentinel.openai.com. Откройте');expect(shown).not.toContain('private');
+  }
+  expect(server.callHost).not.toHaveBeenCalled();
+});
 it.each([['profile_missing','нет в реестре'],['host_mismatch','не разрешён для машины'],['secret_mismatch','адрес прокси']] as const)(
   'explains an unusable assignment: %s',async(reason,text)=>{
   const f=router({exitForAccount:async()=>{throw new EgressUnavailable(reason);}});

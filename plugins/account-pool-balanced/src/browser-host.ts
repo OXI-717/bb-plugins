@@ -6,7 +6,7 @@ import {access} from 'node:fs/promises';
 import {homedir,platform} from 'node:os';
 import path from 'node:path';
 import {providerSchema} from './contracts.js';
-import {BrowserLaunchError,extractBrowserLaunchErrorCode,ianaTimezone,openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo,type OpenAccountBrowserResult} from './browser-profiles.js';
+import {BrowserLaunchError,closedSignInHosts,extractBrowserLaunchErrorCode,ianaTimezone,openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo,type OpenAccountBrowserResult} from './browser-profiles.js';
 import {readVpnEvidence} from './vpn-policy.js';
 import {browserExitMethods,exitKeySchema} from './browser-exit-wire.js';
 import type {BrowserExitTunnels} from './browser-exit-tunnels.js';
@@ -41,7 +41,7 @@ export interface BrowserRouterOptions {
  exitForAccount?:(id:string)=>Promise<BrowserExit|undefined>;
  /** The machine this server runs on, which reaches an SSH exit by itself. */
  serverHostId?:()=>Promise<string|null>;
- /** Timezone of an exit that only the server can reach. */
+ /** Checks an exit that only the server can reach and returns its timezone. */
  exitTimezone?:(account:BrowserAccount,exit:BrowserExit)=>Promise<string>;
  tunnels?:Pick<BrowserExitTunnels,'ensure'|'release'>;
  listHosts:()=>Promise<readonly {id:string,status:string}[]>;
@@ -65,6 +65,8 @@ function exitFailureMessage(error:unknown,serverExit:boolean):string|null{
    return `${NOT_OPENED} Выход работает, но в его стране несколько часовых поясов, и Pooler не выбирает наугад. Укажите пояс командой «bb pool egress timezone <profile-id> <version> <пояс>», например Europe/Madrid, и откройте браузер снова.`;
   case 'exit_geo_unavailable':
    return serverExit?`${NOT_OPENED} Не удалось узнать часовой пояс выхода: службы геолокации и адрес провайдера не дали ответа. Повторите позже или укажите пояс командой «bb pool egress timezone <profile-id> <version> <пояс>».`:null;
+  case 'exit_hosts_closed':
+   return `${NOT_OPENED} Выход не пропускает адреса, без которых вход не работает: ${closedSignInHosts(error).join(', ')}. Откройте их на узле выхода (порт 443) и повторите.`;
   case 'exit_refused':
    return `${NOT_OPENED} Выход отвечает, но не пропускает даже адреса провайдера этого аккаунта. Проверьте список разрешённых доменов на узле выхода.`;
   case 'proxy_unreachable':case 'proxy_connect_timeout':

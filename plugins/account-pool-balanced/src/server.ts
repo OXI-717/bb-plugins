@@ -84,7 +84,7 @@ import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitTunnels } from "./browser-exit-tunnels.js";
-import { openAccountBrowser, listBrowserProfiles, resolveExitTimezone } from "./browser-profiles.js";
+import { openAccountBrowser, listBrowserProfiles, checkBrowserExit } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
 import { CodexDeviceLogin } from "./codex-device-login.js";
@@ -784,7 +784,7 @@ export function createAccountPoolPlugin(
       getHostId:()=>config.get().browserHostId,
       exitForAccount:id=>egress.browserExit(id),
       serverHostId:()=>serverHost.identity(),
-      exitTimezone:(account,exit)=>resolveExitTimezone({provider:account.provider,proxyUrl:exit.proxyUrl,timezone:exit.timezone,
+      exitTimezone:(account,exit)=>checkBrowserExit({provider:account.provider,proxyUrl:exit.proxyUrl,timezone:exit.timezone,
         logGeo:line=>bb.log.warn(line)}),
       tunnels:exitTunnels,
       routedAccountIds:()=>Object.keys(egress.snapshot().bindings),

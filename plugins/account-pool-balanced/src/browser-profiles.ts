@@ -60,6 +60,11 @@ const PROVIDER_TRACE_URLS: Readonly<Record<string, readonly string[]>> = {
   claude: ["https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"],
   codex: ["https://chatgpt.com/cdn-cgi/trace", "https://auth.openai.com/cdn-cgi/trace"],
 };
+/** Without any of these the provider's sign-in page does not work. All browser traffic takes the assigned exit, so it must admit them. */
+const SIGN_IN_HOSTS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["claude.ai"],
+  codex: ["auth.openai.com", "auth-cdn.oaistatic.com", "cdn.openai.com", "sentinel.openai.com", "chatgpt.com"],
+};
 const GEO_URL_ENV = "POOL_BROWSER_GEO_URL";
 const GEO_MAX_BYTES = 65536;
 const DIRECT_GEO_TIMEOUT_MS = 4000;
@@ -72,6 +77,7 @@ export type BrowserLaunchErrorCode =
   | "exit_geo_unavailable"
   | "exit_timezone_ambiguous"
   | "exit_refused"
+  | "exit_hosts_closed"
   | "exit_tunnel_unavailable"
   | "close_browser_first"
   | "vpn_unverified"
@@ -90,6 +96,7 @@ const BROWSER_LAUNCH_ERROR_CODES: ReadonlySet<string> = new Set<BrowserLaunchErr
   "exit_geo_unavailable",
   "exit_timezone_ambiguous",
   "exit_refused",
+  "exit_hosts_closed",
   "exit_tunnel_unavailable",
   "close_browser_first",
   "vpn_unverified",
@@ -129,6 +136,12 @@ export function extractBrowserLaunchErrorCode(error: unknown): BrowserLaunchErro
     }
   }
   return null;
+}
+
+/** The sign-in addresses an error names. Known names only; never other text of a remote error. */
+export function closedSignInHosts(error: unknown): string[] {
+  const words = new Set((error instanceof Error ? error.message : "").split(/[\s,;]+/));
+  return Object.values(SIGN_IN_HOSTS).flat().filter((host) => words.has(host));
 }
 
 export type GeoAttemptOutcome =
@@ -1074,6 +1087,7 @@ export interface ExitTimezoneOptions {
   /** Test seams for the public addresses. */
   geoUrls?: readonly string[] | undefined;
   traceUrls?: readonly string[] | undefined;
+  signInHosts?: readonly string[] | undefined;
   onGeoDiagnostic?: ((entry: GeoAttemptDiagnostic) => void) | undefined;
   logGeo?: ((line: string) => void) | undefined;
 }
@@ -1161,6 +1175,28 @@ export async function resolveExitTimezone(options: ExitTimezoneOptions): Promise
   );
 }
 
+/**
+ * The check of an assigned exit before a browser starts: it admits the sign-in
+ * addresses of the provider, and its timezone is known. Returns the timezone.
+ */
+export async function checkBrowserExit(options: ExitTimezoneOptions): Promise<string> {
+  const { proxyUrl } = options;
+  const timezone = resolveExitTimezone(options);
+  if (!proxyUrl) return timezone;
+  timezone.catch(() => undefined); // Reported below, unless closed addresses explain more.
+  const hosts = options.signInHosts ?? SIGN_IN_HOSTS[options.provider] ?? [];
+  const answers = await Promise.all(hosts.map((host) => geoFetchDetailed(`https://${host}/`, proxyUrl, options.geoTimeoutMs, () => null)));
+  // Only a refusal of the exit itself counts. A failure behind an open tunnel may pass by the next request.
+  const closed = hosts.filter((_, index) => {
+    const answer = answers[index]!;
+    return answer.outcome !== "ok" && answer.errorCode === "PROXY_CONNECT_REJECTED";
+  });
+  if (closed.length > 0) {
+    throw new BrowserLaunchError("exit_hosts_closed", `The assigned exit does not admit addresses the sign-in needs: ${closed.join(", ")}`);
+  }
+  return timezone;
+}
+
 export interface OpenAccountBrowserOptions extends Omit<ExitTimezoneOptions, "provider"> {
   accounts: readonly BrowserAccount[];
   query: string;
@@ -1232,7 +1268,7 @@ async function openAccountBrowserLocked(
       );
     }
   }
-  const timezone = options.exit ? ianaTimezone(options.exit.timezone) : await resolveExitTimezone({ ...options, provider: account.provider });
+  const timezone = options.exit ? ianaTimezone(options.exit.timezone) : await checkBrowserExit({ ...options, provider: account.provider });
   if (timezone === null) throw new BrowserLaunchError("exit_geo_unavailable", "The exit timezone is not valid on this machine.");
   const exists = options.exists ?? existsSync;
   const executable = browserExecutableCandidates(

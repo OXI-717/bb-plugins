@@ -1,7 +1,10 @@
+import {mkdtempSync,rmSync} from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import {afterEach,expect,it} from 'vitest';
-import {countryTimezone,extractBrowserLaunchErrorCode,resolveExitTimezone,type ExitTimezoneOptions,type GeoAttemptDiagnostic} from './browser-profiles.js';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {afterEach,expect,it,vi} from 'vitest';
+import {checkBrowserExit,closedSignInHosts,countryTimezone,extractBrowserLaunchErrorCode,openAccountBrowser,resolveExitTimezone,type ExitTimezoneOptions,type GeoAttemptDiagnostic} from './browser-profiles.js';
 
 const cleanup:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
@@ -13,7 +16,7 @@ const listen=async(server:net.Server)=>{
   return (server.address() as net.AddressInfo).port;
 };
 /** An origin with a geo service and a provider address, and an exit that opens only the listed names. */
-async function fixture(options:{country?:string;allowed?:string[]}={}){
+async function fixture(options:{country?:string;allowed?:string[];failing?:string[]}={}){
   const origin=await listen(http.createServer((q,r)=>{
     if(q.url==='/geo')r.end(JSON.stringify({timezone:'Europe/Oslo'}));
     else r.end(`fl=1\nip=192.0.2.1\nloc=${options.country??'NL'}\ncolo=XYZ\n`);
@@ -22,6 +25,7 @@ async function fixture(options:{country?:string;allowed?:string[]}={}){
   const exit=http.createServer();
   exit.on('connect',(q,client)=>{
     const name=q.url!.split(':')[0]!;seen.push(name);
+    if(options.failing?.includes(name)){client.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');return;}
     if(!allowed.includes(name)){client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');return;}
     const up=net.connect(origin,'127.0.0.1',()=>{client.write('HTTP/1.1 200 OK\r\n\r\n');client.pipe(up);up.pipe(client);});
     up.on('error',()=>client.destroy());client.on('error',()=>up.destroy());
@@ -65,6 +69,34 @@ it('separates an exit that refuses the provider from one that is down, also with
   const down={proxyUrl:`http://127.0.0.1:${port}/`};
   expect(await code(closed.run(down))).toBe('proxy_unreachable');
   expect(await code(closed.run({...down,timezone:'Europe/Oslo'}))).toBe('proxy_unreachable');
+});
+const openAi=['auth.openai.com','auth-cdn.oaistatic.com','cdn.openai.com','sentinel.openai.com','chatgpt.com'];
+it('names every closed address that the sign-in needs, before any other reason',async()=>{
+  const f=await fixture({allowed:['auth.openai.com','chatgpt.com']});
+  const error=await checkBrowserExit({...f.input,provider:'codex'}).then(()=>null,e=>e);
+  expect(extractBrowserLaunchErrorCode(error)).toBe('exit_hosts_closed');
+  expect(closedSignInHosts(error)).toEqual(['auth-cdn.oaistatic.com','cdn.openai.com','sentinel.openai.com']);
+  expect(f.seen).toEqual(expect.arrayContaining(openAi));
+  // A timezone set by the operator does not skip the check.
+  expect(await code(checkBrowserExit({...f.input,provider:'codex',timezone:'Europe/Oslo'}))).toBe('exit_hosts_closed');
+});
+it('opens on an exit that admits the sign-in, and does not call a passing failure a closed address',async()=>{
+  const f=await fixture({allowed:[...openAi,'provider.test'],failing:['cdn.openai.com']});
+  expect(await checkBrowserExit({...f.input,provider:'codex'})).toBe('Europe/Amsterdam');
+});
+it('keeps the reason of an exit that is down',async()=>{
+  const probe=net.createServer();await new Promise<void>(r=>probe.listen(0,'127.0.0.1',r));
+  const {port}=probe.address() as net.AddressInfo;await new Promise<void>(r=>probe.close(()=>r()));
+  expect(await code(checkBrowserExit({...(await fixture()).input,provider:'codex',proxyUrl:`http://127.0.0.1:${port}/`}))).toBe('proxy_unreachable');
+});
+it('starts no browser through an exit of either kind that closes the sign-in',async()=>{
+  const f=await fixture({allowed:['provider.test']}),dataDir=mkdtempSync(path.join(tmpdir(),'pool-exit-hosts-')),transportImpl=vi.fn(async()=>{});
+  cleanup.push(async()=>rmSync(dataDir,{recursive:true,force:true}));
+  const id='11111111-1111-4111-8111-111111111111';
+  await expect(openAccountBrowser({...f.input,accounts:[{id,provider:'codex',label:'Synthetic',email:null}],query:id,dataDir,heliumRoot:path.join(dataDir,'helium'),
+    pluginId:'account-pool-balanced',platformName:'linux',readVpn:async()=>({state:'connected',assurance:'verified_ipv4'}) as never,listRunning:async()=>[],exists:()=>true,transportImpl}))
+    .rejects.toMatchObject({code:'exit_hosts_closed'});
+  expect(transportImpl).not.toHaveBeenCalled();
 });
 it('knows a country only when all of its clocks agree for the coming year',()=>{
   const now=Date.UTC(2026,11,25);
