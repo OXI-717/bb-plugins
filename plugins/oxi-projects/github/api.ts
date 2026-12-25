@@ -7,6 +7,7 @@ import { resolveGhPath, invalidateGhPath } from "../sources/github";
 import {copy} from "../copy";
 import {cliFailureKind,GithubCliError,isRetryableGithubRead} from './cli-failure';
 import {setTimeout as delay} from 'node:timers/promises';
+import {untilAborted} from './abort';
 import {tokenRequest} from './account-directory';
 import {githubRead} from './http';
 export type RunnerOptions={
@@ -173,7 +174,8 @@ export async function accountClient(account: string, runner = run, options?: Run
     } catch (error) {
       // The remembered login may have been replaced since. Only reads are repeated, and only with a new one.
       if (!(error instanceof GithubCliError) || error.kind !== 'authentication' || !githubRead(args)) throw error;
-      const next = await signIn({rejected: token}).catch(() => token);
+      const wait = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const next = await untilAborted(signIn({rejected: token}), wait).catch(() => token);
       const remaining = deadline - Date.now();
       if (!next || next === token || remaining <= 0) throw error;
       token = next;

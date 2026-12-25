@@ -168,6 +168,15 @@ it('signs in again after 401 and repeats the read with the new login', async () 
   expect(sentTokens().sort()).toEqual(['Bearer sample-first', 'Bearer sample-first', 'Bearer sample-second', 'Bearer sample-second']);
 });
 
+it('waits for a new login no longer than the read itself may take', async () => {
+  const client = await accountClient('first', run);
+  cli.mockReturnValue(new Promise(() => {}));
+  web.mockImplementation(answer(401, {message: 'Bad credentials'}));
+  await expect(client(LIST, 100)).rejects.toMatchObject({kind: 'authentication'});
+  expect(cli).toHaveBeenCalledTimes(2);
+  expect(web).toHaveBeenCalledOnce();
+});
+
 it('does not start the CLI for every repository while GitHub keeps answering 401', async () => {
   vi.useFakeTimers();
   web.mockImplementation(answer(401, {message: 'Bad credentials'}));
