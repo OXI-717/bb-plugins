@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ProxySecrets, parseProxyUrl } from './proxy-secrets.js';
 import { HttpScopeAcceptances, httpScopeAcceptInputSchema, profileFingerprint, type HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { z } from 'zod';
+import { accountRefSchema } from './contracts.js';
 import { ianaTimezone } from './browser-profiles.js';
 import { Pool, ProxyAgent, type Dispatcher } from 'undici';
 import { describeTransportError } from './transport-diagnostics.js';
@@ -34,7 +35,7 @@ const httpProfileSchema = z.object({
   secretRef:z.string().uuid(), failure:z.literal('closed'),
 }).strict();
 export const egressProfileSchema=z.discriminatedUnion('transport',[sshProfileSchema,httpProfileSchema]);
-export const accountProxyInputSchema=z.object({accountId:z.string().uuid(),url:z.string().min(1).max(4096)}).strict();
+export const accountProxyInputSchema=z.object({accountId:accountRefSchema,url:z.string().min(1).max(4096)}).strict();
 export const registerProxyInputSchema = z.object({
   id,
   label: z.string().trim().min(1).max(120),

@@ -3,7 +3,7 @@ import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from 
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
-import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeThreadAccountSchema, nativeThreadChoicesSchema, nativeMoveThreadInputSchema, type NativeMoveThreadInput, type NativeThreadChoices, type NativeAccounts} from "./native-accounts.js";
+import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeAccountSummarySchema, nativeThreadAccountSchema, nativeThreadChoicesSchema, nativeMoveThreadInputSchema, type NativeMoveThreadInput, type NativeThreadChoices, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
 import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
   nativeLeaseDetailSchema,nativePriorityReserveInputSchema,nativePriorityReserveSchema,nativePriorityReserveUpdateInputSchema,
@@ -18,6 +18,7 @@ import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   accountPolicySchema,
+  accountRefSchema,
   weeklyBudgetChangeSchema,
   accountProjectsSchema,
   accountAddInputSchema,
@@ -94,6 +95,9 @@ export type RemoteCodexPin = z.infer<typeof remotePin>;
 export type RemoteCodexInput = z.infer<typeof remoteInput>;
 export type RemoteCodexStatus = z.infer<typeof remoteStatus>;
 
+/** Every `account.*` method below takes an account of any provider, Antigravity included. */
+const accountRowSchema = accountSchema.extend({ id: accountRefSchema });
+
 export const accountPoolRpcContract = defineRpcContract({
   "codexResets.status": { input: z.null(), output: codexResetStatusSchema },
   "remoteCodex.set": { input: remoteInput, output: z.null() },
@@ -121,7 +125,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
   "egress.registerProxy":{input:registerProxyInputSchema,output:z.object({id:z.string(),version:z.number().int().positive()}).strict()},
   "egress.status":{input:z.null(),output:egressDisplayStateSchema},
-  "egress.bind":{input:z.object({accountId:z.string().uuid(),ref:z.object({id:z.string(),version:z.number().int().positive()}).strict().nullable()}).strict(),output:z.null()},
+  "egress.bind":{input:z.object({accountId:accountRefSchema,ref:z.object({id:z.string(),version:z.number().int().positive()}).strict().nullable()}).strict(),output:z.null()},
   "egress.configure":{input:egressProfileSchema,output:z.null()},
   "egress.retire":{input:z.object({id:z.string(),version:z.number().int().positive(),retired:z.boolean()}).strict(),output:z.null()},
   "egress.scopeAccept":{input:httpScopeAcceptInputSchema,output:z.object({acceptanceId:z.string().uuid(),active:z.boolean()}).strict()},
@@ -145,60 +149,60 @@ export const accountPoolRpcContract = defineRpcContract({
   },
   "account.enable": {
     input: accountIdInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.disable": {
     input: accountIdInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "projects.list": { input: z.null(), output: z.array(z.object({ id: z.string(), name: z.string() }).strict()) },
   "account.setModelRules": {
-    input: z.object({ accountId: z.string().uuid(), modelRules: modelRulesSchema, expectedModelRules: modelRulesSchema.nullable().optional() }).strict(),
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    input: z.object({ accountId: accountRefSchema, modelRules: modelRulesSchema, expectedModelRules: modelRulesSchema.nullable().optional() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setProjects": {
-    input: z.object({ accountId: z.string().uuid(), projects: accountProjectsSchema, expectedProjects: accountProjectsSchema.nullable().optional() }).strict(),
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    input: z.object({ accountId: accountRefSchema, projects: accountProjectsSchema, expectedProjects: accountProjectsSchema.nullable().optional() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setAutopilotAllowed": {
-    input: z.object({accountId:z.string().uuid(),allowed:z.boolean(),expectedAllowed:z.boolean()}).strict(),
-    output: z.object({account:accountSchema.nullable()}).strict(),
+    input: z.object({accountId:accountRefSchema,allowed:z.boolean(),expectedAllowed:z.boolean()}).strict(),
+    output: z.object({account:accountRowSchema.nullable()}).strict(),
   },
   "account.setPolicy": {
-    input: z.object({ accountId: z.string().uuid(), policy: accountPolicySchema }).strict(),
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    input: z.object({ accountId: accountRefSchema, policy: accountPolicySchema }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setWeeklyBudget": {
     input: weeklyBudgetChangeSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setEmail": {
-    input:z.object({accountId:z.string().uuid(),email:z.string().trim().email().max(254).nullable(),expectedEmail:z.string().email().nullable().optional()}).strict(),
-    output:z.object({account:accountSchema.nullable()}).strict(),
+    input:z.object({accountId:accountRefSchema,email:z.string().trim().email().max(254).nullable(),expectedEmail:z.string().email().nullable().optional()}).strict(),
+    output:z.object({account:accountRowSchema.nullable()}).strict(),
   },
   "account.setPriority": {
     input: accountPriorityInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setRole": {
     input: accountRoleInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setDrainOnce": {
     input: accountDrainInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.setCap": {
     input: accountCapInputSchema,
-    output: z.object({ account: accountSchema.nullable() }).strict(),
+    output: z.object({ account: accountRowSchema.nullable() }).strict(),
   },
   "account.reorder": {
     input: accountReorderInputSchema,
     output: z.null(),
   },
   "account.refreshUsage": {
-    input: z.object({ accountId: z.string().uuid() }).strict(),
-    output: z.object({ account: accountSummarySchema.nullable() }).strict(),
+    input: z.object({ accountId: accountRefSchema }).strict(),
+    output: z.object({ account: z.union([accountSummarySchema, nativeAccountSummarySchema]).nullable() }).strict(),
   },
   "routing.set": {
     input: routingSetInputSchema,

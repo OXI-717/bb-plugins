@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
+import { accountProjectsSchema, accountRefSchema, accountSummarySchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
 import {nativeAccountAdmissionSchema,nativeAccountCapSchema,nativeQuotaStatusSchema,nativeQuotaViewSchema,nativeQuotaWindowsSchema} from './native-quota-wire.js';
 import { z } from "zod";
 
@@ -44,11 +44,33 @@ export const nativeLeaseSummarySchema = z.object({
 }).strict();
 export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
 
+/** What an Antigravity account cannot have, with one short reason. The official client talks to Google itself. */
+export const NATIVE_UNAVAILABLE_TEXT = {
+  requests: 'Запросы идут из официального клиента Google мимо Pooler, их число неизвестно.',
+  modelRules: 'Модель выбирает официальный клиент Google, Pooler не может её ограничить.',
+  proxy: 'Прокси работает только для аккаунта на машине сервера Pooler.',
+} as const;
+export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy']);
+export type NativeUnavailable = z.infer<typeof nativeUnavailableSchema>;
+
+/** The account in the shape every other provider has: the same fields, computed by the same code. */
+export const nativeAccountSummarySchema = accountSummarySchema.extend({
+  id: accountRefSchema,
+  /** Unknown, not zero: see `unavailable`. */
+  successfulRequests: z.null(),
+  /** Hours before the weekly reset when this reserve joins the primary accounts. Null: only when no primary one can work. */
+  drainHours: z.number().nullable(),
+  unavailable: z.array(nativeUnavailableSchema),
+});
+export type NativeAccountSummary = z.infer<typeof nativeAccountSummarySchema>;
+
 export const nativeAccountsSchema = z.object({
   managed: z.boolean(),
   selectionRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   accounts: z.array(z.object({
     accountId: z.string(),
+    /** Always sent by this version. Show these fields; the ones below stay for what only this provider has. */
+    summary: nativeAccountSummarySchema.optional(),
     quota: nativeQuotaViewSchema.optional(),
     quotaStatus: nativeQuotaStatusSchema.optional(),
     /** The server always sends these three; an earlier version does not. */
@@ -86,8 +108,9 @@ export const nativeThreadAccountSchema = z.object({
   /** Why the last start of this thread was refused; absent once a session is admitted.
    * A thread that never had a session is `ended` with this field. */
   refused: z.object({
-    /** `account-unavailable`: the history of this chat is on an account that is switched off or closed to it. */
-    reason: z.enum(['reserve-only', 'exhausted', 'account-unavailable']),
+    /** `schedule`: outside the hours of the account.
+     * `account-unavailable`: the history of this chat is on an account that is switched off or closed to it. */
+    reason: z.enum(['reserve-only', 'exhausted', 'schedule', 'account-unavailable']),
     opensAt: nativeAccountAdmissionSchema.shape.opensAt,
     at: z.number().int().nonnegative(),
   }).strict().optional(),

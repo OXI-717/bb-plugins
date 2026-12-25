@@ -66,6 +66,7 @@ export function admissionText({ state, opensAt }: NativeAccountAdmission, now = 
     // Without a time the limit is zero: ordinary threads never start here.
     case "reserve-only": return from ? `Остаток для приоритетных тредов, обычные с ${from}` : "Только приоритетные треды";
     case "exhausted": return `Исчерпан${from ? `, новые сеансы с ${from}` : ""}`;
+    case "schedule": return `По расписанию${from ? `, новые сеансы с ${from}` : ""}`;
     case "quota-unknown": return "Остаток неизвестен, выбирается последним";
     case "slots-full": return `Все места заняты${from ? `, свободно с ${from}` : ""}`;
   }
@@ -76,7 +77,7 @@ export function closedByText({ admission }: Pick<NativeAccount, "admission">) {
   return by ? `Новые сеансы закрыла группа моделей «${by.group}», окно ${by.window === "fiveHour" ? "5 часов" : "7 дней"}.` : null;
 }
 const DOTS: Record<NativeAccountAdmission["state"], string> = {
-  "open": "bg-success", "reserve-only": "bg-warning", "exhausted": "bg-destructive", "quota-unknown": "bg-warning", "slots-full": "bg-warning",
+  "open": "bg-success", "reserve-only": "bg-warning", "exhausted": "bg-destructive", "schedule": "bg-warning", "quota-unknown": "bg-warning", "slots-full": "bg-warning",
 };
 export function nativeStatus(native: NativeAccount) {
   if (!native.executors.some(executor => executor.enabled)) return { label: "Выключен", dot: "bg-muted-foreground" };
