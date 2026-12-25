@@ -296,7 +296,7 @@ class PlanTests(unittest.TestCase):
                 p = plan(['plugins/account-pool-balanced/src/' + module + '.ts'])
                 self.assertTrue(p['op'], 'Pooler dependency must run OP integration tests')
                 self.assertEqual(len(active_rows(p)), 1 if module == 'project-policy' else 2)
-        self.assertFalse(plan(['plugins/account-pool-balanced/src/balancer.ts'])['op'])
+        self.assertFalse(plan(['plugins/account-pool-balanced/src/hub.ts'])['op'])
 
     def test_unknown_shared_and_workflow_changes_fail_closed(self):
         for path in ['new-file', 'shared/vpn-evidence.ts', '.github/workflows/ci.yml',
