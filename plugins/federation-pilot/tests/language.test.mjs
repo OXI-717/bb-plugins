@@ -28,8 +28,11 @@ function unexpectedEnglish(text, allowed = []) {
 }
 
 function visibleText(root) {
+  // Join text nodes with spaces: neighbouring paragraphs must not read as one word.
+  const texts = [], walker = root.ownerDocument.createTreeWalker(root, 4 /* text nodes */);
+  while (walker.nextNode()) texts.push(walker.currentNode.nodeValue);
   return [
-    root.textContent ?? '',
+    ...texts,
     ...[...root.querySelectorAll('[aria-label],[title],[placeholder]')].flatMap(node =>
       ['aria-label', 'title', 'placeholder'].map(attr => node.getAttribute(attr) ?? '')
     ),
@@ -366,6 +369,12 @@ test('federation-core translates UI-facing errors, row status and host names whi
     assert.equal(rows.get('thr_remote01').label, 'Remote Alpha: подключается');
     assert.ok(frames.some(m => m.entity === 'host' && m.id === 'host_remote01'));
 
+    // Other tabs write to storage all the time. Only a new language may refetch remote machines.
+    const settled = frames.length;
+    e.win.dispatchEvent(new e.win.Event('storage'));
+    e.win.dispatchEvent(new e.win.Event(UI_LANGUAGE_KEY));
+    assert.equal(frames.length, settled, 'the same language asks BB for nothing');
+
     const [ruHost] = await (await e.win.fetch('/api/v1/hosts')).json();
     assert.equal(ruHost.name, '🌐 Worker · Удалённый BB: Remote Alpha (default)');
 
@@ -390,6 +399,13 @@ test('federation-core translates UI-facing errors, row status and host names whi
     const upstreamEn = await (await e.win.fetch('/api/v1/threads/thr_remote01')).json();
     assert.equal(upstreamEn.error.message, 'Bridge machine offline');
     assert.doesNotMatch(upstreamEn.error.message, CYRILLIC);
+
+    fed.dispose();
+    const afterDispose = frames.length;
+    storage.set(UI_LANGUAGE_KEY, 'ru');
+    e.win.dispatchEvent(new e.win.Event(UI_LANGUAGE_KEY));
+    assert.equal(frames.length, afterDispose, 'no reaction after dispose');
+    assert.equal(rows.size, 0);
   } finally {
     fed.dispose();
   }

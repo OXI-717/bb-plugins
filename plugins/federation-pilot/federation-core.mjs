@@ -583,8 +583,12 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   win.WebSocket = FederatedSocket;
   machineView=mountRemoteMachines(win,()=>[...remoteMachines.values()].filter(m=>owners.get(m.host.id)===m.peer&&!conflicts.has(m.host.id)).map(({peer,...m})=>({...m,state:peer.state})));
   imageView=mountImageUrls(win,imageContentUrl);
+  let shownLanguage = readLanguage(win);
   const stopLanguage = subscribeLanguage(win, () => {
-    if (state.disposed) return;
+    // Any storage write in another tab calls this; refetch only for a new language.
+    const next = readLanguage(win);
+    if (state.disposed || next === shownLanguage) return;
+    shownLanguage = next;
     for (const peer of peers) {
       if (peer.state === "open") continue;
       for (const id of peer.ids) if (id.startsWith("thr_")) applyRowStatus(id);
