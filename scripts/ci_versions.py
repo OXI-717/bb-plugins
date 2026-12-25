@@ -67,7 +67,7 @@ def release_versions(candidates, identities, base, head):
     versions = {plugin: package_version_change(plugin, base, head) for plugin in sorted(identities)}
     old, new = read_json(base, 'marketplace.json'), read_json(head, 'marketplace.json')
     for index, doc in enumerate((old, new)):
-        if type(doc['schemaVersion']) is not int or doc['schemaVersion'] != 1 or not isinstance(doc['plugins'], list):
+        if type(doc['schemaVersion']) is not int or doc['schemaVersion'] != 2 or not isinstance(doc['plugins'], list):
             raise ValueError('Unknown marketplace schema')
         rows = {row['id']: row for row in doc['plugins']}
         if len(rows) != len(doc['plugins']):
