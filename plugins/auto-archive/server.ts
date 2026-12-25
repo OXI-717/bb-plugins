@@ -326,7 +326,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.cli.register(
     defineCli({
       name: "auto-archive",
-      summary: "Preview or archive quiet thread trees and manage archived retention",
+      summary: "Preview or archive quiet thread trees, mark permanent threads and manage archived retention",
       commands: {
         "permanent set": permanentCommand(true),
         "permanent unset": permanentCommand(false),

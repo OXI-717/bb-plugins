@@ -6,6 +6,8 @@ The plugin ships an independent, MIT-licensed BB adapter contract that communica
 
 ## Install
 
+Requires BB 0.48+ (Plugin SDK 0.6.104+).
+
 Once published to the BB marketplace, install directly from BB's built-in store (**Settings -> Plugin marketplaces**) or via CLI:
 
 ```sh

@@ -9,7 +9,7 @@ import type { ThreadHealthReason } from "./threadHealth.js";
 const app = await loadPluginApp(() => import("../../app.js"));
 const { experimental_useAppPanel, useBbNavigate, useSdk } = await import("@get-bb/plugin-sdk/app");
 const { makeContinueAction } = await import("./continueThreadAction.js");
-const registrations = app.threadActions.filter(({ title }) => title === "Продолжить");
+const registrations = app.threadActions.filter(({ title }) => title === "Continue thread");
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();

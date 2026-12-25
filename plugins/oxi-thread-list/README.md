@@ -277,6 +277,24 @@ Other preference keys follow the bundled list contract. Resetting the new keys
 does not change native settings or thread data. The plugin does not create,
 start, stop, archive or relocate threads to apply a grouping preference.
 
+## Recommended Stack
+
+Part of **Stack C · Multi-Host Federation & Automation Control** (project -> thread tree -> federation & automations):
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — share custom machine marks and open project task drawers next to organized trees.
+- **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — keep threads from independent BB servers neatly grouped alongside local hosts.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — monitor recurring schedules and audit history across hosts.
+- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** *(optional, `oxi-public` only)* — prune stale branches while protecting permanent role threads.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
+
 ## Development and provenance
 
 Run `npm ci`, `npm run typecheck`, `npm test`, and `bb plugin build .`.

@@ -1,4 +1,6 @@
-# OXI Federation (experimental)
+# OXI Federation [Experimental]
+
+Requires BB 0.50.1+ (Plugin SDK 0.6.157+) and SSH access between the machines.
 
 ## Remote threads in the context card and Info tab
 
@@ -119,6 +121,24 @@ Normal disposal closes owned sockets, timers and SSH children. Abrupt host-worke
 The bridge creates an outbound SSH local forward, not remote machine enrollment. This does not establish independent network isolation: existing network routes, firewall rules and externally exposed BB endpoints remain the operator's responsibility. SDK local authentication is a browser Origin/JSON guard, not a scoped credential for arbitrary network clients.
 
 Archived or deep-linked threads absent from sidebar-bootstrap must be revalidated after inventory refresh; live updates can pause until their next read. Ownership records in plugin storage are not currently pruned.
+
+## Recommended Stack
+
+Part of **Stack C · Multi-Host Federation & Automation Control** (project -> thread tree -> federation & automations):
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — pair cross-server sessions with GitHub, Linear, and Jira issue boards.
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — organize multi-machine and federated threads under per-project machine groups.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** — inspect scheduled automations across every host in one panel.
+- **[OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive)** *(optional, `oxi-public` only)* — keep long-running workspaces clean safely.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
 
 ## Development
 

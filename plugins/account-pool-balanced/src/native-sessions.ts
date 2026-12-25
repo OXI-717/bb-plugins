@@ -11,7 +11,7 @@ import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccoun
 import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
   nativeReleaseUncertainInputSchema,
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
-  type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
+  type NativeManagementActor,type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {NativeAddAccountResult} from './native-egress-wire.js';
 import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
@@ -145,6 +145,9 @@ const RETENTION_MS=14*86400000;
 // identifiers of 80 characters, and the store refuses a value near 256 KiB.
 export const NATIVE_MANAGEMENT_AUDIT=64, NATIVE_MANAGEMENT_AUDIT_BYTES=96*1024;
 const managementAuditStateSchema=z.object({entries:z.array(nativeManagementAuditSchema).max(NATIVE_MANAGEMENT_AUDIT)}).strict();
+/** The launcher shows the permit within seconds; one that waited longer lost its turn. */
+const QUOTA_PERMIT_MS=60_000;
+interface QuotaPermit {reading:string;accountId:string;hostId:string;until:number;sessionId?:string;unmarked?:boolean;}
 const MANAGEMENT_AUDIT_KEY='native-agy-management-audit-v1';
 // The last account of each thread, for the thread header only. Its own key like the
 // records above; the entry count keeps it below the store's limit for one value.
@@ -804,13 +807,51 @@ export class NativeSessions {
       : executor.projectIds.includes(projectId);
   }
   private allowed(executor:Executor,caller:NativeCaller,kind:'task'|'catalog'|'diagnostic'='task'){
-    return (kind==='diagnostic'||executor.enabled)&&caller.projectId!==null&&this.permitsProject(executor,caller.projectId)&&
+    return (kind==='diagnostic'||executor.enabled)&&this.entitled(executor,caller,kind);
+  }
+  /** What the caller may use, whether or not the executor takes sessions now. */
+  private entitled(executor:Executor,caller:NativeCaller,kind:'task'|'catalog'|'diagnostic'){
+    return caller.projectId!==null&&this.permitsProject(executor,caller.projectId)&&
       (kind==='catalog'?executor.catalogCallerIds:executor.callerIds).includes(caller.hostId)&&(!caller.purpose||executor.autopilotAllowed);
+  }
+  /** Permits for the measurements this server is waiting for right now, by executor. In memory only. */
+  private quotaPermits=new Map<string,QuotaPermit>();
+  /** Runs one measurement that Pooler has asked for itself. Only the process started for it learns the permit,
+   * which buys one catalog lease of this executor, also of a switched off one. See `admits`. */
+  async readQuota({accountId,executorId,hostId}:{accountId:string;executorId:string;hostId:string},collect:(reading:string)=>Promise<unknown>):Promise<unknown>{
+    if(this.quotaPermits.has(executorId))throw new NativeSessionError(409,'native-executor-busy');
+    const permit:QuotaPermit={reading:randomUUID(),accountId,hostId,until:this.now()+QUOTA_PERMIT_MS};
+    this.quotaPermits.set(executorId,permit);
+    // A launcher that does not show the permit cannot be told from one that wants the model list.
+    const outdated=()=>permit.unmarked&&permit.sessionId===undefined?{failure:'launcher-outdated' as const}:undefined;
+    try{
+      const answer=await collect(permit.reading);
+      return typeof answer==='object'&&answer!==null&&'failure' in answer?outdated()??answer:answer;
+    }catch(error){
+      const known=outdated();
+      if(known)return known;
+      throw error;
+    }finally{this.quotaPermits.delete(executorId);}
+  }
+  /** `allowed`, and besides the one reading Pooler has asked for. Whoever shows a permit gets exactly what the
+   * permit buys or nothing; key, caller and project are checked as for the model list. The executor stays off. */
+  private admits(executor:Executor,caller:NativeCaller,kind:'task'|'catalog'|'diagnostic',sessionId:string,reading?:string){
+    const permit=this.quotaPermits.get(executor.id);
+    const valid=permit&&kind==='catalog'&&permit.accountId===executor.accountId&&permit.hostId===executor.hostId&&this.entitled(executor,caller,kind);
+    if(reading!==undefined){
+      if(!valid||permit.reading!==reading||this.now()>=permit.until)return false;
+      // The first session takes it; the same one may only repeat a lost answer.
+      return (permit.sessionId??=sessionId)===sessionId;
+    }
+    if(this.allowed(executor,caller,kind))return true;
+    if(!valid)return false;
+    if(permit.sessionId===undefined)permit.unmarked=true;
+    return permit.sessionId===sessionId;
   }
   /** A task that has begun goes on when the owner changes the projects, the automation or the switch
    * of its account: only who called and where it runs are asked again. It finishes its answer that way; see `closedTo`. */
-  private mayGoOn(executor:Executor,caller:NativeCaller,kind:'task'|'catalog'|'diagnostic',begun:boolean){
-    return begun&&kind==='task'?caller.projectId!==null&&executor.callerIds.includes(caller.hostId):this.allowed(executor,caller,kind);
+  private mayGoOn(executor:Executor,caller:NativeCaller,{kind,sessionId}:Pick<Lease,'kind'|'sessionId'>,begun:boolean,reading?:string){
+    return begun&&kind==='task'&&reading===undefined?caller.projectId!==null&&executor.callerIds.includes(caller.hostId):this.admits(executor,caller,kind,sessionId,reading);
   }
   /** The account no longer serves the chat of this running session: switched off, without its project or without
    * automation. Judged anew each time, so a change back withdraws the request to stop. */
@@ -847,13 +888,15 @@ export class NativeSessions {
       return executor?.id??null;
     });
   }
-  async quotaTargets(){
+  /** Executors whose quota can be read. On the server's own machine also the ones that are switched off:
+   * taking chats and knowing the quota are separate things. */
+  async quotaTargets(serverHostId:string|null=null){
     await this.tail;
     if(!this.state.managed)return [];
     return this.state.executors.filter(executor =>
-      executor.enabled && !executor.execution && executor.catalogCallerIds.length > 0,
+      (executor.enabled || executor.hostId === serverHostId) && !executor.execution && executor.catalogCallerIds.length > 0,
     ).map(executor => ({
-      accountId:executor.accountId,hostId:executor.hostId,executorId:executor.id,
+      accountId:executor.accountId,hostId:executor.hostId,executorId:executor.id,...(executor.enabled?{}:{paused:true}),
       label:(Object.hasOwn(this.state.accountRouting,executor.accountId)
         ? this.state.accountRouting[executor.accountId]?.label : undefined) ?? executor.label,
     }));
@@ -1039,12 +1082,14 @@ export class NativeSessions {
     }
     return null;
   });}
-  async configure(value:unknown){const executor=nativeExecutorSchema.parse(value);return this.serial(()=>{
+  async configure(value:unknown,by?:NativeManagementActor){const executor=nativeExecutorSchema.parse(value);return this.serial(()=>{
     if(executor.unlock&&!executor.execution)throw new NativeSessionError(400,'native-unlock-unprepared');
     this.validateExecution(executor);
     const existing=this.state.executors.findIndex(e=>e.id===executor.id);
     if(this.state.leases.some(l=>l.executor.id===executor.id))throw new NativeSessionError(409,'native-executor-busy');
-    if(existing<0){if(this.state.executors.length>=32)throw new NativeSessionError(409,'native-executor-limit');this.state.executors.push(executor);}
+    if(existing<0&&this.state.executors.length>=32)throw new NativeSessionError(409,'native-executor-limit');
+    this.recordSwitches(this.state.executors[existing],executor,by);
+    if(existing<0)this.state.executors.push(executor);
     else this.state.executors[existing]=executor;
     this.pruneSlots();
     return executor;
@@ -1133,15 +1178,15 @@ export class NativeSessions {
       return null;
     });
   }
-  async updateAccount(value:NativeAccountUpdate){
+  async updateAccount(value:NativeAccountUpdate,by?:NativeManagementActor){
     const input=nativeAccountUpdateSchema.parse(value);
     return this.serial(()=>{
       if(input.expectedRevision!==this.selectionRevision())throw new NativeSessionError(409,'native-selection-changed');
-      return this.applyUpdate(input);
+      return this.applyUpdate(input,by);
     });
   }
   /** `machines` changes every executor of the account at once, as one switch does for other providers. */
-  private applyUpdate(input:Omit<NativeAccountUpdate,'expectedRevision'>&{machines?:{enabled?:boolean;autopilotAllowed?:boolean}}){
+  private applyUpdate(input:Omit<NativeAccountUpdate,'expectedRevision'>&{machines?:{enabled?:boolean;autopilotAllowed?:boolean}},by?:NativeManagementActor){
       const group=this.state.executors.filter(e=>e.accountId===input.accountId);
       if(!group.length)throw new NativeSessionError(404,'native-account-not-found');
       if(input.executor&&!group.some(e=>e.id===input.executor!.id))throw new NativeSessionError(403,'native-executor-denied');
@@ -1170,6 +1215,7 @@ export class NativeSessions {
       // Busy or not: a running session goes on, the next start meets the new cap.
       if(input.cap)this.caps.set(input.accountId,{...input.cap});
       else if(input.cap===null)this.caps.delete(input.accountId);
+      group.forEach(before=>this.recordSwitches(before,next.find(e=>e.id===before.id)!,by));
       this.state.executors=next;
       // A session keeps a copy of its executor. It goes on under the new settings; the next start meets them.
       for(const lease of this.state.leases)if(lease.executor.accountId===input.accountId)
@@ -1200,8 +1246,8 @@ export class NativeSessions {
   }
   account(accountId:string){return this.serial(()=>this.registered(accountId)?this.asAccount(accountId):null);}
   /** An account that is on already stays as it is: a machine that the owner switched off on its own is not switched on. */
-  setEnabled(accountId:string,enabled:boolean){return this.change(accountId,account=>{
-    if(account.enabled!==enabled)this.applyUpdate({accountId,machines:{enabled}});
+  setEnabled(accountId:string,enabled:boolean,by?:NativeManagementActor){return this.change(accountId,account=>{
+    if(account.enabled!==enabled)this.applyUpdate({accountId,machines:{enabled}},by);
   });}
   setRole(accountId:string,role:Account['role']){return this.change(accountId,()=>{this.applyUpdate({accountId,role});});}
   setPriority(accountId:string,priority:number){return this.change(accountId,()=>{this.applyUpdate({accountId,priority:nativePriority(priority)});});}
@@ -1241,6 +1287,15 @@ export class NativeSessions {
       throw new Error('Include every account for this provider exactly once. Refresh the account list and try again.');
     accountIds.forEach((accountId,index)=>{this.applyUpdate({accountId,priority:index+1});});
   });}
+  /** Who switched a registered executor or its automation on or off, and when. */
+  private recordSwitches(before:Executor|undefined,after:Executor,by:NativeManagementActor={origin:'bb-client'}){
+    if(!before)return;
+    const about={accountId:after.accountId,executorId:after.id,hostId:after.hostId,...(by.threadId?{threadId:by.threadId}:{})};
+    if(before.enabled!==after.enabled)
+      this.announce.push(this.recordManagement({action:'executor-enabled-update',...about,enabled:{from:before.enabled,to:after.enabled}},by.origin));
+    if(before.autopilotAllowed!==after.autopilotAllowed)
+      this.announce.push(this.recordManagement({action:'executor-autopilot-update',...about,allowed:{from:before.autopilotAllowed,to:after.autopilotAllowed}},by.origin));
+  }
   private storeConcurrency(value:Record<string,number>){
     if(Object.keys(value).length)this.state.accountConcurrency=value;
     else delete this.state.accountConcurrency;
@@ -1776,9 +1831,9 @@ export class NativeSessions {
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
-    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean}):Promise<NativeReply>{
+    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean;quotaReading?:string}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
-    const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
+    const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget,http?.quotaReading);
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
     this.stoppable.set(lease.id,http?.stopsIfIdle===true);
@@ -1799,7 +1854,7 @@ export class NativeSessions {
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
     }
   }
-  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget):Promise<NativeReply>{
+  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget,quotaReading?:string):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
       throw new NativeSessionError(403,'native-task-process-denied');
     if(input.action==='acquire'&&input.catalogProcess&&input.kind!=='catalog')
@@ -1846,7 +1901,7 @@ export class NativeSessions {
         this.assertNotMoved(home,executor.accountId);
         startsOn=executor.accountId;
       }
-      if(!executor||!this.mayGoOn(executor,caller,input.action==='acquire'?input.kind:previous!.kind,begun()))throw new NativeSessionError(403,'native-executor-denied');
+      if(!executor||!this.mayGoOn(executor,caller,input.action==='acquire'?input:previous!,begun(),input.action==='acquire'?quotaReading:undefined))throw new NativeSessionError(403,'native-executor-denied');
       if(taskProcess&&!localTaskProcessScope(caller,executor)&&!(externalTaskScope(caller,executor)&&'unit' in taskProcess))
         throw new NativeSessionError(403,'native-task-process-denied');
       checkedHost=executor.hostId;
@@ -1895,7 +1950,7 @@ export class NativeSessions {
     let lease:Lease;
     if(input.action==='acquire'){
       const executor=this.state.executors.find(e=>e.id===input.executorId);
-      if(!executor||!this.mayGoOn(executor,caller,input.kind,begun()))throw new NativeSessionError(403,'native-executor-denied');
+      if(!executor||!this.mayGoOn(executor,caller,input,begun(),quotaReading))throw new NativeSessionError(403,'native-executor-denied');
       const externalProcess=taskProcess&&'unit' in taskProcess&&externalTaskScope(caller,executor)?taskProcess:undefined;
       const localProcess=externalProcess?undefined:taskProcess;
       if(taskProcess&&(executor.hostId!==checkedHost||(!externalProcess&&!localTaskProcessScope(caller,executor))))
@@ -1939,7 +1994,7 @@ export class NativeSessions {
     const interrupted=this.awaitsOwner(lease);
     if(lease.state==='uncertain'&&!interrupted)throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
     const executor=this.state.executors.find(e=>e.id===lease.executor.id);
-    if(!executor||executor.hostId!==checkedHost||!this.mayGoOn(executor,caller,lease.kind,lease.state!=='queued'))throw new NativeSessionError(403,'native-executor-denied');
+    if(!executor||executor.hostId!==checkedHost||!this.mayGoOn(executor,caller,lease,lease.state!=='queued'))throw new NativeSessionError(403,'native-executor-denied');
     this.validateExecution(lease.executor);
     if(JSON.stringify(executor)!==JSON.stringify(lease.executor))throw new NativeSessionError(409,'native-executor-changed');
     // The quota can run out while a session waits. Its owner then gives the place back.
@@ -2350,6 +2405,7 @@ export async function nativeHttp(
     if(request.signal.aborted||performance.now()>=deadline)throw timeout();
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,started,
       stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',
+      quotaReading:request.headers.get('x-bb-native-quota-reading')??undefined,
       longLease:request.headers.get('x-bb-native-max-lease-ms')===String(NATIVE_LONG_LEASE_MS),onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     else if(checkId!==undefined)emit(200,'native-guard-check',{durationMs:Math.max(0,Math.round(performance.now()-started))});

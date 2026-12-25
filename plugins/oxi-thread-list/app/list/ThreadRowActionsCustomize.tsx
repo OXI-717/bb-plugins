@@ -28,6 +28,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { THREAD_ROW_ACTION_LIMIT } from "../../shared/preferences.js";
 import { arrayMove } from "../model/array-move.js";
+import { actionName } from "../rows/actionNames.js";
 import { threadRowActionsAtom } from "../preferences/atoms.js";
 import { useSidebarReorderDnd } from "@/components/ui/use-sidebar-reorder-dnd";
 import { SidebarTouchSensor } from "../dnd/sidebarTouchSensor.js";
@@ -242,7 +243,7 @@ function RowActionSlotPicker({
     value === null
       ? undefined
       : registrations.find((candidate) => candidate.key === value);
-  const label = `Row action ${index + 1}: ${value === null ? "Empty" : (registration?.title ?? value)}`;
+  const label = `Row action ${index + 1}: ${value === null ? "Empty" : (registration ? actionName(registration) : value)}`;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -298,7 +299,7 @@ function RowActionSlotPicker({
           <RowActionOption
             key={candidate.key}
             icon={candidate.icon}
-            label={candidate.title}
+            label={actionName(candidate)}
             selected={value === candidate.key}
             onSelect={() => {
               focusHandedOff.current = onChange(candidate.key);

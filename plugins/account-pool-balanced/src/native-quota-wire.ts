@@ -5,6 +5,9 @@ export const nativeQuotaMaxAgeMs = 5 * 60_000;
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const nativeQuotaTargetSchema = z.object({hostId:id, executorId:id, accountId:id}).strict();
+/** One measurement. `reading` is the permit of this very measurement, see NativeSessions.readQuota. */
+export const nativeQuotaRequestSchema = nativeQuotaTargetSchema.extend({reading:z.uuid()});
+export type NativeQuotaRequest = z.infer<typeof nativeQuotaRequestSchema>;
 export const nativeQuotaRowSchema = z.object({
   group: z.string().min(1).max(256).regex(/^[^\u0000-\u001f\u007f]+$/u),
   window: z.enum(['fiveHour','weekly']),
@@ -21,6 +24,15 @@ export const nativeQuotaReportSchema = nativeQuotaTargetSchema.extend(nativeQuot
   && new Set(report.rows.map(row => JSON.stringify([row.group,row.window]))).size === report.rows.length
   && new Set(report.rows.map(row => row.window)).size === 2);
 
+/** Why there is no report from an account. Fixed words only: the client's own text never leaves the machine. */
+export const nativeQuotaReasonSchema = z.enum([
+  'unsupported-machine', 'launcher-missing', 'launcher-outdated', 'profile-missing', 'guard-denied', 'guard-unanswered',
+  'admission-failed', 'client-failed', 'client-timeout', 'report-unreadable',
+]);
+export type NativeQuotaReason = z.infer<typeof nativeQuotaReasonSchema>;
+export const nativeQuotaAnswerSchema = z.union([nativeQuotaReportSchema, z.object({failure: nativeQuotaReasonSchema}).strict()]);
+export type NativeQuotaAnswer = z.infer<typeof nativeQuotaAnswerSchema>;
+
 export type NativeQuotaTarget = z.infer<typeof nativeQuotaTargetSchema>;
 export type NativeQuotaView = z.infer<typeof nativeQuotaViewSchema>;
 
@@ -29,6 +41,8 @@ export const nativeQuotaStatusSchema = z.object({
   observedAt: nativeQuotaViewSchema.shape.observedAt.nullable(),
   stale: z.boolean(),
   error: z.union([nativeQuotaErrorSchema, z.literal('storage-unavailable')]).nullable(),
+  /** With `collection-failed`, when it is known. Unknown again after a restart until the next attempt. */
+  reason: nativeQuotaReasonSchema.optional(),
 }).strict();
 export type NativeQuotaError = z.infer<typeof nativeQuotaErrorSchema>;
 

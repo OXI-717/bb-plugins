@@ -1,6 +1,6 @@
 import {setImmediate as endOfTurn,setTimeout as wait} from 'node:timers/promises';
 import {z} from 'zod';
-import {providerSchema} from './contracts.js';
+import {providerSchema,type PoolProvider} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import {sharedFlight} from './shared-flight.js';
 import {NATIVE_GUARD_V4_RETRY_MS,unknownGuardMethod} from './native-guard.js';
@@ -32,6 +32,11 @@ export function guardDecision(v5:GuardDecision,v2:GuardDecision):GuardDecision {
 type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
 type BeforeGuardStage=(stage:GuardServerStage,signal:AbortSignal,attempt:1|2)=>Promise<void>|undefined;
 const absent=z.object({status:z.union([z.literal(404),z.literal(410)])});
+/**
+ * Guard has no name for Kimi and Z.ai. For OpenCode Go it judges the machine alone, without the pool's
+ * list of VPN-only providers, and the pool applies that list itself after the answer.
+ */
+const guardName=(provider:PoolProvider):PoolProvider=>provider==='kimi'||provider==='zai'?'opencode-go':provider;
 export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuardStage):GuardRead {
   // A routing hint only. The authoritative read still happens after each
   // decision, even on a direct host, and no permission is cached here.
@@ -81,7 +86,7 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
     let decision:unknown;
     signal.addEventListener('abort',forgetHint,{once:true});
     try{
-      decision=await access.decision(hostId,provider,signal);
+      decision=await access.decision(hostId,guardName(provider),signal);
     }catch(error){
       // A stale target might no longer answer. Resolve it afresh next time.
       forgetHint();
