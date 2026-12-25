@@ -5,7 +5,7 @@ import { triageCandidates, triageIntent } from "./lib/triage";
 import { category } from "./lib/overview";
 import { createPresentation, type DisplayNames } from "./lib/presentation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { definePluginApp, useRealtime, useRpc, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_Icon as Icon, useRealtime, useRpc, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { catalogRpcContract } from "./src/catalog";
 import type { CatalogList } from "./src/catalog-types";
 import { CatalogDetailView } from "./detail";
@@ -221,17 +221,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
     <div className="h-full min-h-0 overflow-y-auto">
       <main className="mx-auto max-w-7xl space-y-4 p-3 sm:p-4">
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="text-xl font-semibold">Автоматизации</h1>
-            <a
-              href="https://github.com/OXI-717/bb-plugins"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="whitespace-nowrap rounded-sm text-xs text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              ★ Поставить звезду на GitHub
-            </a>
-          </div>
+          <h1 className="text-xl font-semibold">Автоматизации</h1>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: "audits" })}>Журнал аудитов</Button>
             <span title="Черновик разбора по выбранным фильтрам, во всех разделах состояний. Агент запустится только после отправки.">
@@ -266,7 +256,18 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
           </details>
           {unavailableSources.map(s => <p className="text-sm text-destructive" key={s.id}>Проверьте подключение: {sourceLabel(s.name)}. Свежие сведения не получены; статусы ниже могут устареть.</p>)}
         </section>}
-        <p className="text-sm text-muted-foreground">{filters.state === "current" ? "Текущие задачи. Откройте название, чтобы посмотреть результаты или выбрать действие." : filters.state === "unmonitored" ? "Источник не подтвердил текущее состояние этих задач. Сохранённая история доступна в карточке; отсутствие живого состояния само по себе не означает сбой." : filters.state === "executions" ? "Разовые запуски systemd и их результаты." : filters.state === "completed" ? "Одноразовые задачи уже выполнены; новые запуски не ожидаются." : filters.state === "registry" ? "Записи, которые нужно добавить или обновить, и источники без свежих данных." : filters.state === "missing" ? "Задачи отсутствуют в последнем списке планировщика. Сохранена только их история." : "Выберите задачу, чтобы посмотреть результаты и доступные действия."}</p>
+        <p className="text-sm text-muted-foreground"><span className="mr-1">{filters.state === "current" ? "Текущие задачи. Откройте название, чтобы посмотреть результаты или выбрать действие." : filters.state === "unmonitored" ? "Источник не подтвердил текущее состояние этих задач. Сохранённая история доступна в карточке; отсутствие живого состояния само по себе не означает сбой." : filters.state === "executions" ? "Разовые запуски systemd и их результаты." : filters.state === "completed" ? "Одноразовые задачи уже выполнены; новые запуски не ожидаются." : filters.state === "registry" ? "Записи, которые нужно добавить или обновить, и источники без свежих данных." : filters.state === "missing" ? "Задачи отсутствуют в последнем списке планировщика. Сохранена только их история." : "Выберите задачу, чтобы посмотреть результаты и доступные действия."}</span>{" "}
+          <a
+            href="https://github.com/OXI-717/bb-plugins"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="whitespace-nowrap rounded-sm text-xs leading-[24px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <Icon name="GithubLogo" aria-hidden className="mr-1.5 inline-block size-3.5 align-[-0.25em] fill-current [&_*]:stroke-0" />
+            <span className="underline underline-offset-2">Звезда на GitHub</span>
+            <Icon name="ExternalLink" aria-hidden className="ml-1.5 inline-block size-3 align-[-0.1em]" />
+          </a>
+        </p>
         {refreshMessage && <p role="status" className="text-xs text-muted-foreground">{refreshMessage}</p>}
         {creating && (
           <section

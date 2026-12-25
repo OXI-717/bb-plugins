@@ -427,7 +427,7 @@ describe("a chat that lost the memory of its agent", () => {
 });
 
 describe("the page around the accounts", () => {
-  const link = { name: "★ Поставить звезду на GitHub" };
+  const link = { name: "Звезда на GitHub" };
 
   it("starts with one plain link to the repository, outside cards and dialogs", async () => {
     const { slot, row } = open([googleAccount()]);
@@ -439,6 +439,8 @@ describe("the page around the accounts", () => {
     const line = document.querySelector(".pool-overview-root")!.firstElementChild!;
     expect([...line.children].map(item => item.textContent)).toEqual([link.name, "Маршрутизация↓"]);
     expect(line.nextElementSibling).toBe(slot.getByRole("region", { name: "Обновление Pooler" }));
+    const icons = [...found!.querySelectorAll("[data-icon]")];
+    expect(icons.map(icon => [icon.getAttribute("data-icon"), icon.getAttribute("aria-hidden")])).toEqual([["GithubLogo", "true"], ["ArrowUpRight", "true"]]);
     found!.focus();
     expect(document.activeElement).toBe(found);
   });

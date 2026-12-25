@@ -9,6 +9,15 @@ used as a stop target. Direct BB pause controls remain unchanged.
 
 An independent BB inventory and management-entry plugin. No BB fork or patched desktop application is required.
 
+## Requirements
+
+- BB 0.43.3 or newer (Plugin SDK `>=0.4.104 <0.7.0`) and Node with npm.
+- Python 3 for the optional collectors: `launchd` on macOS, `systemd` on Linux.
+
+The catalog starts empty until a collector source is connected. Collecting and viewing never call a model. If a collector fails, the last verified snapshot stays and missing timestamps are marked as unavailable.
+
+From the command line, `bb automation-catalog list` shows the inventory and `bb automation-catalog detail <key>` shows one entry with its run history.
+
 ## Use the panel
 
 The table puts blocked tasks and failed executions first. Needs attention includes missing tasks, connection problems, stale data and tasks without live monitoring. Paused schedules have their own view; a previous failure remains visible even when paused. An enabled schedule is not proof of a successful execution.
@@ -276,3 +285,19 @@ transport change does not alter the execution-aware state format. Reapplying a
 saved execution-aware state requires the matching execution-aware reader; any
 rollback to pre-0.1.22 scripts still requires the compatible pre-update backup
 and separate preservation of post-update evidence described above.
+
+## Works well with
+
+- [OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects): project issues, repositories and automation follow-ups together.
+- [OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list): monitoring and automation threads grouped by project and machine.
+- [OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot): threads from remote BB servers next to schedules from several hosts.
+- [OXI Auto Archive](https://github.com/OXI-717/bb-plugins/tree/main/plugins/auto-archive) (optional): archives quiet branches automatically.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install automation-catalog@oxi-public
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install auto-archive@oxi-public
+```
