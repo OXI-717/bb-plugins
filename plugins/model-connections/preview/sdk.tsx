@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { classifyConnections } from "../catalog";
+const state = new URLSearchParams(location.search).get("state");
 const hidden = new Set<string>();
 const providers = [
   ["claude-code", "Claude Code"],
@@ -56,7 +57,13 @@ const snapshot = () => ({
 const rpc = {
   call: async (method: string, input: Record<string, unknown>) => {
     await new Promise((resolve) => setTimeout(resolve, 150));
-    if (method === "catalog") return snapshot();
+    if (method === "catalog") {
+      if (state === "loading") return new Promise(() => {});
+      if (state === "error") throw Error("Synthetic connection failure");
+      return state === "empty"
+        ? { ...snapshot(), connections: [] }
+        : snapshot();
+    }
     if (method === "visibility") {
       if (input.hidden) hidden.add(String(input.providerId));
       else hidden.delete(String(input.providerId));

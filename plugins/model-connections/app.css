@@ -176,6 +176,7 @@
   opacity: 0.5;
 }
 .mc-root button:focus-visible,
+.mc-root a:focus-visible,
 .mc-root input:focus-visible,
 .mc-root summary:focus-visible {
   outline: 2px solid var(--ring);
@@ -287,4 +288,17 @@
 }
 .mc-choice button {
   max-width: 100%;
+}
+.mc-repository {
+  align-self: flex-start;
+  flex-shrink: 0;
+  margin-top: 0.75rem;
+  border-radius: 0.2rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.mc-repository:hover {
+  text-decoration: underline;
 }
