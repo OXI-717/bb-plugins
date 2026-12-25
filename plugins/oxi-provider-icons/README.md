@@ -53,6 +53,24 @@ NeuralDeep monograms, are local original geometry. The upstream MIT notice is
 preserved in [LICENSE](./LICENSE); provenance details are in the repository's
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
 
+## Recommended Stack
+
+Optional companion in **Stack A · 24/7 Resilient Pool**:
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — pair custom multi-provider pool adapters with recognizable icons.
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — scan local and pooled provider routes visually at a glance.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — protect pooled routes on VPN loss.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public
+bb plugin install account-pool-balanced@oxi-public
+bb plugin install vpn-guard@oxi-public
+# Optional:
+# bb plugin install pool-maintenance@oxi-public
+# bb plugin install oxi-provider-icons@oxi-public
+```
+
 ## Development
 
 From this directory:
@@ -99,6 +117,7 @@ same script in the ephemeral runner after installing Chromium there.
 
 - Unreleased — Gemini mark for `acp-oxi-google-ultra`; the registry now covers
   eight providers.
+- 0.1.4 — short plugin page; React is now a development dependency only.
 - 0.1.1 — marks switched from naked inline SVGs to the native BB mask-span
   pattern: the 0.1.0 SVGs carried no intrinsic width/height, which broke the
   host wrapper's `min-w-max` sizing and displaced tap hit targets on mobile

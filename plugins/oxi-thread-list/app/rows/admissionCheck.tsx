@@ -11,8 +11,8 @@ import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { useThreadIndex, type ThreadIndex } from "../model/sidebar-thread-index.js";
+import { admissionLabel as label } from "./actionNames.js";
 
-const label = "Проверить допуск исполнителя";
 const pluginId = "account-pool-balanced";
 const recovery = z.object({
   state: z.enum(["absent", "active", "uncertain", "ambiguous"]),
@@ -92,7 +92,7 @@ export function AdmissionReport() {
 
 export const admissionCheck: PluginThreadActionRegistration<ThreadIndex> = {
   id: "check-executor-admission",
-  title: label,
+  title: "Check executor admission",
   group: experimental_THREAD_ACTION_GROUPS.state,
   icon: "Search",
   useData() {

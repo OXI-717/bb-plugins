@@ -11,8 +11,8 @@ import {
   useThreadHealthReasons,
   type ThreadHealthReason,
 } from "./threadHealth.js";
+import { continueLabel as label } from "./actionNames.js";
 
-const label = "Продолжить";
 const pending = new Set<string>();
 
 async function continueThread(
@@ -83,7 +83,7 @@ export const continueHeaderAction: PluginThreadActionRegistration<
 > = {
   id: "continue-header",
   placement: "header",
-  title: label,
+  title: "Continue thread",
   icon: "Play",
   group: experimental_THREAD_ACTION_GROUPS.state,
   useData: ({ threadIds }) => useThreadHealthReasons(threadIds),

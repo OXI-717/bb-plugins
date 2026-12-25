@@ -85,7 +85,7 @@ bb plugin install vpn-guard@oxi-public
 
 - **[OXI Projects](plugins/oxi-projects/README.md)** (`oxi-projects`) — Unified issue boards and repository bindings beside live agent threads.
 - **[OXI Session Tree](plugins/oxi-thread-list/README.md)** (`oxi-thread-list`) — Project-first machine grouping in BB's sidebar, Conductor/Orchestrator role badges, and safe session restart/resume actions.
-- **[OXI Federation (experimental)](plugins/federation-pilot/README.md)** (`federation-pilot`) — Browse projects and attach remote threads across independent BB servers over configured SSH bridges while keeping sessions and permissions on their owning server.
+- **[OXI Federation \[Experimental\]](plugins/federation-pilot/README.md)** (`federation-pilot`) — Browse projects and attach remote threads across independent BB servers over configured SSH bridges while keeping sessions and permissions on their owning server.
 - **[OXI Automation Catalog](plugins/automation-catalog/README.md)** (`automation-catalog`) — Read-only inventory and execution audit log across BB schedules, `launchd`, `systemd`, and `cron`.
 - **[OXI Auto Archive](plugins/auto-archive/README.md)** (`auto-archive`, *optional, `oxi-public` only*) — Whole-tree auto-archiving with preview-first `dryRun`, dirty-workspace guards, and permanent thread protection (MIT fork of Shane Logsdon's Auto Archive).
 
@@ -116,7 +116,7 @@ bb plugin install auto-archive@oxi-public
 | **OXI Browser** | `oxi-browser` | Agents & Providers | B | [README](plugins/oxi-browser/README.md) · [Overview](plugins/oxi-browser/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/oxi-browser/CHANGELOG.md) |
 | **OXI Projects** | `oxi-projects` | Tasks & Workflows | B, C | [README](plugins/oxi-projects/README.md) · [Overview](plugins/oxi-projects/PLUGIN_OVERVIEW.md) |
 | **OXI Session Tree** | `oxi-thread-list` | Thread Management | C | [README](plugins/oxi-thread-list/README.md) · [Overview](plugins/oxi-thread-list/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/oxi-thread-list/CHANGELOG.md) |
-| **OXI Federation (experimental)** | `federation-pilot` | Environments & Cloud | C | [README](plugins/federation-pilot/README.md) · [Overview](plugins/federation-pilot/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/federation-pilot/CHANGELOG.md) |
+| **OXI Federation \[Experimental\]** | `federation-pilot` | Environments & Cloud | C | [README](plugins/federation-pilot/README.md) · [Overview](plugins/federation-pilot/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/federation-pilot/CHANGELOG.md) |
 | **OXI Automation Catalog** | `automation-catalog` | Tasks & Workflows | C | [README](plugins/automation-catalog/README.md) · [Overview](plugins/automation-catalog/PLUGIN_OVERVIEW.md) |
 | **OXI Auto Archive** | `auto-archive` | Thread Management | C *(oxi-public)* | [README](plugins/auto-archive/README.md) · [Overview](plugins/auto-archive/PLUGIN_OVERVIEW.md) |
 

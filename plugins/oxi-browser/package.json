@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-oxi-browser",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Use BrowserOS tools in explicitly assigned project and thread profiles through BB.",
   "private": true,
   "type": "module",

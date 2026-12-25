@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { actionContext, actionData, makeSidebarEnvironment, makeSidebarThread, sdkResult } from "../model/fixtures.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
+const { admissionLabel } = await import("./actionNames.js");
 const { experimental_useAppPanel, useBbNavigate, useSdk } = await import("@get-bb/plugin-sdk/app");
 const action = app.threadActions.find(a => a.id === "check-executor-admission")!;
 const Report = app.appOverlays.find(o => o.id === "executor-admission")!.component;
@@ -48,7 +49,7 @@ it.each([
 ] as const)("shows %s lookup without a follow-up", async (state, message) => {
   const { calls } = renderCheck({ state });
   expect(calls).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText(action.title));
+  fireEvent.click(screen.getByText(admissionLabel));
   await screen.findByText(message);
   expect(calls.mock.calls).toEqual([["native.threadRecovery", tuple]]);
 });
@@ -59,7 +60,7 @@ it.each([
 ] as const)("reports %s after checking the exact uncertain lease", async (state, message) => {
   const leaseId = "11111111-2222-4333-8444-555555555555";
   const { calls, get } = renderCheck({ state: "uncertain", leaseId }, { state });
-  const button = screen.getByText(action.title);
+  const button = screen.getByText(admissionLabel);
   fireEvent.click(button);
   fireEvent.click(button);
   await screen.findByText(message);
@@ -74,7 +75,7 @@ it.each([
   { visibility: "hidden" }, { deletedAt: 1 }, { archivedAt: 1 },
 ])("rejects a stale action for %j", async change => {
   const { calls } = renderCheck({}, undefined, { ...current, ...change });
-  fireEvent.click(screen.getByText(action.title));
+  fireEvent.click(screen.getByText(admissionLabel));
   await screen.findByText(/Данные треда изменились/);
   expect(calls).not.toHaveBeenCalled();
 });
@@ -82,7 +83,7 @@ it.each([
 it.each([{ providerId: "acp-other" }, { host: null }, { environment: null }, { isHidden: true }, { archivedAt: 1 }])(
   "hides the action for %j", change => {
     const { get } = renderCheck({}, undefined, current, { ...row, ...change });
-    expect(screen.queryByText(action.title)).toBeNull();
+    expect(screen.queryByText(admissionLabel)).toBeNull();
     expect(get).not.toHaveBeenCalled();
   },
 );
@@ -91,7 +92,7 @@ it.each([{ providerId: "acp-other" }, { host: null }, { environment: null }, { i
 it("contains SDK errors without displaying raw diagnostics", async () => {
   const { get, calls } = renderCheck({});
   get.mockRejectedValueOnce(new Error("internal diagnostic"));
-  fireEvent.click(screen.getByText(action.title));
+  fireEvent.click(screen.getByText(admissionLabel));
   await screen.findByText(/Не удалось получить результат/);
   expect(screen.queryByText(/internal diagnostic/)).toBeNull();
   expect(calls).not.toHaveBeenCalled();

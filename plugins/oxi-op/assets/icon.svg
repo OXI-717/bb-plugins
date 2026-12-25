@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#737373" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- BB paints this shape as a mask in the text color, so it has no background. -->
+  <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/>
+  <rect x="4.5" y="10.5" width="15" height="10.5" rx="2"/>
+  <circle cx="12" cy="14.5" r="1.2"/>
+  <path d="M12 15.7v2"/>
+</svg>
