@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { VpnRequiredError } from "./network-errors.js";
+import { guardUnreadable } from "./network-flights.js";
 import { CLIENT_VERSION } from "./subscription-wire.js";
 
 export type RelayContext = { hostId: string; projectId?: string | null; threadId?: string | null };
@@ -27,8 +28,10 @@ const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([499, 502, 503, 504]);
 /** `busy` is not worth a second try, but like `transient` it says nothing about the credential. */
 const probeFailure = (status: number): Probe => TRANSIENT_STATUSES.has(status) ? "transient"
   : status === 408 || status === 429 || status >= 500 ? "busy" : "refused";
+/** VPN Guard or the VPN requirement refused. A Guard that gave no answer refused nothing: `send` asks it again for every request. */
+const networkRefusal = (error: unknown) => error instanceof VpnRequiredError && !guardUnreadable(error);
 /** A refusal by this BB itself is final. A timeout or a lost connection is not. */
-const transientError = (error: unknown) => !(error instanceof VpnRequiredError || error instanceof PoolMaintenanceError);
+const transientError = (error: unknown) => !(networkRefusal(error) || error instanceof PoolMaintenanceError);
 type Probe = "ready" | "transient" | "busy" | "refused";
 export type ReadyOptions = {
   /** A turn is about to start: there is time for a second try. */
@@ -221,7 +224,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (state) outgoing.set("x-codex-turn-state", state);
       return { response: new Response(response.body, { status: response.status, headers: outgoing }), failure: null };
     } catch (error) {
-      if (current === generation && error instanceof VpnRequiredError) distrust();
+      if (current === generation && networkRefusal(error)) distrust();
       return failed(503, transientError(error) ? "transient" : "refused");
     }
   }

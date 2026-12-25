@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexRelay, type RelayContext, type RelayRoute } from "./codex-relay.js";
-import { PoolMaintenance } from "./maintenance.js";
+import { PoolMaintenance, PoolMaintenanceError } from "./maintenance.js";
 import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
 
 const day = 86_400_000;
@@ -195,7 +195,9 @@ describe("the check before a turn", () => {
     ["an unusable catalog", async () => Response.json({ models: [] })],
     ["the local VPN requirement", async () => { throw new VpnRequiredError("codex"); }],
     ["the local Guard", async () => { throw new GuardRequiredError("codex"); }],
-    ["a silent local Guard", async () => { throw new GuardRequiredError("codex", true, "timeout"); }],
+    ["an invalid Guard decision", async () => { throw new GuardRequiredError("codex", true, "invalid_decision"); }],
+    ["a missing local Guard", async () => { throw new GuardRequiredError("codex", true); }],
+    ["maintenance of this Pooler", async () => { throw new PoolMaintenanceError(); }],
   ] as const)("takes %s as final, also right after a success", async (_name, reply) => {
     const f = fixture();
     expect(await f.use(f.issue())).toBe(200);
@@ -203,6 +205,25 @@ describe("the check before a turn", () => {
     expect(await start(f)).toBe("refused");
     expect(f.send).toHaveBeenCalledOnce();
     f.send.mockImplementation(failing(503));
+    expect(await start(f)).toBe("refused");
+  });
+
+  it.each(["timeout", "rpc_failed"] as const)("takes no answer from the local Guard (%s) for an interruption", async reason => {
+    const f = fixture();
+    const silent = async () => { throw new GuardRequiredError("codex", true, reason); };
+    f.send.mockImplementation(silent);
+    expect(await start(f)).toBe("refused");
+    expect(f.send).toHaveBeenCalledTimes(2);
+    f.send.mockImplementationOnce(silent).mockImplementationOnce(async () => models());
+    expect(await start(f)).toBe("ready");
+    f.send.mockClear();
+    const key = f.issue();
+    // Neither the check nor a request that got no permission discredits the pool.
+    expect(await start(f)).toBe("tolerated");
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(await f.use(key)).toBe(503);
+    expect(await start(f)).toBe("tolerated");
+    f.advance(600_000);
     expect(await start(f)).toBe("refused");
   });
 

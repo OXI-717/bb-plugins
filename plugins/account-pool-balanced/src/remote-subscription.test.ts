@@ -112,7 +112,7 @@ async function fixture(options: { dir?: string; pool?: Pool; pin?: unknown; with
       });
     };
     return {
-      dataDir, external, proof, api, client, env, handle, send, secrets, file, handlers: methods,
+      dataDir, external, proof, api, sdk: fake.harness.sdk, client, env, handle, send, secrets, file, handlers: methods,
       logs: () => JSON.stringify(fake.harness.inspection.logEntries),
       needsConfiguration: () => fake.harness.inspection.needsConfigurationMessages,
       signals: () => fake.harness.inspection.realtimeSignals.length,
@@ -583,6 +583,63 @@ describe("a short interruption of the pool", () => {
     f.external.pool.revoked = false;
     expect((await f.send(await f.handle())).status).toBe(200);
     expect((await f.status()).state).toBe("unauthorized");
+  });
+});
+
+describe("VPN Guard of this BB", () => {
+  const decision = (allowed: boolean, reason: string) => ({ schema: "bb-vpn-guard/network-decision/2", hostId: "pool-host", allowed, reason });
+  /** Connected through the real policy. `guard` is what the Guard plugin does with each question. */
+  async function guarded() {
+    const f = await fixture();
+    const guard = vi.fn(async (): Promise<unknown> => decision(true, "direct"));
+    f.sdk.stub("system.config", async () => ({ primaryHostId: "pool-host" }) as never);
+    f.sdk.stub("hosts.get", async () => ({ id: "pool-host", status: "connected", lifecycle: { phase: "active" } }) as never);
+    f.sdk.stub("plugins.callRpc", guard as never);
+    await f.api.callRpc("config.set", { vpnGuardEnabled: true });
+    await f.set();
+    const key = await f.handle();
+    return { ...f, guard, key };
+  }
+  const silent = {
+    timeout: async () => { throw Object.assign(Error("late"), { code: "plugin_rpc_timeout" }); },
+    rpc_failed: async () => { throw Error("offline"); },
+  };
+
+  it.each(["timeout", "rpc_failed"] as const)("lets a turn start after a recent success while it is silent, but sends nothing without its permission (%s)", async reason => {
+    const f = await guarded();
+    expect((await f.send(f.key)).status).toBe(200);
+    f.guard.mockImplementation(silent[reason]);
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    expect((await f.status()).state).toBe("active");
+    expect((await f.send(f.key)).status).toBe(503);
+    expect((await f.send(f.key, "/responses/compact")).status).toBe(503);
+    expect(f.external.network).not.toHaveBeenCalled();
+    // That refused request did not end the allowance either.
+    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    f.guard.mockImplementation(async () => decision(true, "direct"));
+    expect((await f.send(f.key)).status).toBe(200);
+  });
+
+  it.each(["timeout", "rpc_failed"] as const)("refuses a turn without a recent success while it is silent (%s)", async reason => {
+    const f = await guarded();
+    f.guard.mockImplementation(silent[reason]);
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "reject", message: expect.stringMatching(/недоступен/) });
+    expect(f.external.network).not.toHaveBeenCalled();
+    expect((await f.status()).state).toBe("unavailable");
+  });
+
+  it("refuses at once when it blocks and forgets the recent success", async () => {
+    const f = await guarded();
+    expect((await f.send(f.key)).status).toBe(200);
+    f.guard.mockImplementation(async () => decision(false, "manual_block"));
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "reject" });
+    expect((await f.status()).state).toBe("unavailable");
+    f.guard.mockImplementation(silent.rpc_failed);
+    expect(await f.dispatch()).toMatchObject({ action: "reject" });
+    expect(f.external.network).not.toHaveBeenCalled();
   });
 });
 
