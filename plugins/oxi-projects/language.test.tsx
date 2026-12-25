@@ -122,6 +122,7 @@ describe('answers of the server', () => {
   it.each([...keys('server'), ...keys('messages'), ...keys('findings')])('has its own English text: %s.%s', (section, key) => {
     const text = (language: 'ru' | 'en') => filled((copy[language][section] as Record<string, unknown>)[key]);
     const translate = section === 'findings' ? findingText : serverText;
+    expect(text('en')).not.toMatch(russian);
     expect(translate(copy.en, `Error: ${text('ru')}`)).toBe(`Error: ${text('en')}`);
     expect(translate(copy.ru, text('ru'))).toBe(text('ru'));
   });

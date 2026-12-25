@@ -195,3 +195,7 @@ export function answer(scene: Scene, method: string, input: any): unknown {
     default: return refused(`Unexpected call: ${method}`);
   }
 }
+
+export const methods = [
+  'attachWork', 'autopilot_links', 'autopilot_project', 'autopilot_saveModelPlan', 'autopilot_status', 'catalogCheck', 'chatContext', 'controlCheck', 'controlStatus', 'getProjectConfig', 'github_catalog', 'github_list', 'github_read', 'github_saveProject', 'integrationStatus', 'machineMarkThread', 'machineMarksRead', 'machineMarksSave', 'memoryInspect', 'memorySave', 'notesList', 'notesRead', 'prepareWork', 'refresh', 'resolveAutopilotProject', 'saveIntegrations', 'status', 'threadProject', 'workLinks', 'workspaceHosts',
+];
