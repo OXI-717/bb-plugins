@@ -16,7 +16,7 @@ const session=(id:string)=>JSON.stringify({metadata:{user_id:`user_fixture_accou
 const SESSION_A='11111111-1111-4111-8111-111111111111';
 const SESSION_B='22222222-2222-4222-8222-222222222222';
 
-async function fixture(config:Partial<AccountPoolConfig>,options:{routeCompatible?:(accountId:string,sessionKey:string|null)=>boolean;guardCheck?:()=>Promise<void>}={}){
+async function fixture(config:Partial<AccountPoolConfig>,options:{pinnedRouteAccount?:()=>string|null;routeCompatible?:(accountId:string,sessionKey:string|null)=>boolean;guardCheck?:()=>Promise<void>}={}){
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'busy-overflow-'));
  const host=createFakePluginHost({pluginId:'fixture-pool',dataDir:dir});
  const accounts=new AccountStore(host.bb.storage.kv,path.join(dir,'secrets'));
@@ -29,7 +29,7 @@ async function fixture(config:Partial<AccountPoolConfig>,options:{routeCompatibl
   return new Response(new ReadableStream<Uint8Array>({start(controller){streams.push(controller);}}));
  };
  const hub=createHub({route:'/pool',accounts,quotas,affinity:new PoolAffinityStore(db),getSettings:()=>settings,
-  hubTokens:{authenticate:async()=>'host',list:async()=>[]},now:Date.now,routeCompatible:options.routeCompatible,guardCheck:options.guardCheck,
+  hubTokens:{authenticate:async()=>'host',list:async()=>[]},now:Date.now,pinnedRouteAccount:options.pinnedRouteAccount,routeCompatible:options.routeCompatible,guardCheck:options.guardCheck,
   fetch:upstream,fetchIpv4:upstream});
  cleanups.push(async()=>{for(const stream of streams){try{stream.close();}catch{/* already closed */}}
   await hub.stop();await host.harness.lifecycle.dispose();await fs.rm(dir,{recursive:true,force:true});});
@@ -50,6 +50,42 @@ async function fixture(config:Partial<AccountPoolConfig>,options:{routeCompatibl
  const closeAll=()=>{for(const [index,stream] of streams.entries())if(!closed.has(index)){closed.add(index);stream.close();}};
  return {add,send,started,settle,finish,closeAll,used,quotas,hub,accounts};
 }
+
+async function pinnedOverflow(limit: number) {
+  let home: string | null = null;
+  const f = await fixture({ pinnedFailover: true, busyOverflow: true, maxConcurrentRequestsPerAccount: limit,
+    claudeRequestStartIntervalMs: 0 }, {
+    pinnedRouteAccount: () => home,
+    routeCompatible: id => home === null || id === home,
+  });
+  await f.add('primary');
+  const running = f.send();
+  await f.started(1);
+  home = (await f.add('home')).id;
+  f.quotas.put({ ...f.quotas.get(home), sevenDayUtilization: 1, sevenDayResetAt: Date.now() + 86400000 });
+  await f.add('reserve', 'reserve');
+  return { f, running };
+}
+
+it('starts a pinned fallback on reserve while the only remaining primary is full', async () => {
+  const { f, running } = await pinnedOverflow(1);
+  const fallback = f.send(session(SESSION_A));
+  await f.started(2);
+  expect(f.used).toEqual(['primary', 'reserve']);
+  await f.finish(1, fallback);
+  await f.finish(0, running);
+});
+
+it('ranks free pinned alternatives by balance before considering reserve or shortest queue', async () => {
+  const { f, running } = await pinnedOverflow(2);
+  const idle = await f.add('idle');
+  f.quotas.put({ ...f.quotas.get(idle.id), sevenDayUtilization: 0.7, sevenDayResetAt: Date.now() + 7 * 86400000 });
+  const fallback = f.send(session(SESSION_A));
+  await f.started(2);
+  expect(f.used).toEqual(['primary', 'primary']);
+  await f.finish(1, fallback);
+  await f.finish(0, running);
+});
 
 it('starts a request on a free peer account instead of queueing behind a full one',async()=>{
  const f=await fixture({});await f.add('key-one');await f.add('key-two');

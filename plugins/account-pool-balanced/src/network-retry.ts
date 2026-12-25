@@ -38,7 +38,7 @@ async function normalizedCursorFailure(bb:BbPluginApi,failure:PluginTurnFailedEv
 }
 export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:string,providerId:string)=>Promise<boolean>,now=Date.now,random=Math.random,
   /** The external pool that serves Codex on this BB right now, if any. */
-  remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}): Promise<boolean>; refusal(): string} | null = () => null) {
+  remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}, options?: {dispatch?: boolean}): Promise<boolean>; refusal(): string} | null = () => null) {
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -84,7 +84,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
        // A thread may have no machine yet. An empty ID never matches a pinned machine.
        const ready = await external.ready({
          hostId: context.host?.id ?? '', projectId: context.project.id, threadId: context.thread.id,
-       }).catch(() => false);
+       }, { dispatch: true }).catch(() => false);
        if (!ready) return { action: 'reject', message: external.refusal() };
      }
      // The pinned SDK (0.4.x) types only `queuedMessage`; newer hosts pass the

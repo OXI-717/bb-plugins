@@ -10,7 +10,7 @@ import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadRespons
 import { POOL_TOKEN_HEADER, statusSchema } from "./contracts.js";
 import { PoolMaintenance } from "./maintenance.js";
 import { PoolManagementLocked } from "./management-denied.js";
-import { normalizePoolUrl } from "./remote-subscription.js";
+import { normalizePoolUrl, remoteSubscriptionClient } from "./remote-subscription.js";
 import { accountPoolRpcContract } from "./rpc.js";
 import { createAccountPoolPlugin } from "./server.js";
 import { CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_SCHEMA, type RemoteSubscriptionStatus } from "./subscription-wire.js";
@@ -112,7 +112,7 @@ async function fixture(options: { dir?: string; pool?: Pool; pin?: unknown; with
       });
     };
     return {
-      dataDir, external, proof, api, client, env, handle, send, secrets, file, handlers: methods,
+      dataDir, external, proof, api, sdk: fake.harness.sdk, client, env, handle, send, secrets, file, handlers: methods,
       logs: () => JSON.stringify(fake.harness.inspection.logEntries),
       needsConfiguration: () => fake.harness.inspection.needsConfigurationMessages,
       signals: () => fake.harness.inspection.realtimeSignals.length,
@@ -531,6 +531,268 @@ describe("an active subscription", () => {
     expect(f.external.network).not.toHaveBeenCalled();
     expect((await next.send(await next.handle())).status).toBe(200);
     expect(await next.dispatch()).toMatchObject({ action: "proceed" });
+  });
+});
+
+describe("a short interruption of the pool", () => {
+  it("retries before it refuses a turn and stays active", async () => {
+    const f = await fixture();
+    await f.set();
+    f.external.network.mockClear().mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    expect(f.external.network).toHaveBeenCalledTimes(2);
+    expect((await f.status()).state).toBe("active");
+  });
+
+  it("does not stop turns or hide Codex for ten minutes after a good answer, and never uses a local login instead", async () => {
+    const f = await fixture();
+    await f.set();
+    const key = await f.handle();
+    expect((await f.send(key)).status).toBe(200);
+    const signals = f.signals();
+    f.external.network.mockImplementation(async () => new Response(null, { status: 503 }));
+    for (let turn = 0; turn < 2; turn++) {
+      expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+      expect(await f.health()).toMatchObject({ label: "Ready" });
+      expect((await f.send(await f.handle())).status).toBe(503);
+    }
+    expect([(await f.status()).state, f.signals()]).toEqual(["active", signals]);
+    f.advance(600_000);
+    expect(await f.dispatch()).toMatchObject({ action: "reject", message: expect.stringMatching(/недоступен/) });
+    expect((await f.status()).state).toBe("unavailable");
+  });
+
+  it.each(["/responses", "/responses/compact", "/models"])("ends with the first good answer to a running session (%s)", async route => {
+    const f = await fixture();
+    await f.set();
+    const key = await f.handle();
+    f.external.routes["/v1/subscription"] = () => new Response(null, { status: 503 });
+    await expect(f.refresh()).rejects.toThrow(/503/);
+    expect((await f.status()).state).toBe("unavailable");
+    const signals = f.signals();
+    expect((await f.send(key, route)).status).toBe(200);
+    expect(await f.status()).toEqual(active);
+    expect(f.signals()).toBe(signals + 1);
+  });
+
+  it("keeps a refused key refused when an older request still succeeds", async () => {
+    const f = await fixture();
+    await f.set();
+    f.external.pool.revoked = true;
+    await expect(f.refresh()).rejects.toThrow(/не принял токен/);
+    f.external.pool.revoked = false;
+    expect((await f.send(await f.handle())).status).toBe(200);
+    expect((await f.status()).state).toBe("unauthorized");
+  });
+});
+
+describe("VPN Guard of this BB", () => {
+  const decision = (allowed: boolean, reason: string) => ({ schema: "bb-vpn-guard/network-decision/2", hostId: "pool-host", allowed, reason });
+  /** Connected through the real policy. `guard` is what the Guard plugin does with each question. */
+  async function guarded() {
+    const f = await fixture();
+    const guard = vi.fn(async (): Promise<unknown> => decision(true, "direct"));
+    f.sdk.stub("system.config", async () => ({ primaryHostId: "pool-host" }) as never);
+    f.sdk.stub("hosts.get", async () => ({ id: "pool-host", status: "connected", lifecycle: { phase: "active" } }) as never);
+    f.sdk.stub("plugins.callRpc", guard as never);
+    await f.api.callRpc("config.set", { vpnGuardEnabled: true });
+    await f.set();
+    const key = await f.handle();
+    return { ...f, guard, key };
+  }
+  const silent = {
+    timeout: async () => { throw Object.assign(Error("late"), { code: "plugin_rpc_timeout" }); },
+    rpc_failed: async () => { throw Error("offline"); },
+  };
+
+  it.each(["timeout", "rpc_failed"] as const)("lets a turn start after a recent success while it is silent, but sends nothing without its permission (%s)", async reason => {
+    const f = await guarded();
+    expect((await f.send(f.key)).status).toBe(200);
+    f.guard.mockImplementation(silent[reason]);
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    expect((await f.status()).state).toBe("active");
+    expect((await f.send(f.key)).status).toBe(503);
+    expect((await f.send(f.key, "/responses/compact")).status).toBe(503);
+    expect(f.external.network).not.toHaveBeenCalled();
+    // That refused request did not end the allowance either.
+    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    f.guard.mockImplementation(async () => decision(true, "direct"));
+    expect((await f.send(f.key)).status).toBe(200);
+  });
+
+  it.each(["timeout", "rpc_failed"] as const)("refuses a turn without a recent success while it is silent (%s)", async reason => {
+    const f = await guarded();
+    f.guard.mockImplementation(silent[reason]);
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "reject", message: expect.stringMatching(/недоступен/) });
+    expect(f.external.network).not.toHaveBeenCalled();
+    expect((await f.status()).state).toBe("unavailable");
+  });
+
+  it("refuses at once when it blocks and forgets the recent success", async () => {
+    const f = await guarded();
+    expect((await f.send(f.key)).status).toBe(200);
+    f.guard.mockImplementation(async () => decision(false, "manual_block"));
+    f.external.network.mockClear();
+    expect(await f.dispatch()).toMatchObject({ action: "reject" });
+    expect((await f.status()).state).toBe("unavailable");
+    f.guard.mockImplementation(silent.rpc_failed);
+    expect(await f.dispatch()).toMatchObject({ action: "reject" });
+    expect(f.external.network).not.toHaveBeenCalled();
+  });
+});
+
+describe("recovery in the background", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  /** The client alone: every faked timer belongs to it. */
+  async function client(dir?: string) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const external = syntheticPool();
+    const maintenance = new PoolMaintenance(async () => {});
+    const states: string[] = [];
+    const dirname = dir ?? await directory();
+    const open = () => remoteSubscriptionClient({ directory: dirname, base: "", send: external.network, now: Date.now, maintenance,
+      accounts: { list: async () => [], withSnapshot: async (action: (rows: never[]) => unknown) => ({ value: await action([]) }) } as never,
+      changed: state => { states.push(state); } });
+    const subscription = await open();
+    cleanups.push(async () => subscription.dispose());
+    const connect = () => subscription.set({ url: "https://pool.example", token: external.token });
+    const offline = () => { external.network.mockClear(); external.routes["/v1/models"] = external.routes["/v1/subscription"] = () => new Response(null, { status: 503 }); };
+    const online = () => { external.network.mockClear(); external.routes["/v1/models"] = () => slugs("gpt-one"); };
+    /** Connected, and then a check of the owner found the pool out of reach. */
+    const interrupted = async () => {
+      await connect();
+      offline();
+      await expect(subscription.refresh()).rejects.toThrow(/503/);
+      external.network.mockClear();
+      expect([subscription.status().state, vi.getTimerCount()]).toEqual(["unavailable", 1]);
+    };
+    const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    return { ...external, subscription, maintenance, states, dirname, open, connect, offline, online, interrupted, pass };
+  }
+
+  it("returns Codex without the owner once the pool answers", async () => {
+    const f = await client();
+    await f.connect();
+    expect(vi.getTimerCount()).toBe(0);
+    await f.interrupted();
+    // 10, 20, 30 and then again 30 seconds. One request each time.
+    for (const [index, wait] of [10_000, 20_000, 30_000, 30_000].entries()) {
+      await f.pass(wait - 1);
+      expect(f.network).toHaveBeenCalledTimes(index);
+      await f.pass(1);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), { interval: 0 });
+      expect(f.network).toHaveBeenCalledTimes(index + 1);
+    }
+    expect(f.subscription.status().state).toBe("unavailable");
+    f.online();
+    const seen = f.states.length;
+    await f.pass(30_000);
+    await vi.waitFor(() => expect(f.subscription.status().state).toBe("active"), { interval: 0 });
+    expect(f.states.slice(seen)).toEqual(["active"]);
+    expect([f.network.mock.calls.length, vi.getTimerCount()]).toEqual([1, 0]);
+  });
+
+  it("keeps the saved description on 503 from the pool's manifest and goes on trying", async () => {
+    const f = await client();
+    await f.connect();
+    const file = path.join(f.dirname, "remote-subscription.json");
+    const before = await fs.readFile(file, "utf8");
+    f.offline();
+    await expect(f.subscription.refresh()).rejects.toThrow(/503/);
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect(f.subscription.status()).toEqual({ ...active, state: "unavailable" });
+    f.online();
+    await f.pass(10_000);
+    await vi.waitFor(() => expect(f.subscription.status()).toEqual(active), { interval: 0 });
+  });
+
+  it("also starts from a saved description without Codex", async () => {
+    const f = await client();
+    f.routes["/v1/subscription"] = () => manifest({ id: "codex", available: false, models: [] });
+    expect((await f.connect()).state).toBe("unavailable");
+    f.subscription.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    const next = await f.open();
+    try {
+      expect([next.status().state, vi.getTimerCount()]).toEqual(["unavailable", 1]);
+      await f.pass(10_000);
+      await vi.waitFor(() => expect(next.status().state).toBe("active"), { interval: 0 });
+    } finally { next.dispose(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits for the end of maintenance without a request", async () => {
+    const f = await client();
+    await f.interrupted();
+    f.online();
+    const owner = randomUUID();
+    await f.maintenance.acquireUpgrade(owner);
+    await f.pass(25_000);
+    expect(f.network).not.toHaveBeenCalled();
+    expect([f.subscription.status().state, vi.getTimerCount()]).toEqual(["unavailable", 1]);
+    await f.maintenance.release(owner);
+    await f.pass(10_000);
+    await vi.waitFor(() => expect(f.subscription.status().state).toBe("active"), { interval: 0 });
+  });
+
+  it("stops at a refused key and never starts for one", async () => {
+    const f = await client();
+    await f.interrupted();
+    f.routes["/v1/models"] = () => new Response(null, { status: 401 });
+    await f.pass(10_000);
+    await vi.waitFor(() => expect(f.subscription.status().state).toBe("unauthorized"), { interval: 0 });
+    f.online();
+    expect(vi.getTimerCount()).toBe(0);
+    await f.pass(120_000);
+    expect(f.network).not.toHaveBeenCalled();
+    expect(f.subscription.status().state).toBe("unauthorized");
+  });
+
+  it.each(["set", "clear", "dispose"] as const)("leaves no timer after %s, not even from a check that was on its way", async action => {
+    const f = await client();
+    await f.interrupted();
+    let answer!: (response: Response) => void;
+    f.routes["/v1/models"] = () => new Promise(resolve => { answer = resolve; });
+    await f.pass(10_000);
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"), { interval: 0 });
+    f.routes["/v1/subscription"] = () => manifest({ id: "codex", available: true, models: ["gpt-one"] });
+    if (action === "set") await f.connect();
+    else await f.subscription[action]();
+    const state = f.subscription.status().state;
+    const seen = f.states.length;
+    answer(slugs("late"));
+    await f.pass(120_000);
+    expect(state).toBe({ set: "active", clear: "none", dispose: "unavailable" }[action]);
+    expect([f.subscription.status().state, f.states.length, vi.getTimerCount()]).toEqual([state, seen, 0]);
+  });
+
+  it("leaves no waiting timer after set, clear and dispose", async () => {
+    const f = await client();
+    await f.interrupted();
+    f.routes["/v1/subscription"] = () => manifest({ id: "codex", available: true, models: ["gpt-one"] });
+    await f.connect();
+    expect(vi.getTimerCount()).toBe(0);
+    await f.interrupted();
+    await f.subscription.clear();
+    expect(vi.getTimerCount()).toBe(0);
+    f.routes["/v1/subscription"] = () => manifest({ id: "codex", available: true, models: ["gpt-one"] });
+    await f.interrupted();
+    f.subscription.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells the page about the recovery of the running plugin", async () => {
+    const f = await fixture();
+    await f.set();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    f.external.routes["/v1/subscription"] = () => new Response(null, { status: 503 });
+    await expect(f.refresh()).rejects.toThrow(/503/);
+    const signals = f.signals();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(async () => expect(await f.status()).toEqual(active), { interval: 0 });
+    expect(f.signals()).toBe(signals + 1);
   });
 });
 

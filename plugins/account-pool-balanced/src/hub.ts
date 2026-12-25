@@ -125,8 +125,11 @@ const MAX_AFFINITY_BINDINGS = 4_096;
 const RECOVERY_CONCURRENCY = 2;
 // A selected request counts toward its account before it reaches the admission lane.
 const PLACEMENT_TTL_MS = 5_000;
-// A subscriber waits five seconds for the manifest: answer "unavailable" before it gives up.
-const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 3_500;
+// A subscriber waits five seconds for the manifest: answer before it gives up.
+const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 4_200;
+/** This pool could not look now. It says nothing about what the credential may use. */
+const TRANSIENT_CATALOG_ERRORS: ReadonlySet<string | null> = new Set(["POOL_QUEUE_TIMEOUT", "POOL_QUEUE_FULL",
+  "POOL_CATALOG_EXPIRED", "POOL_SHUTTING_DOWN", "POOL_MAINTENANCE", "VPN_GUARD_UNAVAILABLE"]);
 const DROPPED_RESPONSE_HEADERS = new Set([
   "content-encoding",
   "content-length",
@@ -1369,7 +1372,18 @@ export class AccountPoolHub {
       const persistedConflict=this.options.getSettings().pinnedFailover?null:ruleConflict(persistedRouteAccountId);
       if (persistedConflict !== null) return result(this.modelRuleConflictResponse(adapter, request, model, persistedConflict));
       const pinnedRouteAccountId=effectiveManualId??persistedRouteAccountId;
-      if(pinnedRouteAccountId && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))return result(this.noEligibleResponse(accounts.filter(a=>a.id===pinnedRouteAccountId),family,adapter,projectId,request,threadId,purpose,quotaException()));
+      const noEligible = (candidates: Account[]) => {
+        const exempt = quotaException();
+        // Keep the caller's scope and the model rules even when the saved home has disappeared.
+        const blockedByPin = pinnedRouteAccountId !== null && effectiveManualId === null &&
+          !this.options.getSettings().pinnedFailover && this.eligibleEntries(adapter.provider, projectId,
+            accounts.filter(a => a.id !== pinnedRouteAccountId && candidateIds.has(a.id)),
+            family, this.options.now(), purpose, freeTier, exempt, client?.reserve).eligible.length > 0;
+        return this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, exempt,
+          blockedByPin ? (threadId !== null && accountScope === undefined ? "thread" : "external") : undefined);
+      };
+      if (pinnedRouteAccountId !== null && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))
+        return result(noEligible(accounts.filter(a => a.id === pinnedRouteAccountId)));
       const trustedThread = () => accountScope === undefined && projectId !== null && threadId !== null &&
         this.options.hubTokens.validatesThread?.(credential ?? null, hostId, projectId, threadId) === true;
       // Project replay is a single dispatch outside ordinary placement. It never
@@ -1925,7 +1939,7 @@ export class AccountPoolHub {
         return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException()));
       }
       return result(failure === null
-        ? this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, quotaException())
+        ? noEligible(candidates)
         : this.errorResponse(adapter, request,
             failure.status,
             failure.message,
@@ -2245,8 +2259,8 @@ export class AccountPoolHub {
 
   /** What this exact credential may use through the gateway. Never names accounts, owners, quotas, exits or hosts. */
   async subscription(request: Request, routingEnabled: (provider: PoolProvider) => Promise<boolean>): Promise<Response> {
-    const reply = (body: SubscriptionManifest | { error: string }, status = 200) =>
-      Response.json(body, { status, headers: { "cache-control": "no-store" } });
+    const reply = (body: SubscriptionManifest | { error: string }, status = 200, headers: Record<string, string> = {}) =>
+      Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
     try {
       const token = this.requestToken(request);
       const context = await this.options.hubTokens.inspectContext?.(token);
@@ -2260,6 +2274,12 @@ export class AccountPoolHub {
       for (const id of SUBSCRIPTION_PROVIDERS) {
         if (!await routingEnabled(id) || !(await permitted(id)).some(usable)) continue;
         const listed = await this.subscriptionCatalog(request, token);
+        if (listed === null) {
+          // A subscriber keeps its last description on 503. A revoked credential must still hear about it.
+          try { this.assertClientCredential(token, context.accountScope); }
+          catch { return reply({ error: "Invalid pool token." }, 401); }
+          return reply({ error: "Pool subscription unavailable." }, 503, { "retry-after": "1" });
+        }
         // The catalog read yields, so apply the accounts and rules that hold now.
         const accounts = await permitted(id);
         if (!accounts.some(usable)) continue;
@@ -2276,9 +2296,13 @@ export class AccountPoolHub {
     } catch { return reply({ error: "Pool subscription unavailable." }, 503); }
   }
 
-  /** The Codex models this credential gets from the ordinary catalog route; empty while that route cannot answer. */
-  private async subscriptionCatalog(request: Request, token: string | null): Promise<string[]> {
-    if (token === null || !this.modelAdmissionOpen()) return [];
+  /**
+   * The Codex models this credential gets from the ordinary catalog route; empty when that route has none for it.
+   * Null when the question itself could not be answered now, so nothing may be concluded from it.
+   */
+  private async subscriptionCatalog(request: Request, token: string | null): Promise<string[] | null> {
+    if (token === null) return [];
+    if (!this.modelAdmissionOpen()) return null;
     const url = new URL("models", request.url);
     const version = new URL(request.url).searchParams.get("client_version") ?? "";
     url.searchParams.set("client_version", CLIENT_VERSION.test(version) ? version : CODEX_CATALOG_CLIENT_VERSION);
@@ -2288,6 +2312,7 @@ export class AccountPoolHub {
     if (agent !== null) headers.set("user-agent", agent);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), SUBSCRIPTION_CATALOG_TIMEOUT_MS);
+    const interrupted = () => request.signal.aborted || deadline.signal.aborted;
     try {
       const response = await this.handle(new Request(url, {
         headers,
@@ -2295,8 +2320,8 @@ export class AccountPoolHub {
       }), "codex");
       if (response.ok) return codexCatalogModels(await response.json()) ?? [];
       void response.body?.cancel().catch(() => undefined);
-      return [];
-    } catch { return []; }
+      return interrupted() || (response.status === 503 && TRANSIENT_CATALOG_ERRORS.has(response.headers.get("x-bb-pool-error"))) ? null : [];
+    } catch { return interrupted() ? null : []; }
     finally { clearTimeout(timer); }
   }
 
@@ -2423,8 +2448,11 @@ export class AccountPoolHub {
     const overflow = !catalog && balanced && settings.busyOverflow;
     const startsNow = (entry: (typeof eligible)[number]) =>
       this.accountLoad(entry.account.id) < this.accountLimit(entry.account.id);
+    // When the pin is absent from unattempted, the failover policy above has already
+    // screened the alternatives. Comparing them to the unavailable home rejects all of them.
+    const selectingAlternative = pinnedRouteAccountId !== null && pinned === undefined;
     const placeable = (entry: (typeof eligible)[number]) =>
-      startsNow(entry) && (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true);
+      startsNow(entry) && (selectingAlternative || (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true));
     let preferredCandidates = tierCandidates;
     if (overflow && !tierCandidates.some(placeable)) {
       // Every preferred account is busy: admit the nearest less preferred tier that can
@@ -3210,32 +3238,45 @@ export class AccountPoolHub {
     threadId: string | null,
     purpose: "autopilot" | undefined,
     exempt: boolean,
+    blockedByPin?: "thread" | "external",
   ): Response {
+    const refusal = (status: number, code: string, message: string, pinnedReason: string) => {
+      if (blockedByPin) {
+        message = `${adapter.upstreamName}: Закреплённый за этим разговором аккаунт недоступен / The account pinned to this conversation is unavailable. ${pinnedReason}` +
+          " Другие разрешённые аккаунты доступны, но автоматический переход между выходами выключен" +
+          " / Other permitted accounts are available, but automatic switching between exits is disabled (pinnedFailover=false).";
+        if (blockedByPin === "thread") {
+          message += " Выберите другой аккаунт через «Пул» в шапке треда или включите «Переход между выходами» в настройках Pooler" +
+            " / Choose another account via Pool in the thread header or enable switching between exits in Pooler settings.";
+        }
+      }
+      return this.errorResponse(adapter, request, status, message, {"x-bb-pool-error": code});
+    };
     accounts = accounts.filter(account => purpose !== "autopilot" || account.autopilotAllowed);
     if (purpose === "autopilot" && !accounts.some(account => account.enabled)) {
-      return this.errorResponse(adapter, request, 403, "No enabled account is allowed for this client purpose.", {"x-bb-pool-error":"POOL_ACCOUNT_POLICY"});
+      return refusal(403, "POOL_ACCOUNT_POLICY", "No enabled account is allowed for this client purpose.",
+        "Ограничение по назначению клиента / Client purpose restriction.");
     }
     const enabled = accounts.filter(account => account.enabled);
     accounts = accounts.filter(account => projectTier(account, projectId) !== null);
     if (enabled.length > 0 && !accounts.some(account => account.enabled)) {
-      return this.errorResponse(adapter, request, 403, "No enabled account is allowed for this project context.", {"x-bb-pool-error":"POOL_PROJECT_RESTRICTED"});
+      return refusal(403, "POOL_PROJECT_RESTRICTED", "No enabled account is allowed for this project context.",
+        "Доступ для проекта закрыт / Project access denied.");
     }
     if (!accounts.some((account) => account.enabled)) {
-      return this.errorResponse(adapter, request,
-        503,
-        "Account Pooler has no enabled account",
-        {"x-bb-pool-error":"POOL_NO_ACCOUNTS"},
-      );
+      return refusal(503, "POOL_NO_ACCOUNTS", "Account Pooler has no enabled account",
+        "Аккаунт выключен или недоступен этому клиенту / Account disabled or unavailable to this client.");
     }
     const now = this.options.now();
     if (!accounts.some(account => account.enabled && (account.drainOnce || scheduleAllows(account.policy, now)))) {
-      return this.errorResponse(adapter, request, 403, "Every enabled account is outside its allowed schedule.", {"x-bb-pool-error":"POOL_SCHEDULE_RESTRICTED"});
+      return refusal(403, "POOL_SCHEDULE_RESTRICTED", "Every enabled account is outside its allowed schedule.",
+        "Вне разрешённого расписания / Outside the allowed schedule.");
     }
     accounts = accounts.filter(account => account.enabled && (account.drainOnce || scheduleAllows(account.policy, now)));
     if (accounts.every(account => this.options.quotas.get(account.id).error !== null)) {
-      return this.errorResponse(adapter, request, 403,
+      return refusal(403, "POOL_ACCOUNT_UNAVAILABLE",
         `${adapter.upstreamName}: accounts have stored credential or connection errors. Check their cards.`,
-        {"x-bb-pool-error":"POOL_ACCOUNT_UNAVAILABLE"});
+        "Ошибка входа или подключения / Credential or connection error.");
     }
     const settings = this.options.getSettings();
     const next = accounts
@@ -3267,12 +3308,17 @@ export class AccountPoolHub {
     const providerSpent = quotaBlocked && usable.every(account => isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
     const upstreamHeld = !quotaBlocked && usable.length>0 && usable.every(account => (this.options.quotas.get(account.id).heldUntil??0)>now);
     const reason = providerSpent ? "POOL_QUOTA_EXHAUSTED" : quotaBlocked ? "POOL_QUOTA_THRESHOLD" : upstreamHeld ? "POOL_ACCOUNT_HELD" : "POOL_ACCOUNT_POLICY";
-    let message = upstreamHeld
+    const message = upstreamHeld
       ? `${adapter.upstreamName}: пул временно не использует аккаунты / Accounts temporarily held by Pooler.`
       : providerSpent
       ? `${adapter.upstreamName}: лимит провайдера исчерпан / Provider quota exhausted.`
       : quotaBlocked ? `${adapter.upstreamName}: достигнут порог квоты в настройках пула / Pool quota threshold reached.`
       : `${adapter.upstreamName}: нет доступных аккаунтов по настройкам пула / No eligible account under pool policy.`;
+    const pinnedReason = upstreamHeld ? "Временная пауза / Account temporarily held."
+      : providerSpent ? "Квота аккаунта исчерпана / Account quota exhausted."
+      : quotaBlocked ? "Достигнут порог квоты / Pool quota threshold reached."
+      : "Ограничение настроек пула / Pool policy restriction.";
+    let details = "";
     if (quotaBlocked && !providerSpent) {
       const account = usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
       if (account) {
@@ -3287,11 +3333,11 @@ export class AccountPoolHub {
           ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:thresholdFor(limits, w.windowMinutes),weekly:w.windowMinutes===10080})),
         ];
         const window = windows.find(w=>w.used!==null&&w.used>=w.limit&&(w.reset===null||w.reset>now));
-        if (window) message += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit*100).toFixed(2))}%.`;
+        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit*100).toFixed(2))}%.`;
         if (window?.weekly && budget) {
-          if (!account.weeklyBudget) message += " Общее правило / Provider weekly rule.";
+          if (!account.weeklyBudget) details += " Общее правило / Provider weekly rule.";
           if (budget.mode === "scheduled" && budget.nextChangeAt !== null && budget.nextChangeAt !== window.reset)
-            message += ` Следующая ступень / Next step: ${new Date(budget.nextChangeAt).toISOString()}.`;
+            details += ` Следующая ступень / Next step: ${new Date(budget.nextChangeAt).toISOString()}.`;
         }
       }
     }
@@ -3303,12 +3349,12 @@ export class AccountPoolHub {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
         : resetAt;
-      message += upstreamHeld
+      details += upstreamHeld
         ? ` Повторная попытка не ранее / Retry no earlier than: ${resetText}.`
         : ` Сброс / reset: ${resetText}.`;
     }
     const status = openCodeQuota ? 400 : 403;
-    return this.errorResponse(adapter, request, status, message, {"x-bb-pool-error":reason});
+    return refusal(status, reason, message + details, pinnedReason + details);
   }
 
   private markError(accountId: string, message: string): void {
