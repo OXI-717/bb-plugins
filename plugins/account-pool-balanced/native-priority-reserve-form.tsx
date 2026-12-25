@@ -122,7 +122,7 @@ export function NativePriorityReserveForm({accountId, capacity, reserved, access
     <div className="min-w-0 space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button size="sm" variant="outline" disabled={pending} aria-expanded={open} aria-controls={panel} onClick={() => setOpen(value => !value)}>
-          {open ? 'Скрыть приоритетные треды' : 'Приоритетные треды'}
+          {open ? 'Скрыть настройки' : 'Настроить'}
         </Button>
         {reserved > 0 ? <p className="pool-settings-help">Держим свободными: {reserved} из {capacity}</p> : null}
       </div>

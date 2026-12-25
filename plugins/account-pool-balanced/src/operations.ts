@@ -1,5 +1,7 @@
 import { changeWeeklyBudget } from "./weekly-budget.js";
-import type { WeeklyBudgetChange } from "./contracts.js";
+import type { AccountProjects, WeeklyBudgetChange } from "./contracts.js";
+import { NATIVE_UNAVAILABLE_TEXT, type NativeAccountSummary } from "./native-accounts.js";
+import type { NativeManagementActor } from "./native-management-wire.js";
 import { summarizeDiagnostics } from './diagnostics.js';
 import type {AgyAuthorization} from "./agy-oauth-login.js";
 import { createHash } from 'node:crypto';
@@ -39,9 +41,33 @@ interface PoolProviderState {
 
 const ROUTED_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
+export interface NativeAccountActions {
+  add(input: { label: string; email: string; priority: number }): Promise<Account>;
+  hasAccount(id: string): boolean;
+  list(): Promise<NativeAccountSummary[]>;
+  refreshUsage(id: string): Promise<NativeAccountSummary | null>;
+  remove(id: string): Promise<boolean>;
+  setEnabled(id: string, enabled: boolean, by?: NativeManagementActor): Promise<Account | null>;
+  setAccountProjects(id: string, projects: AccountProjects, expected?: AccountProjects | null): Promise<Account | null>;
+  setAutopilotAllowed(id: string, allowed: boolean, expected: boolean): Promise<Account | null>;
+  setPolicy(id: string, policy: Account["policy"]): Promise<Account | null>;
+  setEmail(id: string, email: string | null, expected?: string | null): Promise<Account | null>;
+  setWeeklyBudget(input: WeeklyBudgetChange): Promise<Account | null>;
+  setPriority(id: string, priority: number): Promise<Account | null>;
+  setRole(id: string, role: Account["role"]): Promise<Account | null>;
+  setDrainOnce(id: string, enabled: boolean, allProjects?: boolean): Promise<Account | null>;
+  setCap(id: string, cap: Account["cap"]): Promise<Account | null>;
+  reorder(ids: string[]): Promise<void>;
+}
+
 export class PoolOperations {
   uncertainNativeLeases?: () => Promise<NonNullable<PoolStatus['uncertainNativeLeases']>>;
   routeTracking?:()=>Promise<NonNullable<PoolStatus["routeTracking"]>>;
+  /** Accounts of the official Antigravity client. They live in a registry of their own and take the same calls. */
+  native?: NativeAccountActions;
+  private nativeFor(id: string): NativeAccountActions | undefined {
+    return this.native?.hasAccount(id) ? this.native : undefined;
+  }
   constructor(
     private readonly accounts: AccountStore,
     private readonly quotas: QuotaStore,
@@ -61,6 +87,10 @@ export class PoolOperations {
 
   async add(input: AccountAddInput): Promise<Account> {
     if (input.provider === "agy") {
+      if (input.source.kind === "draft" && this.native) {
+        const { email } = input.source;
+        return this.native.add({ label: input.label ?? email, email, priority: input.priority });
+      }
       throw new Error("Use Antigravity login in the Pooler UI; local credentials are not imported.");
     }
     if(input.source.kind==='draft'){
@@ -248,6 +278,8 @@ export class PoolOperations {
   }
 
   async remove(id: string): Promise<boolean> {
+    const native = this.nativeFor(id);
+    if (native) return native.remove(id);
     const removed = await this.accounts.remove(id);
     if (removed) {
       this.quotas.remove(id);
@@ -256,7 +288,9 @@ export class PoolOperations {
     return removed;
   }
 
-  async enable(id: string): Promise<Account | null> {
+  async enable(id: string, by?: NativeManagementActor): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setEnabled(id, true, by);
     const account = await this.accounts.setEnabled(id, true);
     if (account === null) return null;
     const quota = this.quotas.get(id);
@@ -266,41 +300,54 @@ export class PoolOperations {
     return account;
   }
 
-  async disable(id: string): Promise<Account | null> {
+  async disable(id: string, by?: NativeManagementActor): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setEnabled(id, false, by);
     const account = await this.accounts.setEnabled(id, false);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setModelRules(id: string, modelRules: Account["modelRules"], expected?: Account["modelRules"] | null): Promise<Account | null> {
+    if (this.nativeFor(id)) throw new Error(NATIVE_UNAVAILABLE_TEXT.modelRules);
     const account = await this.accounts.setModelRules(id, modelRules, expected);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setProjects(id: string, projects: Account["projects"], expected?: Account["projects"] | null): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setAccountProjects(id, projects ?? { onlySelected: false, rules: [] }, expected);
     const account = await this.accounts.setProjects(id, projects, expected);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setAutopilotAllowed(id: string, allowed: boolean, expectedAllowed: boolean): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setAutopilotAllowed(id, allowed, expectedAllowed);
     const account = await this.accounts.setAutopilotAllowed(id, allowed, expectedAllowed);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setPolicy(id: string, policy: Account["policy"]): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setPolicy(id, policy);
     const account = await this.accounts.setPolicy(id, policy);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setEmail(id:string,email:string|null,expectedEmail?:string|null):Promise<Account|null>{
+    const native=this.nativeFor(id);
+    if(native)return native.setEmail(id,email,expectedEmail);
     const account=await this.accounts.setEmail(id,email,expectedEmail);this.onAccountsChanged();return account;
   }
 
   async setWeeklyBudget(input: WeeklyBudgetChange): Promise<Account | null> {
+    const native = this.nativeFor(input.accountId);
+    if (native) return native.setWeeklyBudget(input);
     const account = await this.accounts.updateWeeklyBudget(input.accountId, current =>
       changeWeeklyBudget(current, this.quotas.get(current.id), input, this.now()),
     );
@@ -309,35 +356,46 @@ export class PoolOperations {
   }
 
   async setPriority(id: string, priority: number): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setPriority(id, priority);
     const account = await this.accounts.setPriority(id, priority);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setRole(id: string, role: Account["role"]): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setRole(id, role);
     const account = await this.accounts.setRole(id, role);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setDrainOnce(id: string, enabled: boolean, allProjects = false): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setDrainOnce(id, enabled, allProjects);
     const account = await this.accounts.setDrainOnce(id, enabled, allProjects);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async setCap(id: string, cap: Account["cap"]): Promise<Account | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.setCap(id, cap);
     const account = await this.accounts.setCap(id, cap);
     if (account !== null) this.onAccountsChanged();
     return account;
   }
 
   async reorder(provider: PoolProvider, accountIds: string[]): Promise<void> {
+    if (provider === "agy" && this.native && accountIds.some(id => this.native!.hasAccount(id))) return this.native.reorder(accountIds);
     await this.accounts.reorder(provider, accountIds);
     this.onAccountsChanged();
   }
 
-  async refreshUsage(id: string): Promise<AccountSummary | null> {
+  async refreshUsage(id: string): Promise<AccountSummary | NativeAccountSummary | null> {
+    const native = this.nativeFor(id);
+    if (native) return native.refreshUsage(id);
     const account = await this.accounts.get(id);
     if (account === null) return null;
     await this.hub.refreshUsage(id, true, true);

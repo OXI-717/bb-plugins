@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
+import { accountProjectsSchema, accountRefSchema, accountSummarySchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
 import {nativeAccountAdmissionSchema,nativeAccountCapSchema,nativeQuotaStatusSchema,nativeQuotaViewSchema,nativeQuotaWindowsSchema} from './native-quota-wire.js';
 import { z } from "zod";
 
@@ -44,11 +44,31 @@ export const nativeLeaseSummarySchema = z.object({
 }).strict();
 export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
 
+export { NATIVE_UNAVAILABLE_TEXT } from './native-quota-wire.js';
+export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy', 'browser']);
+export type NativeUnavailable = z.infer<typeof nativeUnavailableSchema>;
+
+/** The account in the shape every other provider has: the same fields, computed by the same code. */
+export const nativeAccountSummarySchema = accountSummarySchema.extend({
+  id: accountRefSchema,
+  /** Unknown, not zero: see `unavailable`. */
+  successfulRequests: z.null(),
+  /** Hours before the weekly reset when this account, as a reserve, joins the primary ones: its own or the pool's. */
+  drainHours: z.number(),
+  unavailable: z.array(nativeUnavailableSchema),
+  /** Chats still open here although the account is switched off or closed to them; absent without any. They end after
+   * their answer, except `lasting`: the launcher of these cannot stop on request, so they use the account until closed. */
+  closedChats: z.object({open: z.number().int().positive(), lasting: z.number().int().nonnegative()}).strict().optional(),
+});
+export type NativeAccountSummary = z.infer<typeof nativeAccountSummarySchema>;
+
 export const nativeAccountsSchema = z.object({
   managed: z.boolean(),
   selectionRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   accounts: z.array(z.object({
     accountId: z.string(),
+    /** Always sent by this version. Show these fields; the ones below stay for what only this provider has. */
+    summary: nativeAccountSummarySchema.optional(),
     quota: nativeQuotaViewSchema.optional(),
     quotaStatus: nativeQuotaStatusSchema.optional(),
     /** The server always sends these three; an earlier version does not. */
@@ -86,8 +106,9 @@ export const nativeThreadAccountSchema = z.object({
   /** Why the last start of this thread was refused; absent once a session is admitted.
    * A thread that never had a session is `ended` with this field. */
   refused: z.object({
-    /** `account-unavailable`: the history of this chat is on an account that is switched off or closed to it. */
-    reason: z.enum(['reserve-only', 'exhausted', 'account-unavailable']),
+    /** `schedule`: outside the hours of the account.
+     * `account-unavailable`: the history of this chat is on an account that is switched off or closed to it. */
+    reason: z.enum(['reserve-only', 'exhausted', 'schedule', 'account-unavailable']),
     opensAt: nativeAccountAdmissionSchema.shape.opensAt,
     at: z.number().int().nonnegative(),
   }).strict().optional(),

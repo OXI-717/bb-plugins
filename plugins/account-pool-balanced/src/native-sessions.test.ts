@@ -121,7 +121,8 @@ it('keeps task heartbeats in memory but durably records expiry and release',asyn
 
   writes.mockClear();
   await sessions.request(caller,release(active.leaseId!));
-  expect(writes).toHaveBeenCalledTimes(1);
+  // The time of the last use is a record of its own.
+  expect(writes.mock.calls.map(([key])=>key)).toEqual(['native-agy-sessions-v1','native-agy-usage-v1']);
   expect(sessions.upgradeBlockers()).toBe(0);
 });
 
@@ -609,12 +610,12 @@ it('projects registered subscriptions without exposing execution authority, and 
   const workerLease=await sessions.request({...caller,hostId:'worker'},acquire('worker-official'));
   expect(await sessions.accounts()).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[
     {accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'mac-official',hostId:'mac',enabled:true,autopilotAllowed:false},{id:'worker-official',hostId:'worker',enabled:true,autopilotAllowed:true}],active:1,queued:1,uncertain:0,
-      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'slots-full',opensAt:null,closedBy:null},leases:[
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'slots-full',opensAt:null,closedBy:null},summary:expect.objectContaining({id:'subscription-one',enabled:true,inFlight:1,queuedRequests:1}),leases:[
       {leaseId:macLease.leaseId,sessionId:expect.any(String),executorId:'mac-official',kind:'task',phase:'active',ageMs:0,hostId:'mac',threadId:'thread-one'},
       {leaseId:workerLease.leaseId,sessionId:expect.any(String),executorId:'worker-official',kind:'task',phase:'queued',ageMs:0,hostId:'worker',threadId:'thread-one'},
     ]},
     {accountId:'subscription-two',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'disabled-official',hostId:'mac',enabled:false,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
-      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null}},
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null},summary:expect.objectContaining({id:'subscription-two',enabled:false,status:'disabled'})},
   ]});
   clock(1000+NATIVE_LEASE_MS+1);
   expect((await sessions.accounts()).accounts[0]).toMatchObject({active:0,queued:0,uncertain:1,leases:[expect.objectContaining({phase:'uncertain',executorId:'mac-official',ageMs:NATIVE_LEASE_MS+1})]});
@@ -697,7 +698,10 @@ describe('native account routing settings',()=>{
     expect(await sessions.executorFor(caller)).toBe(executor.id);
     expect((await sessions.request(caller,poll(lease.leaseId!))).accountId).toBe(executor.accountId);
     await expect(sessions.updateAccount({accountId:executor.accountId,expectedRevision:rev,priority:0})).rejects.toThrow('native-selection-changed');
-    await expect(update(sessions,{accountId:executor.accountId,executor:{id:executor.id,enabled:false}})).rejects.toThrow('native-executor-busy');
+    // Switching the account off waits for nobody: the running session goes on, the next one goes elsewhere.
+    await update(sessions,{accountId:executor.accountId,executor:{id:executor.id,enabled:false}});
+    expect((await sessions.request(caller,poll(lease.leaseId!))).state).toBe('active');
+    expect(await sessions.executorFor({...caller,threadId:'thread-new'})).toBe('second');
   });
   it('preserves authenticated host, purpose and catalog restrictions across settings and rejects cross-account executor edits',async()=>{
     const {sessions}=await fixture();await second(sessions);
