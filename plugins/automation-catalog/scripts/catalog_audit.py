@@ -38,16 +38,19 @@ def notify_required_findings(bb, findings, runs):
     return dict(status='unconfirmed')
 
 
-def binding_findings(config, path, bb, now, *, save):
-    """Findings, parts that were never verified, and a short status for the cycle log."""
+def binding_findings(config, path, bb, now, state, *, save):
+    """Findings, parts whose absences prove nothing, and a short status for the cycle log."""
     import catalog_bindings
     cache_path = path.with_name('binding-cache.json')
     interval = config.get('bindingIntervalMs', catalog_bindings.MIN_INTERVAL_MS)
-    cache, read = catalog_bindings.current(bb, cache_path, now, interval)
+    prefix = 'binding:failing:'
+    opened = [old['finding']['identity'].removeprefix(prefix) for old in state.values()
+              if old.get('active') and old['finding']['identity'].startswith(prefix)]
+    cache, read = catalog_bindings.current(bb, cache_path, now, interval, opened=opened)
     if read and save:
         write_private(cache_path, cache)
     found = catalog_bindings.findings(cache, config['host'])
-    unverified = {part for part in catalog_bindings.PARTS if part not in cache['parts']}
+    unverified = {part for part in catalog_bindings.PARTS if not catalog_bindings.is_complete(cache, part)}
     problems = cache.get('notChecked', [])
     status = 'cached' if not read else 'partial' if problems else 'checked'
     return found, unverified, dict(status=status, findings=len(found), notChecked=problems)
@@ -94,8 +97,10 @@ def main():
     if type(interval) is not int or not 3_600_000 <= interval <= 604_800_000:
         raise ValueError('bindingIntervalMs must be between an hour and a week')
     bb = os.environ.get('BB_CLI') or 'bb'
+    state_path = args.config.with_name('audit-state.json')
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
     # Runs before the large inventories are loaded, so the memory peaks do not add up.
-    bindings = (binding_findings(config, args.config, bb, int(time.time()*1000), save=args.publish)
+    bindings = (binding_findings(config, args.config, bb, int(time.time()*1000), state, save=args.publish)
                 if config.get('bindingAudit') is True else None)
     inventories = {config['host']: dict(discover(), observedAt=int(time.time()*1000))}
     for host, path in config.get('inventoryFiles', {}).items():
@@ -124,8 +129,6 @@ def main():
         inv = inventories.setdefault(host, dict(observedAt=now, coverage=[dict(scheduler='host', scope='all', ok=False)], observations=[]))
         inv['observations'].append(dict(scheduler='bb', scope=task.get('projectId') or 'unknown', unit=task['id']))
     findings = evaluate(config, inventories, sources, now, catalog_tasks=catalog['tasks'])
-    state_path = args.config.with_name('audit-state.json')
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if bindings:
         findings.update(bindings[0])
     payload, new_state = snapshot(config,findings,state,now,unverified_bindings=bindings[1] if bindings else ())

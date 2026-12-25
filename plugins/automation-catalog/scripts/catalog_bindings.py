@@ -96,6 +96,15 @@ def without_comments(source, interpreter):
     return '\n'.join(result)
 
 
+def is_overridden(before, name):
+    """True only when the ID is the built-in fallback of this configured variable."""
+    name = re.escape(name)
+    lookup = rf'(?:\benv(?:iron)?(?:\.|\[["\']){name}(?:["\']\])?|(?:\.get|\bgetenv)\(\s*["\']{name}["\']\s*\))'
+    return bool(re.search(rf'{lookup}\s*(?:\|\||\?\?|\bor\b)\s*["\'`][^"\'`]*$', before)
+                or re.search(rf'(?:\.get|\bgetenv)\(\s*["\']{name}["\']\s*,\s*["\'][^"\']*$', before)
+                or re.search(rf'\$\{{{name}:?[-=][^}}]*$', before))
+
+
 def uses(text, where, overridden=()):
     """Yield (thread, storage|address|reference) for one field; never the text itself."""
     text = DECISION_LINK.sub(' ', text)
@@ -105,7 +114,7 @@ def uses(text, where, overridden=()):
             near = before[-80:] if where == 'prompt' else line
             if where in ('prompt', 'script') and NOT_PRODUCTION.search(near):
                 continue
-            if where == 'script' and any(re.search(rf'\b{re.escape(name)}\b', line) for name in overridden):
+            if where == 'script' and any(is_overridden(before, name) for name in overridden):
                 continue  # The configured variable replaces this built-in default.
             if STORAGE_PATH.search(before):
                 yield match[0], 'storage'
@@ -191,7 +200,8 @@ class Reader:
                              *(word for i in batch for word in ('--thread', i)))
             if rows is None:
                 return None
-            known.update({t['id']: dict(archivedAt=t['archivedAt'], pinned=bool(t.get('pinnedAt')))
+            known.update({t['id']: dict(archivedAt=t['archivedAt'], protected=(
+                bool(t.get('pinnedAt')) or str(t.get('title') or '').startswith('\U0001f4cc')))
                           for t in rows if t.get('id') in batch})
         absent = [i for i in ids if i not in known]
         if len(absent) > MAX_CONFIRMATIONS:
@@ -217,7 +227,7 @@ def removal_estimate(thread, identifier, settings):
         if settings['enableArchivedFileCleanup'] is not True or settings['dryRun'] is not False:
             return 'off'
         keep = settings.get('keepThreadIds') or '[]'
-        if thread['pinned'] or identifier in (json.loads(keep) if isinstance(keep, str) else keep):
+        if thread['protected'] or identifier in (json.loads(keep) if isinstance(keep, str) else keep):
             return 'protected'
         days = float(settings['clearArchivedFilesAfterDays'])
         if 0 < days < 36_500:
@@ -231,8 +241,17 @@ def previous_records(cache, part):
     return list((cache.get('parts', {}).get(part) or {}).get('records', []))
 
 
-def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS):
-    """Return a new cache. Each part keeps its previous records when it cannot be verified."""
+def is_complete(cache, part):
+    """Whether absence from this part is evidence: every use was verified or carried over."""
+    return (cache.get('parts', {}).get(part) or {}).get('complete') is True
+
+
+def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS, opened=()):
+    """Return a new cache. Each part keeps its previous records when it cannot be verified.
+
+    A gap makes a part incomplete unless a complete earlier part supplied its records.
+    `opened` lists automations with an open failure card, in case the cache was lost.
+    """
     reader = Reader(bb, run or command, budget)
     parts = {part: cache['parts'][part] for part in PARTS if part in cache.get('parts', {})}
     overview = reader.read(
@@ -274,28 +293,34 @@ def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS):
         records += [row for row in previous_records(cache, 'bindings') if row['automation'] in current and (
             row['automation'] in unreadable and row['where'] == 'script'
             or row['thread'] not in threads and any(all(row[k] == new[k] for k in new) for new in found))]
-        parts['bindings'] = dict(at=now, records=records)
+        gap = bool(unreadable) or any(row['thread'] not in threads for row in found)
+        parts['bindings'] = dict(at=now, records=records, complete=not gap or is_complete(cache, 'bindings'))
     if roles is not None and permanent is not None and threads is not None:
         flagged = {row['thread'] for row in previous_records(cache, 'roles')}
-        parts['roles'] = dict(at=now, records=[
+        gap = any(i not in threads and i not in permanent for i in roles)
+        parts['roles'] = dict(at=now, complete=not gap or is_complete(cache, 'roles'), records=[
             dict(thread=i, role=role) for i, role in sorted(roles.items()) if i not in permanent and (
                 i in flagged if i not in threads else threads[i] != 'missing' and threads[i]['archivedAt'] is None)])
     if inventory_read:
-        parts['failing'] = dict(at=now, records=failing(reader, enabled, previous_records(cache, 'failing')))
+        records, gap = failing(reader, enabled, previous_records(cache, 'failing'), opened)
+        parts['failing'] = dict(at=now, records=records, complete=not gap or is_complete(cache, 'failing') and not (
+            set(opened) - {row['automation'] for row in previous_records(cache, 'failing')}))
     return dict(version=1, attemptedAt=now, parts=parts, notChecked=reader.problems[:10])
 
 
-def failing(reader, enabled, previous):
+def failing(reader, enabled, previous, opened):
     """Read history only where the last run failed or a finding is already open."""
-    before, records = {row['automation']: row for row in previous}, []
-    candidates = [a for a in enabled if a['id'] in before
+    before, records, gap = {row['automation']: row for row in previous}, [], False
+    known = set(before) | set(opened)
+    candidates = [a for a in enabled if a['id'] in known
                   or a.get('lastRunStatus') == 'failed' and (a.get('runCount') or 0) >= MIN_RUNS]
-    for item in sorted(candidates, key=lambda a: a['id'] not in before):
+    for item in sorted(candidates, key=lambda a: a['id'] not in known):
         reply = reader.read(lambda r: isinstance(r, dict) and isinstance(r.get('runs'), list)
                             and all(isinstance(run, dict) for run in r['runs']),
                             'automation', 'runs', item['id'], '--project', str(item.get('projectId')),
                             '--limit', str(HISTORY_LIMIT), '--json')
         if reply is None:
+            gap = True
             if item['id'] in before:
                 records.append(before[item['id']])
             continue
@@ -303,7 +328,7 @@ def failing(reader, enabled, previous):
         failed = finished.count('failed')
         if len(finished) >= MIN_RUNS and failed >= MIN_FAILURE_RATE * len(finished):
             records.append(dict(automation=item['id'], failed=failed, total=len(finished)))
-    return records
+    return records, gap
 
 
 def bounded(items, limit=1200):
@@ -320,7 +345,8 @@ def bounded(items, limit=1200):
 def removal_text(value):
     if isinstance(value, (int, float)):
         moment = datetime.datetime.fromtimestamp(value / 1000, datetime.timezone.utc)
-        return 'its files are due for removal at ' + moment.strftime('%Y-%m-%d %H:%M UTC')
+        return ('its files are due for removal ' + moment.strftime('%Y-%m-%d %H:%M UTC')
+                + ' at the earliest, unless the thread is marked permanent')
     return {'off': 'archived file cleanup is off, no removal date',
             'protected': 'the thread is protected from cleanup'}.get(value, 'the removal date is unknown')
 
@@ -387,13 +413,13 @@ def load_cache(path):
         return {}
 
 
-def current(bb, path, now, interval, *, run=None):
+def current(bb, path, now, interval, *, run=None, opened=()):
     """(cache, was it read in this cycle). Failed attempts are throttled as well."""
     cache = load_cache(path)
     if cache and 0 <= now - cache['attemptedAt'] < interval:
         return cache, False
     try:
-        return scan(bb, cache, now, run=run), True
+        return scan(bb, cache, now, run=run, opened=opened), True
     except Exception:  # An optional check must not stop the inventory audit.
         return dict(version=1, attemptedAt=now, parts=cache.get('parts', {}),
                     notChecked=['binding check: internal error']), True

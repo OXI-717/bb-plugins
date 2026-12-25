@@ -31,7 +31,7 @@ class FakeBB:
         self.roles, self.permanent, self.history = {}, [], {}
         self.settings = dict(enableArchivedFileCleanup=True, clearArchivedFilesAfterDays='14', dryRun=False,
                              keepThreadIds='[]')
-        self.fail, self.calls = set(), []
+        self.fail, self.calls, self.titles = set(), [], {}
 
     def __call__(self, argv, **_):
         words = argv[1:]
@@ -44,7 +44,7 @@ class FakeBB:
             return json.dumps(dict(automations=self.automations))
         if name.startswith('thread list'):
             asked = [words[i + 1] for i, w in enumerate(words) if w == '--thread']
-            return json.dumps([dict(id=i, title='PRIVATE TITLE', archivedAt=self.threads[i], pinnedAt=None)
+            return json.dumps([dict(id=i, title=self.titles.get(i, 'PRIVATE TITLE'), archivedAt=self.threads[i], pinnedAt=None)
                                for i in asked if i in self.threads])
         if name.startswith('thread show'):
             raise SourceCommandError('bb thread show', 'exit 1', code='thread_not_found')
@@ -130,6 +130,23 @@ HELP = "example: {OLD}"
         self.assertEqual(self.uses(automation(env={'CORE_THREAD': LIVE}, **self.script(code, 'node'))), [])
         self.assertEqual(self.uses(automation(**self.script(code, 'node'))), [('script', 'script', 'address', OLD)])
 
+    def test_only_a_fallback_of_the_configured_variable_is_overridden(self):
+        env = {'TOKEN': 'x', 'CORE': LIVE}
+        for interpreter, line in (
+                ('python3', f'send("{OLD}", token=os.environ["TOKEN"])'), ('python3', f'send(os.environ["TOKEN"], "{OLD}")'),
+                ('node', f'send(process.env.TOKEN, "{OLD}")'), ('node', f'process.env.TOKEN && send("{OLD}")'),
+                ('bash', f'TOKEN="$TOKEN" send --thread {OLD}'), ('bash', f'CORE={OLD}'),
+                ('node', f'const a = process.env.CORE || "{LIVE}", b = "{OLD}"')):
+            with self.subTest(line=line):
+                self.assertEqual(self.uses(automation(env=env, **self.script(line + '\n', interpreter))),
+                                 [('script', 'script', 'address', OLD)])
+        for interpreter, line in (
+                ('node', f"const t = process.env.CORE ?? '{OLD}'"), ('node', f'const t = process.env["CORE"] || "{OLD}"'),
+                ('python3', f'T = os.environ.get("CORE", "{OLD}")'), ('python3', f"T = os.getenv('CORE') or '{OLD}'"),
+                ('bash', f'T="${{CORE:-{OLD}}}"'), ('bash', f'S=${{CORE:=/data/thread-storage/{OLD}/x}}')):
+            with self.subTest(line=line):
+                self.assertEqual(self.uses(automation(env=env, **self.script(line + '\n', interpreter))), [])
+
     def test_id_as_a_directory_label_outside_thread_storage_is_not_a_binding(self):
         self.assertEqual(self.uses(automation(env={'STATE': f'/data/monitor/{OLD}'})), [])
         self.assertEqual(self.uses(automation(env={'URL': f'https://bb.invalid/api/threads/{OLD}/messages'})),
@@ -184,7 +201,14 @@ class RemovalEstimateTests(ScanCase):
     def test_estimated_date_uses_the_configured_retention(self):
         value, text = self.removal()
         self.assertEqual(value, NOW + 10 * DAY)
-        self.assertIn('2027-01-25 08:00 UTC', text)
+        self.assertIn('2027-01-25 08:00 UTC at the earliest, unless the thread is marked permanent', text)
+
+    def test_pin_prefix_in_the_title_protects_the_files(self):
+        bb = FakeBB(automation(env={'STATE': f'/data/thread-storage/{OLD}/state'}))
+        bb.titles[OLD] = '\U0001f4cc PRIVATE TITLE'
+        cache = self.scan(bb)
+        self.assertEqual(cache['parts']['bindings']['records'][0]['removal'], 'protected')
+        self.assertNotIn('PRIVATE', json.dumps(cache))
 
     def test_unknown_or_disabled_cleanup_never_invents_a_date(self):
         for expected, words, settings in (
@@ -381,6 +405,54 @@ class AuditCycleTests(ScanCase):
             self.cycle()
             self.assertEqual(self.cards(), dict(address='blocked', reference='active'))
             self.assertEqual(self.published[-1]['runs'], [])
+
+    def lose_cache(self):
+        self.config.with_name('binding-cache.json').unlink()
+        self.now += 3_600_000
+
+    def test_lost_cache_and_partial_read_hold_cards_until_a_complete_read(self):
+        script = self.script(f'T = "{OTHER}"\n')
+        self.bb.automations = [automation(targetThreadId=OLD), automation('auto_script', **script)]
+        self.bb.roles = {LIVE: 'conductor'}
+        self.cycle()
+        before = len(self.published[-1]['tasks'])
+        self.assertEqual(before, 3)
+        path = Path(script['storedScriptPath'])
+        for breakage in ('threads', 'script'):
+            with self.subTest(breakage=breakage):
+                self.lose_cache()
+                saved, content = dict(self.bb.threads), path.read_text()
+                if breakage == 'threads':
+                    self.bb.threads, self.bb.fail = {OTHER: NOW}, {'thread show'}
+                else:
+                    path.unlink()
+                for _ in range(2):  # The next hourly read is incomplete as well.
+                    self.assertEqual(self.cycle()['bindings']['status'], 'partial')
+                    self.assertEqual(self.published[-1]['runs'], [])
+                    self.assertEqual([t['state'] for t in self.published[-1]['tasks']], ['blocked'] * before)
+                    self.now += 3_600_000
+                self.bb.threads, self.bb.fail = saved, set()
+                path.write_text(content)
+                self.cycle()
+        self.bb.automations = [automation(targetThreadId=LIVE)]
+        self.now += 3_600_000
+        self.cycle()
+        self.assertEqual([r['status'] for r in self.published[-1]['runs']], ['succeeded'] * 2)
+
+    def test_lost_cache_does_not_recover_a_failing_automation(self):
+        self.bb.automations = [automation(runs=500, last='failed')]
+        self.bb.history['auto_example'] = ['failed'] * 100
+        self.cycle()
+        self.assertEqual(self.cards(), dict(failing='blocked'))
+        self.lose_cache()
+        self.bb.automations = [automation(runs=501, last='succeeded')]
+        self.bb.history['auto_example'] = ['succeeded'] + ['failed'] * 99
+        self.cycle()
+        self.assertEqual((self.cards(), self.published[-1]['runs']), (dict(failing='blocked'), []))
+        self.lose_cache()
+        self.bb.fail = {'automation runs'}
+        self.cycle()
+        self.assertEqual((self.cards(), self.published[-1]['runs']), (dict(failing='blocked'), []))
 
     def test_switching_off_withdraws_cards_without_a_recovery_event(self):
         self.cycle()
