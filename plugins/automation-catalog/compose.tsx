@@ -7,7 +7,11 @@ import { useEffect, useState } from "react";
 import { Button } from "./components/ui/button";
 import { ParentRecovery } from "./parent-notice";
 import type { catalogRpcContract } from "./src/catalog";
-export type ComposeIntent = { title: string; prompt: string; draftKey: string; taskKey?: string };
+import type { Copy } from "./copy";
+import { serverText } from "./lib/server-text";
+import { useCopy, useUiLanguage } from "./use-copy";
+/** The title is for people, so it follows the interface language; the prompt is for an agent. */
+export type ComposeIntent = { title: (t: Copy) => string; prompt: string; draftKey: string; taskKey?: string };
 export function AutomationComposer({
   intent,
   onBack,
@@ -15,10 +19,14 @@ export function AutomationComposer({
   intent: ComposeIntent;
   onBack: () => void;
 }) {
+  const t = useCopy();
+  const language = useUiLanguage();
   const rpc = useRpc<typeof catalogRpcContract>();
   const navigate = useBbNavigate();
   const [error, setError] = useState<string | null>(null);
-  const [title, setTitle] = useState(intent.title);
+  const suggested = intent.title(t).slice(0, 200);
+  const [typed, setTitle] = useState<string | null>(null);
+  const title = typed ?? suggested;
   const [context, setContext] = useState<{ parentThreadId: string; parentTitle: string; projectId: string } | null>(null);
   useEffect(() => {
     let active = true;
@@ -29,30 +37,29 @@ export function AutomationComposer({
     return () => { active = false; };
   }, [rpc, intent.taskKey]);
   return (
-    <main className="mx-auto flex h-full w-full max-w-5xl flex-col gap-3 p-4">
+    <main lang={language} className="mx-auto flex h-full w-full max-w-5xl flex-col gap-3 p-4">
       <div>
         <Button size="sm" variant="ghost" onClick={onBack}>
-          ← Автоматизации
+          {t.back}
         </Button>
-        <h1 className="mt-3 text-lg font-semibold">{intent.title}</h1>
-        <label className="mt-3 block text-sm">Название обсуждения
+        <h1 className="mt-3 text-lg font-semibold">{suggested}</h1>
+        <label className="mt-3 block text-sm">{t.compose.name}
           <input className="mt-1 block w-full rounded border bg-background p-2" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} />
         </label>
-        {context && <p className="mt-2 text-sm">Обсуждение будет вложено в «{context.parentTitle}». <button className="underline" onClick={() => navigate.toThread(context.parentThreadId)}>Открыть родительский тред</button></p>}
+        {context && <p className="mt-2 text-sm">{t.compose.parent(context.parentTitle || t.compose.defaultParent)} <button className="underline" onClick={() => navigate.toThread(context.parentThreadId)}>{t.compose.openParent}</button></p>}
         <p className="text-xs text-muted-foreground">
-          Проверьте текст задачи, проект и модель. Агент запустится только
-          после отправки запроса.
+          {t.compose.help}
         </p>
       </div>
       {error && (
         <>
           <p role="alert" className="text-sm text-destructive">
-            Не удалось начать настройку. Черновик сохранён. {error}
+            {t.compose.failed} {serverText(t, error)}
           </p>
           <ParentRecovery />
         </>
       )}
-      {!context && !error && <p role="status">Проверяем привязку обсуждения…</p>}
+      {!context && !error && <p role="status">{t.compose.checking}</p>}
       {context && <NewThreadComposer
         key={intent.draftKey}
         draftKey={intent.draftKey}

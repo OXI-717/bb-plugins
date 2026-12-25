@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { health, hasCurrentRun, creationPrompt, attentionFingerprint } from "./operations";
-import { catalogSchedule } from "./catalog-schedule";
+import { copy } from "../copy";
+import { health as healthIn, hasCurrentRun, creationPrompt, attentionFingerprint, type Source } from "./operations";
+import { catalogSchedule as scheduleIn } from "./catalog-schedule";
 import type { CatalogTask } from "../src/catalog-types";
+const health = (task: CatalogTask, ...rest: [Source?, number?]) => healthIn(copy.ru, task, ...rest);
+const catalogSchedule = (schedule: string) => scheduleIn(copy.ru, schedule);
 const task = { state: "active", missing: false, lastRun: null } as CatalogTask;
 describe("incident review", () => {
   it("retains historical running evidence without calling an unconfirmed process current", () => {

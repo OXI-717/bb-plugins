@@ -1,3 +1,4 @@
+import { copy } from "../copy";
 import { open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, extname } from "node:path";
 import { z } from "zod";
@@ -68,23 +69,23 @@ const automationSchema = z.object({
 });
 export async function readDefinition(catalog: Catalog, command: Command, key: string, targetMetadata = true): Promise<Definition> {
   const { task, source } = catalog.detail({ key, limit: 1 });
-  if (!source.managedHere || task.scheduler !== "bb" || !task.projectId || task.missing) throw new Error("Задание можно прочитать только у действующей записи подключённого BB.");
+  if (!source.managedHere || task.scheduler !== "bb" || !task.projectId || task.missing) throw new Error(copy.ru.server.promptUnavailable);
   const value = automationSchema.parse(await command("automation", "show", task.id, "--project", task.projectId));
-  if (value.id !== task.id || value.projectId !== task.projectId) throw new Error("Настройка не соответствует автоматизации.");
+  if (value.id !== task.id || value.projectId !== task.projectId) throw new Error(copy.ru.server.promptMismatch);
   const e = value.execution;
   let prompt: string | null = e.mode === "agent" ? e.prompt?.slice(0, limit) ?? null : null;
   let target = e.targetThreadId && threadId.test(e.targetThreadId) ? e.targetThreadId : null;
   let kind: Definition["kind"] = e.mode === "agent" ? "agent" : "script";
-  let note = e.mode === "agent" ? "Задание прочитано из настройки BB." : "Произвольный скрипт: текст задания и тред автоматически не определены. Откройте настройку в BB.";
+  let note = e.mode === "agent" ? copy.ru.server.promptFromBb : copy.ru.server.promptScript;
   if (e.mode === "script") {
     const relay = parseRelay(e.script ?? "");
     if (relay) {
       kind = "relay"; target = relay.target;
       prompt = relay.message?.slice(0, limit) ?? null;
-      note = "Расписание запускает скрипт, который отправляет задание в существующий тред. Успех отправки не означает завершение работы агента.";
+      note = copy.ru.server.promptRelay;
       if (relay.file) {
         try { prompt = await readPromptFile(relay.file, e.resolvedWorkingDirectory ?? ""); }
-        catch { note += " Файл задания недоступен для чтения: поддерживаются файлы .md/.txt внутри рабочей папки скрипта, до 64 КБ."; }
+        catch { note += ` ${copy.ru.server.promptFileUnavailable}`; }
       }
     }
   }
@@ -97,7 +98,7 @@ export async function readDefinition(catalog: Catalog, command: Command, key: st
         const hosts = z.array(z.object({ id: z.string(), name: z.string() })).parse(await command("host", "list", "--all"));
         targetHost = hosts.find(h => h.id === info.environment?.hostId)?.name ?? null;
       }
-    } catch { note += " Целевой тред или его хост сейчас недоступен."; }
+    } catch { note += ` ${copy.ru.server.targetUnavailable}`; }
   }
   return { prompt, targetThreadId: target, targetTitle, targetHost, kind, note,
     nativeUrl: `/plugins/automations/automations/${encodeURIComponent(task.projectId)}/${encodeURIComponent(task.id)}` };
@@ -107,10 +108,10 @@ function normalize(value: string) { return value.toLocaleLowerCase().replace(/\s
 export function definitionMatch(definition: Definition, query: string): string | null {
   const q = normalize(query);
   const pastedThread = q.match(/(?:^|[/@\s:])(thr_[a-z0-9_-]+)(?=$|[/?#\s])/i)?.[1];
-  if (definition.targetThreadId && (normalize(definition.targetThreadId) === q || normalize(definition.targetThreadId) === pastedThread)) return "Совпадение по целевому треду";
+  if (definition.targetThreadId && (normalize(definition.targetThreadId) === q || normalize(definition.targetThreadId) === pastedThread)) return copy.ru.collected.threadMatch;
   const text = normalize(definition.prompt ?? "");
   const at = text.indexOf(q);
-  if (q && at >= 0) return `Задание: …${(definition.prompt ?? "").replace(/\s+/g, " ").slice(Math.max(0, at - 40), at + q.length + 120).slice(0, 300)}…`;
+  if (q && at >= 0) return `${copy.ru.collected.promptMatch}…${(definition.prompt ?? "").replace(/\s+/g, " ").slice(Math.max(0, at - 40), at + q.length + 120).slice(0, 300)}…`;
   return null;
 }
 

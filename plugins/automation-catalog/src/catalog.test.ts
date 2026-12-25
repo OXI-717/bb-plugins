@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import { copy } from "../copy";
 import { attentionFingerprint, health } from "../lib/operations";
 import { afterEach, describe, expect, it } from "vitest";
 import { catalogMigration } from "./catalog.js";
@@ -17,7 +18,7 @@ describe("durable incident review", () => {
     catalog.publish({ ...bad, observedAt: 2000, tasks: [{ ...bad.tasks[0], state: "active" }] });
     expect(catalog.list().tasks[0].review).toBeNull();
     catalog.publish({ ...bad, observedAt: 3000 });
-    expect(health(catalog.list().tasks[0]).attention).toBe(true);
+    expect(health(copy.ru, catalog.list().tasks[0]).attention).toBe(true);
   });
   it("survives refresh, rejects stale clicks and exposes the next failure", () => {
     const { catalog } = setup();
@@ -26,10 +27,10 @@ describe("durable incident review", () => {
     const task = catalog.list().tasks[0];
     catalog.review(task.key, attentionFingerprint(task), "Checked: no action needed");
     catalog.publish({ ...first, observedAt: first.observedAt + 1 });
-    expect(health(catalog.list().tasks[0]).attention).toBe(false);
+    expect(health(copy.ru, catalog.list().tasks[0]).attention).toBe(false);
     expect(catalog.detail({ key: task.key }).task.review?.note).toBe("Checked: no action needed");
     catalog.publish({ ...first, observedAt: first.observedAt + 2, runs: [{ ...first.runs[0], id: "run-2", startedAt: 300, finishedAt: 400 }] });
-    expect(health(catalog.list().tasks[0]).attention).toBe(true);
+    expect(health(copy.ru, catalog.list().tasks[0]).attention).toBe(true);
     expect(() => catalog.review(task.key, attentionFingerprint(task), "Stale click")).toThrow("Состояние изменилось");
     expect(catalog.detail({ key: task.key }).total).toBe(2);
   });
@@ -40,7 +41,7 @@ describe("durable incident review", () => {
     const bad = snapshot(2000); bad.runs[0].status = "failed"; catalog.publish(bad); task = catalog.list().tasks[0];
     catalog.review(task.key, attentionFingerprint(task), "Checked");
     catalog.review(task.key, attentionFingerprint(task), null);
-    expect(health(catalog.list().tasks[0]).attention).toBe(true);
+    expect(health(copy.ru, catalog.list().tasks[0]).attention).toBe(true);
   });
 });
 function setup() {
