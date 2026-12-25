@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.167
+
+- The settings page starts with the link to the repository and "Маршрутизация", which leads to the routing block with the switch "Переход между выходами". Both used to stand below all accounts, so on a pool with many accounts people did not find them. The link no longer repeats at the end of the page, and no setting changes (#580).
+
 ## 0.4.166
 
 - Codex through an external pool survives short interruptions. Before a turn starts, Pooler asks the pool a second time if the first try got no usable answer. If the same address and key worked within the last ten minutes, a pool that is slow, busy or restarting no longer stops the turn, and neither does VPN Guard on this BB when it gives no answer in time. The request itself still goes only to that pool and only with a fresh permission from Guard. A refused key, a ban, a block by Guard, a missing VPN and maintenance stop the turn at once, as before. A subscription that became unavailable returns by itself after the next good answer or a background check, without a visit to the settings. A pool that cannot read its model list now answers `503` to `GET /v1/subscription` instead of reporting Codex as unavailable, so connected BBs keep the saved description. See [Connect this BB to an external pool](docs/external-clients.md#connect-this-bb-to-an-external-pool) (#574).
