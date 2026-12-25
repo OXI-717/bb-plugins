@@ -51,8 +51,8 @@ it('keeps first-use close-and-retry guidance without exposing remote errors',asy
 
  it('binds proxy browser only from server account policy and refuses proxy lookup failure without local fallback',async()=>{
  const call=vi.fn(async(_m:string,_i:unknown,_h:string)=>({opened:true as const}));const local=vi.fn();
- const proxy=vi.fn(async()=> 'http://fixture:synthetic@proxy.example:18444/');
- const router=createBrowserRouter({getHostId:()=> 'mac',listHosts:async()=>[{id:'mac',status:'connected'}],accounts:async()=>[account],proxyForAccount:proxy,routedAccountIds:()=>[account.id],callHost:call,localOpen:local,localList:async()=>[]});
+ const proxy=vi.fn(async()=>({proxyUrl:'http://fixture:synthetic@proxy.example:18444/'}));
+ const router=createBrowserRouter({getHostId:()=> 'mac',listHosts:async()=>[{id:'mac',status:'connected'}],accounts:async()=>[account],exitForAccount:proxy,routedAccountIds:()=>[account.id],callHost:call,localOpen:local,localList:async()=>[]});
  await router.open(account.id);expect(proxy).toHaveBeenCalledWith(account.id);
  expect(call.mock.calls[0]).toEqual(['open',{accounts:[account],routedAccountIds:[account.id],accountId:account.id,proxyUrl:'http://fixture:synthetic@proxy.example:18444/'},'mac']);
  proxy.mockRejectedValueOnce(Error('unavailable'));await expect(router.open(account.id)).rejects.toThrow('unavailable');
@@ -69,7 +69,7 @@ it('propagates honest allowlisted remote failure reasons without leaking raw rem
   getHostId:()=> 'mac',
   listHosts:async()=>[{id:'mac',status:'connected'}],
   accounts:async()=>[account],
-  proxyForAccount:async()=> 'http://fixture:secretpass@proxy.example:18444/',
+  exitForAccount:async()=>({proxyUrl:'http://fixture:secretpass@proxy.example:18444/'}),
   routedAccountIds:()=>[account.id],
   callHost:async()=>{throw remoteError;},
   localOpen:vi.fn(),
@@ -150,7 +150,7 @@ it('surfaces honest reasons end-to-end from Mac host handlers through router',as
   getHostId:()=> 'mac',
   listHosts:async()=>[{id:'mac',status:'connected'}],
   accounts:async()=>[account],
-  proxyForAccount:async()=> 'http://u:p@proxy.example:18444/',
+  exitForAccount:async()=>({proxyUrl:'http://u:p@proxy.example:18444/'}),
   routedAccountIds:()=>[account.id],
   callHost:async(_m,input)=>proxyTimeoutHandlers.open(input as any),
   localOpen:vi.fn(),

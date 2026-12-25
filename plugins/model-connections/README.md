@@ -1,6 +1,6 @@
 # OXI Model Connections
 
-A standalone model and connection chooser for [BB](https://github.com/get-bb/bb) that presents local provider authentications and supported [OXI Account Pool](../account-pool-balanced/README.md) routes in one searchable view. It adds a **Models** button to the thread header, a side panel, and a navigation page without patching or hiding BB's native model menu.
+A standalone model and connection chooser for [BB](https://github.com/get-bb/bb) that presents local provider authentications and supported [OXI Account Pool](../account-pool-balanced/README.md) routes in one searchable view. It adds an **OXI Model Connections** button to the thread header, a panel beside threads and the new-thread form, and a navigation page without patching or hiding BB's native model menu.
 
 ## Install
 
@@ -15,12 +15,12 @@ Or install a tagged release directly:
 bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.1 --subdirectory plugins/model-connections --tag-prefix model-connections/
 ```
 
-Requires BB 0.50.1+ and Node/npm.
+Requires BB 0.46.1+ (Plugin SDK `>=0.6.49`) and Node/npm.
 
 ## How connections are grouped
 
 - **Local connections:** Provider-owned authentication reported ready on the selected execution machine.
-- **Pooler:** Supported OXI Account Pool routes with enabled routing and at least one enabled account. This reflects current configuration state, not a live network health check or a guarantee about which account handles the next request.
+- **Pooler:** Supported OXI Account Pool routes with enabled routing and at least one enabled account. This reflects current configuration state, not a live network health check or a guarantee about which account handles the next request. When Account Pool sends Codex to an external pool, Codex also appears here and is selectable only while that connection is usable.
 - **Hidden & unavailable:** Missing installations, unknown authentication states, and entries you chose to hide on the current machine. Hiding affects only this chooser on that machine; it does not disable providers, alter Pooler routing, or interrupt running work.
 
 Native provider artwork is shown when available, with compact letter/symbol fallbacks for custom pooled connections.

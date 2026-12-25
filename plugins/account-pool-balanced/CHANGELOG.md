@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.162
+
+- "Open browser" works for accounts with an SSH exit. The browser may run on another machine: its connections go to the Pooler server over BB's own channel, with no new ports, keys or settings. All its traffic takes the assigned exit, and nothing goes direct if the exit or the tunnel fails. Before the launch Pooler checks the addresses that the provider's sign-in needs and names the closed ones. The timezone can come from the country that the provider reports; if that country has several, set it with `bb pool egress timezone`. `bb pool browser open` on the server now uses the exit of the account too. See [Account exits](docs/account-egress.md) (#556).
+- The read-only views of the whole pool, `bb pool status --read-only` with `--monitor` or `--all-projects`, also work from a BB schedule, a thread or a project. Versions 0.4.156 to 0.4.161 refused them there. See [Management access](docs/management-access.md) (#552).
+
 ## 0.4.161
 
 - One slow VPN Guard check no longer refuses a whole group of Antigravity sessions. A confirmation that arrives near the end of a slow check gets its own check, with at most two at a time per machine and kind of request. If a new check cannot finish in time, the launcher gets a temporary refusal that it repeats, and refusals of one group are spread out. A prohibition by Guard, a stale confirmation or a changed machine still refuses all waiting requests at once. See [Antigravity](docs/native-agy.md) (#548).
