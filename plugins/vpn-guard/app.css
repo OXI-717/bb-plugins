@@ -14,7 +14,7 @@
 .vg-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-width:360px;gap:8px;margin:8px 0}
 .vpn-guard button {font:inherit;font-size:14px;line-height:20px;min-height:36px;width:100%;padding:6px 12px;border:1px solid var(--border,#8886);border-radius:6px;background:var(--background,transparent);color:inherit;cursor:pointer;white-space:nowrap}
 .vpn-guard button:disabled {opacity:.45;cursor:not-allowed}
-.vpn-guard button:focus-visible,.vpn-guard input:focus-visible,.vpn-guard summary:focus-visible {outline:2px solid var(--ring,currentColor);outline-offset:2px}
+.vpn-guard button:focus-visible,.vpn-guard input:focus-visible,.vpn-guard summary:focus-visible,.vpn-guard a:focus-visible {outline:2px solid var(--ring,currentColor);outline-offset:2px}
 .vpn-guard button[aria-pressed=true] {background:var(--accent,#8882);font-weight:600}
 .vpn-guard .vg-danger {border-color:var(--destructive,#ba3434);color:var(--destructive,#ba3434)}
 .vg-error,.vg-blocked {color:var(--destructive,#ba3434)}
@@ -42,3 +42,5 @@
 @container(max-width:440px){.vg-host-control{text-align:left;grid-template-columns:minmax(0,1fr) auto;align-items:center}}
 
 .vg-actions button{white-space:normal;overflow-wrap:anywhere}
+
+.vg-footer {margin-top:12px}.vg-footer a {display:inline-block;padding:9px 0;color:inherit;text-decoration:none;border-radius:4px}.vg-footer a:hover {text-decoration:underline;text-underline-offset:2px}
