@@ -7,6 +7,7 @@
 - Grok accounts can be signed in again from the CLI with `bb pool account add --provider grok --login --account-id <id>`, and prepared before sign-in with `--draft --email <email>`. The settings page does not offer this yet (#583).
 - The cards of providers that cannot be given an exit (Cursor, Kimi, Z.ai, NeuralDeep, OpenCode Go, Devin and Grok) show it as a plain value with one line of explanation instead of a list that is always disabled (#582).
 - The plugin card in BB is short and entirely in English. The list of features, the requirements and the install commands are now in the README (#584).
+- The link to the repository at the top of the settings page is one quiet grey line with the GitHub icon, in the same style as in the other plugins (#584).
 
 ## 0.4.167
 
