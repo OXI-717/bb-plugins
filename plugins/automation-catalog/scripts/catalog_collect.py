@@ -24,7 +24,7 @@ SAFE_OPERATIONS = tuple(sorted((
     'bb plugin rpc call automation-catalog catalog_publish', 'bb plugin config auto-archive', 'bb host list',
     'bb thread show', 'bb thread list', 'bb automation runs', 'bb auto-archive permanent list',
     'bb oxi-thread-list role list', 'aim-auto', 'aim-auto tasks', 'aim-auto runs', 'launchctl', 'launchctl print',
-    'launchctl print-disabled', 'systemctl', 'systemctl show', 'journalctl', 'sysctl', 'log', 'log show',
+    'launchctl print-disabled', 'systemctl', 'systemctl show', 'sysctl', 'log', 'log show',
 ), key=len, reverse=True))
 
 
