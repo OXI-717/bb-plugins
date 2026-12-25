@@ -279,6 +279,12 @@ export async function checks(page, {name, expect}, check) {
     await picker.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
+  if (name === 'closed-chats') {
+    await visible(row.getByText('Выключен', {exact: true}));
+    await row.click();
+    await visible(agy.getByRole('region', {name: 'native@example.com'}).getByText(expect, {exact: true}));
+    return;
+  }
   if (name === 'priority-threads') {
     check(!/Сеансы|Приоритетным/.test(await row.innerText()), 'the row has words of its own');
     await row.click();

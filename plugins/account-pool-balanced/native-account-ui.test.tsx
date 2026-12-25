@@ -566,6 +566,8 @@ describe("a Google account in the thread header", () => {
   it.each([
     ["reserve-only", "ждёт остатка", /Последний запуск \(15:00\) не начался: остаток оставлен приоритетным тредам\. Новый сеанс с 17:30\./],
     ["exhausted", "лимит исчерпан", /квота исчерпана\. Новый сеанс с 17:30\./],
+    // Priority threads wait for the schedule too, so the text does not name them.
+    ["schedule", "вне расписания", /не начался: аккаунт работает по расписанию\. Новый сеанс с 17:30\./],
     ["account-unavailable", "аккаунт недоступен", /история этого чата на аккаунте, который выключен/],
   ] as const)("explains a refused start: %s", async (reason, state, details) => {
     const ui = show({ refused: { reason, opensAt: PREVIEW_NOW + 2.5 * 3_600_000, at: PREVIEW_NOW } });

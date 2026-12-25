@@ -101,6 +101,11 @@ function nativeAccounts(name: string): Google[] {
       admission: { state: "quota-unknown", opensAt: null } })];
     // Ordinary threads fill their share while five sessions stay free.
     case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
+    // Switched off while chats were open: one of them runs under a launcher that cannot stop on request.
+    case "closed-chats": {
+      const account = googleAccount({ ...googleSessions(5, 40, 180), executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] });
+      return [{ ...account, summary: { ...account.summary!, closedChats: { open: 3, lasting: 1 } } }];
+    }
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "google-card": return [
       googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),

@@ -565,6 +565,27 @@ describe('keeping sessions free for priority threads', () => {
   });
 });
 
+describe('switching off an account with an open chat', () => {
+  it('says in the card how many chats are left, from the state of the server', async () => {
+    const {pool, page} = await open();
+    await pool.admit();
+    const slot = page();
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
+    const card = within(await slot.findByRole('region', {name: 'Example Google'}));
+    expect(card.queryByText(/^Ещё открыто чатов/)).toBeNull();
+    fireEvent.pointerDown(card.getByRole('button', {name: 'Другие действия аккаунта'}));
+    fireEvent.click(await slot.findByRole('menuitem', {name: 'Выключить'}));
+    const {closedChats} = await waitFor(async () => {
+      const {accounts} = await pool.client('native.accounts', null) as {accounts: Array<{accountId: string; summary: {enabled: boolean; closedChats?: {open: number; lasting: number}}}>};
+      const {summary} = accounts.find(account => account.accountId === 'subscription-one')!;
+      expect(summary.enabled).toBe(false);
+      return summary;
+    });
+    expect(closedChats?.open).toBe(1);
+    await card.findByText(closedChats!.lasting ? 'Ещё открыто чатов: 1, сам не остановится, закройте его вручную.' : 'Ещё открыто чатов: 1. Остановится после ответа.');
+  });
+});
+
 describe('adding a Google account and choosing its exit', () => {
   it('adds a switched-off account and saves the exit chosen in its settings', async () => {
     const {pool, page, snapshot} = await open();

@@ -659,7 +659,7 @@ account; the next message gets `403 native-chat-account-unavailable` until the a
 
 A launcher that does not send `X-BB-Native-Stop-If-Idle: 1` cannot be asked: its session goes on until somebody
 closes it. `summary.closedChats` in `native.accounts` tells how many chats are still `open` on an account that is closed to
-them, and how many of these are `lasting`, that is, will not end on request.
+them, and how many of these are `lasting`, that is, will not end on request. The card of the account says the same.
 
 A refused launch gets one of these answers. The first three carry the time in the
 `X-BB-Native-Opens-At` response header (ISO 8601):
