@@ -926,7 +926,8 @@ it('asks a session to stop for a waiting one only when BB shows its own turn as 
   const settled=(threadId:string)=>({id:threadId,projectId:'project-one',providerId:'acp-agy',status:'idle',queuedMessageCount:0,updatedAt:1,environment:{hostId:'host-one'}});
   let shown:(threadId:string)=>object=threadId=>({...settled(threadId),status:'active'});
   const get=vi.fn(async({threadId}:{threadId:string})=>shown(threadId));
-  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one'),threads:{get:get as never}}});
+  const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one'),threads:{get:get as never}}});
   vi.useFakeTimers({toFake:['Date']});
   try{
     await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
@@ -965,5 +966,5 @@ it('asks a session to stop for a waiting one only when BB shows its own turn as 
     expect(await asked()).toBe(false);
     shown=settled;
     expect(await asked()).toBe(true);
-  }finally{vi.useRealTimers();await host.harness.lifecycle.dispose();}
+  }finally{vi.useRealTimers();await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});}
 });
