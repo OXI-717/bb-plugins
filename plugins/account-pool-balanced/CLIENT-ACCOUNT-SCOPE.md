@@ -18,38 +18,69 @@ never widen the scope. Existing project, purpose, schedule, quota, routing,
 network and maintenance restrictions still apply. Legacy credentials without a
 scope retain their existing behavior.
 
-## Codex quota exceptions
+## Pool thresholds and team keys
 
-Use `bb pool client codex-quota` to inspect or change this policy.
-The arrays below list the arguments after `bb pool`. Keep the client credential
-out of the request.
+Pooler's internal thresholds protect the work of this BB: the switch thresholds, the
+reserve, the weekly rule and the progressive cap. They do not stop a **team key**. A team
+key is an external key with a project and at least one account in its scope, and without
+the purpose `autopilot`. It keeps working on Codex and Claude accounts until the provider
+refuses, and needs no setup. Keys issued before this rule follow it too.
 
-1. Read `["client","codex-quota","example"]`. Check the returned identity,
-   project, purpose, account set and exact egress ID and version against the
-   intended assignment. Both account and proxy scopes are supported. An
-   empty scope cannot be enabled. Existing assignments start off. No egress
-   binding or acceptance is created, reactivated or updated.
-2. To enable, use `["client","codex-quota","example","--change-json",change]`
-   where `change` is the JSON string encoding
-   `{ "expected": snapshot, "enabled": true }`. Use the complete reviewed
-   response as `snapshot`, including its revision. Verify the response and
-   read back. On mismatch, inspect a fresh snapshot before deciding again.
-3. To withdraw only the exception, repeat with the current snapshot and
-   `enabled: false`. The client keeps its key and existing access. To revoke
-   the credential itself, use `["client","revoke","example"]`. Rotation,
-   grace credentials and reissuing the same name do not carry the exception.
+| Credential | Internal thresholds |
+| --- | --- |
+| Team key, no saved decision | do not apply |
+| Team key, an operator saved `enabled: false` | apply |
+| BB thread, machine or project token | apply |
+| External key without an account scope | apply |
+| `autopilot` key | apply, unless an operator granted the exception. It covers Codex only |
 
-The server stores the decision separately for each credential issuance and
-checks it again at dispatch, including after waits and on retries. Requests
-already sent cannot be recalled. No request field, client name, project,
-purpose or egress assignment grants an exception. Other sessions sharing
-the account still use the standard limits. An enabled Codex client can
-consume the remaining real quota beyond internal switch thresholds,
-reserves, weekly rules and progressive caps. Consumption is still shared.
-Provider refusals, holds, authorization, project and model rules, schedules,
-purpose restrictions and network checks still apply. An explicit usage
-denial stays authoritative for up to five minutes from observation or until
-replaced. Actual window exhaustion and holds have independent lifetimes.
+Everything else still stops a team key: a spent provider window (100 %), a provider
+refusal or hold, a switched-off account, its schedule, project and model rules, the
+assigned exit, network checks and the [limits of the key itself](#limits-of-one-client-key).
+Consumption is shared: a team key can use up what the thresholds keep free for BB. To
+leave a part of the account untouched, give the key `minAccountRemaining5hPercent` or
+`minAccountRemainingWeeklyPercent`.
+
+Other providers are not covered. A scoped key needs an account with an assigned exit,
+and only Codex and Claude accounts can have one.
+
+**See what holds.** `bb pool client codex-quota <name>` answers for one key. The command
+keeps its old name and covers Claude too. `enabled: true` means that the thresholds do
+not apply. `source` is `default` or `operator`, for a saved decision. `summary` says in
+Russian and in English whether the thresholds apply and whether the key has a remaining
+limit of its own. When a threshold is reached, the account card in the settings says how
+many team keys keep working, how many stop earlier at their own limit and how many are
+stopped by the threshold.
+
+**Change it.** The arrays below list the arguments after `bb pool`. Keep the client
+credential out of the request.
+
+1. Read `["client","codex-quota","example"]`. Check the identity, project, purpose,
+   account set and exact egress ID and version. Both account and proxy scopes are
+   supported. A key with an empty scope has no such policy.
+2. Write `["client","codex-quota","example","--change-json",change]`, where `change` is
+   the JSON string encoding `{ "expected": snapshot, "enabled": false }`. This puts the
+   thresholds back in force for the key; `true` lifts them. Use the complete answer as
+   `snapshot`, including its revision. On a mismatch look at a fresh snapshot before
+   deciding again.
+3. Read back. The key keeps its token and access. To stop it, use
+   `["client","revoke","example"]`.
+
+**How long a decision lasts.** A saved `enabled: false` belongs to the name of the key. It
+survives a restart, a change of accounts, a rotation, and also a revocation followed by a
+new key with the same name, so it never turns into a permission unnoticed. Only an
+operator lifts it, with `enabled: true`. After a revocation a small file with this
+decision stays on the server. It contains no token. A saved `enabled: true` ends with a
+change of accounts, a rotation or a new issuance. After that a team key follows the
+default, and an `autopilot` key is under the thresholds again.
+
+The decision is checked again at dispatch, including after waits and on retries. Requests
+already sent cannot be recalled. No request field, client name, project or egress
+assignment changes it. An explicit usage denial stays authoritative for up to five
+minutes from observation or until replaced. Actual window exhaustion and holds have
+independent lifetimes. Plugin versions up to 0.4.163 do not know the default: after a
+downgrade the thresholds apply to every key without a saved `enabled: true`, and a
+revocation there deletes a saved refusal.
 
 ## Changing the accounts behind an issued key
 
@@ -73,10 +104,11 @@ itself cannot change, and a key issued without a scope cannot receive one.
 
 The next request with the same token uses the new accounts for model calls, the model
 list and `/v1/subscription`. A request that was admitted under the old accounts and has
-not left yet gets `403 POOL_ACCOUNT_POLICY`. A request already sent may finish. A Codex
-quota exception ends with the change and does not return when the old accounts do. Grant
-it again if it is still wanted. In `client-account-scope` mode an HTTP CONNECT exit still
-needs its own acceptance for each account.
+not left yet gets `403 POOL_ACCOUNT_POLICY`. A request already sent may finish. A saved
+refusal to lift the [pool thresholds](#pool-thresholds-and-team-keys) stays with the key.
+A granted exception ends with the change: a team key follows the default again, and an
+`autopilot` key needs a new grant. In `client-account-scope` mode an HTTP CONNECT exit
+still needs its own acceptance for each account.
 
 ## Limits of one client key
 
@@ -137,7 +169,8 @@ family. If the scope has several accounts, the client moves to one that has enou
 and its conversation moves with it. A session with an assigned egress moves only to an
 account behind the same exit. The check is repeated right before a request leaves.
 Requests already running may finish and can take the account slightly below the reserve,
-so combine it with `maxConcurrentRequests`. A Codex quota exception does not lift it.
+so combine it with `maxConcurrentRequests`. It also holds for team keys, which the pool's
+own thresholds do not stop.
 
 **Failure and removal.** Limits are kept in a private file next to the token. If that file
 is damaged, only this client is refused, until the operator writes all five limits again

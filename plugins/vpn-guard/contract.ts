@@ -76,6 +76,9 @@ const decisionOutputV4=z.union([
   z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(false),reason:admissionHardDenial}),
   z.strictObject({...decisionIdentityV4,allowed:z.literal(false),temporary:z.literal(true),reason:admissionTemporaryDenial}),
 ]);
+const decisionIdentityV5={schema:z.literal('bb-vpn-guard/network-decision/5'),hostId:z.string().min(1)};
+/** The check ran out of time, its catalog read failed, or the machine is not connected. */
+export const directUnconfirmed=z.enum(['timeout','check_failed','host_unavailable']);
 const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
@@ -85,6 +88,13 @@ export const rpcContract = defineRpcContract({
   networkDecision: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/1'),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required'])}).strict()},
   setDirectHosts: {input:z.object({hostIds:z.array(z.string().min(1)).max(256)}).strict(),output:statusSchema},
   networkDecisionV2: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.object({schema:z.literal('bb-vpn-guard/network-decision/2'),hostId:z.string().min(1),allowed:z.boolean(),reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required','direct'])}).strict()},
+  // The V2 decision for a caller that can tell an unanswered check from a refusal. Only a
+  // direct machine can get `temporary:true`; every other answer is the same as in V2.
+  networkDecisionV5: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.union([
+    z.strictObject({...decisionIdentityV5,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
+    z.strictObject({...decisionIdentityV5,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
+    z.strictObject({...decisionIdentityV5,allowed:z.literal(false),temporary:z.literal(true),reason:directUnconfirmed}),
+  ])},
   networkDecisionV3:{
     input:z.strictObject({hostId:z.string().min(1),provider:providerSchema,checkId:z.uuid()}),
     output:z.union([

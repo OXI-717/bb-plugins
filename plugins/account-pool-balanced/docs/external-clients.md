@@ -39,7 +39,9 @@ The answer is computed for the presented credential from its account scope, proj
 purpose, provider routing and enabled accounts. A provider that the credential cannot
 use is absent. This version describes Codex only. `available: false` with an empty list
 means that a permitted account exists but the pool cannot offer a model now. An optional
-`client_version` query selects the Codex release whose models are listed.
+`client_version` query selects the Codex release whose models are listed. When the pool
+cannot read its model list now, it answers `503` with `retry-after`. That says nothing
+about access, so a reader should keep the last answer and ask again.
 
 The answer never names accounts, owners, quotas, exits, machines or provider errors.
 A missing, unknown or revoked credential gets `401`. Every reply is `no-store`.
@@ -87,9 +89,17 @@ release before that.
 only to that pool. The Codex routing switch and a per-thread bypass do not return it to a
 local login. A refused credential, an unreachable pool, and a damaged or exposed settings
 file keep Codex closed, and the page shows the reason. A `401` from the pool, on a check or
-on a request, revokes all temporary handles at once. The pool is asked again before each
-Codex turn, so an outage ends without any action here. Local VPN and maintenance checks
+on a request, revokes all temporary handles at once. Local VPN and maintenance checks
 still apply.
+
+**Short interruptions.** The pool is asked before each Codex turn, and once more if the
+first try times out, loses the connection or gets `499`, `502`, `503` or `504`. If the
+same address and credential worked within the last ten minutes, a turn may start although
+the pool, or VPN Guard on this BB, gives no answer now. The model request still needs a
+fresh permission from Guard and goes only to that pool. A refusal by the pool, by Guard or
+by the VPN requirement ends this allowance at once. A restart of Pooler clears it too. An
+unavailable subscription returns after the next good answer to a running session or a
+background check, at most every 30 seconds.
 
 **Local accounts.** A subscription never takes over a pool that has its own Codex accounts.
 Connecting is refused while this BB has one in any state, including a disabled account and

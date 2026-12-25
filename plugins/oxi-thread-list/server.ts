@@ -43,6 +43,13 @@ import {
   type ThreadRole,
   type ThreadRoleMap,
 } from "./shared/thread-roles.js";
+import { roleAddressCommands } from "./role-address-cli.js";
+import {
+  createRoleAddressStore,
+  roleAddressBindingSchema,
+  RoleAddressError,
+  roleAddressSchema,
+} from "./role-addresses.js";
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -125,6 +132,38 @@ export const threadListRpcContract = defineRpcContract({
         roles: z.record(z.string(), assignedThreadRoleSchema),
       })
       .strict(),
+  },
+  listRoleAddresses: {
+    input: z.object({ project: z.string().min(1).optional() }).strict().nullable(),
+    output: z
+      .object({
+        addresses: z.array(
+          z.object({
+            address: z.string(),
+            threadId: z.string(),
+            role: assignedThreadRoleSchema.nullable(),
+            revision: z.number(),
+            updatedAt: z.number(),
+            history: z.array(roleAddressBindingSchema),
+          }).strict(),
+        ),
+        invalid: z.array(z.string()),
+      })
+      .strict(),
+  },
+  resolveRoleAddress: {
+    input: z.object({ address: roleAddressSchema }).strict(),
+    output: z.discriminatedUnion("ok", [
+      z.object({
+        ok: z.literal(true),
+        address: z.string(),
+        threadId: z.string(),
+        role: assignedThreadRoleSchema,
+        revision: z.number(),
+        status: z.string(),
+      }).strict(),
+      z.object({ ok: z.literal(false), code: z.string(), message: z.string() }).strict(),
+    ]),
   },
 });
 
@@ -346,7 +385,7 @@ export function createThreadRoleStore(bb: BbPluginApi) {
     return readList(CONDUCTORS_KV_KEY, "conductor");
   }
 
-  return { roles, setRole, setConductor, listConductors };
+  return { roles, setRole, setConductor, listConductors, serialize };
 }
 
 export class PreferenceValidationError extends Error {
@@ -485,6 +524,7 @@ export default async function threadListPlugin(bb: BbPluginApi) {
   await importNativePreferences(bb);
   const store = createPreferenceStore(bb);
   const roleStore = createThreadRoleStore(bb);
+  const addressStore = createRoleAddressStore(bb, roleStore);
 
   bb.rpc.register(threadListRpcContract, {
     async listPreferences() {
@@ -518,6 +558,17 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     async setRole({ threadId, role, origin }) {
       const roles = await roleStore.setRole(threadId, role, origin ?? null);
       return { threadId, role, roles: rolesRecord(roles) };
+    },
+    async listRoleAddresses(input) {
+      return addressStore.list(input?.project);
+    },
+    async resolveRoleAddress({ address }) {
+      try {
+        return { ok: true as const, ...(await addressStore.resolve(address)) };
+      } catch (error) {
+        if (!(error instanceof RoleAddressError)) throw error;
+        return { ok: false as const, code: error.code, message: error.message };
+      }
     },
   });
 
@@ -655,6 +706,7 @@ export default async function threadListPlugin(bb: BbPluginApi) {
         }),
         "role set": roleSetCommand(null),
         "role unset": roleSetCommand("none"),
+        ...roleAddressCommands(bb, addressStore, requireCliThreadId),
         "prefs list": cliCommand({
           summary: "List every preference and its current value",
           options: { json: JSON_OPTION },

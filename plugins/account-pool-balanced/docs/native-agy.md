@@ -52,7 +52,7 @@ sign-in stays with the official client.
 
 ### Exit of a Google account
 
-The account card offers the same exit profiles as Claude and Codex accounts. For
+**Дополнительно** in the account card offers the same exit profiles as Claude and Codex accounts. For
 the chosen profile Pooler opens a local CONNECT address on the server machine,
 one stable port per account, and shows it in the card. Point the launcher of that
 account at this address. Pooler holds the credentials of the exit and passes the
@@ -76,8 +76,8 @@ gateways. The choice works only for accounts that run on the pool server machine
 
 Use the SAME subscription identifier for executors sharing one real Google
 account; do not infer identity from a path or copy a native profile. Multiple
-accounts on one host require an explicit preferred executor. Choose **Use** on
-the account card or run `bb pool native prefer <executor-id>`. The choice is
+accounts on one host need different priorities in their cards, or an explicit
+preferred executor set with `bb pool native prefer <executor-id>`. The choice is
 stored separately from admitted process bindings, so existing sessions keep
 their account and queued work is not rebound. A stale UI revision refuses;
 unknown/disabled executors cannot be selected. With no explicit preference,
@@ -111,7 +111,9 @@ error fallback. Do not switch modes during an active session.
 
 Managed mode requires routing to remain enabled. Bypass or a missing/ambiguous
 executor fails closed. Guard is checked for the EXECUTOR host, including each
-heartbeat, without changing its policy. A VPN-only native executor without the
+heartbeat, without changing its policy. A heartbeat on a direct machine does not
+always wait for that check, see
+[below](#a-running-session-on-a-direct-machine). A VPN-only native executor without the
 Guard host decision is refused. No server VPN evidence is substituted for a
 remote machine's egress.
 
@@ -126,7 +128,8 @@ bb pool native remove subscription-one --confirmed
 The command removes all executors of the account and every stored setting that
 names it or them: host preferences, role, priority and label, the number of
 sessions, the priority reserve, the exit with its local address, the saved quota
-with its alerts, and the notes that threads last used this account. Lease events
+with its alerts, and the list of threads that last used this account. Each of these
+threads keeps a small record, so that its header can say why the agent no longer remembers the chat. Lease events
 and audit trails stay as history. Other accounts keep their settings and are
 chosen as before; if the removed account had the only stored role or priority,
 one remaining account gets its default written down to keep that choice.
@@ -199,6 +202,39 @@ may use a shorter budget. Pooler falls back to an older RPC only after an exact
 unknown-method response; each unconfirmed allow needs a fresh matching,
 active, connected host record. No launcher request or response fields change.
 
+### A running session on a direct machine
+
+A machine in direct mode needs no VPN: Guard only confirms that BB still lists it as
+connected. A slow BB server must not end the sessions that already run there. So a
+poll of an active task lease that has not expired uses the last `direct` answer of
+Guard for that machine:
+
+| Last `direct` answer | Poll |
+| --- | --- |
+| up to 30 seconds ago | renews the lease at once; a new check runs in the background, one per machine for all sessions |
+| 30 to 90 seconds ago | waits for that check, at most 4 seconds; a late or failed check, or a machine that is not connected, still renews the lease |
+| older, or none since Pooler started | waits for the ordinary check and is refused as described above |
+
+The age counts from the start of the check that brought the answer. A renewal gives
+the usual 30 seconds, so a session can run for at most 120 seconds after the last
+confirmation.
+
+Any other answer ends the confirmation: a manual block, a plugin change that awaits
+review, a machine missing from the catalog, or a machine that now requires VPN. Such
+an answer counts whoever asked for it, also a new session. A poll that is not
+finished yet gets a refusal at once, later ones ask Guard again. An older check that
+ends after a refusal does not restore the confirmation.
+
+New, queued, catalog and diagnostic requests, the first poll after a restart of
+Pooler and machines that require VPN never use this. Routing, bypass, executor,
+revocation and maintenance are checked on every poll.
+
+Only `networkDecisionV5` (VPN Guard 0.1.46) says that a late check was one of a direct
+machine. With an older Guard the first row applies and the second does not. The first
+renewal without a new answer writes the warning `Account Pooler renews Antigravity
+sessions of a direct machine without a new Guard answer`, once until the next
+confirmation.
+
 An account shares one queue for interactive sessions and headless tasks across
 machines. In the account settings, **Одновременных сеансов** sets the number of
 task slots (1–24, default 1). Some of them can be kept free for chosen threads,
@@ -231,7 +267,7 @@ quarantined. A check that the stop of a version cuts off gets
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
 `bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
-the same single lease from the settings page; the conditions and the trust
+the same single lease in **Дополнительно** of the account card; the conditions and the trust
 behind that button are in the [README](../README.md#recovering-a-native-lease).
 
 For local macOS tasks, the trusted scoped launcher creates an inert process
@@ -302,8 +338,9 @@ generates one, so every response and rejection stays attributable.
 - With Guard V3, a missing fresh confirmation keeps a new or waiting lease queued.
   This queue entry does not block eligible work on another host. An active lease
   receives a retryable 503 with its previous expiry intact. A definite denial
-  still receives 403. Only a fresh permission from Guard may activate or renew a
-  protected lease. Guard versions without V3 retain their V2 denial behavior.
+  still receives 403. Only a fresh permission from Guard may activate a protected
+  lease or renew one, except for
+  [a running session on a direct machine](#a-running-session-on-a-direct-machine). Guard versions without V3 retain their V2 denial behavior.
 - Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
   after Guard's own catalog read in the same check, Pooler skips its own
   enrollment lookup. A validated V4 timeout already refuses admission with
@@ -373,7 +410,7 @@ slot to ordinary tasks, and needs a listed thread for a reserve above zero. Beca
 a thread gets one session, slots beyond the number of listed threads stay idle; the
 settings page points that out.
 
-Open **Приоритетные треды** in the account settings to pick the threads by title.
+Open **Дополнительно**, then **Приоритетные треды** in the account card to pick the threads by title.
 The form offers every visible thread that is not archived, with its project, machine
 and creation time. **Выбрать всех дирижёров** picks the threads that the OXI Session
 Tree plugin marks as conductors. Pooler never infers this role: without an answer from
@@ -410,6 +447,130 @@ run with at most 16 sessions and without a reserve, and the server log gets one
 warning. The next saved reserve or number above 16 replaces the record.
 Reconfiguring the last executor of an account to another one drops both settings.
 
+## Quota and the choice of an account
+
+Pooler reads the quota that the official client reports for each account: a five-hour and
+a weekly window. `native.accounts` shows both in the form used for other providers, as
+the share used, the reset, the time of the measurement and whether it is out of date.
+Google measures several groups of models separately. Which model a session will use is
+not known when it starts, so each window shows the group closest to its limit, and
+`groups` lists the use of every group.
+
+An account can have a spending cap, the same `early` and `late` shares as for other
+providers. The allowed share grows from `early` at the start of a window to `late` at
+its reset:
+
+```sh
+bb pool account cap <account-id> 0.4 0.8
+bb pool account cap <account-id> off
+```
+
+There is no cap until the owner sets one, not even for a reserve account. The cap applies to both windows
+and to the busiest group of models. It can be changed while sessions run.
+
+`admission` is one answer to the question whether an ordinary session can start now, with
+the time from which it can. `closedBy` names the group of models and the window that hold it back:
+
+| State | New sessions |
+| --- | --- |
+| `open` | Start. |
+| `reserve-only` | The cap is reached. Only [priority threads](#priority-threads) start and may use the rest. |
+| `exhausted` | A window is used up in every group of models. Nobody starts, priority threads neither. |
+| `slots-full` | There is quota but no free slot. Sessions wait in the queue. |
+| `quota-unknown` | There is no measurement of the last five minutes. Sessions start. |
+
+A new chat goes to an account that can start it now: open, with a free slot. Among those,
+the role for the project decides first, then fresh and complete quota, the priority, the
+host preference, and the order in which the accounts were added. Three rules concern accounts without fresh quota:
+
+- An account with unknown quota is not chosen while another one with fresh quota can start the chat.
+- A reserve account does not stand in for a primary one only because the quota of the primary one is
+  unknown. It is used when the primary accounts are closed or have no free slot, and only within its own cap.
+- An old measurement still counts as the least that has been used, until its window is reset. If that is
+  90% or more, any account with fresh quota and a free slot goes first, a reserve account too.
+
+If no account can start the chat now, it waits for a slot of an open account. If all are closed, it is
+refused with the time of the one that opens first. Only enabled accounts that the project
+may use on that machine are considered. A chosen place is kept for 45 seconds, so that two
+starts do not both count on the last slot.
+
+### An account that ordinary chats never use
+
+Give it the role `reserve` and a cap of zero:
+
+```sh
+bb pool account cap <account-id> 0 0
+```
+
+Ordinary chats never start there, whatever its quota is and even if every other account is
+closed. They are refused with the time of the account that opens first. Its
+[priority threads](#priority-threads) can use it. Without the cap of zero a reserve
+account takes ordinary chats when the primary ones cannot.
+
+### Chats that have begun
+
+A chat that has begun stays with its account. The official client keeps the
+history of a chat in the private profile of one account, and another account cannot
+read it. If that account is closed, the chat is refused with the reason and the time, and goes on
+there later. Pooler never moves it on its own.
+
+The owner can move a begun chat to another permitted account (`native.moveThread`, with
+`"historyLoss": "accepted"`). The agent then starts without its memory of the chat; the messages stay
+visible in BB. A running answer is finished on the old account, and the next message goes to the new one. Until
+then the owner can move the chat back and nothing is lost. If the account of a chat has been removed, its next message goes to
+another account. In both cases `historyLost` in the thread header gives the reason and the time.
+
+The settings do not offer the move yet. A Linux launcher keeps its process between prompts, and a process that is
+still warm answers the next message on the old account. The move takes effect only after that process ends.
+
+Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
+stored none, the first launch chooses an account like a new chat.
+
+### Running sessions and refusals
+
+Limits apply only to new processes. A running session is never stopped for quota, so
+an account can pass its cap by what its running sessions still use. A process that
+gives its slot back between prompts is still the same process and passes the check, also after an
+update of Pooler.
+
+A refused launch gets one of these answers. The first two carry the time in the
+`X-BB-Native-Opens-At` response header (ISO 8601):
+
+- `409 native-quota-reserved`: the cap is reached.
+- `409 native-quota-exhausted`: a window is used up.
+- `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
+  longer permitted for the project.
+- `409 native-chat-account-moved`: the owner has moved this chat. The next message goes to its new account.
+
+A waiting session gets the same answer to its next `poll` when the quota ends in the meantime.
+
+### Making room for waiting sessions
+
+A Linux launcher keeps its slot while the process is warm, so idle chats can fill an account. When a
+session waits for a slot, Pooler can ask an idle one to stop. This needs a launcher that
+sends `X-BB-Native-Stop-If-Idle: 1` with its polls. For other launchers nothing changes.
+
+1. Pooler asks BB about the threads that hold slots, at most once in five seconds per account.
+   Only a thread whose turn has ended and that has no queued message can be chosen, the one
+   idle for the longest time first. Age alone is never a reason. Priority threads, autopilot runs and
+   sessions without a BB thread are never chosen.
+2. At the next `poll` of the chosen session Pooler asks BB once more and checks that
+   somebody still waits. Only then does the reply carry `"stopIfIdle": true`. If BB does not answer, nobody is asked.
+3. The launcher checks, in one step with accepting prompts, that none is waiting or running. If
+   so, it stops the client, exits with code 0 and sends `release` with `stopped=true`. Otherwise it
+   ignores the field and goes on.
+4. The slot is free only after that `release`, and goes to a waiting priority thread first. The
+   chat starts again with its next message, in the same account and with its history.
+
+### Stored records
+
+The caps are in `native-agy-caps-v1`, the account of each chat in
+`native-agy-thread-home:<thread-id>`, and the processes between two prompts in
+`native-agy-resting-v1`, written when Pooler stops. Earlier releases ignore these records: after a
+rollback accounts run without a cap, and a chat can be given to another account. The caps return
+with the next upgrade. If their record cannot be read, accounts run without a cap and the
+server log gets one warning.
+
 ## Read-only lease status
 
 In a BB thread, `bb pool native leases --json` returns the project binding
@@ -424,7 +585,7 @@ See [management access](management-access.md).
 ## Readiness and acceptance limits
 
 Configured/installed does not mean authenticated, quota-ready or working. Native
-subscription headroom is UNKNOWN unless an official supported source is provided;
+subscription headroom is unknown until the official client has reported it;
 local usage counters are not a substitute. Autopilot's existing budget floors,
 project rules, isolation and explicit opt-ins remain mandatory. Do not enable it
 when required budget or executor evidence is unavailable. A native account is not
@@ -439,14 +600,16 @@ checks do not establish those live results.
 
 ## Accounts settings
 
-The Antigravity section displays registered official-client subscriptions directly
-from the native registry. Executors with the same `accountId` share one card;
-no proxy OAuth account or duplicate Google login is created. The card lists
-executor enablement, automation permissions, and active, queued or uncertain
-leases. It refreshes every 15 seconds and reports registry read failures.
+Google accounts from the native registry use the same rows, quota scales, cards and
+menus as Claude and Codex accounts. Executors with the same `accountId` share one card;
+no proxy OAuth account or duplicate Google login is created. The row shows the admission
+state, both quota windows and the time of the reading. A reading that is old or failed is
+marked as stale. **Дополнительно** in the card holds what only these accounts have: exit,
+session count, priority threads, stuck places, machines, callers and the access check.
+The section refreshes every 15 seconds and reports registry read failures.
 
 Registration is configuration evidence only. The card does not claim that a
-client is signed in or that a numeric quota is available. In managed mode,
+client is signed in. In managed mode,
 legacy OAuth controls are hidden; routing and VPN controls remain available
 for native execution. Official clients retain
 ownership of authentication. With managed mode off, registered cards remain

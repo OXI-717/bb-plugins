@@ -33,10 +33,14 @@ export async function assertClientScopeRoutable(scope:ClientAccountScope, accoun
 export function requiresClientVpn(scope?:ClientAccountScope):boolean {
   return scope?.schema === "bb-account-pool/client-account-scope/1";
 }
-export function clientRouteAllowed(route:AccountRoute, scope?:ClientAccountScope,accountId?:string,now?:number):boolean {
+/** Whether the account still has the exit that the scope names. Enough only where nothing leaves the server. */
+export function clientRouteBound(route:AccountRoute, scope?:ClientAccountScope):boolean {
   return scope === undefined || route.assigned && route.profile !== null &&
     route.profile.id === scope.egress.id && route.profile.version === scope.egress.version &&
-    route.profile.failure === "closed" &&
+    route.profile.failure === "closed";
+}
+export function clientRouteAllowed(route:AccountRoute, scope?:ClientAccountScope,accountId?:string,now?:number):boolean {
+  return scope === undefined || clientRouteBound(route,scope) && route.profile !== null &&
     (scope.schema === "bb-account-pool/client-proxy-scope/1" ? route.profile.transport === "http-connect" :
       route.profile.transport === "ssh-connect" ? route.profile.assurance === "proxy-enforced" :
       accountId!==undefined && now!==undefined && Number.isFinite(now) && inClientScope(accountId,scope) &&

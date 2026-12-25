@@ -9,7 +9,7 @@ import type { ClientAccountScope } from "./client-scope.js";
 import { accountPoolConfigSchema, type PoolProvider } from "./contracts.js";
 import { createHub } from "./hub.js";
 import { createAccountPoolPlugin } from "./server.js";
-import { GuardRequiredError } from "./network-errors.js";
+import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
 import { AccountStore, HubTokenStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
 import { CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_SCHEMA, subscriptionManifestSchema } from "./subscription-wire.js";
 
@@ -213,7 +213,12 @@ it.each([
   expect(reply.text).not.toContain("diagnostics");
 });
 
-it("answers before the client's own deadline when the provider hangs or the network policy refuses", async () => {
+const undecided = (reply: { status: number; text: string; headers: Headers }) => {
+  expect([reply.status, JSON.parse(reply.text)]).toEqual([503, { error: "Pool subscription unavailable." }]);
+  expect([...reply.headers.keys()].sort()).toEqual(["cache-control", "content-type", "retry-after"]);
+  expect([reply.headers.get("cache-control"), reply.headers.get("retry-after")]).toEqual(["no-store", "1"]);
+};
+it.each(["valid", "revoked meanwhile"])("answers before the client's own deadline when the provider hangs (%s token)", async mode => {
   const f = await fixture();
   const token = await f.issue([f.permitted.id]);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -222,10 +227,43 @@ it("answers before the client's own deadline when the provider hangs or the netw
       init!.signal!.addEventListener("abort", () => reject(Error("aborted")), { once: true })));
     const pending = f.read(token);
     await vi.waitFor(() => expect(f.upstream).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect((await pending).body).toEqual(manifest({ available: false, models: [] }));
+    if (mode !== "valid") await f.tokens.remove("external_client1");
+    await vi.advanceTimersByTimeAsync(4_500);
+    const reply = await pending;
+    if (mode === "valid") undecided(reply);
+    else expect([reply.status, reply.body]).toEqual([401, { error: "Invalid pool token." }]);
   } finally { vi.useRealTimers(); }
-  f.guard.mockImplementation(async () => { throw new GuardRequiredError("codex"); });
+});
+
+it.each(["POOL_QUEUE_TIMEOUT", "POOL_QUEUE_FULL", "POOL_CATALOG_EXPIRED", "POOL_SHUTTING_DOWN", "POOL_MAINTENANCE", "VPN_GUARD_UNAVAILABLE"])(
+  "does not call Codex unavailable while this pool itself cannot look (%s)", async code => {
+    const f = await fixture();
+    const token = await f.issue([f.permitted.id]);
+    const handle = vi.spyOn(f.hub, "handle").mockImplementation(async () =>
+      new Response("private diagnostics", { status: 503, headers: { "x-bb-pool-error": code, "retry-after": "30" } }));
+    undecided(await f.read(token));
+    handle.mockImplementation(async () => { await f.tokens.remove("external_client1"); return new Response(null, { status: 503, headers: { "x-bb-pool-error": code } }); });
+    expect((await f.read(token)).status).toBe(401);
+  });
+
+it("does not call Codex unavailable when the Guard gives no answer, the reader leaves or the pool stops", async () => {
+  const f = await fixture();
+  const token = await f.issue([f.permitted.id]);
+  f.guard.mockImplementation(async () => { throw new GuardRequiredError("codex", true, "timeout"); });
+  undecided(await f.read(token));
+  f.guard.mockImplementation(async () => {});
+  const left = await f.hub.subscription(new Request("https://pool.example/v1/subscription",
+    { headers: { authorization: "Bearer " + token }, signal: AbortSignal.abort() }), f.routing);
+  expect(left.status).toBe(503);
+  await f.hub.stop();
+  undecided(await f.read(token));
+  expect(f.upstream).not.toHaveBeenCalled();
+});
+
+it.each(["VPN_GUARD_BLOCKED", "VPN_REQUIRED"])("reports Codex as unavailable when the network policy refuses (%s)", async code => {
+  const f = await fixture();
+  const token = await f.issue([f.permitted.id]);
+  f.guard.mockImplementation(async () => { throw code === "VPN_REQUIRED" ? new VpnRequiredError("codex") : new GuardRequiredError("codex"); });
   const refused = await f.read(token);
   expect([refused.status, refused.body]).toEqual([200, manifest({ available: false, models: [] })]);
 });

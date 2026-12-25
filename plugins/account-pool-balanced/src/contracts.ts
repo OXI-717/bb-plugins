@@ -535,6 +535,15 @@ export const accountSummarySchema = accountSchema.extend({
   capReached: z.boolean(),
   drainOpensAt: z.number().int().nullable(),
   status: z.enum(["disabled", "ready", "held", "exhausted", "error"]),
+  /** Team keys that may use this account. Absent without such keys. */
+  teamKeys: z.object({
+    /** The pool's own thresholds do not stop these keys. */
+    unaffected: z.number().int().nonnegative(),
+    /** Those of them that stop earlier, at a remaining share of their own. */
+    withReserve: z.number().int().nonnegative(),
+    /** An operator keeps the thresholds in force for these. */
+    limited: z.number().int().nonnegative(),
+  }).strict().optional(),
 });
 
 export type AccountSummary = z.infer<typeof accountSummarySchema>;

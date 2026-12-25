@@ -198,10 +198,14 @@ it('selects an explicit second account without rebinding active processes, and p
   const {sessions,kv}=await fixture();
   const active=await sessions.request(caller,acquire());
   await sessions.configure({...executor,id:'second',accountId:'subscription-two',label:'Second Google',catalogCallerIds:['catalog-two']});
-  expect(await sessions.executorFor(caller)).toBeNull();
+  const fresh={...caller,threadId:'thread-new'};
+  // Equal accounts on one machine go in the order they were added; the first one has no free session.
+  expect(await sessions.executorFor(fresh)).toBe('second');
   const first=await sessions.accounts();
   await sessions.prefer('second',first.selectionRevision);
-  expect(await sessions.executorFor(caller)).toBe('second');
+  expect(await sessions.executorFor({...caller,threadId:'thread-later'})).toBe('second');
+  // The chat that runs keeps its account.
+  expect(await sessions.executorFor(caller)).toBe(executor.id);
   expect(await sessions.executorFor({...caller,hostId:'foreign'})).toBeNull();
   expect(await sessions.executorFor({...caller,projectId:'foreign'})).toBeNull();
   expect((await sessions.request(caller,poll(active.leaseId!))).accountId).toBe('subscription-one');
@@ -219,7 +223,7 @@ it('keeps catalog authority and disabled accounts separate from account preferen
   const {sessions}=await fixture();
   await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
   await sessions.configure({...executor,id:'second',accountId:'subscription-two',catalogCallerIds:['catalog-two']});
-  expect(await sessions.catalogExecutorFor('mac')).toBeNull();
+  expect(await sessions.catalogExecutorFor('mac')).toBe(executor.id);
   await sessions.prefer('second',(await sessions.accounts()).selectionRevision);
   expect(await sessions.catalogExecutorFor('mac')).toBe('second');
   await expect(sessions.request({hostId:'catalog-one',projectId:'project-one'},{...acquire('second'),kind:'catalog'})).rejects.toThrow('native-executor-denied');
@@ -543,9 +547,12 @@ describe('official native session admission',()=>{
     await sessions.request(caller,release(first.leaseId!));
     expect((await sessions.snapshot()).leases).toHaveLength(0);
   });
-  it('holds configuration while any process or waiter is bound, rejects ambiguous host selection',async()=>{
+  it('holds configuration while any process or waiter is bound, rejects a choice between machines',async()=>{
     const {sessions}=await fixture();await sessions.configure({...executor,id:'second'});
-    expect(await sessions.executorFor(caller)).toBeNull();
+    // Equal executors are taken in order only on the caller's own machine.
+    expect(await sessions.executorFor(caller)).toBe(executor.id);
+    await sessions.configure({...executor,id:'second',hostId:'other-machine'});
+    expect(await sessions.executorFor({...caller,threadId:'thread-new'})).toBeNull();
     const one=await sessions.request(caller,acquire());
     await expect(sessions.configure({...executor,accountId:'changed'})).rejects.toThrow('native-executor-busy');
     await sessions.request(caller,release(one.leaseId!));
@@ -601,11 +608,13 @@ it('projects registered subscriptions without exposing execution authority, and 
   const macLease=await sessions.request(caller,acquire());
   const workerLease=await sessions.request({...caller,hostId:'worker'},acquire('worker-official'));
   expect(await sessions.accounts()).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[
-    {accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'mac-official',hostId:'mac',enabled:true,autopilotAllowed:false},{id:'worker-official',hostId:'worker',enabled:true,autopilotAllowed:true}],active:1,queued:1,uncertain:0,leases:[
+    {accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'mac-official',hostId:'mac',enabled:true,autopilotAllowed:false},{id:'worker-official',hostId:'worker',enabled:true,autopilotAllowed:true}],active:1,queued:1,uncertain:0,
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'slots-full',opensAt:null,closedBy:null},leases:[
       {leaseId:macLease.leaseId,sessionId:expect.any(String),executorId:'mac-official',kind:'task',phase:'active',ageMs:0,hostId:'mac',threadId:'thread-one'},
       {leaseId:workerLease.leaseId,sessionId:expect.any(String),executorId:'worker-official',kind:'task',phase:'queued',ageMs:0,hostId:'worker',threadId:'thread-one'},
     ]},
-    {accountId:'subscription-two',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'disabled-official',hostId:'mac',enabled:false,autopilotAllowed:false}],active:0,queued:0,uncertain:0},
+    {accountId:'subscription-two',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'disabled-official',hostId:'mac',enabled:false,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null}},
   ]});
   clock(1000+NATIVE_LEASE_MS+1);
   expect((await sessions.accounts()).accounts[0]).toMatchObject({active:0,queued:0,uncertain:1,leases:[expect.objectContaining({phase:'uncertain',executorId:'mac-official',ageMs:NATIVE_LEASE_MS+1})]});
@@ -684,7 +693,8 @@ describe('native account routing settings',()=>{
     await update(sessions,{accountId:'subscription-two',role:'primary',priority:2});
     const lease=await sessions.request(caller,acquire());const rev=(await sessions.accounts()).selectionRevision!;
     await sessions.updateAccount({accountId:executor.accountId,expectedRevision:rev,priority:3});
-    expect(await sessions.executorFor(caller)).toBe('second');
+    expect(await sessions.executorFor({...caller,threadId:'thread-new'})).toBe('second');
+    expect(await sessions.executorFor(caller)).toBe(executor.id);
     expect((await sessions.request(caller,poll(lease.leaseId!))).accountId).toBe(executor.accountId);
     await expect(sessions.updateAccount({accountId:executor.accountId,expectedRevision:rev,priority:0})).rejects.toThrow('native-selection-changed');
     await expect(update(sessions,{accountId:executor.accountId,executor:{id:executor.id,enabled:false}})).rejects.toThrow('native-executor-busy');
@@ -1096,42 +1106,6 @@ it('requires a released lease and proof from its exact host process before a war
   verify.mockResolvedValue(true);
   expect((await sessions.warmStatus(owner,verify)).verified).toEqual([active.leaseId]);
   expect((await sessions.warmStatus(randomUUID(),verify)).verified).toEqual([]);
-});
-
-it('demotes an account under quota pressure while another executor can serve, never blocking the only one',async()=>{
-  const {sessions}=await fixture();
-  const pressured=new Set<string>();
-  sessions.setQuotaPressure(accountId=>pressured.has(accountId));
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-  pressured.add('subscription-one');
-  // A single executor is never blocked by quota pressure.
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-  await sessions.configure({...executor,id:'second',accountId:'subscription-two',catalogCallerIds:['catalog-two']});
-  await sessions.configure({...executor,catalogCallerIds:['catalog-one']});
-  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
-  pressured.clear();
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-  expect(await sessions.catalogExecutorFor('mac')).toBe('mac-official');
-  pressured.add('subscription-one');
-  expect(await sessions.executorFor(caller)).toBe('second');
-  expect(await sessions.catalogExecutorFor('mac')).toBe('second');
-  // Both under pressure: the explicit preference applies again.
-  pressured.add('subscription-two');
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-  // The window reset clears the pressure and restores the preferred account.
-  pressured.clear();
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-});
-
-it('falls back to the usual choice when quota pressure leaves only tied executors',async()=>{
-  const {sessions}=await fixture();
-  await sessions.configure({...executor,id:'second',accountId:'subscription-two'});
-  await sessions.configure({...executor,id:'third',accountId:'subscription-three'});
-  await sessions.prefer('mac-official',(await sessions.accounts()).selectionRevision);
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
-  // Two unpressured executors remain without a tie-breaker: pressure must not make the provider unavailable.
-  sessions.setQuotaPressure(accountId=>accountId==='subscription-one');
-  expect(await sessions.executorFor(caller)).toBe('mac-official');
 });
 
 it.each(['active','queued'])('charges authentication to the poll budget and leaves the %s lease intact',async state=>{

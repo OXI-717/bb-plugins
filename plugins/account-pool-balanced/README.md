@@ -16,6 +16,19 @@ limits still apply independently.
 
 See [updating Pooler](docs/updating.md) without stopping sessions.
 
+## Antigravity accounts
+
+Google accounts for Antigravity use the same rows, quota scales, cards, roles,
+priorities, project rules and spending limits as Claude and Codex accounts. A new
+chat goes to a permitted account that can start it. A chat that has begun stays
+with its account, because the official client keeps the history there.
+
+Sign-in stays with Google's official client on the machine that runs the account.
+What only these accounts have is under **Дополнительно** in the card: exit, session
+count, priority threads, stuck places and machines. Removal is a
+[CLI command](docs/native-agy.md#removing-an-account). See
+[Antigravity](docs/native-agy.md) and the [account card](NATIVE-ACCOUNT-SETTINGS.md).
+
 ## Reading the overview
 
 The HTTP count comes from the hub’s `status.get.inFlight`. It includes
@@ -105,7 +118,12 @@ servers can still read and save their settings. Older servers ignore these
 rules and scoped exceptions. Reload open panels after a version change and
 review saved policies when upgrading again.
 
-See [operator control of scoped Codex exceptions](CLIENT-ACCOUNT-SCOPE.md#codex-quota-exceptions),
+These thresholds protect the work of this BB. They do not stop external team keys, which
+are issued for named accounts: such a key works on Codex and Claude until the provider
+refuses or its own remaining limit is reached. An operator can put the thresholds back in
+force for one key.
+
+See [pool thresholds and team keys](CLIENT-ACCOUNT-SCOPE.md#pool-thresholds-and-team-keys),
 [changing the accounts behind an issued client key](CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
 and [limits of one client key](CLIENT-ACCOUNT-SCOPE.md#limits-of-one-client-key).
 
@@ -133,6 +151,45 @@ Guard, admission and transport share five seconds from HTTP arrival. Discovery d
 reserve inference capacity, participate in inference retry pacing, or feed
 cached usage headers back into quota accounting. Account eligibility,
 provider quota denials, other holds and maintenance still apply.
+
+### Remembered catalogs for issued clients
+
+The provider marks its catalogs `no-store`, so every read used to be a new download. A
+client with an issued key could lose a turn when that took too long. Pooler therefore
+keeps the last complete catalog of each account and kind of request in process memory.
+This is a deliberate exception to `no-store`. Any successful read fills it; only issued
+clients are answered from it, on `GET /v1/models` and for the list in
+`GET /v1/subscription`. Sessions and machines of this BB still read from the provider.
+
+| Age of the catalog | What an issued client gets |
+|---|---|
+| Up to 5 minutes | The remembered catalog |
+| 5 to 10 minutes | The remembered catalog; the read also starts a refresh for later ones |
+| 10 minutes to 6 hours | A refreshed catalog; the remembered one if the refresh fails for now or takes longer than two seconds from arrival |
+| Over 6 hours | Only a new download |
+
+Before each such answer Pooler selects the account as for any read and checks the key,
+its accounts, project and purpose, the account's state, quota and exit profile, and
+maintenance. A revoked key, a removed or disabled account and a changed scope stop at the
+next read. The subscription applies the current model rules to every list. Nothing leaves
+the server, so Guard, the exit and the account's sign-in are not used, and a VPN scope is
+checked by its exit profile only. If any check fails, the request takes the ordinary way.
+
+A refresh uses the key of the client that caused it and passes Guard and every other
+check. Each account runs one at a time, and none starts by a timer. A timeout, a broken
+connection, 429, a server error, an invalid catalog or an unanswered Guard check keeps the
+remembered catalog; the account then rests for ten seconds before the next refresh. A 401
+or 403 to a catalog request of the account, or a Guard refusal of a refresh, erases its
+catalogs.
+
+The kind of request is the upstream URL with `client_version`, the exit profile and the
+forwarded headers except the media type, the coding and session identifiers. A read with
+a session identifier, and an answer with `Vary: *` or without context windows, never use
+the memory. It holds up to 64 catalogs and 16 MiB, drops the least recently used first and
+is empty after a restart. The model catalog log shows `memory` or `stale` as the cache
+outcome and marks a refresh with `refresh`.
+
+### Reads that go to the provider
 
 Every reader authenticates, selects an eligible account, obtains its current
 credentials and passes network policy. For assigned routes the lookup runs
@@ -166,7 +223,7 @@ HTTP 200 JSON catalogs with model metadata are reusable, for at most
 30 seconds from upstream dispatch. Transfer, validation and upstream Age
 consume that lifetime. Shorter max-age directives win. Private entries stay
 within a single credential. No-store, no-cache, wildcard Vary and ambiguous
-expiry suppress reuse. A list of IDs or a catalog without any explicit context
+expiry suppress reuse here; [issued clients](#remembered-catalogs-for-issued-clients) are the exception to the first two. A list of IDs or a catalog without any explicit context
 windows passes through uncached. Mixed catalogs retain optional fields exactly.
 Full model instructions can exceed 512 KiB; the buffer grows on
 demand up to 2 MiB of decoded bytes. Larger catalogs fail closed.
@@ -311,7 +368,7 @@ The default interval is 210 seconds. Use `bb pool config set nativeQuotaRefreshS
 to select an interval from 180 to 240 seconds.
 During maintenance, Pooler skips new collection requests.
 
-The native settings card and `bb pool status --read-only --json` retain the
+The account row and card and `bb pool status --read-only --json` retain the
 last accepted value and its observation and reset times. Check `quotaStatus`
 and each window's `stale` flag before using it. After five minutes or the
 window's reset, the last reading is historical. A failed refresh records a
@@ -322,11 +379,14 @@ fixed failure category. Provider Usage shows only current windows.
 and threshold across plugin reloads. The optional BB Push Notifications plugin
 gets one best-effort notification per observation with newly crossed levels.
 Already recorded events remain deduplicated if shutdown or account disablement
-interrupts push delivery. These events never take part in admission or enable disabled executors.
-Executor choice uses one signal from them: while an account has a 90% event in a window
-that has not reset, a new native session prefers another executor that is permitted for the
-same host and project. If every candidate is under pressure, or only one exists, the usual
-order applies, so an alert never blocks work. The preference ends when the window resets.
+interrupts push delivery. These events are only notifications. They never decide where or whether a session starts.
+
+Whether an account can start a session follows from its last measurement and its optional
+spending cap, set with `bb pool account cap <account-id> <early> <late>`. At the cap only
+priority threads start; an exhausted window is closed for everyone. A new chat then goes
+to another permitted account, and a chat that has begun waits for its own one. A reserve account is used only when the primary ones cannot work, and a cap of `0 0`
+closes it to ordinary chats. See
+[Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 
 The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.
 Pooler asks each machine for that directory once, re-verifies it after ten minutes, and
@@ -348,13 +408,13 @@ is left untouched and no machine is asked for the isolated Grok directory.
 
 # Recovering a native lease
 
-Use **Check process and release** in Pooler settings, or run
+Use **Проверить процесс и освободить** under **Дополнительно** in the account card, or run
 `bb pool native check-stopped <lease-id>`. Pooler checks the exact expired
 lease on its assigned host. A live process, missing identity, or unavailable
 host leaves the lease in place. The CLI returns JSON and exit code 2 when
 the lease is kept.
 
-The settings page also offers **Release without stop confirmation** for one
+The same place offers **Освободить без подтверждения…** for one
 uncertain lease. The dialog shows the account, lease ID, executor and host,
 caller, age and reason for keeping the lease. It warns that another session
 could start while the first is still running. **Releasing a lease does not
@@ -376,12 +436,12 @@ If none of these protections apply, confirmation frees only the selected lease.
 
 ## Executor access and client trust
 
-Open **Who can start work** on an executor to edit its task and model catalog
+Open **Дополнительно**, then **Кто может запускать** in the account card to edit its task and model catalog
 caller lists. Review additions and removals before saving. The server checks
 the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
-Open **Priority threads** on an account to keep some of its sessions free for
+Open **Приоритетные треды** in the same place to keep some of its sessions free for
 BB threads chosen by title, or for all conductors. Ordinary threads, workers and
 autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).

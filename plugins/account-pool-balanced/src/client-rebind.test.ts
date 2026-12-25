@@ -90,7 +90,7 @@ it("rebinds only an issued client that already has an account scope", async () =
   expect((await store.authenticateContext(token))!.accountScope).toEqual(proxyScope(accountA));
 });
 
-it("never carries a quota exception to the new accounts or back with the old ones", async () => {
+it("never carries an exception granted to an autopilot key to the new accounts or back with the old ones", async () => {
   const { dir, store, token } = await issued();
   const stale = await store.clientQuotaPolicy(client);
   await store.clientQuotaPolicy(client, { expected: stale, enabled: true });
@@ -146,7 +146,7 @@ it("serves the same key from the new account at once and closes the old one", as
   const f = await poolFixture();
   const token = await f.client("team", f.first);
   await f.limit({ maxRequestsPer5h: 3 });
-  await f.passThresholds();
+  await f.decide(true);
   const use = async () => {
     expect((await f.send(token)).status).toBe(200);
     const listed = JSON.parse((await f.models(token)).text).models.map((model: { slug: string }) => model.slug);
@@ -161,7 +161,120 @@ it("serves the same key from the new account at once and closes the old one", as
   expect(f.served).toEqual(["first", "second"]);
   expect([...new Set(f.listed)]).toEqual(["first", "second"]);
   expect(await f.limits()).toMatchObject({ limits: { maxRequestsPer5h: 3 }, usage: { requestsLast5h: 2 } });
-  expect(await f.clients.quotaPolicy("team")).toMatchObject({ enabled: false });
+  expect(await f.clients.quotaPolicy("team")).toMatchObject({ enabled: true, source: "default" });
+});
+
+async function teamKey() {
+  const dir = await directory();
+  const store = new HubTokenStore(dir);
+  const issue = (...accounts: string[]) => store.forIssuedClient(client, "project", undefined, proxyScope(...accounts));
+  const token = await issue(accountA);
+  const decide = async (enabled: boolean) =>
+    store.clientQuotaPolicy(client, { expected: await store.clientQuotaPolicy(client), enabled });
+  const rebind = async (...accounts: string[]) =>
+    store.clientScopePolicy(client, { expected: await store.clientScopePolicy(client), accountScope: proxyScope(...accounts) }, accepts);
+  /** What holds now and after a restart. Asking for the policy first must not decide anything. */
+  const passes = async (secret: string, ...accounts: string[]) => {
+    const restored = new HubTokenStore(dir);
+    await restored.initialize();
+    const answers = [store, restored].map(live => live.allowsQuotaException(secret, proxyScope(...accounts)));
+    for (const live of [store, restored]) {
+      await live.clientQuotaPolicy(client);
+      answers.push(live.allowsQuotaException(secret, proxyScope(...accounts)));
+    }
+    expect(new Set(answers).size).toBe(1);
+    return answers[0];
+  };
+  return { dir, store, token, issue, decide, rebind, passes };
+}
+
+it("lifts the pool thresholds for a team key by default, also after a rebind, a rotation and a new issuance", async () => {
+  const { dir, store, token, issue, rebind, passes } = await teamKey();
+  expect(await passes(token, accountA)).toBe(true);
+  expect(await store.clientQuotaPolicy(client)).toMatchObject({ enabled: true, source: "default" });
+  expect(await files(dir, "quota-")).toEqual([]);
+  // The accounts of the request have to be the accounts of the key.
+  expect(store.allowsQuotaException(token, proxyScope(accountB))).toBe(false);
+  await rebind(accountB);
+  expect(await passes(token, accountB)).toBe(true);
+  await store.rotate(client);
+  const renewed = await issue(accountB);
+  // The replaced secret works on during its grace period, under the same rule.
+  for (const secret of [token, renewed]) expect(await passes(secret, accountB)).toBe(true);
+  await store.remove(client);
+  expect(store.allowsQuotaException(renewed, proxyScope(accountB))).toBe(false);
+  const next = await issue(accountA);
+  expect(await passes(next, accountA)).toBe(true);
+  expect(await store.clientQuotaPolicy(client)).toMatchObject({ enabled: true, source: "default" });
+});
+
+it("keeps an operator's refusal through a rebind, a rotation and a new issuance until it is lifted", async () => {
+  const { dir, store, token, issue, decide, rebind, passes } = await teamKey();
+  const refused = await decide(false);
+  expect(refused).toMatchObject({ enabled: false, source: "operator" });
+  expect(await passes(token, accountA)).toBe(false);
+  await rebind(accountB);
+  expect(await passes(token, accountB)).toBe(false);
+  await rebind(accountA);
+  expect(await passes(token, accountA)).toBe(false);
+  // The snapshot from before the two changes no longer decides anything.
+  await expect(store.clientQuotaPolicy(client, { expected: refused, enabled: true })).rejects.toThrow("changed");
+  await store.rotate(client);
+  const renewed = await issue(accountA);
+  for (const secret of [token, renewed]) expect(await passes(secret, accountA)).toBe(false);
+  await store.remove(client);
+  const [left] = await fs.readdir(dir);
+  expect(await fs.readdir(dir)).toEqual([expect.stringMatching(/^quota-/)]);
+  for (const secret of [token, renewed, client]) expect(await fs.readFile(path.join(dir, left!), "utf8")).not.toContain(secret);
+  // The name is issued again by another process.
+  const later = new HubTokenStore(dir);
+  const next = await later.forIssuedClient(client, "project", undefined, proxyScope(accountB));
+  expect(later.allowsQuotaException(next, proxyScope(accountB))).toBe(false);
+  expect(await later.clientQuotaPolicy(client)).toMatchObject({ enabled: false, source: "operator" });
+  await later.clientQuotaPolicy(client, { expected: await later.clientQuotaPolicy(client), enabled: true });
+  expect(later.allowsQuotaException(next, proxyScope(accountB))).toBe(true);
+});
+
+it("does not lift the pool thresholds for keys that are not team keys", async () => {
+  const { store } = await teamKey();
+  const auto = await store.forIssuedClient("external_auto", "project", "autopilot", proxyScope(accountA));
+  const empty = await store.forIssuedClient("external_empty", "project", undefined, proxyScope());
+  expect(store.allowsQuotaException(auto, proxyScope(accountA))).toBe(false);
+  expect(await store.clientQuotaPolicy("external_auto")).toMatchObject({ enabled: false, source: "default" });
+  expect(store.allowsQuotaException(auto, proxyScope(accountA))).toBe(false);
+  expect(store.allowsQuotaException(empty, proxyScope())).toBe(false);
+  // Asking about an autopilot key is not a refusal for a team key issued later under its name.
+  await store.remove("external_auto");
+  const team = await store.forIssuedClient("external_auto", "project", undefined, proxyScope(accountA));
+  expect(store.allowsQuotaException(team, proxyScope(accountA))).toBe(true);
+});
+
+it("serves a team key past a reached pool threshold through a rebind and a new issuance, and reports it for the account", async () => {
+  const f = await poolFixture();
+  const token = await f.client("team", f.first);
+  for (const account of [f.first, f.second]) f.quota(account, 98);
+  const threshold = { status: 403, code: "POOL_QUOTA_THRESHOLD" };
+  expect(await f.send(f.owner)).toMatchObject(threshold);
+  expect((await f.send(token)).status).toBe(200);
+  expect((await f.status(f.first)).teamKeys).toEqual({ unaffected: 1, withReserve: 0, limited: 0 });
+  expect(await f.status(f.second)).not.toHaveProperty("teamKeys");
+  await f.rebind(f.second);
+  expect((await f.send(token)).status).toBe(200);
+  await f.limit({ minAccountRemainingWeeklyPercent: 1 });
+  expect((await f.status(f.second)).teamKeys).toEqual({ unaffected: 1, withReserve: 1, limited: 0 });
+  // The account is spent for everybody, and stays spent for the key.
+  f.quota(f.second, 100);
+  expect(await f.send(token)).toMatchObject({ status: 403, code: "POOL_QUOTA_EXHAUSTED" });
+  f.quota(f.second, 98);
+  await f.decide(false);
+  expect((await f.status(f.second)).teamKeys).toEqual({ unaffected: 0, withReserve: 0, limited: 1 });
+  expect(await f.send(token)).toMatchObject(threshold);
+  await f.clients.revoke("team");
+  const renewed = await f.client("team", f.first);
+  expect(await f.send(renewed)).toMatchObject(threshold);
+  await f.decide(true);
+  expect((await f.send(renewed)).status).toBe(200);
+  expect(f.served).toEqual(["first", "second", "first"]);
 });
 
 it("refuses a request admitted under the old accounts before it leaves", async () => {

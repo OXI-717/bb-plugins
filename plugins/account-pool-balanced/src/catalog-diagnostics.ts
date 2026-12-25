@@ -50,7 +50,7 @@ export class CatalogTrace {
   private since = this.start;
   private stage: Stage = 'access';
   private readonly ms: Partial<Record<Stage, number>> = {};
-  cache: 'none' | 'miss' | 'joined' | 'hit' | 'bypass' | 'backoff' = 'none';
+  cache: 'none' | 'miss' | 'joined' | 'hit' | 'bypass' | 'backoff' | 'memory' | 'stale' = 'none';
   bypassReason?: 'no-store' | 'no-cache' | 'vary' | 'expires' | 'invalid-age' | 'expired' | 'id-list' | 'missing-window';
   scope?: 'host' | 'project' | 'thread' | 'delegated';
   policyReason?: 'project' | 'schedule' | 'purpose' | 'unavailable';
@@ -71,7 +71,8 @@ export class CatalogTrace {
   private finished = false;
   private lagTimer?: ReturnType<typeof setInterval>;
 
-  constructor(readonly arrival: number, private readonly gateway?: string) {}
+  /** `refreshes` names the only account that a read without a caller may ask. It is never reported. */
+  constructor(readonly arrival: number, private readonly gateway?: string, readonly refreshes?: string) {}
 
   /** Measures event-loop delay until the returned function is called. */
   watchLoop(): () => void {
@@ -149,6 +150,7 @@ export class CatalogTrace {
     return {status, failure, stage: this.stage, durationMs, arrivedAt: this.arrival, gateway: this.gateway,
       ...(failure || durationMs >= SLOW_MS ? {loopLagMs: Math.round(this.lag), guard: this.guardWaits()} : {}),
       stageMs: {...this.ms}, dispatchBudgetMs: this.remainingMs, cache: this.cache,
+      ...(this.refreshes === undefined ? {} : {refresh: true}),
       scope: this.scope, policyReason: this.policyReason, bypassReason: this.bypassReason,
       ageMs: this.ageMs, bytes: this.bytes, sentBytes: status === 200 ? this.sentBytes : undefined};
   }

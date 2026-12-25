@@ -11,6 +11,7 @@ type Catalog={
 
 const activeMachine=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
 const confirms=(value:unknown,id:string)=>activeMachine.safeParse(value).data?.id===id;
+const machineId=z.object({id:z.string()});
 
 const lookupError=z.object({
   status:z.number().optional(),code:z.string().optional(),body:z.unknown().optional(),
@@ -24,11 +25,19 @@ function lookupDenied(error:unknown){
     [code,body?.code].some(value=>value==='host_not_found'||value==='host_unavailable');
 }
 
+/**
+ * Why a point read did not confirm the machine. `late` and `failed` mean that nobody answered;
+ * `offline` is an answer about its connection; `refused` covers a machine missing from the
+ * catalog, a denied read and an answer about another machine.
+ */
+export type PointProblem='late'|'failed'|'offline'|'refused';
+const transportCode=z.object({cause:z.object({code:z.string().regex(/^[A-Z][A-Z0-9_]{2,40}$/)})});
+
 export function catalogMetrics(){
   return {
     hostsListJoined:false,lookupJoined:false,lookupAfterMs:null as number|null,
     catalogSource:'none' as 'none'|'list'|'get'|'pending',
-    pointTimedOut:false,
+    pointTimedOut:false,pointProblem:null as PointProblem|null,pointErrorCode:null as string|null,
   };
 }
 
@@ -63,15 +72,24 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:
   const list=async(generation:number)=>(await readList({generation})).value;
 
   async function directConnected({hostId,generation,signal,deadline,metrics}:Omit<Request,'canLookup'>){
-    if(signal.aborted||lifetime.aborted||performance.now()>=deadline)return false;
+    const late=()=>signal.aborted||lifetime.aborted||performance.now()>=deadline;
+    metrics.pointProblem='late';
+    if(late())return false;
     metrics.catalogSource='get';
     metrics.lookupAfterMs=0;
     try {
       const {value}=await points.run(hostId,{generation,signal,timeoutMs:Math.max(1,Math.ceil(deadline-performance.now())),
         onJoin:()=>{metrics.lookupJoined=true;}});
-      return !signal.aborted&&!lifetime.aborted&&performance.now()<deadline&&confirms(value,hostId);
+      if(late())return false;
+      const confirmed=confirms(value,hostId);
+      metrics.pointProblem=confirmed?null:machineId.safeParse(value).data?.id===hostId?'offline':'refused';
+      return confirmed;
     } catch(error) {
-      metrics.pointTimedOut=errorCategory(error)==='timeout';
+      const category=errorCategory(error);
+      metrics.pointTimedOut=category==='timeout';
+      // An answer that names the machine as missing stays one, however late it is.
+      metrics.pointProblem=lookupDenied(error)?'refused':late()||category==='timeout'||category==='cancelled'?'late':'failed';
+      metrics.pointErrorCode=transportCode.safeParse(error).data?.cause.code??null;
       return false;
     }
   }

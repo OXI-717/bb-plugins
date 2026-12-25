@@ -2,7 +2,8 @@
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
 import { providerSchema } from "../src/contracts.js";
 import type { NativePriorityThread } from "../src/native-management-wire.js";
-import { nativeQuotaMaxAgeMs } from "../src/native-quota-wire.js";
+import type { NativeAccounts } from "../src/native-accounts.js";
+import type { NativeAdmissionState } from "../src/native-quota-wire.js";
 import { codexResetSource } from "../src/codex-reset-wire.js";
 
 const now = Date.parse("2026-01-01T12:00:00Z"); // fixed by the smoke runner
@@ -23,23 +24,67 @@ function httpAccount(index: number, long: boolean) {
   };
 }
 
-function nativeAccount(name: string) {
-  // Exercise client-side expiry independently of a server-side stale flag.
-  const observedAt = name === "never" ? null : now - (name === "stale" ? nativeQuotaMaxAgeMs + 60_000 : 60_000);
-  const failed = name === "quota-error";
+export const PREVIEW_NOW = now;
+type Google = NativeAccounts["accounts"][number];
+/** Both windows as the server reports them, with one group of models behind them. */
+export function googleQuota(fiveHour: number, weekly: number, more: { limits?: [number, number]; observedAt?: number; stale?: boolean } = {}) {
+  const { limits = [null, null], observedAt = now - 60_000, stale = false } = more;
+  const resets = [now + hour, now + 24 * hour] as const;
   return {
-    accountId: "example", label: "native@example.com", active: 0, queued: 0, uncertain: 0,
-    projects: {onlySelected: false, rules: []}, projectsRevision: "a".repeat(64), mixedProjects: false,
-    executors: [{id: "preview", enabled: true, autopilotAllowed: false}],
-    // A failed refresh can leave a recent snapshot inside the collector's age limit.
-    quotaStatus: {observedAt, stale: observedAt === null, error: failed ? "collection-failed" : null},
-    ...(observedAt === null ? {} : {quota: {observedAt, rows: [
-      {group: "Example", window: "fiveHour", remainingPercent: 79, resetAt: now + hour},
-      {group: "Example", window: "weekly", remainingPercent: 37, resetAt: now + 24 * hour},
-    ]}}),
-    // Ordinary threads fill their share while five sessions stay free.
-    ...(name === "priority-threads" ? {active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5} : {}),
+    quota: { observedAt, rows: ([["fiveHour", fiveHour], ["weekly", weekly]] as const).map(([window, used], index) =>
+      ({ group: "Example", window, remainingPercent: Math.round((1 - used) * 100), resetAt: resets[index]! })) },
+    quotaStatus: { observedAt, stale, error: null },
+    quotaWindows: {
+      fiveHour: { utilization: fiveHour, resetAt: resets[0], observedAt, stale, limit: limits[0] },
+      weekly: { utilization: weekly, resetAt: resets[1], observedAt, stale, limit: limits[1] },
+    },
+  } satisfies Partial<Google>;
+}
+export function googleAccount(more: Partial<Google> = {}): Google {
+  return {
+    accountId: "example", label: "native@example.com", role: "primary", priority: 0, active: 0, queued: 0, uncertain: 0,
+    projects: { onlySelected: false, rules: [] }, projectsRevision: "a".repeat(64), mixedProjects: false,
+    executors: [{ id: "preview", hostId: "host_example1", enabled: true, autopilotAllowed: false }],
+    maxConcurrentSessions: 8, cap: null, admission: { state: "open", opensAt: null },
+    ...googleQuota(0.21, 0.63), ...more,
   };
+}
+/** Open sessions that began so many minutes ago. */
+export function googleSessions(...minutes: number[]): Partial<Google> {
+  return { active: minutes.length, leases: minutes.map((age, index) => ({
+    leaseId: `00000000-0000-4000-8000-00000000000${index}`, sessionId: `10000000-0000-4000-8000-00000000000${index}`,
+    executorId: "preview", kind: "task", phase: "active", ageMs: age * 60_000, hostId: "host_example1",
+  })) };
+}
+/** One account in every state the server can report for new sessions. */
+export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
+  "open": {},
+  "reserve-only": { cap: { early: 0.9, late: 1 }, ...googleQuota(0.4, 0.93, { limits: [0.95, 0.91] }),
+    admission: { state: "reserve-only", opensAt: now + 2.5 * hour } },
+  "exhausted": { ...googleQuota(1, 0.7), admission: { state: "exhausted", opensAt: now + hour } },
+  "quota-unknown": { ...googleQuota(0.21, 0.63, { observedAt: now - 6 * 60_000, stale: true }),
+    admission: { state: "quota-unknown", opensAt: null } },
+  "slots-full": { active: 8, queued: 2, admission: { state: "slots-full", opensAt: null } },
+};
+function nativeAccounts(name: string): Google[] {
+  const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
+  switch (name) {
+    case "fresh": case "google-exit": return [googleAccount()];
+    case "stale": return [googleAccount(googleStates["quota-unknown"])];
+    case "never": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null },
+      quotaStatus: { observedAt: null, stale: false, error: null }, admission: { state: "quota-unknown", opensAt: null } })];
+    // A failed refresh can leave a recent snapshot inside the collector's age limit.
+    case "quota-error": return [googleAccount({ quotaStatus: { observedAt: now - 60_000, stale: false, error: "collection-failed" },
+      admission: { state: "quota-unknown", opensAt: null } })];
+    // Ordinary threads fill their share while five sessions stay free.
+    case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
+    case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
+    case "providers": case "google-card": return [
+      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) }),
+      googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
+    ];
+    default: return [];
+  }
 }
 
 const thread = (id: string, title: string, more: Partial<NativePriorityThread> = {}): NativePriorityThread => ({
@@ -79,9 +124,17 @@ const rejected = {
 };
 
 export function fixture(name: string) {
-  const native = ["fresh", "stale", "never", "quota-error", "priority-threads", "google-exit"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
+    // The pool's own threshold is reached while the provider still has room.
+    : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
+      teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]
+    : name === "providers" || name === "google-card" || name === "server" ? [
+      { ...httpAccount(0, false), email: "claude@example.com" },
+      { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
+        limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
+          ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
+    ]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
   return {
@@ -95,9 +148,7 @@ export function fixture(name: string) {
     }),
     "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
-      managed: true, accounts: native ? [nativeAccount(name)] : [],
-      // Account settings open only with a version to save against.
-      ...(name === "priority-threads" || name === "google-exit" ? {selectionRevision: "c".repeat(64)} : {}),
+      managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),
     }),
     "projects.list": rpc["projects.list"].output.parse([]),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
