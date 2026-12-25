@@ -117,16 +117,17 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
   const journal=new RequestJournal(path.join(dir,'recent.json'),()=>now);
   await journal.initialize();
   cleanups.push(()=>journal.close());
+  const quotaRouteMatches = vi.fn(() => true);
   const hub=createHub({route:'/pool',journal,accounts,quotas,affinity,hubTokens:tokens,getSettings:()=>settings,onCatalog:diagnostics,onCatalogTiming:timings,
     isMachineToken:key=>tokens.validatesCredential(key),isHostEnrolled:enrolled,
-    quotaRouteMatches:()=>true,
+    quotaRouteMatches,
     accountRoute:acquire,allowsReserve:()=>manual===null,manualRouteAccount:async()=>manual,pinnedRouteAccount:()=>pinnedAccount,onUpstreamError:egressErrors,onEgressUnavailable:egressUnavailable,guardCheck:async(_provider,_waiter,link)=>{await guardAction(link);return 'direct';},fetch:fallback,fetchIpv4:fallback,now:()=>now});
   vi.spyOn(hub,'refreshUsage').mockResolvedValue();
   const controller=new AbortController();const done=hub.start(controller.signal);cleanups.push(async()=>{controller.abort();await done;});await new Promise(r=>setImmediate(r));
   const request=async(key=token,parent?:string,method='POST',signal?:AbortSignal)=>{
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
-  return {hub,diagnostics,timings,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
+  return {hub,quotaRouteMatches,diagnostics,timings,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
     status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:typeof guardAction)=>guardAction=fn};
 }
 
@@ -134,7 +135,25 @@ it('cannot widen an exhausted scoped pin even when another account uses the same
   const f=await fixture();
   f.pin(f.allowed.id);
   f.quotas.put({...f.quotas.get(f.allowed.id),fiveHourUtilization:1,fiveHourResetAt:2000000000000});
-  expect((await f.request()).status).toBe(403);
+  const denied = await f.request();
+  expect(denied.status).toBe(403);
+  expect(denied.text).toContain('Provider quota exhausted');
+  expect(denied.text).not.toMatch(/pinnedFailover|Other permitted accounts/);
+  expect(f.seen).toEqual([]);
+  expect(f.fallback).not.toHaveBeenCalled();
+});
+
+it('mentions only the availability of scoped alternatives without BB controls', async () => {
+  const f = await fixture();
+  const key = await f.tokens.forIssuedClient('external_pair', 'project', undefined, scope([f.allowed.id, f.personal.id]));
+  f.pin(f.allowed.id);
+  f.quotaRouteMatches.mockReturnValue(false);
+  f.quotas.put({...f.quotas.get(f.allowed.id), fiveHourUtilization: 1, fiveHourResetAt: 2000000000000});
+  const denied = await f.request(key);
+  expect(denied.status).toBe(403);
+  expect(denied.text).toContain('Other permitted accounts are available');
+  expect(denied.text).not.toMatch(/«Пул»|thread header|fixture/i);
+  expect(denied.text).not.toContain(f.personal.id);
   expect(f.seen).toEqual([]);
   expect(f.fallback).not.toHaveBeenCalled();
 });
