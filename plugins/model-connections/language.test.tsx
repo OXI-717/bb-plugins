@@ -15,7 +15,7 @@ import type {
   PluginThreadHeaderActionProps,
 } from "@get-bb/plugin-sdk/app";
 import { classifyConnections } from "./catalog";
-import { copy, DETAIL_CODES } from "./copy";
+import { copy } from "./copy";
 import { connectionDetail, serverText } from "./server-text";
 import { UI_LANGUAGE_KEY, saveUiLanguage } from "./ui-language";
 import plugin, { ConnectionsPanel } from "./app";
@@ -338,10 +338,10 @@ describe("an English page", () => {
     );
     await screen.findByRole("heading", { name: "Continue in a new thread" });
     state.call.mockImplementationOnce(async () => {
-      throw Error(copy.ru.server.connectionChanged);
+      throw Error("Подключение изменилось. Обновите список");
     });
     fireEvent.click(screen.getByText("Submit new thread"));
-    await screen.findByText(copy.en.server.connectionChanged);
+    await screen.findByText("Connection changed. Refresh the list");
     expect(
       words(first.container).filter((text) => russian.test(text)),
     ).toEqual([]);
@@ -542,35 +542,53 @@ describe("the choice of the language", () => {
 });
 
 describe("server texts and detail codes", () => {
-  it.each(DETAIL_CODES)("translates detail code %s", (code) => {
-    expect(copy.en.details[code]).not.toMatch(russian);
-    expect(
-      connectionDetail(copy.en, {
-        detail: copy.ru.details[code],
-        detailCode: code,
-      }),
-    ).toBe(copy.en.details[code]);
-    expect(
-      connectionDetail(copy.en, { detail: copy.ru.details[code] }),
-    ).toBe(copy.en.details[code]);
-    expect(
-      connectionDetail(copy.ru, {
-        detail: copy.ru.details[code],
-        detailCode: code,
-      }),
-    ).toBe(copy.ru.details[code]);
+  it("has no Russian left among the English texts", () => {
+    expect(JSON.stringify(copy.en)).not.toMatch(russian);
   });
 
-  it.each(Object.keys(copy.ru.server) as (keyof typeof copy.ru.server)[])(
-    "translates server message %s",
-    (key) => {
-      expect(copy.en.server[key]).not.toMatch(russian);
-      expect(serverText(copy.en, `Error: ${copy.ru.server[key]}`)).toBe(
-        `Error: ${copy.en.server[key]}`,
-      );
-      expect(serverText(copy.ru, copy.ru.server[key])).toBe(
-        copy.ru.server[key],
-      );
-    },
-  );
+  it("translates a server error that is one of ours", () => {
+    expect(serverText(copy.en, "Подключение не найдено")).toBe(
+      "Connection not found",
+    );
+    expect(
+      serverText(copy.en, "BB не ответил за 20 секунд. Повторите попытку"),
+    ).toBe("BB did not respond within 20 seconds. Please try again");
+    expect(serverText(copy.ru, "Подключение не найдено")).toBe(
+      "Подключение не найдено",
+    );
+  });
+
+  it.each([
+    "Проект «Тред недоступен» закрыт",
+    "Host Через пул is offline",
+    "Error: Подключение не найдено",
+    "Через пул",
+    "constructor",
+    "",
+  ])("leaves the foreign message %j as it is", (message) => {
+    expect(serverText(copy.en, message)).toBe(message);
+  });
+
+  it("words the state of a connection with and without a code", () => {
+    const detail = "Требуется вход";
+    expect(
+      connectionDetail(copy.en, { detail, detailCode: "loginRequired" }),
+    ).toBe("Sign-in required");
+    expect(connectionDetail(copy.en, { detail })).toBe("Sign-in required");
+    expect(
+      connectionDetail(copy.ru, { detail, detailCode: "loginRequired" }),
+    ).toBe("Требуется вход");
+  });
+
+  it("keeps a foreign state even next to a code or around a known text", () => {
+    expect(
+      connectionDetail(copy.en, {
+        detail: "Требуется вход в Через пул",
+        detailCode: "loginRequired",
+      }),
+    ).toBe("Требуется вход в Через пул");
+    expect(connectionDetail(copy.en, { detail: "Машина: Не установлен" })).toBe(
+      "Машина: Не установлен",
+    );
+  });
 });
