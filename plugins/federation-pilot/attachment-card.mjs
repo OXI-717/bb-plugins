@@ -38,7 +38,7 @@ function Attachments({threadId,projectId,kind}){
  const navigation=useRef(null), bindings=useRef([]);
  bindings.current=state.rows;
  useEffect(()=>{mounted.current=true;setOpen(false);setError(null);setBusy(null);return ()=>{mounted.current=false;controller.current?.abort();navigation.current?.abort();detachPending.current=false;};},[threadId,projectId]);
- const row=(label,child,props={})=>kind==='card'?h(experimental_ThreadContextCardRow,{icon:'Network',label,action:child,...props}):h(experimental_DetailRow,{label,icon:'Network',key:props.key},child);
+ const row=(label,child,props={})=>kind==='card'?h(experimental_ThreadContextCardRow,{icon:'Globe',label,action:child,...props}):h(experimental_DetailRow,{label,icon:'Globe',key:props.key},child);
  if(!state.eligible)return state.error?row('Remote threads',h('span',{className:'federation-error',role:'alert'},`Unavailable: ${state.error}`)):null;
  async function openThread(binding) {
   if(detachPending.current)return;

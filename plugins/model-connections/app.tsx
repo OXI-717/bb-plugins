@@ -278,7 +278,7 @@ export function ConnectionsPanel({
           disabled={loading || busy}
           aria-label="Обновить подключения"
         >
-          <Icon name="RefreshCw" className="mc-icon" />
+          <Icon name="ArrowReloadHorizontal" className="mc-icon" />
         </button>
       </header>
       {catalog && !threadId ? (

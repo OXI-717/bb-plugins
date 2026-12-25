@@ -76,7 +76,7 @@ function openDialog() {
 it("registers one menu action, which BB shows in row, context, compact and header menus", () => {
   expect(app.threadActions.filter(a => a.id === "restart-session")).toHaveLength(1);
   expect(action.placement ?? "menu").toBe("menu");
-  expect(action.title).toBe(label);
+  expect(action.title).toBe("Restart session");
   renderAction("thr_visible");
   expect(menuItem()).toBeTruthy();
 });

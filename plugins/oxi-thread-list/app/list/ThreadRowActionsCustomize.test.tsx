@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { PluginThreadActionRegistrationInfo } from "@get-bb/plugin-sdk/app";
 import {
   installTestPluginRuntime,
+  loadPluginApp,
   renderSlot,
 } from "@get-bb/plugin-sdk/testing/app";
 import { threadRowActionsAtom } from "../preferences/atoms.js";
@@ -67,11 +68,15 @@ function StoreHarness({
   return <Provider store={store}>{children}</Provider>;
 }
 
-function renderWithRegistrations(children: ReactNode, store = createStore()) {
+function renderWithRegistrations(
+  children: ReactNode,
+  store = createStore(),
+  threadActionRegistrations = REGISTRATIONS,
+) {
   return renderSlot(
     { component: StoreHarness },
     { children, store },
-    { threadActionRegistrations: REGISTRATIONS },
+    { threadActionRegistrations },
   );
 }
 
@@ -247,6 +252,32 @@ it("offers every registered action by its static title and labels unknown keys",
     screen.getAllByRole("menuitemradio").map((item) => item.textContent),
   ).toEqual([
     ...REGISTRATIONS.map((registration) => registration.title),
+    "Hide",
+  ]);
+});
+
+it("names our own actions in Russian although their titles are English", async () => {
+  const { threadActions } = await loadPluginApp(() => import("../../app.js"));
+  const own = threadActions.map(({ id, title, icon }) => ({
+    key: `oxi-thread-list/${id}`,
+    pluginId: "oxi-thread-list",
+    title,
+    icon: icon ?? "Puzzle",
+  }));
+  const store = createStore();
+  store.set(threadRowActionsAtom, ["oxi-thread-list/restart-session"]);
+  renderWithRegistrations(<ThreadRowActionsEditor onDone={() => {}} />, store, own);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Row action 3: Перезапустить сессию" }),
+  );
+  await screen.findByRole("menu");
+  expect(
+    screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+  ).toEqual([
+    "Move to section",
+    "Продолжить",
+    "Проверить допуск исполнителя",
+    "Перезапустить сессию",
     "Hide",
   ]);
 });
