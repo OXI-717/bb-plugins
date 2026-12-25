@@ -230,7 +230,7 @@ def excludes_saved_execution(config, old, registry):
             and matches_exclusion(config, *parts, transient=True))
 
 
-def snapshot(config, findings, previous, now):
+def snapshot(config, findings, previous, now, *, unverified_bindings=()):
     """Stable visible cards; bounded repeat history, recovery recorded only after valid coverage."""
     from catalog_collect import task_base
     tasks, runs = [], []
@@ -241,6 +241,13 @@ def snapshot(config, findings, previous, now):
     for key in keys:
         item = findings.get(key)
         old = previous.get(key)
+        if old and old['finding']['kind'] == 'binding' and item is None:
+            if config.get('bindingAudit') is not True or old['finding'].get('level') == 'reference' \
+                    and old['finding'].get('part') not in unverified_bindings:
+                state.pop(key)  # A switched-off check or a vanished mention is not a recovery.
+                continue
+            if old.get('active') and old['finding'].get('part') in unverified_bindings:
+                item = dict(old['finding'], unresolved=True)
         excluded_execution = (old and old['finding']['kind'] == 'execution'
                               and excludes_saved_execution(config, old, registry))
         if excluded_execution and not old.get('executionOverflow'):
@@ -339,6 +346,13 @@ def snapshot(config, findings, previous, now):
         task = task_base(key, 'OXI · ' + item['kind'] + ' · ' + item.get('host', config['host']), item.get('host', config['host']))
         task.update(scheduler='inventory-audit', state='blocked', history='available', owner=config['owner'],
                     description=item['summary'] + '. Identity: ' + item['identity'] + '. No automatic stop. Inspect original scheduler before disabling.')
+        if item['kind'] == 'binding':
+            task['name'] = 'OXI · binding · ' + item['level'] + ' · ' + item.get('host', config['host'])
+            if item['level'] == 'reference':  # Visible on its card, but not a defect or a history event.
+                task.update(state='active', history='not-recorded')
+                tasks.append(task)
+                state[key] = dict(active=True, lastEvent=(old or {}).get('lastEvent', now), finding=item)
+                continue
         tasks.append(evidence_task(task, saved))
         due = not old or not old.get('active') or old['finding']['kind'] != item['kind'] or now - old['lastEvent'] >= config.get('reminderMs', 86400000)
         if due and budget > 0:

@@ -104,6 +104,40 @@ class CatalogSyncResilienceTests(unittest.TestCase):
             saved_text = (root / 'last-cycle.json').read_text()
             self.assertNotIn(marker, saved_text)
 
+    def test_failed_command_name_reaches_state_and_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = self._write_config(root, audit=True)
+            collector = subprocess.CompletedProcess(
+                [], 1, json.dumps(dict(error='Source unavailable (bb automation runs: exit 3)')), 'PRIVATE')
+            audit = subprocess.CompletedProcess(
+                [], 1, '', 'catalog_collect.SourceCommandTimeout: Source command failed: '
+                           'bb plugin rpc call automation-catalog catalog_list: timeout\nPRIVATE')
+            buf = io.StringIO()
+            with patch.object(s.subprocess, 'run', side_effect=[collector, audit]), \
+                 patch.object(s.sys, 'argv', ['catalog_sync.py', '--config', str(cfg)]), \
+                 patch.object(s.sys, 'stdout', buf):
+                self.assertEqual(s.main(), 1)
+            rows = json.loads(buf.getvalue())
+            self.assertEqual(rows, json.loads((root / 'last-cycle.json').read_text())['results'])
+            self.assertEqual([(r['errorClass'], r['operation'], r['failure']) for r in rows], [
+                ('command_failed', 'bb automation runs', 'exit 3'),
+                ('timeout', 'bb plugin rpc call automation-catalog catalog_list', 'timeout')])
+            self.assertNotIn('PRIVATE', buf.getvalue())
+
+    def test_binding_status_reaches_state(self):
+        status = dict(status='partial', findings=2, notChecked=['bb thread list: timeout'])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = self._write_config(root, audit=True)
+            done = [subprocess.CompletedProcess([], 0, '{}', ''),
+                    subprocess.CompletedProcess([], 0, json.dumps(dict(findings=2, bindings=status)), '')]
+            with patch.object(s.subprocess, 'run', side_effect=done), \
+                 patch.object(s.sys, 'argv', ['catalog_sync.py', '--config', str(cfg)]), \
+                 patch.object(s.sys, 'stdout', io.StringIO()):
+                self.assertEqual(s.main(), 0)
+            self.assertEqual(json.loads((root / 'last-cycle.json').read_text())['results'][1]['bindings'], status)
+
     def test_error_classification_covers_allowlist_and_fallback(self):
         cases = [
             ('subprocess.TimeoutExpired: timed out after 120s', 'timeout'),
