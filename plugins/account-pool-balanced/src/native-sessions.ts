@@ -192,7 +192,8 @@ export const NATIVE_LEASE_MS=30_000;
 export const NATIVE_REQUEST_MS=4500;
 export const NATIVE_POLL_MS=8000;
 type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
-type PollBudget=NativeDeadline&{active:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
+/** `renews`: the poll of a task session that runs, not one that waits or comes back after a restart. */
+type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
 
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
@@ -1543,7 +1544,7 @@ export class NativeSessions {
       const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
       return await withNativeDeadline(deadline,signal,
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
-        budget=>run({...budget,active,onCheck:http?.onCheck}));
+        budget=>run({...budget,active,renews:active&&lease.state==='active',onCheck:http?.onCheck}));
     }finally{
       watchers.delete(revoked);
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
@@ -1689,7 +1690,7 @@ export class NativeSessions {
     // The quota can run out while a session waits. Its owner then gives the place back.
     if(lease.state==='queued')this.assertQuota(lease,lease.sessionId);
     // Keep an unstarted lease queued; an active lease must never gain time
-    // without fresh permission. Its client can retry within the existing TTL.
+    // without permission. Its client can retry within the existing TTL.
     budget?.check();
     if(guardPending&&(lease.state==='active'||interrupted))throw guardPending;
     if(budget){

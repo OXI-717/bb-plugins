@@ -20,6 +20,8 @@ async function fixture(guard:(request:GuardRequest)=>Promise<unknown>) {
     hosts:{list:catalog,get:point},
     plugins:{callRpc:async(request:GuardRequest)=>{
       if(request.pluginId!=='vpn-guard')throw Error('Unexpected RPC');
+      // Only sessions on a direct machine use V5, see native-direct-hosts.test.ts.
+      if(request.method==='networkDecisionV5')throw unknownMethod();
       calls.push(request.method);
       return answer(request) as never;
     }},
@@ -425,14 +427,14 @@ it('still writes refusals, changed decisions and recovery at once',async()=>{
   try{
     expect((await f.poll()).status).toBe(200);
     expect(pollLines(f)).toEqual([]);
-    decision={allowed:true,reason:'direct',hostConfirmed:true};
+    decision={allowed:true,reason:'outside_scope'};
     expect((await f.poll()).status).toBe(200);
     expect(pollLines(f)).toEqual([expect.stringContaining('previousDecision')]);
     decision={allowed:false,reason:'manual_block'};
     const refused=await f.poll();
     expect(refused.status).toBe(403);
     expect(pollLines(f).filter(line=>line.includes('native admission rejected')&&line.includes(refused.headers.get('x-request-id')!))).toHaveLength(1);
-    decision={allowed:true,reason:'direct',hostConfirmed:true};
+    decision={allowed:true,reason:'outside_scope'};
     const recovered=await f.poll();
     expect(recovered.status).toBe(200);
     expect(pollLines(f).filter(line=>line.includes('native poll correlation')&&line.includes(recovered.headers.get('x-request-id')!))).toHaveLength(1);

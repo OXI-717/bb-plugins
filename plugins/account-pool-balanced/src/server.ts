@@ -30,8 +30,8 @@ import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-l
 import { RequestJournal } from "./request-journal.js";
 import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
-import {GuardRequiredError} from "./network-errors.js";
-import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {NativeDirectHosts,NATIVE_DIRECT_CHECK_MS} from './native-direct-hosts.js';
 import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
@@ -238,19 +238,23 @@ export function createAccountPoolPlugin(
       getHost,
       callGuard:async(method,input,signal)=>method==='networkDecisionV4'||method==='networkDecisionV4Poll'
         ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionV4Schema,signal})
+        : method==='networkDecisionV5'
+          ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:guardDecisionV5Schema,signal})
         : method==='networkDecisionV3'
           ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionSchema,signal})
           : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
-      v4:rpcAvailability(),poll:rpcAvailability(),
+      v4:rpcAvailability(),poll:rpcAvailability(),v5:rpcAvailability(),
     };
     const nativePollLog=new NativePollLog((level,line)=>bb.log[level](line));
     bb.onDispose(()=>nativePollLog.close());
-    const nativeGuardCheckFor=(hostId:string,active:boolean,generation:number)=>{
+    const nativeGuardCheckFor=(hostId:string,active:boolean|'direct',generation:number)=>{
       const key=JSON.stringify([hostId,active,generation]);
       let check=nativeGuardChecks.get(key);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
-        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
+        const read=active==='direct'?nativeDirectGuardRead:nativeGuardRead;
+        check=createGuardNetworkCheck(read(hostId,nativeGuardAccess),active==='direct'?NATIVE_DIRECT_CHECK_MS:active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
+          nativeDirectHosts.observe(hostId,generation,event);
           // Successful checks stay quiet unless slow or changed; stage timings explain the delay.
           nativePollLog.guard(hostId,event);
         },active?'active-poll':'native');
@@ -258,6 +262,10 @@ export function createAccountPoolPlugin(
       }
       return check;
     };
+    // A late Guard must not end sessions that already run on a direct machine.
+    const nativeDirectHosts=new NativeDirectHosts((hostId,generation)=>waiter=>nativeGuardCheckFor(hostId,'direct',generation)('agy',waiter),
+      ()=>nativeGuardAccess.v5.available(),lifetime.signal,
+      event=>bb.log.warn('Account Pooler renews Antigravity sessions of a direct machine without a new Guard answer '+JSON.stringify(event)));
     const notifyNative = () => {
       try {
         bb.realtime.publish(ACCOUNT_POOL_NATIVE_CHANGED, {});
@@ -281,11 +289,19 @@ export function createAccountPoolPlugin(
         else if(!lookup)throw new NativeSessionError(503,'native-host-unavailable');
         else if(!confirmsNativeHost(lookup.value,hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
       }
-      if(currentSettings.vpnGuardEnabled)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+      let direct:(()=>void)|undefined;
+      if(currentSettings.vpnGuardEnabled){
+        if(budget?.renews)direct=await nativeDirectHosts.renew(hostId,generation,budget);
+        if(!direct)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+      }
       budget?.check();
       if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      const recheck=()=>{if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');};
+      const recheck=()=>{
+        if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');
+        // Guard can refuse the machine while the renewal waits for its turn.
+        direct?.();
+      };
       recheck();
       if(budget)budget.recheckPolicy=recheck;
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}

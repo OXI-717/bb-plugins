@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.165
+
+- Antigravity chats that already run on a direct machine, one that needs no VPN, no longer end with `poll-failed` when the BB server is slow. Every few seconds a running chat confirms that it may go on, and Pooler asked VPN Guard each time and waited for the answer. Now a chat goes on at once if Guard confirmed the machine within the last 30 seconds, and one new check for all chats of that machine runs in the background. If Guard is late or cannot check, chats go on for up to 90 seconds after its last confirmation. A refusal by Guard, such as a manual block, ends this and stops the chat at its next confirmation at the latest. New chats, waiting ones, model lists and machines that require VPN are checked as before. The 90 seconds need VPN Guard 0.1.46; with an older one only the 30 seconds apply. See [Antigravity](docs/native-agy.md#a-running-session-on-a-direct-machine).
+
 ## 0.4.164
 
 - Pooler's internal thresholds no longer stop team keys. A team key is an external key with a project and chosen accounts, not one for `autopilot`. The thresholds keep room for the work of this BB, so such a key can now use that room too; to hold some back, set a remaining limit for the key. A refusal saved earlier for a key stays in force. The key's own limits, provider refusals and a fully spent window stop it as before. When an account reaches a threshold, its card says how many team keys go on, how many stop earlier at a limit of their own and how many are stopped. After a return to an older version the thresholds apply to these keys again, unless an exception is saved for the key. See [Client account scope](CLIENT-ACCOUNT-SCOPE.md) (#568).
