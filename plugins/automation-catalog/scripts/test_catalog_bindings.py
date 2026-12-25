@@ -232,6 +232,29 @@ class SourceBlipTests(ScanCase):
             bb.automations = reply
             self.assertEqual(self.scan(bb, first)['parts']['bindings'], first['parts']['bindings'])
 
+    def test_disabling_every_automation_clears_their_records(self):
+        bb = self.broken_state()
+        first = self.scan(bb)
+        for entry in bb.automations:
+            entry['automation']['enabled'] = False
+        again = self.scan(bb, first)
+        self.assertEqual((again['parts']['bindings']['records'], again['parts']['failing']['records']), ([], []))
+        self.assertEqual(again['parts']['roles']['records'], first['parts']['roles']['records'])
+        self.assertEqual(again['notChecked'], [])
+
+    def test_unconfirmed_role_thread_keeps_only_its_previous_record(self):
+        bb = self.broken_state()
+        bb.roles['thr_live000002'] = 'orchestrator'
+        first = self.scan(bb)
+        self.assertEqual([r['thread'] for r in first['parts']['roles']['records']], [LIVE])
+        del bb.threads[LIVE]
+        bb.fail = {'thread show'}
+        self.assertEqual(self.scan(bb, first)['parts']['roles']['records'], first['parts']['roles']['records'])
+        bb.permanent = [LIVE]
+        self.assertEqual(self.scan(bb, first)['parts']['roles']['records'], [])
+        bb.permanent, bb.fail = [], set()
+        self.assertEqual(self.scan(bb, first)['parts']['roles']['records'], [])
+
     def test_unreadable_script_holds_only_its_own_records(self):
         bb = self.broken_state()
         first = self.scan(bb)
@@ -364,6 +387,15 @@ class AuditCycleTests(ScanCase):
         self.settings['bindingAudit'] = False
         self.cycle()
         self.assertEqual((self.cards(), self.published[-1]['runs']), ({}, []))
+
+    def test_unexpected_error_in_the_optional_check_keeps_the_audit_and_cards(self):
+        self.cycle()
+        self.now += 3_600_000
+        with patch.object(b, 'scan', side_effect=KeyError('SECRET')):
+            report = self.cycle()
+        self.assertEqual(report['bindings'], dict(
+            status='partial', findings=2, notChecked=['binding check: internal error']))
+        self.assertEqual((self.cards(), self.published[-1]['runs']), (dict(address='blocked', reference='active'), []))
 
     def test_dry_run_writes_nothing(self):
         self.assertTrue(self.cycle('--config', str(self.config))['tasks'])

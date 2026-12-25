@@ -240,7 +240,9 @@ def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS):
             isinstance(e, dict) and isinstance(e.get('automation'), dict) and isinstance(e['automation'].get('id'), str)
             and isinstance(e['automation'].get('execution'), dict) for e in r['automations']),
         'plugin', 'rpc', 'call', 'automations', 'automations_overview', '--json')
-    enabled = [e['automation'] for e in overview['automations'] if e['automation'].get('enabled') is True] if overview else []
+    inventory_read = overview is not None
+    enabled = [e['automation'] for e in overview['automations']
+               if e['automation'].get('enabled') is True] if inventory_read else []
     del overview
     found, unreadable = [], set()
     for item in enabled:
@@ -251,13 +253,13 @@ def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS):
             reader.problem('script: unreadable')
     roles = reader.read(lambda r: isinstance(r, dict) and isinstance(r.get('roles'), dict),
                         'oxi-thread-list', 'role', 'list', '--json')
-    roles = roles and {i: r for i, r in roles['roles'].items() if THREAD.fullmatch(i) and r in ('conductor', 'orchestrator')}
-    permanent = roles and reader.read(lambda r: isinstance(r, list) and all(isinstance(i, str) for i in r),
+    roles = None if roles is None else {i: r for i, r in roles['roles'].items() if THREAD.fullmatch(i) and r in ('conductor', 'orchestrator')}
+    permanent = None if roles is None else reader.read(lambda r: isinstance(r, list) and all(isinstance(i, str) for i in r),
                                       'auto-archive', 'permanent', 'list')
     ids = {row['thread'] for row in found} | set(roles or {})
     threads = reader.threads(ids) if ids else {}
 
-    if enabled and threads is not None:
+    if inventory_read and threads is not None:
         stale = {i: t for i, t in threads.items() if t == 'missing' or t['archivedAt'] is not None}
         records = [dict(row, status='missing' if stale[row['thread']] == 'missing' else 'archived')
                    for row in found if row['thread'] in stale]
@@ -274,10 +276,11 @@ def scan(bb, cache, now, *, run=None, budget=BUDGET_SECONDS):
             or row['thread'] not in threads and any(all(row[k] == new[k] for k in new) for new in found))]
         parts['bindings'] = dict(at=now, records=records)
     if roles is not None and permanent is not None and threads is not None:
+        flagged = {row['thread'] for row in previous_records(cache, 'roles')}
         parts['roles'] = dict(at=now, records=[
-            dict(thread=i, role=role) for i, role in sorted(roles.items())
-            if isinstance(threads.get(i), dict) and threads[i]['archivedAt'] is None and i not in permanent])
-    if enabled:
+            dict(thread=i, role=role) for i, role in sorted(roles.items()) if i not in permanent and (
+                i in flagged if i not in threads else threads[i] != 'missing' and threads[i]['archivedAt'] is None)])
+    if inventory_read:
         parts['failing'] = dict(at=now, records=failing(reader, enabled, previous_records(cache, 'failing')))
     return dict(version=1, attemptedAt=now, parts=parts, notChecked=reader.problems[:10])
 
@@ -389,4 +392,8 @@ def current(bb, path, now, interval, *, run=None):
     cache = load_cache(path)
     if cache and 0 <= now - cache['attemptedAt'] < interval:
         return cache, False
-    return scan(bb, cache, now, run=run), True
+    try:
+        return scan(bb, cache, now, run=run), True
+    except Exception:  # An optional check must not stop the inventory audit.
+        return dict(version=1, attemptedAt=now, parts=cache.get('parts', {}),
+                    notChecked=['binding check: internal error']), True
