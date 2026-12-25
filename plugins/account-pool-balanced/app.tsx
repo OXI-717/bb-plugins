@@ -3483,7 +3483,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
 }
 
 export default definePluginApp((app) => {
-  app.slots.experimental_threadHeaderAction({ id: "pool-account", title: "Подписка треда", component: ThreadAccountIndicator });
+  app.slots.experimental_threadHeaderAction({ id: "pool-account", title: "Thread account", component: ThreadAccountIndicator });
   app.slots.settingsSection({
     id: "accounts",
     component: AccountPoolSettings,

@@ -433,7 +433,7 @@ export function registerPoolCli(
   bb.cli.register({
     name: "pool",
     summary:
-      "Manage Claude, Codex, and Grok accounts and inspect the Account Pooler hub",
+      "Manage provider accounts, quotas and routing in the Account Pooler hub",
     commands: [
       {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore|timezone>"},
       {
