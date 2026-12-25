@@ -64,7 +64,7 @@ export class PoolOperations {
       throw new Error("Use Antigravity login in the Pooler UI; local credentials are not imported.");
     }
     if(input.source.kind==='draft'){
-      if(input.provider!=='claude'&&input.provider!=='codex')throw Error('Предварительное добавление доступно только для Claude и Codex.');
+      if(input.provider!=='claude'&&input.provider!=='codex'&&input.provider!=='grok')throw Error('Предварительное добавление доступно только для Claude, Codex и Grok.');
       const account=await this.accounts.addDraft({provider:input.provider,email:input.source.email,label:input.label??input.source.email,priority:input.priority});
       this.onAccountsChanged();return account;
     }
@@ -199,31 +199,31 @@ export class PoolOperations {
 
   async addGrokOAuth(
     authenticated: GrokSubscriptionCredentials,
+    targetAccountId?: string,
   ): Promise<AccountSummary> {
-    const account = await this.accounts.add(
-      {
-        provider: "grok",
-        kind: "oauth",
-        label: authenticated.label,
-        email: authenticated.email,
-        accountUuid: null,
-        subscriptionType: null,
-        rateLimitTier: null,
-        enabled: true,
-        priority: 100,
-      },
-      {
-        kind: "oauth",
-        accessToken: authenticated.accessToken,
-        refreshToken: authenticated.refreshToken,
-        expiresAt: authenticated.expiresAt,
-        clientId: authenticated.clientId,
-      },
-    );
+    const secret: AccountSecret = {
+      kind: "oauth",
+      accessToken: authenticated.accessToken,
+      refreshToken: authenticated.refreshToken,
+      expiresAt: authenticated.expiresAt,
+      clientId: authenticated.clientId,
+    };
+    const account = targetAccountId === undefined
+      ? await this.accounts.add({
+          provider: "grok", kind: "oauth", label: authenticated.label,
+          email: authenticated.email, accountUuid: null,
+          subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100,
+        }, secret)
+      : await this.hub.replaceAccountAuthorization(targetAccountId,
+          () => this.accounts.replaceGrokAuthorization(targetAccountId, authenticated.email, secret));
+    if (targetAccountId !== undefined) {
+      const quota = this.quotas.get(account.id);
+      this.quotas.put({ ...quota, error: null, heldUntil: null });
+    }
     this.onAccountsChanged();
-    await this.onAccountEnabled(account.id);
+    if (account.enabled) await this.onAccountEnabled(account.id);
     const summary = (await this.list()).find((item) => item.id === account.id);
-    if (summary === undefined) throw new Error("Added Grok account could not be read back.");
+    if (summary === undefined) throw new Error("Grok account could not be read back.");
     return summary;
   }
 
