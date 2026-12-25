@@ -693,6 +693,7 @@ describe("Account Pool settings", () => {
       row(3, "error@example.com", {provider:"cursor", quotaCollection:"error", sevenDayUtilization:0.81}),
       row(4, "pending@example.com", {provider:"cursor"}),
       row(5, "grok@example.com", {provider:"grok"}),
+      row(6, "devin@example.com", {provider:"devin", quotaCollection:"error", quotaFailure:{reason:"http", httpStatus:403}}),
     ]);
     const neural = within(await slot.findByRole("button", {name:"Открыть neural@example.com"}));
     expect(neural.getByText("Осталось 0 из 20 запр.")).toBeTruthy();
@@ -707,6 +708,10 @@ describe("Account Pool settings", () => {
     expect(within(slot.getByRole("button", {name:"Открыть pending@example.com"})).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     expect(within(slot.getByRole("button", {name:"Открыть grok@example.com"})).getByText("Источник не отдаёт данные о квотах")).toBeTruthy();
     expect(slot.queryByText("Нет свежих квот")).toBeNull();
+    const reason = "Ошибка сбора квот: провайдер отказал (HTTP 403)";
+    expect(within(slot.getByRole("button", {name:"Открыть devin@example.com"})).getByText(reason)).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", {name:"Открыть devin@example.com"}));
+    expect(within(await slot.findByRole("region", {name:"devin@example.com"})).getByText(reason)).toBeTruthy();
   });
 
   it("uses only fresh matching OAuth Antigravity evidence and clears each value at its real reset", async () => {

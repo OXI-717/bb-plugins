@@ -289,16 +289,40 @@
 .mc-choice button {
   max-width: 100%;
 }
+.mc-lead {
+  margin-right: 0.25rem;
+}
 .mc-repository {
-  align-self: flex-start;
-  flex-shrink: 0;
-  margin-top: 0.75rem;
   border-radius: 0.2rem;
-  color: var(--muted-foreground);
+  color: inherit;
   font-size: 0.75rem;
+  /* Keeps the focus ring off the text above a wrapped link. */
+  line-height: 24px;
   text-decoration: none;
   white-space: nowrap;
 }
 .mc-repository:hover {
+  color: var(--foreground);
+}
+.mc-repository span {
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mc-repository .mc-github {
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-right: 0.375rem;
+  vertical-align: -0.25em;
+  fill: currentColor;
+}
+.mc-repository .mc-github * {
+  stroke-width: 0;
+}
+.mc-repository .mc-external {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-left: 0.375rem;
+  vertical-align: -0.1em;
 }

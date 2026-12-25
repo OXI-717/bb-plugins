@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
@@ -42,6 +43,8 @@ import type {
   PoolProvider,
   PoolStatus,
   ProviderReadiness,
+  QuotaCheck,
+  QuotaFailure,
 } from "./contracts.js";
 import { accountSecretSchema, POOL_TOKEN_HEADER, providerSchema } from "./contracts.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
@@ -52,6 +55,7 @@ import {
 } from "./codex-adapter.js";
 import { createCursorAdapter } from "./cursor-adapter.js";
 import { createDevinAdapter, invalidateDevinUsage } from "./devin-adapter.js";
+import { quotaFailure, QuotaRequestError } from "./quota-failure.js";
 import { createGrokAdapter } from "./grok-adapter.js";
 import { createKimiAdapter } from "./kimi-adapter.js";
 import {
@@ -188,6 +192,8 @@ interface HubOptions {
   openResponses?: ReturnType<typeof processOpenResponses>;
   onAccountsChanged: () => void;
   onEgressUnavailable?: (event: EgressEvent) => void;
+  /** A quota check failed at the provider for another reason than the time before. */
+  onQuotaFailure?: (event: QuotaFailure & { provider: PoolProvider }) => void;
   onUpstreamError: (provider: PoolProvider, error: unknown, context: { elapsedMs: number; transport: "ipv4" | "default"; stage: "fetch_headers" | "response_body" | "egress_connect" | "egress_headers"; egressAttempt?: 1 | 2; requestId?: string; bytesRead?: number; guardReason?: "timeout" | "invalid_decision" | "rpc_failed"; operation: "model" | "auxiliary" }) => void;
 }
 
@@ -315,6 +321,8 @@ export class AccountPoolHub {
   private readonly usageRefreshes = new Map<string, Promise<void>>();
   private readonly lastUsageRefreshAt = new Map<string, number>();
   private readonly quotaCollection = new Map<string, "error" | "no-data">();
+  private readonly quotaFailures = new Map<string, QuotaFailure>();
+  private readonly quotaFailedSince = new Map<string, number>();
   /** Ends login refreshes that take longer than a stop may wait. */
   private refreshStop = new AbortController();
 
@@ -826,15 +834,49 @@ export class AccountPoolHub {
     try {
       await this.assertNetworkAllowed(account.provider);
     } catch (error) {
-      this.usagePreflightFailed(account);
+      this.usagePreflightFailed(account, error);
       throw error;
     }
   }
 
-  private usagePreflightFailed(account: Pick<Account, "provider" | "id">) {
+  private usagePreflightFailed(account: Pick<Account, "provider" | "id">, error: unknown) {
     if (account.provider !== "devin") return;
     invalidateDevinUsage(this.options.quotas, account.id);
-    this.quotaCollection.set(account.id, "error");
+    this.quotaFailed(account, error);
+  }
+
+  /** How the last quota check of an account ended. Nothing is returned after a successful one. */
+  quotaCheck(accountId: string): QuotaCheck | undefined {
+    const quotaCollection = this.quotaCollection.get(accountId);
+    if (quotaCollection === undefined) return undefined;
+    const quotaFailure = this.quotaFailures.get(accountId);
+    const quotaFailedSince = this.quotaFailedSince.get(accountId);
+    return { quotaCollection, ...(quotaFailure && { quotaFailure }), ...(quotaFailedSince !== undefined && { quotaFailedSince }) };
+  }
+
+  /** A failure that follows a failure continues it, even when the reason is another one. */
+  private setQuotaCollection(accountId: string, state: "observed" | "error" | "no-data") {
+    if (state === "observed") this.quotaCollection.delete(accountId);
+    else this.quotaCollection.set(accountId, state);
+    if (state !== "error") this.quotaFailedSince.delete(accountId);
+    else if (!this.quotaFailedSince.has(accountId)) this.quotaFailedSince.set(accountId, this.options.now());
+  }
+
+  private quotaFailed(account: Pick<Account, "provider" | "id">, error: unknown) {
+    this.setQuotaCollection(account.id, "error");
+    const failure = quotaFailure(error);
+    const before = this.quotaFailures.get(account.id);
+    if (failure) this.quotaFailures.set(account.id, failure);
+    else this.quotaFailures.delete(account.id);
+    // Guard and exit refusals have log lines of their own.
+    if (!(error instanceof QuotaRequestError) || isDeepStrictEqual(before, failure)) return;
+    try { this.options.onQuotaFailure?.({ provider: account.provider, ...error.failure }); }
+    catch { /* Diagnostics cannot change the check. */ }
+  }
+
+  private quotaCollected(accountId: string, state: "observed" | "error" | "no-data") {
+    this.quotaFailures.delete(accountId);
+    this.setQuotaCollection(accountId, state);
   }
 
   async refreshUsage(accountId?: string, force = false, reportErrors = false): Promise<void> {
@@ -842,7 +884,7 @@ export class AccountPoolHub {
     const allAccounts = await this.options.accounts.list();
     const ids = new Set(allAccounts.map(account => account.id));
     for (const id of this.quotaCollection.keys()) {
-      if (!ids.has(id)) this.quotaCollection.delete(id);
+      if (!ids.has(id)) this.quotaCollected(id, "observed");
     }
     const accounts = allAccounts.filter(
       (account) =>
@@ -928,7 +970,7 @@ export class AccountPoolHub {
     if (!backgroundCursor) {
       await this.assertUsageAllowed(account);
       route = await this.acquireRoute(account).catch(error => {
-        this.usagePreflightFailed(account);
+        this.usagePreflightFailed(account, error);
         throw error;
       });
     }
@@ -994,11 +1036,10 @@ export class AccountPoolHub {
       .then(result => {
         const quota = this.options.quotas.get(account.id);
         const state = result ?? (quota.providerBudgetEvidence || quota.observedAt !== previousObservation ? "observed" : "no-data");
-        if (state === "observed") this.quotaCollection.delete(account.id);
-        else if (!superseded()) this.quotaCollection.set(account.id, state);
+        if (state === "observed" || !superseded()) this.quotaCollected(account.id, state);
       })
       .catch(async error => {
-        if (!superseded()) this.quotaCollection.set(account.id, "error");
+        if (!superseded()) this.quotaFailed(account, error);
         if (error instanceof EgressUnavailable) this.reportEgress(error, account.provider, 'usage');
         if (error instanceof AccountAuthorizationRequiredError) {
           const rejected = this.authorizationFailures.get(error) ?? usageSecret;
@@ -1153,6 +1194,7 @@ export class AccountPoolHub {
           quotaFields.observedAt = quotaFields.limitWindows[0]?.observedAt ?? null;
         }
         const quotaCollection = this.quotaCollection.get(account.id);
+        const failure = this.quotaFailures.get(account.id);
         const member = budgetAccount(account, settings);
         const budget = currentWeeklyBudget(member, quota, now);
         const limits = policyThresholds(account, settings, quota, now);
@@ -1165,6 +1207,7 @@ export class AccountPoolHub {
           lastUsedHostName: null,
           ...quotaFields,
           ...(quotaCollection ? { quotaCollection } : {}),
+          ...(failure ? { quotaFailure: failure } : {}),
           successfulRequests: this.options.quotas.successfulRequests(account.id),
           resetCredits: account.provider === "codex" || account.provider === "claude" ? this.options.quotas.resetCredits(account.id) : null,
           inFlight: this.inFlightByAccount.get(account.id) ?? 0,
@@ -3441,6 +3484,7 @@ export function createHub(options: {
   onCatalog?: HubOptions["onCatalog"];
   onCatalogTiming?: HubOptions["onCatalogTiming"];
   onEgressUnavailable?: HubOptions["onEgressUnavailable"];
+  onQuotaFailure?: HubOptions["onQuotaFailure"];
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
@@ -3536,6 +3580,7 @@ export function createHub(options: {
     onCatalog: options.onCatalog,
     onCatalogTiming: options.onCatalogTiming,
     onEgressUnavailable: options.onEgressUnavailable,
+    onQuotaFailure: options.onQuotaFailure,
     onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
     maxAffinityBindings: options.maxAffinityBindings ?? MAX_AFFINITY_BINDINGS,

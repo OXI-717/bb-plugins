@@ -1,4 +1,6 @@
 import { useId, type ReactNode } from "react";
+import { quotaFailureText } from "./account-labels";
+import type { QuotaFailure } from "./src/contracts";
 import type { ResetBadge } from "./reset-credit-status";
 import { ResourceRowDetailChevron } from "./ui/components/ui/resource/row";
 import { cn } from "./ui/lib/utils";
@@ -85,14 +87,14 @@ export function AccountListRow({
   );
 }
 
-export function QuotaEmpty({ state }: { state: "error" | "no-data" | "pending" | "stale" }) {
+export function QuotaEmpty({ state, failure }: { state: "error" | "no-data" | "pending" | "stale"; failure?: QuotaFailure }) {
   const labels = {
     error: "Ошибка сбора квот",
     "no-data": "Источник не отдаёт данные о квотах",
     pending: "Данные о квотах ещё не получены",
     stale: "Нет свежих квот",
   };
-  return <span className={cn("text-xs", state === "error" ? "text-destructive-text" : "text-muted-foreground")}>{labels[state]}</span>;
+  return <span className={cn("text-xs", state === "error" ? "text-destructive-text" : "text-muted-foreground")}>{labels[state]}{state === "error" && failure ? `: ${quotaFailureText(failure)}` : ""}</span>;
 }
 
 export function AccountRowStatus({ label, dot }: { label: string; dot: string }) {
