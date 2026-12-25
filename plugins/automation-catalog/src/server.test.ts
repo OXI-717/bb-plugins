@@ -7,8 +7,10 @@ describe("plugin lifecycle", () => {
     const host = createFakePluginHost({ pluginId: "automation-catalog" });
     try {
       const db = host.bb.storage.database();
+      db.exec("BEGIN"); // One commit: each separate one waits for several disk syncs.
       db.exec("CREATE TABLE catalog_migrations (version INTEGER PRIMARY KEY); INSERT INTO catalog_migrations VALUES (1)");
       db.exec(catalogMigration);
+      db.exec("COMMIT");
       const catalog = createCatalog(db);
       catalog.publish({ source: { id: "existing", name: "Existing", staleAfterMs: 60000 }, observedAt: 1, error: null, tasks: [], runs: [] });
       plugin(host.bb);
@@ -43,6 +45,7 @@ describe("plugin lifecycle", () => {
     const host = createFakePluginHost({ pluginId: "automation-catalog" });
     try {
       const db = host.bb.storage.database();
+      db.exec("BEGIN"); // One commit: 521 separate ones exceed the time limit on a slow disk.
       db.exec(`
         CREATE TABLE catalog_migrations (version INTEGER PRIMARY KEY);
         INSERT INTO catalog_migrations VALUES (1), (2);
@@ -73,6 +76,7 @@ describe("plugin lifecycle", () => {
           status: "unknown", startedAt: null, finishedAt: null, summary: null, exitCode: null,
         }));
       }
+      db.exec("COMMIT");
       plugin(host.bb);
       expect(db.prepare("SELECT count(*) AS count FROM catalog_migrations").get()).toEqual({ count: 3 });
       const list = await host.harness.behavior.callRpc("catalog_list", undefined) as { tasks: Array<{ key: string; lastRun: { id: string } | null }> };

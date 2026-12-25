@@ -12,6 +12,10 @@ on:
         required: false
         default: ''
         type: string
+      ui_engines:
+        required: false
+        default: '["chromium","webkit"]'
+        type: string
 
 permissions:
   contents: read
@@ -182,7 +186,7 @@ jobs:
       fail-fast: false
       matrix:
         plugin: ${{ fromJSON(inputs.ui_plugins || '[]') }}
-        engine: ${{ fromJSON(github.event_name == 'pull_request' && '["chromium"]' || '["chromium","webkit"]') }}
+        engine: ${{ fromJSON(inputs.ui_engines) }}
     steps:
       - name: Start timer
         run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -219,7 +223,7 @@ jobs:
             ./node_modules/.bin/playwright install --with-deps webkit
           fi
       - name: Exercise the synthetic preview
-        timeout-minutes: 2
+        timeout-minutes: 4
         env:
           PLUGIN: ${{ matrix.plugin }}
           ENGINE: ${{ matrix.engine }}

@@ -17,6 +17,7 @@
   "scenarios": [
     {"name": "default", "expect": "connected"},
     {"name": "unknown", "expect": "unknown"},
+    {"name": "loading", "expect": "loading"},
     {"name": "error", "expect": "unavailable"},
     {"name": "stops", "expect": "history", "params": {"long": "1"}},
     {"name": "events", "expect": "events"},

@@ -126,7 +126,7 @@ const rejected = {
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
-    : name === "providers" || name === "google-card" ? [
+    : name === "providers" || name === "google-card" || name === "server" ? [
       { ...httpAccount(0, false), email: "claude@example.com" },
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>

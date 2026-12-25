@@ -277,6 +277,33 @@ describe('a personal reserve',()=>{
     expect(await target.launch('thread-4')).toMatchObject({status:409});
   });
 
+  it('goes first while the quota of the main account cannot be read and it was nearly spent when last seen',async()=>{
+    const old=(week:number,resetAt=START+80*HOUR):NativeQuotaView=>({observedAt:START-HOUR,rows:[
+      {group:'Gemini Models',window:'fiveHour',remainingPercent:95,resetAt:START+HOUR},
+      {group:'Gemini Models',window:'weekly',remainingPercent:100-week,resetAt}]});
+    const last=async(reading:NativeQuotaView,prepare=async(_target:Awaited<ReturnType<typeof roles>>)=>{})=>{
+      const target=await roles(2);
+      await target.role('main','primary',0);await target.role('reserve','reserve',10);
+      await prepare(target);
+      target.readings.set('account-main',reading);
+      return (await target.launch('thread-new')).executorId;
+    };
+    expect(await last(old(90))).toBe('executor-reserve');
+    expect(await last(old(97))).toBe('executor-reserve');
+    // A short failure to read the quota does not send chats to the reserve.
+    expect(await last(old(89))).toBe('executor-main');
+    // The weekly window has been reset since.
+    expect(await last(old(97,START-1))).toBe('executor-main');
+    // Nothing else to go to: closed for good, switched off, without fresh quota, without a free slot.
+    expect(await last(old(97),async t=>{await t.cap('reserve',{early:0,late:0});})).toBe('executor-main');
+    expect(await last(old(97),async t=>{await t.sessions.configure(executor('reserve',{enabled:false}));})).toBe('executor-main');
+    expect(await last(old(97),async t=>{t.readings.delete('account-reserve');})).toBe('executor-main');
+    expect(await last(old(97),async t=>{for(const id of ['thread-1','thread-2'])await t.acquire(id,'reserve');})).toBe('executor-main');
+    const single=await fixture();
+    single.readings.set('account-one',old(97));
+    expect(await single.launch('thread-new')).toMatchObject({executorId:'executor-one',state:'active'});
+  });
+
   it('is never chosen while it is switched off',async()=>{
     const target=await roles();
     await target.sessions.configure(executor('reserve',{enabled:false}));
@@ -328,6 +355,40 @@ describe('a chat moved by the owner',()=>{
     expect(await target.acquire('thread-1')).toMatchObject({status:409,error:'native-chat-account-moved'});
     await target.release('thread-1',waiting.leaseId!);
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it.each([['before anything has started there',false],['also after the chat has started there',true]])(
+    'refuses a waiting session of the account it left, asked again or polled, %s',async(_,started)=>{
+      const target=await fixture({names:['one','two']});
+      const first=await target.launch('thread-1');
+      await target.release('thread-1',first.leaseId!);
+      const other=await target.acquire('thread-2'),request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
+      const waiting=await target.send(thread('thread-1'),request);
+      expect(waiting.state).toBe('queued');
+      await target.move('thread-1','two','one');
+      if(started){
+        const next=await target.launch('thread-1');
+        expect(next).toMatchObject({executorId:'executor-two',state:'active'});
+        await target.release('thread-1',next.leaseId!);
+      }
+      await target.release('thread-2',other.leaseId!);
+      // The slot is free now, so nothing but the move keeps the session out.
+      for(const reply of [await target.send(thread('thread-1'),request),await target.poll('thread-1',waiting.leaseId!),await target.acquire('thread-1')])
+        expect(reply).toMatchObject({status:409,error:'native-chat-account-moved'});
+      expect(await target.choice('thread-1')).toBe('executor-two');
+    });
+
+  it('finishes the answer that was running at the move, and that answer does not take the chat back',async()=>{
+    const target=await fixture({names:['one','two']});
+    const request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
+    const running=await target.send(thread('thread-1'),request);
+    await target.move('thread-1','two','one');
+    const next=await target.launch('thread-1');
+    expect(next).toMatchObject({executorId:'executor-two',state:'active'});
+    await target.release('thread-1',next.leaseId!);
+    expect(await target.send(thread('thread-1'),request)).toMatchObject({state:'active',leaseId:running.leaseId});
+    expect(await target.poll('thread-1',running.leaseId!)).toMatchObject({state:'active'});
+    expect(await target.choice('thread-1')).toBe('executor-two');
   });
 
   it('does not start on the account it left when the move comes during the network check',async()=>{
@@ -397,6 +458,16 @@ describe('a chat whose account was removed',()=>{
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
     await target.restart();
     expect(await target.header('thread-1')).toMatchObject({pinned:true,historyLost:{reason:'account-removed',pending:false}});
+  });
+
+  it('gets an account of its machine by itself, also with several equal ones and when the removal was in 0.4.160',async()=>{
+    // That release removed the account from its list of threads and left no trace of it.
+    const target=await fixture({names:['one','two']});
+    expect(target.kv.data.has(HOME+'thread-old')).toBe(false);
+    expect(await target.launch('thread-old')).toMatchObject({executorId:'executor-one',state:'active'});
+    expect((await target.header('thread-old'))?.historyLost).toBeUndefined();
+    // Without a permitted account there is nothing to start with, and nothing is guessed.
+    expect(await target.choice('thread-new','project-three')).toBeNull();
   });
 });
 

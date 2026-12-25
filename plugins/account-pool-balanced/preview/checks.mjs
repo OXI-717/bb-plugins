@@ -91,11 +91,12 @@ export async function checks(page, {name, expect}, check) {
   }
 
   const agy = page.locator('#pool-provider-agy');
-  if (name === 'admissions') {
+  if (name === 'admissions' || name === 'server') {
     const rows = agy.getByRole('button', {name: /^Открыть [a-z-]+@example\.com$/});
     await visible(rows.nth(expect.length - 1));
     const texts = await rows.allInnerTexts();
     check(texts.length === expect.length && expect.every((state, index) => texts[index].includes(state)), 'wrong state of an account');
+    if (name === 'server') check(texts.filter(text => /5Ч[^]*Осталось \d+%[^]*7Д[^]*Осталось \d+%/.test(text)).length === 5, 'scales without the numbers of the server');
     check(!/исполнител|аренд|executor|native/i.test(texts.join()), 'internal words in a row');
     await rows.first().scrollIntoViewIfNeeded();
     return;

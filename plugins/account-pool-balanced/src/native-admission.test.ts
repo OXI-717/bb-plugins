@@ -103,6 +103,14 @@ describe('the reason a client can show',()=>{
     expect(spent.closedBy).toEqual({group:GEMINI,window:'fiveHour'});
     expect(assessNativeQuota(reading(row('fiveHour',10),row('weekly',10)),flat,NOW).closedBy).toBeNull();
   });
+
+  it('states the cap of each group, which depends on its own reset',()=>{
+    const {weekly}=assessNativeQuota(reading(row('weekly',50,NOW+42*HOUR),row('weekly',70,NOW+126*HOUR,OTHER),row('fiveHour',0)),{early:.4,late:.8},NOW).windows;
+    expect(weekly).toMatchObject({group:OTHER,groups:[{group:GEMINI,closed:false},{group:OTHER,closed:true}]});
+    expect(weekly!.groups!.map(({limit})=>limit)).toEqual([expect.closeTo(.7),expect.closeTo(.5)]);
+    expect(weekly!.limit).toBeCloseTo(.5);
+    expect(nativeQuotaWindowsSchema.safeParse({fiveHour:null,weekly}).success).toBe(true);
+  });
 });
 
 describe('a cap of zero: a personal reserve',()=>{
@@ -122,12 +130,23 @@ describe('a cap of zero: a personal reserve',()=>{
 describe('quota that is not known',()=>{
   it('says so without a measurement, with an old one and with one from the future',()=>{
     const stored=reading(row('fiveHour',100),row('weekly',100));
-    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',known:false,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
+    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',known:false,nearlySpent:false,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
     expect(assessNativeQuota({...stored,observedAt:NOW-nativeQuotaMaxAgeMs+1},flat,NOW).state).toBe('exhausted');
     for(const observedAt of [NOW-nativeQuotaMaxAgeMs,NOW+1]){
       const old=assessNativeQuota({...stored,observedAt},flat,NOW);
       expect(old).toMatchObject({state:'quota-unknown',opensAt:null,windows:{fiveHour:{utilization:1,stale:true},weekly:{stale:true}}});
     }
+  });
+
+  it('keeps an old measurement as a lower bound until its window is reset',()=>{
+    const old=(week:number,resetAt=NOW+HOUR)=>({...reading(row('fiveHour',5),row('weekly',week,resetAt)),observedAt:NOW-2*HOUR});
+    const at=(stored:NativeQuotaView,now=NOW)=>{const {state,nearlySpent}=assessNativeQuota(stored,null,now);return [state,nearlySpent];};
+    expect(at(old(90))).toEqual(['quota-unknown',true]);
+    expect(at(old(100))).toEqual(['quota-unknown',true]);
+    expect(at(old(89))).toEqual(['quota-unknown',false]);
+    expect(at(old(95),NOW+HOUR)).toEqual(['quota-unknown',false]);
+    // Fresh quota is judged by itself.
+    expect(at(reading(row('fiveHour',5),row('weekly',95)))).toEqual(['open',false]);
   });
 
   it('says so when both windows have been reset since',()=>{

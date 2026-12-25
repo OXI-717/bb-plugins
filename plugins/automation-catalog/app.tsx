@@ -221,8 +221,16 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
     <div className="h-full min-h-0 overflow-y-auto">
       <main className="mx-auto max-w-7xl space-y-4 p-3 sm:p-4">
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h1 className="text-xl font-semibold">Автоматизации</h1>
+            <a
+              href="https://github.com/OXI-717/bb-plugins"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="whitespace-nowrap rounded-sm text-xs text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              ★ Поставить звезду на GitHub
+            </a>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => navigate.toPluginPanel("catalog", { subPath: "audits" })}>Журнал аудитов</Button>

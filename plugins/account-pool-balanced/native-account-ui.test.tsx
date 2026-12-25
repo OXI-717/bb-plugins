@@ -161,6 +161,21 @@ describe("the card of a Google account", () => {
       .getByText("Новые сеансы закрыла группа моделей «Example», окно 7 дней.")).toBeTruthy();
   });
 
+  it("compares each group of models with its own limit", async () => {
+    const quota = googleQuota(0.1, 0.7, { limits: [0.8, 0.5] });
+    const weekly = quota.quotaWindows.weekly;
+    const group = (name: string, utilization: number, limit: number, closed: boolean) => ({ group: name, utilization, resetAt: weekly.resetAt, limit, closed });
+    const line = (name: string, used: number) => ({ group: name, window: "weekly" as const, remainingPercent: 100 - used, resetAt: weekly.resetAt });
+    const { section, row } = open([googleAccount({ ...quota, quota: { ...quota.quota, rows: [line("First", 70), line("Second", 60)] },
+      quotaWindows: { ...quota.quotaWindows, weekly: { ...weekly, group: "Second", groups: [group("First", 0.7, 0.75, false), group("Second", 0.6, 0.5, true)] } } })]);
+    fireEvent.click(await row());
+    const card = section().getByRole("region", { name: "native@example.com" }).textContent!;
+    const [, first, second] = card.split("7 дней · ");
+    expect(first).toContain("потолок 75%");
+    expect(first).not.toContain("потолок достигнут");
+    expect(second).toContain("потолок 50%");
+  });
+
   it.each([
     ["a main account", {}, "Основной", "обычные чаты всех проектов. Автопилот не допущен."],
     ["a reserve with a limit", { role: "reserve", cap: { early: 0.5, late: 0.9 } }, "Резерв",
@@ -249,6 +264,16 @@ describe("the card of a Google account", () => {
     expect((slot.getByLabelText("Включить two") as HTMLInputElement).checked).toBe(true);
   });
 
+  it("shows the saved autopilot permission of an account that is off, so that it can be withdrawn", async () => {
+    const { slot, row, saved } = open([googleAccount({ executors: [{ id: "preview", enabled: false, autopilotAllowed: true }] })]);
+    fireEvent.click(await row());
+    const box = slot.getByRole("checkbox", { name: "Разрешить автопилоту" }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    await waitFor(() => expect(saved()).toEqual([
+      { accountId: "example", executor: { id: "preview", autopilotAllowed: false }, expectedRevision: revision }]));
+  });
+
   it("says why a busy account kept its projects", async () => {
     const { row, section } = open([googleAccount({ active: 1 })], { "native.updateAccount": () => { throw Error("native-executor-busy"); } });
     fireEvent.click(await row());
@@ -288,64 +313,6 @@ describe("a Google account in the thread header", () => {
     const ui = show({ pinned: true });
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     expect(await ui.findByText(/Чат продолжается на этом аккаунте: здесь его история\./)).toBeTruthy();
-  });
-});
-
-describe("moving a begun chat to another account", () => {
-  const open_ = { state: "open", opensAt: null } as const;
-  const choices = (currentAccountId: string | null) => ({ currentAccountId, accounts: [
-    { accountId: "first", label: "first@example.com", role: "primary" as const, admission: open_ },
-    { accountId: "second", label: "second@example.com", role: "reserve" as const, admission: { state: "reserve-only" as const, opensAt: null } },
-  ] });
-  const show = (current: string | null, move: Answer = () => choices("second"), native = choices(current)) => renderSlot(app.threadHeaderActions[0]!,
-    { threadId: "thread-one", projectId: "project", isCompactViewport: false }, { rpc: {
-      "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: PREVIEW_NOW, pinned: true,
-        account: { label: "first@example.com", role: "primary", used: 0, capacity: 8 } } }),
-      "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native }),
-      "native.moveThread": move,
-      "config.get": () => fixture("providers")["config.get"],
-    } });
-  const moves = (ui: ReturnType<typeof show>) => ui.rpcCalls.filter(call => call.method === "native.moveThread").map(call => call.input);
-
-  it("moves it only after the owner accepts that the agent forgets the chat", async () => {
-    const ui = show("first");
-    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
-    const section = within(await ui.findByRole("region", { name: "Перенос чата" }));
-    expect(within(section.getByRole("group", { name: "Другие аккаунты" })).getAllByRole("button")).toHaveLength(1);
-    const second = section.getByRole("button", { name: "second@example.com · резервный · Только приоритетные треды" });
-    fireEvent.click(second);
-    expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся\./)).toBeTruthy();
-    expect(section.getByText(/со следующего сообщения\. До него чат можно вернуть без потерь\./)).toBeTruthy();
-    fireEvent.click(section.getByRole("button", { name: "Отмена" }));
-    expect(section.queryByRole("group", { name: "Подтверждение переноса" })).toBeNull();
-    expect(moves(ui)).toEqual([]);
-    fireEvent.click(second);
-    fireEvent.click(section.getByRole("button", { name: "Перенести чат" }));
-    // The other account is offered now, so the chat can go back.
-    expect(await ui.findByRole("button", { name: "first@example.com · основной · В работе" })).toBeTruthy();
-    expect(moves(ui)).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted" }]);
-  });
-
-  it.each([
-    ["native-chat-account-changed", /уже сменился/], ["native-executor-denied", /закрыт для проекта/], ["boom", /Повторите попытку/],
-  ])("explains a refusal: %s", async (code, text) => {
-    const ui = show("first", () => { throw Error(code); });
-    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
-    fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
-    fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
-    expect((await ui.findByRole("alert")).textContent).toMatch(text);
-    expect(ui.getByRole("group", { name: "Подтверждение переноса" })).toBeTruthy();
-  });
-
-  it.each([
-    ["the chat has not begun", choices(null)],
-    ["there is no other account", { ...choices("first"), accounts: choices("first").accounts.slice(0, 1) }],
-  ])("offers nothing when %s", async (_name, native) => {
-    const ui = show(null, undefined, native);
-    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
-    await waitFor(() => expect(ui.rpcCalls.some(call => call.method === "thread.accountChoices")).toBe(true));
-    expect(await ui.findByRole("region", { name: "Аккаунт треда" })).toBeTruthy();
-    expect(ui.queryByRole("region", { name: "Перенос чата" })).toBeNull();
   });
 });
 

@@ -8,6 +8,8 @@ export const accountSettingsCss = `
 .pool-settings-help { margin:0; color:var(--muted-foreground,#666); font-size:12px; line-height:18px; }
 .pool-settings-field { display:grid; gap:6px; min-width:0; font-size:14px; }
 .pool-settings-control { box-sizing:border-box; width:100%; min-width:0; height:var(--pool-control); border:1px solid var(--input,#ddd); border-radius:6px; background:var(--background,white); color:inherit; padding:6px 10px; font:inherit; font-size:14px; }
+/* WebKit counts the clipped label of a select as page overflow and ignores overflow:hidden on it. */
+select.pool-settings-control { contain:paint; }
 .pool-settings-control.pool-settings-wide { width:100%; max-width:420px; }
 .pool-settings-control:focus-visible { outline:2px solid var(--ring,#888); outline-offset:2px; }
 .pool-settings-control:disabled, fieldset:disabled .pool-settings-control { opacity:.5; cursor:not-allowed; }

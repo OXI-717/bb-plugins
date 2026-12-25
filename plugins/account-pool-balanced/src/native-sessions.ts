@@ -13,7 +13,7 @@ import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,n
   type NativeManagementAudit,type NativePriorityPolicy,type NativePriorityReserve,type NativePriorityReserveUpdateResult,
   type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {NativeAddAccountResult} from './native-egress-wire.js';
-import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './balancer.js';
+import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {assessNativeQuota} from './native-admission.js';
 import {nativeAccountCapSchema,type NativeAccountAdmission,type NativeQuotaView} from './native-quota-wire.js';
 
@@ -454,9 +454,13 @@ export class NativeSessions {
       this.refusals.delete(threadId);
     });
   }
+  /** The owner moved the chat away from this account, whether or not it has started elsewhere since. */
+  private leftBehind(home:ThreadHome|undefined,accountId:string){
+    return home!==undefined&&home.accountId!==accountId&&(home.moved!==undefined||home.lost?.reason==='moved');
+  }
   /** After a move the account left behind starts nothing more for this chat. */
   private assertNotMoved(home:ThreadHome|undefined,accountId:string){
-    if(home?.moved&&home.accountId!==accountId)throw new NativeSessionError(409,'native-chat-account-moved');
+    if(this.leftBehind(home,accountId))throw new NativeSessionError(409,'native-chat-account-moved');
   }
   private homeExecutor(home:ThreadHome,caller:NativeCaller){
     const executors=this.state.executors.filter(e=>e.accountId===home.accountId);
@@ -703,7 +707,7 @@ export class NativeSessions {
       const {threadId}=caller;
       const held=threadId===undefined?undefined:this.state.leases.filter(l=>l.kind==='task'&&l.state!=='queued'&&
         l.caller.hostId===caller.hostId&&l.caller.projectId===caller.projectId&&l.caller.threadId===threadId).at(-1);
-      if(held&&!(home?.moved&&home.accountId!==held.executor.accountId))return held.executor.id;
+      if(held&&!this.leftBehind(home,held.executor.accountId))return held.executor.id;
       // Also when it is switched off: the launch is then refused with that reason, not moved.
       if(home)return this.homeExecutor(home,caller).id;
       const matches=this.state.executors.filter(e=>this.allowed(e,caller));
@@ -805,16 +809,17 @@ export class NativeSessions {
   private choose(all:Executor[],caller:NativeCaller):Executor|undefined{
     const {projectId}=caller;
     const judged=all.map(executor=>{
-      const {state,known,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId);
+      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId);
       const priority=this.isPriority({kind:'task',executor,caller});
       const closed=state==='exhausted'||(state==='reserve-only'&&!priority);
-      return {executor,known,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
+      return {executor,known,nearlySpent,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
         reserve:projectRole({projects:executor.projects,role:this.routing(executor).role},projectId)==='reserve',
-        room:!closed&&this.hasRoom(executor,caller),rank:!known?3:state==='reserve-only'?2:partly?1:0};
+        room:!closed&&this.hasRoom(executor,caller),rank:!known?nearlySpent?4:3:state==='reserve-only'?2:partly?1:0};
     });
     const usable=judged.filter(j=>!j.closed);
     // Fresh quota goes before unknown quota, but a reserve does not stand in for a primary account that can work.
-    const ready=usable.filter(j=>j.room&&(j.known||!usable.some(o=>o.known&&(o.room?!o.reserve||j.reserve:j.reserve&&!o.reserve))));
+    // One that was nearly spent when last seen, in a window that still runs, is not taken for such an account.
+    const ready=usable.filter(j=>j.room&&(j.known||!usable.some(o=>o.known&&(o.room?!o.reserve||j.reserve||j.nearlySpent:j.reserve&&!o.reserve))));
     let matches:Executor[];
     if(ready.length){
       const leading=this.leadingTier(ready.map(j=>j.executor),projectId);
@@ -844,7 +849,6 @@ export class NativeSessions {
   }
   /** The executors of the first role and priority; all of them while no account has either. */
   private leading(matches:Executor[],projectId:string|null){
-    if(!Object.keys(this.state.accountRouting).length||!matches.length)return matches;
     if(!Object.keys(this.state.accountRouting).length||!matches.length)return matches;
     const first=this.leadingTier(matches,projectId),priority=Math.min(...first.map(e=>this.routing(e).priority));
     return first.filter(e=>this.routing(e).priority===priority);
@@ -1576,13 +1580,14 @@ export class NativeSessions {
     let checkedHost:string|undefined;
     let guardPending:GuardRequiredError|undefined;
     let startsOn:string|undefined;
+    // A session that waits has not begun, also when its client repeats the acquire.
+    const begun=()=>this.state.leases.some(l=>l.state!=='queued'&&sameCaller(l.caller,caller)&&
+      (input.action==='acquire'?l.sessionId===input.sessionId:l.id===input.leaseId));
     if(input.action!=='release'){
       if(!this.state.managed)throw new NativeSessionError(503,'native-not-managed');
       const previous=input.action==='poll'?this.owned(caller,input.leaseId):undefined;
       const executor=input.action==='acquire'?this.state.executors.find(e=>e.id===input.executorId):previous!.executor;
-      const starting=input.action==='acquire'?input.kind==='task'&&!this.state.leases.some(l=>l.sessionId===input.sessionId):
-        previous!.kind==='task'&&previous!.state==='queued';
-      if(starting&&executor){
+      if((input.action==='acquire'?input.kind:previous!.kind)==='task'&&!begun()&&executor){
         const home=await this.threadHome(caller);
         if(!this.allowed(executor,caller)&&home?.accountId===executor.accountId){
           this.noteRefusal(caller,executor.accountId,{reason:'account-unavailable',opensAt:null});
@@ -1609,7 +1614,7 @@ export class NativeSessions {
     budget?.check();
     return this.serial<NativeReply>(async()=>{
     // Once more inside the lane: the owner can move the chat while the checks above wait.
-    if(startsOn!==undefined)this.assertNotMoved(await this.threadHome(caller),startsOn);
+    if(startsOn!==undefined&&!begun())this.assertNotMoved(await this.threadHome(caller),startsOn);
     if(input.action==='release'){
       if(!this.state.leases.some(l=>l.id===input.leaseId)){
         // The lease is gone. Its owner, and nobody else, gets the same

@@ -18,12 +18,16 @@ export const list: CatalogList = {
 
 const statuses: Record<string, ParentStatus> = {
   live: "ok", archived: "archived", missing: "missing", unavailable: "unavailable", "discussion-error": "archived",
+  loading: "ok", error: "ok", empty: "ok",
 };
 
 export function respond(scenario: string, method: string): unknown {
   const status = statuses[scenario];
   if (!status) throw new Error(`Unknown preview scenario: ${scenario}`);
-  if (method === "catalog_list") return list;
+  if (method === "catalog_list") {
+    if (scenario === "error") throw new Error("Synthetic connection failure");
+    return scenario === "empty" ? { sources: [], tasks: [] } : list;
+  }
   if (method === "catalog_display_names") return { hosts: [], projects: [] };
   if (method === "catalog_parent_status") return { status };
   if (method === "catalog_compose_context" && status === "archived") {

@@ -4,14 +4,14 @@ Coordinate safe, bounded maintenance windows for OXI Account Pool by holding new
 
 ## Key features
 
-- **Bounded exclusive lease:** Acquire a maintenance hold (`max 30 minutes`) persisted in plugin KV with owner UUID verification so foreign callers cannot extend or release an active window.
+- **Bounded exclusive lease:** `acquire` holds the queue for at most 30 minutes, `acquire-drain` for at most 60 when running turns need longer to finish. The window is stored with its owner UUID: another caller cannot take or release it, and repeating the command does not extend it.
 - **Native BB message queuing:** Holds new dispatches, follow-ups, steers, and retries across hosts and projects in BB's native queue and lets them go on release or expiry. Turns that already run continue.
 - **Safe crash & expiry behavior:** Queued messages carry the lease deadline as `sendAt`, so BB's own clock resumes delivery automatically on expiry without extra watchdogs or daemons.
-- **Operator CLI:** Manage windows via `bb pool-maintenance status --json`, `acquire --owner <uuid> --json`, and `release --owner <uuid> --json`. An ordinary pool update needs no window.
+- **Operator CLI:** Manage windows with `bb pool-maintenance status`, `acquire --owner <uuid>`, `acquire-drain --owner <uuid>`, and `release --owner <uuid>`. All print JSON. An ordinary pool update needs no window.
 
 ## Requirements & boundaries
 
-- Requires BB 0.46.1+ and OXI Account Pool. Does not modify global BB settings, concurrency limits, or provider accounts.
+- Requires BB 0.46.1+. Holds every BB dispatch on all hosts and projects, not only pooled ones. Does not modify global BB settings, concurrency limits, or provider accounts.
 - External HTTP clients connecting directly to the standalone pool proxy stay outside BB's native thread queue.
 
 Full lifecycle, CLI usage, and recovery details: [Pool Maintenance README](https://github.com/OXI-717/bb-plugins/blob/main/plugins/pool-maintenance/README.md) · [Updating Pooler](https://github.com/OXI-717/bb-plugins/blob/main/plugins/account-pool-balanced/docs/updating.md).

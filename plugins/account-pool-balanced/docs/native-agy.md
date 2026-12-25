@@ -445,11 +445,13 @@ the time from which it can. `closedBy` names the group of models and the window 
 
 A new chat goes to an account that can start it now: open, with a free slot. Among those,
 the role for the project decides first, then fresh and complete quota, the priority, the
-host preference, and the order in which the accounts were added. Two rules concern accounts without fresh quota:
+host preference, and the order in which the accounts were added. Three rules concern accounts without fresh quota:
 
 - An account with unknown quota is not chosen while another one with fresh quota can start the chat.
 - A reserve account does not stand in for a primary one only because the quota of the primary one is
   unknown. It is used when the primary accounts are closed or have no free slot, and only within its own cap.
+- An old measurement still counts as the least that has been used, until its window is reset. If that is
+  90% or more, any account with fresh quota and a free slot goes first, a reserve account too.
 
 If no account can start the chat now, it waits for a slot of an open account. If all are closed, it is
 refused with the time of the one that opens first. Only enabled accounts that the project
@@ -481,6 +483,9 @@ The owner can move a begun chat to another permitted account (`native.moveThread
 visible in BB. A running answer is finished on the old account, and the next message goes to the new one. Until
 then the owner can move the chat back and nothing is lost. If the account of a chat has been removed, its next message goes to
 another account. In both cases `historyLost` in the thread header gives the reason and the time.
+
+The settings do not offer the move yet. A Linux launcher keeps its process between prompts, and a process that is
+still warm answers the next message on the old account. The move takes effect only after that process ends.
 
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.

@@ -16,7 +16,8 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
             'provider-budget', 'codex-budget', 'zai-budget', 'usage-error', 'hub'}
 # OP's native task integration fixture loads these Pooler modules directly.
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
-                   'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors'}
+                   'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
+                   'native-admission', 'progressive-cap'}
 
 
 POOL = 'plugins/account-pool-balanced/'
@@ -42,7 +43,7 @@ POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'src/account-poli
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
            'src/native-management-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
-           'src/agy-wire.ts'}
+           'src/agy-wire.ts', 'src/progressive-cap.ts'}
 CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
 
 
@@ -160,7 +161,8 @@ def plan(paths, full=False, version_paths=()):
             'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
             'op': op, 'op_mac': op,
             'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
-            'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths, version_paths)}
+            'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths, version_paths),
+            'ui_engines': ['chromium', 'webkit']}
 
 
 def changed_paths(base, head):
@@ -259,6 +261,13 @@ def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
     result['cursor'] = cursor_required(paths, versions)
     # The same code has passed on main. Its types and build are still checked.
     result['pool_tests'] = result['pool'] and not version_only(paths, versions)
+    if event == 'pull_request':
+        # Main and the tag reuse this result, so a release needs WebKit here.
+        # Its UI may have reached main earlier with Chromium only.
+        released = {path.split('/')[1] for path in metadata_paths(paths) if path.startswith('plugins/')}
+        result['ui_smoke'] = sorted(set(result['ui_smoke']) | released & set(SMOKE_PLUGINS))
+        if not released:
+            result['ui_engines'] = ['chromium']
     return result
 
 
