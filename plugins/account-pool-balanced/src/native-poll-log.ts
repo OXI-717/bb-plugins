@@ -25,9 +25,10 @@ export class NativePollLog {
     const allowed=event.outcome==='allowed'||event.outcome==='direct';
     const decision=event.reason??event.outcome;
     const previous=this.decisions.get(hostId);
-    // A caller that left says nothing about the network.
-    if(event.reason!=='cancelled')this.remember(hostId,decision);
-    const changed=event.reason!=='cancelled'&&previous!==undefined&&previous!==decision;
+    // A caller that left and a check settled by another one say nothing about the network.
+    const silent=event.reason==='cancelled'||event.outcome==='superseded';
+    if(!silent)this.remember(hostId,decision);
+    const changed=!silent&&previous!==undefined&&previous!==decision;
     if(allowed&&!changed&&event.durationMs<SLOW_NATIVE_GUARD_LOG_MS)return;
     this.write('debug','Account Pooler native Guard permission '+JSON.stringify(changed?{...event,previousDecision:previous}:event));
   }

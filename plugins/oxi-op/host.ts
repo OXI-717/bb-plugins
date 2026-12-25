@@ -75,19 +75,19 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const runner: typeof runProcess = (_binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
             return issueServiceAccounts(runner, await environment(route, ctx.signal), request, ctx.signal);
         },
-        listKeys: metered(async ({route, serviceAccountToken, maxUpstreamCalls}, ctx, meter) => {
+        listKeys: metered(async ({route, serviceAccountToken, maxUpstreamCalls, upstreamAvailable}, ctx, meter) => {
             if (route.authentication !== 'service-account') throw new Error('Key listing requires a service account');
             const runner: typeof runProcess = (_binary, args, env, input, signal) => runOp(route, meter)(route.opBinary, args, env, input, signal);
-            return listVaultKeys(runner, await environment(route, ctx.signal, serviceAccountToken), route.vaultId, ctx.signal, maxUpstreamCalls);
+            return listVaultKeys(runner, await environment(route, ctx.signal, serviceAccountToken), route.vaultId, ctx.signal, maxUpstreamCalls, upstreamAvailable);
         }),
-        exec: metered(async ({route, serviceAccountToken, argv, keys, cwd, timeoutSeconds, cache: policy, refresh, maxUpstreamCalls}, ctx, meter) => {
+        exec: metered(async ({route, serviceAccountToken, argv, keys, cwd, timeoutSeconds, cache: policy, refresh, maxUpstreamCalls, upstreamAvailable}, ctx, meter) => {
             if (route.authentication !== 'service-account' || route.requireApproval || !route.allowAgentCommands) throw new Error('Agent commands are not enabled for this access profile');
             const env = await environment(route, ctx.signal, serviceAccountToken);
             const {projectId, profile, hostId, vaultId} = route;
             // A value that will be reused must come from 1Password, not from the CLI's own cache.
             const options = policy?.ttlSeconds ? ['--cache=false'] : [];
             const reader = keyCache.open({
-                scope: {projectId, profile, hostId, vaultId, token: serviceAccountToken}, policy, keys: Object.values(keys), refresh, maxUpstreamCalls, signal: ctx.signal,
+                scope: {projectId, profile, hostId, vaultId, token: serviceAccountToken}, policy, keys: Object.values(keys), refresh, maxUpstreamCalls, upstreamAvailable, signal: ctx.signal,
                 fetch: (item, signal) => readKeyItem(runOp(route, meter), route.opBinary, env, vaultId, item, signal, options),
             });
             const command: typeof runCommand = (...args) => {

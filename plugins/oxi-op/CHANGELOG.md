@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.27
+
+- Add one hard limit on the service-account `op` calls of all projects together in 24 hours (`totalDailyUpstreamHardLimit`, 900 by default, `0` disables it) on top of the project limits. Calls are set aside in both limits before the work starts and settled by what `op` really did, so parallel commands cannot pass a limit; warm cache hits and `--fallback-desktop` keep working with every limit used up (#533).
+- Keep the last calls below that limit as an emergency reserve (`totalDailyUpstreamEmergencyReserve`, 100 by default, `0` disables it). Only `exec --use-emergency-reserve` (`useEmergencyReserve: true` in `oxi_op_exec`) can open it, and once ordinary calls are used up the owner must approve a card with the whole command for that one start. The option lifts neither the shared nor the project limit, is refused in automation-originated threads (`reserve-not-in-automation`), cannot be combined with `--fallback-desktop` or a desktop profile, and is marked in the operation history (#533).
+- Name the limit that was in the way: `account-reserve-protected` when only the reserve would cover the work and `account-budget-exceeded` when the shared limit has no room, next to the unchanged `project-budget-exceeded` (#533).
+- Report the shared limit, the reserve, calls in flight and calls left for ordinary and emergency work in `budget24h` of `status` and `diagnose`; `totalState` can now also be `reserve` or `exceeded`. Existing settings, `budget24h` fields and project limits stay as they were. With the new defaults ordinary work of all projects together stops at 800 calls in 24 hours (#533).
+
 ## 0.1.26
 
 - Add explicit manual emergency fallback `--fallback-desktop` (`fallbackDesktop: true` in `oxi_op_exec`) to read keys from the project's agent automation vault through the same project's `default` 1Password Desktop profile with owner approval and Touch ID when the service account is blocked by rate limits or project budget caps — with zero automatic fallback, zero RAM cache reuse, zero service-account quota consumption, server-side rejection in automation-originated threads (`fallback-not-in-automation`), and fail-closed rejection on disallowed profiles or shared vaults (#528).
