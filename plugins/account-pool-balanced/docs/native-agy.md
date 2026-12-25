@@ -648,8 +648,18 @@ gives its slot back between prompts is still the same process and passes the che
 update of Pooler.
 
 Changes of the account reach the next launch in the same way. It can be switched off, and its projects
-and automation can be changed, while sessions run: they go on, and new ones follow the new settings. Only a smaller number of
+and automation can be changed, while sessions run. New sessions follow the new settings at once. Only a smaller number of
 sessions, another exit or proxy, the callers and the removal wait until the account is free.
+
+A running session whose chat the account no longer serves finishes its answer and then ends. This holds for an account
+that is switched off, for a chat whose project was removed, and for an automated run after automation was switched off.
+Pooler asks the launcher to stop with the same `"stopIfIdle": true` as below, and only while BB shows no turn in progress
+and no queued message. If the owner changes the setting back first, the request is withdrawn. The history stays with the
+account; the next message gets `403 native-chat-account-unavailable` until the account serves the chat again.
+
+A launcher that does not send `X-BB-Native-Stop-If-Idle: 1` cannot be asked: its session goes on until somebody
+closes it. `summary.closedChats` in `native.accounts` tells how many chats are still `open` on an account that is closed to
+them, and how many of these are `lasting`, that is, will not end on request.
 
 A refused launch gets one of these answers. The first three carry the time in the
 `X-BB-Native-Opens-At` response header (ISO 8601):

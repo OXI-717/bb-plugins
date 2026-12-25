@@ -327,7 +327,7 @@ export class NativeSessions {
   /** Set by the server. Without it no session is ever asked to make room. */
   turnState:(scope:NativeThreadScope,signal:AbortSignal)=>Promise<NativeTurnState>=async()=>({finished:false,since:0});
   /** An idle session has been asked to stop, for a waiting one or because its chat was moved. Bounded metadata only. */
-  onIdleStopAsked:(entry:{accountId:string;threadId:string;reason:'waiting'|'moved'})=>void=()=>{};
+  onIdleStopAsked:(entry:{accountId:string;threadId:string;reason:'waiting'|'moved'|'closed'})=>void=()=>{};
   /** Has a process that holds no slot between prompts ended? Set by the server; without an answer it counts as running. */
   processStopped:(hostId:string,process:NativeTaskProcess)=>Promise<boolean>=async()=>false;
   /** Set before initialize(). Accounts run without a cap until the owner sets it again. */
@@ -849,9 +849,21 @@ export class NativeSessions {
     return permit.sessionId===sessionId;
   }
   /** A task that has begun goes on when the owner changes the projects, the automation or the switch
-   * of its account: only who called and where it runs are asked again. */
+   * of its account: only who called and where it runs are asked again. It finishes its answer that way; see `closedTo`. */
   private mayGoOn(executor:Executor,caller:NativeCaller,{kind,sessionId}:Pick<Lease,'kind'|'sessionId'>,begun:boolean,reading?:string){
     return begun&&kind==='task'&&reading===undefined?caller.projectId!==null&&executor.callerIds.includes(caller.hostId):this.admits(executor,caller,kind,sessionId,reading);
+  }
+  /** The account no longer serves the chat of this running session: switched off, without its project or without
+   * automation. Judged anew each time, so a change back withdraws the request to stop. */
+  private closedTo(lease:Lease){
+    const executor=this.state.executors.find(e=>e.id===lease.executor.id);
+    return lease.kind==='task'&&lease.state!=='queued'&&executor!==undefined&&!this.allowed(executor,lease.caller);
+  }
+  /** Sessions still open on an account that is closed to them. `lasting`: nobody can ask these to stop. */
+  private closedChats(accountId:string){
+    const open=this.state.leases.filter(l=>l.executor.accountId===accountId&&this.closedTo(l));
+    return open.length?{closedChats:{open:open.length,lasting:open.filter(l=>this.stoppable.get(l.id)===false||
+      l.caller.threadId===undefined||l.caller.projectId===null).length}}:{};
   }
   async available(caller:NativeCaller){return this.serial(()=>this.state.managed&&this.state.executors.some(e=>this.allowed(e,caller)));}
   /** The executor for the next launch of this caller. A chat that has begun stays where its history
@@ -1386,8 +1398,8 @@ export class NativeSessions {
     },()=>now);
     const accounts=view.accounts.map(account=>{
       const row={...account,...this.budgetView(account.accountId)},{accountId}=account;
-      return {...row,summary:nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
-        proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})};
+      return {...row,summary:{...projectId===undefined?this.closedChats(accountId):{},...nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
+        proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
     });
     markReserves(accounts.map(({summary})=>summary),now);
     return {...view,accounts,selectionRevision:this.selectionRevision()};
@@ -1903,8 +1915,9 @@ export class NativeSessions {
     }
     budget?.check();
     // Asked last, right before the lane: the answer must be as fresh as it can be.
-    const idle=input.action==='poll'&&(this.yielding.has(input.leaseId)||this.leaving.has(input.leaseId))&&
-      await this.turnFinished(this.owned(caller,input.leaseId),budget);
+    // A lease that ended meanwhile is refused in the lane, after the admission check.
+    const polled=input.action==='poll'?this.state.leases.find(l=>l.id===input.leaseId&&sameCaller(l.caller,caller)):undefined;
+    const idle=polled!==undefined&&(this.yielding.has(polled.id)||this.mustEnd(polled))&&await this.turnFinished(polled,budget);
     budget?.check();
     return this.serial<NativeReply>(async()=>{
     // Once more inside the lane: the owner can move the chat while the checks above wait.
@@ -2107,8 +2120,10 @@ export class NativeSessions {
     if(!this.canStop(lease))return false;
     const {finished,failed}=await this.askTurn(lease,budget);
     // A chat is often moved because its last turn failed on this account.
-    return finished||(failed===true&&this.leaving.has(lease.id));
+    return finished||(failed===true&&this.mustEnd(lease));
   }
+  /** Shall this session end after its answer, whether or not anybody waits for its slot? */
+  private mustEnd(lease:Lease){return this.leaving.has(lease.id)||this.closedTo(lease);}
   /** Looks for finished chats while others wait. Only chooses; nothing is stopped or released here. */
   private searchIdle(accountId:string){
     const now=this.now();
@@ -2132,14 +2147,14 @@ export class NativeSessions {
   /** Decided inside the lane, after BB confirmed the finished turn once more. The slot is freed only by the
    * launcher's own report of the stop, so a chat that goes on at this very moment loses nothing. */
   private askToStop(lease:Lease,idle:boolean){
-    const mark=this.yielding.get(lease.id),leaving=this.leaving.has(lease.id);
-    if(!mark&&!leaving)return false;
+    const mark=this.yielding.get(lease.id),ends=this.mustEnd(lease);
+    if(!mark&&!ends)return false;
     const others=this.state.leases.filter(l=>l!==lease&&l.executor.accountId===lease.executor.accountId&&this.yielding.get(l.id)?.asked).length;
-    const wanted=leaving?this.canStop(lease):this.canYield(lease)&&this.waitingForRoom(lease.executor.accountId)>others;
+    const wanted=ends?this.canStop(lease):this.canYield(lease)&&this.waitingForRoom(lease.executor.accountId)>others;
     if(!idle||!wanted){this.yielding.delete(lease.id);return false;}
     if(!mark?.asked){
       this.yielding.set(lease.id,{asked:true});
-      try{this.onIdleStopAsked({accountId:lease.executor.accountId,threadId:lease.caller.threadId!,reason:leaving?'moved':'waiting'});}catch{/* Diagnostics cannot alter a lease. */}
+      try{this.onIdleStopAsked({accountId:lease.executor.accountId,threadId:lease.caller.threadId!,reason:this.leaving.has(lease.id)?'moved':ends?'closed':'waiting'});}catch{/* Diagnostics cannot alter a lease. */}
     }
     return true;
   }

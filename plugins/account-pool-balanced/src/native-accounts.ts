@@ -56,6 +56,9 @@ export const nativeAccountSummarySchema = accountSummarySchema.extend({
   /** Hours before the weekly reset when this account, as a reserve, joins the primary ones: its own or the pool's. */
   drainHours: z.number(),
   unavailable: z.array(nativeUnavailableSchema),
+  /** Chats still open here although the account is switched off or closed to them; absent without any. They end after
+   * their answer, except `lasting`: the launcher of these cannot stop on request, so they use the account until closed. */
+  closedChats: z.object({open: z.number().int().positive(), lasting: z.number().int().nonnegative()}).strict().optional(),
 });
 export type NativeAccountSummary = z.infer<typeof nativeAccountSummarySchema>;
 

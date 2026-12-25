@@ -651,6 +651,122 @@ describe('the process that a moved chat leaves behind',()=>{
   });
 });
 
+describe('a chat whose account has been closed to it',()=>{
+  const open=async(headers:Record<string,string>=STOPS)=>{
+    const target=await fixture({names:['one','two']});
+    const asked:unknown[]=[];
+    target.sessions.onIdleStopAsked=entry=>{asked.push(entry);};
+    const leaseId=(await target.launch('thread-1')).leaseId!;
+    const poll=(own=headers)=>target.poll('thread-1',leaseId,own);
+    await poll();
+    return {target,asked,leaseId,poll,enable:(enabled:boolean)=>target.sessions.setEnabled('account-one',enabled),
+      left:async()=>(await target.account('one')).summary!.closedChats};
+  };
+  const projects=(projectId:string)=>({onlySelected:true,rules:[{projectId,role:'inherit' as const}]});
+
+  it.each<[string,(target:Awaited<ReturnType<typeof fixture>>,served:boolean)=>Promise<unknown>]>([
+    ['switched off',(target,served)=>target.sessions.setEnabled('account-one',served)],
+    ['without its project',(target,served)=>target.sessions.setAccountProjects('account-one',projects(served?'project-one':'project-two'))],
+  ])('finishes its answer, stops when idle and is refused until the account serves it again: %s',async(_,serve)=>{
+    const {target,asked,leaseId,poll,left}=await open();
+    target.busy.add('thread-1');
+    await serve(target,false);
+    for(let i=0;i<3;i++){
+      const reply=await poll();
+      expect(reply).toMatchObject({status:200,state:'active'});
+      expect(reply.stopIfIdle).toBeUndefined();
+    }
+    expect(await left()).toEqual({open:1,lasting:0});
+    target.busy.delete('thread-1');
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    expect(asked).toEqual([{accountId:'account-one',threadId:'thread-1',reason:'closed'}]);
+    await target.release('thread-1',leaseId);
+    expect(await left()).toBeUndefined();
+    // Its history is here, so it is not given to the other account.
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',status:403,error:'native-chat-account-unavailable'});
+    expect(await target.header('thread-1')).toMatchObject({refused:{reason:'account-unavailable'}});
+    expect(await target.launch('thread-2')).toMatchObject({executorId:'executor-two',state:'active'});
+    await serve(target,true);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+  });
+
+  it('is an automated run after automation was switched off, and no ordinary chat',async()=>{
+    const target=await fixture({capacity:2});
+    await target.sessions.setAutopilotAllowed('account-one',true,(await target.account('one')).summary!.autopilotAllowed);
+    const run:NativeCaller={...thread('thread-run'),purpose:'autopilot'};
+    const {leaseId}=await target.send(run,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()});
+    const chat=(await target.launch('thread-1')).leaseId!;
+    const poll=()=>target.send(run,{action:'poll',leaseId},STOPS);
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    await target.sessions.setAutopilotAllowed('account-one',false,true);
+    target.busy.add('thread-run');
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    target.busy.delete('thread-run');
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    expect((await target.poll('thread-1',chat,STOPS)).stopIfIdle).toBeUndefined();
+  });
+
+  it('goes on when the account serves it again before it has stopped',async()=>{
+    const {target,asked,poll,enable,left}=await open();
+    await enable(false);
+    expect((await poll()).stopIfIdle).toBe(true);
+    await enable(true);
+    for(let i=0;i<2;i++){
+      const reply=await poll();
+      expect(reply).toMatchObject({status:200,state:'active'});
+      expect(reply.stopIfIdle).toBeUndefined();
+    }
+    expect(await left()).toBeUndefined();
+    await enable(false);
+    expect((await poll()).stopIfIdle).toBe(true);
+    expect(asked).toHaveLength(2);
+    await enable(true);
+    expect(await target.choice('thread-1')).toBe('executor-one');
+  });
+
+  it('goes on with a launcher that cannot stop, and the account says so',async()=>{
+    const {target,leaseId,poll,enable,left}=await open({});
+    expect(await left()).toBeUndefined();
+    await enable(false);
+    const reply=await poll();
+    expect(reply).toMatchObject({status:200,state:'active'});
+    expect(reply.stopIfIdle).toBeUndefined();
+    expect(await left()).toEqual({open:1,lasting:1});
+    // An updated launcher can be asked.
+    expect((await poll(STOPS)).stopIfIdle).toBe(true);
+    expect(await left()).toEqual({open:1,lasting:0});
+    await target.release('thread-1',leaseId);
+    expect(await left()).toBeUndefined();
+  });
+
+  it('lets nobody wait for its slot',async()=>{
+    const {target,leaseId,enable,poll,left}=await open();
+    const waiting=await target.acquire('thread-2');
+    expect(waiting).toMatchObject({state:'queued'});
+    await enable(false);
+    expect(await target.poll('thread-2',waiting.leaseId!)).toMatchObject({status:403});
+    expect(await left()).toEqual({open:1,lasting:0});
+    expect((await poll()).stopIfIdle).toBe(true);
+    await target.release('thread-1',leaseId);
+    expect(await target.poll('thread-2',waiting.leaseId!)).toMatchObject({status:403});
+  });
+
+  it('is asked after a failed turn, but not while BB does not answer, and still after a restart of Pooler',async()=>{
+    const {target,poll,enable}=await open();
+    await enable(false);
+    target.turnState.mockRejectedValueOnce(Error('offline'));
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    target.turnState.mockResolvedValueOnce({finished:false,failed:true,since:0} as never);
+    expect((await poll()).stopIfIdle).toBe(true);
+    await target.restart();
+    // The first poll only makes the session active again.
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+  });
+});
+
 describe('a moved chat whose process was promised ninety seconds',()=>{
   const moved=async()=>{
     const target=await fixture({names:['one','two']});
