@@ -149,7 +149,6 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
   let recovery: Recovery | null = null;
   /** Call after every change of the state: keeps one background check going while it can help, and none otherwise. */
   function followUp() {
-    if (condition !== "active") relay.distrust();
     if (!recoverable()) {
       clearTimeout(recovery?.timer);
       recovery = null;

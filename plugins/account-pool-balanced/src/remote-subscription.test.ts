@@ -544,16 +544,20 @@ describe("a short interruption of the pool", () => {
     expect((await f.status()).state).toBe("active");
   });
 
-  it("does not stop a turn right after a good answer, and never uses a local login instead", async () => {
+  it("does not stop turns or hide Codex for ten minutes after a good answer, and never uses a local login instead", async () => {
     const f = await fixture();
     await f.set();
     const key = await f.handle();
     expect((await f.send(key)).status).toBe(200);
     const signals = f.signals();
     f.external.network.mockImplementation(async () => new Response(null, { status: 503 }));
-    expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+    for (let turn = 0; turn < 2; turn++) {
+      expect(await f.dispatch()).toMatchObject({ action: "proceed" });
+      expect(await f.health()).toMatchObject({ label: "Ready" });
+      expect((await f.send(await f.handle())).status).toBe(503);
+    }
     expect([(await f.status()).state, f.signals()]).toEqual(["active", signals]);
-    expect((await f.send(await f.handle())).status).toBe(503);
+    f.advance(600_000);
     expect(await f.dispatch()).toMatchObject({ action: "reject", message: expect.stringMatching(/недоступен/) });
     expect((await f.status()).state).toBe("unavailable");
   });

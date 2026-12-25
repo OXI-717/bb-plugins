@@ -20,19 +20,22 @@ const HEALTH_BUDGET_MS = 4000;
 const DISPATCH_BUDGET_MS = 8000;
 const DISPATCH_FIRST_PROBE_MS = 5000;
 const DISPATCH_RETRY_DELAY_MS = 300;
-/** How long a good answer outweighs a short interruption when a turn starts. */
-const RECENT_SUCCESS_MS = 60_000;
-/** The pool or the way to it is busy or restarting. Any other failure is an answer. */
+/** How long a good answer lets turns start while the pool is only slow or briefly unreachable. */
+const RECENT_SUCCESS_MS = 10 * 60 * 1000;
+/** The pool or the way to it is busy or restarting: a second try may help at once. */
 const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([499, 502, 503, 504]);
+/** `busy` is not worth a second try, but like `transient` it says nothing about the credential. */
+const probeFailure = (status: number): Probe => TRANSIENT_STATUSES.has(status) ? "transient"
+  : status === 408 || status === 429 || status >= 500 ? "busy" : "refused";
 /** A refusal by this BB itself is final. A timeout or a lost connection is not. */
 const transientError = (error: unknown) => !(error instanceof VpnRequiredError || error instanceof PoolMaintenanceError);
-type Probe = "ready" | "transient" | "refused";
+type Probe = "ready" | "transient" | "busy" | "refused";
 export type ReadyOptions = {
-  /** A turn is about to start: retry once, and let a recent success outweigh a short interruption. */
+  /** A turn is about to start: there is time for a second try. */
   dispatch?: boolean;
   budgetMs?: number;
 };
-/** `tolerated`: no answer now, but this same connection worked a moment ago. */
+/** `tolerated`: no answer now, but this same connection worked recently. The request itself still goes to that pool alone. */
 export type Readiness = "ready" | "tolerated" | "refused";
 type Lease = { scope: string; ctx: Readonly<RelayContext>; expires: number };
 
@@ -78,7 +81,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // Map iteration order is LRU, including when several uses share a timestamp.
   const handles = new Map<string, Lease>();
   const byScope = new Map<string, string>();
-  /** The last good answer, until the first failure after it. */
+  /** The last good answer, until the pool or this BB refuses the connection. An interruption is no refusal. */
   let confirmed: (RelayTarget & { at: number }) | null = null;
   function confirm({ url, token }: RelayTarget) {
     confirmed = { url, token, at: now() };
@@ -169,7 +172,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // owns the response stream once the headers arrive.
   let admitting = 0;
   async function remote(route: RelayRoute, req?: Request, deadline?: AbortSignal, admitted?: () => void) {
-    const failed = (status = 503, transient = false) => ({ response: unavailable(status), transient });
+    const failed = (status = 503, failure: Probe = "refused") => ({ response: unavailable(status), failure });
     const pool = target();
     if (!pool || maintenance.nativeAdmission !== "open") return failed();
     const current = generation;
@@ -206,20 +209,20 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
         void response.body?.cancel().catch(() => {});
         if (current === generation) {
           if (response.status === 401) { invalidate(); rejected?.(); }
-          // Other 4xx replies are about one request, not about the connection.
-          else if (req && (response.ok || response.status === 403 || response.status >= 500)) distrust();
+          // A foreign page or a ban. Other replies are about one request or a passing state.
+          else if (req && (response.ok || response.status === 403)) distrust();
         }
-        return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, TRANSIENT_STATUSES.has(response.status));
+        return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, response.ok ? "refused" : probeFailure(response.status));
       }
       // A probe also reads the catalog before it counts as a success.
       if (req) confirm(pool);
       const outgoing = new Headers({ "content-type": type, "cache-control": "no-store" });
       const state = response.headers.get("x-codex-turn-state");
       if (state) outgoing.set("x-codex-turn-state", state);
-      return { response: new Response(response.body, { status: response.status, headers: outgoing }), transient: false };
+      return { response: new Response(response.body, { status: response.status, headers: outgoing }), failure: null };
     } catch (error) {
-      if (req && current === generation && !req.signal.aborted) distrust();
-      return failed(503, transientError(error));
+      if (current === generation && error instanceof VpnRequiredError) distrust();
+      return failed(503, transientError(error) ? "transient" : "refused");
     }
   }
 
@@ -228,8 +231,8 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
     const current = generation;
     const pool = target();
     const read = async (): Promise<Probe> => {
-      const { response, transient } = await remote("/models", undefined, deadline);
-      if (!response.ok) return transient ? "transient" : "refused";
+      const { response, failure } = await remote("/models", undefined, deadline);
+      if (failure) return failure;
       let body: string | null;
       try { body = await readBounded(response, CATALOG_MAX_BYTES); }
       catch (error) { return transientError(error) ? "transient" : "refused"; }
@@ -242,15 +245,13 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
     // An answer to a replaced credential says nothing about the current one.
     if (current !== generation || !pool) return "refused";
     if (result === "ready") confirm(pool);
-    else distrust();
+    else if (result === "refused" && maintenance.nativeAdmission === "open") distrust();
     return result;
   }
 
   async function check(ctx: RelayContext, { dispatch = false, budgetMs = dispatch ? DISPATCH_BUDGET_MS : HEALTH_BUDGET_MS }: ReadyOptions = {}): Promise<Readiness> {
     if (!permits(ctx)) return "refused";
     const current = generation;
-    // Read before the probe, so that turns starting together share one good answer.
-    const recent = dispatch && confirmed && now() - confirmed.at < RECENT_SUCCESS_MS ? confirmed : null;
     const deadline = AbortSignal.timeout(budgetMs);
     let result = await probe(dispatch ? AbortSignal.timeout(DISPATCH_FIRST_PROBE_MS) : deadline);
     if (dispatch && result === "transient") {
@@ -258,14 +259,14 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (current !== generation) return "refused";
       result = await probe(deadline);
     }
-    if (result !== "transient") return result;
+    if (result === "ready" || result === "refused") return result;
     const pool = target();
-    return recent && current === generation && permits(ctx) && maintenance.nativeAdmission === "open" &&
-      pool?.url === recent.url && pool.token === recent.token ? "tolerated" : "refused";
+    const recent = confirmed && now() - confirmed.at < RECENT_SUCCESS_MS && pool?.url === confirmed.url && pool.token === confirmed.token;
+    return recent && current === generation && permits(ctx) && maintenance.nativeAdmission === "open" ? "tolerated" : "refused";
   }
 
   return {
-    env, check, distrust, invalidate, close,
+    env, check, invalidate, close,
     ready: async (ctx: RelayContext, options?: ReadyOptions) => await check(ctx, options) !== "refused",
     admitting: () => admitting,
     catalogVersion: () => version,

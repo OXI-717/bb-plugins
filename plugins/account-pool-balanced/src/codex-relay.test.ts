@@ -185,13 +185,13 @@ describe("the check before a turn", () => {
     expect(await start(f)).toBe("ready");
     expect(f.send).toHaveBeenCalledTimes(2);
     f.send.mockReset().mockImplementation(failing(status));
-    f.relay.distrust();
+    f.relay.invalidate();
     expect(await start(f)).toBe("refused");
     expect(f.send).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    ["HTTP 401", failing(401)], ["HTTP 403", failing(403)], ["HTTP 429", failing(429)], ["HTTP 500", failing(500)],
+    ["HTTP 401", failing(401)], ["HTTP 403", failing(403)], ["HTTP 404", failing(404)],
     ["an unusable catalog", async () => Response.json({ models: [] })],
     ["the local VPN requirement", async () => { throw new VpnRequiredError("codex"); }],
     ["the local Guard", async () => { throw new GuardRequiredError("codex"); }],
@@ -215,36 +215,44 @@ describe("the check before a turn", () => {
     expect(await start(f)).toBe("refused");
     await f.maintenance.release(owner);
     expect(f.send).not.toHaveBeenCalled();
+    // The pause did not discredit the pool.
+    f.send.mockImplementation(failing(503));
+    expect(await start(f)).toBe("tolerated");
   });
 
-  it("lets a success of the last minute outweigh one interruption", async () => {
+  it("lets a success of the last ten minutes outweigh interruptions", async () => {
     const f = fixture();
     const key = f.issue();
     expect(await f.use(key)).toBe(200);
-    f.advance(59_999);
-    f.send.mockImplementation(failing(503));
-    // Turns that start together share the evidence. The next one needs a new answer.
-    expect(await Promise.all([start(f), start(f)])).toEqual(["tolerated", "tolerated"]);
-    expect(await start(f)).toBe("refused");
-    f.send.mockImplementation(async () => Response.json({}));
-    expect(await f.use(key)).toBe(200);
-    f.advance(60_000);
-    f.send.mockImplementation(failing(503));
-    expect(await start(f)).toBe("refused");
-  });
-
-  it.each(["a failed request", "a replaced credential", "a health check"])("does not rely on a success before %s", async what => {
-    const f = fixture();
-    const key = f.issue();
-    expect(await f.use(key)).toBe(200);
-    f.send.mockImplementation(failing(503));
-    if (what === "a failed request") await f.use(key);
-    else if (what === "a replaced credential") f.relay.invalidate();
-    else {
-      f.send.mockClear();
-      expect(await f.relay.ready(thread)).toBe(false);
-      expect(f.send).toHaveBeenCalledOnce(); // The health budget has no room for a second try.
+    f.advance(599_999);
+    for (const reply of [failing(503), async () => { throw Error("offline"); }]) {
+      f.send.mockImplementation(reply);
+      expect(await f.use(key)).toBe(503);
+      expect(await Promise.all([start(f), f.relay.check(thread)])).toEqual(["tolerated", "tolerated"]);
     }
+    // These need no second try.
+    for (const status of [408, 429, 500]) {
+      f.send.mockClear().mockImplementation(failing(status));
+      expect(await start(f)).toBe("tolerated");
+      expect(f.send).toHaveBeenCalledOnce();
+    }
+    f.advance(1);
+    expect(await start(f)).toBe("refused");
+  });
+
+  it.each(["a ban", "a foreign page", "a local refusal", "a replaced credential"])("does not rely on a success before %s", async what => {
+    const f = fixture();
+    const key = f.issue();
+    expect(await f.use(key)).toBe(200);
+    if (what === "a replaced credential") f.relay.invalidate();
+    else {
+      f.send.mockImplementationOnce(what === "a ban" ? failing(403) : what === "a foreign page" ? async () => new Response("<html/>")
+        : async () => { throw new VpnRequiredError("codex"); });
+      await f.use(key);
+    }
+    f.send.mockClear().mockImplementation(failing(503));
+    expect(await f.relay.ready(thread)).toBe(false);
+    expect(f.send).toHaveBeenCalledOnce(); // The health budget has no room for a second try.
     expect(await start(f)).toBe("refused");
   });
 
@@ -262,7 +270,7 @@ describe("the check before a turn", () => {
     expect([...limits.keys()].sort()).toEqual([5000, 8000]);
     limits.get(5000)!.abort();
     expect(await recovered).toBe("ready");
-    f.relay.distrust();
+    f.relay.invalidate();
     f.send.mockClear().mockImplementation(never);
     const hanging = start(f);
     await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
