@@ -1,6 +1,6 @@
 {
-  "$schema": "https://getbb.app/schemas/marketplace.schema.json",
-  "schemaVersion": 1,
+  "$schema": "https://getbb.app/schemas/marketplace-v2.schema.json",
+  "schemaVersion": 2,
   "name": "oxi-public",
   "displayName": "OXI Public Plugins",
   "description": "Open-source BB plugins maintained by OXI.",
@@ -27,7 +27,9 @@
           "range": "^0.4.171",
           "tagPrefix": "account-pool-balanced/"
         }
-      }
+      },
+      "category": "token-usage-and-limits",
+      "overview": "Use several provider accounts in BB as one pool. New work goes to an account that still has quota, and reserve accounts step in when the main ones reach their limits. One page shows usage and reset times for the providers that report them.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "automation-catalog",
@@ -51,7 +53,9 @@
           "range": "^0.1.35",
           "tagPrefix": "automation-catalog/"
         }
-      }
+      },
+      "category": "tasks-and-workflows",
+      "overview": "See personal and team automations from BB, launchd, systemd and cron in one panel. Failed, missing and stale jobs come first, with their run history and past decisions, so a schedule that quietly stopped does not go unnoticed.\n\nThe catalog starts empty: connect a source as described in the README.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "vpn-guard",
@@ -75,7 +79,9 @@
           "range": "^0.1.51",
           "tagPrefix": "vpn-guard/"
         }
-      }
+      },
+      "category": "security",
+      "overview": "Holds protected agent work on the machines you select while their VPN is down: new messages wait and running threads stop. Starts in observation only, and you can block or unblock by hand at any time. Each machine needs a trusted local service that reports its VPN state. This is not a system-wide kill switch.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-projects",
@@ -102,7 +108,9 @@
       },
       "icon": {
         "url": "./icons/oxi-projects.svg"
-      }
+      },
+      "category": "tasks-and-workflows",
+      "overview": "Keep each project's tasks, repositories and agent sessions together in BB. Open a GitHub, Linear or Jira issue beside the conversation, change its status, and start an agent session from it with the model and environment you choose. Trackers connect per project; every repository keeps its own GitHub account.\n\nRequires the GitHub CLI (`gh`) for GitHub repositories.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "model-connections",
@@ -126,7 +134,9 @@
           "range": "^0.1.10",
           "tagPrefix": "model-connections/"
         }
-      }
+      },
+      "category": "agents-and-providers",
+      "overview": "Choose the connection and model for a BB thread in one searchable list: provider logins on the selected machine next to OXI Account Pool routes. Change the model without interrupting the current answer, or continue with another provider in a new thread. Works without Account Pool too.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "auto-archive",
@@ -150,7 +160,9 @@
           "range": "^0.2.12",
           "tagPrefix": "auto-archive/"
         }
-      }
+      },
+      "category": "thread-management",
+      "overview": "Archives threads that have gone quiet, so the sidebar shows what you still work on. It checks a whole thread tree first and keeps running work, pinned or permanent threads and uncommitted changes. A new installation only previews. Fork of the MIT-licensed [Auto Archive](https://github.com/slogsdon/bb-plugin-auto-archive) by Shane Logsdon.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "federation-pilot",
@@ -175,7 +187,9 @@
           "range": "^0.2.22",
           "tagPrefix": "federation-pilot/"
         }
-      }
+      },
+      "category": "cloud-and-remote",
+      "overview": "Shows threads from other BB servers in your own sidebar, so you can follow and open them in one window. Each thread stays on its server. Every connection has its own permissions: it can only read until you also let agents send messages or stop work. Needs SSH access to the other server from one of your machines.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "pool-maintenance",
@@ -199,7 +213,9 @@
           "range": "^0.1.5",
           "tagPrefix": "pool-maintenance/"
         }
-      }
+      },
+      "category": "utilities",
+      "overview": "Holds new messages in BB while you do maintenance and sends them when you finish. Work that is already running continues. A pause ends by itself after 30 or 60 minutes, so a forgotten one cannot block BB for good. It covers all machines and projects, not only pooled accounts.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-op",
@@ -223,7 +239,9 @@
           "range": "^0.1.30",
           "tagPrefix": "oxi-op/"
         }
-      }
+      },
+      "category": "security",
+      "overview": "Lets agents use passwords and keys from 1Password while the values stay out of the chat. You enter new secrets in a private form and decide for each project what runs without questions and what waits for your approval. Needs a 1Password account and its command-line tool, `op`, on the machine that uses the secrets.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-thread-list",
@@ -247,7 +265,9 @@
           "range": "^0.1.14",
           "tagPrefix": "oxi-thread-list/"
         }
-      }
+      },
+      "category": "thread-management",
+      "overview": "Sorts the sidebar by project and, if you like, by machine inside each project. Child threads stay under their parent. You can mark orchestrator and conductor threads, give them addresses that scripts can use, restart a stuck session or continue a failed one. BB's own list stays available in Settings.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-provider-icons",
@@ -271,7 +291,9 @@
           "range": "^0.1.4",
           "tagPrefix": "oxi-provider-icons/"
         }
-      }
+      },
+      "category": "themes-and-appearance",
+      "overview": "Gives the agent providers of an OXI setup their own icons in the model picker and the usage view, so you can tell similar entries apart. BB's own icons stay as they are. The icons follow the light or dark theme. There is nothing to set up.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-browser",
@@ -298,7 +320,9 @@
           "range": "^0.1.5",
           "tagPrefix": "oxi-browser/"
         }
-      }
+      },
+      "category": "agents-and-providers",
+      "overview": "Lets agents work in a browser where you are already signed in. You choose the browser profile for each project or thread; without one, agents get no browser tools. Agents get no tools for saved passwords or payment cards. Needs [BrowserOS](https://github.com/browseros-ai/BrowserOS) running on one of your BB machines.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     }
   ]
 }

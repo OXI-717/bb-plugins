@@ -157,3 +157,9 @@ test('rejects a second appeal in a card', () => {
   rejects('plugins/demo/PLUGIN_OVERVIEW.md', `# Demo\n\n${appeal}\n${appeal}`, /once, found 2/);
   rejects('plugins/demo/PLUGIN_OVERVIEW.md', `# Demo\n\nPlease star us!\n\n${appeal}`, /once, found 2/);
 });
+test('allows one star line per overview in marketplace.json and rejects appeals elsewhere', () => {
+  const catalog = (plugins, extra = {}) => JSON.stringify({ schemaVersion: 2, name: 'oxi-public', ...extra, plugins });
+  accepts({ 'marketplace.json': catalog([{ id: 'demo', description: 'Demo plugin.', overview: `Text.\n\n${appeal}` }]) });
+  rejects('marketplace.json', catalog([{ id: 'demo', description: 'Demo plugin.', overview: `${appeal}\n${appeal}` }]), /once, found 2/);
+  rejects('marketplace.json', catalog([{ id: 'demo', description: 'Please star this project.', overview: `Text.\n\n${appeal}` }]), /only overview cards in marketplace\.json/);
+});
