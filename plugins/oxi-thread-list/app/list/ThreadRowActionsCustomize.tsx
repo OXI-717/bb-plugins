@@ -28,6 +28,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { THREAD_ROW_ACTION_LIMIT } from "../../shared/preferences.js";
 import { arrayMove } from "../model/array-move.js";
+import { useCopy } from "../copy.js";
 import { actionName } from "../rows/actionNames.js";
 import { threadRowActionsAtom } from "../preferences/atoms.js";
 import { useSidebarReorderDnd } from "@/components/ui/use-sidebar-reorder-dnd";
@@ -232,6 +233,7 @@ function RowActionSlotPicker({
   reorderDisabled: boolean;
   onChange: (value: RowActionSlot) => boolean;
 }) {
+  const t = useCopy();
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const focusHandedOff = useRef(false);
@@ -243,7 +245,7 @@ function RowActionSlotPicker({
     value === null
       ? undefined
       : registrations.find((candidate) => candidate.key === value);
-  const label = `Row action ${index + 1}: ${value === null ? "Empty" : (registration ? actionName(registration) : value)}`;
+  const label = `Row action ${index + 1}: ${value === null ? "Empty" : (registration ? actionName(registration, t) : value)}`;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -299,7 +301,7 @@ function RowActionSlotPicker({
           <RowActionOption
             key={candidate.key}
             icon={candidate.icon}
-            label={actionName(candidate)}
+            label={actionName(candidate, t)}
             selected={value === candidate.key}
             onSelect={() => {
               focusHandedOff.current = onChange(candidate.key);

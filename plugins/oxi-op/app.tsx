@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import { definePluginApp, useRpc, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import type {CardTexts} from './card-copy.js';
 import {copy} from './copy.js';
-import {readUiLanguage,saveUiLanguage,type UiLanguage} from './ui-language.js';
+import {readUiLanguage,saveUiLanguage,subscribeUiLanguage,type UiLanguage} from './ui-language.js';
 import type {Plan} from './intake.js';
 import type {deliveryContract} from './server.js';
 export function queueSubmission(queue:{current:Promise<void>},send:()=>Promise<void>) {
@@ -22,7 +22,7 @@ function inLanguage<T extends {en?: CardTexts}>(payload: T, language: UiLanguage
     return {...payload, title, purpose, label, vaultLabel, projectName, threadName, hostLabel, secrets};
 }
 export function CredentialForm({interaction,submit,cancel,reportDelivery,reportSubmission}: PluginPendingInteractionProps & {reportDelivery?:(visible:boolean)=>void;reportSubmission?:(phase:'submit-started'|'submit-failed')=>void}) {
-            const [language,setLanguage]=useState(readUiLanguage);
+            const language=useSyncExternalStore(subscribeUiLanguage,readUiLanguage,readUiLanguage);
             const t=copy[language];
             const [password, setPassword] = useState('');
             const [values,setValues]=useState<string[]>([]);
@@ -90,7 +90,7 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
    <div style={{display: 'flex', gap: 12, alignItems: 'flex-start', justifyContent: 'space-between'}}>
      <strong style={{minWidth: 0}}>{fields ? t.save+' '+payload.category : storing ? t.savePassword : t.allowSecret}: {payload.title}</strong>
      <div role="group" aria-label={t.language} style={{display: 'flex', gap: 4, flexShrink: 0}}>
-       {(['ru','en'] as const).map(l=><button key={l} type="button" className="oxi-op-language" aria-pressed={language===l} onClick={()=>{setLanguage(l);saveUiLanguage(l);}}>{l.toUpperCase()}</button>)}
+       {(['ru','en'] as const).map(l=><button key={l} type="button" className="oxi-op-language" aria-pressed={language===l} onClick={()=>saveUiLanguage(l)}>{l.toUpperCase()}</button>)}
      </div>
    </div>
    <span>{t.sessionProject}: {payload.projectName}</span>

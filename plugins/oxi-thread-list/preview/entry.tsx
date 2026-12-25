@@ -45,6 +45,7 @@ host.__bbPluginRuntime.pluginSdkApp.experimental_Icon = ({ name, ...props }: { n
     Play: "M7 4l13 8-13 8z", Server: "M3 4h18v7H3zM3 13h18v7H3z",
     Laptop: "M4 4h16v13H4zM2 20h20", MoreHorizontal: "M4 12h1m6 0h1m6 0h1",
     MessageSquarePlus: "M4 4h16v13H9l-5 4zM8 10h8m-4-4v8", Check: "M4 12l5 5L20 6",
+    Globe: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z",
     Refresh: "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4",
   };
   return createElement("svg", { ...props, "data-icon-root": "", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },

@@ -24,6 +24,13 @@ three choices: inherit the global setting, group by machine, or show no machine
 groups. Other projects keep their own choices. These settings are shared between
 clients of the same BB server, like the original list preferences.
 
+The texts this plugin adds, such as thread roles, machine groups, **Restart session** and
+**Check executor admission**, are available in Russian and English. They follow the
+browser language: Russian for a Russian browser, English for any other. **Language** in a
+sidebar header menu changes it. The choice is kept in this browser, applies at once and is
+shared with the other OXI plugins that have both languages. The names that come with BB's
+own list stay English, and messages sent to an agent do not depend on the language.
+
 Only root branches are assigned to a machine group. A child on another host stays
 under its parent, with its own existing machine icon. Roots with no host appear
 under **No machine**. Host identity comes from the sidebar feed, never a folder
@@ -323,7 +330,9 @@ checks the dialog in Chromium, saves both screenshots, and tests for pixels
 showing through the panel. Use `--chromium <executable>` for an existing browser.
 `preview/check-restart.py <output-directory>` does the same for the restart
 confirmation in light, dark and phone widths, and checks that recovery starts
-unchecked.
+unchecked. `preview/check-language.py <output-directory>` opens the list, the role
+menu and the restart confirmation in Russian and English, and checks that a change of
+the language reaches another open tab.
 
 ### Failure isolation
 

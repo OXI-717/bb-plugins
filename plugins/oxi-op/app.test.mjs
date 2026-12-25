@@ -10,7 +10,7 @@ Object.defineProperty(dom.window.navigator, 'language', {get: () => browserLangu
 for (const name of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'Node', 'MutationObserver'])
   Object.defineProperty(globalThis, name, {configurable: true, writable: true, value: name === 'window' ? dom.window : dom.window[name]});
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-const {cleanup, fireEvent, render, waitFor} = await import('@testing-library/react');
+const {act, cleanup, fireEvent, render, waitFor} = await import('@testing-library/react');
 const {CredentialForm} = await import('./dist/test/app.js');
 const {copy} = await import('./dist/test/copy.js');
 
@@ -29,7 +29,7 @@ const open = (payload, submit = async () => {}, cancel = () => {}) => render(Rea
 const shown = view => ({lang: view.container.querySelector('form').lang,
   pressed: ['RU', 'EN'].filter(name => view.getByRole('button', {name}).getAttribute('aria-pressed') === 'true')});
 const russian = {lang: 'ru', pressed: ['RU']}, english = {lang: 'en', pressed: ['EN']};
-afterEach(() => { cleanup(); localStorage.clear(); browserLanguage = 'en-US'; globalThis.localStorage = dom.window.localStorage; });
+afterEach(() => { cleanup(); localStorage.clear(); browserLanguage = 'en-US'; globalThis.localStorage = dom.window.localStorage; delete globalThis.oxiUnsavedUiLanguage; });
 
 test('the window follows the browser language and saves nothing by itself', () => {
   for (const [language, expected] of [['ru-RU', russian], ['en-US', english], ['de-DE', english]]) {
@@ -52,6 +52,15 @@ test('a choice made here or in another OXI plugin wins over the browser', () => 
   localStorage.clear();
   localStorage.setItem('vpn-guard-language', 'en');
   assert.deepEqual(shown(open(payloads.approve)), english);
+});
+
+test('an open window follows a choice made in another plugin and keeps typed values', () => {
+  const view = open(payloads.store);
+  fireEvent.change(view.container.querySelector('input'), {target: {value: 'synthetic'}});
+  localStorage.setItem('oxi-ui-language', 'ru');
+  act(() => { dom.window.dispatchEvent(new dom.window.Event('oxi-ui-language')); });
+  assert.deepEqual(shown(view), russian);
+  assert.equal(view.container.querySelector('input').value, 'synthetic');
 });
 
 test('the window opens and switches without browser storage', () => {
