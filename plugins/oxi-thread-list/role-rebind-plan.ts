@@ -55,7 +55,8 @@ export interface RebindPlan {
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
-const MAX_STATE_FILES = 200;
+/** Files and folders together. */
+const MAX_STATE_ENTRIES = 200;
 const MAX_STATE_DEPTH = 3;
 const STATE_NAME = /STATE|STORAGE|JOURNAL/i;
 const SECRET_NAME = /TOKEN|SECRET|PASSW|CREDENTIAL|GRANT|KEY|AUTH|(^|\/)\.env/i;
@@ -111,9 +112,14 @@ async function scanState(
   providerId: string | null,
 ): Promise<StateScan> {
   const scan: StateScan = { hits: [], complete: true };
-  let files = 0;
+  let entries = 0;
   let bytes = 0;
   const visit = async (variable: string, root: string, path: string, depth: number): Promise<void> => {
+    entries += 1;
+    if (entries > MAX_STATE_ENTRIES || SECRET_NAME.test(`/${basename(path)}`)) {
+      scan.complete = false;
+      return;
+    }
     try {
       const info = await lstat(path);
       if (info.isDirectory()) {
@@ -122,17 +128,13 @@ async function scanState(
           return;
         }
         for (const name of (await readdir(path)).sort()) {
+          if (entries > MAX_STATE_ENTRIES) break;
           await visit(variable, root, join(path, name), depth + 1);
         }
         return;
       }
-      files += 1;
       bytes += info.size;
-      const text =
-        info.isFile() && !SECRET_NAME.test(`/${basename(path)}`) &&
-        files <= MAX_STATE_FILES && bytes <= MAX_STATE_BYTES
-          ? await readSmallFile(path)
-          : null;
+      const text = info.isFile() && bytes <= MAX_STATE_BYTES ? await readSmallFile(path) : null;
       if (text === null) {
         scan.complete = false;
       } else if (occurrences(text, threadId) > 0) {

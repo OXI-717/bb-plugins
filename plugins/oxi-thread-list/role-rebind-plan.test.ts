@@ -196,6 +196,15 @@ describe("role rebind", () => {
       link: (folder) => symlinkSync(outside, join(folder, "state.json")),
       pipe: (folder) => { execFileSync("mkfifo", [join(folder, "state.json")]); },
       secret: (folder) => writeFileSync(join(folder, "api-token.json"), OLD),
+      secret_folder: (folder) => {
+        mkdirSync(join(folder, ".secrets"));
+        writeFileSync(join(folder, ".secrets", "state.json"), OLD);
+      },
+      crowded: (folder) => {
+        // The id is past the entry limit, behind folders that hold no files.
+        for (let n = 0; n < 250; n++) mkdirSync(join(folder, `d${n}`));
+        writeFileSync(join(folder, "state.json"), OLD);
+      },
       large: (folder) => writeFileSync(join(folder, "state.json"), OLD + "x".repeat(2 * 1024 * 1024)),
     };
     const automations = Object.entries(cases).map(([name, prepare]) => {
@@ -207,7 +216,7 @@ describe("role rebind", () => {
     automations.push(script("auto_missing", { env: { THREAD: OLD, STATE_DIR: join(dir, "absent") } }));
     automations.push(script("auto_secret_name", { env: { THREAD: OLD, STATE_TOKEN_FILE: outside } }));
     const { body } = await (await setup({ automations })).plan();
-    expect(body.copies).toHaveLength(6);
+    expect(body.copies).toHaveLength(8);
     for (const copy of body.copies) expect(copy.stateCheck).toBe("not-checked");
     expect(body.warnings).toEqual([]);
   });
