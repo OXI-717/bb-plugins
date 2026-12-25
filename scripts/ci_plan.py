@@ -17,7 +17,7 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
 # OP's native task integration fixture loads these Pooler modules directly.
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
                    'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
-                   'native-admission', 'progressive-cap'}
+                   'native-admission', 'native-settings', 'balancer', 'account-policy', 'weekly-budget', 'progressive-cap'}
 
 
 POOL = 'plugins/account-pool-balanced/'
@@ -37,14 +37,14 @@ UI_SMOKE_WORKFLOWS = {'.github/workflows/ci-extended.yml'}
 GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
             'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts',
             'remote-evidence.ts', 'passive-state.ts', 'vpn-evidence.ts', 'ui-language.ts'}
-POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'src/account-policy.ts', 'src/balancer.ts',
+POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'narrow-header.ts', 'src/account-policy.ts', 'src/balancer.ts',
            'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
            'src/native-management-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
            'src/agy-wire.ts', 'src/progressive-cap.ts'}
-CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
+CATALOG_UI = {'copy.ts', 'use-copy.ts', 'ui-language.ts', 'src/catalog-types.ts', 'src/audit-types.ts'}
 
 
 def smoke_plugins(paths, version_paths=()):

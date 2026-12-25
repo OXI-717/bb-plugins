@@ -4,6 +4,7 @@ import { z } from "zod";
 import { login, item, scope, type Project } from "./contract";
 import { readApi } from "./upstream-read";
 import { resolveGhPath, invalidateGhPath } from "../sources/github";
+import {copy} from "../copy";
 import {cliFailureKind,GithubCliError,isRetryableGithubRead} from './cli-failure';
 import {setTimeout as delay} from 'node:timers/promises';
 type RunnerOptions={retryRead?:boolean};
@@ -44,7 +45,7 @@ export async function readRepositoryPages(
   let raw='';
   for(let attempt=0;;attempt++){
    const remaining=deadline-Date.now();
-   if(remaining<=0)throw new GithubCliError('timeout',null,'полная загрузка списка');
+   if(remaining<=0)throw new GithubCliError('timeout',null,copy.ru.server.stageWholeList);
    try{
     raw=await gh(['api',`repos/${repo}/issues?state=${state}&per_page=100&page=${page}`],Math.min(20_000,remaining),{retryRead:false});
     break;
@@ -52,12 +53,12 @@ export async function readRepositoryPages(
     if(attempt===0&&error instanceof GithubCliError&&['timeout','network'].includes(error.kind)&&deadline-Date.now()>500){
      await delay(250);continue;
     }
-    if(error instanceof GithubCliError)throw new GithubCliError(error.kind,error,`страница ${page} списка задач`);
+    if(error instanceof GithubCliError)throw new GithubCliError(error.kind,error,copy.ru.server.stagePage(String(page)));
     throw error;
    }
   }
   bytes+=Buffer.byteLength(raw,'utf8');
-  if(bytes>64*1024*1024)throw new GithubCliError('response_too_large',null,'список задач');
+  if(bytes>64*1024*1024)throw new GithubCliError('response_too_large',null,copy.ru.server.stageList);
   const items=z.array(repositoryItemSchema).max(100).parse(JSON.parse(raw));
   const count = numbers.size;
   for (const item of items) {
@@ -76,14 +77,14 @@ export const makeRunner =
   (signal?: AbortSignal): Runner =>
   async (args, env, timeout = 30_000,options={}) => {
     const deadline=Date.now()+timeout;
-    const stage=args[0]==='auth'?'получение авторизации':args[0]==='api'?'запрос API':'команда GitHub';
+    const stage=args[0]==='auth'?copy.ru.server.stageAuth:args[0]==='api'?copy.ru.server.stageApi:copy.ru.server.stageCommand;
     for (let attempt = 0; attempt < 2; attempt++) {
       if(signal?.aborted)throw new GithubCliError('cancelled',null,stage);
       let binary: string;
       try {
         binary = await resolveGhPath();
       } catch {
-        throw Error("GitHub CLI не найден на хосте BB. Установите gh или задайте абсолютный GH_PATH для процесса BB.");
+        throw Error(copy.ru.server.cliMissing);
       }
       const remaining=deadline-Date.now();
       if(remaining<=0)throw new GithubCliError('timeout',null,stage);
@@ -115,7 +116,7 @@ export const makeRunner =
         throw new GithubCliError(kind,error,stage);
       }
     }
-    throw Error("GitHub CLI недоступен после повторного поиска.");
+    throw Error(copy.ru.server.cliGone);
   };
 export const run = makeRunner();
 export function cleanEnv(): NodeJS.ProcessEnv {
@@ -155,7 +156,7 @@ export async function accountClient(account: string, runner = run) {
       env,
     )
   ).trim();
-  if (!token) throw Error(`Аккаунт ${account}: нет сохранённого токена`);
+  if (!token) throw Error(copy.ru.server.noToken(account));
   // Tokens remain inside this request's subprocess environment; never persist or return them.
   return (args: string[], timeout?: number,options?:RunnerOptions) =>
     runner(args, { ...env, GH_TOKEN: token }, timeout,options);
@@ -169,7 +170,7 @@ export function selectedRepositories(
       (repo) => !project.repositories.some((r) => r.repo === repo),
     )
   )
-    throw Error("Репозиторий не относится к выбранному проекту");
+    throw Error(copy.ru.server.repositoryForeign);
   return project.repositories.filter(
     (r) =>
       (!input.repos.length || input.repos.includes(r.repo)) &&
@@ -220,7 +221,7 @@ export async function listProject(
               error: {
                 ...r,
                 message:
-                  error instanceof Error ? error.message : "Ошибка GitHub",
+                  error instanceof Error ? error.message : copy.ru.server.githubFailed,
               },
             };
           }
@@ -243,7 +244,7 @@ export async function readItem(
   runner = run,
 ) {
   const r = project.repositories.find((r) => r.repo === input.repo);
-  if (!r) throw Error("Репозиторий не относится к выбранному проекту");
+  if (!r) throw Error(copy.ru.server.repositoryForeign);
   const api = readApi(await accountClient(r.account, runner));
   return input.kind === "pr"
     ? (await api.getPull(input)).pull

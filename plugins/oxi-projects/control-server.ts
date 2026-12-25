@@ -1,5 +1,6 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 import {controlContract,type Reading,type Target,type Snapshot} from './control-contract.js';
+import {copy} from './copy.js';
 import {memoryContract} from './memory-contract.js';
 
 export function setupControl(bb:BbPluginApi, assertProject:(id:string)=>Promise<unknown>,
@@ -13,7 +14,7 @@ export function setupControl(bb:BbPluginApi, assertProject:(id:string)=>Promise<
     await requireMemory();
     const state=await bb.sdk.plugins.callRpc({pluginId:'oxi-memory',method:'memoryInspect',input:{projectId},outputSchema:memoryContract.memoryInspect.output});
     if(state.projectId!==projectId || state.status!=='linked'||state.access!=='available'||!state.read) throw Error('Память недоступна');
-    return {state:'ok',summary:'Привязка и доступ подтверждены',revision:state.mappingRevision};
+    return {state:'ok',summary:copy.ru.server.memoryConfirmed,revision:state.mappingRevision};
   }
   async function refresh(t:Target){
     let result:Snapshot;

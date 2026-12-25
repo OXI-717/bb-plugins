@@ -1,6 +1,7 @@
 import { integrationSchema } from "./project-integrations";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { copy } from "../copy";
 import { pullSchema, commentSchema } from "./upstream-schemas";
 export const repoName = z.string().regex(/^[\w.-]+\/[\w.-]+$/);
 export const login = z.string().regex(/^[\w-]+$/);
@@ -20,7 +21,7 @@ export const project = z
         (p.integrations?.length ?? 0) &&
       new Set(p.repositories.map((r) => r.repo.toLowerCase())).size ===
         p.repositories.length,
-    "Репозитории проекта не должны повторяться",
+    copy.ru.server.repositoriesRepeat,
   );
 export type Project = z.infer<typeof project>;
 export const item = z.object({

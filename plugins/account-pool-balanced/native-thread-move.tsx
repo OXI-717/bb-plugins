@@ -51,13 +51,13 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
     } catch (cause) { setError(moveError(cause)); }
     finally { setPending(false); }
   };
-  return <section aria-label="Перенос чата" className="min-w-0 space-y-2 text-sm">
-    <p>Перенести чат на другой аккаунт</p>
-    <div className="max-h-[35dvh] space-y-1 overflow-y-auto" role="group" aria-label="Другие аккаунты">
-      {others.map(account => <button type="button" key={account.accountId} disabled={pending || account.blocked !== undefined} aria-pressed={account === target}
+  return <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2 text-sm">
+    <p>Аккаунт треда</p>
+    <div className="max-h-[35dvh] space-y-1 overflow-y-auto" role="group" aria-label="Аккаунты треда">
+      {accounts.map(account => <button type="button" key={account.accountId} disabled={pending || account.blocked !== undefined} aria-pressed={account.accountId === (target?.accountId ?? currentAccountId)}
         className="min-h-11 w-full break-words rounded-md border p-3 text-left text-sm disabled:opacity-50 aria-pressed:bg-accent aria-pressed:font-medium"
         onClick={() => { setTargetId(account.accountId); setError(null); }}>
-        {account.label ?? NATIVE_NAME} · {account.role === "reserve" ? "резервный" : "основной"} · {admissionText(account.admission)}
+        {account.label ?? NATIVE_NAME} · {admissionText(account.admission)}
       </button>)}
     </div>
     {reasons.map(reason => <p key={reason} className="text-muted-foreground">{BLOCKED[reason]}</p>)}

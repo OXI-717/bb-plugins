@@ -17,7 +17,8 @@ import {
 } from "../rows/SidebarRowControls.js";
 import { SIDEBAR_CONTROL_BUTTON_CLASS } from "@/components/ui/sidebar-row-classes";
 import { ThreadListVisibilityMenuItems } from "./ThreadListVisibility.js";
-import { SidebarHeaderMenuContents } from "./SidebarViewItems.js";
+import { SidebarHeaderMenuContents, type SidebarViewPage } from "./SidebarViewItems.js";
+import { useCopy } from "../copy.js";
 
 export interface HeaderCreationActions {
   onNewSection?: (anchorSectionId?: SidebarSectionId) => void;
@@ -48,7 +49,8 @@ export function SidebarHeaderControls({
 }) {
   const creation = useContext(HeaderCreationContext);
   const compact = useIsCompactViewport();
-  const [page, setPage] = useState<"organize" | "sort" | "filter" | null>(null);
+  const t = useCopy();
+  const [page, setPage] = useState<SidebarViewPage | null>(null);
   const changeOpen = (next: boolean) => {
     if (!next) setPage(null);
     onOpenChange?.(next);
@@ -94,7 +96,9 @@ export function SidebarHeaderControls({
                 ? "Sort by"
                 : page === "filter"
                   ? "Filter"
-                  : `${label} actions`
+                  : page === "language"
+                    ? t.language
+                    : `${label} actions`
           }
         >
           <SidebarHeaderMenuContents

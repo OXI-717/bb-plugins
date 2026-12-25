@@ -71,7 +71,7 @@ def main():
         browser = runtime.chromium.launch(executable_path=args.chromium)
         colors = {}
         for theme in ("light", "dark"):
-            page = browser.new_page(viewport={"width": 880, "height": 520}, color_scheme=theme)
+            page = browser.new_page(viewport={"width": 880, "height": 520}, color_scheme=theme, locale="ru-RU")
             colors[theme] = inspect(page, f"http://127.0.0.1:{server.server_port}", theme, args.output)
             page.close()
         browser.close()

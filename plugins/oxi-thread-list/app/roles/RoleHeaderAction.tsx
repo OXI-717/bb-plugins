@@ -13,11 +13,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { threadListRpcContract } from "../../server.js";
 import {
-  THREAD_ROLE_LABELS,
   THREAD_ROLES,
   type AssignedThreadRole,
   type ThreadRole,
 } from "../../shared/thread-roles.js";
+import { useCopy } from "../copy.js";
 import {
   CONDUCTOR_GLYPH_PATH,
   NO_ROLE_GLYPH_PATH,
@@ -37,12 +37,6 @@ import {
   rolePromptStore,
   sendRolePrompt,
 } from "./rolePrompt.js";
-
-export const ROLE_HEADER_TITLE = "Роль треда";
-export const CONDUCTOR_LABEL = THREAD_ROLE_LABELS.conductor;
-export const ORCHESTRATOR_LABEL = THREAD_ROLE_LABELS.orchestrator;
-export const SEND_ROLE_PROMPT_LABEL = "Отправить промпт роли";
-
 
 const glyphPaths: Record<ThreadRole, string> = {
   none: NO_ROLE_GLYPH_PATH,
@@ -88,11 +82,6 @@ function Chevron() {
   );
 }
 
-const assignAndSendLabels: Record<AssignedThreadRole, string> = {
-  orchestrator: "Назначить Оркестратором и отправить промпт",
-  conductor: "Назначить Дирижёром и отправить промпт",
-};
-
 /**
  * The open thread's role, in the header. Choosing a role only saves the mark;
  * a role's starting prompt goes into the thread only from its own menu item.
@@ -106,6 +95,7 @@ export function RoleHeaderMenu({
   isCompactViewport: boolean;
 }) {
   useRolesSync();
+  const t = useCopy().roles;
   const rpc = useRpc<typeof threadListRpcContract>();
   const sdk = useSdk();
   const role = useThreadRole(threadId);
@@ -116,14 +106,14 @@ export function RoleHeaderMenu({
   // Any unconfirmed role write for this thread, from this menu or elsewhere.
   const saving = useAtomValue(roleSavePendingAtom(threadId), { store: rolesStore });
   const [error, setError] = useState(false);
-  const label = THREAD_ROLE_LABELS[role];
+  const label = t.names[role];
   const title = error
-    ? "Не удалось сохранить роль треда. Повторите попытку."
+    ? t.saveFailed
     : !ready
-      ? "Загружаем роль треда…"
+      ? t.loading
       : role === "none"
-        ? "Роль треда: Обычная. Нажмите, чтобы выбрать роль."
-        : `Роль треда: ${label}. Нажмите, чтобы изменить роль или отправить её промпт.`;
+        ? t.chooseHint
+        : t.changeHint(label);
 
   const choose = async (next: ThreadRole) => {
     // A role prompt in flight may still assign or prompt the current role;
@@ -152,7 +142,7 @@ export function RoleHeaderMenu({
       <DropdownMenu>
         <DropdownMenuTrigger
           className="session-tree-role-toggle"
-          aria-label={`${ROLE_HEADER_TITLE}: ${label}`}
+          aria-label={`${t.title}: ${label}`}
           aria-busy={saving || sending || undefined}
           data-thread-role={role}
           data-conductor={role === "conductor" ? "true" : "false"}
@@ -162,16 +152,16 @@ export function RoleHeaderMenu({
           disabled={!ready}
         >
           <RoleGlyph role={role} />
-          {isCompactViewport ? null : <span>{role === "none" ? "Роль" : label}</span>}
+          {isCompactViewport ? null : <span>{role === "none" ? t.button : label}</span>}
           {error ? <span aria-hidden="true">⚠</span> : null}
           {isCompactViewport ? null : <Chevron />}
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"
-          mobileTitle={ROLE_HEADER_TITLE}
+          mobileTitle={t.title}
           className="session-tree-role-menu"
         >
-          <DropdownMenuLabel>{ROLE_HEADER_TITLE}</DropdownMenuLabel>
+          <DropdownMenuLabel>{t.title}</DropdownMenuLabel>
           {THREAD_ROLES.map((option) => (
             <DropdownMenuItem
               key={option}
@@ -183,7 +173,7 @@ export function RoleHeaderMenu({
               onSelect={() => void choose(option)}
             >
               <RoleGlyph role={option} />
-              <span>{THREAD_ROLE_LABELS[option]}</span>
+              <span>{t.names[option]}</span>
               <span aria-hidden="true" className="session-tree-role-check">
                 {option === role ? "✓" : ""}
               </span>
@@ -198,7 +188,7 @@ export function RoleHeaderMenu({
                 disabled={sending || saving}
                 onSelect={() => void sendPrompt(target)}
               >
-                <span>{assignAndSendLabels[target]}</span>
+                <span>{t.assignAndSend[target]}</span>
               </DropdownMenuItem>
             ))
           ) : (
@@ -210,13 +200,13 @@ export function RoleHeaderMenu({
               <span className="flex flex-col">
                 <span>
                   {sending
-                    ? "Отправляем промпт…"
+                    ? t.sending
                     : saving
-                      ? "Сохраняем роль…"
-                      : SEND_ROLE_PROMPT_LABEL}
+                      ? t.saving
+                      : t.send}
                 </span>
                 <span className="session-tree-role-detail">
-                  Начнёт новый ход с промптом роли «{label}»
+                  {t.sendDetail(label)}
                 </span>
               </span>
             </DropdownMenuItem>
@@ -230,7 +220,7 @@ export function RoleHeaderMenu({
 // The id stays "conductor" so hosts that remember header actions keep it.
 export const roleHeaderAction = {
   id: "conductor",
-  // BB prints the title on the plugin page. The button has its own Russian name.
+  // BB prints the title on the plugin page. The button has its own name in both languages.
   title: "Thread role",
   component: ({
     threadId,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+Thread roles, machine groups and marks, **Continue**, **Restart session** and **Check executor admission** are available in Russian and English, with their dialogs and messages. They follow the browser language: Russian for a Russian browser and English for any other. **Language** in a sidebar header menu changes it. The choice applies at once and is shared with the other OXI plugins and open tabs (#605).
+
+The names that come with BB's own list stay English, and messages sent to an agent do not depend on the language. A machine group without a name is now always last. Role storage, commands and RPC methods are unchanged.
+
 ## 0.1.13
 
 The plugin page has a short overview and English action names. The names in the interface are unchanged. **Restart session** has a reload icon instead of a lightning bolt. The command summary mentions role addresses, and the recommended stack moved to the README.

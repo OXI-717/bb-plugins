@@ -1,5 +1,6 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 
+import {copy} from './copy';
 import {machineHostSchema} from './machine-marks-contract';
 
 const ROSTER_TIMEOUT_MS=5000;
@@ -57,7 +58,7 @@ export async function readMachineRoster(bb:BbPluginApi){
   const loopPauseMs=pause.measure();const {category,code}=classifyRosterFailure(error,signal);
   bb.log.warn(`Machine roster read failed: category=${category}${code?` code=${code}`:''} durationMs=${Math.round(performance.now()-startedAt)} loopPauseMs=${loopPauseMs}`);
   // No `cause`: BB logs the whole chain, which would publish the upstream response.
-  throw Error(`Не удалось получить список машин (${category}). Повторите загрузку.`);
+  throw Error(copy.ru.server.rosterFailed(category));
  }finally{
   pause.stop();
   signal.removeEventListener('abort',onAbort!);

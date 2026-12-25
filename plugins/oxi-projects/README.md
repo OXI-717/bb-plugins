@@ -16,9 +16,31 @@ GitHub repositories. GitHub, Linear and Jira can be used independently.
 bb plugin install "git:https://github.com/OXI-717/bb-plugins.git@semver:oxi-projects/:^0.2" --yes
 ```
 
-Or add this repository's `marketplace.json` to BB and install **BB Projects**.
+Or install it from this repository's marketplace:
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+```
+
 The stable plugin ID is `oxi-projects`; it owns existing settings and task links.
 The package is distributed through Git, rather than published to npm.
+
+### Works well with
+
+None of these is required. Each installs the same way, for example
+`bb plugin install oxi-thread-list@oxi-public`.
+
+- [OXI Session Tree](../oxi-thread-list/README.md) groups project threads by
+  machine and shows the same machine marks in the thread list.
+- [OXI 1Password](../oxi-op/README.md) keeps project credentials out of prompts
+  and Git files.
+- [OXI VPN Guard](../vpn-guard/README.md) pauses protected agent turns when a
+  host loses its VPN.
+- [OXI Federation](../federation-pilot/README.md) and
+  [OXI Automation Catalog](../automation-catalog/README.md) connect other BB
+  servers and schedules on several hosts.
+- [OXI Auto-Archive](../auto-archive/README.md) archives quiet threads.
 
 ## Connect a project
 
@@ -42,6 +64,7 @@ private storage are not imported; configure a new connection through this form.
 
 ## Tasks and sessions
 
+The board shows the tasks of one project or of all projects as a list or Kanban.
 Selecting a task shows its details near the selection. Loading/errors stay in
 that detail area. **Prepare thread** stores a draft without starting an agent;
 the embedded BB composer selects project, model and environment. Only submission
@@ -186,7 +209,17 @@ thread preparation, launch and attachment for work references.
 Administrators can configure an absolute GitHub account credential directory
 as an alternative to CLI account storage. It must be an owner-only directory
 containing owner-only regular files named for the selected logins. The server
-checks each selected identity with GitHub before accessing the repository.
+checks the identity of each file with GitHub before accessing the repository.
+The directory limits which logins Projects can use: a request for an account
+without a file fails with an error.
+
+To use `gh` logins as well, turn on **Use the GitHub CLI login for accounts
+without a credential file** (`githubAccountCliFallback`, off by default). Then
+everyone who can edit project connections can reach any login saved in `gh` on
+the BB host. The setting is changed only in the plugin settings; the project
+connection editors cannot change it. A file that exists but is unsafe, empty,
+rejected or belongs to another login is always an error, it never switches to
+`gh`. Without a directory nothing changes: Projects uses `gh`.
 
 ### Project Control tab
 

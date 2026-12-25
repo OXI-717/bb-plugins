@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-oxi-op",
-  "version": "0.1.28",
+  "version": "0.1.30",
   "type": "module",
   "engines": {
     "bb": ">=0.48",
@@ -44,6 +44,7 @@
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",
+    "jsdom": "^29.1.1",
     "sonner": "^1.7.4",
     "tailwind-merge": "^3.4.0",
     "typescript": "^5.7.0",
@@ -52,7 +53,7 @@
   "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsc --outDir dist/test --noEmit false && node --test core.test.mjs server.test.mjs task.test.mjs cache.test.mjs fallback.test.mjs"
+    "test": "tsc --outDir dist/test --noEmit false && node --test app.test.mjs card-language.test.mjs core.test.mjs server.test.mjs task.test.mjs cache.test.mjs fallback.test.mjs"
   },
   "keywords": [
     "1password",

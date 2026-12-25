@@ -1991,7 +1991,8 @@ test('the approval card keeps the line breaks that separate the machines from th
   const {CredentialForm} = await import('./dist/test/app.js');
   const purpose = machineLines('linux-server', 'mac-max') + 'Сейф «Project One»:\n  /srv/app.env';
   const html = renderToStaticMarkup(React.createElement(CredentialForm, {interaction: {payload: {mode: 'approve', title: 'Example', purpose, secrets: []}}}));
-  assert(html.includes('<span style="white-space:pre-wrap">Цель: ' + purpose + '</span>'), html);
+  const line = html.match(/<span style="white-space:pre-wrap">([^<]*)<\/span>/)?.[1];
+  assert(line?.endsWith(': ' + purpose), html);
 });
 
 test('interactive CLI automatically returns a precise result without notify', async t => {

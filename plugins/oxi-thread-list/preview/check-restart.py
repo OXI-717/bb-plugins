@@ -82,7 +82,7 @@ def main():
         colors = {}
         for size, viewport in VIEWPORTS.items():
             for theme in ("light", "dark"):
-                page = browser.new_page(viewport=viewport, color_scheme=theme)
+                page = browser.new_page(viewport=viewport, color_scheme=theme, locale="ru-RU")
                 colors[f"{size}-{theme}"] = inspect(
                     page, f"http://127.0.0.1:{server.server_port}", theme, size, args.output)
                 page.close()

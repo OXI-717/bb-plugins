@@ -4,6 +4,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, expect, it, vi } from "vitest";
 import { Toaster, toast } from "sonner";
 import { actionContext, actionData, makeSidebarThread, sdkResult } from "../model/fixtures.js";
+import { copy } from "../copy.js";
 import type { ThreadHealthReason } from "./threadHealth.js";
 
 const app = await loadPluginApp(() => import("../../app.js"));
@@ -37,9 +38,9 @@ function renderActions(
     const navigate = useBbNavigate();
     const experimental_panel = experimental_useAppPanel();
     const target = { ...thread, environment: null };
-    const sidebar = makeContinueAction(sdk, target, reason);
+    const sidebar = makeContinueAction(sdk, target, reason, copy.ru);
     const header = registrations.find(({ placement }) => placement === "header")!.item({
-      sdk, navigate, ...actionContext(experimental_panel), thread: target, data: new Map([[id, reason]]),
+      sdk, navigate, ...actionContext(experimental_panel), thread: target, data: { reasons: new Map([[id, reason]]), language: "ru" },
     });
     return <>
       {sidebar && <button onClick={() => void sidebar.run()}>{sidebar.label}</button>}
@@ -156,7 +157,7 @@ it("shows one Continue item when the host folds header actions into the thread m
   let menuEntries: Entry[] = [];
   function Header() {
     const common = {
-      thread, data: new Map([[thread.id, "error"]]), sdk: useSdk(),
+      thread, data: { reasons: new Map([[thread.id, "error"]]), language: "ru" }, sdk: useSdk(),
       navigate: useBbNavigate(), ...actionContext(experimental_useAppPanel()),
     };
     const inline = [];

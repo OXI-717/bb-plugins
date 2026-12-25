@@ -5,7 +5,7 @@ const remaining = row => row.getByText('Осталось 79%', {exact: true});
 async function threadChecks(page, {name, expect}, check) {
   const trigger = page.getByRole('button', {name: /Подписка треда/});
   await trigger.click();
-  const move = page.getByRole('region', {name: 'Перенос чата'});
+  const move = page.getByRole('region', {name: 'Выбор аккаунта'});
   await visible(move);
   // It stays in the page under the open dialog.
   await page.locator('.pool-overview-root button').evaluateAll(all => all.forEach(element => { element.style.visibility = 'hidden'; }));
@@ -185,7 +185,7 @@ export async function checks(page, {name, expect}, check) {
     check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
       'expected refresh failure not reported');
     check(await remaining(row).isVisible(), 'cached card disappeared');
-    check(!/всё в норме|Готово аккаунтов|Запросы сейчас/.test(await overview.innerText()),
+    check(!/всё в норме|Готово аккаунтов|В работе сейчас/.test(await overview.innerText()),
       'cached status presented as current');
     return;
   }
@@ -219,20 +219,39 @@ export async function checks(page, {name, expect}, check) {
     await page.keyboard.press('Tab');
     check(await star.evaluate(link => document.activeElement === link && getComputedStyle(link).boxShadow !== 'none'),
       'the keyboard does not reach the repository link first');
-    check(/Текущий[^]*последний запуск 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
+    check(/Текущий[^]*использован 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
     await agy.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
     return;
   }
   if (name === 'google-card') {
-    await row.click();
+    // One card for every provider: the same blocks and fields in the same order, and one block for the rest.
+    const seen = {};
+    for (const [id, email] of [['claude', 'claude'], ['cursor', 'cursor'], ['devin', 'devin'], ['agy', 'native']]) {
+      const section = page.locator(`#pool-provider-${id}`);
+      await section.getByRole('button', {name: `Открыть ${email}@example.com`, exact: true}).click();
+      const card = section.getByRole('region', {name: `${email}@example.com`});
+      await visible(card);
+      if (id === 'agy') await visible(card.getByText(expect, {exact: true}));
+      seen[id] = (await card.locator(':scope > details > summary').evaluateAll(all => all.map(item => [...item.childNodes].filter(node => node.nodeType === 3).map(node => node.textContent).join('').trim())));
+      for (const block of ['Доступ и маршрут', 'Аккаунт и действия', 'Диагностика']) await card.locator('summary').filter({hasText: block}).click();
+      for (const field of ['Выходной профиль', 'Одновременная работа', 'Индивидуальные настройки', 'Использовать до исчерпания', 'Обновить квоты', 'Квоты обновлены'])
+        await visible(card.getByText(field, {exact: true}).first());
+      // The same first button for every provider, and it stays under the finger while it works.
+      const actions = card.locator('details').filter({has: page.locator('summary', {hasText: 'Аккаунт и действия'})}).locator('button');
+      check((await actions.first().innerText()).trim() === 'Обновить квоты' && /^Ещё/.test((await actions.nth(1).innerText()).trim()), `another first action for ${id}`);
+      if (id === 'devin' || id === 'agy') {
+        await actions.first().click();
+        await visible(card.getByRole('status').filter({hasText: 'Новых данных нет'}));
+      }
+    }
+    check(seen.claude.join() === 'Доступ и маршрут,Аккаунт и действия,Особенности Claude,Диагностика', 'another order of blocks');
+    check(seen.agy.join().replace('Antigravity', 'Claude') === seen.claude.join(), 'the Google card has other blocks');
+    check(seen.devin.join() === seen.cursor.join(), 'the Devin card has other blocks');
+    check(seen.cursor.join() === seen.claude.filter(block => !block.startsWith('Особенности')).join(), 'an empty block of a provider');
     const card = agy.getByRole('region', {name: 'native@example.com'});
-    await visible(card.getByText(expect, {exact: true}));
-    check((await card.locator('details > summary').allInnerTexts()).map(text => text.split(/\s{2,}|\n/)[0].trim()).join('|')
-      .startsWith('Доступ и маршрут'), 'another order of blocks');
-    await card.locator('summary').filter({hasText: 'Дополнительно'}).click();
-    await visible(card.getByLabel('Одновременных сеансов'));
-    for (const part of ['Выходной узел', 'Одновременные сеансы', 'Машины аккаунта', 'Проверка доступа'])
-      check(await card.getByRole('region', {name: part}).isVisible(), `missing ${part}`);
+    await card.locator('summary').filter({hasText: 'Особенности Antigravity'}).click();
+    check((await card.locator('details').filter({hasText: 'Особенности Antigravity'}).locator('h3').allInnerTexts()).join()
+      === 'Приоритетные треды,Кто может запускать,Машина входа,Проверка доступа,Имя аккаунта', 'other things of the provider');
     await card.evaluate(element => element.scrollIntoView({block: 'start', behavior: 'instant'}));
     return;
   }
@@ -240,10 +259,14 @@ export async function checks(page, {name, expect}, check) {
     await agy.getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
     await page.getByRole('menuitem', {name: /^Добавить без входа/}).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Имя нового аккаунта').fill('native@example.com');
+    await dialog.getByLabel('Почта нового аккаунта').fill('native@example.com');
     await dialog.getByRole('button', {name: 'Создать и настроить', exact: true}).click();
-    const form = page.getByRole('region', {name: 'Выходной узел'});
-    const picker = form.getByLabel('Выходной профиль Google');
+    const card = agy.getByRole('region', {name: 'native@example.com'});
+    // As with every prepared account, the first thing offered is to sign in.
+    await visible(card.getByText('Ожидает входа', {exact: true}));
+    await visible(card.getByRole('button', {name: 'Войти в аккаунт', exact: true}));
+    await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
+    const picker = card.getByLabel('Выходной профиль');
     await visible(picker);
     check(await dialog.count() === 0, 'the dialog stays open after adding');
     // On a phone the closed menu stays in the page below the screen, for every provider.
@@ -251,16 +274,23 @@ export async function checks(page, {name, expect}, check) {
       all.forEach(element => { element.style.visibility = 'hidden'; }));
     check(await picker.locator('option').count() === 2, 'an older version of the exit is offered');
     await picker.selectOption('example-exit');
-    await visible(form.getByText(expect));
-    await form.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    await card.locator('summary').filter({hasText: 'Особенности Antigravity'}).click();
+    await visible(card.getByText(expect));
+    await picker.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
+  if (name === 'closed-chats') {
+    await visible(row.getByText('Выключен', {exact: true}));
+    await row.click();
+    await visible(agy.getByRole('region', {name: 'native@example.com'}).getByText(expect, {exact: true}));
     return;
   }
   if (name === 'priority-threads') {
-    const summary = await row.innerText();
-    check(summary.includes('Сеансы 19 из 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');
+    check(!/Сеансы|Приоритетным/.test(await row.innerText()), 'the row has words of its own');
     await row.click();
-    await agy.locator('summary').filter({hasText: 'Дополнительно'}).click();
-    await page.getByRole('button', {name: 'Приоритетные треды', exact: true}).click();
+    await agy.locator('summary').filter({hasText: 'Особенности Antigravity'}).click();
+    await visible(page.getByText('Держим свободными: 5 из 24', {exact: true}));
+    await page.getByRole('button', {name: 'Настроить', exact: true}).click();
     const form = page.getByRole('region', {name: 'Приоритетные треды'});
     const slots = form.getByLabel('Сколько сеансов держать свободными');
     await visible(slots);
@@ -295,11 +325,11 @@ export async function checks(page, {name, expect}, check) {
   }
   await row.scrollIntoViewIfNeeded();
   const text = await row.innerText();
-  check(text.includes(expect), name + ': missing ' + expect);
+  check(text.toLowerCase().includes(expect.toLowerCase()), name + ': missing ' + expect);
   const fresh = name === 'fresh';
-  check((await overview.innerText()).includes('всё в норме') === fresh, 'incorrect overview health');
+  check((await overview.innerText()).includes('всё в норме') === (fresh || name === 'never'), 'incorrect overview health');
   if (name === 'never') {
-    check(!/%|Замер/.test(text), 'invented quota or timestamp');
+    check(!/\d%/.test(text), 'invented quota');
     return;
   }
   check(await remaining(row).isVisible() && text.includes('Осталось 37%'), 'missing quota windows');

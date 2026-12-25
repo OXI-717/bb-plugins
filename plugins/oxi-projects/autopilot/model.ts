@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { copy } from "../copy";
 import { runSchema } from "./work";
 
 const text = z.string().max(1000);
@@ -112,22 +113,22 @@ export function parseStatus(output: string): Record<string, unknown> {
       if (Array.isArray(value.projects)) return value;
     } catch {}
   }
-  throw new Error("Источник не вернул полный JSON статуса");
+  throw new Error(copy.ru.server.statusIncomplete);
 }
 export function normalizeStatus(raw: Record<string, unknown>): Status {
   if (!Array.isArray(raw.projects) || raw.projects.length > 300)
-    throw new Error("Некорректный список проектов");
+    throw new Error(copy.ru.server.projectListInvalid);
   const kill = record(raw.kill_switch);
   const paused = strings(kill.projects);
   const alerts = strings(raw.fleet_warnings);
   if (raw.registry_error) alerts.push(str(raw.registry_error));
   if (raw.fleet_unavailable) alerts.push(str(raw.fleet_unavailable));
   if (raw.counts_unavailable)
-    alerts.push("Счётчики задач и PR получены не полностью");
+    alerts.push(copy.ru.server.countsIncomplete);
   for (const [project, repos] of Object.entries(record(raw.quarantine)))
     for (const value of Object.values(record(repos)))
       alerts.push(
-        `${project}: карантин — ${str(record(value).reason)}`.slice(0, 1000),
+        (project + copy.ru.server.quarantine + str(record(value).reason)).slice(0, 1000),
       );
   return statusSchema.parse({
     projects: raw.projects.map((value) => {

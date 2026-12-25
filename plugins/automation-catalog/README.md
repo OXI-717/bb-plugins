@@ -1,6 +1,6 @@
 # OXI Automation Catalog
 
-External service cards offer **Prepare disable**. This opens an editable,
+External service cards offer **Prepare to disable**. This opens an editable,
 parent-bound request; it does not send the request, start a model or change a
 scheduler. The request requires fresh source identity and dependency checks,
 reversible source-side disabling and a durable audit. Inventory findings carry
@@ -24,9 +24,17 @@ The table puts blocked tasks and failed executions first. Needs attention includ
 
 Verified one-off systemd invocations appear in **One-off runs** instead of the current schedules view. Their run history is retained, and a failed outcome keeps its error state in that section. A one-off outcome is retained evidence, not a recurring or systemic incident: it does not enter **Needs attention**, which keeps real schedule failures, registry and coverage problems actionable. An evidence-queue overflow on a one-off execution still demands attention.
 
-Create automation selects personal/team ownership and BB/local/server execution, then opens BB's native composer inside the panel with the corresponding setup request and a separate draft for each destination/ownership. Nothing is executed until the user sends that request. Diagnose and Edit use the same explicit handoff to the original scheduler. Optional local/server integrations require their creation skills or clients to be installed; the agent checks availability.
+Create automation selects personal/team ownership and BB/local/server execution, then opens BB's native composer inside the panel with the corresponding setup request and a separate draft for each destination/ownership. Nothing is executed until the user sends that request. **Review with an agent** and **Set up with an agent** use the same explicit handoff to the original scheduler. Optional local/server integrations require their creation skills or clients to be installed; the agent checks availability.
 
 Every such discussion is a child of the thread named in the **Catalog parent thread** setting. When that setting is empty, or its thread is missing or archived, the main screen warns before any click and offers the plugin's settings page; if opening or sending a discussion fails for that reason, the error offers the same action. Nothing can be launched until a live thread is selected.
+
+The panel is available in Russian and English. It follows the browser language:
+Russian for a Russian browser, English for any other. **RU** and **EN** next to the
+title change it. The choice is kept in this browser, applies at once and is shared
+with the other OXI plugins that have both languages. Requests sent to an agent,
+command output and stored records do not depend on the language; names, notes and
+journal entries stay as they were written. BB shows the name of the
+**Catalog parent thread** setting in Russian: a plugin can give a setting one name only.
 
 Schedules are human-readable with timezone context. Next execution is shown only when supplied by the scheduler. An overdue indication requires a fresh source and a missed supplied next-run time beyond the source freshness window; it is not inferred from incomplete history. Execution history is compact; source observations are distinguished from execution timestamps. Technical data is expandable.
 

@@ -29,7 +29,7 @@ export function budgetAccount<T extends Budget & Pick<Account, "provider">>(
 ): T {
   if (account.weeklyBudget || account.drainOnce) return account;
   const provider = account.provider;
-  const rule = (provider === "codex" || provider === "claude") && config.weeklyRules?.[provider];
+  const rule = (provider === "codex" || provider === "claude" || provider === "agy") && config.weeklyRules?.[provider];
   return rule ? { ...account, weeklyBudget: { rule, override: null } } : account;
 }
 

@@ -39,14 +39,14 @@ it('preserves unsaved selection and does not claim success when save conflicts',
 });
 it('uses sidebar machine data in the header without changing a thread or fetching per row',()=>{
  state.threads=[{id:'thr_a',host:{id:'host_a',name:'Example Mac'}}];render(<MachineHeaderMark threadId="thr_a" projectId="proj_a" isCompactViewport={false}/>);
- expect(screen.getByRole('button',{name:'Локальный компьютер · Example Mac'})).toBeTruthy();expect(rpc.call).not.toHaveBeenCalled();
+ expect(screen.getByRole('button',{name:'Машина треда: Локальный компьютер · Example Mac'})).toBeTruthy();expect(rpc.call).not.toHaveBeenCalled();
 });
 it('keeps the machine label open across equivalent sidebar snapshots and closes on thread change',()=>{
  const snapshot=()=>[{id:'thr_a',host:{id:'host_a',name:'Example Mac'}},{id:'thr_b',host:{id:'host_b',name:'Other'}}];
  const header=(id:string)=><MachineHeaderMark threadId={id} projectId="proj_a" isCompactViewport={false}/>;
  state.threads=snapshot();
  const {rerender}=render(header('thr_a'));
- fireEvent.click(screen.getByRole('button',{name:'Локальный компьютер · Example Mac'}));
+ fireEvent.click(screen.getByRole('button',{name:'Машина треда: Локальный компьютер · Example Mac'}));
  expect(screen.getByRole('tooltip').textContent).toContain('Example Mac');
  state.threads=snapshot();
  rerender(header('thr_a'));

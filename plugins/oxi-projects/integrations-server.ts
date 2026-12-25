@@ -1,4 +1,5 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
+import {copy} from './copy';
 import {integrationContract,type IntegrationName} from './integrations-contract';
 export function setupIntegrations(bb:BbPluginApi) {
  const settings=bb.settings.define({
@@ -14,7 +15,7 @@ export function setupIntegrations(bb:BbPluginApi) {
  });
  return {
   enabled:async(name:IntegrationName)=>(await status())[name],
-  require:async(name:IntegrationName)=>{if(!(await status())[name])throw Error(`Подключение ${name} выключено. Включи его в настройках BB Projects.`);}
+  require:async(name:IntegrationName)=>{if(!(await status())[name])throw Error(copy.ru.server.integrationOff(name));}
  };
 }
 export type Integrations=ReturnType<typeof setupIntegrations>;

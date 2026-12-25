@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyFilters, hostName, matchesFilters, readFilters, stateLabel } from "./filters";
+import { emptyFilters, hostName, matchesFilters, readFilters } from "./filters";
 import type { CatalogTask } from "../src/catalog-types";
 const task = { id: "daily", name: "Daily", host: "example", scope: "personal", owner: null, team: null, sourceId: "local-bb", scheduler: "bb", projectId: null, state: "unknown", missing: false } as CatalogTask;
 describe("catalog filters", () => {
@@ -20,7 +20,6 @@ describe("catalog filters", () => {
     expect(matchesFilters(labelled, { ...emptyFilters, host: "example" })).toBe(false);
   });
   it("includes connected BB sources in BB filter", () => { expect(matchesFilters(task, { ...emptyFilters, source: "bb" })).toBe(true); expect(matchesFilters(task, { ...emptyFilters, source: "other" })).toBe(false); });
-  it("does not claim an unknown state is healthy", () => { expect(stateLabel(task)).toBe("Состояние не подключено"); });
   it("handles unavailable session storage", () => { expect(readFilters()).toEqual({ ...emptyFilters, state: "current" }); });
   it("restores only validated filter strings", () => {
     Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => JSON.stringify({ ...emptyFilters, source: "bb" }) } });

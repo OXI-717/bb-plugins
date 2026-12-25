@@ -102,9 +102,3 @@ export function parseRolesRecord(value: unknown): Map<string, AssignedThreadRole
   }
   return roles;
 }
-
-export const THREAD_ROLE_LABELS: Record<ThreadRole, string> = {
-  none: "Обычная",
-  orchestrator: "Оркестратор",
-  conductor: "Дирижёр",
-};

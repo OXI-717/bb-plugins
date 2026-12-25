@@ -1,5 +1,6 @@
 import {execFile} from 'node:child_process';
 import {z} from 'zod';
+import {copy} from './copy';
 import {notesConnection, note} from './tasknotes-contract';
 type Connection = z.infer<typeof notesConnection>;
 export function safeNotePath(path: string) {
@@ -32,11 +33,11 @@ function run(c: Connection, args: string[], signal: AbortSignal) {
         },
       },
       (error, stdout) => {
-        if (error) return reject(Error('TaskNotes CLI недоступен на выбранном хосте'));
+        if (error) return reject(Error(copy.ru.server.notesCli));
         try {
           resolve(JSON.parse(stdout));
         } catch {
-          reject(Error('TaskNotes вернул некорректный JSON'));
+          reject(Error(copy.ru.server.notesJson));
         }
       },
     ),
@@ -73,7 +74,7 @@ export async function listNotes(connection: Connection, signal: AbortSignal) {
   const parsed = cliList.safeParse(
     await run(connection, ['list', '--json', '--project', connection.projectName], signal),
   );
-  if (!parsed.success) throw Error('Некорректный список TaskNotes');
+  if (!parsed.success) throw Error(copy.ru.server.notesList);
   const result = parsed.data;
   const rows = (Array.isArray(result) ? result : result.tasks)
     .filter((row) => inScope(connection, row))
@@ -81,12 +82,12 @@ export async function listNotes(connection: Connection, signal: AbortSignal) {
   return Array.isArray(result) ? rows : {tasks: rows, skipped: result.skipped.length};
 }
 export async function readNote(connection: Connection, path: string, signal: AbortSignal) {
-  if (!safeNotePath(path)) throw Error('Недопустимый путь заметки');
+  if (!safeNotePath(path)) throw Error(copy.ru.server.notesPath);
   const result = await listNotes(connection, signal);
   if (!(Array.isArray(result) ? result : result.tasks).some((row) => row.path === path))
-    throw Error('Заметка не относится к подключению проекта');
+    throw Error(copy.ru.server.notesForeign);
   const shown = cliNote.safeParse(await run(connection, ['show', '--json', path], signal));
   if (!shown.success || shown.data.path !== path || !inScope(connection, shown.data))
-    throw Error('Заметка не относится к подключению проекта');
+    throw Error(copy.ru.server.notesForeign);
   return note.parse(shown.data);
 }

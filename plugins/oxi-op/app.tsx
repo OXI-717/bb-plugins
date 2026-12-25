@@ -1,5 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import { definePluginApp, useRpc, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
+import type {CardTexts} from './card-copy.js';
+import {copy} from './copy.js';
+import {readUiLanguage,saveUiLanguage,subscribeUiLanguage,type UiLanguage} from './ui-language.js';
 import type {Plan} from './intake.js';
 import type {deliveryContract} from './server.js';
 export function queueSubmission(queue:{current:Promise<void>},send:()=>Promise<void>) {
@@ -11,7 +14,16 @@ export async function submitCredential(submit:PluginPendingInteractionProps['sub
     try {await submit(value);}
     catch(error) {try {report?.('submit-failed');} catch {} throw error;}
 }
+// Only texts are taken from the English version: the mode, the fields to fill in and every ID stay
+// those of the request. A card without it, for example one opened by an older server, stays Russian.
+function inLanguage<T extends {en?: CardTexts}>(payload: T, language: UiLanguage): T {
+    if (language !== 'en' || !payload.en) return payload;
+    const {title, purpose, label, vaultLabel, projectName, threadName, hostLabel, secrets} = payload.en;
+    return {...payload, title, purpose, label, vaultLabel, projectName, threadName, hostLabel, secrets};
+}
 export function CredentialForm({interaction,submit,cancel,reportDelivery,reportSubmission}: PluginPendingInteractionProps & {reportDelivery?:(visible:boolean)=>void;reportSubmission?:(phase:'submit-started'|'submit-failed')=>void}) {
+            const language=useSyncExternalStore(subscribeUiLanguage,readUiLanguage,readUiLanguage);
+            const t=copy[language];
             const [password, setPassword] = useState('');
             const [values,setValues]=useState<string[]>([]);
             const [busy, setBusy] = useState(false);
@@ -28,7 +40,7 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
                 document.addEventListener('visibilitychange',changed);
                 return ()=>{observer.disconnect();document.removeEventListener('visibilitychange',changed);};
             },[reportDelivery,interaction.id,interaction.threadId]);
-            const payload = interaction.payload as {
+            const payload = inLanguage(interaction.payload as {
                 mode: string;
                 title: string;
                 username?: string;
@@ -46,7 +58,8 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
                 vaultLabel: string;
                 purpose: string;
                 secrets: {variable?: string; reference?: string; item?: string; field?: string}[];
-            };
+                en?: CardTexts;
+            }, language);
             const storing = payload.mode === 'store';
             const fields=storing ? payload.fields : undefined;
             const clear=()=>{setPassword('');setValues([]);};
@@ -60,11 +73,13 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
             }
             finally {
                 setBusy(false);
-            } }} className="oxi-op-form" style={{ padding: 16, display: 'grid', gap: 12, overflowWrap: 'anywhere', fontSize: 14, lineHeight: 1.5 }}>
+            } }} className="oxi-op-form" lang={language} style={{ padding: 16, display: 'grid', gap: 12, overflowWrap: 'anywhere', fontSize: 14, lineHeight: 1.5 }}>
    <style>{`
      .oxi-op-form button { font: inherit; font-weight: 500; min-height: 40px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--input, #52525b); cursor: pointer; transition: opacity .15s, background-color .15s; }
      .oxi-op-form button[type=submit] { color: var(--background, #18181b); background: var(--foreground, #fafafa); border-color: transparent; }
      .oxi-op-form button[type=button] { color: inherit; background: transparent; }
+     .oxi-op-form .oxi-op-language { min-width: 44px; padding: 8px 10px; }
+     .oxi-op-form .oxi-op-language[aria-pressed=true] { font-weight: 600; background: color-mix(in srgb, currentColor 12%, transparent); }
      .oxi-op-form button:hover:not(:disabled) { opacity: .85; }
      .oxi-op-form button:disabled { opacity: .45; cursor: not-allowed; }
      .oxi-op-form button:focus-visible, .oxi-op-form input:focus-visible { outline: 2px solid var(--ring, #a1a1aa); outline-offset: 3px; }
@@ -72,16 +87,21 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
      .oxi-op-form input, .oxi-op-form textarea { font: inherit; color: inherit; background: var(--background, #18181b); border: 1px solid var(--input, #52525b); border-radius: 8px; min-height: 40px; margin-top: 6px; }
      .oxi-op-form summary { cursor: pointer; }
    `}</style>
-   <strong>{fields ? 'Сохранить '+payload.category : storing ? 'Сохранить пароль' : 'Разрешить использование секрета'}: {payload.title}</strong>
-   <span>Проект сессии: {payload.projectName}</span>
-   <span>Сессия: {payload.threadName}</span>
-   <span>Доступ: {payload.label}</span>
-   <span style={{whiteSpace: 'pre-wrap'}}>Цель: {payload.purpose}</span>
-   <div>{payload.secrets.map((secret, index) => <div key={index}>Запись: {secret.item}. Поле: {secret.field}.</div>)}</div>
-   <span>Машина: {payload.hostLabel}. Сейф: {payload.vaultLabel}.</span>
-   <details><summary>Технические сведения</summary><div>Проект ID: {payload.projectId}<br/>Сессия ID: {payload.threadId}<br/>Профиль: {payload.profile}<br/>Машина ID: {payload.hostId}<br/>Сейф ID: {payload.vaultId}{payload.secrets.filter(x => x.reference).map((secret, index) => <div key={index}>{secret.variable}: <code>{secret.reference}</code></div>)}</div></details>
+   <div style={{display: 'flex', gap: 12, alignItems: 'flex-start', justifyContent: 'space-between'}}>
+     <strong style={{minWidth: 0}}>{fields ? t.save+' '+payload.category : storing ? t.savePassword : t.allowSecret}: {payload.title}</strong>
+     <div role="group" aria-label={t.language} style={{display: 'flex', gap: 4, flexShrink: 0}}>
+       {(['ru','en'] as const).map(l=><button key={l} type="button" className="oxi-op-language" aria-pressed={language===l} onClick={()=>saveUiLanguage(l)}>{l.toUpperCase()}</button>)}
+     </div>
+   </div>
+   <span>{t.sessionProject}: {payload.projectName}</span>
+   <span>{t.session}: {payload.threadName}</span>
+   <span>{t.access}: {payload.label}</span>
+   <span style={{whiteSpace: 'pre-wrap'}}>{t.purpose}: {payload.purpose}</span>
+   <div>{payload.secrets.map((secret, index) => <div key={index}>{t.item}: {secret.item}. {t.field}: {secret.field}.</div>)}</div>
+   <span>{t.machine}: {payload.hostLabel}. {t.vault}: {payload.vaultLabel}.</span>
+   <details><summary>{t.details}</summary><div>{t.projectId}: {payload.projectId}<br/>{t.sessionId}: {payload.threadId}<br/>{t.profile}: {payload.profile}<br/>{t.machineId}: {payload.hostId}<br/>{t.vaultId}: {payload.vaultId}{payload.secrets.filter(x => x.reference).map((secret, index) => <div key={index}>{secret.variable}: <code>{secret.reference}</code></div>)}</div></details>
    {fields && <>
-     <span>Значения передаются через сервер BB на выбранную машину. В истории разговора они не сохраняются.</span>
+     <span>{t.valuesHelp}</span>
      {fields.map((field,i)=>{
        const props={autoComplete:'new-password',required:true,disabled:busy,maxLength:16000,
          value:values[i]??'',style:{display:'block',width:'100%',boxSizing:'border-box' as const,padding:8},
@@ -94,10 +114,10 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
        </label>;
      })}
    </>}
-   {storing && !fields && <><span>Учётная запись: {payload.username || 'не указана'}. Пароль передаётся через сервер BB на выбранную машину и не включается в историю разговора.</span><label>Пароль<input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} required disabled={busy} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 8 }}/></label></>}
-   <span>Разрешение действует на эту операцию плагина. Окно 1Password отдельно разрешает доступ CLI к аккаунту.</span>
-   {failed && <span role="alert">Не удалось отправить. Повторите попытку.</span>}
-   <div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}><button type="submit" disabled={busy || (storing && !ready)}>{busy ? 'Отправка…' : storing ? 'Сохранить и проверить' : 'Разрешить эту операцию'}</button><button type="button" onClick={() => { clear(); cancel(); }} disabled={busy}>Отмена</button></div>
+   {storing && !fields && <><span>{t.username}: {payload.username || t.noUsername}. {t.passwordHelp}</span><label>{t.password}<input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} required disabled={busy} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 8 }}/></label></>}
+   <span>{t.scopeHelp}</span>
+   {failed && <span role="alert">{t.failed}</span>}
+   <div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}><button type="submit" disabled={busy || (storing && !ready)}>{busy ? t.sending : storing ? t.saveAndCheck : t.allowOperation}</button><button type="button" onClick={() => { clear(); cancel(); }} disabled={busy}>{t.cancel}</button></div>
   </form>;
 }
 export default definePluginApp(app=>{

@@ -3,10 +3,6 @@ import {WorkActions} from "../work-actions";
 import {useRpc} from "./rpc";
 import { Fragment, useEffect, useId, useState } from "react";
 import {
-  useBbContext,
-  useBbNavigate,
-  type PluginNavPanelProps,
-  type PluginHomepageSectionProps,
   Markdown,
   experimental_Diff as Diff,
   UrlLink,
@@ -20,6 +16,9 @@ import {
   detail,
 } from "./contract";
 import { Button } from "./components/ui/button";
+import { copy } from "../copy";
+import { serverText } from "../server-text";
+import { useCopy } from "../use-copy";
 type Item = z.infer<typeof item>;
 type Detail = z.infer<typeof detail>;
 const field = "rounded-md border border-border bg-background px-3 py-2 text-sm";
@@ -36,33 +35,35 @@ export function Editor({
   onSave: (p: Project) => Promise<void>;
   onCancel: () => void;
 }) {
+  const t = useCopy();
+  const texts = t.editor;
   const accountList = useId();
   const [value, set] = useState(initial),
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false);
   return (
     <section className="rounded-xl border border-border p-4 space-y-4">
-      <h2 className="font-semibold">Проект и доступ к репозиториям</h2>
+      <h2 className="font-semibold">{texts.title}</h2>
       <label className="block text-sm">
-        Название проекта
+        {texts.name}
         <input
-          aria-label="Название проекта"
+          aria-label={texts.name}
           className={`${field} block mt-1 w-full`}
           value={value.name}
           onChange={(e) => set({ ...value, name: e.target.value })}
         />
       </label>
       <p className="text-sm text-muted-foreground">
-        Для каждого репозитория выбери или введи логин GitHub с доступом к нему.
+        {texts.accountHelp}
       </p>
-      {showAutopilot&&<label className="block text-sm">Проект автопилота<input aria-label="Проект автопилота" className={`${field} block mt-1 w-full`} placeholder="Например, example-project" value={value.autopilotProject??""} onChange={e=>set({...value,autopilotProject:e.target.value.trim()||null})}/></label>}
+      {showAutopilot&&<label className="block text-sm">{texts.autopilotProject}<input aria-label={texts.autopilotProject} className={`${field} block mt-1 w-full`} placeholder={texts.autopilotExample} value={value.autopilotProject??""} onChange={e=>set({...value,autopilotProject:e.target.value.trim()||null})}/></label>}
       <datalist id={accountList}>
         {[...new Set([...accounts,...initial.repositories.map(repo=>repo.account)])].filter(Boolean).map(account=><option key={account} value={account}/>)}
       </datalist>
       {value.repositories.map((r, i) => (
         <div key={i} className="flex flex-wrap gap-2">
           <input
-            aria-label={`Репозиторий ${i + 1}`}
+            aria-label={texts.repository(i + 1)}
             className={`${field} flex-1`}
             placeholder="owner/repository"
             value={r.repo}
@@ -77,7 +78,7 @@ export function Editor({
           />
           <input
             list={accountList}
-            aria-label={`Аккаунт ${i + 1}`}
+            aria-label={texts.account(i + 1)}
             className={field}
             value={r.account}
             onChange={(e) =>
@@ -98,7 +99,7 @@ export function Editor({
               })
             }
           >
-            Убрать
+            {texts.remove}
           </Button>
         </div>
       ))}
@@ -114,11 +115,11 @@ export function Editor({
           })
         }
       >
-        Добавить репозиторий
+        {texts.addRepository}
       </Button>
       {error && (
         <p role="alert" className="text-destructive text-sm">
-          {error}
+          {serverText(t, error)}
         </p>
       )}
       <div className="flex gap-2">
@@ -132,7 +133,7 @@ export function Editor({
             } catch (e) {
               setError(
                 e instanceof z.ZodError
-                  ? "Проверь название, owner/repository и аккаунт. Репозитории не должны повторяться."
+                  ? copy.ru.messages.editorInvalid
                   : String(e),
               );
             } finally {
@@ -140,16 +141,18 @@ export function Editor({
             }
           }}
         >
-          {saving ? "Сохраняется…" : "Сохранить проект"}
+          {saving ? texts.saving : texts.save}
         </Button>
         <Button variant="outline" onClick={onCancel}>
-          Отмена
+          {t.common.cancel}
         </Button>
       </div>
     </section>
   );
 }
 function Content({ value, projectId }: { value: Detail; projectId: string|null }) {
+  const t = useCopy();
+  const texts = t.github;
   return (
     <article className="space-y-5 border-t border-border pt-5">
       <header>
@@ -157,19 +160,19 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
           {value.repo} · #{value.number} · {value.state} · {value.author}
         </p>
         <h2 className="text-xl font-semibold mt-1">{value.title}</h2>
-        <UrlLink href={value.url}>Открыть на GitHub</UrlLink>
+        <UrlLink href={value.url}>{texts.open}</UrlLink>
       </header>
-      <Markdown content={value.body || "Описание отсутствует."} />
+      <Markdown content={value.body || texts.noBody} />
       {projectId&&<WorkActions reference={{projectId,source:'github',kind:'files' in value?'pr':'issue',locator:`${value.repo}#${value.number}`}}/>}
       {"checks" in value && (
         <>
           <p className="text-sm">
             {value.headRefName} → {value.baseRefName} · +{value.additions} / −
-            {value.deletions} · {value.reviewDecision || "Решения ревью нет"} ·{" "}
+            {value.deletions} · {value.reviewDecision || texts.noDecision} ·{" "}
             {value.mergeStateStatus}
           </p>
           <section>
-            <h3 className="font-semibold mb-2">Проверки</h3>
+            <h3 className="font-semibold mb-2">{texts.checks}</h3>
             {value.checks.length ? (
               value.checks.map((c, i) => (
                 <p key={i} className="text-sm">
@@ -177,20 +180,20 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
                 </p>
               ))
             ) : (
-              <p className="text-sm text-muted-foreground">Проверок нет</p>
+              <p className="text-sm text-muted-foreground">{texts.noChecks}</p>
             )}
           </section>
         </>
       )}
       <section className="space-y-3">
-        <h3 className="font-semibold">Обсуждение</h3>
+        <h3 className="font-semibold">{texts.discussion}</h3>
         {!value.comments.length && (
-          <p className="text-sm text-muted-foreground">Комментариев нет</p>
+          <p className="text-sm text-muted-foreground">{texts.noComments}</p>
         )}
         {value.comments.map((c, i) => (
           <div key={i} className="rounded-lg border border-border p-3">
             <p className="text-xs text-muted-foreground mb-2">
-              {c.author} · {displayDate(c.createdAt)}
+              {c.author} · {displayDate(t, c.createdAt)}
             </p>
             <Markdown content={c.body} />
           </div>
@@ -199,7 +202,7 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
       {"reviews" in value && (
         <>
           <section className="space-y-3">
-            <h3 className="font-semibold">Ревью</h3>
+            <h3 className="font-semibold">{texts.reviews}</h3>
             {value.reviews.map((r, i) => (
               <div key={i} className="border border-border rounded-lg p-3">
                 <p className="text-sm mb-2">
@@ -228,7 +231,7 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
           </section>
           <section className="space-y-4">
             <h3 className="font-semibold">
-              Изменённые файлы · {value.changedFiles}
+              {texts.files(value.changedFiles ?? "")}
             </h3>
             {value.files.map((f) => (
               <div key={f.path}>
@@ -239,8 +242,7 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
                   <Diff path={f.path} patch={f.patch} />
                 ) : (
                   <p className="text-sm text-muted-foreground">
-                    GitHub не предоставил текстовый дифф или он превышает лимит
-                    предпросмотра.
+                    {texts.noPatch}
                   </p>
                 )}
               </div>
@@ -252,6 +254,8 @@ function Content({ value, projectId }: { value: Detail; projectId: string|null }
   );
 }
 export function ProjectView({ project, itemKind }: { project: Project; itemKind?: "issue" | "pr" }) {
+  const t = useCopy();
+  const texts = t.github;
   const rpc = useRpc<typeof contract>();
   const [kind, setKind] = useState<"issue" | "pr">(itemKind ?? "pr"),
     [state, setState] = useState<"open" | "closed" | "all">("open"),
@@ -352,25 +356,25 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
           variant={kind === "issue" ? "default" : "outline"}
           onClick={() => setKind("issue")}
         >
-          Задачи
+          {texts.issues}
         </Button></>}
         <select
-          aria-label="Состояние"
+          aria-label={texts.state}
           className={field}
           value={state}
           onChange={(e) => setState(e.target.value as typeof state)}
         >
-          <option value="open">Открытые</option>
-          <option value="closed">Закрытые</option>
-          <option value="all">Все состояния</option>
+          <option value="open">{texts.openItems}</option>
+          <option value="closed">{texts.closedItems}</option>
+          <option value="all">{texts.allStates}</option>
         </select>
         <select
-          aria-label="Фильтр аккаунтов"
+          aria-label={texts.accountFilter}
           className={field}
           value={account}
           onChange={(e) => setAccount(e.target.value)}
         >
-          <option value="">Все аккаунты проекта</option>
+          <option value="">{texts.allAccounts}</option>
           {[...new Set(project.repositories.map((r) => r.account))].map((a) => (
             <option key={a}>{a}</option>
           ))}
@@ -380,15 +384,15 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
           disabled={loading}
           onClick={() => setRefresh((r) => r + 1)}
         >
-          Обновить
+          {t.common.refresh}
         </Button>
       </div>
-      <div className="flex flex-wrap gap-2" aria-label="Репозитории проекта">
+      <div className="flex flex-wrap gap-2" aria-label={texts.projectRepositories}>
         <Button
           variant={!repos.length ? "default" : "outline"}
           onClick={() => setRepos([])}
         >
-          Все репозитории · {project.repositories.length}
+          {texts.allRepositories(project.repositories.length)}
         </Button>
         {project.repositories.map((r) => (
           <Button
@@ -408,32 +412,30 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
       </div>
       <input
         className={`${field} w-full`}
-        aria-label="Поиск"
-        placeholder="Поиск по названию, номеру, автору, меткам и исполнителю"
+        aria-label={texts.search}
+        placeholder={texts.searchPlaceholder}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      {loading && <p role="status">Загружаем выбранный проект…</p>}
+      {loading && <p role="status">{texts.loadingProject}</p>}
       {error && (
         <p role="alert" className="text-destructive">
-          {error}
+          {serverText(t, error)}
         </p>
       )}
       {result?.errors.map((e) => (
         <p role="alert" className="text-destructive text-sm" key={e.repo}>
-          {e.repo} · {e.account}: {e.message}
+          {e.repo} · {e.account}: {serverText(t, e.message)}
         </p>
       ))}
       {result?.limited.length ? (
         <p className="text-sm text-muted-foreground">
-          Показаны последние 100 записей на репозиторий:{" "}
-          {result.limited.join(", ")}.
+          {texts.limited(result.limited.join(", "))}
         </p>
       ) : null}
       {result && (
         <p className="text-xs text-muted-foreground">
-          {filtered.length} записей · проверено{" "}
-          {displayDate(result.at)}
+          {texts.found(filtered.length, displayDate(t, result.at))}
         </p>
       )}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(22rem,2fr)] items-start">
@@ -442,10 +444,10 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-muted-foreground border-b border-border">
-              <th className="p-2">PR / задача</th>
-              <th className="p-2">Репозиторий · аккаунт</th>
-              <th className="p-2">Состояние</th>
-              <th className="p-2">Обновлено</th>
+              <th className="p-2">{texts.columnItem}</th>
+              <th className="p-2">{texts.columnRepository}</th>
+              <th className="p-2">{texts.state}</th>
+              <th className="p-2">{texts.columnUpdated}</th>
             </tr>
           </thead>
           <tbody>
@@ -471,15 +473,15 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
                 </td>
                 <td className="p-2">{i.state}</td>
                 <td className="p-2 whitespace-nowrap">
-                  {new Date(i.updatedAt).toLocaleDateString()}
+                  {new Date(i.updatedAt).toLocaleDateString(t.locale)}
                 </td>
               </tr>
               {selected?.repo === i.repo && selected.number === i.number && (
                 <tr className="xl:hidden border-b border-border"><td colSpan={4} className="p-3">
                   <div className="rounded-lg border border-border bg-card p-3 space-y-3">
-                    <div className="flex items-start justify-between gap-3"><strong className="text-sm">#{selected.number} {selected.title}</strong><button className="text-xs text-muted-foreground hover:underline" onClick={() => setSelected(null)}>Закрыть</button></div>
-                    {!value && !readError && <p role="status">Загружаем #{selected.number} из {selected.repo}…</p>}
-                    {readError && <p role="alert" className="text-destructive">{readError}</p>}
+                    <div className="flex items-start justify-between gap-3"><strong className="text-sm">#{selected.number} {selected.title}</strong><button className="text-xs text-muted-foreground hover:underline" onClick={() => setSelected(null)}>{t.common.close}</button></div>
+                    {!value && !readError && <p role="status">{texts.loadingItem(selected.number, selected.repo)}</p>}
+                    {readError && <p role="alert" className="text-destructive">{serverText(t, readError)}</p>}
                     {value && <Content value={value} projectId={project.bbProjectId} />}
                   </div>
                 </td></tr>
@@ -492,8 +494,8 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
           {!loading && result && !filtered.length && (
         <p className="text-sm text-muted-foreground">
           {result.errors.length
-            ? "Часть репозиториев недоступна; пустой список не означает отсутствие задач."
-            : "Нет записей по выбранным фильтрам."}
+            ? texts.partlyUnavailable
+            : texts.nothingFound}
         </p>
       )}
         </div>
@@ -501,254 +503,14 @@ export function ProjectView({ project, itemKind }: { project: Project; itemKind?
           <aside className="hidden xl:block min-w-0 rounded-lg border border-border bg-card p-3 space-y-3 xl:sticky xl:top-3">
             <div className="flex items-start justify-between gap-3">
               <strong className="text-sm">#{selected.number} {selected.title}</strong>
-              <button className="text-xs text-muted-foreground hover:underline" onClick={() => setSelected(null)}>Закрыть</button>
+              <button className="text-xs text-muted-foreground hover:underline" onClick={() => setSelected(null)}>{t.common.close}</button>
             </div>
-            {!value && !readError && <p role="status">Загружаем #{selected.number} из {selected.repo}…</p>}
-            {readError && <p role="alert" className="text-destructive">{readError}</p>}
+            {!value && !readError && <p role="status">{texts.loadingItem(selected.number, selected.repo)}</p>}
+            {readError && <p role="alert" className="text-destructive">{serverText(t, readError)}</p>}
             {value && <Content value={value} projectId={project.bbProjectId} />}
           </aside>
         )}
       </div>
-    </div>
-  );
-}
-export function Dashboard({ subPath }: PluginNavPanelProps) {
-  const context = useBbContext();
-  const navigate = useBbNavigate();
-  const rpc = useRpc<typeof contract>();
-  const [projects, setProjects] = useState<Project[]>([]),
-    [accounts, setAccounts] = useState<string[]>([]),
-    [selected, setSelected] = useState(""),
-    [editor, setEditor] = useState<Project | null>(null),
-    [error, setError] = useState(""),
-    [loading, setLoading] = useState(true);
-  useEffect(() => {
-    let live = true;
-    rpc
-      .call("catalog")
-      .then(
-        (r) => {
-          if (!live) return;
-          setProjects(r.projects);
-          setAccounts(r.accounts);
-          const parts = subPath.split("/");
-          let routeId = "";
-          try {
-            routeId = decodeURIComponent(parts[0] ?? "");
-          } catch {}
-          const chosen =
-            r.projects.find((p) => p.id === routeId) ??
-            (!subPath
-              ? r.projects.find(
-                  (p) =>
-                    p.bbProjectId === context.projectId &&
-                    context.projectId !== null,
-                )
-              : undefined);
-          setSelected(chosen?.id ?? "");
-          setEditor(parts[1] === "settings" && chosen ? chosen : null);
-          if (routeId === "new" && parts[1]) {
-            let bbProjectId = "";
-            try {
-              bbProjectId = decodeURIComponent(parts[1]);
-            } catch {}
-            const linked = r.projects.find(
-              (p) => p.bbProjectId === bbProjectId,
-            );
-            setEditor(
-              linked ?? {
-                id: crypto.randomUUID(),
-                name: "Новый проект",
-                bbProjectId,
-                autopilotProject: null,
-                repositories: [],
-              },
-            );
-            setSelected(linked?.id ?? "");
-          }
-          setError(r.accountError ?? "");
-        },
-        (e) => {
-          if (live) setError(String(e));
-        },
-      )
-      .finally(() => {
-        if (live) setLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [rpc, subPath, context.projectId]);
-  const project = projects.find((p) => p.id === selected);
-  return (
-    <main className="p-5 space-y-5 max-w-7xl mx-auto w-full overflow-y-auto">
-      <header>
-        <h1 className="text-2xl font-semibold">GitHub · проекты</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Репозитории, PR и задачи проекта. Просмотр открывается ниже, без
-          агентного треда.
-        </p>
-      </header>
-      <div className="flex flex-wrap gap-2">
-        <select
-          aria-label="Проект"
-          className={field}
-          value={selected}
-          onChange={(e) => {
-            setSelected(e.target.value);
-            navigate.toPluginPanel("projects", {
-              subPath: encodeURIComponent(e.target.value),
-            });
-            setEditor(null);
-          }}
-        >
-          <option value="">Выбери проект</option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} · {p.repositories.length} репозиториев
-            </option>
-          ))}
-        </select>
-        <Button
-          variant="outline"
-          onClick={() =>
-            setEditor({
-              id: crypto.randomUUID(),
-              name: "",
-              bbProjectId: null,
-              autopilotProject: null,
-              repositories: [],
-            })
-          }
-        >
-          Добавить проект
-        </Button>
-        {project && (
-          <Button
-            variant="outline"
-            onClick={() =>
-              navigate.toPluginPanel("projects", {
-                subPath: `${encodeURIComponent(project.id)}/settings`,
-              })
-            }
-          >
-            Репозитории и аккаунты
-          </Button>
-        )}
-      </div>
-      {loading && <p role="status">Загружаем проекты…</p>}
-      {error && (
-        <p role="alert" className="text-destructive">
-          {error}
-        </p>
-      )}
-      {editor && (
-        <Editor
-          key={editor.id}
-          initial={editor}
-          accounts={accounts}
-          onCancel={() => {
-            setEditor(null);
-            navigate.toPluginPanel("projects", {
-              subPath: project ? encodeURIComponent(project.id) : "",
-            });
-          }}
-          onSave={async (p) => {
-            const saved = await rpc.call("saveProject", p);
-            setProjects((old) => [
-              ...old.filter((x) => x.id !== saved.id),
-              saved,
-            ]);
-            setSelected(saved.id);
-            navigate.toPluginPanel("projects", {
-              subPath: encodeURIComponent(saved.id),
-            });
-            setEditor(null);
-          }}
-        />
-      )}
-      {project && !editor ? (
-        <ProjectView key={JSON.stringify(project)} project={project} />
-      ) : (
-        !loading && (
-          <p className="text-muted-foreground">
-            Выбери или добавь проект. Аккаунт выбирается отдельно для каждого
-            репозитория.
-          </p>
-        )
-      )}
-    </main>
-  );
-}
-export function ProjectSettingsShortcut({
-  projectId,
-}: PluginHomepageSectionProps) {
-  const rpc = useRpc<typeof contract>();
-  const navigate = useBbNavigate();
-  const [state, setState] = useState<{
-    projectId: string;
-    projects: Project[];
-  } | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    setState(null);
-    setError("");
-    if (projectId)
-      rpc.call("catalog").then(
-        (r) => {
-          if (live) setState({ projectId, projects: r.projects });
-        },
-        (e) => {
-          if (live) setError(String(e));
-        },
-      );
-    return () => {
-      live = false;
-    };
-  }, [rpc, projectId]);
-  if (!projectId) return null;
-  const loaded = state?.projectId === projectId;
-  const linked = loaded
-    ? state.projects.filter((p) => p.bbProjectId === projectId)
-    : [];
-  return (
-    <div className="space-y-2">
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      {linked.length ? (
-        linked.map((p) => (
-          <Button
-            key={p.id}
-            variant="outline"
-            onClick={() =>
-              navigate.toPluginPanel("projects", {
-                subPath: `${encodeURIComponent(p.id)}/settings`,
-              })
-            }
-          >
-            Репозитории и аккаунты GitHub
-            {linked.length > 1 ? ` · ${p.name}` : ""}
-          </Button>
-        ))
-      ) : (
-        <Button
-          variant="outline"
-          disabled={!loaded}
-          onClick={() =>
-            navigate.toPluginPanel("projects", {
-              subPath: `new/${encodeURIComponent(projectId)}`,
-            })
-          }
-        >
-          {loaded
-            ? "Настроить GitHub для проекта"
-            : "Загружаем настройки GitHub…"}
-        </Button>
-      )}
     </div>
   );
 }

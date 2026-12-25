@@ -1,4 +1,5 @@
 import {resolveMachineMark,machineMarkStyle,type MachineHost,type MachineMarksConfig} from './machine-marks';
+import {copy} from './copy';
 import {createMachineGlyph} from './machine-glyph';
 
 type ThreadMachine={id:string;host:MachineHost|null;parentThreadId?:string|null;projectId?:string;isHidden?:boolean};
@@ -21,7 +22,7 @@ export function createMachineMarkStore(){
  return {
   set(threads:readonly ThreadMachine[],config:MachineMarksConfig|null,stoppedIds:ReadonlySet<string>=new Set()){
    const ancestors=stoppedAncestors(threads,stoppedIds);
-   snapshot=new Map(threads.map(t=>{const mark=resolveMachineMark(t.host,config);const self=stoppedIds.has(t.id),descendant=ancestors.has(t.id);return [t.id,mark&&(self||descendant)?{...mark,stopped:true,label:`${mark.label} · ${self?'Остановлена':'Есть остановленные дочерние сессии'}`}:mark];}));for(const fn of listeners)fn();
+   snapshot=new Map(threads.map(t=>{const mark=resolveMachineMark(copy.ru,t.host,config);const self=stoppedIds.has(t.id),descendant=ancestors.has(t.id);return [t.id,mark&&(self||descendant)?{...mark,stopped:true,label:`${mark.label} · ${self?'Остановлена':'Есть остановленные дочерние сессии'}`}:mark];}));for(const fn of listeners)fn();
   },
   get(id:string){return snapshot.get(id)??null;},
   subscribe(fn:()=>void){listeners.add(fn);return ()=>{listeners.delete(fn);};},

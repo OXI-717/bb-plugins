@@ -2,19 +2,10 @@ import { useBbNavigate, useRealtime, useRpc, type BbNavigate } from "@get-bb/plu
 import { useEffect, useState, type MouseEvent } from "react";
 import { Button } from "./components/ui/button";
 import type { catalogRpcContract, ParentStatus } from "./src/catalog";
+import { useCopy } from "./use-copy";
 
 // Where BB renders a plugin's own settings, on every host this plugin supports.
 const SETTINGS_PATH = "/settings/plugins/automation-catalog";
-
-const BLOCKED = "Разбор, настройка и создание автоматизаций не запустятся, пока не выбран действующий тред.";
-const problems: Record<Exclude<ParentStatus, "ok">, { title: string; text: string }> = {
-  archived: { title: "Родительский тред каталога архивирован", text: BLOCKED },
-  missing: { title: "Родительский тред каталога не задан или не найден", text: BLOCKED },
-  unavailable: {
-    title: "Не удалось проверить родительский тред каталога",
-    text: "Если разбор или настройка не запускаются, проверьте выбранный тред в настройках плагина.",
-  },
-};
 
 /** Null until the first answer; a failed check reads as "unavailable". */
 function useParentStatus() {
@@ -34,6 +25,7 @@ function useParentStatus() {
 }
 
 function SettingsAction() {
+  const t = useCopy();
   // BB 0.51 and newer switches pages inside the app. Older hosts follow the link.
   const navigate = useBbNavigate() as BbNavigate & { experimental_toSettings?: () => void };
   function open(event: MouseEvent) {
@@ -44,10 +36,10 @@ function SettingsAction() {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <Button asChild size="sm" variant="outline">
-        <a href={SETTINGS_PATH} onClick={open}>Открыть настройки плагина</a>
+        <a href={SETTINGS_PATH} onClick={open}>{t.parent.openSettings}</a>
       </Button>
       <span className="text-xs text-muted-foreground">
-        Вручную: Settings → Plugins → OXI Automation Catalog, поле «Родительский тред каталога» (ID действующего треда).
+        {t.parent.manual}
       </span>
     </div>
   );
@@ -55,13 +47,14 @@ function SettingsAction() {
 
 /** Warns on the catalog screen before a discussion is attempted. */
 export function ParentNotice() {
+  const t = useCopy();
   const status = useParentStatus();
   if (!status || status === "ok") return null;
   const blocked = status !== "unavailable";
   return (
     <div role={blocked ? "alert" : "note"} className={`space-y-2 rounded-md border p-3 text-sm ${blocked ? "border-warning bg-warning/10" : "bg-card"}`}>
-      <p className={blocked ? "font-medium text-warning-text" : "font-medium"}>{problems[status].title}</p>
-      <p>{problems[status].text}</p>
+      <p className={blocked ? "font-medium text-warning-text" : "font-medium"}>{t.parent[status]}</p>
+      <p>{blocked ? t.parent.blocked : t.parent.unavailableHelp}</p>
       <SettingsAction />
     </div>
   );

@@ -1,3 +1,4 @@
+import {copy} from './copy.js';
 import {setupMachineMarks} from './machine-marks-server';
 import {setupIntegrations} from './integrations-server.js';
 import {taskLinkDirective, taskLinkInstructions} from './task-links.js';
@@ -848,7 +849,7 @@ export default async function plugin(bb: BbPluginApi) {
         projectName: project.name,
         source,
         available: false,
-        message: 'Нет подключённых источников задач',
+        message: copy.ru.server.noSources,
         destinationLabel,
         destinations: [],
         defaultDestinationId: null,
@@ -1033,7 +1034,7 @@ export default async function plugin(bb: BbPluginApi) {
   ): void {
     if (!store.projectSource(projectId, source)) {
       throw new Error(
-        `${SOURCE_TITLE[source]} не подключен${source === 'jira' ? 'а' : ''} к проекту`
+        SOURCE_TITLE[source] + (source === 'jira' ? copy.ru.server.jiraNotConnected : copy.ru.server.sourceNotConnected)
       );
     }
   }
@@ -1243,7 +1244,7 @@ export default async function plugin(bb: BbPluginApi) {
         existing.cloudId !== value.cloudId)
     ) {
       throw new Error(
-        'Смена адреса, email или cloudId Jira требует нового токена'
+        copy.ru.server.jiraNewToken
       );
     }
     const credentialKept =
@@ -1346,7 +1347,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!adapter?.configured()) {
       return {
         ok: false,
-        message: adapter?.configurationMessage() ?? 'Не настроено',
+        message: adapter?.configurationMessage() ?? copy.ru.server.notConfigured,
         itemCount: null
       };
     }
@@ -1874,7 +1875,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
     if(ref.source==='autopilot-project'){
       const [sourceId,project,timeZone]=z.tuple([z.string(),z.string(),z.string().max(100).optional()]).parse(JSON.parse(ref.locator));
-      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error('Автопилот не связан с выбранным проектом');
+      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error(copy.ru.server.autopilotNotLinked);
       await integrations.require('autopilot');
       const status=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'status',input:null,outputSchema:autopilotWorkContract.status.output});
       const detail=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'project',input:{sourceId,project},outputSchema:autopilotWorkContract.project.output});
@@ -1884,23 +1885,23 @@ export default async function plugin(bb: BbPluginApi) {
     if(ref.source==='chat-watch')return chatWatch.describe(ref.projectId);
     if(ref.source==='autopilot-acceptance'){
       const [sourceId,project]=z.tuple([z.string(),z.string(),z.string().optional()]).parse(JSON.parse(ref.locator));
-      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error('Автопилот не связан с выбранным проектом');
+      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error(copy.ru.server.autopilotNotLinked);
       await integrations.require('autopilot');
       const status=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'status',input:null,outputSchema:autopilotWorkContract.status.output});
       const snapshot=status.snapshots.find(s=>s.source.id===sourceId);
-      if(!snapshot?.data?.status.projects.some(p=>p.name===project))throw Error('Проект отсутствует в источнике');
+      if(!snapshot?.data?.status.projects.some(p=>p.name===project))throw Error(copy.ru.server.projectNotInSource);
       let detail=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'project',input:{sourceId,project,refresh:true},outputSchema:autopilotWorkContract.project.output});
       const deadline=Date.now()+105_000;
       while(detail.loading&&Date.now()<deadline){
         await new Promise(resolve=>setTimeout(resolve,500));
         detail=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'project',input:{sourceId,project},outputSchema:autopilotWorkContract.project.output});
       }
-      if(detail.loading)throw Error('Проверка PR не завершилась вовремя. Повтори подготовку.');
+      if(detail.loading)throw Error(copy.ru.server.prCheckSlow);
       if(detail.error)throw Error(detail.error);
-      if(!detail.data)throw Error('Источник не вернул список PR проекта.');
-      if(detail.data.errors.length)throw Error(`Список PR неполный: ${detail.data.errors.join(' · ')}`);
+      if(!detail.data)throw Error(copy.ru.server.prListMissing);
+      if(detail.data.errors.length)throw Error(copy.ru.server.prListPartial+detail.data.errors.join(' · '));
       const prs=detail.data.prs.filter(pr=>pr.state.toUpperCase()==='OPEN');
-      if(!prs.length)throw Error(`Открытых PR автопилота нет. Проверено ${detail.data.observedAt}.`);
+      if(!prs.length)throw Error(`${copy.ru.server.noOpenPrs}${detail.data.observedAt}.`);
       const rows=prs.map(pr=>`${pr.repo}#${pr.number??'?'} · ${pr.kind||'autopilot'} · ${pr.title||'Без названия'} · ${pr.url??'ссылка недоступна'} · обновлён ${pr.at||'неизвестно'}`);
       return {
         title:`Приёмка PR автопилота · ${project}`,
@@ -1919,20 +1920,20 @@ export default async function plugin(bb: BbPluginApi) {
     }
     if(ref.source==='autopilot'){
       const [sourceId,project,problem]=z.tuple([z.string(),z.string(),z.string()]).parse(JSON.parse(ref.locator));
-      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error('Автопилот не связан с выбранным проектом');
+      if(!(await workspace.read()).some(p=>p.bbProjectId===ref.projectId&&p.autopilotProject===project))throw Error(copy.ru.server.autopilotNotLinked);
       await integrations.require('autopilot');
       const status=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'status',input:null,outputSchema:autopilotWorkContract.status.output});
       const snapshot=status.snapshots.find(s=>s.source.id===sourceId);
-      if(!snapshot?.data?.status.projects.some(p=>p.name===project))throw Error('Проект отсутствует в источнике');
+      if(!snapshot?.data?.status.projects.some(p=>p.name===project))throw Error(copy.ru.server.projectNotInSource);
       const detail=await bb.sdk.plugins.callRpc({pluginId:'oxi-autopilot',method:'project',input:{sourceId,project},outputSchema:autopilotWorkContract.project.output});
       const known=[...snapshot.data.status.alerts.filter(a=>a.startsWith(`${project}:`)),...(detail.data?.signals.flatMap(s=>s.rows)??[]),...(detail.data?.errors??[])];
-      if(!known.includes(problem))throw Error('Наблюдение изменилось. Обнови проект.');
+      if(!known.includes(problem))throw Error(copy.ru.server.observationChanged);
       return {title:`Автопилот · ${project}`,context:autopilotProblemContext(snapshot,project,problem,detail.data??null)};
     }
-    if(ref.source==='tasknotes'){const [connectionId,path]=JSON.parse(ref.locator);if(typeof connectionId!=='string'||typeof path!=='string')throw Error('Некорректная ссылка TaskNotes');const note=await workspace.notesRead(ref.projectId,connectionId,path);return {title:note.title,context:readableWorkContext(note)};}
+    if(ref.source==='tasknotes'){const [connectionId,path]=JSON.parse(ref.locator);if(typeof connectionId!=='string'||typeof path!=='string')throw Error(copy.ru.server.notesLink);const note=await workspace.notesRead(ref.projectId,connectionId,path);return {title:note.title,context:readableWorkContext(note)};}
     if(ref.source==='github') {
-      if(ref.kind==='epic')throw Error('Для GitHub epic укажи связанную issue');
-      const match=ref.locator.match(/^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/);if(!match)throw Error('Некорректная ссылка PR');
+      if(ref.kind==='epic')throw Error(copy.ru.server.epicNeedsIssue);
+      const match=ref.locator.match(/^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/);if(!match)throw Error(copy.ru.server.prLink);
       const item=await workspace.readGithubItem(ref.projectId,{repo:match[1],number:Number(match[2]),kind:ref.kind});
       return {title:`${ref.kind==='pr'?'PR':'Issue'} #${item.number}: ${item.title}`,context:readableWorkContext(item)};
     }
@@ -1951,10 +1952,10 @@ export default async function plugin(bb: BbPluginApi) {
       await assertProjectExists(ref.projectId);
       const groups = (await workspace.read()).filter(group=>group.bbProjectId === ref.projectId);
       if (ref.source === 'autopilot-overview') {
-        if (!groups.length) throw Error('Проект не связан с каталогом');
+        if (!groups.length) throw Error(copy.ru.server.projectNotInCatalog);
       } else {
         const [,project] = z.array(z.string()).min(2).parse(JSON.parse(ref.locator));
-        if (!groups.some(group=>group.autopilotProject === project)) throw Error('Автопилот не связан с выбранным проектом');
+        if (!groups.some(group=>group.autopilotProject === project)) throw Error(copy.ru.server.autopilotNotLinked);
       }
     });
   bb.rpc.register(taskboardRpcContract, handlers);
@@ -1989,7 +1990,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.cli.register({
     name: 'project-work',
-    summary: 'Browse project-scoped Linear, GitHub, and Jira issues',
+    summary: 'Browse and move project issues in Linear, GitHub and Jira; manage connections',
     commands: [
       {
         name: 'status',

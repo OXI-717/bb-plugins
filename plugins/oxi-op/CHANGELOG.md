@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.30
+
+- An open window follows a language chosen in another OXI plugin or in another tab at once, without a reload, and keeps the values already typed (#605).
+
+## 0.1.29
+
+- The window that approves a secret or accepts a new one is available in Russian and English. It follows the browser language, and a choice made with RU/EN is remembered and shared with other OXI plugins. Both languages name the same vaults, items, machines and commands; a purpose written by a person or an agent and the command itself are not translated. The line above the window shows the action in both languages (#594, #598).
+- An item with a very long title no longer fails to open the window: the line above it shortens the title, and the window shows it in full (#598).
+- Access rules, commands and result codes are unchanged.
+
 ## 0.1.28
 
 - The plugin page has a short overview and its own icon instead of a lightning bolt. The recommended stack moved to the README, which now names the same BB version as the package.

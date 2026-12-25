@@ -33,7 +33,8 @@ it('authenticates prepared runtime grants against the server profile registry be
     expect((await host.harness.behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
     const visible=await host.harness.behavior.callRpc('native.accounts',null);
     expect(visible).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[{accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'native-one',hostId:'host-one',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
-      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null}}]});
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null},
+      summary:expect.objectContaining({id:'subscription-one',provider:'agy',enabled:true,status:'ready'})}]});
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'});
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value;
     const sessionId=randomUUID();

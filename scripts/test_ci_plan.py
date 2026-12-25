@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
-from ci_plan import CURSOR_TEST, CURSOR_WRAPPER, OP_POOL_MODULES, PLUGINS, POOL, SMOKE_PLUGINS, event_plan, plan
+from ci_plan import CURSOR_TEST, CURSOR_WRAPPER, OP_POOL_MODULES, PORTABLE, PLUGINS, POOL, SMOKE_PLUGINS, event_plan, plan
 
 
 def active_rows(result):
@@ -53,7 +53,7 @@ class PlanTests(unittest.TestCase):
         catalog = 'plugins/automation-catalog/'
         for path in ('app.tsx', 'audit.tsx', 'preview/main.tsx', 'components/ui/motion.ts',
                      'components/ui/coarse-pointer-sizing.ts', 'lib/presentation.ts',
-                     'lib/triage.ts', 'src/catalog-types.ts', 'src/audit-types.ts',
+                     'lib/triage.ts', 'copy.ts', 'use-copy.ts', 'ui-language.ts', 'src/catalog-types.ts', 'src/audit-types.ts',
                      'package.json', 'tsconfig.json', 'components.json'):
             with self.subTest(path=path):
                 self.assertEqual(plan([catalog + path])['ui_smoke'], ['automation-catalog'])
@@ -295,8 +295,8 @@ class PlanTests(unittest.TestCase):
             with self.subTest(module=module):
                 p = plan(['plugins/account-pool-balanced/src/' + module + '.ts'])
                 self.assertTrue(p['op'], 'Pooler dependency must run OP integration tests')
-                self.assertEqual(len(active_rows(p)), 1 if module == 'project-policy' else 2)
-        self.assertFalse(plan(['plugins/account-pool-balanced/src/balancer.ts'])['op'])
+                self.assertEqual(len(active_rows(p)), 1 if module in PORTABLE else 2)
+        self.assertFalse(plan(['plugins/account-pool-balanced/src/hub.ts'])['op'])
 
     def test_unknown_shared_and_workflow_changes_fail_closed(self):
         for path in ['new-file', 'shared/vpn-evidence.ts', '.github/workflows/ci.yml',

@@ -26,6 +26,3 @@ export function matchesFilters(t: CatalogTask, f: Filters, discovered?: Readonly
     (!f.source || t.sourceId === f.source || (f.source === "bb" && t.scheduler === "bb")) &&
     (!f.scope || t.scope === f.scope) && (!f.host || hostName(t) === f.host || display?.host === f.host) && (!f.state || t.state === f.state) && (!f.project || (f.project === unlinkedProject ? !projectId : projectId === f.project));
 }
-export function stateLabel(t: CatalogTask) {
-  return t.missing ? "Отсутствует в источнике" : t.state === "unknown" ? "Состояние не подключено" : t.state;
-}

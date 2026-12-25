@@ -32,6 +32,8 @@ test('empty enabled row, bounded picker, attach and detach, then owner switch cl
   assert.match(document.body.textContent,/watching/);
   let opens=0; window.open=()=>{opens++;};
   const clickAttached=()=>act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent.includes('watching')).click();await flush();});
+  // The transport appears only after the first configuration answer.
+  assert.equal(window.__federationPilot,undefined);
   await clickAttached();
   assert.match(document.querySelector('[role=alert]').textContent,/Cannot open/);
   assert.equal(slot.inspection.navigateCalls.length,0);
