@@ -2515,12 +2515,12 @@ it('does not offer add-without-sign-in for providers without a draft lifecycle',
  }
 });
 
-it.each([true,false])('explains the manual enable after a Codex sign-in; first sign-in=%s',async first=>{
- const done=account({id:'66666666-6666-4666-8666-666666666666',provider:'codex',enabled:false,status:'disabled',label:'Prepared Codex',email:'prepared@example.test'});
+it.each([['codex','Codex',true],['codex','Codex',false],['grok','Grok',true],['grok','Grok',false]] as const)('explains the manual enable after a %s sign-in; %s, first sign-in=%s',async(provider,title,first)=>{
+ const done=account({id:'66666666-6666-4666-8666-666666666666',provider,enabled:false,status:'disabled',label:`Prepared ${title}`,email:'prepared@example.test'});
  const a=first?{...done,draft:true as const}:done;
  const slot=render([a],{
-  'codexLogin.start':()=>({sessionId:'77777777-7777-4777-8777-777777777777',verificationUri:'https://login.example/codex/device',userCode:'TEST-0000',expiresAt:Date.now()+600000,intervalMs:5}),
-  'codexLogin.poll':()=>({status:'complete',account:done}),
+  [`${provider}Login.start`]:()=>({sessionId:'77777777-7777-4777-8777-777777777777',verificationUri:'https://login.example/device',userCode:'TEST-0000',expiresAt:Date.now()+600000,intervalMs:5}),
+  [`${provider}Login.poll`]:()=>({status:'complete',account:done}),
  });
  fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: prepared@example.test'}));
  const card=within(slot.getByRole('region',{name:/prepared@example.test/}));
@@ -2529,15 +2529,16 @@ it.each([true,false])('explains the manual enable after a Codex sign-in; first s
  fireEvent.click(await slot.findByRole('menuitem',{name:first?'Войти в аккаунт':'Авторизоваться заново'}));
  const dialog=await slot.findByRole('dialog');
  if(first){
-  expect(within(dialog).getByRole('heading',{name:'Вход в Codex'})).toBeTruthy();
+  expect(within(dialog).getByRole('heading',{name:`Вход в ${title}`})).toBeTruthy();
   expect(within(dialog).getByText(/Войдите именно в prepared@example.test/)).toBeTruthy();
   expect(await within(dialog).findByText(/Вход выполнен:/)).toBeTruthy();
   expect(within(dialog).getByText(/Аккаунт пока выключен и не получает запросы/)).toBeTruthy();
  }else{
-  expect(within(dialog).getByRole('heading',{name:'Повторная авторизация Codex'})).toBeTruthy();
+  expect(within(dialog).getByRole('heading',{name:`Повторная авторизация ${title}`})).toBeTruthy();
   expect(await within(dialog).findByText(/Авторизация обновлена:/)).toBeTruthy();
   expect(within(dialog).queryByText(/Вход выполнен:/)).toBeNull();
  }
+ expect(slot.rpcCalls).toContainEqual({method:`${provider}Login.start`,input:{accountId:done.id}});
  expect(slot.rpcCalls.some(c=>c.method==='account.enable')).toBe(false);
 });
 

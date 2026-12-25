@@ -124,7 +124,7 @@ type DialogState =
       accountId: string;
     }
   | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
-  | { kind: "draft-account"; provider: "claude" | "codex" | "agy"; signIn: boolean }
+  | { kind: "draft-account"; provider: "claude" | "codex" | "grok" | "agy"; signIn: boolean }
   | { kind: "native-login"; accountId: string }
   | { kind: "api-key"; provider: PoolProvider }
   | null;
@@ -1563,13 +1563,17 @@ function AccountPoolSettings() {
     setAgyStep(null);setPastedCode('');setLoginDone(null);setDialog({kind:'agy-login'});
     await run('agy-login',async()=>setAgyStep(await rpc.call('agyLogin.start',null)));
   }
-  async function startGrok(): Promise<void> {
+  async function startGrok(targetAccountId?: string): Promise<void> {
     if (grokStep !== null) void rpc.call("grokLogin.cancel", { sessionId: grokStep.sessionId }).catch(() => undefined);
+    setBrowserError(null);
+    setBrowserNotice(null);
+    setReauthorizeAccountId(targetAccountId ?? null);
+    setFirstSignIn(targetAccountId !== undefined && status?.accounts.find(account => account.id === targetAccountId)?.draft === true);
     setGrokStep(null);
     setLoginDone(null);
     setDialog({ kind: "grok-login" });
     await run("grok-login", async () => {
-      setGrokStep(await rpc.call("grokLogin.start", null));
+      setGrokStep(await rpc.call("grokLogin.start", targetAccountId ? {accountId: targetAccountId} : null));
     });
   }
   async function chooseAdd(
@@ -1578,8 +1582,8 @@ function AccountPoolSettings() {
   ): Promise<void> {
     // The official Google client signs in on the machine of an account, so the account comes first.
     const signsInLater=provider==='agy'&&managedAgy;
-    if(choice==='draft'||signsInLater){if(provider!=='claude'&&provider!=='codex'&&!signsInLater)return;setDraftEmail("");setDraftLabel("");setError(null);
-      setDialog({kind:"draft-account",provider:signsInLater?'agy':provider as 'claude'|'codex',signIn:choice==='login'});return;}
+    if(choice==='draft'||signsInLater){if(provider!=='claude'&&provider!=='codex'&&provider!=='grok'&&!signsInLater)return;setDraftEmail("");setDraftLabel("");setError(null);
+      setDialog({kind:"draft-account",provider:signsInLater?'agy':provider as 'claude'|'codex'|'grok',signIn:choice==='login'});return;}
     if (choice === "login") {
       if (provider === "agy") await startAgy();
       else if (provider === "grok") await startGrok();
@@ -1962,7 +1966,7 @@ function AccountPoolSettings() {
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
                 </label>}
                 {external || (managed && loading) ? null : <AddAccountMenu
-                  prepare={managed || provider.id === "claude" || provider.id === "codex"}
+                  prepare={managed || provider.id === "claude" || provider.id === "codex" || provider.id === "grok"}
                   provider={provider.id}
                   onChoose={(choice) => void chooseAdd(provider.id, choice)}
                 />}
@@ -2072,7 +2076,7 @@ function AccountPoolSettings() {
                             refreshing={pending === `refresh-${account.id}`}
                             quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                             reauthorize={() => account.native ? setDialog({ kind: "native-login", accountId: account.id })
-                              : void (account.provider === "codex" ? startCodex(account.id) : startClaude(account.id))}
+                              : void (account.provider === "codex" ? startCodex(account.id) : account.provider === "grok" ? startGrok(account.id) : startClaude(account.id))}
                             act={(action) => void accountAction(account, action)}
                           />
                         ) : null}
@@ -2761,6 +2765,8 @@ function AccountPoolSettings() {
         {dialog?.kind === "grok-login" ? (
           <LoginDialog
             provider="grok"
+            firstSignIn={firstSignIn}
+            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? "этого аккаунта"}
             loginStep={null}
             codexStep={null}
             grokStep={grokStep}
@@ -2768,12 +2774,18 @@ function AccountPoolSettings() {
             pending={pending !== null}
             pastedCode=""
             countdown={countdown}
-            error={error}
+            error={error ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text : null)}
             close={closeDialog}
-            openUrl={navigate.openUrl}
+            openUrl={url => {
+              if (reauthorizeAccountId === null) return navigate.openUrl(url);
+              void openBrowser(reauthorizeAccountId, url);
+              return true;
+            }}
+            openAccountUrl={reauthorizeAccountId === null ? undefined : url => void openBrowser(reauthorizeAccountId, url)}
+            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text : null}
             setPastedCode={() => {}}
             complete={() => {}}
-            restart={() => void startGrok()}
+            restart={() => void startGrok(reauthorizeAccountId ?? undefined)}
           />
         ) : null}
       </Dialog>
@@ -3024,7 +3036,7 @@ function AccountCard({
               <DropdownMenuItem disabled={pending || !!account.draft} onSelect={() => act("toggle")}>
                 {account.enabled ? "Выключить" : "Включить"}
               </DropdownMenuItem>
-              {["claude", "codex", "agy"].includes(account.provider) && account.kind === "oauth" && (
+              {["claude", "codex", "grok", "agy"].includes(account.provider) && account.kind === "oauth" && (
                 <DropdownMenuItem disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onSelect={reauthorize}>
                   {account.draft || account.awaitsSignIn ? "Войти в аккаунт" : "Авторизоваться заново"}
                 </DropdownMenuItem>

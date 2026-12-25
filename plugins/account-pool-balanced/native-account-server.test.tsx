@@ -37,8 +37,8 @@ describe("the page and the server of Google accounts together", () => {
       main: ["В работе", "21%", "63%", "Осталось 79%", "Осталось 37%", "Текущий"],
       limited: [/^Потолок · сброс /, "40%", "97%"],
       "used-up": [/^Исчерпан · сброс 1 янв\., 16:00 МСК/, "100%", "70%"],
-      // Without a reading the account still works, and the card says that the reading is missing.
-      unmeasured: ["В работе", "Данные о квотах ещё не получены"],
+      // Without a reading the account still works, and the row says that the check has failed.
+      unmeasured: ["В работе", "Ошибка сбора квот"],
       busy: ["В работе", "35%", "48%"],
       personal: [/^Потолок/, "Резерв", "5%", "12%"],
     };
