@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- The plugin page has a short overview. The README names the required BB version.
+
 ## 0.1.4
 
 - Listing tabs works again after BrowserOS ended an idle session. The plugin opens a new session with the same bound profile, lists the tabs once and says that the session was renewed. Every other call still stops without a retry, because it may refer to a page or group of the old session.

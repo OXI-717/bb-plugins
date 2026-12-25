@@ -1,6 +1,6 @@
 # VPN-only providers and recovery
 
-The **Only VPN** switch applies to every account of the selected provider. Claude, Codex, Cursor and Devin default to VPN-only. Kimi, Z.ai and OpenCode Go are independent of this switch. Use-until-exhaustion never bypasses the network gate.
+The **Only VPN** switch applies to every account of the selected provider. Claude, Codex, Cursor and Devin default to VPN-only. For every other provider it is off until the operator turns it on. While it is off for Kimi and Z.ai, neither the VPN state nor Guard is asked about them. Use-until-exhaustion never bypasses the network gate.
 
 Before each outbound request the pool checks a local status file on the **pool server**. Model requests, token refresh, browser/device login, quota polling, account profiles, reset-credit details and standalone Devin cloud requests use the same gate. Missing, stale, corrupt, untrusted or disconnected status produces a local refusal with `x-bb-pool-error: VPN_REQUIRED` on model routes. No provider request is attempted and the account is not marked invalid. Cached account information remains visible. Manual quota refresh reports the refusal, including the BB usage panel's Account Pooler source.
 
@@ -40,6 +40,8 @@ Only `connected` with a timestamp between now and 90 seconds ago and a coherent 
 
 ## Configuration
 
+The choice for Kimi, Z.ai, OpenCode Go and Grok is stored apart from the other settings, because Pooler 0.4.169 and older refuse a configuration that names them. After a return to such a version they work without this requirement, and it applies again after the next update.
+
 ```sh
 bb pool config set vpnOnlyProviders codex,claude,cursor,devin
 bb pool status --json
@@ -59,7 +61,7 @@ OAuth HTTP 400/401 remains an authentication error. Quota exhaustion remains a p
 
 Upgrade Pooler 0.4.21 and Guard 0.1.6 together when linked. A mixed-version pair can locally refuse protected traffic during the update. Stored settings are sanitized without resetting provider choices, machine scope, accounts or automation bindings. The retired verification switch is not a writable API/CLI setting; `config.get` exposes immutable `vpnPolicyVersion: 2` for the Guard handshake. There is no cached legacy allow or ordinary-transport fallback for VPN-only providers.
 
-When Follow VPN Guard is enabled, only Kimi and Z.ai bypass Guard admission. Codex, Claude, Cursor, Devin and OpenCode Go ask Guard before provider calls, including maintenance. Go therefore requires Guard with Go network-decision support; an older Guard refuses locally. The linked protected transport uses IPv4, matching the proof coverage. VPN-only provider settings still govern independent VPN checks; a connected VPN does not itself mean the manual Guard block is off.
+When Follow VPN Guard is enabled, only Kimi and Z.ai bypass Guard admission, and only while **Only VPN** is off for them. All other providers ask Guard before provider calls, including maintenance. Guard has no name for Kimi and Z.ai; with the switch on Pooler asks it about the machine with the name of OpenCode Go, so an allowed direct machine needs no VPN for them either. Go therefore requires Guard with Go network-decision support; an older Guard refuses locally. The linked protected transport uses IPv4, matching the proof coverage. VPN-only provider settings still govern independent VPN checks; a connected VPN does not itself mean the manual Guard block is off.
 
 A timed-out state-file result is discarded before the next read. At most 16 underlying file operations may remain outstanding; timeouts never free an underlying operation's capacity until that operation settles. This prevents unbounded resource growth while allowing a later healthy read after an isolated stall.
 

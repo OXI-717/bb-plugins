@@ -139,6 +139,22 @@ describe('the common commands',()=>{
     expect(await target.client('account.setEmail',{accountId:id,email:'other@example.com',expectedEmail:null})).toMatchObject({account:{email:'other@example.com'}});
   });
 
+  it('write down who switched the account or its automation, once for each change',async()=>{
+    const target=await pool();
+    const trail=async()=>(JSON.parse((await target.runCli(['native','status','--json'])).stdout!) as {managementAudit?:object[]}).managementAudit??[];
+    const before=(await trail()).length;
+    await target.client('account.disable',{id:ID});
+    await target.client('account.disable',{id:ID});
+    expect((await target.runCli(['account','enable',ID],{threadId:'thr_cli'})).exitCode).toBe(0);
+    await target.client('account.setAutopilotAllowed',{accountId:ID,allowed:true,expectedAllowed:false});
+    const about={accountId:ID,executorId:EXECUTOR.id,hostId:EXECUTOR.hostId,at:expect.any(Number)};
+    expect((await trail()).slice(before)).toEqual([
+      {...about,action:'executor-enabled-update',origin:'bb-client',enabled:{from:true,to:false}},
+      {...about,action:'executor-enabled-update',origin:'operator-cli',threadId:'thr_cli',enabled:{from:false,to:true}},
+      {...about,action:'executor-autopilot-update',origin:'bb-client',allowed:{from:false,to:true}},
+    ]);
+  });
+
   it('refuse a priority the saved registry cannot hold, so the next start still reads it',async()=>{
     const target=await pool(),{kv}=target.host.bb.storage,range=/-10000 до 10000/;
     await target.client('account.setPriority',{accountId:ID,priority:-10000});

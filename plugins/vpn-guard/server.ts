@@ -704,8 +704,11 @@ export default async function plugin(bb: BbPluginApi) {
         const unconfirmed=metrics.pointProblem==='refused'?undefined:metrics.pointProblem==='offline'?'host_unavailable':
           metrics.pointProblem==='failed'?'check_failed':'timeout';
         const now=performance.now();
-        noteLate(unconfirmed==='timeout','hosts_list');
-        if(!disposed)try{bb.log.debug(`VPN Guard direct check ${JSON.stringify({provider,reason:unconfirmed??'refused',
+        // The caller left while there was still time. That says nothing about the machine, so it neither
+        // counts as a late check nor ends a series of them.
+        const canceled=unconfirmed==='timeout'&&signal?.aborted===true&&now<deadline;
+        if(!canceled)noteLate(unconfirmed==='timeout','hosts_list');
+        if(!disposed)try{bb.log.debug(`VPN Guard direct check ${JSON.stringify({provider,reason:canceled?'canceled':unconfirmed??'refused',
           elapsedMs:roundMs(now-started),deadlineOverrunMs:roundMs(now-deadline),errorCode:metrics.pointErrorCode})}`);}catch{/* Diagnostics cannot change admission. */}
         return {...decision(false,'vpn_unavailable'),...(unconfirmed?{unconfirmed}:{})};
       }

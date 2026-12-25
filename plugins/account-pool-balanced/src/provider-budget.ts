@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import { PROVIDER_BUDGET_MAX_AGE_MS, providerBudgetEvidenceSchema, type ProviderBudgetEvidence, type PoolProvider, type AccountQuota } from './contracts.js';
+import { PROVIDER_BUDGET_MAX_AGE_MS, providerBudgetEvidenceSchema, type ProviderBudgetEvidence, type LimitWindow, type PoolProvider, type AccountQuota } from './contracts.js';
 import { parseReset, modelFamily } from './quota.js';
 
 export { PROVIDER_BUDGET_MAX_AGE_MS } from './contracts.js';
@@ -134,4 +134,12 @@ export function cursorUsageDetails(payload: unknown, planResponse?: unknown) {
     ...(planName ? {planName} : {}),
     ...(includedUsagePeriod ? {includedUsagePeriod} : {}),
   };
+}
+
+/** Both chat windows of NeuralDeep in the form that routing reads for every other provider. */
+export function neuralDeepWindows(evidence:ProviderBudgetEvidence):LimitWindow[] {
+  return evidence.windows.map(window=>({
+    slot:window.id==='session'?'primary':'secondary',windowMinutes:window.durationMinutes,
+    utilization:1-window.remainingPercent/100,resetAt:null,status:null,observedAt:evidence.observedAt,source:'usage',
+  }));
 }
