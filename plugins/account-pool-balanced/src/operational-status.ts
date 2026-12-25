@@ -1,4 +1,4 @@
-import {PROVIDER_BUDGET_MAX_AGE_MS, providerSchema, type AccountQuota, type PoolProvider, type ProviderReadiness} from './contracts.js';
+import {PROVIDER_BUDGET_MAX_AGE_MS, providerSchema, type AccountQuota, type PoolProvider, type ProviderReadiness, type QuotaCheck} from './contracts.js';
 import {projectRole,projectTier} from './project-policy.js';
 import {quotaGroupId, type NativeQuota} from './native-quota.js';
 import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
@@ -61,6 +61,8 @@ export async function readOperationalStatus(input: {
   quotas: StatusQuotas;
   nativeSessions: Pick<NativeSessions,'accounts'|'quotaTargets'>;
   nativeQuota: Pick<NativeQuota,'statusAccount'|'recentAlerts'>;
+  /** Absent when the last check of an account succeeded or has not run yet. */
+  quotaCheck?: (accountId: string) => QuotaCheck | undefined;
   now: () => number;
   httpInFlight: () => number;
   nativeAdmission: () => 'open'|'paused'|'draining'|'sealed';
@@ -84,7 +86,7 @@ export async function readOperationalStatus(input: {
       accounts:native.accounts.filter(account=>project
         ? native.managed&&providers?.includes('agy')&&account.executors.some(e=>e.enabled)
         : account.executors.some(executor=>executor.enabled)||(account.leases?.length??0)>0).map(account=>{
-        const {quota,status}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
+        const {quota,status,failedSince}=input.nativeQuota.statusAccount(targets.filter(target=>target.accountId===account.accountId));
         return {
           accountId:account.accountId,
           role:project?projectRole({role:account.role??'primary',projects:account.projects},project.id):account.role??'primary',
@@ -99,6 +101,7 @@ export async function readOperationalStatus(input: {
             waitReason:lease.waitReason??null,
           })),
           quotaStatus:status,
+          ...(failedSince===undefined ? {} : {quotaFailedSince:failedSince}),
           windows:quota?.rows.map(row=>({
             windowMinutes:row.window==='fiveHour'?300:10_080,
             groupId:quotaGroupId(row.group),
@@ -116,6 +119,7 @@ export async function readOperationalStatus(input: {
         accountId:account.id,provider:account.provider,enabled:account.enabled,role:project?projectRole(account,project.id):account.role,
         windows:standardWindows(account.provider,quota,sampledAt),
         ...(billingCycle ? {billingCycle} : {}),
+        ...input.quotaCheck?.(account.id),
       };
     }),
   };
