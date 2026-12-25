@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {setTimeout as delay} from 'node:timers/promises';
+import {copy} from '../copy';
 import {GithubCliError} from './cli-failure';
 import type {RepositoryItem} from './api';
 
@@ -36,7 +37,7 @@ export async function readIssuePages(
   const cursors=new Set<string>();
   let cursor:string|null=null,bytes=0;
   for(let page=1;;page++) {
-    const stage=`страница ${page} списка задач`;
+    const stage=copy.ru.server.stagePage(String(page));
     const args=['api','graphql','-f',`query=${query}`,'-f',`owner=${owner}`,'-f',`name=${name}`,...(cursor?['-f',`after=${cursor}`]:[])];
     let raw:string;
     for(let attempt=0;;attempt++) {
@@ -56,14 +57,14 @@ export async function readIssuePages(
     bytes+=Buffer.byteLength(raw,'utf8');
     if(bytes>64*1024*1024)throw new GithubCliError('response_too_large',null,stage);
     let parsed:unknown;
-    try {parsed=JSON.parse(raw);} catch {throw new Error('GitHub: некорректный ответ списка задач.');}
+    try {parsed=JSON.parse(raw);} catch {throw new Error(copy.ru.server.listInvalid);}
     const checked=envelope.safeParse(parsed);
-    if(!checked.success || checked.data.errors?.length)throw new Error('GitHub: неполный или некорректный ответ списка задач.');
+    if(!checked.success || checked.data.errors?.length)throw new Error(copy.ru.server.listPartial);
     const connection=checked.data.data.repository.issues;
     // Never silently truncate labels or assignees at the nested GraphQL page limit.
     if(connection.nodes.some(row=>row.labels.pageInfo.hasNextPage || row.assignees.pageInfo.hasNextPage)) {
       if(fallback)return fallback(gh,repo,state,'issue',deadline);
-      throw new Error('GitHub: неполные метаданные списка задач.');
+      throw new Error(copy.ru.server.listNoPages);
     }
     const fresh = connection.nodes.filter(row => {
       if (row.url.toLowerCase() !== `https://github.com/${repo}/issues/${row.number}`.toLowerCase())
@@ -79,7 +80,7 @@ export async function readIssuePages(
     })));
     if(!connection.pageInfo.hasNextPage)return rows;
     const next=connection.pageInfo.endCursor;
-    if(!next || cursors.has(next) || fresh.length===0)throw new Error('GitHub: пагинация списка задач не продвигается.');
+    if(!next || cursors.has(next) || fresh.length===0)throw new Error(copy.ru.server.listStuck);
     cursors.add(next);cursor=next;
   }
 }

@@ -5,6 +5,7 @@ import {ProjectTaskLink} from './task-links-view';
 import {taskItemSubPath, parseTaskPanelTarget, TASK_DETAIL_PANEL_ID} from './task-links';
 import {browseCache,visibleProjectItems,recoverBrowseFailure} from './browse-cache';
 import {ProjectRefresh} from './project-refresh';
+import {useCopy} from './use-copy';
 import {WorkActions} from "./work-actions";
 import {WorkspaceFrame,CatalogSettings} from "./workspace-view";
 import {
@@ -3251,6 +3252,7 @@ export function ListStateGroups({
   onMove: (item: WorkItem, option: WorkStatusOption) => Promise<void>;
   onOpen: (item: WorkItem) => void;
 }) {
+  const t = useCopy();
   const totalCounts = totalItems
     ? workflowStatusGroupCounts(totalItems, statusOrder)
     : null;
@@ -3299,7 +3301,7 @@ export function ListStateGroups({
               className="tb-count-chip ml-auto rounded-full px-1.5 py-0.5 text-xs font-normal tabular-nums text-subtle-foreground"
               title={
                 totalCount > group.items.length
-                  ? `Показано ${group.items.length} из ${totalCount}`
+                  ? t.board.shownOf(group.items.length, totalCount)
                   : undefined
               }
             >
@@ -4015,6 +4017,7 @@ function TrackerList({
   surfaceMode: 'full' | 'constrained';
   onOpen: (item: WorkItem) => void;
 }) {
+  const t = useCopy();
   const rpc = useRpc<TaskboardRpcContract>();
   const preferenceScope: BrowsePreferenceScope =
     projectId === null ? ACROSS_PROJECTS_SCOPE : projectBrowseScope(projectId);
@@ -4616,7 +4619,7 @@ function TrackerList({
                     onMove={moveItemStatus}
                     onOpen={onOpen}
                   />
-                  {projectItems.length>(renderLimits[project.id]??30)&&<Button variant="outline" className="m-2" onClick={()=>setRenderLimits(current=>({...current,[project.id]:(current[project.id]??30)+30}))}>Показать ещё · всего {projectItems.length}</Button>}
+                  {projectItems.length>(renderLimits[project.id]??30)&&<Button variant="outline" className="m-2" onClick={()=>setRenderLimits(current=>({...current,[project.id]:(current[project.id]??30)+30}))}>{t.board.showMore(projectItems.length)}</Button>}
                 </section>
               ))}
             </ListMeasure>
@@ -6814,11 +6817,12 @@ function TaskboardRightPanelTasks({
 }
 
 function ProjectTaskDetailPanel(props: ThreadPanelProps) {
+  const t = useCopy();
   const {params} = props;
   // The host action menu opens without a target: show the normal project picker.
   if (params === null) return <TaskboardThreadPanel {...props}/>;
   const target = parseTaskPanelTarget(params);
-  if (!target) return <p role="alert" className="p-4 text-sm text-destructive">Ссылка задачи повреждена. Открой её повторно из сообщения.</p>;
+  if (!target) return <p role="alert" className="p-4 text-sm text-destructive">{t.thread.damagedLink}</p>;
   return <div className="h-full min-h-0 overflow-auto">
     <TrackerDetail key={JSON.stringify(target)} route={{kind:'item',...target}} refreshGeneration={0}/>
   </div>;

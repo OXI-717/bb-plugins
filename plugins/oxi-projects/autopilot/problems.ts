@@ -1,11 +1,14 @@
+import type { Copy } from "../copy";
 import type { Snapshot } from "./model";
 import type { ProjectDetail } from "./work";
-export function presentProblem(raw: string) {
+/** How the page shows a raw signal. The signal itself comes from the source and is matched in its own words. */
+export function presentProblem(t: Copy, raw: string) {
+  const texts = t.problems;
   if (raw.startsWith("Protection hold:"))
     return {
-      title: "Автопилот остановлен защитой",
+      title: texts.protection[0]!,
       description: raw.includes("recovery_pending")
-        ? "Защитная блокировка снята, но восстановление автоматизаций ещё не завершено. Проверь список восстановления в управлении автоматизациями; обновление панели само работу не возобновляет."
+        ? texts.protection[1]!
         : raw,
       kind: "warning" as const,
     };
@@ -13,40 +16,36 @@ export function presentProblem(raw: string) {
   const subscription = raw.match(/unknown subscription ['"]([^'"]+)['"]/);
   if (subscription)
     return {
-      title: `Не найдена подписка ${subscription[1]}`,
-      description:
-        "В конфигурации указана подписка, которую сборщик не смог найти. Нужно сверить реестр подписок и настройки проекта.",
+      title: texts.subscription(subscription[1]!),
+      description: texts.subscriptionHelp,
       kind: "error" as const,
     };
   if (raw.includes("история ограничена"))
     return {
-      title: "История проверена не полностью",
-      description:
-        "Достигнут лимит чтения отчётов. Это ограничение диагностики; само по себе оно не означает остановку автопилота.",
+      title: texts.history[0]!,
+      description: texts.history[1]!,
       kind: "warning" as const,
     };
   if (raw.includes("очередь пуста"))
     return {
-      title: "Нет задач, допущенных к запуску",
-      description:
-        "Последний отбор не нашёл подходящих задач. Можно проверить правила отбора и задачи проекта.",
+      title: texts.queue[0]!,
+      description: texts.queue[1]!,
       kind: "info" as const,
     };
   if (raw.includes("STOP.") || raw.includes("STOP,"))
     return {
-      title: "Автопилот остановлен",
-      description:
-        "На хосте установлен сигнал остановки. Нужно выяснить причину перед возобновлением работы.",
+      title: texts.stopped[0]!,
+      description: texts.stopped[1]!,
       kind: "warning" as const,
     };
   if (raw.includes("неизвестно"))
     return {
-      title: "Состояние не удалось подтвердить",
+      title: texts.unconfirmed,
       description: raw.replace(/^неизвестно:\s*/, ""),
       kind: "warning" as const,
     };
   return {
-    title: "Сигнал автопилота",
+    title: texts.signal,
     description: raw,
     kind: "info" as const,
   };
