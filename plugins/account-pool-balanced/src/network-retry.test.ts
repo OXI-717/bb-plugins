@@ -294,3 +294,15 @@ it.each(['wrong-provider','wrong-thread','wrong-request','bypass','assistant','s
  expect(retry).not.toHaveBeenCalled();
  await fake.harness.lifecycle.dispose();
 });
+
+it('asks the external pool for the check of a starting turn and explains a refusal',async()=>{
+ const fake=createFakePluginHost({pluginId:'account-pool-balanced'});
+ const ready=vi.fn(async()=>true);
+ await registerNetworkRetry(fake.bb,async()=>true,Date.now,Math.random,()=>({ready,refusal:()=>'closed'}));
+ const hook=fake.harness.registrations.hooks['message.dispatch']!;
+ const context=dispatchContext({requestedExecution:{providerId:'codex'},host:{id:'host'},project:{id:'project'}});
+ expect(await hook(context)).toMatchObject({action:'proceed'});
+ expect(ready).toHaveBeenCalledWith({hostId:'host',projectId:'project',threadId:context.thread.id},{dispatch:true});
+ ready.mockResolvedValue(false);
+ expect(await hook(context)).toEqual({action:'reject',message:'closed'});
+});

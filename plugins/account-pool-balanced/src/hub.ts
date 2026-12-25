@@ -124,8 +124,11 @@ const MAX_AFFINITY_BINDINGS = 4_096;
 const RECOVERY_CONCURRENCY = 2;
 // A selected request counts toward its account before it reaches the admission lane.
 const PLACEMENT_TTL_MS = 5_000;
-// A subscriber waits five seconds for the manifest: answer "unavailable" before it gives up.
-const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 3_500;
+// A subscriber waits five seconds for the manifest: answer before it gives up.
+const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 4_200;
+/** This pool could not look now. It says nothing about what the credential may use. */
+const TRANSIENT_CATALOG_ERRORS: ReadonlySet<string | null> = new Set(["POOL_QUEUE_TIMEOUT", "POOL_QUEUE_FULL",
+  "POOL_CATALOG_EXPIRED", "POOL_SHUTTING_DOWN", "POOL_MAINTENANCE", "VPN_GUARD_UNAVAILABLE"]);
 const DROPPED_RESPONSE_HEADERS = new Set([
   "content-encoding",
   "content-length",
@@ -2133,8 +2136,8 @@ export class AccountPoolHub {
 
   /** What this exact credential may use through the gateway. Never names accounts, owners, quotas, exits or hosts. */
   async subscription(request: Request, routingEnabled: (provider: PoolProvider) => Promise<boolean>): Promise<Response> {
-    const reply = (body: SubscriptionManifest | { error: string }, status = 200) =>
-      Response.json(body, { status, headers: { "cache-control": "no-store" } });
+    const reply = (body: SubscriptionManifest | { error: string }, status = 200, headers: Record<string, string> = {}) =>
+      Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
     try {
       const token = this.requestToken(request);
       const context = await this.options.hubTokens.inspectContext?.(token);
@@ -2148,6 +2151,12 @@ export class AccountPoolHub {
       for (const id of SUBSCRIPTION_PROVIDERS) {
         if (!await routingEnabled(id) || !(await permitted(id)).some(usable)) continue;
         const listed = await this.subscriptionCatalog(request, token);
+        if (listed === null) {
+          // A subscriber keeps its last description on 503. A revoked credential must still hear about it.
+          try { this.assertClientCredential(token, context.accountScope); }
+          catch { return reply({ error: "Invalid pool token." }, 401); }
+          return reply({ error: "Pool subscription unavailable." }, 503, { "retry-after": "1" });
+        }
         // The catalog read yields, so apply the accounts and rules that hold now.
         const accounts = await permitted(id);
         if (!accounts.some(usable)) continue;
@@ -2164,14 +2173,19 @@ export class AccountPoolHub {
     } catch { return reply({ error: "Pool subscription unavailable." }, 503); }
   }
 
-  /** The Codex models this credential gets from the ordinary catalog route; empty while that route cannot answer. */
-  private async subscriptionCatalog(request: Request, token: string | null): Promise<string[]> {
-    if (token === null || !this.modelAdmissionOpen()) return [];
+  /**
+   * The Codex models this credential gets from the ordinary catalog route; empty when that route has none for it.
+   * Null when the question itself could not be answered now, so nothing may be concluded from it.
+   */
+  private async subscriptionCatalog(request: Request, token: string | null): Promise<string[] | null> {
+    if (token === null) return [];
+    if (!this.modelAdmissionOpen()) return null;
     const url = new URL("models", request.url);
     const version = new URL(request.url).searchParams.get("client_version") ?? "";
     url.searchParams.set("client_version", CLIENT_VERSION.test(version) ? version : CODEX_CATALOG_CLIENT_VERSION);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), SUBSCRIPTION_CATALOG_TIMEOUT_MS);
+    const interrupted = () => request.signal.aborted || deadline.signal.aborted;
     try {
       const response = await this.handle(new Request(url, {
         headers: { [POOL_TOKEN_HEADER]: token, accept: "application/json" },
@@ -2179,8 +2193,8 @@ export class AccountPoolHub {
       }), "codex");
       if (response.ok) return codexCatalogModels(await response.json()) ?? [];
       void response.body?.cancel().catch(() => undefined);
-      return [];
-    } catch { return []; }
+      return interrupted() || (response.status === 503 && TRANSIENT_CATALOG_ERRORS.has(response.headers.get("x-bb-pool-error"))) ? null : [];
+    } catch { return interrupted() ? null : []; }
     finally { clearTimeout(timer); }
   }
 

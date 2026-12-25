@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
-import type { PoolMaintenance } from "./maintenance.js";
+import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
+import { VpnRequiredError } from "./network-errors.js";
 import { CLIENT_VERSION } from "./subscription-wire.js";
 
 export type RelayContext = { hostId: string; projectId?: string | null; threadId?: string | null };
@@ -13,6 +14,26 @@ export const CATALOG_MAX_BYTES = 4 * 1024 * 1024;
 const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
 const CATALOG_TTL_MS = 5 * 60 * 1000;
 const MAX_HANDLES = 4096;
+// Stay inside BB's five-second health budget even if policy admission stalls.
+const HEALTH_BUDGET_MS = 4000;
+// BB gives a dispatch hook ten seconds in total, and the retry journal may need 1.5 of them after this check.
+const DISPATCH_BUDGET_MS = 8000;
+const DISPATCH_FIRST_PROBE_MS = 5000;
+const DISPATCH_RETRY_DELAY_MS = 300;
+/** How long a good answer outweighs a short interruption when a turn starts. */
+const RECENT_SUCCESS_MS = 60_000;
+/** The pool or the way to it is busy or restarting. Any other failure is an answer. */
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([499, 502, 503, 504]);
+/** A refusal by this BB itself is final. A timeout or a lost connection is not. */
+const transientError = (error: unknown) => !(error instanceof VpnRequiredError || error instanceof PoolMaintenanceError);
+type Probe = "ready" | "transient" | "refused";
+export type ReadyOptions = {
+  /** A turn is about to start: retry once, and let a recent success outweigh a short interruption. */
+  dispatch?: boolean;
+  budgetMs?: number;
+};
+/** `tolerated`: no answer now, but this same connection worked a moment ago. */
+export type Readiness = "ready" | "tolerated" | "refused";
 type Lease = { scope: string; ctx: Readonly<RelayContext>; expires: number };
 
 const unavailable = (status = 503) => Response.json(
@@ -40,12 +61,14 @@ export async function readBounded(response: Response, maxBytes: number): Promise
  * Local Codex reaches one external pool through this server. The BB bridge gets a temporary handle,
  * never the pool credential. Who may use the target, and which target it is, belongs to the caller.
  */
-export function codexRelay({ base, send, now, maintenance, target, permits, rejected, catalogVersion }: {
+export function codexRelay({ base, send, now, maintenance, target, permits, rejected, accepted, catalogVersion }: {
   base: string; send: typeof fetch; now: () => number; maintenance: PoolMaintenance;
   target: () => RelayTarget | null;
   permits: (ctx: RelayContext) => boolean;
   /** The pool answered 401: every handle is already revoked. */
   rejected?: () => void;
+  /** The pool served a request with the current credential. */
+  accepted?: () => void;
   /** Added to catalog requests that carry no client version, until a local Codex reports its own. */
   catalogVersion?: string;
 }) {
@@ -55,7 +78,16 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // Map iteration order is LRU, including when several uses share a timestamp.
   const handles = new Map<string, Lease>();
   const byScope = new Map<string, string>();
+  /** The last good answer, until the first failure after it. */
+  let confirmed: (RelayTarget & { at: number }) | null = null;
+  function confirm({ url, token }: RelayTarget) {
+    confirmed = { url, token, at: now() };
+    accepted?.();
+  }
+  function distrust() { confirmed = null; }
+
   function invalidate() {
+    distrust();
     handles.clear();
     byScope.clear();
     generation.abort();
@@ -137,8 +169,9 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // owns the response stream once the headers arrive.
   let admitting = 0;
   async function remote(route: RelayRoute, req?: Request, deadline?: AbortSignal, admitted?: () => void) {
+    const failed = (status = 503, transient = false) => ({ response: unavailable(status), transient });
     const pool = target();
-    if (!pool || maintenance.nativeAdmission !== "open") return unavailable();
+    if (!pool || maintenance.nativeAdmission !== "open") return failed();
     const current = generation;
     const signal = AbortSignal.any([current.signal, deadline ?? AbortSignal.timeout(route === "/models" ? 5000 : 1_800_000),
       ...(req ? [req.signal] : [])]);
@@ -171,35 +204,69 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (current !== generation || !response.ok ||
           !(type === "application/json" || (route === "/responses" && type === "text/event-stream"))) {
         void response.body?.cancel().catch(() => {});
-        if (current === generation && response.status === 401) { invalidate(); rejected?.(); }
-        return unavailable(response.status >= 400 && response.status <= 599 ? response.status : 502);
+        if (current === generation) {
+          if (response.status === 401) { invalidate(); rejected?.(); }
+          // Other 4xx replies are about one request, not about the connection.
+          else if (req && (response.ok || response.status === 403 || response.status >= 500)) distrust();
+        }
+        return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, TRANSIENT_STATUSES.has(response.status));
       }
+      // A probe also reads the catalog before it counts as a success.
+      if (req) confirm(pool);
       const outgoing = new Headers({ "content-type": type, "cache-control": "no-store" });
       const state = response.headers.get("x-codex-turn-state");
       if (state) outgoing.set("x-codex-turn-state", state);
-      return new Response(response.body, { status: response.status, headers: outgoing });
-    } catch { return unavailable(); }
+      return { response: new Response(response.body, { status: response.status, headers: outgoing }), transient: false };
+    } catch (error) {
+      if (req && current === generation && !req.signal.aborted) distrust();
+      return failed(503, transientError(error));
+    }
   }
 
-  async function ready(ctx: RelayContext) {
-    if (!permits(ctx)) return false;
+  /** One catalog read. The network check inside `send` does not take the signal, so the deadline is raced as well. */
+  async function probe(deadline: AbortSignal): Promise<Probe> {
     const current = generation;
-    // Stay inside BB's five-second health budget even if policy admission stalls.
-    const deadline = AbortSignal.timeout(4000);
-    const probe = async () => {
-      const response = await remote("/models", undefined, deadline);
-      const body = response.ok ? await readBounded(response, CATALOG_MAX_BYTES) : null;
-      if (body === null) return false;
-      const data = JSON.parse(body);
-      return current === generation && Array.isArray(data?.models) &&
-        data.models.some((entry: { slug?: unknown }) => typeof entry?.slug === "string" && entry.slug.trim().length > 0);
+    const pool = target();
+    const read = async (): Promise<Probe> => {
+      const { response, transient } = await remote("/models", undefined, deadline);
+      if (!response.ok) return transient ? "transient" : "refused";
+      let body: string | null;
+      try { body = await readBounded(response, CATALOG_MAX_BYTES); }
+      catch (error) { return transientError(error) ? "transient" : "refused"; }
+      const models: unknown = body === null ? null : JSON.parse(body)?.models;
+      return Array.isArray(models) && models.some((entry: { slug?: unknown }) =>
+        typeof entry?.slug === "string" && entry.slug.trim().length > 0) ? "ready" : "refused";
     };
-    return Promise.race([probe().catch(() => false), new Promise<boolean>(resolve =>
-      deadline.addEventListener("abort", () => resolve(false), { once: true }))]);
+    const result = await Promise.race([read().catch((): Probe => "refused"), new Promise<Probe>(resolve =>
+      deadline.addEventListener("abort", () => resolve("transient"), { once: true }))]);
+    // An answer to a replaced credential says nothing about the current one.
+    if (current !== generation || !pool) return "refused";
+    if (result === "ready") confirm(pool);
+    else distrust();
+    return result;
+  }
+
+  async function check(ctx: RelayContext, { dispatch = false, budgetMs = dispatch ? DISPATCH_BUDGET_MS : HEALTH_BUDGET_MS }: ReadyOptions = {}): Promise<Readiness> {
+    if (!permits(ctx)) return "refused";
+    const current = generation;
+    // Read before the probe, so that turns starting together share one good answer.
+    const recent = dispatch && confirmed && now() - confirmed.at < RECENT_SUCCESS_MS ? confirmed : null;
+    const deadline = AbortSignal.timeout(budgetMs);
+    let result = await probe(dispatch ? AbortSignal.timeout(DISPATCH_FIRST_PROBE_MS) : deadline);
+    if (dispatch && result === "transient") {
+      await new Promise(resolve => { setTimeout(resolve, DISPATCH_RETRY_DELAY_MS); });
+      if (current !== generation) return "refused";
+      result = await probe(deadline);
+    }
+    if (result !== "transient") return result;
+    const pool = target();
+    return recent && current === generation && permits(ctx) && maintenance.nativeAdmission === "open" &&
+      pool?.url === recent.url && pool.token === recent.token ? "tolerated" : "refused";
   }
 
   return {
-    env, ready, invalidate, close,
+    env, check, distrust, invalidate, close,
+    ready: async (ctx: RelayContext, options?: ReadyOptions) => await check(ctx, options) !== "refused",
     admitting: () => admitting,
     catalogVersion: () => version,
     async relay(req: Request, route: RelayRoute) {
@@ -220,7 +287,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
         } catch { return unavailable(handles.has(key) ? 503 : 401); }
         if (authorized(key) !== lease) return unavailable(401);
       }
-      return remote(route, req, undefined, () => touch(key, lease, now(), false));
+      return (await remote(route, req, undefined, () => touch(key, lease, now(), false))).response;
     },
   };
 }

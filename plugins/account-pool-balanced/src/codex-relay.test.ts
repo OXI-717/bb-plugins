@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexRelay, type RelayContext, type RelayRoute } from "./codex-relay.js";
 import { PoolMaintenance } from "./maintenance.js";
+import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
 
 const day = 86_400_000;
 const thread = { hostId: "host", projectId: "project", threadId: "thread" };
@@ -13,7 +14,8 @@ function fixture() {
   const maintenance = new PoolMaintenance(async () => {}, now);
   const permits = vi.fn((_ctx: RelayContext) => true);
   const send = vi.fn<typeof fetch>(async () => Response.json({}));
-  const relay = codexRelay({ base: "", now, maintenance, permits, send,
+  const accepted = vi.fn(), rejected = vi.fn();
+  const relay = codexRelay({ base: "", now, maintenance, permits, send, accepted, rejected,
     target: () => ({ url: "https://pool.example/v1", token: "synthetic" }) });
   const issue = (ctx: RelayContext = thread) => relay.env(ctx)[1]!.value as string;
   const use = async (key: string, route: RelayRoute = "/responses") => {
@@ -22,7 +24,7 @@ function fixture() {
     });
     return (await relay.relay(req, route)).status;
   };
-  return { issue, use, maintenance, permits, send, relay, advance: (ms: number) => { time += ms; } };
+  return { issue, use, maintenance, permits, send, relay, accepted, rejected, advance: (ms: number) => { time += ms; } };
 }
 
 it("renews the same session on env reuse and never resurrects an expired handle", async () => {
@@ -135,4 +137,142 @@ it("reclaims expired catalogs before evicting an older active session", async ()
   expect(await f.use(active)).toBe(200);
   expect(await f.use(expired, "/models")).toBe(401);
   expect(await f.use(next)).toBe(200);
+});
+
+const models = () => Response.json({ models: [{ slug: "gpt-one" }] });
+const failing = (status: number) => async () => new Response(null, { status });
+const never = () => new Promise<never>(() => {});
+
+describe("a successful answer", () => {
+  it.each(["/models", "/responses", "/responses/compact"] as const)("is reported for %s and for nothing else", async route => {
+    const f = fixture();
+    const key = f.issue();
+    for (const reply of [failing(503), failing(403), async () => new Response("<html/>"), async () => { throw Error("offline"); }]) {
+      f.send.mockImplementationOnce(reply);
+      await f.use(key, route);
+    }
+    expect(f.accepted).not.toHaveBeenCalled();
+    expect(await f.use(key, route)).toBe(200);
+    expect(f.accepted).toHaveBeenCalledOnce();
+    expect(f.rejected).not.toHaveBeenCalled();
+  });
+
+  it("is ignored once the credential was replaced, and in a check that finds no models", async () => {
+    const f = fixture();
+    let answer!: (response: Response) => void;
+    f.send.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const pending = f.use(f.issue());
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    f.relay.invalidate();
+    answer(Response.json({}));
+    await pending;
+    f.send.mockImplementationOnce(async () => Response.json({ models: [] }));
+    expect(await f.relay.ready(thread)).toBe(false);
+    expect(f.accepted).not.toHaveBeenCalled();
+    f.send.mockImplementationOnce(async () => models());
+    expect(await f.relay.ready(thread)).toBe(true);
+    expect(f.accepted).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the check before a turn", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const start = (f: ReturnType<typeof fixture>) => f.relay.check(thread, { dispatch: true });
+
+  it.each([499, 502, 503, 504])("asks once more after HTTP %i", async status => {
+    const f = fixture();
+    f.send.mockImplementationOnce(failing(status)).mockImplementationOnce(async () => models());
+    expect(await start(f)).toBe("ready");
+    expect(f.send).toHaveBeenCalledTimes(2);
+    f.send.mockReset().mockImplementation(failing(status));
+    f.relay.distrust();
+    expect(await start(f)).toBe("refused");
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["HTTP 401", failing(401)], ["HTTP 403", failing(403)], ["HTTP 429", failing(429)], ["HTTP 500", failing(500)],
+    ["an unusable catalog", async () => Response.json({ models: [] })],
+    ["the local VPN requirement", async () => { throw new VpnRequiredError("codex"); }],
+    ["the local Guard", async () => { throw new GuardRequiredError("codex"); }],
+    ["a silent local Guard", async () => { throw new GuardRequiredError("codex", true, "timeout"); }],
+  ] as const)("takes %s as final, also right after a success", async (_name, reply) => {
+    const f = fixture();
+    expect(await f.use(f.issue())).toBe(200);
+    f.send.mockClear().mockImplementation(reply);
+    expect(await start(f)).toBe("refused");
+    expect(f.send).toHaveBeenCalledOnce();
+    f.send.mockImplementation(failing(503));
+    expect(await start(f)).toBe("refused");
+  });
+
+  it("does not wait or ask during maintenance", async () => {
+    const f = fixture();
+    expect(await f.use(f.issue())).toBe(200);
+    f.send.mockClear();
+    const owner = randomUUID();
+    await f.maintenance.acquireUpgrade(owner);
+    expect(await start(f)).toBe("refused");
+    await f.maintenance.release(owner);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("lets a success of the last minute outweigh one interruption", async () => {
+    const f = fixture();
+    const key = f.issue();
+    expect(await f.use(key)).toBe(200);
+    f.advance(59_999);
+    f.send.mockImplementation(failing(503));
+    // Turns that start together share the evidence. The next one needs a new answer.
+    expect(await Promise.all([start(f), start(f)])).toEqual(["tolerated", "tolerated"]);
+    expect(await start(f)).toBe("refused");
+    f.send.mockImplementation(async () => Response.json({}));
+    expect(await f.use(key)).toBe(200);
+    f.advance(60_000);
+    f.send.mockImplementation(failing(503));
+    expect(await start(f)).toBe("refused");
+  });
+
+  it.each(["a failed request", "a replaced credential", "a health check"])("does not rely on a success before %s", async what => {
+    const f = fixture();
+    const key = f.issue();
+    expect(await f.use(key)).toBe(200);
+    f.send.mockImplementation(failing(503));
+    if (what === "a failed request") await f.use(key);
+    else if (what === "a replaced credential") f.relay.invalidate();
+    else {
+      f.send.mockClear();
+      expect(await f.relay.ready(thread)).toBe(false);
+      expect(f.send).toHaveBeenCalledOnce(); // The health budget has no room for a second try.
+    }
+    expect(await start(f)).toBe("refused");
+  });
+
+  it("stays within its budget when the pool hangs", async () => {
+    const f = fixture();
+    const limits = new Map<number, AbortController>();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      limits.set(ms, controller);
+      return controller.signal;
+    });
+    f.send.mockImplementationOnce(never).mockImplementationOnce(async () => models());
+    const recovered = start(f);
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    expect([...limits.keys()].sort()).toEqual([5000, 8000]);
+    limits.get(5000)!.abort();
+    expect(await recovered).toBe("ready");
+    f.relay.distrust();
+    f.send.mockClear().mockImplementation(never);
+    const hanging = start(f);
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+    limits.get(5000)!.abort();
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(2));
+    limits.get(8000)!.abort();
+    expect(await hanging).toBe("refused");
+    limits.clear();
+    f.send.mockImplementation(async () => models());
+    expect(await f.relay.ready(thread)).toBe(true);
+    expect([...limits.keys()]).toEqual([4000]);
+  });
 });
