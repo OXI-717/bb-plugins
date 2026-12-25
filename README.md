@@ -140,7 +140,7 @@ bb plugin build .
 ```
 
 - Plugin IDs remain stable across releases (they own persisted BB settings, secrets, and routing).
-- Display names and English descriptions match between `package.json` and `marketplace.json`.
+- Display names, English descriptions, categories, and overviews match between `package.json` / `PLUGIN_OVERVIEW.md` and `marketplace.json`.
 - Each release uses an immutable `<plugin-id>/vX.Y.Z` tag from `main` matching `package.json`, `package-lock.json`, and `marketplace.json` (`^X.Y.Z`).
 - CI validates manifests, public hygiene, secrets, typechecks, unit tests, and plugin builds on GitHub-hosted runners without live provider accounts. See [docs/ci-selection.md](docs/ci-selection.md) and [docs/unified-protection.md](docs/unified-protection.md).
 
