@@ -1,6 +1,7 @@
 import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema,
   nativeExternalTaskVerdictSchema,nativeKeptReasonSchema,type NativeExternalTaskCheck,type NativeExternalTaskVerdict,type NativeKeptReason} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type AccountProjects} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
@@ -157,6 +158,9 @@ const LIVE_KEPT_REASONS:ReadonlySet<NativeKeptReason>=new Set(['controller-alive
 // so the lease record alone understates it. Its own key: an earlier release ignores it.
 const CLOSING_KEY='native-agy-closing-v1';
 const closingSchema=z.object({deadlines:z.record(z.uuid(),z.number()).refine(value=>Object.keys(value).length<=MAX_LEASES)}).strict();
+// The stop that a start has already taken over: what it promised since then is not in that record. The
+// record itself stays as it is, for an earlier release that BB may return to.
+const CLOSING_USED_KEY='native-agy-closing-used-v1';
 // Leases that were promised the long term. Heartbeats are not stored, so after a crash only this list tells.
 const LONG_TERMS_KEY='native-agy-long-terms-v1';
 const longTermsSchema=z.object({leases:z.array(z.string()).max(1000)});
@@ -340,7 +344,9 @@ export class NativeSessions {
     if(threads.success)this.threadAccounts=threads.data.entries;
     this.startedAt=this.now();
     // A plugin restart does not establish termination of remote children, nor that they still run.
-    const closing=closingSchema.safeParse(await this.storage.get(CLOSING_KEY));
+    const stop=closingSchema.safeParse(await this.storage.get(CLOSING_KEY)).data;
+    const used=closingSchema.safeParse(await this.storage.get(CLOSING_USED_KEY)).data;
+    const closing=stop&&!isDeepStrictEqual(stop,used)?stop:undefined;
     const longTerms=longTermsSchema.safeParse(await this.storage.get(LONG_TERMS_KEY));
     if(longTerms.success)this.longTerms=new Set(longTerms.data.leases);
     for(const lease of this.state.leases){
@@ -348,7 +354,7 @@ export class NativeSessions {
       this.uncertain(lease);
       // The probe reservation and the unlock job ended with the previous process.
       if(lease.kind==='diagnostic'||(lease.unlock&&lease.unlock.state!=='completed'))continue;
-      const deadline=closing.success?closing.data.deadlines[lease.id]:undefined;
+      const deadline=closing?.deadlines[lease.id];
       // A later deadline in the record means a renewal after that stop. Without a word from
       // the previous process (a crash or an earlier release) the owner gets one full term.
       lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:
@@ -360,6 +366,8 @@ export class NativeSessions {
     if(this.externalDirty){await this.storage.set(EXTERNAL_KEY,structuredClone(this.external));this.externalDirty=false;}
     await this.storeSlots();await this.storeCaps();
     await this.storage.set(KEY,this.storedState());
+    // Before the first reply. A crash between the two writes only repeats this start.
+    if(closing&&Object.keys(closing.deadlines).length)await this.storage.set(CLOSING_USED_KEY,closing);
     this.persistedBlockers=this.countBlockers();
     // Sessions admitted by a release without this list are remembered as of their request.
     await this.rememberThreads();
@@ -1993,6 +2001,8 @@ export class NativeSessions {
     await this.waitJobs([this.serial(()=>true,Boolean).then(()=>this.enqueue(async()=>{
       const held=this.state.leases.filter(l=>l.state==='active'||this.interrupted.has(l.id));
       await this.storage.set(CLOSING_KEY,{deadlines:Object.fromEntries(held.map(l=>[l.id,l.deadline]))});
+      // A new stop, even if nothing was renewed since the last one and the deadlines are the same.
+      if(await this.storage.get(CLOSING_USED_KEY)!=null)await this.storage.set(CLOSING_USED_KEY,{deadlines:{}});
       const processes=[...this.resting].map(([threadId,entry])=>({threadId,...entry}));
       if(processes.length||await this.storage.get(RESTING_KEY)!=null)await this.storage.set(RESTING_KEY,{processes});
     }))]);

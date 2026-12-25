@@ -1,4 +1,4 @@
-import {describe,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {GuardRequiredError} from './network-errors.js';
 import {NativeSessions,nativeHttp,NATIVE_LEASE_MS,NATIVE_LONG_LEASE_MS,type NativeCaller,type NativeHttpRejection} from './native-sessions.js';
@@ -12,6 +12,10 @@ const executor={id:'official',accountId:'subscription-one',hostId:'linux-host',c
 const process='linux-systemd/1858e38e-2aa0-4f82-a565-1e154b3adcf9/23456/pid:[4026531836]/oxi-agy-0123456789abcdef0123456789abcdef.service';
 const SESSIONS='native-agy-sessions-v1',CLOSING='native-agy-closing-v1';
 const refused={status:409,body:{error:'native-stop-unconfirmed'}};
+
+// A request measures the rest of a term on the process clock, and some tests leave it one millisecond.
+beforeEach(()=>{vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});});
+afterEach(()=>{vi.useRealTimers();});
 
 async function pool(capacity=1){
   const data=new Map<string,unknown>();
@@ -118,6 +122,37 @@ describe('a session that runs while Pooler restarts',()=>{
     target.pass(NATIVE_LONG_LEASE_MS-5001);
     expect(await target.poll(chat,leaseId,true)).toMatchObject({status:200,body:{state:'active'}});
     await target.restart('crash');
+    target.pass(NATIVE_LONG_LEASE_MS);
+    expect(await target.poll(chat,leaseId,true)).toEqual(refused);
+  });
+
+  it.each([['long',NATIVE_LONG_LEASE_MS],['usual',NATIVE_LEASE_MS]] as const)('keeps a %s term promised after an update when a crash follows',async(_name,term)=>{
+    const target=await pool();
+    const {leaseId}=await target.start(chat);
+    const poll=async(ttlMs:number)=>expect(await target.poll(chat,leaseId,ttlMs===NATIVE_LONG_LEASE_MS))
+      .toMatchObject({status:200,body:{state:'active',ttlMs}});
+    await poll(NATIVE_LONG_LEASE_MS);
+    target.pass(5000);
+    await target.restart();
+    await poll(NATIVE_LEASE_MS);
+    // The term from before the update covers this reply too. The later ones reach beyond it, and none of them is stored.
+    for(let left=NATIVE_LONG_LEASE_MS-term+5000;left>0;left-=5000){target.pass(5000);await poll(term);}
+    target.pass(5000);
+    await target.restart('crash');
+    target.pass(term-5001);
+    await poll(NATIVE_LEASE_MS);
+  });
+
+  it('uses the record of a stop for one start only, and leaves it readable for an earlier release',async()=>{
+    const target=await pool();
+    const {leaseId}=await target.start(chat);
+    await target.poll(chat,leaseId,true);
+    await target.restart();
+    const record=structuredClone(target.data.get(CLOSING));
+    expect(record).toEqual({deadlines:{[leaseId]:1000+NATIVE_LONG_LEASE_MS}});
+    // Nobody has answered yet: another stop counts as before, with the same deadlines.
+    await target.restart();await target.restart();
+    expect(target.data.get(CLOSING)).toEqual(record);
     target.pass(NATIVE_LONG_LEASE_MS);
     expect(await target.poll(chat,leaseId,true)).toEqual(refused);
   });
