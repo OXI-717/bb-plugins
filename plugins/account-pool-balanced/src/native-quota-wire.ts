@@ -64,9 +64,10 @@ export type NativeQuotaWindows = z.infer<typeof nativeQuotaWindowsSchema>;
 /** May the account start an ordinary session now? One answer; clients show it and calculate nothing.
  * `reserve-only`: the cap is reached, only its priority threads start. Without a time the cap is zero: always so.
  * `exhausted`: no quota is left for anyone.
+ * `schedule`: outside the hours the owner gave the account; nobody starts until `opensAt`.
  * `slots-full`: quota is there, but no slot is free.
  * `quota-unknown`: sessions start, although no other account with fresh quota was available. */
-export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'quota-unknown', 'slots-full']);
+export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'schedule', 'quota-unknown', 'slots-full']);
 export const nativeAccountAdmissionSchema = z.object({
   state: nativeAdmissionStateSchema,
   /** When ordinary sessions can start again by the clock; null if they can now or if no time is known. */

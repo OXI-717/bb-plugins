@@ -64,6 +64,7 @@ export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
   "exhausted": { ...googleQuota(1, 0.7), admission: { state: "exhausted", opensAt: now + hour } },
   "quota-unknown": { ...googleQuota(0.21, 0.63, { observedAt: now - 6 * 60_000, stale: true }),
     admission: { state: "quota-unknown", opensAt: null } },
+  "schedule": { admission: { state: "schedule", opensAt: now + 3 * hour } },
   "slots-full": { active: 8, queued: 2, admission: { state: "slots-full", opensAt: null } },
 };
 function nativeAccounts(name: string): Google[] {

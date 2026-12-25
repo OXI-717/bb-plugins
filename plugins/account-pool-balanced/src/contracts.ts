@@ -94,7 +94,8 @@ export const weeklyRuleSchema = z.discriminatedUnion("mode", [
 ]);
 export type WeeklyRule = z.infer<typeof weeklyRuleSchema>;
 
-const weeklyProvider = z.enum(["codex", "claude"]);
+/** `agy` rules live under a storage key of their own: 0.4.166 refuses the other record over an unknown provider. */
+const weeklyProvider = z.enum(["codex", "claude", "agy"]);
 export const weeklyRulesSchema = z.partialRecord(weeklyProvider, weeklyRuleSchema);
 const weeklyRuleChangeSchema = z.object({
   provider: weeklyProvider,
@@ -333,8 +334,11 @@ export const weeklyBudgetSchema = z.object({
   }).strict().refine(value => value.until <= value.resetAt).nullable(),
 }).strict();
 
+/** An account of the pool. An Antigravity account of the official client has a name-like identifier instead of a UUID. */
+export const accountRefSchema = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+
 export const weeklyBudgetChangeSchema = z.object({
-  accountId: z.string().uuid(),
+  accountId: accountRefSchema,
   expected: weeklyBudgetSchema.nullable(),
   change: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("rule"), rule: weeklyRuleSchema.nullable() }).strict(),
@@ -733,30 +737,30 @@ export const codexLoginPollSchema = z.discriminatedUnion("status", [
 ]);
 
 export const accountIdInputSchema = z
-  .object({ id: z.string().uuid() })
+  .object({ id: accountRefSchema })
   .strict();
 
 export const accountPriorityInputSchema = z
-  .object({ accountId: z.string().uuid(), priority: z.number().int() })
+  .object({ accountId: accountRefSchema, priority: z.number().int() })
   .strict();
 
 export const accountRoleInputSchema = z
-  .object({ accountId: z.string().uuid(), role: accountRoleSchema })
+  .object({ accountId: accountRefSchema, role: accountRoleSchema })
   .strict();
 
 export const accountDrainInputSchema = z
-  .object({ accountId: z.string().uuid(), enabled: z.boolean(), allProjects: z.boolean().optional() })
+  .object({ accountId: accountRefSchema, enabled: z.boolean(), allProjects: z.boolean().optional() })
   .strict()
   .refine(input => input.enabled || input.allProjects !== true, "Access to all projects requires draining to be enabled");
 
 export const accountCapInputSchema = z
-  .object({ accountId: z.string().uuid(), cap: accountCapSchema })
+  .object({ accountId: accountRefSchema, cap: accountCapSchema })
   .strict();
 
 export const accountReorderInputSchema = z
   .object({
     provider: providerSchema,
-    accountIds: z.array(z.string().uuid()).min(1),
+    accountIds: z.array(accountRefSchema).min(1),
   })
   .strict();
 
