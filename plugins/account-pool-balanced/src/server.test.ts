@@ -1026,13 +1026,24 @@ describe("Account Pool plugin", () => {
     const checks = () => fixture.host.harness.inspection.logEntries
       .filter(entry => entry.message.startsWith("Account Pooler quota check failed")).length;
     expect(checks()).toBe(2);
-    httpStatus = 500;
-    for (const count of [3, 3]) {
-      await expect(usage()).rejects.toThrow(/HTTP 500/);
+    // The monitor reads why the quota is missing and since when. A new reason does not restart the time.
+    const check = async () => {
+      const { quotaCollection, quotaFailure, quotaFailedSince } = (await read()).accounts.find((a: { accountId: string }) => a.accountId === resourceId);
+      return { quotaCollection, quotaFailure, quotaFailedSince };
+    };
+    await usage();
+    expect(await check()).toEqual({});
+    const failedSince = now;
+    for (const [count, status] of [[3, 500], [3, 500], [4, 400]] as const) {
+      httpStatus = status;
+      await expect(usage()).rejects.toThrow("HTTP " + status);
       expect(checks(), "a repeated reason is logged once").toBe(count);
+      expect(await check()).toEqual({ quotaCollection: "error", quotaFailure: { reason: "http", httpStatus: status }, quotaFailedSince: failedSince });
+      now += 60_000;
     }
     httpStatus = 200;
     await usage();
+    expect(await check()).toEqual({});
     now += 604_800_000;
     expect((await status()).accounts.find(a => a.id === resourceId)?.eligible).toBe(true);
   });

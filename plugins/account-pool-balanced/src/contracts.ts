@@ -523,6 +523,13 @@ export const quotaFailureSchema = z.object({
 }).strict();
 export type QuotaFailure = z.infer<typeof quotaFailureSchema>;
 
+export type QuotaCheck = {
+  quotaCollection: "error" | "no-data";
+  quotaFailure?: QuotaFailure;
+  /** When the failures began. Kept in memory: a restart of the pool starts the count again. */
+  quotaFailedSince?: number;
+};
+
 export const accountSummarySchema = accountSchema.extend({
   lastUsedHostName: z.string().min(1).nullable(),
   quotaCollection: z.enum(["error", "no-data"]).optional(),

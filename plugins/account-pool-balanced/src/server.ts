@@ -951,6 +951,7 @@ export function createAccountPoolPlugin(
       },
       snapshot:projectId=>readOperationalStatus({
         accounts,quotas,nativeSessions,nativeQuota,now,httpInFlight:()=>hub.inFlightCount(),
+        quotaCheck:accountId=>hub.quotaCheck(accountId),
         nativeAdmission:()=>maintenance.nativeAdmission,
       },projectId===null?undefined:{id:projectId,enabled:p=>operations.isRoutingEnabled(p)}),
       readiness:async projectId=>{

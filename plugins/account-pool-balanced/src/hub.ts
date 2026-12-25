@@ -43,6 +43,7 @@ import type {
   PoolProvider,
   PoolStatus,
   ProviderReadiness,
+  QuotaCheck,
   QuotaFailure,
 } from "./contracts.js";
 import { accountSecretSchema, POOL_TOKEN_HEADER, providerSchema } from "./contracts.js";
@@ -321,6 +322,7 @@ export class AccountPoolHub {
   private readonly lastUsageRefreshAt = new Map<string, number>();
   private readonly quotaCollection = new Map<string, "error" | "no-data">();
   private readonly quotaFailures = new Map<string, QuotaFailure>();
+  private readonly quotaFailedSince = new Map<string, number>();
   /** Ends login refreshes that take longer than a stop may wait. */
   private refreshStop = new AbortController();
 
@@ -843,8 +845,25 @@ export class AccountPoolHub {
     this.quotaFailed(account, error);
   }
 
+  /** How the last quota check of an account ended. Nothing is returned after a successful one. */
+  quotaCheck(accountId: string): QuotaCheck | undefined {
+    const quotaCollection = this.quotaCollection.get(accountId);
+    if (quotaCollection === undefined) return undefined;
+    const quotaFailure = this.quotaFailures.get(accountId);
+    const quotaFailedSince = this.quotaFailedSince.get(accountId);
+    return { quotaCollection, ...(quotaFailure && { quotaFailure }), ...(quotaFailedSince !== undefined && { quotaFailedSince }) };
+  }
+
+  /** A failure that follows a failure continues it, even when the reason is another one. */
+  private setQuotaCollection(accountId: string, state: "observed" | "error" | "no-data") {
+    if (state === "observed") this.quotaCollection.delete(accountId);
+    else this.quotaCollection.set(accountId, state);
+    if (state !== "error") this.quotaFailedSince.delete(accountId);
+    else if (!this.quotaFailedSince.has(accountId)) this.quotaFailedSince.set(accountId, this.options.now());
+  }
+
   private quotaFailed(account: Pick<Account, "provider" | "id">, error: unknown) {
-    this.quotaCollection.set(account.id, "error");
+    this.setQuotaCollection(account.id, "error");
     const failure = quotaFailure(error);
     const before = this.quotaFailures.get(account.id);
     if (failure) this.quotaFailures.set(account.id, failure);
@@ -857,8 +876,7 @@ export class AccountPoolHub {
 
   private quotaCollected(accountId: string, state: "observed" | "error" | "no-data") {
     this.quotaFailures.delete(accountId);
-    if (state === "observed") this.quotaCollection.delete(accountId);
-    else this.quotaCollection.set(accountId, state);
+    this.setQuotaCollection(accountId, state);
   }
 
   async refreshUsage(accountId?: string, force = false, reportErrors = false): Promise<void> {
