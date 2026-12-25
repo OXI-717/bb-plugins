@@ -147,6 +147,7 @@ async function createKimiFixture(args: {
   const send = (
     authToken = poolToken,
     body: Record<string, unknown> = { model: "kimi-k2", messages: [] },
+    signal?: AbortSignal,
   ) =>
     host.harness.behavior.fetchHttp("POST", "/kimi/v1/messages", {
       headers: {
@@ -155,6 +156,7 @@ async function createKimiFixture(args: {
         "x-api-key": authToken,
       },
       body: JSON.stringify(body),
+      ...(signal === undefined ? {} : { signal }),
     });
   return { dataDir, host, accounts: added, token: token.value, send };
 }
@@ -167,8 +169,8 @@ describe("Kimi monthly limit handling", () => {
     const fixture = await createKimiFixture({
       now: () => clock,
       accounts: [
-        { label: "kimi-one", apiKey: "sk-kimi-synthetic-one", priority: 100 },
-        { label: "kimi-two", apiKey: "sk-kimi-synthetic-two", priority: 200 },
+        { label: "kimi-one", apiKey: "kimi-test-one", priority: 100 },
+        { label: "kimi-two", apiKey: "kimi-test-two", priority: 200 },
       ],
       fetch: async (input, init) => {
         const request = new Request(input, init);
@@ -185,7 +187,7 @@ describe("Kimi monthly limit handling", () => {
         }
         const key = request.headers.get("x-api-key") ?? "";
         keysUsed.push(key);
-        if (key === "sk-kimi-synthetic-one") return monthlyLimit429("monthly usage limit");
+        if (key === "kimi-test-one") return monthlyLimit429("monthly usage limit");
         if (failSecond) return monthlyLimit429("billing cycle");
         return Response.json({ id: "msg-ok", servedBy: "two" });
       },
@@ -194,16 +196,16 @@ describe("Kimi monthly limit handling", () => {
     const first = await fixture.send();
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ id: "msg-ok", servedBy: "two" });
-    expect(keysUsed).toEqual(["sk-kimi-synthetic-one", "sk-kimi-synthetic-two"]);
+    expect(keysUsed).toEqual(["kimi-test-one", "kimi-test-two"]);
 
     // Next request skips the monthly-exhausted first account directly.
     const second = await fixture.send();
     expect(second.status).toBe(200);
     await second.text();
     expect(keysUsed).toEqual([
-      "sk-kimi-synthetic-one",
-      "sk-kimi-synthetic-two",
-      "sk-kimi-synthetic-two",
+      "kimi-test-one",
+      "kimi-test-two",
+      "kimi-test-two",
     ]);
 
     const status = statusSchema.parse(
@@ -293,7 +295,7 @@ describe("Kimi monthly limit handling", () => {
     let step = -1;
     const fixture = await createKimiFixture({
       now: () => clock,
-      accounts: [{ label: "kimi-one", apiKey: "sk-kimi-synthetic-ordinary", priority: 100 }],
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-ordinary", priority: 100 }],
       fetch: async (input, init) => {
         const request = new Request(input, init);
         if (request.url.startsWith("https://usages.example/")) {
@@ -344,7 +346,7 @@ describe("Kimi monthly limit handling", () => {
     let firstOk = true;
     const fixture = await createKimiFixture({
       now: () => clock,
-      accounts: [{ label: "kimi-one", apiKey: "sk-kimi-synthetic-refresh", priority: 100 }],
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-refresh", priority: 100 }],
       fetch: async (input, init) => {
         const request = new Request(input, init);
         if (request.url.startsWith("https://usages.example/")) {
@@ -494,7 +496,7 @@ describe("Kimi monthly limit handling", () => {
 
     const fixture = await createKimiFixture({
       now: () => clock,
-      accounts: [{ label: "kimi-one", apiKey: "sk-kimi-synthetic-probe", priority: 100 }],
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-probe", priority: 100 }],
       fetch: async (input, init) => {
         const request = new Request(input, init);
         if (request.url.startsWith("https://usages.example/")) {
@@ -573,7 +575,7 @@ describe("Kimi monthly limit handling", () => {
     const early = deferred<Response>();
     let modelCalls = 0;
     const fixture = await createKimiFixture({
-      accounts: [{ label: "kimi-one", apiKey: "sk-kimi-synthetic-late", priority: 100 }],
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-late", priority: 100 }],
       fetch: async (input, init) => {
         const request = new Request(input, init);
         if (request.url.startsWith("https://usages.example/")) return Response.json({});
@@ -595,12 +597,47 @@ describe("Kimi monthly limit handling", () => {
     expect(modelCalls).toBe(2);
   });
 
+  it("waits another hour after a client cancels the hourly check", async () => {
+    let clock = Date.parse("2026-09-17T08:00:00.000Z");
+    let modelCalls = 0;
+    const fixture = await createKimiFixture({
+      now: () => clock,
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-cancel", priority: 100 }],
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.startsWith("https://usages.example/")) return Response.json({});
+        modelCalls += 1;
+        if (modelCalls === 2) {
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+          });
+        }
+        return modelCalls === 1 ? monthlyLimit429("monthly usage limit") : Response.json({ id: "recovered" });
+      },
+    });
+    expect((await fixture.send()).status).toBe(400);
+
+    clock += UNKNOWN_RESET_PROBE_INTERVAL_MS;
+    const client = new AbortController();
+    const cancelled = Promise.resolve(fixture.send(undefined, undefined, client.signal)).catch(() => null);
+    await vi.waitFor(() => expect(modelCalls).toBe(2));
+    client.abort();
+    await cancelled;
+
+    clock += UNKNOWN_RESET_PROBE_INTERVAL_MS - 1;
+    expect((await fixture.send()).status).toBe(400);
+    expect(modelCalls).toBe(2);
+    clock += 1;
+    expect((await fixture.send()).status).toBe(200);
+    expect(modelCalls).toBe(3);
+  });
+
   it("persists the monthly mark across Pooler restart and keeps secrets and subscription URLs out of journals", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kimi-monthly-restart-"));
     cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
     const dbPath = path.join(dir, "pool.sqlite");
     const journalPath = path.join(dir, "recent.json");
-    const apiKey = "sk-kimi-synthetic-restart";
+    const apiKey = "kimi-test-restart";
     let clock = Date.parse("2026-09-17T08:00:00.000Z");
 
     const host = createFakePluginHost({ pluginId: "account-pool", dataDir: dir });

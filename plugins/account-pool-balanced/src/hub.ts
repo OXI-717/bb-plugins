@@ -1803,7 +1803,6 @@ export class AccountPoolHub {
             if (!current.some(entry => entry.account.id === selected.account.id)) { selected.placed(); break; }
           }
           let upstream: UpstreamResult;
-          let upstreamDispatched = false;
           attempt++;
           let switched = false;
           const attemptStartedAt=this.options.now();
@@ -1843,7 +1842,10 @@ export class AccountPoolHub {
                   : undefined,
                 requireAssignedRoute:(catalog || replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,
                 deadline:admissionDeadline,onQueued:selected.placed,onDispatch:()=>{
-                upstreamDispatched = true;
+                // The hour counts from the moment the check is sent: a cancelled or lost check
+                // must not let the next request try again at once.
+                if (selected.unknownResetProbe) this.unknownResetProbeCooldownUntil.set(
+                  selected.account.id, this.options.now() + UNKNOWN_RESET_PROBE_INTERVAL_MS);
                 if (catalog) {
                   selected.commit();
                   // Bookkeeping must not fail a catalog that is already on its way.
@@ -1888,12 +1890,6 @@ export class AccountPoolHub {
                 {'x-bb-pool-error': 'POOL_CATALOG_EXPIRED', 'retry-after': '1'}));
             }
             if (!(error instanceof UpstreamConnectionError)) throw error;
-            if (selected.unknownResetProbe && upstreamDispatched) {
-              this.unknownResetProbeCooldownUntil.set(
-                selected.account.id,
-                this.options.now() + UNKNOWN_RESET_PROBE_INTERVAL_MS,
-              );
-            }
             // Discovery is already retried by the client. Never fan a failed read out across accounts.
             if (catalogTrace) {
               catalogTrace.failure = 'transport';
