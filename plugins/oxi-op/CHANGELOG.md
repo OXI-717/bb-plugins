@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.30
+
+- An open window follows a language chosen in another OXI plugin or in another tab at once, without a reload, and keeps the values already typed (#605).
+
 ## 0.1.29
 
 - The window that approves a secret or accepts a new one is available in Russian and English. It follows the browser language, and a choice made with RU/EN is remembered and shared with other OXI plugins. Both languages name the same vaults, items, machines and commands; a purpose written by a person or an agent and the command itself are not translated. The line above the window shows the action in both languages (#594, #598).
