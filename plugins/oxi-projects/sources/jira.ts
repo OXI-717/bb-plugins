@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   CREATE_OUTCOME_UNCERTAIN_MARKER,
@@ -281,11 +282,41 @@ export function jiraApiBase(baseUrl: string, cloudId: string): string {
   return id && JIRA_CLOUD_ID.test(id) ? `https://api.atlassian.com/ex/jira/${id}` : baseUrl;
 }
 
+const JIRA_SEARCH_PATH = '/rest/api/3/search/jql';
+const JIRA_SEARCH_RETRY_DELAYS = [250, 750];
+const JIRA_TEMPORARY_STATUS = new Set([408, 500, 502, 503, 504]);
+
+class JiraTemporaryError extends Error {}
+
+/** Repeats only the read-only issue search. Creating and changing issues is never repeated. */
 async function jiraRequest(
   options: { baseUrl: string; email: string; apiToken: string },
   path: string,
   init?: RequestInit,
   allowEmpty = false
+): Promise<unknown> {
+  // One deadline covers every attempt, so repeating cannot prolong a refresh.
+  const signal = AbortSignal.timeout(15_000);
+  const delays = path === JIRA_SEARCH_PATH ? JIRA_SEARCH_RETRY_DELAYS : [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await jiraAttempt(options, path, init, allowEmpty, signal);
+    } catch (error) {
+      const wait = delays[attempt];
+      if (!(error instanceof JiraTemporaryError) || wait === undefined || signal.aborted) throw error;
+      await delay(wait, undefined, { signal }).catch(() => {
+        throw error;
+      });
+    }
+  }
+}
+
+async function jiraAttempt(
+  options: { baseUrl: string; email: string; apiToken: string },
+  path: string,
+  init: RequestInit | undefined,
+  allowEmpty: boolean,
+  signal: AbortSignal
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -299,19 +330,26 @@ async function jiraRequest(
           ? {}
           : { 'content-type': 'application/json' })
       },
-      signal: AbortSignal.timeout(15_000)
+      signal
     });
   } catch {
-    throw new Error('Could not reach Jira');
+    throw new JiraTemporaryError('Could not reach Jira');
   }
-  if (!response.ok) throw new Error(`Jira returned HTTP ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    const message = `Jira returned HTTP ${response.status}`;
+    // Retry-After asks to wait longer than this request may take: leave it to the next refresh.
+    throw JIRA_TEMPORARY_STATUS.has(response.status) && !response.headers.has('retry-after')
+      ? new JiraTemporaryError(message)
+      : new Error(message);
+  }
   if (allowEmpty && response.status === 204) return null;
   try {
     const payload: unknown = await response.json();
     if (payload === null) throw Error();
     return payload;
   } catch {
-    throw Error('Jira returned invalid JSON.');
+    throw new JiraTemporaryError('Jira returned invalid JSON.');
   }
 }
 
@@ -587,7 +625,7 @@ export function createJiraAdapter(options: {
       const seenPageTokens = new Set<string>();
       let nextPageToken: string | undefined;
       for (;;) {
-        const payload = await jiraRequest(auth, '/rest/api/3/search/jql', {
+        const payload = await jiraRequest(auth, JIRA_SEARCH_PATH, {
           method: 'POST',
           body: JSON.stringify({
             jql: options.jql.trim(),
