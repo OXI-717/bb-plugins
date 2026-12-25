@@ -40,7 +40,7 @@ function MemoryEditor({projectId}:{projectId:string}) {
     {state.binding.code&&!state.catalog.some(p=>p.code===state.binding.code)&&<option value={`code:${state.binding.code}`} disabled>{texts.optionMissing(state.binding.code)}</option>}
     {state.catalog.map(p=><option key={p.code} value={`code:${p.code}`}>{p.label===p.code?p.code:`${p.label} (${p.code})`}</option>)}
    </select></label>
-   <Button size="sm" disabled={busy||state.status==='invalid-mapping'||(selection.startsWith('code:')&&!state.catalog.some(p=>`code:${p.code}`===selection))} onClick={()=>void save()}>{texts.save}</Button>
+   <Button size="sm" className="mr-2" disabled={busy||state.status==='invalid-mapping'||(selection.startsWith('code:')&&!state.catalog.some(p=>`code:${p.code}`===selection))} onClick={()=>void save()}>{texts.save}</Button>
   </>}
   <Button size="sm" variant="outline" disabled={busy} onClick={()=>void refresh()}>{texts.sync}</Button>
   <p className="text-sm text-muted-foreground">{texts.syncHelp}</p>

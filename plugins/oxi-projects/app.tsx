@@ -5,6 +5,9 @@ import {ProjectTaskLink} from './task-links-view';
 import {taskItemSubPath, parseTaskPanelTarget, TASK_DETAIL_PANEL_ID} from './task-links';
 import {browseCache,visibleProjectItems,recoverBrowseFailure} from './browse-cache';
 import {ProjectRefresh} from './project-refresh';
+import {copy, type Copy} from './copy';
+import {LanguageSwitch} from './language-switch';
+import {serverText} from './server-text';
 import {useCopy} from './use-copy';
 import {WorkActions} from "./work-actions";
 import {WorkspaceFrame,CatalogSettings} from "./workspace-view";
@@ -107,6 +110,10 @@ import {
   projectCredentialsInteractionResponseSchema
 } from './credential-contract.js';
 import {
+  NO_LABELS_FILTER,
+  NO_PRIORITY_FILTER,
+  NO_PROJECT_FILTER,
+  UNASSIGNED_ASSIGNEE_FILTER,
   assigneeAvatarIdentity,
   assigneeFilterOptions,
   canonicalizeSelectedFilterOptions,
@@ -161,9 +168,6 @@ const SIDEBAR_AUTO_COLLAPSE_WIDTH = 720;
 const SIDEBAR_DEFAULT_WIDTH = 208;
 const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 340;
-const CREATE_METADATA_NETWORK_ERROR =
-  'Taskboard could not load issue creation options. Check the connection and try again.';
-
 const STATE_CATEGORY_ORDER: readonly WorkStateCategory[] = [
   'in_progress',
   'todo',
@@ -172,58 +176,16 @@ const STATE_CATEGORY_ORDER: readonly WorkStateCategory[] = [
   'canceled'
 ];
 
-const STATE_CATEGORY_LABELS: Readonly<Record<WorkStateCategory, string>> = {
-  backlog: 'Backlog',
-  todo: 'Todo',
-  in_progress: 'In progress',
-  done: 'Done',
-  canceled: 'Canceled'
-};
-
 type FilterPresentationKey = 'source' | WorkItemFilterField;
-interface FilterPresentation {
-  label: string;
-  icon: IconName;
-  description: string;
-}
-
-const FILTER_PRESENTATION = {
-  source: {
-    label: 'Source',
-    icon: 'GitBranch',
-    description: 'The external tracker selected for the work.'
-  },
-  state: {
-    label: 'State group',
-    icon: 'Circle',
-    description: 'Broad Backlog, Todo, In progress, Done, and Canceled groups.'
-  },
-  status: {
-    label: 'Status',
-    icon: 'Workflow',
-    description: 'Exact provider workflow states such as In Review or Blocked.'
-  },
-  assignee: {
-    label: 'Assignee',
-    icon: 'UserRound',
-    description: 'People assigned to the work, including Unassigned.'
-  },
-  priority: {
-    label: 'Priority',
-    icon: 'AlertCircle',
-    description: 'Urgent, High, Medium, Low, and unprioritized work.'
-  },
-  project: {
-    label: 'Project',
-    icon: 'Folder',
-    description: 'The provider project, repository, or Jira project.'
-  },
-  labels: {
-    label: 'Labels',
-    icon: 'Layers',
-    description: 'Provider labels, including work with no labels.'
-  }
-} as const satisfies Record<FilterPresentationKey, FilterPresentation>;
+const FILTER_ICONS: Readonly<Record<FilterPresentationKey, IconName>> = {
+  source: 'GitBranch',
+  state: 'Circle',
+  status: 'Workflow',
+  assignee: 'UserRound',
+  priority: 'AlertCircle',
+  project: 'Folder',
+  labels: 'Layers'
+};
 
 const BOARD_FILTER_FIELDS = [
   'state',
@@ -234,10 +196,14 @@ const BOARD_FILTER_FIELDS = [
   'labels'
 ] as const satisfies readonly WorkItemFilterField[];
 
-const BOARD_FILTER_OPTIONS = BOARD_FILTER_FIELDS.map(field => ({
-  field,
-  ...FILTER_PRESENTATION[field]
-}));
+const EMPTY_FILTER_FIELDS: Readonly<
+  Record<string, keyof Copy['board']['empty'] | undefined>
+> = {
+  [UNASSIGNED_ASSIGNEE_FILTER]: 'assignee',
+  [NO_PRIORITY_FILTER]: 'priority',
+  [NO_PROJECT_FILTER]: 'project',
+  [NO_LABELS_FILTER]: 'labels'
+};
 
 type SourceFilter = typeof ALL_SOURCES | WorkSource;
 
@@ -305,6 +271,7 @@ function ManageHeaderAction({ subPath }: PluginNavPanelProps) {
         : null;
   const projectId = routeProjectId ?? contextProjectId ?? loadLastProjectId();
   const showCreate = route.kind === 'root' || route.kind === 'project';
+  const texts = useCopy().board;
 
   return (
     <div className="flex items-center gap-1.5">
@@ -324,7 +291,7 @@ function ManageHeaderAction({ subPath }: PluginNavPanelProps) {
         }
       >
         <Icon name="Settings" className="size-4" />
-        Manage
+        {texts.manage}
       </Button>
     </div>
   );
@@ -356,14 +323,7 @@ function sourceName(source: WorkSource): string {
   return 'Linear';
 }
 
-const TRACKER_OPTIONS: ReadonlyArray<{
-  source: WorkSource;
-  description: string;
-}> = [
-  { source: 'github', description: 'Repository issues' },
-  { source: 'linear', description: 'Team issues' },
-  { source: 'jira', description: 'JQL-filtered issues' }
-];
+const TRACKERS: readonly WorkSource[] = ['github', 'linear', 'jira'];
 
 function SourceGlyph({ source }: { source: WorkSource }) {
   if (source === 'github') {
@@ -460,19 +420,21 @@ function createOptionLabel(
 
 function IssuePropertySelect({
   icon,
-  label,
+  field,
   value,
   options,
   onChange,
   disabled = false
 }: {
   icon: IconName;
-  label: string;
+  field: keyof Copy['board']['create']['fields'];
   value: string | null;
   options: readonly CreateIssueOption[];
   onChange: (value: string | null) => void;
   disabled?: boolean;
 }) {
+  const texts = useCopy().board.create;
+  const label = texts.fields[field];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -482,7 +444,7 @@ function IssuePropertySelect({
           size="sm"
           className="h-8 gap-1.5 rounded-lg bg-background px-2.5 text-xs font-medium shadow-none"
           disabled={disabled}
-          aria-label={`${label}: ${createOptionLabel(options, value, `No ${label.toLowerCase()}`)}`}
+          aria-label={`${label}: ${createOptionLabel(options, value, texts.none[field])}`}
         >
           <Icon name={icon} className="size-3.5 text-muted-foreground" />
           <span className={cn(!value && 'text-muted-foreground')}>
@@ -497,7 +459,7 @@ function IssuePropertySelect({
       >
         <DropdownMenuItem onSelect={() => onChange(null)}>
           <span className="text-muted-foreground">
-            No {label.toLowerCase()}
+            {texts.none[field]}
           </span>
           {value === null ? (
             <Icon name="Check" className="ml-auto size-3.5" />
@@ -530,6 +492,7 @@ function IssueLabelsSelect({
   onChange: (values: string[]) => void;
   disabled?: boolean;
 }) {
+  const texts = useCopy().board.create;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -539,20 +502,20 @@ function IssueLabelsSelect({
           size="sm"
           className="h-8 gap-1.5 rounded-lg bg-background px-2.5 text-xs font-medium shadow-none"
           disabled={disabled}
-          aria-label={`${values.length} labels selected`}
+          aria-label={texts.labelsSelected(values.length)}
         >
           <Icon name="Layers" className="size-3.5 text-muted-foreground" />
           <span className={cn(values.length === 0 && 'text-muted-foreground')}>
             {values.length === 0
-              ? 'Labels'
-              : `${values.length} label${values.length === 1 ? '' : 's'}`}
+              ? texts.labels
+              : texts.labelCount(values.length)}
           </span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
         className="max-h-72 min-w-56 overflow-y-auto"
-        mobileTitle="Labels"
+        mobileTitle={texts.labels}
       >
         {options.map(option => (
           <DropdownMenuCheckboxItem
@@ -592,6 +555,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
   const { projectId, open, onOpenChange, onCreated } = props;
   const assisted = props.mode === 'composer-assisted';
   const initialPrompt = assisted ? props.initialPrompt : '';
+  const t = useCopy(), texts = t.board.create;
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
   const formId = useId();
@@ -648,7 +612,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
     setCreateError(null);
     setCreateOutcomeUncertain(false);
     if (!projectId) {
-      setContextError('Choose a BB project before creating an issue.');
+      setContextError(copy.en.answers.chooseProject);
       return;
     }
     let active = true;
@@ -735,7 +699,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         })
         .catch(() => {
           if (active) {
-            setMetadataError(CREATE_METADATA_NETWORK_ERROR);
+            setMetadataError(copy.en.answers.optionsUnavailable);
           }
         })
         .finally(() => {
@@ -815,9 +779,9 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         assigneeId
       );
       onCreated?.(result);
-      toast.success(`${result.item.key} created in ${sourceName(result.item.source)}`);
+      toast.success(texts.created(result.item.key, sourceName(result.item.source)));
       if (result.warnings.length > 0) {
-        toast.warning(result.warnings.join(' '));
+        toast.warning(serverText(t, result.warnings.join(' ')));
       }
       onOpenChange(false);
     } catch (error) {
@@ -859,29 +823,29 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
             {context ? <SourceGlyph source={context.source} /> : null}
             <DialogTitle>
               {context
-                ? `${context.projectName} · ${sourceName(context.source)} · New issue`
-                : 'Prepare issue'}
+                ? texts.heading(context.projectName, sourceName(context.source))
+                : texts.preparing}
             </DialogTitle>
           </div>
           <DialogDescription>
             {context === undefined
-              ? 'Loading the tracker configured for this BB project…'
+              ? texts.loadingTracker
               : !context.available
-                ? `Finish setting up ${sourceName(context.source)} for this project.`
+                ? texts.finishSetup(sourceName(context.source))
                 : !assisted
-                  ? `Create an issue directly in the tracker configured for ${context.projectName}.`
-                  : 'Review and edit your composer prompt before creating the issue.'}
+                  ? texts.direct(context.projectName)
+                  : texts.review}
           </DialogDescription>
         </DialogHeader>
 
         {contextError ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
             <p role="alert" className="text-sm text-destructive">
-              {contextError}
+              {serverText(t, contextError)}
             </p>
           </div>
         ) : context === undefined ? (
-          <div className="space-y-3 py-1" aria-label="Loading issue form">
+          <div className="space-y-3 py-1" aria-label={texts.loadingForm}>
             <Skeleton className="h-9 w-full" />
             <Skeleton className="h-9 w-full" />
             <Skeleton className="h-28 w-full" />
@@ -889,7 +853,9 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         ) : !context.available ? (
           <div className="space-y-3 rounded-lg border border-border bg-card p-4">
             <p role="alert" className="text-sm text-muted-foreground">
-              {context.message ?? `${sourceName(context.source)} is not ready.`}
+              {context.message
+                ? serverText(t, context.message)
+                : texts.notReady(sourceName(context.source))}
             </p>
             <Button
               type="button"
@@ -906,7 +872,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
               }}
             >
               <Icon name="Settings" className="size-4" />
-              Manage Taskboard
+              {texts.manage}
             </Button>
           </div>
         ) : (
@@ -916,7 +882,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                 htmlFor={`${formId}-destination`}
                 className="text-xs font-semibold"
               >
-                {context.destinationLabel}
+                {texts.destination[context.source]}
               </label>
               {context.allowsCustomDestination ? (
                 <Input
@@ -942,7 +908,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                   }}
                 >
                   <SelectTrigger id={`${formId}-destination`} className="w-full">
-                    <SelectValue placeholder={`Choose ${context.destinationLabel.toLowerCase()}`} />
+                    <SelectValue placeholder={texts.chooseDestination[context.source]} />
                   </SelectTrigger>
                   <SelectContent>
                     {context.destinations.map(destination => (
@@ -962,7 +928,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
               )}
               {context.source === 'jira' && context.destinations.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Taskboard could not infer a project key from the JQL, so enter it here.
+                  {texts.keyHelp}
                 </p>
               ) : null}
             </div>
@@ -976,11 +942,10 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                 />
                 <div className="space-y-0.5">
                   <p className="text-sm font-medium">
-                    Using your composer prompt
+                    {texts.fromPrompt}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Review and edit the title and description below. Taskboard
-                    does not run the prompt or create anything until you confirm.
+                    {texts.fromPromptHelp}
                   </p>
                 </div>
               </div>
@@ -991,14 +956,14 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                     htmlFor={`${formId}-title`}
                     className="text-xs font-semibold"
                   >
-                    Title
+                    {texts.title}
                   </label>
                   <Input
                     id={`${formId}-title`}
                     value={title}
                     autoFocus
                     maxLength={500}
-                    placeholder="What needs to be done?"
+                    placeholder={texts.titleHint}
                     disabled={creating}
                     onChange={event => {
                       setTitle(event.target.value);
@@ -1012,14 +977,14 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                     htmlFor={`${formId}-description`}
                     className="text-xs font-semibold"
                   >
-                    Description
+                    {texts.description}
                   </label>
                   <Textarea
                     id={`${formId}-description`}
                     value={description}
                     rows={9}
                     maxLength={100_000}
-                    placeholder="Add context, acceptance criteria, or links…"
+                    placeholder={texts.descriptionHint}
                     disabled={creating}
                     onChange={event => {
                       setDescription(event.target.value);
@@ -1027,7 +992,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                     }}
                   />
                   <p className="text-xs text-muted-foreground">
-                    Markdown is supported by GitHub and Linear. Jira receives formatted text.
+                    {texts.markdown}
                   </p>
                 </div>
 
@@ -1043,7 +1008,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       {metadata.statusOptions.length > 0 ? (
                         <IssuePropertySelect
                           icon="Circle"
-                          label="Status"
+                          field="status"
                           value={statusId}
                           options={metadata.statusOptions}
                           onChange={setStatusId}
@@ -1053,7 +1018,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       {metadata.assigneeOptions.length > 0 ? (
                         <IssuePropertySelect
                           icon="UserRound"
-                          label="Assignee"
+                          field="assignee"
                           value={assigneeId}
                           options={metadata.assigneeOptions}
                           onChange={setAssigneeId}
@@ -1063,7 +1028,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       {metadata.priorityOptions.length > 0 ? (
                         <IssuePropertySelect
                           icon="ChartColumn"
-                          label="Priority"
+                          field="priority"
                           value={priorityId}
                           options={metadata.priorityOptions}
                           onChange={setPriorityId}
@@ -1084,12 +1049,12 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                             name="Calendar"
                             className="size-3.5 text-muted-foreground"
                           />
-                          <span className="sr-only">Due date</span>
+                          <span className="sr-only">{texts.dueDate}</span>
                           <input
                             type="date"
                             value={dueDate}
                             disabled={creating}
-                            aria-label="Due date"
+                            aria-label={texts.dueDate}
                             className="w-[7.3rem] border-0 bg-transparent p-0 text-xs outline-none disabled:opacity-60"
                             onChange={event => setDueDate(event.target.value)}
                           />
@@ -1098,7 +1063,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       {metadata.milestoneOptions.length > 0 ? (
                         <IssuePropertySelect
                           icon="Target"
-                          label="Milestone"
+                          field="milestone"
                           value={milestoneId}
                           options={metadata.milestoneOptions}
                           onChange={setMilestoneId}
@@ -1108,7 +1073,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       {metadata.issueTypeOptions.length > 0 ? (
                         <IssuePropertySelect
                           icon="Ticket"
-                          label="Issue type"
+                          field="issueType"
                           value={issueType || null}
                           options={metadata.issueTypeOptions}
                           onChange={value => setIssueType(value ?? '')}
@@ -1130,9 +1095,9 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       />
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-xs font-medium">
-                          Couldn&apos;t load creation options
+                          {texts.optionsFailed}
                         </p>
-                        <p className="break-words text-xs">{metadataError}</p>
+                        <p className="break-words text-xs">{serverText(t, metadataError)}</p>
                       </div>
                       <Button
                         type="button"
@@ -1142,7 +1107,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                         disabled={metadataLoading}
                         onClick={() => setMetadataRevision(value => value + 1)}
                       >
-                        {metadataLoading ? 'Retrying…' : 'Retry'}
+                        {metadataLoading ? texts.retrying : texts.retry}
                       </Button>
                     </div>
                   ) : null}
@@ -1150,7 +1115,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
 
             {createError ? (
               <p role="alert" className="text-sm text-destructive">
-                {createError}
+                {serverText(t, createError)}
               </p>
             ) : null}
 
@@ -1162,7 +1127,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                 disabled={creating}
                 onClick={closeDialog}
               >
-                Cancel
+                {t.common.cancel}
               </Button>
               <Button
                 type="submit"
@@ -1170,7 +1135,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                 disabled={!canSubmit || creating}
                 aria-describedby={metadataError ? metadataErrorId : undefined}
               >
-                {creating ? 'Creating…' : `Create ${sourceName(context.source)} issue`}
+                {creating ? texts.creating : texts.submit(sourceName(context.source))}
               </Button>
             </DialogFooter>
           </form>
@@ -1187,11 +1152,10 @@ function DirectCreateIssueAction({
   projectId: string | null;
   variant: 'labeled' | 'icon';
 }) {
+  const texts = useCopy().board.create;
   const [launchProjectId, setLaunchProjectId] = useState<string | null>(null);
   const open = launchProjectId !== null;
-  const label = projectId
-    ? 'Create a new Taskboard issue'
-    : 'Choose a BB project before creating an issue';
+  const label = projectId ? texts.open : texts.chooseProject;
   const button = (
     <Button
       type="button"
@@ -1211,7 +1175,7 @@ function DirectCreateIssueAction({
         name={variant === 'labeled' ? 'Ticket' : 'Plus'}
         className="size-4"
       />
-      {variant === 'labeled' ? 'New issue' : null}
+      {variant === 'labeled' ? texts.button : null}
     </Button>
   );
   return (
@@ -1251,11 +1215,12 @@ function ComposerCreateIssueAction() {
       ? (composer.scope.projectId ?? contextProjectId)
       : contextProjectId;
   const hasPrompt = composer.text.trim().length > 0;
+  const t = useCopy(), texts = t.board.create;
   const guidance = !projectId
-    ? 'Choose a project to create an issue'
+    ? texts.composerNoProject
     : !hasPrompt
-      ? 'Write a prompt to create an issue'
-      : 'Turn prompt into Taskboard issue';
+      ? texts.composerNoPrompt
+      : texts.composerReady;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -1268,19 +1233,17 @@ function ComposerCreateIssueAction() {
                 variant="ghost"
                 size="icon"
                 className="size-7 bg-transparent text-foreground hover:bg-state-hover"
-                aria-label="Create Taskboard issue"
+                aria-label={texts.fromComposer}
                 data-taskboard-create-button
                 disabled={!projectId || !hasPrompt || composer.isSubmitting}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => {
                   if (!projectId) {
-                    toast.error('Choose a BB project before creating an issue.');
+                    toast.error(t.answers.chooseProject);
                     return;
                   }
                   if (!hasPrompt) {
-                    toast.info(
-                      'Write a prompt first, then click the Taskboard ticket.'
-                    );
+                    toast.info(texts.writeFirst);
                     composer.focus();
                     return;
                   }
@@ -1364,6 +1327,8 @@ function routeToSubPath(route: TrackerRoute): string {
   }
 }
 
+// Errors and messages stay in the state as their source wrote them; serverText
+// shows the known ones in the language of the page.
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1592,10 +1557,10 @@ function storeSidebarWidth(width: number): void {
   }
 }
 
-function formatUpdatedAt(value: string): string {
+function formatUpdatedAt(t: Copy, value: string): string {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return value;
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(t.locale, {
     month: 'short',
     day: 'numeric'
   }).format(new Date(timestamp));
@@ -1699,6 +1664,7 @@ function TrackerSidebar({
       : route.kind === 'manage'
         ? route.projectId
         : preferredProjectId;
+  const { board: texts } = useCopy();
   const asideRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(loadSidebarWidth);
   const [resizing, setResizing] = useState(false);
@@ -1742,7 +1708,7 @@ function TrackerSidebar({
   return (
     <aside
       ref={asideRef}
-      aria-label="Taskboard navigation"
+      aria-label={texts.nav.label}
       style={overlay ? undefined : { width }}
       className={cn(
         'tb-sidebar relative flex h-full shrink-0 flex-col border-l',
@@ -1754,12 +1720,12 @@ function TrackerSidebar({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize sidebar"
+          aria-label={texts.nav.resize}
           aria-valuemin={SIDEBAR_MIN_WIDTH}
           aria-valuemax={SIDEBAR_MAX_WIDTH}
           aria-valuenow={width}
           tabIndex={0}
-          title="Drag to resize · double-click to reset"
+          title={texts.nav.resizeHint}
           className={cn(
             'absolute inset-y-0 -left-px z-10 w-1 cursor-col-resize transition-colors focus-visible:bg-primary/50 focus-visible:outline-none',
             resizing ? 'bg-primary/50' : 'hover:bg-primary/30'
@@ -1773,11 +1739,11 @@ function TrackerSidebar({
         />
       ) : null}
       <nav
-        aria-label="Taskboard navigation"
+        aria-label={texts.nav.label}
         className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-3"
       >
         <div className="px-2 pb-1.5 text-2xs font-semibold uppercase tracking-[0.14em] text-subtle-foreground">
-          Projects
+          {texts.nav.projects}
         </div>
         {isLoading ? (
           <div className="space-y-2 px-2 pt-2">
@@ -1807,7 +1773,7 @@ function TrackerSidebar({
           </div>
         ) : (
           <p className="px-2 py-1 text-xs text-muted-foreground">
-            No BB projects found.
+            {texts.nav.noProjects}
           </p>
         )}
 
@@ -1818,7 +1784,7 @@ function TrackerSidebar({
             onClick={() => onNavigate({ kind: 'all' })}
           >
             <Icon name="ListView" className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">Across projects</span>
+            <span className="min-w-0 flex-1 truncate">{texts.allProjects}</span>
           </SidebarRow>
         </div>
       </nav>
@@ -1831,7 +1797,7 @@ function TrackerSidebar({
           }
         >
           <Icon name="Settings" className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">Manage</span>
+          <span className="min-w-0 flex-1 truncate">{texts.manage}</span>
         </SidebarRow>
       </div>
     </aside>
@@ -1845,6 +1811,7 @@ function SidebarDrawer({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const texts = useCopy().board.nav;
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous =
@@ -1882,14 +1849,14 @@ function SidebarDrawer({
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Taskboard sidebar"
+      aria-label={texts.sidebar}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       className="absolute inset-0 z-30 focus-visible:outline-none"
     >
       <button
         type="button"
-        aria-label="Close sidebar"
+        aria-label={texts.close}
         onClick={onClose}
         className="absolute inset-0 bg-foreground/18 backdrop-blur-[2px]"
       />
@@ -1909,7 +1876,8 @@ function TrackerTopbar({
   onNavigate,
   onBack,
   onRefresh,
-  onToggleSidebar
+  onToggleSidebar,
+  showLanguage
 }: {
   route: TrackerRoute;
   projects: readonly TrackerProject[] | undefined;
@@ -1920,7 +1888,9 @@ function TrackerTopbar({
   onBack: () => void;
   onRefresh: () => void;
   onToggleSidebar: () => void;
+  showLanguage: boolean;
 }) {
+  const { board: texts } = useCopy();
   const projectId =
     route.kind === 'project' || route.kind === 'item'
       ? route.projectId
@@ -1932,15 +1902,15 @@ function TrackerTopbar({
   const breadcrumb = (() => {
     if (route.kind === 'root') {
       return (
-        <span className="whitespace-nowrap font-semibold">Taskboard</span>
+        <span className="whitespace-nowrap font-semibold">{texts.title}</span>
       );
     }
     if (route.kind === 'all') {
       return (
         <span className="flex items-center gap-2 whitespace-nowrap">
-          <span className="font-semibold">Across projects</span>
+          <span className="font-semibold">{texts.allProjects}</span>
           <span className="tb-topbar-pill rounded-full px-2 py-0.5 text-2xs font-medium">
-            All
+            {texts.nav.all}
           </span>
         </span>
       );
@@ -1949,7 +1919,7 @@ function TrackerTopbar({
       return (
         <span className="flex min-w-0 items-center gap-2">
           <span className="whitespace-nowrap font-semibold">
-            Project settings
+            {texts.settings}
           </span>
           {project ? (
             <>
@@ -1973,10 +1943,10 @@ function TrackerTopbar({
             className="size-3.5 shrink-0 text-muted-foreground"
           />
           <span className="truncate font-semibold">
-            {project?.name ?? 'BB project'}
+            {project?.name ?? texts.project}
           </span>
           <span className="tb-topbar-pill hidden rounded-full px-2 py-0.5 text-2xs font-medium @md:inline-flex">
-            Issues
+            {texts.nav.tasks}
           </span>
         </span>
       );
@@ -1987,7 +1957,7 @@ function TrackerTopbar({
           variant="ghost"
           size="icon"
           className="size-6 shrink-0 max-md:pointer-coarse:size-9"
-          aria-label="Back to work items"
+          aria-label={texts.nav.back}
           onClick={onBack}
         >
           <Icon name="ChevronLeft" className="size-4" />
@@ -2001,7 +1971,7 @@ function TrackerTopbar({
         >
           <Icon name="Folder" className="size-3.5 shrink-0" />
           <span className="truncate font-medium">
-            {project?.name ?? 'BB project'}
+            {project?.name ?? texts.project}
           </span>
         </button>
         <Icon
@@ -2018,12 +1988,13 @@ function TrackerTopbar({
   return (
     <header className="tb-topbar flex h-11 shrink-0 items-center gap-2.5 border-b px-3.5 text-sm max-md:h-12 max-md:pl-12 max-md:pointer-coarse:pl-14">
       <div className="min-w-0 flex-1 overflow-hidden">{breadcrumb}</div>
+      {showLanguage ? <LanguageSwitch /> : null}
       <Button
         type="button"
         variant="ghost"
         size="icon"
         className="size-7 shrink-0 text-muted-foreground hover:text-foreground max-md:pointer-coarse:size-9"
-        aria-label="Refresh work items"
+        aria-label={texts.nav.refresh}
         aria-busy={refreshing}
         disabled={refreshDisabled || refreshing}
         onClick={onRefresh}
@@ -2038,7 +2009,7 @@ function TrackerTopbar({
         variant="ghost"
         size="icon"
         className="size-7 max-md:pointer-coarse:size-9"
-        aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-label={sidebarCollapsed ? texts.nav.expand : texts.nav.collapse}
         aria-expanded={!sidebarCollapsed}
         onClick={onToggleSidebar}
       >
@@ -2103,15 +2074,15 @@ function FilterChip({
 }
 
 function FilterSectionLabel({ filter }: { filter: FilterPresentationKey }) {
-  const presentation = FILTER_PRESENTATION[filter];
+  const texts = useCopy().board;
   return (
     <DropdownMenuLabel className="flex items-center gap-1.5">
       <Icon
-        name={presentation.icon}
+        name={FILTER_ICONS[filter]}
         className="size-3.5 shrink-0 text-muted-foreground"
         aria-hidden="true"
       />
-      <span>{presentation.label}</span>
+      <span>{texts.fields[filter]}</span>
     </DropdownMenuLabel>
   );
 }
@@ -2125,6 +2096,7 @@ function TrackerSearchInput({
   onQueryChange: (query: string) => void;
   className?: string;
 }) {
+  const texts = useCopy().board.filters;
   return (
     <div
       className={cn(
@@ -2141,8 +2113,8 @@ function TrackerSearchInput({
         value={query}
         maxLength={MAX_BROWSE_QUERY_LENGTH}
         onChange={event => onQueryChange(event.target.value)}
-        aria-label="Search work items"
-        placeholder="Search key or title"
+        aria-label={texts.search}
+        placeholder={texts.searchHint}
         className="tb-search-input h-7 w-full pl-7 text-xs max-md:pointer-coarse:h-10"
       />
     </div>
@@ -2160,10 +2132,11 @@ function TrackerViewToggle({
   constrained?: boolean;
   className?: string;
 }) {
+  const texts = useCopy().board;
   return (
     <div
       role="group"
-      aria-label="Work view"
+      aria-label={texts.filters.view}
       className={cn(
         'tb-view-toggle flex rounded-md p-0.5',
         constrained ? 'min-w-0 flex-1' : 'shrink-0',
@@ -2192,7 +2165,7 @@ function TrackerViewToggle({
             />
           ) : null}
           <span className={cn(constrained && 'truncate')}>
-            {option === 'list' ? 'List' : 'Kanban'}
+            {option === 'list' ? texts.list : texts.kanban}
           </span>
         </button>
       ))}
@@ -2222,6 +2195,7 @@ function FilterPresetMenu({
   onSaveCurrent: () => void;
 }) {
   const hasLoadIssue = error !== null || refreshError !== null;
+  const t = useCopy(), texts = t.board.presets;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -2233,7 +2207,7 @@ function FilterPresetMenu({
             className="tb-filter-chip h-7 shrink-0 gap-1.5 px-2 text-xs max-md:pointer-coarse:h-10"
             data-active={hasLoadIssue ? 'true' : 'false'}
             aria-label={
-              hasLoadIssue ? 'Filter presets need attention' : 'Filter presets'
+              hasLoadIssue ? texts.titleAttention : texts.title
             }
           >
             <Icon
@@ -2241,13 +2215,13 @@ function FilterPresetMenu({
               className="size-3.5"
               aria-hidden="true"
             />
-            <span className="sr-only">Presets</span>
+            <span className="sr-only">{texts.button}</span>
           </Button>
         ) : (
           <button
             type="button"
             data-active={hasLoadIssue ? 'true' : 'false'}
-            aria-label={hasLoadIssue ? 'Presets need attention' : undefined}
+            aria-label={hasLoadIssue ? texts.attention : undefined}
             className="tb-filter-chip flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors hover:text-foreground max-md:pointer-coarse:h-10"
           >
             <Icon
@@ -2255,38 +2229,38 @@ function FilterPresetMenu({
               className="size-3 shrink-0"
               aria-hidden="true"
             />
-            Presets
+            {texts.button}
           </button>
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align={constrained ? 'end' : 'start'}
-        mobileTitle="Filter presets"
+        mobileTitle={texts.title}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] w-64 max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0"
       >
         <div className="min-h-0 flex-1 overflow-y-auto p-1">
           {!actionsReady ? (
             <DropdownMenuItem disabled>
-              Waiting for the project tracker…
+              {texts.waiting}
             </DropdownMenuItem>
           ) : null}
           {loading ? (
-            <DropdownMenuItem disabled>Loading presets…</DropdownMenuItem>
+            <DropdownMenuItem disabled>{texts.loading}</DropdownMenuItem>
           ) : error ? (
             <>
               <div
                 role="alert"
                 className="px-2 py-1.5 text-xs leading-relaxed text-destructive"
               >
-                Could not load presets: {error}
+                {texts.failed(serverText(t, error))}
               </div>
               <DropdownMenuItem onSelect={onRetry}>
                 <Icon name="ArrowReloadHorizontal" className="size-3.5" />
-                Try again
+                {t.board.tryAgain}
               </DropdownMenuItem>
             </>
           ) : presets.length === 0 ? (
-            <DropdownMenuItem disabled>No saved presets</DropdownMenuItem>
+            <DropdownMenuItem disabled>{texts.none}</DropdownMenuItem>
           ) : (
             presets.map(preset => (
               <DropdownMenuItem
@@ -2304,13 +2278,13 @@ function FilterPresetMenu({
               role="alert"
               className="mt-1 border-t border-border px-2 py-2 text-xs leading-relaxed text-muted-foreground"
             >
-              Could not refresh presets. Keeping the last loaded list.
+              {texts.stale}
               <button
                 type="button"
                 className="ml-1 font-medium text-foreground underline-offset-2 hover:underline"
                 onClick={onRetry}
               >
-                Try again
+                {t.board.tryAgain}
               </button>
             </div>
           ) : null}
@@ -2321,7 +2295,7 @@ function FilterPresetMenu({
             onSelect={onSaveCurrent}
           >
             <Icon name="Plus" className="size-3.5" aria-hidden="true" />
-            Save current view as…
+            {texts.saveCurrent}
           </DropdownMenuItem>
         </div>
       </DropdownMenuContent>
@@ -2413,17 +2387,25 @@ function TrackerFilterBar({
     externalProjects.length > 0 ||
     labels.length > 0 ||
     query.trim() !== '';
+  const { board: texts } = useCopy();
+  const sourceLabel = (option: SourceFilter) =>
+    option === ALL_SOURCES ? texts.allSources : sourceName(option);
+  // A value for "nothing set" has no word of its own in the tracker.
+  const optionLabel = (option: FilterOption) =>
+    EMPTY_FILTER_FIELDS[option.value]
+      ? texts.empty[EMPTY_FILTER_FIELDS[option.value]!]
+      : option.label;
   const keepOpen = (event: Event) => event.preventDefault();
   const selectedNames = (
     selected: readonly string[],
     options: readonly FilterOption[]
   ) =>
-    selected.map(
-      value =>
-        options.find(option =>
-          isFilterOptionSelected([value], option.value)
-        )?.label ?? value
-    );
+    selected.map(value => {
+      const option = options.find(candidate =>
+        isFilterOptionSelected([value], candidate.value)
+      );
+      return option ? optionLabel(option) : value;
+    });
   const [facetQuery, setFacetQuery] = useState('');
   const facetSearchRef = useRef<HTMLInputElement>(null);
   const normalizedFacetQuery = facetQuery.trim().toLocaleLowerCase();
@@ -2431,18 +2413,16 @@ function TrackerFilterBar({
     normalizedFacetQuery === '' ||
     label.toLocaleLowerCase().includes(normalizedFacetQuery);
   const filteredOptions = (options: readonly FilterOption[]) =>
-    options.filter(option => matchesFacet(option.label));
+    options.filter(option => matchesFacet(optionLabel(option)));
   const matchingFacetValueCount =
     (showSourceFilter
       ? ([ALL_SOURCES, 'linear', 'github', 'jira'] as const).filter(option =>
-          matchesFacet(
-            option === ALL_SOURCES ? 'All sources' : sourceName(option)
-          )
+          matchesFacet(sourceLabel(option))
         ).length
       : 0) +
     (enabledFilters.includes('state')
       ? STATE_CATEGORY_ORDER.filter(category =>
-          matchesFacet(STATE_CATEGORY_LABELS[category])
+          matchesFacet(texts.states[category])
         ).length
       : 0) +
     (enabledFilters.includes('status') ? filteredOptions(statusOptions).length : 0) +
@@ -2472,7 +2452,7 @@ function TrackerFilterBar({
     return (
       <div
         role="search"
-        aria-label="Filter work items"
+        aria-label={texts.filters.label}
         data-taskboard-filter-mode="constrained"
         className="tb-filter-bar grid shrink-0 gap-1.5 border-b px-2 py-1.5"
       >
@@ -2512,11 +2492,11 @@ function TrackerFilterBar({
                 size="sm"
                 className="tb-filter-chip h-7 min-w-0 shrink-0 gap-1.5 px-2 text-xs max-md:pointer-coarse:h-10"
                 data-active={activeFacetCount > 0 ? 'true' : 'false'}
-                aria-label={`Filters, ${activeFacetCount} active filter ${activeFacetCount === 1 ? 'category' : 'categories'}`}
+                aria-label={texts.filters.buttonActive(activeFacetCount)}
               >
                 <Icon name="SlidersHorizontal" className="size-3.5" />
                 <span className="truncate">
-                  Filters{activeFacetCount > 0 ? ` · ${activeFacetCount}` : ''}
+                  {texts.filters.button}{activeFacetCount > 0 ? ` · ${activeFacetCount}` : ''}
                 </span>
               </Button>
             </DropdownMenuTrigger>
@@ -2531,8 +2511,8 @@ function TrackerFilterBar({
               <div className="z-10 shrink-0 space-y-2 border-b border-border bg-popover p-2">
                 <p className="text-xs font-medium">
                   {activeFacetCount > 0
-                    ? `${activeFacetCount} active filter ${activeFacetCount === 1 ? 'category' : 'categories'}`
-                    : 'Filter this project'}
+                    ? texts.filters.active(activeFacetCount)
+                    : texts.filters.heading}
                 </p>
                 <Input
                   ref={facetSearchRef}
@@ -2547,8 +2527,8 @@ function TrackerFilterBar({
                       event.stopPropagation();
                     }
                   }}
-                  aria-label="Search filter values"
-                  placeholder="Find assignees, labels, statuses…"
+                  aria-label={texts.filters.find}
+                  placeholder={texts.filters.findHint}
                   className="h-8 text-xs"
                 />
               </div>
@@ -2562,7 +2542,7 @@ function TrackerFilterBar({
                     role="status"
                     className="px-3 py-5 text-center text-xs text-muted-foreground"
                   >
-                    No matching values
+                    {texts.filters.nothing}
                   </p>
                 ) : (
                   <>
@@ -2571,11 +2551,7 @@ function TrackerFilterBar({
                     <FilterSectionLabel filter="source" />
                     {([ALL_SOURCES, 'linear', 'github', 'jira'] as const)
                       .filter(option =>
-                        matchesFacet(
-                          option === ALL_SOURCES
-                            ? 'All sources'
-                            : sourceName(option)
-                        )
+                        matchesFacet(sourceLabel(option))
                       )
                       .map(option => (
                         <DropdownMenuCheckboxItem
@@ -2586,9 +2562,7 @@ function TrackerFilterBar({
                             if (checked === true) onSourceChange(option);
                           }}
                         >
-                          {option === ALL_SOURCES
-                            ? 'All sources'
-                            : sourceName(option)}
+                          {sourceLabel(option)}
                         </DropdownMenuCheckboxItem>
                       ))}
                     <DropdownMenuSeparator />
@@ -2599,7 +2573,7 @@ function TrackerFilterBar({
                   <>
                     <FilterSectionLabel filter="state" />
                     {STATE_CATEGORY_ORDER.filter(category =>
-                      matchesFacet(STATE_CATEGORY_LABELS[category])
+                      matchesFacet(texts.states[category])
                     ).map(category => (
                       <DropdownMenuCheckboxItem
                         key={category}
@@ -2612,7 +2586,7 @@ function TrackerFilterBar({
                         }
                       >
                         <WorkStateGlyph category={category} />
-                        {STATE_CATEGORY_LABELS[category]}
+                        {texts.states[category]}
                       </DropdownMenuCheckboxItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -2633,7 +2607,7 @@ function TrackerFilterBar({
                           )
                         }
                       >
-                        {option.label}
+                        {optionLabel(option)}
                       </DropdownMenuCheckboxItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -2654,7 +2628,7 @@ function TrackerFilterBar({
                           )
                         }
                       >
-                        {option.label}
+                        {optionLabel(option)}
                       </DropdownMenuCheckboxItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -2675,7 +2649,7 @@ function TrackerFilterBar({
                           )
                         }
                       >
-                        {option.label}
+                        {optionLabel(option)}
                       </DropdownMenuCheckboxItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -2702,7 +2676,7 @@ function TrackerFilterBar({
                           )
                         }
                       >
-                        {option.label}
+                        {optionLabel(option)}
                       </DropdownMenuCheckboxItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -2723,7 +2697,7 @@ function TrackerFilterBar({
                           )
                         }
                       >
-                        {option.label}
+                        {optionLabel(option)}
                       </DropdownMenuCheckboxItem>
                     ))}
                   </>
@@ -2738,7 +2712,7 @@ function TrackerFilterBar({
                 className="shrink-0 border-t border-border bg-popover font-medium"
               >
                 <Icon name="X" className="size-3.5" />
-                Clear filters
+                {texts.filters.clear}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -2750,7 +2724,7 @@ function TrackerFilterBar({
   return (
     <div
       role="search"
-      aria-label="Filter work items"
+      aria-label={texts.filters.label}
       data-taskboard-filter-mode="full"
       className="tb-filter-bar shrink-0 border-b"
     >
@@ -2775,8 +2749,8 @@ function TrackerFilterBar({
         ) : null}
         {showSourceFilter ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.source.icon}
-            label={FILTER_PRESENTATION.source.label}
+            icon={FILTER_ICONS.source}
+            label={texts.fields.source}
             selectedNames={source === ALL_SOURCES ? [] : [sourceName(source)]}
           >
             {([ALL_SOURCES, 'linear', 'github', 'jira'] as const).map(
@@ -2788,7 +2762,7 @@ function TrackerFilterBar({
                     if (checked === true) onSourceChange(option);
                   }}
                 >
-                  {option === ALL_SOURCES ? 'All sources' : sourceName(option)}
+                  {sourceLabel(option)}
                 </DropdownMenuCheckboxItem>
               )
             )}
@@ -2797,10 +2771,10 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('state') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.state.icon}
-            label={FILTER_PRESENTATION.state.label}
+            icon={FILTER_ICONS.state}
+            label={texts.fields.state}
             selectedNames={stateCategories.map(
-              category => STATE_CATEGORY_LABELS[category]
+              category => texts.states[category]
             )}
           >
             {STATE_CATEGORY_ORDER.map(category => (
@@ -2816,7 +2790,7 @@ function TrackerFilterBar({
               >
                 <span className="flex items-center gap-2">
                   <WorkStateGlyph category={category} />
-                  {STATE_CATEGORY_LABELS[category]}
+                  {texts.states[category]}
                 </span>
               </DropdownMenuCheckboxItem>
             ))}
@@ -2825,8 +2799,8 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('status') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.status.icon}
-            label={FILTER_PRESENTATION.status.label}
+            icon={FILTER_ICONS.status}
+            label={texts.fields.status}
             selectedNames={selectedNames(statuses, statusOptions)}
           >
             {statusOptions.map(option => (
@@ -2840,7 +2814,7 @@ function TrackerFilterBar({
                   )
                 }
               >
-                {option.label}
+                {optionLabel(option)}
               </DropdownMenuCheckboxItem>
             ))}
           </FilterChip>
@@ -2848,8 +2822,8 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('assignee') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.assignee.icon}
-            label={FILTER_PRESENTATION.assignee.label}
+            icon={FILTER_ICONS.assignee}
+            label={texts.fields.assignee}
             selectedNames={selectedNames(assignees, assigneeOptions)}
           >
             {assigneeOptions.map(option => (
@@ -2863,7 +2837,7 @@ function TrackerFilterBar({
                   )
                 }
               >
-                {option.label}
+                {optionLabel(option)}
               </DropdownMenuCheckboxItem>
             ))}
           </FilterChip>
@@ -2871,8 +2845,8 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('priority') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.priority.icon}
-            label={FILTER_PRESENTATION.priority.label}
+            icon={FILTER_ICONS.priority}
+            label={texts.fields.priority}
             selectedNames={selectedNames(priorities, priorityOptions)}
           >
             {priorityOptions.map(option => (
@@ -2886,7 +2860,7 @@ function TrackerFilterBar({
                   )
                 }
               >
-                {option.label}
+                {optionLabel(option)}
               </DropdownMenuCheckboxItem>
             ))}
           </FilterChip>
@@ -2894,8 +2868,8 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('project') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.project.icon}
-            label={FILTER_PRESENTATION.project.label}
+            icon={FILTER_ICONS.project}
+            label={texts.fields.project}
             selectedNames={selectedNames(externalProjects, projectOptions)}
           >
             {projectOptions.map(option => (
@@ -2915,7 +2889,7 @@ function TrackerFilterBar({
                   )
                 }
               >
-                {option.label}
+                {optionLabel(option)}
               </DropdownMenuCheckboxItem>
             ))}
           </FilterChip>
@@ -2923,8 +2897,8 @@ function TrackerFilterBar({
 
         {enabledFilters.includes('labels') ? (
           <FilterChip
-            icon={FILTER_PRESENTATION.labels.icon}
-            label={FILTER_PRESENTATION.labels.label}
+            icon={FILTER_ICONS.labels}
+            label={texts.fields.labels}
             selectedNames={selectedNames(labels, labelOptions)}
           >
             {labelOptions.map(option => (
@@ -2938,7 +2912,7 @@ function TrackerFilterBar({
                   )
                 }
               >
-                {option.label}
+                {optionLabel(option)}
               </DropdownMenuCheckboxItem>
             ))}
           </FilterChip>
@@ -2956,7 +2930,7 @@ function TrackerFilterBar({
               className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:pointer-coarse:h-10"
             >
               <Icon name="X" className="size-3" />
-              Clear filters
+              {texts.filters.clear}
             </button>
           ) : null}
         </div>
@@ -2975,6 +2949,7 @@ function EmptyState({
   filtered: boolean;
   onClear: () => void;
 }) {
+  const { items: texts, filters } = useCopy().board;
   return (
     <div className="tb-empty-state flex h-full flex-col items-center justify-center gap-3 rounded-lg p-6 text-center">
       <div className="flex size-10 items-center justify-center rounded-md bg-secondary text-muted-foreground">
@@ -2982,17 +2957,17 @@ function EmptyState({
       </div>
       <div className="space-y-1">
         <p className="text-sm font-medium">
-          {filtered ? 'No work matches these filters' : 'No work items yet'}
+          {filtered ? texts.noMatch : texts.none}
         </p>
         <p className="max-w-md text-sm text-muted-foreground">
           {filtered
-            ? 'Try a different state, assignee, or search query.'
-            : 'Use Manage to choose this project’s external tracker, then refresh.'}
+            ? texts.noMatchHelp
+            : texts.noneHelp}
         </p>
       </div>
       {filtered ? (
         <Button variant="outline" size="sm" onClick={onClear}>
-          Clear filters
+          {filters.clear}
         </Button>
       ) : null}
     </div>
@@ -3043,6 +3018,7 @@ function WorkItemStatusMenu({
   variant: 'row' | 'detail';
   onMove: (item: WorkItem, option: WorkStatusOption) => Promise<void>;
 }) {
+  const t = useCopy(), texts = t.board.items;
   const rpc = useRpc<TaskboardRpcContract>();
   const [options, setOptions] = useState<WorkStatusOption[] | undefined>();
   const [loading, setLoading] = useState(false);
@@ -3082,10 +3058,10 @@ function WorkItemStatusMenu({
     setPendingStatusId(option.id);
     try {
       await onMove(item, option);
-      toast.success(`${item.key} moved to ${option.name}`);
+      toast.success(texts.moved(item.key, option.name));
     } catch (nextError) {
-      toast.error(`Could not update ${item.key}`, {
-        description: describeError(nextError)
+      toast.error(texts.updateFailed(item.key), {
+        description: serverText(t, describeError(nextError))
       });
     } finally {
       setPendingStatusId(null);
@@ -3099,7 +3075,7 @@ function WorkItemStatusMenu({
         variant="ghost"
         size="icon"
         className="size-5 rounded-full p-0"
-        aria-label={`Change status for ${item.key}. Current status: ${item.status}`}
+        aria-label={texts.changeStatus(item.key, item.status)}
         disabled={pendingStatusId !== null}
       >
         <WorkStateGlyph category={item.stateCategory} />
@@ -3110,7 +3086,7 @@ function WorkItemStatusMenu({
         variant="outline"
         size="sm"
         className="tb-status-pill h-7 gap-1.5 rounded-full px-2.5 text-xs"
-        aria-label={`Change status for ${item.key}. Current status: ${item.status}`}
+        aria-label={texts.changeStatus(item.key, item.status)}
         data-state-category={item.stateCategory}
         data-status-tone={workflowStatusTone(
           item.status,
@@ -3119,7 +3095,7 @@ function WorkItemStatusMenu({
         disabled={pendingStatusId !== null}
       >
         <WorkStateGlyph category={item.stateCategory} />
-        {pendingStatusId === null ? item.status : 'Updating…'}
+        {pendingStatusId === null ? item.status : t.board.updating}
         <Icon name="ChevronDown" className="size-3 opacity-60" />
       </Button>
     );
@@ -3138,11 +3114,11 @@ function WorkItemStatusMenu({
         {loading && options === undefined ? (
           <DropdownMenuItem disabled>
             <Icon name="Loading" className="size-3.5 animate-spin" />
-            Loading statuses…
+            {texts.loadingStatuses}
           </DropdownMenuItem>
         ) : error ? (
           <DropdownMenuItem disabled className="max-w-64 text-destructive">
-            {error}
+            {serverText(t, error)}
           </DropdownMenuItem>
         ) : options?.length ? (
           options.map(option => {
@@ -3163,7 +3139,7 @@ function WorkItemStatusMenu({
             );
           })
         ) : (
-          <DropdownMenuItem disabled>No status changes available</DropdownMenuItem>
+          <DropdownMenuItem disabled>{texts.noStatuses}</DropdownMenuItem>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -3183,6 +3159,7 @@ function WorkItemRow({
   onMove: (item: WorkItem, option: WorkStatusOption) => Promise<void>;
   onOpen: () => void;
 }) {
+  const t = useCopy(), texts = t.board.items;
   const priority = visiblePriority(item.priority);
   const assignee = visibleAssignee(item.assignee);
   return (
@@ -3193,7 +3170,13 @@ function WorkItemRow({
     >
       <button
         type="button"
-        aria-label={`Open ${item.key}: ${item.title}.${priority ? ` Priority ${priority}.` : ''}${assignee ? ` Assigned to ${assignee}.` : ''}`}
+        aria-label={[
+          texts.open(item.key, item.title),
+          priority && texts.priorityOf(priority),
+          assignee && texts.assigneeOf(assignee)
+        ]
+          .filter(Boolean)
+          .join(' ')}
         onClick={onOpen}
         className="absolute inset-0 z-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
       />
@@ -3215,7 +3198,7 @@ function WorkItemRow({
         ) : null}
         {assignee ? <AssigneeMark assignee={assignee} /> : null}
         <time className="tb-row-time ml-auto shrink-0 tabular-nums">
-          {formatUpdatedAt(item.updatedAt)}
+          {formatUpdatedAt(t, item.updatedAt)}
         </time>
       </span>
     </div>
@@ -3284,7 +3267,7 @@ export function ListStateGroups({
             aria-controls={contentId}
             aria-expanded={!collapsed}
             disabled={searchActive}
-            title={searchActive ? 'Search keeps matching groups open' : undefined}
+            title={searchActive ? t.board.items.searchKeepsOpen : undefined}
             className="flex h-full w-full items-center gap-2 px-2.5 text-left text-2xs font-semibold uppercase tracking-[0.12em] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
             onClick={() => onToggleGroup(preferenceKey, group.category)}
           >
@@ -3426,6 +3409,7 @@ function PriorityGlyph({ tone }: { tone: PriorityTone }) {
 }
 
 function PriorityMark({ priority }: { priority: string }) {
+  const texts = useCopy().board.items;
   const tone = priorityTone(priority);
   return (
     <Tooltip>
@@ -3438,26 +3422,27 @@ function PriorityMark({ priority }: { priority: string }) {
           <PriorityGlyph tone={tone} />
         </span>
       </TooltipTrigger>
-      <TooltipContent side="top">Priority: {priority}</TooltipContent>
+      <TooltipContent side="top">{texts.priority(priority)}</TooltipContent>
     </Tooltip>
   );
 }
 
 function AssigneeMark({ assignee }: { assignee: string }) {
+  const texts = useCopy().board.items;
   const identity = assigneeAvatarIdentity(assignee);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span
           role="img"
-          aria-label={`Assigned to ${assignee}`}
+          aria-label={texts.assignee(assignee)}
           data-assignee-tone={identity.tone}
           className="tb-assignee-mark shrink-0"
         >
           <span aria-hidden="true">{identity.initials}</span>
         </span>
       </TooltipTrigger>
-      <TooltipContent side="top">Assigned to {assignee}</TooltipContent>
+      <TooltipContent side="top">{texts.assignee(assignee)}</TooltipContent>
     </Tooltip>
   );
 }
@@ -3483,6 +3468,7 @@ function KanbanCard({
   onDragEnd: () => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
+  const t = useCopy(), { items: texts, lanes, updating } = t.board;
   const priority = visiblePriority(item.priority);
   const assignee = visibleAssignee(item.assignee);
   const labels = item.labels
@@ -3496,7 +3482,14 @@ function KanbanCard({
       draggable={!pending && !moveDisabled}
       aria-grabbed={pickedUp}
       aria-busy={pending}
-      aria-label={`${item.key}: ${item.title}. Status ${item.status}.${priority ? ` Priority ${priority}.` : ''}${assignee ? ` Assigned to ${assignee}.` : ''}${moveDisabled ? ' Workflow statuses are loading. Press Enter to open.' : ' Press Space to move, or Enter to open.'}`}
+      aria-label={[
+        texts.card(item.key, item.title, item.status),
+        priority && texts.priorityOf(priority),
+        assignee && texts.assigneeOf(assignee),
+        moveDisabled ? lanes.keyboardWaiting : lanes.keyboard
+      ]
+        .filter(Boolean)
+        .join(' ')}
       data-state-category={item.stateCategory}
       data-status-tone={workflowStatusTone(item.status, item.stateCategory)}
       data-picked-up={pickedUp ? 'true' : 'false'}
@@ -3541,10 +3534,10 @@ function KanbanCard({
       ) : null}
       <span className="tb-meta mt-2 flex min-w-0 items-center gap-2 text-xs">
         <time className="shrink-0 tabular-nums" dateTime={item.updatedAt}>
-          Updated {formatUpdatedAt(item.updatedAt)}
+          {texts.updated(formatUpdatedAt(t, item.updatedAt))}
         </time>
         {pending ? (
-          <span className="ml-auto min-w-0 truncate">Updating…</span>
+          <span className="ml-auto min-w-0 truncate">{updating}</span>
         ) : assignee ? (
           <span className="ml-auto flex shrink-0">
             <AssigneeMark assignee={assignee} />
@@ -3568,6 +3561,7 @@ function KanbanBoard({
   onOpen: (item: WorkItem) => void;
   onMove: (item: WorkItem, option: WorkStatusOption) => Promise<void>;
 }) {
+  const t = useCopy(), texts = t.board.lanes;
   const rpc = useRpc<TaskboardRpcContract>();
   const optionsRef = useRef(
     new Map<string, Promise<readonly WorkStatusOption[]>>()
@@ -3652,16 +3646,15 @@ function KanbanBoard({
       setPickup({ item, options: [], targetLane: null, mode });
       setChecking(itemId);
       setVisibleMessage(null);
-      setAnnouncement(`Checking valid statuses for ${item.key}`);
+      setAnnouncement(texts.checking(item.key));
       try {
         const options = await loadOptions(item);
         const targets = options.filter(option => !option.current);
         setDiscovered(current => mergeDiscoveredStatuses(current, options));
         if (targets.length === 0) {
-          const message = `${item.key} has no available status moves.`;
           setPickup(null);
-          setVisibleMessage(message);
-          setAnnouncement(message);
+          setVisibleMessage(copy.en.answers.noMoves(item.key));
+          setAnnouncement(t.answers.noMoves(item.key));
           return;
         }
         const targetLane = workflowStatusLaneKey(
@@ -3678,18 +3671,18 @@ function KanbanBoard({
             : current
         );
         setAnnouncement(
-          `${item.key} picked up. ${targets.length} status ${targets.length === 1 ? 'target' : 'targets'} available. ${targets[0]!.name} selected.`
+          texts.picked(item.key, targets.length, targets[0]!.name)
         );
       } catch (error) {
         const message = describeError(error);
         setPickup(null);
         setVisibleMessage(message);
-        setAnnouncement(`Could not move ${item.key}. ${message}`);
+        setAnnouncement(texts.failed(item.key, serverText(t, message)));
       } finally {
         setChecking(current => (current === itemId ? null : current));
       }
     },
-    [loadOptions]
+    [loadOptions, t, texts]
   );
 
   const optionForLane = useCallback(
@@ -3731,35 +3724,36 @@ function KanbanBoard({
           const message = describeError(error);
           setPickup(null);
           setVisibleMessage(message);
-          setAnnouncement(`Could not move ${item.key}. ${message}`);
+          setAnnouncement(texts.failed(item.key, serverText(t, message)));
           return;
         }
       }
       if (!option) {
-        const message = `${item.key} cannot move to that status.`;
         setPickup(null);
-        setVisibleMessage(message);
-        setAnnouncement(message);
+        setVisibleMessage(copy.en.answers.cannotMove(item.key));
+        setAnnouncement(t.answers.cannotMove(item.key));
         return;
       }
       setPending(itemId);
       setPickup(null);
       setVisibleMessage(null);
-      setAnnouncement(`Moving ${item.key} to ${option.name}`);
+      setAnnouncement(texts.moving(item.key, option.name));
       try {
         await onMove(item, option);
         optionsRef.current.delete(itemId);
-        setAnnouncement(`${item.key} moved to ${option.name}`);
+        setAnnouncement(t.board.items.moved(item.key, option.name));
       } catch (error) {
         optionsRef.current.delete(itemId);
         const message = describeError(error);
-        setVisibleMessage(`${item.key} stayed in ${item.status}. ${message}`);
-        setAnnouncement(`${item.key} move failed. ${message}`);
+        setVisibleMessage(
+          `${copy.en.answers.stayed(item.key, item.status)} ${message}`
+        );
+        setAnnouncement(texts.moveFailed(item.key, serverText(t, message)));
       } finally {
         setPending(current => (current === itemId ? null : current));
       }
     },
-    [loadOptions, onMove, pending]
+    [loadOptions, onMove, pending, t, texts]
   );
 
   const keyboardTargets =
@@ -3768,7 +3762,7 @@ function KanbanBoard({
   return (
     <div
       role="region"
-      aria-label="Kanban board"
+      aria-label={texts.label}
       className="tb-kanban-area h-full min-h-0 overflow-auto p-2"
     >
       <p
@@ -3784,7 +3778,7 @@ function KanbanBoard({
           role="alert"
           className="tb-kanban-feedback sticky left-0 top-0 z-30 mb-2 w-fit max-w-lg rounded-md border px-2.5 py-1.5 text-xs text-destructive"
         >
-          {visibleMessage}
+          {serverText(t, visibleMessage)}
         </div>
       ) : null}
       {!workflowReady ? (
@@ -3792,12 +3786,12 @@ function KanbanBoard({
           role="status"
           className="tb-kanban-feedback sticky left-0 top-0 z-30 mb-2 w-fit rounded-md border px-2.5 py-1.5 text-xs text-muted-foreground"
         >
-          Loading workflow statuses…
+          {texts.loading}
         </div>
       ) : null}
       {lanes.length === 0 ? (
         <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-          No external statuses in the current results
+          {texts.none}
         </div>
       ) : (
         <div
@@ -3866,7 +3860,7 @@ function KanbanBoard({
                     {lane.name}
                   </h3>
                   <span
-                    aria-label={`${columnItems.length} ${columnItems.length === 1 ? 'item' : 'items'}`}
+                    aria-label={texts.count(columnItems.length)}
                     className="tb-lane-count ml-auto text-xs tabular-nums"
                   >
                     {columnItems.length}
@@ -3915,9 +3909,7 @@ function KanbanBoard({
                           onKeyDown={event => {
                             if (!workflowReady && event.key === ' ') {
                               event.preventDefault();
-                              setAnnouncement(
-                                'Workflow statuses are still loading'
-                              );
+                              setAnnouncement(texts.stillLoading);
                               return;
                             }
                             const isThisPickup =
@@ -3931,7 +3923,7 @@ function KanbanBoard({
                             if (event.key === 'Escape') {
                               event.preventDefault();
                               setPickup(null);
-                              setAnnouncement(`${item.key} move canceled`);
+                              setAnnouncement(texts.canceled(item.key));
                               return;
                             }
                             if (
@@ -3964,7 +3956,7 @@ function KanbanBoard({
                                 current ? { ...current, targetLane } : current
                               );
                               setAnnouncement(
-                                `${next.name} selected for ${item.key}`
+                                texts.selected(next.name, item.key)
                               );
                               return;
                             }
@@ -3991,7 +3983,7 @@ function KanbanBoard({
                     })
                   ) : (
                     <p className="px-2 py-5 text-center text-xs text-muted-foreground">
-                      {dropState === 'target' ? 'Drop to move here' : 'No work'}
+                      {dropState === 'target' ? texts.drop : texts.empty}
                     </p>
                   )}
                 </div>
@@ -4354,23 +4346,21 @@ function TrackerList({
   const applyPreset = useCallback(
     (preset: FilterPreset) => {
       if (projectId === null || preset.projectId !== projectId) {
-        toast.error('This preset belongs to a different project.');
+        toast.error(t.board.presets.otherProject);
         return;
       }
       if (authoritativeProvider === null) {
-        toast.error('Wait for this project’s tracker to finish loading.');
+        toast.error(t.board.presets.waitTracker);
         return;
       }
       if (preset.state.provider !== authoritativeProvider) {
-        toast.error(
-          'This preset was saved for a different tracker. Save a new preset for the current project connection.'
-        );
+        toast.error(t.board.presets.otherTracker);
         return;
       }
       browsePreferenceStore.set(preferenceScope, preset.state);
-      toast.success(`Applied preset "${preset.name}"`);
+      toast.success(t.board.presets.applied(preset.name));
     },
-    [authoritativeProvider, preferenceScope, projectId]
+    [authoritativeProvider, preferenceScope, projectId, t]
   );
   const saveCurrentPreset = useCallback(
     async (name: string) => {
@@ -4379,9 +4369,7 @@ function TrackerList({
         authoritativeProvider === null ||
         preferences.provider !== authoritativeProvider
       ) {
-        setPresetSaveError(
-          'Wait for this project’s tracker to finish loading, then try again.'
-        );
+        setPresetSaveError(copy.en.answers.waitForTracker);
         return;
       }
       savingPresetRef.current = true;
@@ -4396,17 +4384,17 @@ function TrackerList({
         presetState.setAuthoritative(result.presets);
         setPresetNameDraft(null);
         setPresetSaveError(null);
-        toast.success(`Saved preset "${result.preset.name}"`);
+        toast.success(t.board.presets.saved(result.preset.name));
       } catch (nextError) {
         const message = describeError(nextError);
         setPresetSaveError(message);
-        toast.error(message);
+        toast.error(serverText(t, message));
       } finally {
         savingPresetRef.current = false;
         setSavingPreset(false);
       }
     },
-    [authoritativeProvider, preferences, presetState, projectId, rpc]
+    [authoritativeProvider, preferences, presetState, projectId, rpc, t]
   );
   const moveItemStatus = useCallback(
     async (item: WorkItem, option: WorkStatusOption) => {
@@ -4533,17 +4521,17 @@ function TrackerList({
           className="sr-only"
         >
           {items === undefined
-            ? 'Loading work items'
+            ? t.board.items.loading
             : error
-              ? backgroundError ? 'Refresh failed; showing the last successful result' : 'Work items could not be loaded'
+              ? backgroundError ? t.board.items.refreshFailed : t.board.items.failed
               : visibleItems.length === 0
                 ? filtered
-                  ? 'No work items match the current filters'
-                  : 'No work items available'
-                : `${visibleItems.length} ${visibleItems.length === 1 ? 'work item' : 'work items'} shown`}
+                  ? t.board.items.noMatchStatus
+                  : t.board.items.noneStatus
+                : t.board.items.shown(visibleItems.length)}
         </p>
         <div className="min-h-0 flex-1 overflow-y-auto @container">
-          {error&&backgroundError&&<p role="alert" className="px-4 py-2 text-sm text-destructive">Could not refresh work items. Showing the last successful result. {error}</p>}
+          {error&&backgroundError&&<p role="alert" className="px-4 py-2 text-sm text-destructive">{t.board.items.staleHelp} {serverText(t, error)}</p>}
           {items === undefined || !boardSettingsReady ? (
             <ListMeasure>
               <LoadingRows />
@@ -4552,9 +4540,9 @@ function TrackerList({
             <ListMeasure className="h-full">
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
                 <Icon name="AlertCircle" className="size-5 text-destructive" />
-                <p className="text-sm font-medium">Could not load work items</p>
+                <p className="text-sm font-medium">{t.board.items.failedTitle}</p>
                 <p role="alert" className="max-w-md text-sm text-destructive">
-                  {error}
+                  {serverText(t, error)}
                 </p>
                 <Button
                   variant="outline"
@@ -4564,7 +4552,7 @@ function TrackerList({
                     void loadItems();
                   }}
                 >
-                  Try again
+                  {t.board.tryAgain}
                 </Button>
               </div>
             </ListMeasure>
@@ -4657,10 +4645,9 @@ function TrackerList({
       >
         <DialogContent aria-busy={savingPreset}>
           <DialogHeader>
-            <DialogTitle>Save filter preset</DialogTitle>
+            <DialogTitle>{t.board.presets.save}</DialogTitle>
             <DialogDescription id={presetSaveDescriptionId}>
-              Save the current filters, search, layout, and collapsed groups
-              for this project.
+              {t.board.presets.saveHelp}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -4676,9 +4663,9 @@ function TrackerList({
               value={presetNameDraft ?? ''}
               disabled={savingPreset}
               onChange={event => setPresetNameDraft(event.target.value)}
-              placeholder="My work"
+              placeholder={t.board.presets.nameHint}
               maxLength={FILTER_PRESET_NAME_MAX_LENGTH}
-              aria-label="Preset name"
+              aria-label={t.board.presets.name}
               aria-invalid={presetSaveError !== null}
               aria-describedby={
                 presetSaveError
@@ -4692,7 +4679,7 @@ function TrackerList({
                 role="alert"
                 className="text-sm text-destructive"
               >
-                {presetSaveError}
+                {serverText(t, presetSaveError)}
               </p>
             ) : null}
             <div className="flex justify-end gap-2">
@@ -4705,18 +4692,18 @@ function TrackerList({
                   setPresetSaveError(null);
                 }}
               >
-                Cancel
+                {t.common.cancel}
               </Button>
               <Button
                 type="submit"
                 disabled={savingPreset || !(presetNameDraft ?? '').trim()}
               >
-                {savingPreset ? 'Saving…' : 'Save'}
+                {savingPreset ? t.board.saving : t.board.presets.saveButton}
               </Button>
             </div>
             {savingPreset ? (
               <p role="status" className="sr-only">
-                Saving filter preset
+                {t.board.presets.savingStatus}
               </p>
             ) : null}
           </form>
@@ -4733,13 +4720,14 @@ function DetailMetadata({
   item: WorkItemDetail;
   className?: string;
 }) {
+  const t = useCopy(), { fields: words, detail: texts } = t.board;
   const fields = [
-    ['Source', sourceName(item.source)],
-    ['Status', item.status],
-    ['Priority', item.priority ?? 'None'],
-    ['Assignee', item.assignee ?? 'Unassigned'],
-    ['External project', item.project ?? 'None'],
-    ['Updated', formatUpdatedAt(item.updatedAt)]
+    [words.source, sourceName(item.source)],
+    [words.status, item.status],
+    [words.priority, item.priority ?? texts.none],
+    [words.assignee, item.assignee ?? t.board.empty.assignee],
+    [texts.externalProject, item.project ?? texts.none],
+    [texts.updated, formatUpdatedAt(t, item.updatedAt)]
   ] as const;
   return (
     <dl className={cn('grid grid-cols-2 gap-x-4 gap-y-3', className)}>
@@ -4762,6 +4750,7 @@ function TrackerDetail({
 }) {
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
+  const t = useCopy(), texts = t.board.detail;
   const [item, setItem] = useState<WorkItemDetail | null | undefined>();
   const [error, setError] = useState<string | null>(null);
   const requestRevisionRef = useRef(0);
@@ -4801,7 +4790,7 @@ function TrackerDetail({
 
   const moveItemStatus = useCallback(
     async (_selectedItem: WorkItem, option: WorkStatusOption) => {
-      if (!item) throw new Error('The work item is not loaded.');
+      if (!item) throw new Error(copy.en.answers.itemNotLoaded);
       const previous = item;
       setItem({
         ...item,
@@ -4842,9 +4831,9 @@ function TrackerDetail({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
         <Icon name="AlertCircle" className="size-6 text-destructive" />
-        <p className="text-sm font-medium">Could not load this work item</p>
+        <p className="text-sm font-medium">{texts.failed}</p>
         <p role="alert" className="max-w-md text-sm text-muted-foreground">
-          {error}
+          {error && serverText(t, error)}
         </p>
         <Button
           variant="outline"
@@ -4853,7 +4842,7 @@ function TrackerDetail({
             void load();
           }}
         >
-          Try again
+          {t.board.tryAgain}
         </Button>
       </div>
     );
@@ -4882,7 +4871,7 @@ function TrackerDetail({
               <Button variant="outline" size="sm" asChild>
                 <a href={item.url} target="_blank" rel="noreferrer">
                   <Icon name="ExternalLink" className="size-3.5" />
-                  Open
+                  {texts.open}
                 </a>
               </Button>
             </div>
@@ -4904,12 +4893,12 @@ function TrackerDetail({
           ) : null}
 
           <section className="mt-7">
-            <h2 className="mb-3 text-sm font-semibold">Description</h2>
+            <h2 className="mb-3 text-sm font-semibold">{texts.description}</h2>
             {item.description.trim() ? (
               <Markdown content={item.description} />
             ) : (
               <p className="text-sm text-muted-foreground">
-                No description provided.
+                {texts.noDescription}
               </p>
             )}
           </section>
@@ -4921,7 +4910,7 @@ function TrackerDetail({
           {item.comments.length > 0 ? (
             <section className="tb-comment-rail mt-8 border-t pt-5">
               <h2 className="mb-1 text-sm font-semibold">
-                Comments <span className="text-muted-foreground">{item.comments.length}</span>
+                {texts.comments} <span className="text-muted-foreground">{item.comments.length}</span>
               </h2>
               <div className="ml-2">
                 {item.comments.map((comment, index) => (
@@ -4933,7 +4922,7 @@ function TrackerDetail({
                       <span className="font-medium text-foreground">
                         {comment.author}
                       </span>
-                      <time>{formatUpdatedAt(comment.createdAt)}</time>
+                      <time>{formatUpdatedAt(t, comment.createdAt)}</time>
                     </div>
                     <Markdown content={comment.body} />
                   </article>
@@ -4975,15 +4964,16 @@ function CredentialStatus({
   hasDraft: boolean;
   remove: boolean;
 }) {
+  const texts = useCopy().board.config.status;
   const label = remove
-    ? 'Removal queued'
+    ? texts.removal
     : hasDraft
       ? configured
-        ? 'Replacement ready'
-        : 'Credential ready'
+        ? texts.replacement
+        : texts.ready
       : configured
-        ? 'Configured'
-        : 'Not configured';
+        ? texts.set
+        : texts.unset;
   return (
     <span
       className={cn(
@@ -5014,6 +5004,7 @@ function ProjectConfigForm({
   onSave: (mutation: ProjectConfigMutation) => Promise<ProjectConfigView>;
   onSavingChange: (saving: boolean) => void;
 }) {
+  const t = useCopy(), texts = t.board.config;
   const [baseline, setBaseline] = useState(initialConfig);
   const [config, setConfig] = useState(initialConfig);
   const [linearDraft, setLinearDraft] = useState('');
@@ -5066,17 +5057,17 @@ function ProjectConfigForm({
 
     if (config.source === 'linear') {
       if (!config.linearTeamKey.trim()) {
-        setError('Add a Linear team key for this project.');
+        setError(copy.en.answers.addLinearTeam);
         return;
       }
       if (!linearWillBeConfigured && linearCredential.operation !== 'clear') {
-        setError('Add a Linear API key for this project.');
+        setError(copy.en.answers.addLinearKey);
         return;
       }
     }
     const parsedUrl = jiraBaseUrlSchema.safeParse(config.jiraBaseUrl.trim());
     if (!parsedUrl.success) {
-      setError('Jira URL must be an HTTPS atlassian.net origin.');
+      setError(`${copy.en.answers.jiraAddress}.`);
       return;
     }
     const jiraBaseUrl = parsedUrl.data;
@@ -5085,15 +5076,15 @@ function ProjectConfigForm({
       config.jiraEmail.trim() !== baseline.jiraEmail;
     if (config.source === 'jira') {
       if (!config.jiraEmail.trim()) {
-        setError('Add the Jira account email for this project.');
+        setError(copy.en.answers.addJiraEmail);
         return;
       }
       if (!config.jiraJql.trim()) {
-        setError('Add a Jira JQL query for this project.');
+        setError(copy.en.answers.addJiraJql);
         return;
       }
       if (!jiraWillBeConfigured && jiraCredential.operation !== 'clear') {
-        setError('Add a Jira API token for this project.');
+        setError(copy.en.answers.addJiraToken);
         return;
       }
     }
@@ -5102,9 +5093,7 @@ function ProjectConfigForm({
       baseline.jiraCredentialConfigured &&
       jiraCredential.operation === 'keep'
     ) {
-      setError(
-        'Changing the Jira site or email requires a replacement token or explicit credential removal.'
-      );
+      setError(copy.en.answers.jiraIdentity);
       return;
     }
 
@@ -5146,34 +5135,34 @@ function ProjectConfigForm({
       }}
     >
       <fieldset disabled={saving} className="space-y-3">
-        <legend className="text-sm font-semibold">External tracker</legend>
+        <legend className="text-sm font-semibold">{texts.tracker}</legend>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          Choose the one system this BB project uses for external work.
+          {texts.trackerHelp}
         </p>
         <div
           className="grid gap-2 @lg:grid-cols-3"
           role="radiogroup"
-          aria-label="External tracker"
+          aria-label={texts.tracker}
         >
-          {TRACKER_OPTIONS.map(option => {
-            const selected = config.source === option.source;
+          {TRACKERS.map(source => {
+            const selected = config.source === source;
             return (
               <label
-                key={option.source}
+                key={source}
                 data-selected={selected ? 'true' : 'false'}
-                data-source={option.source}
+                data-source={source}
                 className="tb-source-option flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-3"
               >
                 <input
                   type="radio"
                   name="external-tracker"
-                  value={option.source}
+                  value={source}
                   checked={selected}
                   className="sr-only"
                   onChange={() => {
                     setConfig(current => ({
                       ...current,
-                      source: option.source
+                      source
                     }));
                     setLinearDraft('');
                     setJiraDraft('');
@@ -5184,14 +5173,14 @@ function ProjectConfigForm({
                   }}
                 />
                 <span className="tb-source-option-icon flex size-8 shrink-0 items-center justify-center rounded-md border">
-                  <SourceGlyph source={option.source} />
+                  <SourceGlyph source={source} />
                 </span>
                 <span className="min-w-0">
                   <span className="block text-sm font-medium">
-                    {sourceName(option.source)}
+                    {sourceName(source)}
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {option.description}
+                    {texts.trackers[source]}
                   </span>
                 </span>
                 <span
@@ -5220,13 +5209,12 @@ function ProjectConfigForm({
                 </h3>
               </div>
               <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
-                Uses this BB project&apos;s repository mapping and the official
-                GitHub connection. Taskboard never stores a GitHub token.
+                {texts.github}
               </p>
               <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
                 {config.githubRepos.length > 0
-                  ? 'Mapped repositories for this BB project'
-                  : 'No GitHub repositories are currently mapped to this BB project.'}
+                  ? texts.repositories
+                  : texts.noRepositories}
               </p>
               {config.githubRepos.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -5267,17 +5255,15 @@ function ProjectConfigForm({
                 />
               </div>
               <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
-                This API key belongs only to this BB project. A team key is
-                required so the project cannot silently mix work from other
-                teams.
+                {texts.linear}
               </p>
             </div>
           </div>
           <div className="mt-4 grid gap-3 @lg:grid-cols-2">
             <label className="space-y-1.5 text-xs font-medium">
-              Linear API key{' '}
+              {texts.linearKey}{' '}
               <span className="font-normal text-muted-foreground">
-                (write-only)
+                {texts.writeOnly}
               </span>
               <Input
                 type="password"
@@ -5285,12 +5271,12 @@ function ProjectConfigForm({
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
-                aria-label="Linear API key"
+                aria-label={texts.linearKey}
                 value={linearDraft}
                 placeholder={
                   baseline.linearCredentialConfigured
-                    ? 'Enter to replace current key'
-                    : 'Enter project API key'
+                    ? texts.replaceKey
+                    : texts.enterKey
                 }
                 className="tb-field"
                 disabled={saving || removeLinear}
@@ -5301,12 +5287,12 @@ function ProjectConfigForm({
               />
             </label>
             <label className="space-y-1.5 text-xs font-medium">
-              Linear team key{' '}
+              {texts.linearTeam}{' '}
               <span className="font-normal text-muted-foreground">
-                (required)
+                {texts.required}
               </span>
               <Input
-                aria-label="Linear team key"
+                aria-label={texts.linearTeam}
                 value={config.linearTeamKey}
                 placeholder="ENG"
                 className="tb-field tb-field-mono"
@@ -5337,8 +5323,8 @@ function ProjectConfigForm({
                 className="size-3.5"
               />
               {removeLinear
-                ? 'Keep Linear credential'
-                : 'Remove Linear credential'}
+                ? texts.keepLinear
+                : texts.removeLinear}
             </Button>
           ) : null}
         </section>
@@ -5362,16 +5348,15 @@ function ProjectConfigForm({
                 />
               </div>
               <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
-                Jira accepts HTTPS atlassian.net sites only. Changing the site
-                or account email requires replacing or removing the token.
+                {texts.jira}
               </p>
             </div>
           </div>
           <div className="mt-4 grid gap-3 @lg:grid-cols-2">
             <label className="space-y-1.5 text-xs font-medium">
-              Jira site
+              {texts.jiraSite}
               <Input
-                aria-label="Jira site"
+                aria-label={texts.jiraSite}
                 value={config.jiraBaseUrl}
                 placeholder="https://workspace.atlassian.net"
                 className="tb-field tb-field-mono"
@@ -5383,10 +5368,10 @@ function ProjectConfigForm({
               />
             </label>
             <label className="space-y-1.5 text-xs font-medium">
-              Jira account email
+              {texts.jiraEmail}
               <Input
                 type="email"
-                aria-label="Jira account email"
+                aria-label={texts.jiraEmail}
                 value={config.jiraEmail}
                 placeholder="you@example.com"
                 className="tb-field"
@@ -5398,9 +5383,9 @@ function ProjectConfigForm({
               />
             </label>
             <label className="space-y-1.5 text-xs font-medium @lg:col-span-2">
-              Jira API token{' '}
+              {texts.jiraToken}{' '}
               <span className="font-normal text-muted-foreground">
-                (write-only)
+                {texts.writeOnly}
               </span>
               <Input
                 type="password"
@@ -5408,12 +5393,12 @@ function ProjectConfigForm({
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
-                aria-label="Jira API token"
+                aria-label={texts.jiraToken}
                 value={jiraDraft}
                 placeholder={
                   baseline.jiraCredentialConfigured
-                    ? 'Enter to replace current token'
-                    : 'Enter project API token'
+                    ? texts.replaceToken
+                    : texts.enterToken
                 }
                 className="tb-field"
                 disabled={saving || removeJira}
@@ -5424,9 +5409,9 @@ function ProjectConfigForm({
               />
             </label>
             <label className="space-y-1.5 text-xs font-medium @lg:col-span-2">
-              Jira JQL
+              {texts.jiraJql}
               <Textarea
-                aria-label="Jira JQL"
+                aria-label={texts.jiraJql}
                 value={config.jiraJql}
                 placeholder='project = "BB" AND statusCategory != Done'
                 className="tb-field min-h-24 font-mono text-xs"
@@ -5456,7 +5441,7 @@ function ProjectConfigForm({
                 name={removeJira ? 'RotateCcw' : 'Trash2'}
                 className="size-3.5"
               />
-              {removeJira ? 'Keep Jira credential' : 'Remove Jira credential'}
+              {removeJira ? texts.keepJira : texts.removeJira}
             </Button>
           ) : null}
         </section>
@@ -5465,15 +5450,15 @@ function ProjectConfigForm({
       <div className="tb-save-bar sticky bottom-0 flex flex-wrap items-center justify-end gap-3 rounded-lg border px-4 py-3 backdrop-blur-sm">
         {error ? (
           <p role="alert" className="mr-auto max-w-xl text-sm text-destructive">
-            {error}
+            {serverText(t, error)}
           </p>
         ) : saved ? (
           <span role="status" className="mr-auto text-sm text-success">
-            Project connection saved
+            {texts.saved}
           </span>
         ) : dirty ? (
           <span className="mr-auto text-xs text-muted-foreground">
-            Unsaved project changes
+            {texts.unsaved}
           </span>
         ) : null}
         {error ? (
@@ -5484,11 +5469,11 @@ function ProjectConfigForm({
             disabled={saving}
             onClick={() => void save()}
           >
-            Retry save
+            {texts.retry}
           </Button>
         ) : null}
         <Button type="submit" size="sm" disabled={saving || !dirty}>
-          {saving ? 'Saving…' : 'Save project connection'}
+          {saving ? t.board.saving : texts.save}
         </Button>
       </div>
     </form>
@@ -5512,6 +5497,7 @@ function ProjectBoardSettingsForm({
   onSave: (settings: ProjectBoardSettings) => Promise<ProjectBoardSettings>;
   onSavingChange: (saving: boolean) => void;
 }) {
+  const t = useCopy(), texts = t.board.preferences;
   const [baseline, setBaseline] = useState(initialSettings);
   const [settings, setSettings] = useState(initialSettings);
   const [statusOrderText, setStatusOrderText] = useState(
@@ -5551,7 +5537,7 @@ function ProjectBoardSettingsForm({
     const parsed = projectBoardSettingsSchema.safeParse(candidate);
     if (!parsed.success) {
       setError(
-        parsed.error.issues[0]?.message ?? 'Check the board settings and retry.'
+        parsed.error.issues[0]?.message ?? copy.en.answers.checkBoard
       );
       return;
     }
@@ -5581,15 +5567,14 @@ function ProjectBoardSettingsForm({
       }}
     >
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold">Board preferences</h3>
+        <h3 className="text-sm font-semibold">{texts.title}</h3>
         <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-          Choose the filters shown for this project, its default layout, and
-          the workflow order shared by List and Kanban.
+          {texts.help}
         </p>
       </div>
 
       <fieldset disabled={saving} className="space-y-2">
-        <legend className="text-xs font-medium">Default layout</legend>
+        <legend className="text-xs font-medium">{texts.view}</legend>
         <div className="grid gap-2 @sm:grid-cols-2">
           {(['list', 'kanban'] as const).map(view => (
             <label
@@ -5613,7 +5598,7 @@ function ProjectBoardSettingsForm({
                 className="size-4 text-muted-foreground"
               />
               <span className="text-sm font-medium">
-                {view === 'list' ? 'List' : 'Kanban'}
+                {view === 'list' ? t.board.list : t.board.kanban}
               </span>
             </label>
           ))}
@@ -5621,23 +5606,23 @@ function ProjectBoardSettingsForm({
       </fieldset>
 
       <fieldset disabled={saving} className="space-y-2">
-        <legend className="text-xs font-medium">Visible filters</legend>
+        <legend className="text-xs font-medium">{texts.filters}</legend>
         <div className="grid gap-2 @lg:grid-cols-2">
-          {BOARD_FILTER_OPTIONS.map(option => (
+          {BOARD_FILTER_FIELDS.map(field => (
             <label
-              key={option.field}
+              key={field}
               className="flex cursor-pointer items-start gap-3 rounded-lg border border-border px-3 py-3"
             >
               <input
                 type="checkbox"
-                checked={settings.enabledFilters.includes(option.field)}
+                checked={settings.enabledFilters.includes(field)}
                 className="mt-0.5 size-4 accent-primary"
                 onChange={event => {
                   setSettings(current => ({
                     ...current,
                     enabledFilters: toggled(
                       current.enabledFilters,
-                      option.field,
+                      field,
                       event.target.checked
                     )
                   }));
@@ -5647,14 +5632,14 @@ function ProjectBoardSettingsForm({
               <span className="min-w-0">
                 <span className="flex items-center gap-1.5 text-sm font-medium">
                   <Icon
-                    name={option.icon}
+                    name={FILTER_ICONS[field]}
                     className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <span>{option.label}</span>
+                  <span>{t.board.fields[field]}</span>
                 </span>
                 <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                  {option.description}
+                  {t.board.fieldHelp[field]}
                 </span>
               </span>
             </label>
@@ -5663,9 +5648,9 @@ function ProjectBoardSettingsForm({
       </fieldset>
 
       <label className="block space-y-1.5 text-xs font-medium">
-        Workflow status order
+        {texts.order}
         <Textarea
-          aria-label="Workflow status order"
+          aria-label={texts.order}
           value={statusOrderText}
           disabled={saving}
           className="tb-field min-h-40 font-mono text-xs"
@@ -5675,23 +5660,22 @@ function ProjectBoardSettingsForm({
           }}
         />
         <span className="block font-normal leading-relaxed text-muted-foreground">
-          Enter one exact status name per line. Provider-specific statuses not
-          listed here stay near their broad workflow group.
+          {texts.orderHelp}
         </span>
       </label>
 
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
         {error ? (
           <p role="alert" className="mr-auto max-w-xl text-sm text-destructive">
-            {error}
+            {serverText(t, error)}
           </p>
         ) : saved ? (
           <span role="status" className="mr-auto text-sm text-success">
-            Board preferences saved
+            {texts.saved}
           </span>
         ) : dirty ? (
           <span className="mr-auto text-xs text-muted-foreground">
-            Unsaved board changes
+            {texts.unsaved}
           </span>
         ) : null}
         <Button
@@ -5707,10 +5691,10 @@ function ProjectBoardSettingsForm({
             setError(null);
           }}
         >
-          Reset defaults
+          {texts.reset}
         </Button>
         <Button type="submit" size="sm" disabled={saving || !dirty}>
-          {saving ? 'Saving…' : 'Save board preferences'}
+          {saving ? t.board.saving : texts.save}
         </Button>
       </div>
     </form>
@@ -5718,6 +5702,7 @@ function ProjectBoardSettingsForm({
 }
 
 function FilterPresetsForm({ projectId }: { projectId: string }) {
+  const t = useCopy(), texts = t.board.presets;
   const rpc = useRpc<TaskboardRpcContract>();
   const presetState = useProjectFilterPresets(projectId);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
@@ -5792,7 +5777,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       message: `${options.action}: ${message}`,
       ...(options.presetId ? { presetId: options.presetId } : {})
     });
-    toast.error(message);
+    toast.error(serverText(t, message));
   };
 
   const renamePreset = async (preset: FilterPreset) => {
@@ -5805,7 +5790,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       setMutationFeedback({
         kind: 'error',
         presetId: preset.id,
-        message: `Rename "${preset.name}": preset names cannot be empty.`
+        message: copy.en.answers.emptyName(preset.name)
       });
       return;
     }
@@ -5820,13 +5805,13 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       presetState.setAuthoritative(result.presets);
       setMutationFeedback({
         kind: 'status',
-        message: `Renamed preset to "${result.preset.name}".`
+        message: copy.en.answers.renamed(result.preset.name)
       });
       restorePresetFocus(preset.id);
     } catch (nextError) {
       reportMutationError(nextError, {
         presetId: preset.id,
-        action: `Could not rename "${preset.name}"`
+        action: copy.en.answers.renameFailed(preset.name)
       });
       restorePresetFocus(preset.id);
     } finally {
@@ -5836,7 +5821,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
 
   const removePreset = async (preset: FilterPreset) => {
     if (mutationInFlightRef.current) return;
-    if (!window.confirm(`Delete the preset "${preset.name}"?`)) return;
+    if (!window.confirm(texts.confirmRemove(preset.name))) return;
     if (!beginMutation()) return;
     const deletedIndex = presetState.presets.findIndex(
       candidate => candidate.id === preset.id
@@ -5849,7 +5834,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       presetState.setAuthoritative(result.presets);
       setMutationFeedback({
         kind: 'status',
-        message: `Deleted preset "${preset.name}".`
+        message: copy.en.answers.deleted(preset.name)
       });
       const focusTarget =
         result.presets[
@@ -5863,7 +5848,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       });
     } catch (nextError) {
       reportMutationError(nextError, {
-        action: `Could not delete "${preset.name}"`
+        action: copy.en.answers.deleteFailed(preset.name)
       });
       restorePresetFocus(preset.id, 'delete');
     } finally {
@@ -5892,12 +5877,15 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       presetState.setAuthoritative(result.presets);
       setMutationFeedback({
         kind: 'status',
-        message: `Moved preset "${preset.name}" ${delta < 0 ? 'up' : 'down'}.`
+        message:
+          delta < 0
+            ? copy.en.answers.movedUp(preset.name)
+            : copy.en.answers.movedDown(preset.name)
       });
       restorePresetFocus(preset.id, delta < 0 ? 'move-up' : 'move-down');
     } catch (nextError) {
       reportMutationError(nextError, {
-        action: `Could not move "${preset.name}"`
+        action: copy.en.answers.moveFailed(preset.name)
       });
       restorePresetFocus(preset.id, delta < 0 ? 'move-up' : 'move-down');
     } finally {
@@ -5909,10 +5897,10 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
     <div className="tb-settings-card space-y-3 rounded-lg border p-4 @lg:p-5">
       <div className="space-y-1">
         <h3 ref={headingRef} tabIndex={-1} className="text-sm font-semibold">
-          Filter presets
+          {texts.title}
         </h3>
         <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-          Rename, reorder, or delete this project&apos;s saved views.
+          {texts.editHelp}
         </p>
       </div>
       {presetState.loading ? (
@@ -5922,14 +5910,14 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
           aria-busy="true"
           className="space-y-2"
         >
-          <span className="sr-only">Loading filter presets</span>
+          <span className="sr-only">{texts.loadingStatus}</span>
           <Skeleton className="h-7 w-full" />
           <Skeleton className="h-7 w-4/5" />
         </div>
       ) : presetState.error ? (
         <div className="rounded-md border border-destructive/30 p-3">
           <p role="alert" className="text-xs text-destructive">
-            Could not load presets: {presetState.error}
+            {texts.failed(serverText(t, presetState.error))}
           </p>
           <Button
             type="button"
@@ -5938,12 +5926,12 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
             className="mt-2"
             onClick={() => void presetState.reload()}
           >
-            Try again
+            {t.board.tryAgain}
           </Button>
         </div>
       ) : presetState.presets.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Save a preset from the Presets menu on this project&apos;s board.
+          {texts.noneHelp}
         </p>
       ) : (
         <ul className="flex min-w-0 flex-col gap-2">
@@ -5963,7 +5951,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
                 value={nameDrafts[preset.id] ?? preset.name}
                 maxLength={FILTER_PRESET_NAME_MAX_LENGTH}
                 disabled={mutating}
-                aria-label={`Preset name for ${preset.name}`}
+                aria-label={texts.nameOf(preset.name)}
                 aria-invalid={
                   mutationFeedback?.kind === 'error' &&
                   mutationFeedback.presetId === preset.id
@@ -6014,7 +6002,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
                     mutating ||
                     (nameDrafts[preset.id] ?? preset.name) === preset.name
                   }
-                  aria-label={`Save name for ${preset.name}`}
+                  aria-label={texts.saveName(preset.name)}
                   onClick={() => void renamePreset(preset)}
                 >
                   <Icon name="Check" className="size-3" />
@@ -6033,7 +6021,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
                   size="sm"
                   className="h-8 w-8 p-0 max-md:pointer-coarse:h-10 max-md:pointer-coarse:w-10"
                   disabled={mutating || index === 0}
-                  aria-label={`Move ${preset.name} up`}
+                  aria-label={texts.moveUp(preset.name)}
                   onClick={() => void movePreset(preset, -1)}
                 >
                   <Icon name="ChevronUp" className="size-3" />
@@ -6054,7 +6042,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
                   disabled={
                     mutating || index === presetState.presets.length - 1
                   }
-                  aria-label={`Move ${preset.name} down`}
+                  aria-label={texts.moveDown(preset.name)}
                   onClick={() => void movePreset(preset, 1)}
                 >
                   <Icon name="ChevronDown" className="size-3" />
@@ -6073,7 +6061,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
                   size="sm"
                   className="h-8 w-8 p-0 max-md:pointer-coarse:h-10 max-md:pointer-coarse:w-10"
                   disabled={mutating}
-                  aria-label={`Delete ${preset.name}`}
+                  aria-label={texts.remove(preset.name)}
                   onClick={() => void removePreset(preset)}
                 >
                   <Icon name="Trash2" className="size-3" />
@@ -6086,7 +6074,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
       {presetState.refreshError && !presetState.error ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2">
           <p role="alert" className="min-w-0 flex-1 text-xs text-muted-foreground">
-            Could not refresh presets. Keeping your loaded presets and edits.
+            {texts.staleHelp}
           </p>
           <Button
             type="button"
@@ -6095,7 +6083,7 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
             className="max-md:pointer-coarse:h-10"
             onClick={() => void presetState.reload({ background: true })}
           >
-            Try again
+            {t.board.tryAgain}
           </Button>
         </div>
       ) : null}
@@ -6105,15 +6093,15 @@ function FilterPresetsForm({ projectId }: { projectId: string }) {
           role="alert"
           className="text-xs text-destructive"
         >
-          {mutationFeedback.message}
+          {serverText(t, mutationFeedback.message)}
         </p>
       ) : mutating ? (
         <p role="status" className="text-xs text-muted-foreground">
-          Updating presets…
+          {texts.updating}
         </p>
       ) : mutationFeedback?.kind === 'status' ? (
         <p role="status" className="text-xs text-muted-foreground">
-          {mutationFeedback.message}
+          {serverText(t, mutationFeedback.message)}
         </p>
       ) : null}
     </div>
@@ -6131,6 +6119,7 @@ function ManageView({
   isLoadingProjects: boolean;
   onProjectChange: (projectId: string) => void;
 }) {
+  const t = useCopy(), texts = t.board.setup;
   const rpc = useRpc<TaskboardRpcContract>();
   const [config, setConfig] = useState<ProjectConfigView | null>(null);
   const [boardSettings, setBoardSettings] =
@@ -6174,13 +6163,11 @@ function ManageView({
         <header className="tb-manage-hero flex flex-col gap-3 rounded-lg border px-4 py-4 @lg:flex-row @lg:items-end @lg:justify-between @lg:px-5">
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              Project settings
+              {t.board.settings}
             </p>
-            <h2 className="text-lg font-semibold">Project setup</h2>
+            <h2 className="text-lg font-semibold">{texts.title}</h2>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Configure this project&apos;s external tracker, visible filters,
-              default layout, and workflow order. Secret values are write-only
-              and never loaded back here.
+              {texts.help}
             </p>
           </div>
           {projects && projects.length > 0 ? (
@@ -6190,10 +6177,10 @@ function ManageView({
               onValueChange={onProjectChange}
             >
               <SelectTrigger
-                aria-label="BB project"
+                aria-label={t.board.project}
                 className="tb-field h-9 w-64 max-w-full"
               >
-                <SelectValue placeholder="Choose a BB project" />
+                <SelectValue placeholder={t.board.chooseProject} />
               </SelectTrigger>
               <SelectContent>
                 {projects.map(project => (
@@ -6214,9 +6201,9 @@ function ManageView({
         ) : projects.length === 0 || projectId === null ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card p-10 text-center">
             <Icon name="Folder" className="size-5 text-muted-foreground" />
-            <p className="text-sm font-medium">No BB projects found</p>
+            <p className="text-sm font-medium">{texts.noProjects}</p>
             <p className="text-sm text-muted-foreground">
-              Create a BB project before configuring its external tracker.
+              {texts.noProjectsHelp}
             </p>
           </div>
         ) : loadingConfig ||
@@ -6258,7 +6245,7 @@ function ManageView({
         ) : (
           <div className="rounded-xl border border-destructive/30 bg-card p-5">
             <p role="alert" className="text-sm text-destructive">
-              {error ?? 'Could not load this project connection.'}
+              {error ? serverText(t, error) : texts.failed}
             </p>
             <Button
               type="button"
@@ -6267,7 +6254,7 @@ function ManageView({
               className="mt-3"
               onClick={() => setLoadRevision(revision => revision + 1)}
             >
-              Try again
+              {t.board.tryAgain}
             </Button>
           </div>
         )}
@@ -6277,6 +6264,7 @@ function ManageView({
 }
 
 function TaskboardPanel({ subPath }: PluginNavPanelProps) {
+  const t = useCopy();
   const route = parseTrackerRoute(subPath);
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
@@ -6581,13 +6569,17 @@ function TaskboardPanel({ subPath }: PluginNavPanelProps) {
           onBack={backFromItem}
           onRefresh={() => void refresh()}
           onToggleSidebar={toggleSidebar}
+          showLanguage={
+            route.kind === 'all' ||
+            (route.kind === 'root' && preferredProjectId === null)
+          }
         />
         {projectsError ? (
           <p
             role="alert"
             className="shrink-0 border-b border-border-hairline px-3.5 py-1.5 text-xs text-destructive"
           >
-            {projectsError}
+            {serverText(t, projectsError)}
           </p>
         ) : null}
         {refreshError ? (
@@ -6595,7 +6587,7 @@ function TaskboardPanel({ subPath }: PluginNavPanelProps) {
             role="alert"
             className="shrink-0 border-b border-border-hairline px-3.5 py-1.5 text-xs text-destructive"
           >
-            {refreshError}
+            {serverText(t, refreshError)}
           </p>
         ) : null}
         <div className="min-h-0 flex-1 overflow-auto">{route.kind==='manage'?outlet:<WorkspaceFrame key={('projectId' in route?route.projectId:preferredProjectId)??'all'} projectId={'projectId' in route?route.projectId:route.kind==='all'?null:preferredProjectId}>{outlet}</WorkspaceFrame>}</div>
@@ -6611,6 +6603,7 @@ function TaskboardRightPanelTasks({
 }: {
   projectId: string | null | undefined;
 }) {
+  const t = useCopy(), texts = t.board.panel;
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
   const [itemRoute, setItemRoute] = useState<Extract<
@@ -6674,7 +6667,7 @@ function TaskboardRightPanelTasks({
               variant="ghost"
               size="icon"
               className="size-7"
-              aria-label="Back to Taskboard issues"
+              aria-label={texts.back}
               onClick={() => setItemRoute(null)}
             >
               <Icon name="ChevronLeft" className="size-4" />
@@ -6682,16 +6675,16 @@ function TaskboardRightPanelTasks({
           ) : null}
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold">
-              {activeItemRoute ? activeItemRoute.locator : 'Taskboard'}
+              {activeItemRoute ? activeItemRoute.locator : t.board.title}
             </p>
             <p className="truncate text-2xs text-muted-foreground">
               {projectId === undefined
-                ? 'Loading thread project…'
+                ? texts.loadingProject
                 : projectId
                 ? pinned
-                  ? 'Pinned across chats'
-                  : 'Open beside this chat'
-                : 'Choose a BB project'}
+                  ? texts.pinned
+                  : texts.beside
+                : t.board.chooseProject}
             </p>
           </div>
           {!activeItemRoute ? (
@@ -6709,8 +6702,8 @@ function TaskboardRightPanelTasks({
                 className="size-7"
                 aria-label={
                   pinned
-                    ? 'Unpin Taskboard from the right panel'
-                    : 'Keep Taskboard pinned across chats'
+                    ? texts.unpin
+                    : texts.pin
                 }
                 aria-pressed={pinned}
                 onClick={() => storeRightPanelPinned(!pinned)}
@@ -6722,7 +6715,7 @@ function TaskboardRightPanelTasks({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              {pinned ? 'Stop reopening across chats' : 'Keep open across chats'}
+              {pinned ? texts.unpinHint : texts.pinHint}
             </TooltipContent>
           </Tooltip>
           <Tooltip>
@@ -6732,7 +6725,7 @@ function TaskboardRightPanelTasks({
                 variant="ghost"
                 size="icon"
                 className="size-7"
-                aria-label="Refresh Taskboard"
+                aria-label={texts.refresh}
                 disabled={!projectId || refreshing}
                 onClick={() => void refresh()}
               >
@@ -6742,7 +6735,7 @@ function TaskboardRightPanelTasks({
                 />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Refresh Taskboard</TooltipContent>
+            <TooltipContent>{texts.refresh}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -6751,7 +6744,7 @@ function TaskboardRightPanelTasks({
                 variant="ghost"
                 size="icon"
                 className="size-7"
-                aria-label="Open full Taskboard"
+                aria-label={texts.openFull}
                 onClick={() =>
                   navigate.toPluginPanel(PANEL_PATH, {
                     subPath: routeToSubPath(fullRoute)
@@ -6761,7 +6754,7 @@ function TaskboardRightPanelTasks({
                 <Icon name="Maximize2" className="size-3.5" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Open full Taskboard</TooltipContent>
+            <TooltipContent>{texts.openFull}</TooltipContent>
           </Tooltip>
         </header>
         {refreshError ? (
@@ -6769,7 +6762,7 @@ function TaskboardRightPanelTasks({
             role="alert"
             className="shrink-0 border-b border-border-hairline px-3 py-1.5 text-xs text-destructive"
           >
-            {refreshError}
+            {serverText(t, refreshError)}
           </p>
         ) : null}
         <div
@@ -6783,9 +6776,9 @@ function TaskboardRightPanelTasks({
           ) : projectId === null ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
               <Icon name="Folder" className="size-5 text-muted-foreground" />
-              <p className="text-sm font-medium">Choose a project</p>
+              <p className="text-sm font-medium">{texts.choose}</p>
               <p className="max-w-xs text-xs text-muted-foreground">
-                Select a BB project in the composer to load its Taskboard here.
+                {texts.chooseHelp}
               </p>
             </div>
           ) : activeItemRoute ? (
@@ -6843,6 +6836,7 @@ function TaskboardNewThreadPanel({ projectId }: PluginNewThreadPanelProps) {
 function TaskboardThreadHeaderAction({
   threadId, isCompactViewport
 }: HeaderProps) {
+  const texts = useCopy().board.panel;
   const openThreadPanel = useOpenThreadPanel();
   const autoOpenedThreadRef = useRef<string | null>(null);
   const openTaskboard = useCallback(
@@ -6852,11 +6846,11 @@ function TaskboardThreadHeaderAction({
         title: 'OXI Projects'
       });
       if (!opened && showError) {
-        toast.error('Taskboard cannot open beside this thread.');
+        toast.error(texts.cannotOpen);
       }
       return opened;
     },
-    [openThreadPanel]
+    [openThreadPanel, texts.cannotOpen]
   );
 
   useEffect(() => {
@@ -6882,6 +6876,7 @@ function ProjectCredentialsInteractionForm({
   submit,
   cancel
 }: PluginPendingInteractionProps) {
+  const t = useCopy(), { credentials: texts, config: keys } = t.board;
   const parsed = useMemo(
     () =>
       projectCredentialsInteractionPayloadSchema.safeParse(interaction.payload),
@@ -6909,14 +6904,14 @@ function ProjectCredentialsInteractionForm({
     return (
       <div className="space-y-3">
         <p role="alert" className="text-sm text-muted-foreground">
-          This project credential request is invalid.
+          {texts.invalid}
         </p>
         <Button
           type="button"
           variant="outline"
           onClick={() => void cancel().catch(() => undefined)}
         >
-          Cancel
+          {t.common.cancel}
         </Button>
       </div>
     );
@@ -6936,7 +6931,7 @@ function ProjectCredentialsInteractionForm({
     const validated =
       projectCredentialsInteractionResponseSchema.safeParse(response);
     if (!validated.success || !hasChanges) {
-      setError('Enter or remove at least one project credential.');
+      setError(copy.en.answers.noCredentials);
       return;
     }
     setError(null);
@@ -6966,16 +6961,15 @@ function ProjectCredentialsInteractionForm({
       <div className="space-y-1">
         <p className="text-sm font-semibold">{payload.projectName}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          Credentials entered here are write-only and isolated to this BB
-          project. Existing values are never loaded into the form.
+          {texts.help}
         </p>
       </div>
 
       <dl className="grid gap-2 rounded-lg border border-border bg-surface-recessed p-3 text-xs sm:grid-cols-3">
         {[
-          ['Linear team', payload.linearTeamKey || 'Not configured'],
-          ['Jira site', payload.jiraBaseUrl || 'Not configured'],
-          ['Jira account', payload.jiraEmail || 'Not configured']
+          [texts.linearTeam, payload.linearTeamKey || texts.unset],
+          [texts.jiraSite, payload.jiraBaseUrl || texts.unset],
+          [texts.jiraAccount, payload.jiraEmail || texts.unset]
         ].map(([label, value]) => (
           <div key={label} className="min-w-0 space-y-0.5">
             <dt className="text-muted-foreground">{label}</dt>
@@ -6993,7 +6987,7 @@ function ProjectCredentialsInteractionForm({
               htmlFor={`linear-${interaction.id}`}
               className="text-xs font-semibold"
             >
-              Linear API key
+              {keys.linearKey}
             </label>
             <CredentialStatus
               configured={payload.linearCredentialConfigured}
@@ -7011,8 +7005,8 @@ function ProjectCredentialsInteractionForm({
             value={linearDraft}
             placeholder={
               payload.linearCredentialConfigured
-                ? 'Enter to replace current key'
-                : 'Enter project API key'
+                ? keys.replaceKey
+                : keys.enterKey
             }
             disabled={busy || removeLinear}
             onChange={event => {
@@ -7034,8 +7028,8 @@ function ProjectCredentialsInteractionForm({
               }}
             >
               {removeLinear
-                ? 'Keep Linear credential'
-                : 'Remove Linear credential'}
+                ? keys.keepLinear
+                : keys.removeLinear}
             </Button>
           ) : null}
         </div>
@@ -7046,7 +7040,7 @@ function ProjectCredentialsInteractionForm({
               htmlFor={`jira-${interaction.id}`}
               className="text-xs font-semibold"
             >
-              Jira API token
+              {keys.jiraToken}
             </label>
             <CredentialStatus
               configured={payload.jiraCredentialConfigured}
@@ -7064,8 +7058,8 @@ function ProjectCredentialsInteractionForm({
             value={jiraDraft}
             placeholder={
               payload.jiraCredentialConfigured
-                ? 'Enter to replace current token'
-                : 'Enter project API token'
+                ? keys.replaceToken
+                : keys.enterToken
             }
             disabled={busy || removeJira}
             onChange={event => {
@@ -7086,7 +7080,7 @@ function ProjectCredentialsInteractionForm({
                 setError(null);
               }}
             >
-              {removeJira ? 'Keep Jira credential' : 'Remove Jira credential'}
+              {removeJira ? keys.keepJira : keys.removeJira}
             </Button>
           ) : null}
         </div>
@@ -7094,7 +7088,7 @@ function ProjectCredentialsInteractionForm({
 
       {error ? (
         <p role="alert" className="text-xs text-destructive">
-          {error}
+          {serverText(t, error)}
         </p>
       ) : null}
       <div className="flex flex-col-reverse gap-2 border-t border-border-hairline pt-4 sm:flex-row sm:justify-end">
@@ -7105,10 +7099,10 @@ function ProjectCredentialsInteractionForm({
           disabled={busy}
           onClick={() => void cancel().catch(() => undefined)}
         >
-          Cancel
+          {t.common.cancel}
         </Button>
         <Button type="submit" size="sm" disabled={busy || !hasChanges}>
-          {busy ? 'Saving…' : 'Save credentials'}
+          {busy ? t.board.saving : texts.save}
         </Button>
       </div>
     </form>
@@ -7122,13 +7116,13 @@ function ProjectCredentialsInteraction(props: PluginPendingInteractionProps) {
 }
 
 function TaskboardSettingsInfo() {
+  const texts = useCopy().board.setup;
   const navigate = useBbNavigate();
   const { projectId } = useBbContext();
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Each BB project has its own tracker connection, filter set, default
-        layout, and workflow status order.
+        {texts.info}
       </p>
       <Button
         type="button"
@@ -7143,7 +7137,7 @@ function TaskboardSettingsInfo() {
         }
       >
         <Icon name="Settings" className="size-4" />
-        Open Taskboard project settings
+        {texts.open}
       </Button>
       <p className="text-xs text-muted-foreground">
         <a
@@ -7162,7 +7156,7 @@ function TaskboardSettingsInfo() {
 export default definePluginApp(app => {
   registerMachineMarks(app);
   app.slots.messageDirective({id:'project-task',component:ProjectTaskLink});
-  registerThreadPanel(app.slots, {id:TASK_DETAIL_PANEL_ID,title:'Задача проекта',icon:'Target',component:ProjectTaskDetailPanel,layout:'flush'});
+  registerThreadPanel(app.slots, {id:TASK_DETAIL_PANEL_ID,title:'Project task',icon:'Target',component:ProjectTaskDetailPanel,layout:'flush'});
   app.composer.customize({
     id: 'create-taskboard-issue',
     scopes: ['thread', 'new-thread'],

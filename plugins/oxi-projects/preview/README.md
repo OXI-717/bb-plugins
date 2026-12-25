@@ -6,6 +6,8 @@ Query parameters: `theme=light|dark` and `scenario=default|loading|error`. The s
 
 `panel=<name>` shows one panel from `language-scenes.tsx` with the synthetic answers of `language-fixture.ts`, in the language of the browser or in the one chosen with the RU/EN switch.
 
-`check-language.py` opens the main panels of the built preview in Russian and German browsers at 1280 and 390 pixels in both themes. It looks for Russian text on English pages, sideways scrolling and cut controls, checks that the switch reaches an open tab and survives a reload, and saves screenshots: `uv run --with playwright python preview/check-language.py <output> --chromium <path>`.
+`board=<name>` shows one state of the task board, a task card, the project settings or the credential form from `board-scenes.tsx` with the synthetic answers of `board-fixture.ts`. The page opens in its first state; `board-language.test.tsx` and `check-language.py` press the buttons of the scene.
 
-The task board, the task card and the credential form are not part of this preview. Check them as described in [VISUAL-QA.md](../VISUAL-QA.md).
+`check-language.py` opens the main panels and board states of the built preview in Russian and German browsers at 1280 and 390 pixels in both themes. It looks for Russian text on English pages, sideways scrolling and cut controls, checks that the switch reaches an open tab and survives a reload, and saves screenshots: `uv run --with playwright python preview/check-language.py <output> --chromium <path>`. `--only panel|board` and `--size desktop|phone` run one part.
+
+The host around the plugin, real routing and real trackers are not part of this preview. Check them as described in [VISUAL-QA.md](../VISUAL-QA.md).
