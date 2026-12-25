@@ -2292,8 +2292,11 @@ export class AccountPoolHub {
     const overflow = !catalog && balanced && settings.busyOverflow;
     const startsNow = (entry: (typeof eligible)[number]) =>
       this.accountLoad(entry.account.id) < this.accountLimit(entry.account.id);
+    // When the pin is absent from unattempted, the failover policy above has already
+    // screened the alternatives. Comparing them to the unavailable home rejects all of them.
+    const selectingAlternative = pinnedRouteAccountId !== null && pinned === undefined;
     const placeable = (entry: (typeof eligible)[number]) =>
-      startsNow(entry) && (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true);
+      startsNow(entry) && (selectingAlternative || (this.options.routeCompatible?.(entry.account.id, routeSessionKey) ?? true));
     let preferredCandidates = tierCandidates;
     if (overflow && !tierCandidates.some(placeable)) {
       // Every preferred account is busy: admit the nearest less preferred tier that can
