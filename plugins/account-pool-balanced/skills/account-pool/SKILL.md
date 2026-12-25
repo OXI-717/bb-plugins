@@ -7,7 +7,7 @@ description: "Configure or diagnose Account Pooler accounts, authentication, quo
 
 Use `bb pool status --read-only --json` in a BB thread for project-scoped AGY
 leases, queue reasons, and cached 5h/7d/30d quota windows. Use
-`bb pool status --read-only --monitor --json` for standalone monitoring.
+`bb pool status --read-only --monitor --json` for pool-wide monitoring, also from a BB schedule.
 For account administration, use the commands directly. Pass secret inputs
 through stdin and keep credentials out of process arguments, chat and logs.
 See [management access](../../docs/management-access.md).

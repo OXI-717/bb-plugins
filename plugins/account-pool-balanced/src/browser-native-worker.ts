@@ -35,7 +35,16 @@ function documentURL(url){
  receipts.set(nonce,confirm);
  return {url:pathToFileURL(file).href,ready};
 }
+// An exit on the pool server is reached through a private socket on this machine.
+// This connection tells its owner that the browser is still open.
+function hold(file){
+ if(closing)return;
+ const s=net.connect({path:file});
+ s.on('error',()=>{});s.once('connect',()=>s.write('HOLD\n'));s.resume();
+ s.once('close',()=>{if(!closing)setTimeout(()=>hold(file),1000);});
+}
 async function boot(cfg){
+ if(cfg.exitSocket!==undefined&&(cfg.proxyUrl||!path.isAbsolute(cfg.exitSocket)))throw new Error('Invalid account browser exit.');
  if(cfg.proxyUrl){const u=new URL(cfg.proxyUrl);if(!['http:','https:'].includes(u.protocol)||u.hostname.includes(':')||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid account browser proxy.');}
  const profiles=new Set(cfg.profileDirectories);
  if(!profiles.size||[...profiles].some(p=>!/^Profile [1-9]\d{0,6}$/.test(p))||!profiles.has(cfg.profileDirectory))throw new Error('Invalid browser profiles.');
@@ -46,7 +55,7 @@ async function boot(cfg){
  proxy.on('connect',(req,client,head)=>{
   const m=/^([^\s/:\[\]@?#]+):(\d{1,5})$/.exec(req.url||'');
   if(!m||+m[2]<1||+m[2]>65535){client.end('HTTP/1.1 400 Bad Request\r\n\r\n');return;}
-  if(!cfg.proxyUrl){
+  if(!cfg.proxyUrl&&cfg.exitSocket===undefined){
    const upstream=net.connect({host:m[1],port:+m[2],family:4});track(upstream);
    const timer=setTimeout(()=>{upstream.destroy();client.destroy();},4000);
    upstream.once('connect',()=>{clearTimeout(timer);client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);client.pipe(upstream);upstream.pipe(client);});
@@ -55,8 +64,8 @@ async function boot(cfg){
   }
   // Account proxy credentials arrive only on the supervisor's private stdin.
   // Never resolve or connect to the destination locally, even on proxy failure.
-  const target=new URL(cfg.proxyUrl);
-  const opts={host:target.hostname,port:Number(target.port||(target.protocol==='https:'?443:80)),family:4};
+  const target=new URL(cfg.proxyUrl||'http://exit.invalid/');
+  const opts=cfg.exitSocket!==undefined?{path:cfg.exitSocket}:{host:target.hostname,port:Number(target.port||(target.protocol==='https:'?443:80)),family:4};
   const upstream=target.protocol==='https:'?tls.connect({...opts,servername:net.isIP(target.hostname)?undefined:target.hostname}):net.connect(opts);
   track(upstream);let headers=Buffer.alloc(0);
   const timer=setTimeout(()=>{upstream.destroy();client.destroy();},10000);
@@ -78,6 +87,7 @@ async function boot(cfg){
 
  });
  await listen(proxy,{port:0,host:'127.0.0.1'});
+ if(cfg.exitSocket!==undefined)hold(cfg.exitSocket);
  const env={};for(const key of ['PATH','HOME','USER','LOGNAME','TMPDIR','TMP','TEMP','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_DATA_HOME','DBUS_SESSION_BUS_ADDRESS','LANG','LANGUAGE','LC_ALL','LC_CTYPE','TZ'])if(process.env[key]!==undefined)env[key]=process.env[key];
  const args=profile=>['--user-data-dir='+cfg.root,'--profile-directory='+profile,'--no-first-run','--no-default-browser-check',
  '--proxy-server=http://127.0.0.1:'+proxy.address().port,'--proxy-bypass-list=<-loopback>','--disable-quic',

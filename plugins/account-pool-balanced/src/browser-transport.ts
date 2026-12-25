@@ -249,6 +249,8 @@ process.stdin.on('end', () => { boot(JSON.parse(input)).catch(close); });
 export interface TransportLaunch {
   socketPath: string;
   proxyUrl?: string;
+  /** Private Unix socket that leads to an exit on the pool server. Excludes proxyUrl. */
+  exitSocket?: string;
   routeKey?: string;
   root: string;
   executable: string;
@@ -313,6 +315,8 @@ export async function handoffBrowser(options: TransportLaunch): Promise<boolean>
 }
 
 export async function startBrowserTransport(options: TransportLaunch): Promise<void> {
+  // The isolated worker connects directly and would ignore an assigned exit.
+  if (!options.profileDirectories && (options.proxyUrl || options.exitSocket)) throw new Error("This browser cannot use an assigned exit.");
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.execPath, ["-e", options.profileDirectories ? NATIVE_BROWSER_WORKER : BROWSER_WORKER], {
       detached: true, stdio: ["pipe", "pipe", "ignore"], env: { ...options.env, ELECTRON_RUN_AS_NODE: "1", ...(options.timezone ? { TZ: options.timezone } : {}) },
