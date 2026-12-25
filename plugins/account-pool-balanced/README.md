@@ -21,8 +21,7 @@ See [updating Pooler](docs/updating.md) without stopping sessions.
 Google accounts for Antigravity use the same rows, quota scales, cards, roles,
 priorities, project rules and spending limits as Claude and Codex accounts. A new
 chat goes to a permitted account that can start it. A chat that has begun stays
-with its account, because the official client keeps the history there. The owner can
-move it from the thread header.
+with its account, because the official client keeps the history there.
 
 Sign-in stays with Google's official client on the machine that runs the account.
 What only these accounts have is under **Дополнительно** in the card: exit, session
@@ -341,8 +340,7 @@ interrupts push delivery. These events are only notifications. They never decide
 Whether an account can start a session follows from its last measurement and its optional
 spending cap, set with `bb pool account cap <account-id> <early> <late>`. At the cap only
 priority threads start; an exhausted window is closed for everyone. A new chat then goes
-to another permitted account, and a chat that has begun waits for its own one until the owner
-moves it. A reserve account is used only when the primary ones cannot work, and a cap of `0 0`
+to another permitted account, and a chat that has begun waits for its own one. A reserve account is used only when the primary ones cannot work, and a cap of `0 0`
 closes it to ordinary chats. See
 [Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 

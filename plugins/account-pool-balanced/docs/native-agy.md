@@ -484,6 +484,9 @@ visible in BB. A running answer is finished on the old account, and the next mes
 then the owner can move the chat back and nothing is lost. If the account of a chat has been removed, its next message goes to
 another account. In both cases `historyLost` in the thread header gives the reason and the time.
 
+The settings do not offer the move yet. A Linux launcher keeps its process between prompts, and a process that is
+still warm answers the next message on the old account. The move takes effect only after that process ends.
+
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.
 
