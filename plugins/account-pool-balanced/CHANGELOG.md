@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.164
+
+- When a conversation cannot leave its pinned exit, Pooler explains why the pinned account is unavailable if the caller has other eligible accounts. Routing settings now let you allow a temporary switch to another exit. The option is off by default and manual choices stay fixed.
+- When the pinned account is unavailable, balanced routing ranks eligible alternatives by quota and load again. A free reserve can take the request when all preferred accounts are busy. See [Account exits](docs/account-egress.md).
+
 ## 0.4.163
 
 - Antigravity accounts follow the same quota rules as other providers. `bb pool account cap <id> <early> <late>` limits both windows, the five-hour and the weekly one: at the limit only priority threads start, and an exhausted window is closed for everyone. A new chat goes to a permitted account that can start it, a reserve account only when the main ones cannot or were nearly spent at the last reading, and a limit of `0 0` keeps ordinary chats out for good. A chat that has begun stays with the account that holds its history. A refusal gives the reason and the time. No account has a limit until its owner sets one. See [Antigravity](docs/native-agy.md#quota-and-the-choice-of-an-account) (#561).
