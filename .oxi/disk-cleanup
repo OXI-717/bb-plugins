@@ -2,7 +2,8 @@
 """Cleanup plan of this project for disk-cleanup (kind = project-hooks).
 
 Prints a JSON plan and never deletes anything: disk-cleanup verifies every item itself and removes it.
-Named here: caches that the next run rebuilds, and worktrees whose pull request is merged.
+Named here: caches that the next run rebuilds, worktrees whose pull request is merged, and what `npm ci`
+installed in any idle worktree, merged or not: the code and the branch there stay.
 Never named: .cache, .qa, .task-runner and similar folders with evidence, drafts of pull requests and settings.
 Standard library only, Python 3.9 or newer, one file (nothing next to it is verified).
 """
@@ -31,6 +32,12 @@ CACHES = (
     ("plugins/*/node_modules/.cache", "build-cache"),
     ("plugins/*/node_modules/.vite", "build-cache"),
 )
+# The same from the root of an idle worktree. Each has a package-lock.json beside it.
+RESTORABLE = (
+    ("plugins/*/node_modules", "dependencies"),
+    ("scripts/ui-smoke/node_modules", "dependencies"),
+)
+MAX_ITEMS = 500  # disk-cleanup refuses a plan with a longer list
 # ------------------------------------------------------------------------------------
 WORKTREES_DIR = ".worktrees"
 DAY = 86400
@@ -48,12 +55,12 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def idle_worktrees(root: Path, idle_days: float) -> list[tuple[Path, str, str, float]]:
-    """Path, branch, HEAD and idle days of unlocked worktrees on a branch inside .worktrees."""
+    """Path, branch ("" when detached), HEAD and idle days of unlocked worktrees, longest idle first."""
     found = []
     for block in git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")[1:]:  # the first is the main checkout
         entry = {key: value for key, _, value in (line.partition(" ") for line in block.split("\0"))}
         path = Path(entry.get("worktree", ""))
-        if "locked" in entry or "prunable" in entry or "branch" not in entry or root / WORKTREES_DIR not in path.parents:
+        if "locked" in entry or "prunable" in entry or root / WORKTREES_DIR not in path.parents:
             continue
         try:
             log = path / git(path, "rev-parse", "--git-path", "logs/HEAD").strip()
@@ -63,8 +70,8 @@ def idle_worktrees(root: Path, idle_days: float) -> list[tuple[Path, str, str, f
         except (OSError, IndexError, subprocess.SubprocessError):
             continue  # a broken neighbour must not hide the others
         if idle >= idle_days:
-            found.append((path, entry["branch"][len("refs/heads/"):], entry["HEAD"], idle))
-    return found
+            found.append((path, entry.get("branch", "")[len("refs/heads/"):], entry["HEAD"], idle))
+    return sorted(found, key=lambda item: -item[3])
 
 
 def merged_heads(root: Path, branches: list[str]) -> list[set[str]]:
@@ -83,11 +90,18 @@ def merged_heads(root: Path, branches: list[str]) -> list[set[str]]:
     return [{node["headRefOid"] for node in found[f"b{number}"]["nodes"]} for number in range(len(branches))]
 
 
-def worktrees(root: Path, idle_days: float) -> list[dict[str, str]]:
-    idle = idle_worktrees(root, idle_days)
-    heads = merged_heads(root, [branch for _, branch, _, _ in idle])
+def worktrees(root: Path, idle: list[tuple[Path, str, str, float]]) -> list[dict[str, str]]:
+    named = [item for item in idle if item[1]]
+    heads = merged_heads(root, [branch for _, branch, _, _ in named])
     return [{"relpath": path.relative_to(root).as_posix(), "reason": f"pull request merged, idle {days:.0f} days"}
-            for (path, _, head, days), merged in zip(idle, heads) if head in merged]
+            for (path, _, head, days), merged in zip(named, heads) if head in merged][:MAX_ITEMS]
+
+
+def restorable(root: Path, idle: list[tuple[Path, str, str, float]]) -> list[dict[str, str]]:
+    return [{"relpath": folder.relative_to(root).as_posix(), "category": category,
+             "reason": f"npm ci restores it, worktree idle {days:.0f} days"}
+            for path, _, _, days in idle for pattern, category in RESTORABLE for folder in sorted(path.glob(pattern))
+            if folder.is_dir() and not folder.is_symlink()][:MAX_ITEMS]
 
 
 def caches(root: Path, idle_days: float) -> list[dict[str, str]]:
@@ -109,8 +123,9 @@ def main() -> int:
     parser.add_argument("--cache-idle-days", type=float, default=CACHE_IDLE_DAYS)
     args = parser.parse_args()
     root = Path(os.environ.get("OXI_PROJECT_ROOT") or os.getcwd()).resolve()
+    idle = idle_worktrees(root, args.worktree_idle_days)
     plan = {"schema_version": 1, "paths": caches(root, args.cache_idle_days),
-            "worktrees": worktrees(root, args.worktree_idle_days)}
+            "worktrees": worktrees(root, idle), "restorable": restorable(root, idle)}
     json.dump(plan, sys.stdout)
     return 0
 

@@ -1322,9 +1322,12 @@ export class HubTokenStore {
   }
 }
 
+// Built once: every write of a thread file asks for the shard of all thread keys.
+const threadHashSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+
 /** Keys end in a SHA-256, so its first digit spreads them evenly. */
 function threadShard(key: string): string {
-  return z.string().regex(/^[0-9a-f]{64}$/u).parse(key.slice(THREAD_KEY_PREFIX.length))[0]!;
+  return threadHashSchema.parse(key.slice(THREAD_KEY_PREFIX.length))[0]!;
 }
 
 function matchesStoredToken(
@@ -1640,17 +1643,38 @@ export interface AccountBinding {
   lastUsedAt: number;
 }
 
+/** The last use of an unchanged observation is only shown and sorts cold conversations. */
+const OBSERVATION_REFRESH_MS = 60_000;
+
 export class PoolAffinityStore {
+  private observations?: Record<"read" | "write" | "trim", Database.Statement>;
+
   constructor(private readonly db: Database.Database) {}
 
+  /** Prepared once: every answer of the pool records up to two observations. */
+  private observationStatements() {
+    return this.observations ??= {
+      read: this.db.prepare("SELECT * FROM pool_observation WHERE affinity_key = ?"),
+      write: this.db.prepare(`INSERT INTO pool_observation (affinity_key, account_id, last_used_at) VALUES (?, ?, ?)
+        ON CONFLICT(affinity_key) DO UPDATE SET account_id = excluded.account_id, last_used_at = excluded.last_used_at`),
+      trim: this.db.prepare(`DELETE FROM pool_observation WHERE affinity_key NOT IN (
+        SELECT affinity_key FROM pool_observation ORDER BY last_used_at DESC LIMIT 4096)`),
+    };
+  }
+
   recordObservation(key: string, accountId: string, now: number): void {
-    this.db.prepare(`INSERT INTO pool_observation (affinity_key, account_id, last_used_at) VALUES (?, ?, ?)
-      ON CONFLICT(affinity_key) DO UPDATE SET account_id = excluded.account_id, last_used_at = excluded.last_used_at`).run(key, accountId, now);
-    this.db.prepare(`DELETE FROM pool_observation WHERE affinity_key NOT IN (SELECT affinity_key FROM pool_observation ORDER BY last_used_at DESC LIMIT 4096)`).run();
+    const { read, write, trim } = this.observationStatements();
+    // Asked from the table, not from memory: other code removes observations too, and then this one is new again.
+    const saved = read.get(key) as { account_id: string; last_used_at: number } | undefined;
+    const age = saved === undefined ? -1 : now - saved.last_used_at;
+    if (saved?.account_id === accountId && age >= 0 && age < OBSERVATION_REFRESH_MS) return;
+    write.run(key, accountId, now);
+    // Only a new conversation makes the table longer.
+    if (saved === undefined) trim.run();
   }
 
   observation(key: string): AccountBinding | null {
-    const row = this.db.prepare("SELECT * FROM pool_observation WHERE affinity_key = ?").get(key);
+    const row = this.observationStatements().read.get(key);
     if (row === undefined) return null;
     const parsed = affinityRowSchema.parse(row);
     return { accountId: parsed.account_id, lastUsedAt: parsed.last_used_at };

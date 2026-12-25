@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { copy } from "./copy";
+import { readUiLanguage } from "./ui-language";
 const uuid = z.string().uuid();
 export function requestIdFor(
   storage: Pick<Storage, "getItem" | "setItem">,
@@ -10,7 +12,7 @@ export function requestIdFor(
   const id = crypto.randomUUID();
   storage.setItem(key, id);
   if (storage.getItem(key) !== id)
-    throw Error("Не удалось сохранить запрос. Проверьте хранилище браузера");
+    throw Error(copy[readUiLanguage()].errors.requestStorageFailed);
   return id;
 }
 export function completeRequestId(
