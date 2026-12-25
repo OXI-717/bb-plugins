@@ -40,7 +40,7 @@ Only `connected` with a timestamp between now and 90 seconds ago and a coherent 
 
 ## Configuration
 
-The choice for Kimi, Z.ai, OpenCode Go and Grok is stored apart from the other settings, because Pooler 0.4.167 and older refuse a configuration that names them. After a return to such a version they work without this requirement, and it applies again after the next update.
+The choice for Kimi, Z.ai, OpenCode Go and Grok is stored apart from the other settings, because Pooler 0.4.169 and older refuse a configuration that names them. After a return to such a version they work without this requirement, and it applies again after the next update.
 
 ```sh
 bb pool config set vpnOnlyProviders codex,claude,cursor,devin

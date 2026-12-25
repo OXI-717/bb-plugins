@@ -16,7 +16,7 @@ import { vpnProof } from "./vpn-test-fixture.js";
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const run of cleanup.splice(0).reverse()) await run(); });
 
-/** The field exactly as versions 0.4.166 and 0.4.167 read it. */
+/** The field exactly as versions up to 0.4.169 read it. */
 const oldField = z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6)
   .refine(value => new Set(value).size === value.length);
 const separate = ["kimi", "zai", "opencode-go", "grok"] as const;
@@ -43,7 +43,7 @@ it("keeps saved choices and leaves the new switches off after an update", async 
   expect(await (await start()).providers()).toEqual(["codex", "claude", "cursor", "devin"]);
 });
 
-it("stores every provider so that 0.4.167 still reads the settings, and finds the choice again later", async () => {
+it("stores every provider so that 0.4.169 still reads the settings, and finds the choice again later", async () => {
   const pool = await start();
   const all: PoolProvider[] = [...providerSchema.options];
   await pool.rpc("config.set", { vpnOnlyProviders: all });

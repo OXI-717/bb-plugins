@@ -2,7 +2,7 @@ import { z } from "zod";
 import { providerSchema, type AccountPoolConfig, type PoolProvider } from "./contracts.js";
 
 type Providers = AccountPoolConfig["vpnOnlyProviders"];
-/** Versions up to 0.4.167 refuse the whole configuration if it names any other provider here. */
+/** Versions up to 0.4.169 refuse the whole configuration if it names any other provider here. */
 const IN_CONFIG: ReadonlySet<PoolProvider> = new Set(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"]);
 
 /** The other providers have a record of their own, which an older version neither reads nor changes. */
