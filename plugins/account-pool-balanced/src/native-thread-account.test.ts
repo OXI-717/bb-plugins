@@ -119,4 +119,34 @@ describe('thread.account for Antigravity',()=>{
       expect(await read()).toEqual(none);
     }finally{await pool.dispose();}
   });
+  it('stops the process a moved chat left behind once BB shows its answer as finished or failed',async()=>{
+    const OTHER={...EXECUTOR,id:'executor-other',accountId:'subscription-other',label:'Other Google'};
+    const pool=await startNativeOwnerPool([EXECUTOR,OTHER]);
+    try{
+      let change:object={status:'active'};
+      pool.host.harness.sdk.stub('threads.get',(async({threadId}:{threadId:string})=>({...makeThreadResponse({id:threadId,providerId:'acp-agy',projectId:'project-one'}),
+        queuedMessageCount:0,updatedAt:1,...change,environment:{hostId:'host-one'}})) as never);
+      const lease=await pool.admit();
+      const poll=async()=>{
+        pool.advance(6000);
+        const response=await pool.host.harness.behavior.fetchHttp('POST','/native/agy',{
+          headers:{'x-bb-account-pool-token':lease.token,'x-bb-native-stop-if-idle':'1'},body:JSON.stringify({action:'poll',leaseId:lease.leaseId})});
+        return (await response.json() as {stopIfIdle?:boolean}).stopIfIdle===true;
+      };
+      /** The answer about the thread arrives between two polls. */
+      const asked=async()=>{await poll();await new Promise(resolve=>setTimeout(resolve,20));return poll();};
+      const move={threadId:'thread-one',accountId:OTHER.accountId,expectedAccountId:EXECUTOR.accountId,historyLoss:'accepted'};
+      // Before its first poll a launcher has not said what it can do.
+      await expect(pool.client('native.moveThread',move)).rejects.toThrow('native-chat-process-unconfirmed');
+      change={status:'idle'};
+      expect(await asked()).toBe(false);
+      expect(await pool.client('native.moveThread',move)).toMatchObject({currentAccountId:OTHER.accountId});
+      for(const running of [{status:'active'},{status:'idle',queuedMessageCount:1},{status:'error',queuedMessageCount:1},{status:'idle',providerId:'acp-other'}]){
+        change=running;
+        expect(await asked(),JSON.stringify(running)).toBe(false);
+      }
+      change={status:'error'};
+      expect(await asked()).toBe(true);
+    }finally{await pool.dispose();}
+  });
 });
