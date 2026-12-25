@@ -40,7 +40,10 @@ Claude `--login` starts a PKCE session, prints a browser URL and session ID,
 then exits. Pipe the manual callback code to `account login-complete` with that
 session ID within ten minutes. Grok `--login` requires the official Grok CLI with
 `grok login --device-auth` support: it prints a device URL, code and session ID,
-and `account login-poll --provider grok` waits for the server-side account. Codex `--login` prints a device verification
+and `account login-poll --provider grok` waits for the server-side account.
+When a Grok account asks to sign in again, add `--account-id <id>` to the same
+command: only the sign-in is replaced, and the email must match the account.
+Codex `--login` prints a device verification
 URL, one-time code, session ID, and an `account login-poll` command that waits
 for authorization. The Claude code stays out of process arguments, and either
 browser may be on a different machine from the bb server. Newly added or

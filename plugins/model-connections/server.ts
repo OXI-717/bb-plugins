@@ -25,6 +25,10 @@ const poolOutput = z.object({
     .array(z.object({ provider: z.string(), enabled: z.boolean() }))
     .max(4096),
 });
+// A loaded machine needs several seconds to report its engines.
+const CATALOG_TIMEOUT_MS = 20_000;
+// Each pool request has its own shorter limit: a slow pool closes its routes, not the list.
+const POOL_TIMEOUT_MS = 8_000;
 const hiddenSchema = z.array(z.string().min(1).max(160)).max(512);
 export default function plugin(bb: BbPluginApi) {
   const creations = z
@@ -46,7 +50,22 @@ export default function plugin(bb: BbPluginApi) {
     return result;
   }
   async function catalog(input: z.infer<typeof catalogInput>, targetProject?: string) {
-    const signal = AbortSignal.timeout(6000);
+    const signal = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
+    try {
+      return await readCatalog(input, targetProject, signal);
+    } catch (error) {
+      if (signal.aborted)
+        throw Error("BB не ответил за 20 секунд. Повторите попытку", { cause: error });
+      throw error;
+    }
+  }
+  async function readCatalog(
+    input: z.infer<typeof catalogInput>,
+    targetProject: string | undefined,
+    signal: AbortSignal,
+  ) {
+    const poolSignal = () =>
+      AbortSignal.any([signal, AbortSignal.timeout(POOL_TIMEOUT_MS)]);
     const thread = input.threadId
       ? await bb.sdk.threads.get({ threadId: input.threadId, signal })
       : null;
@@ -80,7 +99,7 @@ export default function plugin(bb: BbPluginApi) {
           method: "status.get",
           input: null,
           outputSchema: poolOutput,
-          signal,
+          signal: poolSignal(),
         })
         .then(
           (value) => value,
@@ -104,7 +123,7 @@ export default function plugin(bb: BbPluginApi) {
               "unsupported",
             ]),
           }),
-          signal,
+          signal: poolSignal(),
         })
         .catch(() => null);
       if (status?.state === "bypassed") bypassedProvider = thread.providerId;
