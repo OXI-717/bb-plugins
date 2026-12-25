@@ -3,6 +3,8 @@ import {useRpc} from '@get-bb/plugin-sdk/app';
 import {date as displayDate} from './autopilot/view';
 import {taskboardRpcContract, type WorkSourceStatus} from './contract';
 import {Button} from './components/ui/button';
+import {serverText} from './server-text';
+import {useCopy} from './use-copy';
 
 type Props = {projectId:string; onRefreshed?:()=>void};
 
@@ -11,6 +13,7 @@ export function ProjectRefresh(props: Props) {
 }
 
 function RefreshStatus({projectId,onRefreshed}: Props) {
+ const t = useCopy(), texts = t.refresh;
  const rpc = useRpc<typeof taskboardRpcContract>();
  const [sources, setSources] = useState<WorkSourceStatus[]>([]);
  const [failure,setFailure] = useState('');
@@ -42,8 +45,8 @@ function RefreshStatus({projectId,onRefreshed}: Props) {
  const message = failure || sources.map(s=>s.message).filter(Boolean).join(' · ');
  const degraded = failure || sources.some(s=>s.available === false);
  return <div className="flex flex-wrap items-center gap-2 text-xs font-normal">
-   <span className="text-muted-foreground">{latest ? `${degraded?'Кэш':'Данные'}: ${displayDate(latest)}` : degraded ? 'Состояние источников неизвестно' : 'Сохранённых данных пока нет'}</span>
-   <Button size="sm" variant="outline" disabled={busy} aria-label={`Обновить проект ${projectId}`} onClick={refresh}>{busy?'Обновляется…':'Обновить'}</Button>
-   {message && <span role="alert" className="text-destructive">{message}</span>}
+   <span className="text-muted-foreground">{latest ? (degraded?texts.cached:texts.data)(displayDate(t,latest)) : degraded ? texts.unknown : texts.empty}</span>
+   <Button size="sm" variant="outline" disabled={busy} aria-label={texts.project(projectId)} onClick={refresh}>{busy?t.common.refreshing:t.common.refresh}</Button>
+   {message && <span role="alert" className="text-destructive">{serverText(t,message)}</span>}
  </div>;
 }

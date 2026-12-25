@@ -2,6 +2,7 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {useRpc} from '@get-bb/plugin-sdk/app';
 import {toast} from 'sonner';
 import type {TaskboardRpcContract} from './contract';
+import {useCopy} from './use-copy';
 
 function isFederationRefusal(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
@@ -14,6 +15,7 @@ export function ThreadProjectBoundary({threadId, fallbackProjectId, children}: {
   fallbackProjectId: string | null;
   children: (projectId: string | null) => ReactNode;
 }) {
+  const t = useCopy();
   const rpc = useRpc<TaskboardRpcContract>();
   const [result, setResult] = useState<
     {threadId: string; kind: 'ready'; projectId: string | null} |
@@ -40,12 +42,12 @@ export function ThreadProjectBoundary({threadId, fallbackProjectId, children}: {
   }, [fallbackProjectId, rpc, threadId]);
 
   if (!result || result.threadId !== threadId) {
-    return <p role="status" className="p-4 text-sm text-muted-foreground">Загрузка проекта…</p>;
+    return <p role="status" className="p-4 text-sm text-muted-foreground">{t.thread.loading}</p>;
   }
   if (result.kind === 'unavailable') {
     return <section className="space-y-2 p-4 text-sm">
-      <h2 className="font-medium">Проект недоступен через федерацию</h2>
-      <p className="text-muted-foreground">Задачи и подключения этого проекта доступны в BB удалённого сервера. Здесь можно продолжать работу в чате.</p>
+      <h2 className="font-medium">{t.thread.federated}</h2>
+      <p className="text-muted-foreground">{t.thread.federatedHelp}</p>
     </section>;
   }
   return children(result.projectId);

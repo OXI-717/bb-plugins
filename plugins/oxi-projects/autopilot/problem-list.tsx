@@ -7,21 +7,13 @@ import {  useRealtime, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./contract";
 import type { Link } from "./dispatch";
 import { presentProblem, problemContext } from "./problems";
+import { copy, type Copy } from "../copy";
+import { serverText } from "../server-text";
+import { useCopy } from "../use-copy";
 import { Button } from "./components/ui/button";
 import { readableTimes, date, type Row, type DetailState } from "./view";
-const statusLabel = (status: string) =>
-  ({
-    draft: "Ждёт выбора модели и запуска",
-    active: "Работает",
-    starting: "Запускается",
-    pending: "Ожидает запуска",
-    idle: "Ход завершён",
-    error: "Ошибка агента",
-    archived: "Архив",
-    created: "Создан",
-    "send-failed": "Не запущен",
-    unavailable: "Статус недоступен",
-  })[status] ?? status;
+const statusLabel = (t: Copy, status: string) =>
+  (t.problems.status as Record<string, string>)[status] ?? status;
 export function ProblemList({
   row,
   bbProjectId,
@@ -31,12 +23,12 @@ export function ProblemList({
   bbProjectId?:string;
   detail: DetailState | null;
 }) {
+  const t = useCopy();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [links, setLinks] = useState<Link[]>([]),
     [revision, setRevision] = useState(0),
-    [pending, setPending] = useState<string | null>(null),
-    [message, setMessage] = useState<{ problem: string; text: string } | null>(
+    [message, setMessage] = useState<{ problem: string; text: "copied" | "copyFailed" } | null>(
       null,
     );
   const sourceId = row.snapshot.source.id,
@@ -61,71 +53,54 @@ export function ProblemList({
     ) ?? [];
   const freshDetail=isFreshProjectDetail(detail?.data)?{...detail!.data!,signals:freshProjectSignals(detail!.data)}:null;
   const observations = [
-    ...(row.project.engineControls?.error?[`Паузы движков на ${row.project.host}: ${row.project.engineControls.error}`]:[]),
-    ...(row.project.countsError?[`Счётчики: ${row.project.countsError}`]:[]),
+    ...(row.project.engineControls?.error?[copy.ru.server.enginePauses(row.project.host)+row.project.engineControls.error]:[]),
+    ...(row.project.countsError?[copy.ru.server.counts+row.project.countsError]:[]),
     ...alerts,
     ...(freshDetail?.signals.flatMap((s) => s.rows) ?? []),
     ...(freshDetail?.errors ?? []),
   ];
   const unique = [...new Set(observations)];
-  async function copy(problem: string) {
+  async function copyContext(problem: string) {
     try {
       await navigator.clipboard.writeText(
         problemContext(row.snapshot, project, problem, freshDetail),
       );
-      setMessage({ problem, text: "Контекст скопирован" });
+      setMessage({ problem, text: "copied" });
     } catch {
       setMessage({
         problem,
-        text: "Не удалось скопировать. Проверь разрешение браузера на буфер обмена.",
+        text: "copyFailed",
       });
-    }
-  }
-  async function dispatch(problem: string) {
-    if (pending) return;
-    setPending(problem);
-    setMessage(null);
-    try {
-      navigate.toCompose({initialPrompt:problemContext(row.snapshot, project, problem, freshDetail),focusPrompt:true});
-      setMessage({problem,text:"Контекст открыт в редакторе. Проверь проект и модель, затем отправь вручную."});
-    } catch (error) {
-      setMessage({
-        problem,
-        text:
-          error instanceof Error ? error.message : "Не удалось создать тред",
-      });
-    } finally {
-      setPending(null);
     }
   }
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold">Проблемы и следующие действия</h3>
+        <h3 className="text-sm font-semibold">{t.problems.title}</h3>
         {detail?.data && (
           <span className="text-xs text-muted-foreground">
-            Проверено {date(detail.data.observedAt)}
+            {t.problems.checkedAt(date(t, detail.data.observedAt))}
           </span>
         )}
       </div>
       {detail?.loading && (
         <p role="status" className="text-sm text-muted-foreground">
-          Проверяем хост и GitHub…
+          {t.autopilot.checking}
         </p>
       )}
       {detail?.error && (
         <p role="alert" className="text-sm text-destructive">
-          {detail.error}
+          {serverText(t, detail.error)}
         </p>
       )}
       {unique.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Откроется черновик в редакторе BB. Выбери проект и модель перед отправкой.
+          {t.problems.draftHelp}
         </p>
       )}
       {(unique.length>0 || row.summary?.tone==="error" || row.summary?.tone==="warning")&&<ProjectAnalysis key={`${sourceId}/${project}`} sourceId={sourceId} project={project} bbProjectId={bbProjectId}/>}
       {unique.map((raw) => {
-        const problem = presentProblem(raw),
+        const problem = presentProblem(t, raw),
           linked = links.find((l) => l.problem === raw);
         return (
           <section
@@ -136,24 +111,20 @@ export function ProblemList({
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">{problem.title}</p>
                 <p className="text-sm text-muted-foreground leading-relaxed mt-1">
-                  {readableTimes(problem.description)}
+                  {readableTimes(t, serverText(t, problem.description))}
                 </p>
               </div>
               <span className="text-xs text-muted-foreground">
-                {problem.kind === "error"
-                  ? "Ошибка"
-                  : problem.kind === "warning"
-                    ? "Проверить"
-                    : "Наблюдение"}
+                {t.problems.kind[problem.kind]}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void copy(raw)}
+                onClick={() => void copyContext(raw)}
               >
-                Скопировать
+                {t.problems.copy}
               </Button>
               {linked ? (
                 <>
@@ -161,34 +132,33 @@ export function ProblemList({
                     size="sm"
                     onClick={() => navigate.toThread(linked.threadId)}
                   >
-                    Открыть тред
+                    {t.problems.openThread}
                   </Button>
                   <span className="text-xs text-muted-foreground">
-                    {statusLabel(linked.status)}
+                    {statusLabel(t, linked.status)}
                   </span>
                 </>
               ) : null}
             </div>
             {message?.problem === raw && (
               <p role="status" className="text-xs mt-2">
-                {message.text}
+                {t.problems[message.text]}
               </p>
             )}
-            {linked?.error && message?.text !== linked.error && (
-              <p className="text-xs text-destructive mt-2">{linked.error}</p>
+            {linked?.error && (
+              <p className="text-xs text-destructive mt-2">{serverText(t, linked.error)}</p>
             )}
           </section>
         );
       })}
       {!unique.length && !detail?.loading && (
         <p className="text-sm text-muted-foreground">
-          Нет загруженных сигналов. Проверка проекта покажет доступные
-          наблюдения.
+          {t.problems.none}
         </p>
       )}
       {links.length > 0 && (
         <section className="rounded-lg border border-border p-4">
-          <h3 className="text-sm font-semibold mb-3">Связанные разборы</h3>
+          <h3 className="text-sm font-semibold mb-3">{t.problems.linked}</h3>
           <div className="space-y-2">
             {links.map((l) => (
               <div
@@ -199,16 +169,16 @@ export function ProblemList({
                   className="text-sm text-left hover:underline"
                   onClick={() => navigate.toThread(l.threadId)}
                 >
-                  {presentProblem(l.problem).title}
+                  {presentProblem(t, l.problem).title}
                 </button>
                 <span className="text-xs text-muted-foreground">
-                  {statusLabel(l.status)} · {date(l.createdAt)}
+                  {statusLabel(t, l.status)} · {date(t, l.createdAt)}
                 </span>
               </div>
             ))}
           </div>
           <p className="text-xs text-muted-foreground mt-3">
-            Завершённый ход агента ещё не означает, что проблема устранена.
+            {t.problems.linkedHelp}
           </p>
         </section>
       )}

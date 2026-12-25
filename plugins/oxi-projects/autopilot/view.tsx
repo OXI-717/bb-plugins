@@ -1,32 +1,27 @@
 import {useRpc} from "./rpc";
+import type { Copy } from "../copy";
 import type { Snapshot } from "./model";
 import type { ProjectDetail, Run, workSummary } from "./work";
 export const number = (v: number | null) => (v === null ? "—" : String(v));
-export const date = (v: string | null) =>
+export const date = (t: Copy, v: string | null) =>
   v && Number.isFinite(Date.parse(v))
-    ? new Date(v).toLocaleString("ru-RU", {
+    ? new Date(v).toLocaleString(t.locale, {
         day: "2-digit",
         month: "short",
         hour: "2-digit",
         minute: "2-digit",
       })
-    : "нет данных";
-export const ago = (v: string | null, now: number) => {
-  if (!v || !Number.isFinite(Date.parse(v))) return "нет отчёта";
+    : t.noData;
+export const ago = (t: Copy, v: string | null, now: number) => {
+  if (!v || !Number.isFinite(Date.parse(v))) return t.noReport;
   const m = Math.max(0, Math.floor((now - Date.parse(v)) / 60000));
   return m < 1
-    ? "только что"
+    ? t.justNow
     : m < 60
-      ? `${m} мин назад`
+      ? t.minutesAgo(m)
       : m < 1440
-        ? `${Math.floor(m / 60)} ч назад`
-        : `${Math.floor(m / 1440)} дн назад`;
-};
-export const modes = {
-  enabled: "Включён",
-  disabled: "Выключен",
-  paused: "На паузе",
-  unknown: "Настройки требуют проверки",
+        ? t.hoursAgo(Math.floor(m / 60))
+        : t.daysAgo(Math.floor(m / 1440));
 };
 export const tones = {
   muted: "bg-surface-recessed text-muted-foreground",
@@ -74,4 +69,4 @@ export function Metric({ value, label }: { value: string; label: string }) {
   );
 }
 
-export const readableTimes = (text: string) => text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, value => date(value));
+export const readableTimes = (t: Copy, text: string) => text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, value => date(t, value));
