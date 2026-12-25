@@ -750,7 +750,8 @@ describe('caller edits and executor choice',()=>{
 
   it('does not hold an earlier ambiguity against an edit that leaves it alone or resolves it',async()=>{
     const {sessions,edit}=await pool(first,{...second,callerIds:['host-nine','host-one']});
-    expect(await sessions.executorFor(who)).toBeNull();
+    // Two equal accounts of one machine: the earlier one serves.
+    expect(await sessions.executorFor(who)).toBe('first');
     expect((await edit('second','account-second',{callerIds:['host-nine','host-one','host-five']})).state).toBe('saved');
     expect((await edit('second','account-second',{callerIds:['host-nine','host-five']})).state).toBe('saved');
     expect(await sessions.executorFor(who)).toBe('first');

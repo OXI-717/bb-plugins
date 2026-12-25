@@ -30,6 +30,12 @@ bb pool token rotate --machine <id-or-name>
 bb pool bypass <thread-id> [--off]
 ```
 
+`account cap` also takes the ID of a managed Antigravity account, as shown in the
+settings and by `bb pool native status --json`. There the cap applies to both the five-hour and the
+weekly window. A refused launch reports `native-quota-reserved` (cap reached, only
+priority threads start), `native-quota-exhausted` or `native-chat-account-unavailable`
+(the account that holds the history of this chat is off).
+
 Claude `--login` starts a PKCE session, prints a browser URL and session ID,
 then exits. Pipe the manual callback code to `account login-complete` with that
 session ID within ten minutes. Grok `--login` requires the official Grok CLI with

@@ -296,6 +296,15 @@ export function createAccountPoolPlugin(
       throw new NativeSessionError(503,'POOL_MAINTENANCE');
     };
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
+    nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
+    nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to make room '+JSON.stringify(entry));
+    nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
+      const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
+      const own=thread.id===threadId&&thread.projectId===projectId&&thread.providerId==='acp-agy'&&
+        'environment' in thread&&thread.environment?.hostId===hostId;
+      // Only a settled thread with nothing queued has finished its turn; an error or any other state proves nothing.
+      return {finished:own&&thread.status==='idle'&&thread.queuedMessageCount===0,since:thread.updatedAt};
+    };
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
     const verifyNativeStopped=async(hostId:string,binding:NativeTaskProcess)=>
@@ -410,7 +419,8 @@ export function createAccountPoolPlugin(
       await dropRemovedExits();
       await dropRemovedQuota();
     };
-    nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
+    nativeSessions.setQuotaSource(accountId=>nativeQuota.latest(accountId),at=>({
+      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(

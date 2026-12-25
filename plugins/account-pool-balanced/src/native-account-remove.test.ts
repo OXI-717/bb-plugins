@@ -154,16 +154,16 @@ describe('removing a native account',()=>{
     expect(await choices()).toEqual(['kept-one','wide-one']);
   });
 
-  it('does not settle an open choice on another machine',async()=>{
+  it('keeps the order of equal accounts on another machine',async()=>{
     // kept-one is preferred on its host, kept-two is not: one stored priority cannot describe both.
     const only=(executor:object,hostId:string)=>({...executor,callerIds:[hostId]});
     const rival={...only(keptElsewhere,'host-two'),id:'rival-one',accountId:'account-rival'};
     const target=await fixture(stateRecord({executors:[old,only(kept,'host-one'),only(keptElsewhere,'host-two'),rival],
       preferredExecutors:{'host-one':'kept-one'},accountRouting:{'account-old':routing(1,'Old card')},accountConcurrency:{'account-old':16}}),undefined);
     const choices=async()=>[await target.sessions.executorFor(caller),await target.sessions.executorFor({...caller,hostId:'host-two'})];
-    expect(await choices()).toEqual(['kept-one',null]);
+    expect(await choices()).toEqual(['kept-one','kept-two']);
     await target.sessions.removeAccount('account-old');
-    expect(await choices()).toEqual(['kept-one',null]);
+    expect(await choices()).toEqual(['kept-one','kept-two']);
   });
 });
 
@@ -228,10 +228,10 @@ describe('quota data of a removed account',()=>{
 
   it('drops reports, failures and alerts of that account only',async()=>{
     const target=await quota();
-    expect(target.quota.pressured('account-old')).toBe(true);
+    expect(target.quota.latest('account-old')).toBeDefined();
     await target.quota.retain(async()=>new Set(['account-kept']));
-    expect(target.quota.pressured('account-old')).toBe(false);
-    expect(target.quota.pressured('account-kept')).toBe(true);
+    expect(target.quota.latest('account-old')).toBeUndefined();
+    expect(target.quota.latest('account-kept')).toBeDefined();
     expect(JSON.stringify(target.stored)).not.toContain('account-old');
     expect(target.stored).toMatchObject({reports:[{accountId:'account-kept'}],alerts:[{},{},{}]});
     target.save.mockClear();
@@ -243,9 +243,9 @@ describe('quota data of a removed account',()=>{
     const target=await quota();
     target.save.mockRejectedValueOnce(Error('disk full'));
     await expect(target.quota.retain(async()=>new Set(['account-kept']))).rejects.toThrow();
-    expect(target.quota.pressured('account-old')).toBe(true);
+    expect(target.quota.latest('account-old')).toBeDefined();
     await target.quota.retain(async()=>new Set(['account-kept']));
-    expect(target.quota.pressured('account-old')).toBe(false);
+    expect(target.quota.latest('account-old')).toBeUndefined();
   });
 
   it('reports a removal whose quota data is still there',async()=>{

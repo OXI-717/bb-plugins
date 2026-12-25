@@ -399,6 +399,90 @@ run with at most 16 sessions and without a reserve, and the server log gets one
 warning. The next saved reserve or number above 16 replaces the record.
 Reconfiguring the last executor of an account to another one drops both settings.
 
+## Quota and the choice of an account
+
+Pooler reads the quota that the official client reports for each account: a five-hour and
+a weekly window. `native.accounts` shows both in the form used for other providers, as
+the share used, the reset, the time of the measurement and whether it is out of date.
+Google measures several groups of models separately. Which model a session will use is
+not known when it starts, so each window shows the group closest to its limit.
+
+An account can have a spending cap, the same `early` and `late` shares as for other
+providers. The allowed share grows from `early` at the start of a window to `late` at
+its reset:
+
+```sh
+bb pool account cap <account-id> 0.4 0.8
+bb pool account cap <account-id> off
+```
+
+There is no cap until the owner sets one, for a reserve account either. The cap applies to both windows
+and to the busiest group of models. It can be changed while sessions run.
+
+`admission` is one answer to the question whether an ordinary session can start now, with
+the time from which it can:
+
+| State | New sessions |
+| --- | --- |
+| `open` | Start. |
+| `reserve-only` | The cap is reached. Only [priority threads](#priority-threads) start and may use the rest. |
+| `exhausted` | A window is used up in every group of models. Nobody starts, priority threads neither. |
+| `slots-full` | There is quota but no free slot. Sessions wait in the queue. |
+| `quota-unknown` | There is no measurement of the last five minutes. Sessions start. |
+
+A new chat goes to an account that is open and has a free slot. If none is, Pooler takes an account
+with unknown quota, then one where the session has to wait, and last the closed one that opens first. Among equal accounts
+the role and the priority of the project decide, then the host preference, then the order in which they were
+added. Only accounts that the project may use on that machine are considered. A chosen
+place is kept for 45 seconds, so that two starts do not both count on the last slot.
+
+A chat that has begun stays with its account. The official client keeps the
+history of a chat in the private profile of one account, and another account cannot
+read it. If that account is closed, the chat is refused with the reason and the time, and goes on
+there later. Pooler never continues it elsewhere without its history.
+
+Limits apply only to new processes. A running session is never stopped for quota, so
+an account can pass its cap by what its running sessions still use. A process that
+gives its slot back between prompts is still the same process and passes the check, also after an
+update of Pooler.
+
+A refused launch gets one of these answers. The first two carry the time in the
+`X-BB-Native-Opens-At` response header (ISO 8601):
+
+- `409 native-quota-reserved`: the cap is reached.
+- `409 native-quota-exhausted`: a window is used up.
+- `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
+  longer permitted for the project.
+
+A waiting session gets the same answer to its next `poll` when the quota ends in the meantime.
+
+### Making room for waiting sessions
+
+A Linux launcher keeps its slot while the process is warm, so idle chats can fill an account. When a
+session waits for a slot, Pooler can ask an idle one to stop. This needs a launcher that
+sends `X-BB-Native-Stop-If-Idle: 1` with its polls. For other launchers nothing changes.
+
+1. Pooler asks BB about the threads that hold slots, at most once in five seconds per account.
+   Only a thread whose turn has ended and that has no queued message can be chosen, the one
+   idle for the longest time first. Age alone is never a reason. Priority threads, autopilot runs and
+   sessions without a BB thread are never chosen.
+2. At the next `poll` of the chosen session Pooler asks BB once more and checks that
+   somebody still waits. Only then does the reply carry `"stopIfIdle": true`. If BB does not answer, nobody is asked.
+3. The launcher checks, in one step with accepting prompts, that none is waiting or running. If
+   so, it stops the client, exits with code 0 and sends `release` with `stopped=true`. Otherwise it
+   ignores the field and goes on.
+4. The slot is free only after that `release`, and goes to a waiting priority thread first. The
+   chat starts again with its next message, in the same account and with its history.
+
+### Stored records
+
+The caps are in `native-agy-caps-v1`, the account of each chat in
+`native-agy-thread-home:<thread-id>`, and the processes between two prompts in
+`native-agy-resting-v1`, written when Pooler stops. Earlier releases ignore these records: after a
+rollback accounts run without a cap, and a chat can be given to another account. The caps return
+with the next upgrade. If their record cannot be read, accounts run without a cap and the
+server log gets one warning.
+
 ## Read-only lease status
 
 In a BB thread, `bb pool native leases --json` returns the project binding
@@ -413,7 +497,7 @@ See [management access](management-access.md).
 ## Readiness and acceptance limits
 
 Configured/installed does not mean authenticated, quota-ready or working. Native
-subscription headroom is UNKNOWN unless an official supported source is provided;
+subscription headroom is unknown until the official client has reported it;
 local usage counters are not a substitute. Autopilot's existing budget floors,
 project rules, isolation and explicit opt-ins remain mandatory. Do not enable it
 when required budget or executor evidence is unavailable. A native account is not
@@ -435,7 +519,7 @@ executor enablement, automation permissions, and active, queued or uncertain
 leases. It refreshes every 15 seconds and reports registry read failures.
 
 Registration is configuration evidence only. The card does not claim that a
-client is signed in or that a numeric quota is available. In managed mode,
+client is signed in. In managed mode,
 legacy OAuth controls are hidden; routing and VPN controls remain available
 for native execution. Official clients retain
 ownership of authentication. With managed mode off, registered cards remain
