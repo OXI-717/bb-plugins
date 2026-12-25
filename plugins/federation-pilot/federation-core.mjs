@@ -159,7 +159,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   function currentRowStatus(peer) {
     const label=peer.label;
     if (peer.state === "open") return null;
-    return { icon: "Network", label: `${label}: ${peer.state === "offline" ? "offline" : "connecting"}`, tone: peer.state === "offline" ? "error" : "default" };
+    return { icon: "Globe", label: `${label}: ${peer.state === "offline" ? "offline" : "connecting"}`, tone: peer.state === "offline" ? "error" : "default" };
   }
   function applyRowStatus(id) {
     if (!setRowStatus || state.disposed) return;

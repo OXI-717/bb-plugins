@@ -66,8 +66,24 @@ manual request.
 hygiene job and again after each plugin build. It fails if code, a bundle, a
 script or a workflow stars a repository, and if text for agents or CLI output
 asks for a star. The app of a plugin may show the request as one plain link to
-this repository, a store card may contain it once and have 3800 characters. A
-plugin without a link passes.
+this repository, a store card may contain it once. A plugin without a link
+passes.
+
+[`check-manifests.mjs`](../scripts/check-manifests.mjs) also checks the page BB
+shows for each plugin, with the rules in
+[`plugin-pages.mjs`](../scripts/plugin-pages.mjs). `PLUGIN_OVERVIEW.md` may have
+500 characters, has no `#` heading and no `bb plugin install`, and ends with the
+star line. The icon is an SVG file inside the plugin or a name from
+[`bb-icon-names.json`](../scripts/bb-icon-names.json), which records the BB
+version that added each icon. The oldest BB version of the plugin must have it.
+The same rule holds for names written in the interface: `<Icon name="...">`,
+`icon="..."` and `icon: '...'`. Names that come from data, tests, previews and
+own copies of BB components are not checked. The `title` of a registration and the
+`summary` of a command are English, because BB prints them in Capabilities. Other
+Russian text in an app is not checked. `UNFINISHED_PAGES` in `plugin-pages.mjs`
+lists the plugins whose pages are not ready. `KNOWN_WRONG_ICONS` lists
+icons that wait for the next version of a plugin. An entry of either list that is
+no longer needed fails the check.
 
 ## Browser checks
 

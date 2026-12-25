@@ -157,8 +157,3 @@ test('rejects a second appeal in a card', () => {
   rejects('plugins/demo/PLUGIN_OVERVIEW.md', `# Demo\n\n${appeal}\n${appeal}`, /once, found 2/);
   rejects('plugins/demo/PLUGIN_OVERVIEW.md', `# Demo\n\nPlease star us!\n\n${appeal}`, /once, found 2/);
 });
-test('a card may have 3800 characters and no more', () => {
-  const card = (length) => appeal.padStart(length, 'a ');
-  accepts({ 'plugins/demo/PLUGIN_OVERVIEW.md': card(3800) });
-  rejects('plugins/demo/PLUGIN_OVERVIEW.md', card(3801), /3800 characters, found 3801/);
-});
