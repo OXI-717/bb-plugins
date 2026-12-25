@@ -9,8 +9,6 @@ export const MAX_OVERVIEW_CHARS = 500;
 export const STAR_LINE = 'Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)';
 /** Plugins whose pages are not ready yet. Remove a plugin here together with the fix of its page. */
 export const UNFINISHED_PAGES = [];
-/** BB shows the title of a tab in the interface too, so this one stays in Russian. */
-const VISIBLE_RUSSIAN_TITLES = { 'oxi-projects': ['Задача проекта'] };
 
 /** Icon names in released interfaces that wait for the next version of the plugin. */
 const KNOWN_WRONG_ICONS = {};
@@ -139,7 +137,7 @@ const lineAt = (file, index) => `${file.path}:${file.source.slice(0, index).spli
 const withoutConditions = (code) => code.replace(/[^?:]*[^?:]\?(?![.?])/g, (text) => ' '.repeat(text.length));
 
 /** Finds Russian or unreadable labels that BB prints in Capabilities. */
-function labelFailures(files, id) {
+function labelFailures(files) {
   const failures = [];
   const constant = (file, name, exported) => {
     if (!file.source.includes(name)) return null;
@@ -183,7 +181,7 @@ function labelFailures(files, id) {
         const text = place && read(file, place.start, place.end);
         const at = lineAt(file, place?.start ?? object.start);
         if (text === null) failures.push(`${at}: the check cannot read this ${label}. Write it as text or as a constant with text`);
-        else if (CYRILLIC.test(text) && !(label === 'title' && VISIBLE_RUSSIAN_TITLES[id]?.some((title) => text.includes(title)))) {
+        else if (CYRILLIC.test(text)) {
           failures.push(`${at}: ${label} must be English, BB prints it in Capabilities`);
         }
       }
@@ -294,7 +292,7 @@ export function checkPluginPages(root, ids, { icons, unfinished = UNFINISHED_PAG
     // One failure is enough to keep an unfinished plugin, reading its code takes longer.
     if (!unfinished.includes(id) || !found.length) {
       const files = readSources(dir);
-      found.push(...labelFailures(files, id), ...interfaceIconFailures(files, id, manifest, icons, wrongIcons));
+      found.push(...labelFailures(files), ...interfaceIconFailures(files, id, manifest, icons, wrongIcons));
     }
     if (!unfinished.includes(id)) failures.push(...found.map((failure) => `${id}: ${failure}`));
     else if (!found.length) failures.push(`${id}: the page follows all rules now, remove the plugin from UNFINISHED_PAGES in scripts/plugin-pages.mjs`);

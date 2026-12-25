@@ -14,7 +14,7 @@ import {copy,GITHUB_CLI_FALLBACK_LABEL} from './copy.js';
 import {workspaceContract} from './workspace-contract.js';
 export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb), selectedExtension:()=>Promise<string>=async()=>'') {
  setupMemory(bb,()=>integrations.require('memory'));
- const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},githubAccountCliFallback:{type:'boolean',label:GITHUB_CLI_FALLBACK_LABEL,default:false},projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
+ const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},githubAccountCliFallback:{type:'boolean',label:GITHUB_CLI_FALLBACK_LABEL,default:false},projects:{type:'string',label:'Project connections',experimental_multiline:true,default:'[]'}});
  const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(githubHttpRunner(makeRunner(controller.signal),controller.signal), async () => (await settings.get()).githubAccountTokenDirectory, async () => (await settings.get()).githubAccountCliFallback);
  const readRepository=createRepositoryReader(controller.signal);
  const parse=parseProjectCatalog;

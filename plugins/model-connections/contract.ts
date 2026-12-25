@@ -1,6 +1,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import type { NewThreadRequest } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
+import { DETAIL_CODES } from "./copy";
 export const id = z.string().min(1).max(160);
 export const reasoning = z.enum([
   "none",
@@ -19,6 +20,7 @@ export const selection = z
     reasoningLevel: reasoning,
   })
   .strict();
+export const detailCodeSchema = z.enum(DETAIL_CODES);
 export const rowSchema = z.object({
   id,
   name: z.string(),
@@ -29,6 +31,7 @@ export const rowSchema = z.object({
   selectable: z.boolean(),
   hidden: z.boolean(),
   detail: z.string(),
+  detailCode: detailCodeSchema.optional(),
   mark: z.string().nullable(),
 });
 export const catalogInput = z

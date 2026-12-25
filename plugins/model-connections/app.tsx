@@ -14,12 +14,19 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { contract, catalogOutput, rowSchema } from "./contract";
+import { copy, type Copy } from "./copy";
 import { requestIdFor, completeRequestId } from "./creation-id";
+import { LanguageSwitch } from "./language-switch";
 import { useCompactHeader } from "./narrow-header";
+import { connectionDetail, serverText } from "./server-text";
+import { readUiLanguage } from "./ui-language";
+import { useCopy, useUiLanguage } from "./use-copy";
 import "./app.css";
 
 type Catalog = z.infer<typeof catalogOutput>;
 type Row = z.infer<typeof rowSchema>;
+type ErrorKey = keyof Copy["errors"];
+type NoticeKey = keyof Copy["notices"];
 const reasoning = z.enum([
   "none",
   "low",
@@ -39,6 +46,8 @@ export function ConnectionsPanel({
   projectId?: string | null;
   showRepositoryLink?: boolean;
 }) {
+  const t = useCopy();
+  const language = useUiLanguage();
   const rpc = useRpc<typeof contract>();
   const navigate = useBbNavigate();
   const [hostId, setHostId] = useState<string>();
@@ -46,8 +55,8 @@ export function ConnectionsPanel({
   const [selection, setSelection] = useState<Selection | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [error, setError] = useState<ErrorKey | null>(null);
+  const [notice, setNotice] = useState<NoticeKey | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -65,9 +74,9 @@ export function ConnectionsPanel({
     setSelectedId(null);
     setSelection(null);
     setCreating(false);
-    setNotice("");
+    setNotice(null);
     setLoading(true);
-    setError("");
+    setError(null);
     try {
       const result = await rpc.call(
         "catalog",
@@ -77,7 +86,7 @@ export function ConnectionsPanel({
       if (alive.current && version === generation.current) setCatalog(result);
     } catch {
       if (alive.current && version === generation.current) {
-        setError("Не удалось обновить подключения. Попробуйте ещё раз.");
+        setError("refreshFailed");
         setCatalog(null);
       }
     } finally {
@@ -96,13 +105,13 @@ export function ConnectionsPanel({
     setSelectedId(row.id);
     setSelection({ providerId: row.id, model: "", reasoningLevel: "medium" });
     setCreating(false);
-    setNotice("");
-    setError("");
+    setNotice(null);
+    setError(null);
   };
   async function visibility(row: Row) {
     if (!catalog || busy) return;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await rpc.call("visibility", {
         hostId: catalog.hostId,
@@ -111,8 +120,7 @@ export function ConnectionsPanel({
       });
       await refresh();
     } catch {
-      if (alive.current)
-        setError("Не удалось сохранить видимость подключения.");
+      if (alive.current) setError("visibilityFailed");
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -120,7 +128,7 @@ export function ConnectionsPanel({
   async function apply() {
     if (!threadId || !chosen || !selection || busy) return;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await rpc.call("apply", {
         threadId,
@@ -129,20 +137,16 @@ export function ConnectionsPanel({
         reasoningLevel: reasoning.parse(selection.reasoningLevel),
         expectedGroup: chosen.group,
       });
-      if (alive.current)
-        setNotice("Модель выбрана. Она применится со следующего хода.");
+      if (alive.current) setNotice("applied");
     } catch {
-      if (alive.current)
-        setError(
-          "Не удалось применить выбор. Обновите подключения и проверьте модель.",
-        );
+      if (alive.current) setError("applyFailed");
     } finally {
       if (alive.current) setBusy(false);
     }
   }
   const rows = catalog?.connections ?? [];
   const match = (row: Row) =>
-    `${row.name} ${row.detail}`
+    `${row.name} ${connectionDetail(t, row)}`
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase());
   const card = (row: Row) => (
@@ -175,8 +179,10 @@ export function ConnectionsPanel({
         <span className="mc-row-copy">
           <strong>{row.name}</strong>
           <small>
-            {row.detail}
-            {catalog?.currentProviderId === row.id ? " · Текущий движок" : ""}
+            {connectionDetail(t, row)}
+            {catalog?.currentProviderId === row.id
+              ? ` · ${t.currentEngine}`
+              : ""}
           </small>
         </span>
         {selectedId === row.id ? (
@@ -188,10 +194,8 @@ export function ConnectionsPanel({
         className="mc-visibility"
         disabled={busy}
         onClick={() => void visibility(row)}
-        aria-label={`${row.hidden ? "Показать" : "Скрыть"} ${row.name}`}
-        title={
-          row.hidden ? "Показать в списке" : "Скрыть только в этом выборщике"
-        }
+        aria-label={`${row.hidden ? t.show : t.hide} ${row.name}`}
+        title={row.hidden ? t.showInList : t.hideInChooser}
       >
         <Icon name={row.hidden ? "Eye" : "EyeOff"} className="mc-icon" />
       </button>
@@ -202,15 +206,18 @@ export function ConnectionsPanel({
     selection?.serviceTier !== undefined && selection.serviceTier !== "default";
   if (creating && selection && chosen && catalog)
     return (
-      <section className="mc-root mc-create">
-        <button
-          type="button"
-          className="mc-button"
-          onClick={() => setCreating(false)}
-        >
-          ← К подключениям
-        </button>
-        <h2>{threadId ? "Продолжить в новом треде" : "Новый тред"}</h2>
+      <section className="mc-root mc-create" lang={language}>
+        <div className="mc-create-bar">
+          <button
+            type="button"
+            className="mc-button"
+            onClick={() => setCreating(false)}
+          >
+            {t.backToConnections}
+          </button>
+          <LanguageSwitch />
+        </div>
+        <h2>{threadId ? t.continueInNewThread : t.newThread}</h2>
         <NewThreadComposer
           defaultProjectId={catalog.projectId ?? projectId ?? undefined}
           defaultProviderId={selection.providerId}
@@ -235,27 +242,35 @@ export function ConnectionsPanel({
           layout="document"
           onSubmit={async (request) => {
             const scope = `${threadId ?? projectId ?? "new"}:${catalog.hostId}:${chosen.id}`;
-            const requestId = requestIdFor(localStorage, scope);
-            const result = await rpc.call("create", {
-              request,
-              requestId,
-              expectedProviderId: chosen.id,
-              expectedGroup: chosen.group,
-              ...(threadId ? { sourceThreadId: threadId } : {}),
-            });
-            completeRequestId(localStorage, scope, requestId);
-            navigate.toThread(result.threadId);
+            try {
+              const requestId = requestIdFor(localStorage, scope);
+              const result = await rpc.call("create", {
+                request,
+                requestId,
+                expectedProviderId: chosen.id,
+                expectedGroup: chosen.group,
+                ...(threadId ? { sourceThreadId: threadId } : {}),
+              });
+              completeRequestId(localStorage, scope, requestId);
+              navigate.toThread(result.threadId);
+            } catch (cause) {
+              const message =
+                cause instanceof Error ? cause.message : String(cause);
+              throw new Error(serverText(copy[readUiLanguage()], message), {
+                cause,
+              });
+            }
           }}
         />
       </section>
     );
   return (
-    <section className="mc-root" aria-label="Выбор модели">
+    <section className="mc-root" lang={language} aria-label={t.panelLabel}>
       <header className="mc-header">
         <div>
           <h2>OXI Model Connections</h2>
           <p>
-            <span className="mc-lead">Выберите подключение и модель</span>
+            <span className="mc-lead">{t.lead}</span>
             {showRepositoryLink ? (
               <>
                 {" "}
@@ -266,26 +281,29 @@ export function ConnectionsPanel({
                   rel="noopener noreferrer"
                 >
                   <Icon name="GithubLogo" className="mc-github" aria-hidden />
-                  <span>Звезда на GitHub</span>
+                  <span>{t.starOnGitHub}</span>
                   <Icon name="ExternalLink" className="mc-external" aria-hidden />
                 </a>
               </>
             ) : null}
           </p>
         </div>
-        <button
-          type="button"
-          className="mc-button mc-refresh"
-          onClick={() => void refresh()}
-          disabled={loading || busy}
-          aria-label="Обновить подключения"
-        >
-          <Icon name="ArrowReloadHorizontal" className="mc-icon" />
-        </button>
+        <div className="mc-header-actions">
+          <LanguageSwitch />
+          <button
+            type="button"
+            className="mc-button mc-refresh"
+            onClick={() => void refresh()}
+            disabled={loading || busy}
+            aria-label={t.refresh}
+          >
+            <Icon name="ArrowReloadHorizontal" className="mc-icon" />
+          </button>
+        </div>
       </header>
       {catalog && !threadId ? (
         <label className="mc-host">
-          Машина
+          {t.machine}
           <select
             value={catalog.hostId}
             disabled={busy}
@@ -301,25 +319,23 @@ export function ConnectionsPanel({
       ) : null}
       <input
         className="mc-search"
-        aria-label="Найти подключение"
-        placeholder="Найти подключение…"
+        aria-label={t.searchLabel}
+        placeholder={t.searchPlaceholder}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       {error ? (
         <p className="mc-error" role="alert">
-          {error}
+          {t.errors[error]}
         </p>
       ) : null}
       {loading ? (
         <p className="mc-muted" role="status">
-          Проверяю подключения…
+          {t.checking}
         </p>
       ) : null}
       {catalog && !catalog.poolAvailable ? (
-        <p className="mc-muted">
-          Пул сейчас недоступен. Его подключения не будут выданы за локальные.
-        </p>
+        <p className="mc-muted">{t.poolUnavailableNotice}</p>
       ) : null}
       <div className="mc-list">
         {(["local", "pool"] as const).map((group) => {
@@ -333,14 +349,14 @@ export function ConnectionsPanel({
           return (
             <div className="mc-group" key={group}>
               <h3>
-                {group === "local" ? "Локальные подключения" : "Pooler"}
+                {t.groups[group]}
                 <span>{items.length}</span>
               </h3>
               {items.length ? (
                 items.map(card)
               ) : (
                 <p className="mc-empty">
-                  {loading ? "Загрузка…" : "Нет подходящих подключений"}
+                  {loading ? t.loading : t.noMatchingConnections}
                 </p>
               )}
             </div>
@@ -349,7 +365,7 @@ export function ConnectionsPanel({
         {rows.some((r) => (!r.selectable || r.hidden) && match(r)) ? (
           <details className="mc-unavailable">
             <summary>
-              Скрытые и недоступные ·{" "}
+              {t.hiddenAndUnavailable} ·{" "}
               {
                 rows.filter((r) => (!r.selectable || r.hidden) && match(r))
                   .length
@@ -375,15 +391,10 @@ export function ConnectionsPanel({
             }
           />
           <p className="mc-muted">
-            {canApply
-              ? "Изменение не прервёт текущий ответ."
-              : "Другой движок продолжит работу в новом треде."}
+            {canApply ? t.applyHint : t.otherEngineHint}
           </p>
           {extraTier && canApply ? (
-            <p className="mc-muted">
-              Выбранный режим скорости можно использовать при создании нового
-              треда.
-            </p>
+            <p className="mc-muted">{t.speedModeHint}</p>
           ) : null}
           <div className="mc-actions">
             {canApply ? (
@@ -400,7 +411,7 @@ export function ConnectionsPanel({
                 }
                 onClick={() => void apply()}
               >
-                {busy ? "Сохраняю…" : "Применить со следующего хода"}
+                {busy ? t.saving : t.applyNextTurn}
               </button>
             ) : null}
             <button
@@ -415,14 +426,14 @@ export function ConnectionsPanel({
               }
               onClick={() => setCreating(true)}
             >
-              {threadId ? "Продолжить в новом треде" : "Создать тред"}
+              {threadId ? t.continueInNewThread : t.createThread}
             </button>
           </div>
         </div>
       ) : null}
       {notice ? (
         <p className="mc-notice" role="status">
-          {notice}
+          {t.notices[notice]}
         </p>
       ) : null}
     </section>
