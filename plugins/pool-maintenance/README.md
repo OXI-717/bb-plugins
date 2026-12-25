@@ -11,9 +11,12 @@ running. Already queued user work is preserved. External HTTP clients remain out
 this queue.
 
 Commands: `bb pool-maintenance status --json`, `acquire --owner <operation-uuid> --json`,
-`release --owner <operation-uuid> --json` (the latter two use the same command prefix).
-Acquisition is exclusive and lasts at most 30 minutes. Repeating an owner does not
-extend it. A foreign owner cannot acquire or release a live pause. Release rechecks
+`acquire-drain --owner <operation-uuid> --json`, `release --owner <operation-uuid> --json`
+(the latter three use the same command prefix). Acquisition is exclusive. `acquire`
+lasts at most 30 minutes. `acquire-drain` holds the same queue for at most 60 minutes,
+for maintenance that first waits until running turns finish; the plugin does not
+wait or check for idle providers itself. Repeating an owner does not extend the
+window. A foreign owner cannot acquire or release a live pause. Release rechecks
 native queued messages. Output contains operation metadata, never message content.
 
 The finite lease persists in plugin KV and is validated on startup. Queued messages
