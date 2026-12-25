@@ -66,7 +66,8 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
       limit: native.quotaWindows?.[window]?.groups?.find(entry => entry.group === group)?.limit ?? 1,
     })) } : {}),
     opensAt: native.admission?.opensAt ?? null, freeReserve: true,
-    ...(native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
+    ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` }
+      : native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
     stuckSessions: native.uncertain,
     awaitsSignIn: !summary.enabled && observedAt === null,
   };
@@ -96,7 +97,7 @@ export function admissionText({ state, opensAt }: NativeAccountAdmission, now = 
 }
 /** What failed and what to do about it. */
 const QUOTA_ERROR = {
-  "collection-failed": "Машина аккаунта не отдала квоты. Pooler повторит через несколько минут. Если не поможет, проверьте, что машина включена, и нажмите «Проверить аккаунт» в разделе «Диагностика».",
+  "collection-failed": "Машина аккаунта не отдала квоты. Pooler повторит через несколько минут. Если не поможет, проверьте, что машина включена, и нажмите «Проверить аккаунт» в блоке «Особенности Antigravity».",
   "invalid-report": "Машина аккаунта прислала непонятный ответ о квотах. Pooler повторит через несколько минут. Если не поможет, обновите Antigravity на машине аккаунта.",
   "storage-unavailable": "Pooler не смог прочитать или сохранить квоты. Проверьте свободное место на сервере BB и журнал Pooler.",
 } as const;

@@ -1,6 +1,7 @@
 import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
-import {accountMachines, NativeCapacitySelect, nativeCardParts, type AccountCardParts} from './native-account-settings';
+import {AccountSpecifics, type AccountSpecific} from './account-specifics';
+import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
 import {knownUpdateError, nativeSummary, nativeThreadView, readingText, type NativePatch, type PoolAccount} from './native-account-view';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
 import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
@@ -162,7 +163,7 @@ const PROVIDERS: Array<{
   {
     id: "agy",
     title: "Antigravity",
-    description: "Треды Antigravity идут через эти аккаунты Google.",
+    description: "Треды Antigravity на всех машинах идут через эти аккаунты.",
   },
   {
     id: "neuraldeep",
@@ -431,7 +432,7 @@ function statusPresentation(
       dot: "bg-destructive",
     };
   }
-  if (account.status === "error")
+  if (account.status === "error" || account.stuckSessions)
     return { label: account.error?.includes("[OAUTH_REAUTH_REQUIRED]") ? "Нужна авторизация" : "Ошибка", dot: "bg-destructive" };
   if (account.status === "disabled")
     return { label: "Выключен", dot: "bg-muted-foreground" };
@@ -749,7 +750,6 @@ function AccountRow({
               <span>использован {relative(account.lastUsedAt)}</span>
             )}
             {cap === null ? null : <span>{cap}</span>}
-            {account.stuckSessions ? <span className="text-warning-text">Зависло мест: {account.stuckSessions}</span> : null}
             {collection === null && cooldown > 0 && <span>Пауза при сборе · {cooldown} с</span>}
             {refreshing ? <span>обновляю квоты…</span> : null}
           </>
@@ -1739,7 +1739,7 @@ function AccountPoolSettings() {
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
     update: patch => void run(`native-${account.id}`, () => updateNative({ accountId: account.id, ...patch })),
-    stuck: stuckPlaces(stuck.filter(lease => ownsLease(account, lease))),
+    stuck: stuck.some(lease => ownsLease(account, lease)) ? stuckPlaces(stuck.filter(lease => ownsLease(account, lease))) : null,
     loadProjects: () => rpc.call("projects.list", null),
     probe: input => rpc.call("native.probe", input),
     callers: {
@@ -2285,7 +2285,7 @@ function AccountPoolSettings() {
               />
             </ConfigFieldRow>
             <ConfigFieldRow label="Одновременных запросов на аккаунт"
-              description="Предел запросов Pooler на аккаунт для всех машин и клиентов. Число сеансов Antigravity задаётся для каждого аккаунта ниже."
+              description="Предел запросов Pooler на аккаунт для всех машин и клиентов. Свой предел аккаунта, если он есть, задаётся в его карточке."
               error={configErrors.maxConcurrentRequestsPerAccount}>
               <Input type="number" min="1" max="32" step="1" aria-label="Одновременных запросов на аккаунт"
                 disabled={config === null || pending !== null} value={drafts.maxConcurrentRequestsPerAccount}
@@ -2293,12 +2293,6 @@ function AccountPoolSettings() {
                 onBlur={() => void saveConfigField("maxConcurrentRequestsPerAccount")}
                 onKeyDown={event => {if(event.key === "Enter") event.currentTarget.blur();}} />
             </ConfigFieldRow>
-            {accounts.map(({ native, ...account }) => native && <ConfigFieldRow key={account.id} label={`Одновременных сеансов · ${accountFullName(account)}`}
-              description="Общий предел аккаунта на всех машинах, включая автопилот. Повышение действует сразу, и для очереди тоже. Снизить предел можно, когда аккаунт освободится."
-              error={null}>
-              <NativeCapacitySelect account={native} name={accountFullName(account)} pending={pending !== null}
-                update={patch => void run(`native-${account.id}`, () => updateNative({ accountId: account.id, ...patch }))} />
-            </ConfigFieldRow>)}
             {([
               ["fiveHourSwitchThreshold", "Фиксированный потолок 5 ч, %"],
               ["weeklySwitchThreshold", "Фиксированный потолок 7 д, %"],
@@ -2932,10 +2926,14 @@ function AccountCard({
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
           {parts.exit}
-          {parts.machines}
+          <section className="pool-settings-section">
+            <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
+              {parts.capacity ?? <><output className="tabular-nums" aria-label="Одновременная работа">{account.concurrencyLimit}</output>
+                <span className="pool-settings-help">Запросов на всех машинах. Предел общий для аккаунтов пула, меняется в «Дополнительно» внизу страницы.</span></>}
+            </label>
+          </section>
           {modelRulesApply(account.provider) && <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />}
           <AccountProjectsForm account={account} loadProjects={loadProjects} save={saveProjects} onUnsavedChange={setProjectsUnsaved} />
-          {parts.priorityThreads}
           <AccountPolicyForm account={account} thresholds={account.limits ? NO_COMMON_CEILING : poolThresholds(threshold, account.provider)} drainHours={inheritedDrainHours} save={savePolicy} onUnsavedChange={setQuotaUnsaved} />
           <section className="pool-settings-section">
           <label className="pool-settings-toggle">
@@ -3033,31 +3031,8 @@ function AccountCard({
           {account.kind === "api-key" && <AccountEmailForm email={account.email} save={saveEmail} onUnsavedChange={setEmailUnsaved} />}
         </div>
       </details>
-      {account.provider === "codex" || account.provider === "claude" ? (
-        <details>
-          <summary>Сохранённые сбросы лимита использования{account.resetCredits && <span>Доступно: {account.resetCredits.availableCount}</span>}</summary>
-          <div className="space-y-2 pb-3 text-sm">
-          {account.resetCredits === null ? (
-            <div className="text-muted-foreground">Данные о ручных сбросах пока недоступны.</div>
-          ) : (
-            <>
-              <div>Доступно: {account.resetCredits.availableCount} · проверено {relative(account.resetCredits.observedAt)}</div>
-              {account.resetCredits.credits === null ? (
-                <div className="text-muted-foreground">Сроки действия не удалось получить.</div>
-              ) : account.resetCredits.credits.map((credit, index) => (
-                <div key={index} className="text-muted-foreground">
-                  <div>{credit.title ?? "Полный сброс"}{credit.remaining === undefined ? "" : ` · сбросов: ${credit.remaining}`}</div>
-                  <div>{savedResetDeadline(credit.expiresAt)}</div>
-                  {credit.limitTypes?.length ? <div>Обновляет: {credit.limitTypes.map(resetLimitLabel).join(", ")}</div> : null}
-                  {credit.usableNow === false ? <div>{credit.requiresLimit ? "Можно использовать при достижении лимита" : "Сейчас нельзя применить"}</div> : null}
-                </div>
-              ))}
-            </>
-          )}
-          </div>
-        </details>
-      ) : null}
-      <details open={account.stuckSessions ? true : undefined}>
+      <AccountSpecifics provider={PROVIDERS.find(({ id }) => id === account.provider)!.title} items={[...savedResets(account), ...parts.specifics ?? []]} open={!!account.stuckSessions} />
+      <details>
         <summary>Диагностика</summary>
         <dl className="grid grid-cols-[minmax(0,7rem)_1fr] gap-x-3 gap-y-2 pb-3 text-sm">
         {!account.email?.includes("@") ? null : (
@@ -3096,10 +3071,33 @@ function AccountCard({
           </>
         )}
         </dl>
-        {parts.diagnostics}
       </details>
     </section>
   );
+}
+
+/** Manual resets of the limit: only Claude and Codex have them. */
+function savedResets(account: AccountSummary): AccountSpecific[] {
+  if (account.provider !== "codex" && account.provider !== "claude") return [];
+  return [{ title: "Сохранённые сбросы", ...(account.resetCredits ? { hint: String(account.resetCredits.availableCount) } : {}), content: <div className="space-y-2 text-sm">
+    {account.resetCredits === null ? (
+      <div className="text-muted-foreground">Данные о ручных сбросах пока недоступны.</div>
+    ) : (
+      <>
+        <div>Доступно: {account.resetCredits.availableCount} · проверено {relative(account.resetCredits.observedAt)}</div>
+        {account.resetCredits.credits === null ? (
+          <div className="text-muted-foreground">Сроки действия не удалось получить.</div>
+        ) : account.resetCredits.credits.map((credit, index) => (
+          <div key={index} className="text-muted-foreground">
+            <div>{credit.title ?? "Полный сброс"}{credit.remaining === undefined ? "" : ` · сбросов: ${credit.remaining}`}</div>
+            <div>{savedResetDeadline(credit.expiresAt)}</div>
+            {credit.limitTypes?.length ? <div>Обновляет: {credit.limitTypes.map(resetLimitLabel).join(", ")}</div> : null}
+            {credit.usableNow === false ? <div>{credit.requiresLimit ? "Можно использовать при достижении лимита" : "Сейчас нельзя применить"}</div> : null}
+          </div>
+        ))}
+      </>
+    )}
+  </div> }];
 }
 
 function AccountNameForm({ name, pending, save }: { name: string; pending: boolean; save: (name: string) => void }) {
@@ -3391,7 +3389,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
         <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
         {native?.account && <section aria-label="Аккаунт треда" className="min-w-0 space-y-2 text-sm">
           {native.admission && <p>{native.admission}</p>}
-          <p>Роль в этом проекте: {native.account.role === null ? "проект отключён" : native.account.role === "reserve" ? "резервный" : "основной"}</p>
+          <p>Роль в этом проекте: {native.account.role === null ? "проект отключён" : native.account.role === "reserve" ? "Резерв" : "Основной"}</p>
           <p>Занято мест: {native.account.used} из {native.account.capacity}{native.account.reservedSlots ? ` · приоритетным тредам:\u00a0${native.account.reservedSlots}` : ""}</p>
           <p className="text-xs text-muted-foreground">{readingText(native.account)}</p>
         </section>}
