@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.23
+
+Added Russian interface support alongside English, following the shared OXI language preference (`oxi-ui-language`) and the browser language. All user-facing texts in approval cards, remote thread attachments, remote machine listings, sidebar status labels, and visible server/proxy errors now switch immediately between Russian and English. Agent tools, CLI responses, logs, error codes, and connection/permission logic are unchanged.
+
 ## 0.2.22
 
 Federation now starts in the browser when the server is slow. The page no longer waits for the first settings answer, which BB cancelled after 10 seconds with "The plugin couldn't start". Remote threads appear as soon as the answer arrives. A settings request without an answer is cancelled after 30 seconds and sent again. Permissions, messages, SSH and the server side are unchanged.
