@@ -1,7 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import {NativeQuota} from './native-quota.js';
 import {readOperationalStatus} from './operational-status.js';
-import type {Account, AccountQuota} from './contracts.js';
+import type {Account, AccountQuota, QuotaCheck} from './contracts.js';
 import type {NativeSessions} from './native-sessions.js';
 
 it('projects cached quota numbers and opaque IDs while excluding arbitrary provider text',async()=>{
@@ -74,6 +74,38 @@ it('projects cached quota numbers and opaque IDs while excluding arbitrary provi
     windows:[{remainingPercent:90,stale:true},{remainingPercent:70,stale:true}],
   });
   expect(collect).toHaveBeenCalledOnce();
+});
+
+it('says since when the quota of an account cannot be read',async()=>{
+  const since=1_800_000_000_000;
+  const now=since+60_000;
+  const account=(id:string,provider:Account['provider']):Account=>({id,provider,kind:'oauth',label:'private@example.invalid',email:null,
+    accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:true,autopilotAllowed:false,priority:1,createdAt:since,
+    lastUsedAt:null,lastUsedHostId:null,role:'primary',cap:null});
+  const failed={quotaCollection:'error' as const,quotaFailure:{reason:'http' as const,httpStatus:400},quotaFailedSince:since};
+  const checks:Record<string,QuotaCheck>={devin:failed,grok:{quotaCollection:'no-data'}};
+  const target={accountId:'google-one',executorId:'agy-one',hostId:'host-one'};
+  let time=since;
+  const nativeQuota=new NativeQuota(async()=>[target],async()=>{throw Error('private@example.invalid');},()=>time);
+  await nativeQuota.refreshAccount([target]);
+  time=now;
+  const status=await readOperationalStatus({
+    accounts:{list:async()=>[account('devin','devin'),account('grok','grok'),account('codex','codex')]},
+    quotas:{get:accountId=>({accountId,observedAt:null,fiveHourUtilization:null,fiveHourResetAt:null,fiveHourStatus:null,
+      sevenDayUtilization:null,sevenDayResetAt:null,sevenDayStatus:null,representativeClaim:null,
+      familyWeekly:{fable:null,sonnet:null,opus:null,haiku:null,other:null},heldUntil:null,error:null,limitWindows:[]})},
+    nativeSessions:{accounts:async()=>({managed:true,selectionRevision:'r',accounts:[{accountId:'google-one',
+      projects:{onlySelected:false,rules:[]},mixedProjects:false,projectsRevision:'r',active:0,queued:0,uncertain:0,
+      executors:[{id:'agy-one',enabled:true,autopilotAllowed:false}]}]}),quotaTargets:async()=>[{...target,label:undefined}]},
+    nativeQuota,quotaCheck:id=>checks[id],now:()=>now,httpInFlight:()=>0,nativeAdmission:()=>'open',
+  });
+  const plain={enabled:true,role:'primary',windows:[]};
+  expect(status.accounts).toEqual([{accountId:'devin',provider:'devin',...plain,...failed},
+    {accountId:'grok',provider:'grok',...plain,quotaCollection:'no-data'},{accountId:'codex',provider:'codex',...plain}]);
+  expect(status.native.accounts[0]).toMatchObject({
+    quotaStatus:{observedAt:null,stale:true,error:'collection-failed'},quotaFailedSince:since,windows:[],
+  });
+  expect(JSON.stringify(status)).not.toContain('example.invalid');
 });
 
 it('projects only admitted native reports, roles and quota alerts',async()=>{

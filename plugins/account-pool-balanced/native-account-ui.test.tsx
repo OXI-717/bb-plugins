@@ -310,6 +310,23 @@ describe("a check of the quota, the same for every provider", () => {
     }
   });
 
+  it("gives the reason that the server names, not the technical text of the error", async () => {
+    let failed = false;
+    const base = fixture("providers")["status.get"], devin = { ...base.accounts[0]!, provider: "devin" as const, kind: "api-key" as const, email: "devin@example.com" };
+    const page = open([googleAccount()], {
+      "status.get": () => ({ ...base, accounts: [failed ? { ...devin, quotaCollection: "error", quotaFailure: { reason: "http", httpStatus: 403 } } : devin] }),
+      "account.refreshUsage": () => { failed = true; throw Error("Devin quota request failed."); },
+    });
+    fireEvent.pointerDown(await page.slot.findByRole("button", { name: "Действия: devin@example.com" }));
+    fireEvent.click(await page.slot.findByRole("menuitem", { name: "Обновить квоты" }));
+    const row = within(page.slot.getByRole("button", { name: "Открыть devin@example.com" }));
+    // The closed row says the reason once, in the place of the scales.
+    expect((await row.findByText(/^Новые квоты не получены/)).textContent).toBe("Новые квоты не получены.");
+    expect(row.getByText("Ошибка сбора квот: провайдер отказал (HTTP 403)")).toBeTruthy();
+    const { block } = await place("devin");
+    expect(within(block).getByRole("status").textContent).toBe("Новые квоты не получены. Провайдер отказал (HTTP 403).");
+  });
+
   it("answers in the closed row when it was started from the menu there", async () => {
     const { slot } = pool([googleAccount()], { "account.refreshUsage": () => { throw Error("Провайдер отказал (HTTP 403)."); } });
     fireEvent.pointerDown(await slot.findByRole("button", { name: "Действия: devin@example.com" }));

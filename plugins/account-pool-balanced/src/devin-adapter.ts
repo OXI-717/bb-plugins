@@ -6,6 +6,7 @@ import { DEFAULT_ACCOUNT_POOL_CONFIG } from "./contracts.js";
 import type { AdapterUsageContext, ProviderAdapter } from "./provider-adapter.js";
 import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
 import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
+import { networkRefusal, QuotaRequestError } from "./quota-failure.js";
 
 export const DEVIN_MOUNT_PREFIX = "devin/";
 export function devinMachineToken(headers: Headers): string | null {
@@ -153,14 +154,33 @@ export function invalidateDevinUsage(quotas: AdapterUsageContext["quotas"], id: 
   if (previous.observedAt !== null) quotas.put({ ...previous, observedAt: null });
 }
 
+// Devin answers HTTP 400 unless the metadata names a client and its version. These are the
+// constants of the official CLI. Its remaining field, 31, is an opaque value we do not send.
+const CLIENT_NAME = "chisel";
+const CLIENT_VERSION = "3000.11.234";
+
+function text(field: number, value: string): Uint8Array {
+  const bytes = new TextEncoder().encode(value);
+  return concat([varint(field * 8 + 2), varint(bytes.length), bytes]);
+}
+
+/** GetUserStatusRequest with its only field, metadata. */
+export function devinStatusRequest(key: string): Uint8Array {
+  const metadata = concat([
+    text(1, CLIENT_NAME), text(2, CLIENT_VERSION), text(3, key), text(4, "en"), text(5, "linux"),
+    text(7, CLIENT_VERSION), text(12, CLIENT_NAME),
+  ]);
+  return concat([Uint8Array.of(10), varint(metadata.length), metadata]);
+}
+
 async function fetchStatus(context: AdapterUsageContext, baseUrl: () => string, signal: AbortSignal) {
   let response: Response;
+  // Transport and credential errors can include the request or local details.
+  const failed = (reason: "credential" | "network") => new QuotaRequestError("Devin quota request failed.", { reason });
+  const secret = await context.freshSecret().catch(() => { throw failed("credential"); });
+  if (secret.kind !== "api-key" || !secret.apiKey) throw failed("credential");
   try {
-    const secret = await context.freshSecret();
-    if (secret.kind !== "api-key" || !secret.apiKey) throw new Error("Missing Devin PAT.");
-    const key = new TextEncoder().encode(secret.apiKey);
-    const metadata = concat([Uint8Array.of(26), varint(key.length), key]);
-    const body = concat([Uint8Array.of(10), varint(metadata.length), metadata]);
+    const body = devinStatusRequest(secret.apiKey);
     const base = baseUrl();
     const url = new URL(USER_STATUS, base.endsWith("/") ? base : base + "/");
     signal.throwIfAborted();
@@ -172,9 +192,9 @@ async function fetchStatus(context: AdapterUsageContext, baseUrl: () => string, 
         authorization: `Basic ${secret.apiKey}`,
       },
     });
-  } catch {
-    // Transport and credential errors can include the request or local details.
-    throw new Error("Devin quota request failed.");
+  } catch (error) {
+    if (networkRefusal(error)) throw error;
+    throw failed("network");
   }
   return readDevinStatus(response, signal);
 }
@@ -222,7 +242,7 @@ export function createDevinAdapter(
     async refreshUsage(context) {
       const controller = new AbortController();
       const timeout = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener("abort", () => reject(new Error("Devin quota request timed out.")), { once: true });
+        controller.signal.addEventListener("abort", () => reject(new QuotaRequestError("Devin quota request timed out.", { reason: "timeout" })), { once: true });
       });
       const timer = setTimeout(() => controller.abort(), 10_000);
       try {

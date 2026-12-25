@@ -12,7 +12,7 @@ import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './poo
 import type { NativeAccounts } from "./src/native-accounts.js";
 import { NATIVE_UNAVAILABLE_TEXT } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
-import {accountErrorText, knownAccountError} from "./account-labels";
+import {accountErrorText, knownAccountError, quotaFailureText} from "./account-labels";
 import {AccountEmailForm} from './account-email-form';
 import { AccountSettingsStyle } from './account-settings-style';
 import {
@@ -642,8 +642,12 @@ const browserUnavailable = (account: PoolAccount) => account.unavailable?.includ
 /** A finished check of the quota: what the page knew before it and why it failed. */
 type QuotaCheck = { accountId: string; observedAt: number | null; error: string | null };
 /** What a check gave, in the same words for every provider. The row and the card say it. */
-function quotaCheckText(account: PoolAccount, check: QuotaCheck, shownAbove?: string | null): { failed: boolean; text: string } {
-  const reason = check.error ?? account.quotaReason;
+function quotaCheckText(account: PoolAccount, check: QuotaCheck, { shownAbove, inRow }: { shownAbove?: string | null; inRow?: boolean } = {}): { failed: boolean; text: string } {
+  // The server names the reason with a fixed code; the text of the error itself can be technical.
+  const failure = account.quotaCollection === "error" && account.quotaFailure ? quotaFailureText(account.quotaFailure) : null;
+  const reason = (check.error && knownAccountError(check.error)) ?? (failure ? `${failure[0]!.toUpperCase()}${failure.slice(1)}.` : null) ?? check.error ?? account.quotaReason;
+  // The scales of a closed row have just said it.
+  if (failure && inRow && reason?.toLowerCase() === `${failure}.`.toLowerCase()) return { failed: true, text: "Новые квоты не получены." };
   if (reason) return { failed: true, text: `Новые квоты не получены. ${reason === shownAbove ? "Причина вверху карточки." : reason}` };
   if (account.quotaCollection === "error") return { failed: true, text: "Новые квоты не получены. Причина не сообщена, Pooler повторит сам." };
   if (account.observedAt === null) return { failed: false, text: "Источник не отдал данных о квотах." };
@@ -718,7 +722,7 @@ function AccountRow({
     transition,
   } = useSortable({ id: account.id, disabled: pending || reorderDisabled });
   const name = accountFullName(account);
-  const checked = quotaCheck && !refreshing && !expanded ? quotaCheckText(account, quotaCheck) : null;
+  const checked = quotaCheck && !refreshing && !expanded ? quotaCheckText(account, quotaCheck, { inRow: true }) : null;
   return (
     <div
       ref={setNodeRef}
@@ -775,7 +779,7 @@ function AccountRow({
             {checked && <span role="status" className={cn("[overflow-wrap:anywhere]", checked.failed && "text-destructive-text")}>{checked.text}</span>}
           </>
         }
-        metrics={collection !== null ? <QuotaEmpty state={collection} />
+        metrics={collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
           : slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />)}
         actions={
           <DropdownMenu>
@@ -1455,7 +1459,7 @@ function AccountPoolSettings() {
     setQuotaCheck(null);
     let failure: string | null = null;
     try { await rpc.call("account.refreshUsage", { accountId: account.id }); }
-    catch (cause) { const text = errorText(cause); failure = knownAccountError(text) ?? text; }
+    catch (cause) { failure = errorText(cause); }
     // The reason of a failed check can also come with the accounts.
     await refreshAll().catch(() => undefined);
     setQuotaCheck({ accountId: account.id, observedAt: account.observedAt, error: failure });
@@ -2829,7 +2833,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
   const scoped = usesScopedQuota(account);
   const slots = scoped ? scopedQuotaSlots(account) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
-  return collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
+  return collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} /> : scoped ? (
           <div className="flex flex-wrap gap-2">
             {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
           </div>
@@ -2937,7 +2941,7 @@ function AccountCard({
   const storedError = account.error && accountErrorText(account.error);
   // A check that fails for the stored reason would only repeat it.
   const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
-  const checked = quotaCheck && !refreshing ? quotaCheckText(account, quotaCheck, storedError) : null;
+  const checked = quotaCheck && !refreshing ? quotaCheckText(account, quotaCheck, { shownAbove: storedError }) : null;
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
