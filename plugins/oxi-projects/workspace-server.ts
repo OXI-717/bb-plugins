@@ -9,12 +9,12 @@ import {z} from 'zod';
 import {project,type Project,contract as githubContract} from './github/contract.js';
 import {accounts,accountClient,listProject,readItem,makeRunner} from './github/api.js';
 import {rpcContract as autopilotContract} from './autopilot/contract.js';
-import {copy} from './copy.js';
+import {copy,GITHUB_CLI_FALLBACK_LABEL} from './copy.js';
 import {workspaceContract} from './workspace-contract.js';
 export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb), selectedExtension:()=>Promise<string>=async()=>'') {
  setupMemory(bb,()=>integrations.require('memory'));
- const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
- const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(makeRunner(controller.signal), async () => (await settings.get()).githubAccountTokenDirectory);
+ const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},githubAccountCliFallback:{type:'boolean',label:GITHUB_CLI_FALLBACK_LABEL,default:false},projects:{type:'string',label:'Подключения проектов',experimental_multiline:true,default:'[]'}});
+ const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(makeRunner(controller.signal), async () => (await settings.get()).githubAccountTokenDirectory, async () => (await settings.get()).githubAccountCliFallback);
  const readRepository=createRepositoryReader(controller.signal);
  const parse=parseProjectCatalog;
  const read=async()=>parse((await settings.get()).projects);

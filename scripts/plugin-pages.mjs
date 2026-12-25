@@ -8,7 +8,7 @@ import { join, relative, resolve, sep } from 'node:path';
 export const MAX_OVERVIEW_CHARS = 500;
 export const STAR_LINE = 'Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)';
 /** Plugins whose pages are not ready yet. Remove a plugin here together with the fix of its page. */
-export const UNFINISHED_PAGES = ['oxi-projects'];
+export const UNFINISHED_PAGES = [];
 
 /** Icon names in released interfaces that wait for the next version of the plugin. */
 const KNOWN_WRONG_ICONS = {};
