@@ -137,8 +137,9 @@ it('allows a VPN poll after slow policy and evidence reads within one deadline',
       await new Promise(resolve=>setTimeout(resolve,3000));
       return pool as never;
     });
-    s.read.mockImplementationOnce(async()=>{
-      await new Promise(resolve=>setTimeout(resolve,4200));
+    s.read.mockImplementation(async()=>{
+      // A permission waits one turn, a millisecond of the fake clock, for the other read.
+      await new Promise(resolve=>setTimeout(resolve,4199));
       return verifiedHostResult('connected');
     });
     const answer=vpnPoll(s);
@@ -174,7 +175,7 @@ it.each([0,3200])('respects %i ms remaining on a VPN poll',async ms=>{
   vi.useFakeTimers();
   const s=await setup();
   try{
-    s.read.mockImplementationOnce(()=>new Promise(()=>{}));
+    s.read.mockImplementation(()=>new Promise(()=>{}));
     const pending=vpnPoll(s,ms);
     await vi.advanceTimersByTimeAsync(ms);
     await expect(pending).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout',timings:{totalMs:ms}});
@@ -188,7 +189,8 @@ it.each(['caller','policy'])('aborts pending VPN evidence on %s interruption',as
   try{
     const caller=new AbortController();
     const gate=deferred<HostRead>();
-    s.read.mockImplementationOnce(()=>gate.promise);
+    // The second one began after three seconds of silence.
+    s.read.mockImplementationOnce(()=>gate.promise).mockImplementationOnce(()=>gate.promise);
     const pending=vpnPoll(s,7500,caller.signal);
     await vi.advanceTimersByTimeAsync(3100);
     const signal=s.read.mock.calls[0]?.[0].signal;
@@ -210,7 +212,7 @@ it('caps VPN evidence at 7.5 seconds for active polls and rejects other RPC call
   try{
     const request={hostId:hosts[0],provider:'agy' as const,checkId:checkIds[0]!,deadlineAt:Date.now()+12000};
     await expect(s.handlers.networkDecisionV4Poll(request,{experimental_caller:{kind:'client'}})).rejects.toThrow('reserved');
-    s.read.mockImplementationOnce(()=>new Promise(()=>{}));
+    s.read.mockImplementation(()=>new Promise(()=>{}));
     const pending=s.handlers.networkDecisionV4Poll(request,poolCaller);
     await vi.advanceTimersByTimeAsync(7500);
     await expect(pending).resolves.toMatchObject({allowed:false,temporary:true,reason:'timeout',timings:{totalMs:7500}});
@@ -762,7 +764,7 @@ it.each([
     if(slow==='catalog')s.get.mockImplementationOnce(async({hostId})=>{await late.promise;return makeHostResponse({id:hostId});});
     else {
       s.get.mockImplementationOnce(async({hostId})=>{await new Promise(resolve=>setTimeout(resolve,400));return makeHostResponse({id:hostId});});
-      s.read.mockImplementationOnce(async()=>{await late.promise;return {...verifiedHostResult('connected'),timing:{executionMs:5}};});
+      s.read.mockImplementation(async()=>{await late.promise;return {...verifiedHostResult('connected'),timing:{executionMs:5}};});
     }
     const context={experimental_caller:{kind:'client' as const}};
     const pending=s.handlers.networkDecisionV4({hostId:hosts[0],provider:'agy',checkId:checkIds[0]},context) as Promise<Record<string,unknown>>;
