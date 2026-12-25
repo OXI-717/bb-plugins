@@ -187,13 +187,20 @@ type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never
 interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
+/**
+ * Term of a running session on a machine that Guard confirmed as direct, for a launcher that asks
+ * for it. It only lets the session outlast a silent server: every refusal still ends it at once.
+ */
+export const NATIVE_LONG_LEASE_MS=90_000;
 // One heartbeat must stop waiting before the next 5 s poll. Charge time
 // already spent authenticating and decoding the request to the same budget.
 export const NATIVE_REQUEST_MS=4500;
 export const NATIVE_POLL_MS=8000;
 type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
 /** `renews`: the poll of a task session that runs, not one that waits or comes back after a restart. */
-type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
+type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;
+  /** The launcher can hold the long term; set by it. `direct`: its machine is confirmed as direct; set by `admit`. */
+  longLease?:boolean;direct?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
 
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
@@ -338,7 +345,7 @@ export class NativeSessions {
       const deadline=closing.success?closing.data.deadlines[lease.id]:undefined;
       // A later deadline in the record means a renewal after that stop. Without a word from
       // the previous process (a crash or an earlier release) the owner gets one full term.
-      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:this.startedAt+NATIVE_LEASE_MS;
+      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:Math.max(lease.deadline,this.startedAt+NATIVE_LEASE_MS);
       this.interrupted.add(lease.id);
     }
     this.sweep();
@@ -1527,7 +1534,7 @@ export class NativeSessions {
 
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
-    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean}):Promise<NativeReply>{
+    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
@@ -1544,7 +1551,7 @@ export class NativeSessions {
       const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
       return await withNativeDeadline(deadline,signal,
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
-        budget=>run({...budget,active,renews:active&&lease.state==='active',onCheck:http?.onCheck}));
+        budget=>run({...budget,active,renews:active&&lease.state==='active',longLease:http?.longLease,onCheck:http?.onCheck}));
     }finally{
       watchers.delete(revoked);
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
@@ -1737,7 +1744,9 @@ export class NativeSessions {
     }
     // A repeated acquire after a restart learns its lease as queued: only a poll makes it active.
     const state=lease.state==='active'?'active' as const:'queued' as const;
-    if(lease.state!=='uncertain')lease.deadline=this.now()+NATIVE_LEASE_MS;
+    const ttlMs=lease.kind==='task'&&budget?.renews&&budget.longLease&&budget.direct?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS;
+    // A reply with a shorter term can get lost. The slot is then held as long as the launcher may still run.
+    if(lease.state!=='uncertain')lease.deadline=Math.max(lease.deadline,this.now()+ttlMs);
     // Bounded queue diagnostics for waiting callers only: classification and
     // counts, never another session's host, thread or identifier.
     const wait=state==='queued'&&lease.kind!=='diagnostic'
@@ -1746,7 +1755,7 @@ export class NativeSessions {
     if(wait.wait?.reason==='account-capacity')this.searchIdle(lease.executor.accountId);
     const stop=input.action==='poll'&&this.askToStop(lease,idle)?{stopIfIdle:true as const}:{};
     const guard=guardPending?.nativeDenial?{guardPending:guardPending.nativeDenial}:{};
-    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs:NATIVE_LEASE_MS,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
+    return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
       ...wait,...guard,...stop,
       ...(lease.executor.unlock?{unlock:{mode:'automatic' as const,state:lease.unlock?.state??'idle',...(lease.unlock?{requestId:lease.unlock.requestId,deadline:lease.unlock.deadline}:{})}}:{}),
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
@@ -2072,7 +2081,8 @@ export async function nativeHttp(
     // Check once more at handoff. Only a poll remains cancellable after dispatch.
     if(request.signal.aborted||performance.now()>=deadline)throw timeout();
     const {guardPending,...reply}=await sessions.request(caller,parsed,diagnosticCaller?token!:undefined,taskProcess,{signal:request.signal,started,
-      stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',onCheck:value=>{checkId=value;}});
+      stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',
+      longLease:request.headers.get('x-bb-native-max-lease-ms')===String(NATIVE_LONG_LEASE_MS),onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     else if(checkId!==undefined)emit(200,'native-guard-check',{durationMs:Math.max(0,Math.round(performance.now()-started))});
     return Response.json(reply,{headers});

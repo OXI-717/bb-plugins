@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {GuardRequiredError} from './network-errors.js';
-import {NativeSessions,nativeHttp,NATIVE_LEASE_MS,type NativeCaller,type NativeHttpRejection} from './native-sessions.js';
+import {NativeSessions,nativeHttp,NATIVE_LEASE_MS,NATIVE_LONG_LEASE_MS,type NativeCaller,type NativeHttpRejection} from './native-sessions.js';
 
 // Synthetic identities only. `chat` is a BB thread, `task` an operator-issued external client.
 const chat:NativeCaller={hostId:'linux-host',projectId:'project-one',threadId:'thread-one'};
@@ -18,19 +18,20 @@ async function pool(capacity=1){
   const kv={get:async<T>(key:string)=>structuredClone(data.get(key)) as T,
     set:vi.fn(async(key:string,value:unknown)=>{data.set(key,structuredClone(value));})};
   let now=1000;
-  const admit=vi.fn(async()=>{});
+  const admit=vi.fn(async(_hostId:string,_caller:NativeCaller,budget?:{direct?:boolean})=>{if(budget)budget.direct=true;});
   const open=async()=>{const next=new NativeSessions(kv,()=>now,admit);await next.initialize();return next;};
   const target={sessions:await open(),data,kv,admit,rejections:[] as NativeHttpRejection[],
     pass:(ms:number)=>{now+=ms;},
     /** An ordinary update stops the old version first; a crash does not. */
     restart:async(how:'update'|'crash'='update')=>{if(how==='update')await target.sessions.close();target.sessions=await open();},
-    post:async(who:NativeCaller,input:unknown,header?:string)=>{
+    post:async(who:NativeCaller,input:unknown,header?:string,long=false)=>{
       const response=await nativeHttp(new Request('https://pool.example/native/agy',{method:'POST',body:JSON.stringify(input),
-        headers:{'x-bb-account-pool-token':'fixture-credential',...(header?{'x-bb-native-linux-task-process':header}:{})}}),
+        headers:{'x-bb-account-pool-token':'fixture-credential',...(header?{'x-bb-native-linux-task-process':header}:{}),
+          ...(long?{'x-bb-native-max-lease-ms':'90000'}:{})}}),
       target.sessions,async token=>token==='fixture-credential'?who:null,event=>target.rejections.push(event));
       return {status:response.status,body:await response.json()};
     },
-    poll:(who:NativeCaller,leaseId:string)=>target.post(who,{action:'poll',leaseId}),
+    poll:(who:NativeCaller,leaseId:string,long=false)=>target.post(who,{action:'poll',leaseId},undefined,long),
     start:async(who:NativeCaller,kind:'task'|'catalog'='task',header?:string)=>{
       const sessionId=randomUUID();
       const input={action:'acquire',executorId:executor.id,sessionId,kind};
@@ -92,6 +93,19 @@ describe('a session that runs while Pooler restarts',()=>{
     for(let i=0;i<9;i++){target.pass(4000);expect((await target.poll(chat,leaseId)).status).toBe(200);}
     await target.restart('crash');
     expect((await target.poll(chat,leaseId)).status).toBe(200);
+  });
+
+  it('keeps the rest of a long term over an update, and is confirmed for the usual one first',async()=>{
+    const target=await pool();
+    const {leaseId}=await target.start(chat);
+    expect((await target.poll(chat,leaseId,true)).body.ttlMs).toBe(NATIVE_LONG_LEASE_MS);
+    await target.restart();
+    target.pass(NATIVE_LONG_LEASE_MS-1);
+    expect(await target.poll(chat,leaseId,true)).toMatchObject({status:200,body:{state:'active',ttlMs:NATIVE_LEASE_MS}});
+    expect((await target.poll(chat,leaseId,true)).body.ttlMs).toBe(NATIVE_LONG_LEASE_MS);
+    await target.restart();
+    target.pass(NATIVE_LONG_LEASE_MS);
+    expect(await target.poll(chat,leaseId,true)).toEqual(refused);
   });
 
   it('does not get a longer term from restarts',async()=>{
