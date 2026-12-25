@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {AUTOMATION_FAILURE_CONFIRM_MS,AUTOMATION_IDLE_MAX_MS,AUTOMATION_RETRY_MS,automationCallLimitMs,automationIdleDelay,automationReplySchema,automationRetryDelay,automationYields,type AutomationAction,type AutomationStatus} from './automation-contract.js';
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
+import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, directUnconfirmed, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
 import { abortableDelay } from './delay.js';
 import {eventJournal,type GuardEvent} from './event-journal.js';
 import {pollLog} from './poll-log.js';
@@ -248,12 +248,14 @@ export default async function plugin(bb: BbPluginApi) {
   }
   const manuallyBlocked = (hostId:string) => config.manualBlock || config.manualBlockHostIds.includes(hostId);
   const directHost = (hostId:string) => config.hostIds.includes(hostId) && config.directHostIds.includes(hostId);
-  async function networkState(hostId:string,deadline=performance.now()+2500,callerSignal?:AbortSignal):Promise<VpnState> {
-    if(!directHost(hostId)) return vpn(hostId);
+  async function directState(hostId:string,deadline:number,metrics:ReturnType<typeof catalogMetrics>,callerSignal?:AbortSignal):Promise<VpnState> {
     const generation=policyVersion;
     const signal=AbortSignal.any([policyEpoch.signal,lifetime.signal,...(callerSignal?[callerSignal]:[])]);
-    const connected=await catalog.directConnected({hostId,generation,signal,deadline,metrics:catalogMetrics()});
+    const connected=await catalog.directConnected({hostId,generation,signal,deadline,metrics});
     return connected&&generation===policyVersion&&directHost(hostId)&&!manuallyBlocked(hostId)?'connected':'unknown';
+  }
+  async function networkState(hostId:string):Promise<VpnState> {
+    return directHost(hostId)?directState(hostId,performance.now()+2500,catalogMetrics()):vpn(hostId);
   }
   const poolPolicySchema=z.object({vpnGuardEnabled:z.boolean(),vpnPolicyVersion:z.literal(2),vpnOnlyProviders:z.array(z.string())});
   async function poolPolicy(signal=AbortSignal.timeout(1000)) {
@@ -659,19 +661,32 @@ export default async function plugin(bb: BbPluginApi) {
     if(decision.reason==='manual_block')return {action:'wait',reason:'VPN Guard: manual block on selected host'};
     return {action:'wait',reason:`VPN Guard: ${decision.reason} on selected host`};
   });
-  async function networkDecision(hostId:string,provider:string,versioned=false,signal?:AbortSignal) {
-    const deadline=performance.now()+3500;
+  type NetworkVerdict={allowed:boolean;reason:'manual_block'|'vpn_unavailable'|'outside_scope'|'observe'|'connected'|'restore_required'|'direct';
+    /** Set only for a direct machine: the check got no answer, or the machine is not connected. */
+    unconfirmed?:z.infer<typeof directUnconfirmed>};
+  async function networkVerdict(hostId:string,provider:string,versioned:boolean,signal?:AbortSignal):Promise<NetworkVerdict> {
+    const started=performance.now(),deadline=started+3500;
+    const decision=(allowed:boolean,reason:NetworkVerdict['reason']):NetworkVerdict=>({allowed,reason});
     while(true) {
       const version=policyVersion;
-      const decision=(allowed:boolean,reason:'manual_block'|'vpn_unavailable'|'outside_scope'|'observe'|'connected'|'restore_required'|'direct')=>versioned?({schema:'bb-vpn-guard/network-decision/2' as const,hostId,allowed,reason}):({schema:'bb-vpn-guard/network-decision/1' as const,allowed:reason==='direct'?false:allowed,reason:reason==='direct'?'vpn_unavailable' as const:reason});
       if(owned.has(nativePluginFor(provider)) || pending.has(nativePluginFor(provider))) return decision(false,'restore_required');
       if(!config.hostIds.includes(hostId)) return decision(true,'outside_scope');
       if(manuallyBlocked(hostId)) return decision(false,'manual_block');
       if(directHost(hostId)) {
-        if(!versioned||signal?.aborted||performance.now()>=deadline)return decision(false,'vpn_unavailable');
-        const ready=await networkState(hostId,deadline,signal);
-        if(version!==policyVersion)continue;
-        return ready==='connected'?decision(true,'direct'):decision(false,'vpn_unavailable');
+        if(!versioned)return decision(false,'vpn_unavailable');
+        const metrics=catalogMetrics();
+        if(!signal?.aborted&&performance.now()<deadline){
+          const ready=await directState(hostId,deadline,metrics,signal);
+          // The next turn reads blocks and scope first, so a late check never hides them.
+          if(version!==policyVersion)continue;
+          if(ready==='connected')return decision(true,'direct');
+        }
+        const unconfirmed=metrics.pointProblem==='refused'?undefined:metrics.pointProblem==='offline'?'host_unavailable':
+          metrics.pointProblem==='failed'?'check_failed':'timeout';
+        const now=performance.now();
+        if(!disposed)try{bb.log.debug(`VPN Guard direct check ${JSON.stringify({provider,reason:unconfirmed??'refused',
+          elapsedMs:roundMs(now-started),deadlineOverrunMs:roundMs(now-deadline),errorCode:metrics.pointErrorCode})}`);}catch{/* Diagnostics cannot change admission. */}
+        return {...decision(false,'vpn_unavailable'),...(unconfirmed?{unconfirmed}:{})};
       }
       if(config.mode==='observe') return decision(true,'observe');
       {
@@ -686,6 +701,12 @@ export default async function plugin(bb: BbPluginApi) {
       if(version!==policyVersion) continue;
       return state==='connected'?decision(true,'connected'):decision(false,'vpn_unavailable');
     }
+  }
+  /** V1 has no `direct`. It never gets that far with one, so this only narrows the type. */
+  const legacyV1=({allowed,reason}:NetworkVerdict)=>reason==='direct'?{allowed:false,reason:'vpn_unavailable' as const}:{allowed,reason};
+  async function networkDecisionV5({hostId,provider}:z.infer<typeof rpcContract.networkDecisionV5.input>,context:AdmissionContext):Promise<z.infer<typeof rpcContract.networkDecisionV5.output>> {
+    const {allowed,reason,unconfirmed}=await networkVerdict(hostId,provider,true,context?.experimental_signal);
+    return rpcContract.networkDecisionV5.output.parse({schema:'bb-vpn-guard/network-decision/5',hostId,allowed,temporary:unconfirmed!==undefined,reason:unconfirmed??reason});
   }
   type AdmissionContext=ExperimentalPluginRpcHandlerContext&{readonly experimental_signal?:AbortSignal};
   async function networkDecisionV3(
@@ -1051,8 +1072,12 @@ export default async function plugin(bb: BbPluginApi) {
       automationError=automationNotice;
       requestCoordination(true);return status();
     });},
-    networkDecision:async({hostId,provider})=>{const d=await networkDecision(hostId,provider);if(d.schema!=='bb-vpn-guard/network-decision/1')throw Error('Invalid decision version');return d;},
-    networkDecisionV2:async({hostId,provider},context:AdmissionContext)=>{const d=await networkDecision(hostId,provider,true,context?.experimental_signal);if(d.schema!=='bb-vpn-guard/network-decision/2')throw Error('Invalid decision version');return d;},
+    networkDecision:async({hostId,provider})=>({schema:'bb-vpn-guard/network-decision/1' as const,...legacyV1(await networkVerdict(hostId,provider,false))}),
+    networkDecisionV2:async({hostId,provider},context:AdmissionContext)=>{
+      const {allowed,reason}=await networkVerdict(hostId,provider,true,context?.experimental_signal);
+      return {schema:'bb-vpn-guard/network-decision/2' as const,hostId,allowed,reason};
+    },
+    networkDecisionV5,
     networkDecisionV3,
     networkDecisionV4,
     networkDecisionV4Poll,

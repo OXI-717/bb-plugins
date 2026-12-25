@@ -126,6 +126,9 @@ const rejected = {
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
+    // The pool's own threshold is reached while the provider still has room.
+    : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
+      teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]
     : name === "providers" || name === "google-card" || name === "server" ? [
       { ...httpAccount(0, false), email: "claude@example.com" },
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,

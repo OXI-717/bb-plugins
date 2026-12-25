@@ -14,7 +14,23 @@ import type {
 import { classifyConnections } from "./catalog";
 import plugin, { ConnectionsPanel } from "./app";
 const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn() }));
-const client = { call: state.call };
+// The real BB client walks the input before sending and refuses anything JSON
+// would drop or change. Without this check a mock accepts { hostId: undefined }.
+function assertJsonInput(value: unknown, path = "$input"): void {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (typeof value === "number" && Number.isFinite(value)) return;
+  if (typeof value !== "object") throw Error(`rpc input at ${path} is not a JSON value`);
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null)
+    throw Error(`rpc input at ${path} must be a plain JSON object`);
+  for (const [key, item] of Object.entries(value)) assertJsonInput(item, `${path}.${key}`);
+}
+const client = {
+  call: async (method: string, input?: unknown) => {
+    assertJsonInput(input ?? null);
+    return state.call(method, input);
+  },
+};
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   definePluginApp: (setup: unknown) => setup,
   useRpc: () => client,
@@ -251,6 +267,40 @@ describe("separate model chooser", () => {
     expect(
       state.call.mock.calls.some((x) => /disable|routing|bypass/.test(x[0])),
     ).toBe(false);
+  });
+});
+
+describe("without a thread", () => {
+  it.each([
+    ["navigation panel", {}],
+    ["new-thread panel", { projectId: "project-one" }],
+    ["new-thread panel without a project", { projectId: null }],
+  ])("loads connections before a machine is chosen: %s", async (_name, props) => {
+    render(<ConnectionsPanel {...props} />);
+    await screen.findByRole("button", { name: /^Codex/ });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.call.mock.calls).toEqual([["catalog", {}]]);
+    expect(Object.keys(state.call.mock.calls[0]![1])).toEqual([]);
+  });
+  it("asks for the chosen machine and refreshes the same one", async () => {
+    const two = {
+      ...snapshot(),
+      hosts: [
+        { id: "host-one", name: "Test machine" },
+        { id: "host-two", name: "Second machine" },
+      ],
+    };
+    state.call.mockImplementation(async (_method: string, input: { hostId?: string }) =>
+      ({ ...two, hostId: input.hostId ?? "host-one" }),
+    );
+    render(<ConnectionsPanel />);
+    await screen.findByRole("button", { name: /^Codex/ });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "host-two" } });
+    await waitFor(() => expect(state.call).toHaveBeenLastCalledWith("catalog", { hostId: "host-two" }));
+    await screen.findByRole("button", { name: /^Codex/ });
+    fireEvent.click(screen.getByRole("button", { name: "Обновить подключения" }));
+    await waitFor(() => expect(state.call).toHaveBeenCalledTimes(3));
+    expect(state.call).toHaveBeenLastCalledWith("catalog", { hostId: "host-two" });
   });
 });
 

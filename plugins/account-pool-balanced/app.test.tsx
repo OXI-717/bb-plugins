@@ -138,6 +138,44 @@ function status(
   };
 }
 
+describe("team keys behind a reached pool threshold", () => {
+  const open = async (overrides: Partial<AccountSummary>) => {
+    const row = account({ provider: "codex", status: "exhausted", eligible: false, fiveHourUtilization: 0.99,
+      fiveHourResetAt: Date.now() + 3_600_000, teamKeys: { unaffected: 2, withReserve: 1, limited: 1 }, ...overrides });
+    // The server omits the field, and a reply with an undefined one is refused.
+    if (!row.teamKeys) delete row.teamKeys;
+    const ui = render([row]);
+    fireEvent.click(await ui.findByRole("button", { name: "Открыть person@example.com" }));
+    await ui.findByRole("region", { name: "person@example.com" });
+    return ui;
+  };
+  afterEach(() => { document.documentElement.removeAttribute("lang"); });
+
+  it("says that they keep working, which stop earlier and which are limited", async () => {
+    const note = (await open({})).getByRole("note", { name: "Сработал внутренний порог Pooler" });
+    expect(note.textContent).toContain("Ключи команды (2) продолжают работать, пока запросы принимает провайдер.");
+    expect(note.textContent).toContain("Со своим пределом остатка: 1.");
+    expect(note.textContent).toContain("Порог действует и на ключи команды (1): так решил оператор.");
+  });
+
+  it("says the same in English", async () => {
+    document.documentElement.lang = "en";
+    const note = (await open({ teamKeys: { unaffected: 1, withReserve: 0, limited: 0 } })).getByRole("note", { name: "Pooler's internal threshold is reached" });
+    expect(note.textContent).toContain("Team keys (1) keep working while the provider accepts requests.");
+    expect(note.textContent).not.toMatch(/remaining limit|operator/);
+  });
+
+  it.each<[string, Partial<AccountSummary>]>([
+    ["no threshold is reached", { status: "ready", eligible: true, fiveHourUtilization: 0.2 }],
+    ["the provider limit is spent", { fiveHourUtilization: 1 }],
+    ["the provider asked to wait", { status: "held", heldUntil: Date.now() + 3_600_000 }],
+    ["the account is off", { enabled: false, status: "disabled" }],
+    ["no team key uses the account", { teamKeys: undefined }],
+  ])("stays silent when %s", async (_case, overrides) => {
+    expect((await open(overrides)).queryByRole("note", { name: "Сработал внутренний порог Pooler" })).toBeNull();
+  });
+});
+
 function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
   return {
     pinnedFailover:false,

@@ -2,8 +2,8 @@
 
 ## 0.4.164
 
-- When a conversation cannot leave its pinned exit, Pooler explains why the pinned account is unavailable if the caller has other eligible accounts. Routing settings now let you allow a temporary switch to another exit. The option is off by default and manual choices stay fixed.
-- When the pinned account is unavailable, balanced routing ranks eligible alternatives by quota and load again. A free reserve can take the request when all preferred accounts are busy. See [Account exits](docs/account-egress.md).
+- Pooler's internal thresholds no longer stop team keys. A team key is an external key with a project and chosen accounts, not one for `autopilot`. The thresholds keep room for the work of this BB, so such a key can now use that room too; to hold some back, set a remaining limit for the key. A refusal saved earlier for a key stays in force. The key's own limits, provider refusals and a fully spent window stop it as before. When an account reaches a threshold, its card says how many team keys go on, how many stop earlier at a limit of their own and how many are stopped. After a return to an older version the thresholds apply to these keys again, unless an exception is saved for the key. See [Client account scope](CLIENT-ACCOUNT-SCOPE.md) (#568).
+- Open responses are no longer cut off when VPN Guard could not check a direct machine in time, for example while the BB server stalls for a few seconds. Pooler repeats the check once. If there is still no confirmation, open responses go on for a limited time (30 seconds from the first failed check) and new requests get a temporary refusal. The log names the cause: a late check, a machine that is not connected, or a refusal. Refusals and machines that require VPN work as before. This needs VPN Guard 0.1.46; the two plugins can be updated in any order. See [VPN policy](docs/vpn-policy.md#a-direct-machine-that-guard-could-not-check-in-time) (#569).
 
 ## 0.4.163
 

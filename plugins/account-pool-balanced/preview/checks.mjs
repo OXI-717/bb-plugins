@@ -73,6 +73,16 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'team-keys') {
+    await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const note = claude.getByRole('note', {name: expect});
+    await visible(note);
+    const text = await note.innerText();
+    check(text.includes('Ключи команды (3) продолжают работать') && text.includes('Со своим пределом остатка: 1.') &&
+      text.includes('Порог действует и на ключи команды (1)'), 'the card does not explain the team keys');
+    await note.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'exit-unavailable') {
     await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
     const card = claude.getByRole('region', {name: 'snapshot@example.com'});

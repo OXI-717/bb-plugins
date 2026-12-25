@@ -171,8 +171,7 @@ it("keeps the reserve for a key that may pass the pool's own quota thresholds", 
   const f = await shared();
   const token = await f.client("team", f.first);
   f.quota(f.first, 98);
-  expect((await f.send(token)).code).toBe("POOL_QUOTA_THRESHOLD");
-  await f.passThresholds();
+  expect((await f.send(f.owner)).code).toBe("POOL_QUOTA_THRESHOLD");
   expect((await f.send(token)).status).toBe(200);
   await f.limit({ minAccountRemaining5hPercent: 5 });
   expect(await f.send(token)).toMatchObject(reserve);
@@ -384,7 +383,7 @@ it("removes the key with everything that belonged to it", async () => {
   const f = await shared();
   const token = await f.client("team", f.first);
   await f.limit({ maxRequestsPer5h: 1 });
-  await f.passThresholds();
+  await f.decide(true);
   expect((await f.send(token)).status).toBe(200);
   expect((await fs.readdir(f.clientFiles)).map(name => name.split("-")[0]).sort()).toEqual(["hub", "limits", "quota"]);
   await f.clients.revoke("team");

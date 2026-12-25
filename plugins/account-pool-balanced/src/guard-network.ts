@@ -13,12 +13,19 @@ export const hostGuardDecisionSchema=z.object({
   schema:z.literal('bb-vpn-guard/network-decision/2'),hostId:z.string().min(1),allowed:z.boolean(),
   reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required','direct']),
 }).strict().refine(v=>v.allowed===['outside_scope','observe','connected','direct'].includes(v.reason));
+const identityV5={schema:z.literal('bb-vpn-guard/network-decision/5'),hostId:z.string().min(1)};
+/** V2 plus `temporary`: a direct machine whose check got no answer, or that is not connected. */
+export const guardDecisionV5Schema=z.union([
+  z.strictObject({...identityV5,allowed:z.literal(true),temporary:z.literal(false),reason:z.enum(['outside_scope','observe','connected','direct'])}),
+  z.strictObject({...identityV5,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
+  z.strictObject({...identityV5,allowed:z.literal(false),temporary:z.literal(true),reason:z.enum(['timeout','check_failed','host_unavailable'])}),
+]);
 export function bindGuardNetworkDecision(value:unknown,hostId:string) {
-  const result=hostGuardDecisionSchema.parse(value);
+  const result=z.union([hostGuardDecisionSchema,guardDecisionV5Schema]).parse(value);
   if(result.hostId!==hostId)throw Error('Guard decision does not match server host');
   return result;
 }
-const anyGuardDecisionSchema=z.union([guardDecisionSchema,hostGuardDecisionSchema]);
+const anyGuardDecisionSchema=z.union([guardDecisionSchema,hostGuardDecisionSchema,guardDecisionV5Schema]);
 export const guardStageSchema=z.enum(['permission','server-host','guard-rpc','server-host-recheck','validate-host']);
 export type GuardStage=z.infer<typeof guardStageSchema>;
 /** Diagnostics a read may attach. Never consulted for admission. */
@@ -29,7 +36,7 @@ export interface GuardDiagnostic {
   /** `superseded`: another check of the provider settled this one's callers. */
   outcome:'allowed'|'direct'|'blocked'|'timeout'|'invalid_decision'|'rpc_failed'|'superseded';
   durationMs:number;deadlineMs:number;deadlineOverrunMs:number;stageMs:Partial<Record<GuardStage,number>>;
-  reason?:NonNullable<GuardRequiredError['nativeDenial']>['reason']|z.infer<typeof hostGuardDecisionSchema>['reason'];
+  reason?:NonNullable<GuardRequiredError['nativeDenial']>['reason']|z.infer<typeof hostGuardDecisionSchema>['reason']|z.infer<typeof guardDecisionV5Schema>['reason'];
   guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler';
 }
 export type GuardRead=(provider:PoolProvider,signal:AbortSignal,trace:GuardReadTrace)=>Promise<unknown>;
@@ -46,7 +53,7 @@ export const GUARD_MIN_CHECK_MS=500;
 /** Polls refused together are answered this far apart, within their own time, so their retries are too. */
 export const GUARD_REFUSAL_STEP_MS=25;
 export const GUARD_REFUSAL_SPREAD_MS=500;
-// Budget is per fresh read. A timeout permits one more read, never an upstream replay.
+// Budget is per fresh read. A check without an answer permits one more read, never an upstream replay.
 export const GUARD_CHECK_TIMEOUT_MS=4000;
 // No answer came. Any other refusal is an answer about the network or the machine.
 const unanswered=new Set<string|undefined>(['timeout','cancelled','rpc_failed','host_rpc_failed','pool_policy_unavailable']);
@@ -64,6 +71,8 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
   type Flight={checkId:string;result:Promise<void|'direct'>;deadline:number;startedAt:number;progress:Progress;native?:NativeFlight;
     supersede:(settle:()=>void)=>void;reject:(error:unknown)=>void;resolve:(value:void|'direct')=>void};
   const hostLost=new WeakSet<GuardRequiredError>();
+  /** Guard answered, but its own look at the machine failed. */
+  const unchecked=new WeakSet<GuardRequiredError>();
   // Shared checks still running, oldest first.
   const running=new Map<PoolProvider,Flight[]>();
   let nextRefusalAt=-Infinity;
@@ -119,6 +128,12 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
         const parsed=anyGuardDecisionSchema.safeParse(value);
         if(!parsed.success)throw new GuardRequiredError(provider,true,'invalid_decision',mode?{checkId,reason:'invalid_decision'}:undefined);
         reason=parsed.data.reason;
+        if('temporary' in parsed.data&&parsed.data.temporary){
+          const failure=new GuardRequiredError(provider,true,reason==='timeout'?'timeout':'rpc_failed');
+          if(reason==='host_unavailable')hostLost.add(failure);
+          if(reason==='check_failed')unchecked.add(failure);
+          throw failure;
+        }
         if(!parsed.data.allowed)throw new GuardRequiredError(provider);
         checkDeadline();
         outcome=parsed.data.reason==='direct'?'direct':'allowed';
@@ -141,7 +156,7 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
     };
     try{return await checkOnce(1);}
     catch(error){
-      if(mode||!(error instanceof GuardRequiredError)||error.failureReason!=='timeout')throw error;
+      if(mode||!(error instanceof GuardRequiredError)||error.failureReason!=='timeout'&&!unchecked.has(error))throw error;
       return checkOnce(2);
     }
   };

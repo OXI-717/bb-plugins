@@ -139,6 +139,9 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "upgrade",
 ]);
 
+/** Providers whose accounts can have an assigned exit, which an account-scoped client requires. */
+const scopedProvider = (provider: PoolProvider): boolean => provider === "codex" || provider === "claude";
+
 interface HubOptions {
   maintenance?: PoolMaintenance;
   codexResetSignals?: CodexResetSignals;
@@ -162,7 +165,7 @@ interface HubOptions {
   maxAffinityBindings: number;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
-  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "clientPolicy">>;
+  hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "teamKeyThresholds" | "clientPolicy">>;
   /** Counts the requests of issued clients. Without it a client that has limits is refused. */
   clientUsage?: Pick<ClientUsage, "admit">;
   onClientLimit?: (event: ClientLimitEvent) => void;
@@ -992,6 +995,14 @@ export class AccountPoolHub {
       for (const entry of gateMembership(members, now, drainMs, workWeek))
         eligibleIds.add(entry.account.id);
     }
+    const keys = this.options.hubTokens.teamKeyThresholds?.() ?? [];
+    const teamKeys = (account: Account) => {
+      const mine = scopedProvider(account.provider)
+        ? keys.filter(key => key.accountIds.includes(account.id) && projectTier(account, key.projectId) !== null) : [];
+      const unaffected = mine.filter(key => !key.limited);
+      return mine.length === 0 ? undefined
+        : { unaffected: unaffected.length, withReserve: unaffected.filter(key => key.ownReserve).length, limited: mine.length - unaffected.length };
+    };
     const activeFor = (provider: PoolProvider) => this.activeAccounts.get(provider)?.accountId ??
       [...this.activeAccounts].filter(([key]) => key.startsWith(`${provider}:`)).at(-1)?.[1].accountId ?? null;
     return {
@@ -1029,6 +1040,7 @@ export class AccountPoolHub {
         const limit = capLimit(member, quota, now, workWeek);
         const weekly = observedWeek(quotaFields, now);
         const ceiling = budget?.ceiling ?? Math.min(limits.weekly, limit ?? 1);
+        const team = teamKeys(account);
         return {
           ...account,
           lastUsedHostName: null,
@@ -1056,6 +1068,7 @@ export class AccountPoolHub {
           capReached:
             limit !== null && (weeklyUtilization(quota, now, member) ?? 0) >= limit,
           status: accountStatus(account, quota, limits, now),
+          ...(team ? { teamKeys: team } : {}),
         };
       }),
     };
@@ -1162,7 +1175,9 @@ export class AccountPoolHub {
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
-    const quotaException = () => adapter.provider === "codex" && accountScope !== undefined &&
+    // An exception granted to a purpose-bound client stays limited to Codex.
+    const quotaException = () => accountScope !== undefined &&
+      (adapter.provider === "codex" || (purpose === undefined && scopedProvider(adapter.provider))) &&
       this.options.hubTokens.allowsQuotaException?.(credential ?? null, accountScope) === true;
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
     const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
@@ -1420,7 +1435,7 @@ export class AccountPoolHub {
             const current=this.eligibleEntries(adapter.provider,projectId,
               accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id))
-              throw new ClientPolicyDenied(accountScope ? accounts.find(a => a.id === selected.account.id && a.provider === "codex") : undefined);
+              throw new ClientPolicyDenied(accountScope ? accounts.find(a => a.id === selected.account.id && scopedProvider(a.provider)) : undefined);
             if(this.options.now()>=admissionDeadline)throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
             return {response:send()};
           });
@@ -2796,7 +2811,7 @@ export class AccountPoolHub {
               const reserved = withheld.get(account.id);
               if (reserved) throw new ClientReserveDenied(reserved);
               if (!current.some(entry => entry.account.id === account.id))
-                throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && a.provider === "codex") : undefined);
+                throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && scopedProvider(a.provider)) : undefined);
               admission.assertModelRule?.(accounts);
               // Metadata serialization can outlast admission: never start new work after its deadline.
               if (this.options.now() >= deadline) throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
