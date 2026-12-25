@@ -108,6 +108,7 @@ import { SplitPaneMiniMap } from "@/components/ui/split-pane-mini-map";
 import { useSidebarRowHealth } from "./threadHealth.js";
 import { MachineMark } from "./MachineMark.js";
 import { useThreadRole } from "../roles/RolesSync.js";
+import { useCopy } from "../copy.js";
 import { makeContinueAction } from "./continueThreadAction.js";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions.js";
 import { toThreadActionTarget } from "./threadActionTarget.js";
@@ -473,6 +474,7 @@ function ThreadRowComponent({
     thread.projectId,
     thread.id,
   );
+  const t = useCopy();
   const ownReason = health.get(thread.id) ?? null;
   const descendantReason = childIds.some((id) => health.get(id) === "error")
     ? "error"
@@ -481,7 +483,7 @@ function ThreadRowComponent({
       : null;
   const pluginId = experimental_usePluginId();
   const actionTarget = toThreadActionTarget(thread);
-  const continueAction = makeContinueAction(sdk, actionTarget, ownReason);
+  const continueAction = makeContinueAction(sdk, actionTarget, ownReason, t);
   const continueEntry = continueAction && {
     key: pluginId + "/continue",
     pluginId,

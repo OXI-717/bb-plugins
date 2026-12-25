@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {readFileSync,readdirSync} from 'node:fs';
-import {cleanup,fireEvent,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {loadPluginApp,renderSlot} from '@get-bb/plugin-sdk/testing/app';
 import {guardFixture} from './ui-fixture.js';
@@ -11,7 +11,7 @@ const app=await loadPluginApp(()=>import('./app.js'));
 // The panel follows the browser language; most expectations below are Russian.
 const browserLanguage=(language:string)=>vi.spyOn(navigator,'language','get').mockReturnValue(language);
 beforeEach(()=>{browserLanguage('ru-RU');});
-afterEach(()=>{cleanup();vi.restoreAllMocks();localStorage.clear();});
+afterEach(()=>{cleanup();vi.restoreAllMocks();localStorage.clear();Reflect.deleteProperty(window,'oxiUnsavedUiLanguage');});
 
 describe('interface language',()=>{
  const open=()=>renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>guardFixture()}});
@@ -58,6 +58,16 @@ describe('interface language',()=>{
  it('ignores an unknown saved value',async()=>{
   localStorage.setItem('oxi-ui-language','de');
   const slot=open();await slot.findAllByText('Demo machine');
+  expect(shown(slot)).toEqual(russian);
+ });
+
+ it('follows a choice made in another plugin or tab without a reload',async()=>{
+  const slot=open();await slot.findAllByText('Demo machine');
+  localStorage.setItem('oxi-ui-language','en');
+  act(()=>{window.dispatchEvent(new Event('oxi-ui-language'));});
+  expect(shown(slot)).toEqual(english);
+  localStorage.setItem('oxi-ui-language','ru');
+  act(()=>{window.dispatchEvent(new StorageEvent('storage',{key:'oxi-ui-language'}));});
   expect(shown(slot)).toEqual(russian);
  });
 

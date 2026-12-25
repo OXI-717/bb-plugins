@@ -10,10 +10,8 @@ import {
   CONDUCTOR_GLYPH_PATH,
   ORCHESTRATOR_GLYPH_PATH,
 } from "../roles/glyphs.js";
-import {
-  THREAD_ROLE_LABELS,
-  type ThreadRole,
-} from "../../shared/thread-roles.js";
+import { useCopy } from "../copy.js";
+import type { ThreadRole } from "../../shared/thread-roles.js";
 import type { ThreadHealthReason } from "./threadHealth.js";
 
 const roleSchema = z.object({
@@ -118,11 +116,6 @@ const defaultIcons = {
   primary: "server",
   other: "cloud",
 } as const;
-const kinds = {
-  local: "Локальный компьютер",
-  primary: "Основной сервер",
-  other: "Другая машина",
-};
 const paths = {
   laptop: "M5 4h14v11H5z M5 15l-3 4h20l-3-4",
   server: "M4 3h16v18H4z M4 9h16M4 15h16M7 6h1m-1 6h1m-1 6h1",
@@ -152,6 +145,7 @@ export function MachineMark({
   /** Accent the mark in the role colour; a failure keeps its red so it is never masked. */
   role?: ThreadRole;
 }) {
+  const t = useCopy();
   const sdk = useSdk();
   let store = stores.get(sdk);
   if (!store) {
@@ -173,7 +167,7 @@ export function MachineMark({
       : undefined;
     const kind = role?.kind ?? "other";
     icon = role?.icon ?? defaultIcons[kind];
-    machineLabel = `${kinds[kind]} · ${host.name}`;
+    machineLabel = `${t.machines.kinds[kind]} · ${host.name}`;
     if (!reason) color = "var(--muted-foreground)";
   }
   const hasRole = role !== "none";
@@ -184,12 +178,11 @@ export function MachineMark({
     color = undefined;
   }
   if (!icon) return null;
-  const labels = { error: "Ошибка", "manual-stop": "Остановлена вручную" };
   const label = [
-    hasRole && THREAD_ROLE_LABELS[role],
+    hasRole && t.roles.names[role],
     machineLabel,
-    ownReason && labels[ownReason],
-    descendantReason && "Есть упавшие или остановленные дочерние сессии",
+    ownReason && t.health[ownReason],
+    descendantReason && t.health.children,
   ]
     .filter(Boolean)
     .join(" · ");

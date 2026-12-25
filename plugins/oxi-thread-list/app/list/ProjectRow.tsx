@@ -34,6 +34,7 @@ import {
 } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { projectMachineGroupingAtom, projectMachineOverridesAtom, collapsedProjectMachinesAtom } from "../preferences/atoms.js";
+import { useCopy } from "../copy.js";
 import { groupProjectRootsByMachine, projectMachineGroupingEnabled } from "../model/project-machine-groups.js";
 import { DndContext, DragOverlay, useDroppable } from "@dnd-kit/core";
 import { useComposedRefs } from "@radix-ui/react-compose-refs";
@@ -2151,6 +2152,7 @@ export function ProjectMachineTree(props: ProjectThreadTreeProps & { projectId: 
   const overrides = useAtomValue(projectMachineOverridesAtom);
   const groupEnvironments = useAtomValue(sidebarGroupThreadsByEnvironmentAtom);
   const [collapsed, setCollapsed] = useAtom(collapsedProjectMachinesAtom);
+  const t = useCopy().machines;
   const enabled = projectMachineGroupingEnabled(props.projectId, globalGrouping, overrides);
   const items = useMemo(() => props.rootItems ?? buildProjectThreadGroups(
     props.threadListState.status === "ready" ? props.threadListState.threads : EMPTY_PROJECT_THREADS,
@@ -2163,15 +2165,16 @@ export function ProjectMachineTree(props: ProjectThreadTreeProps & { projectId: 
   }
   return <>{groups.map((group) => {
     const isCollapsed = collapsed.includes(group.key);
+    const label = group.label ?? (group.hostId === null ? t.none : t.unknown);
     return <div key={group.key} data-project-machine-group={group.key}>
       <button type="button" aria-expanded={!isCollapsed}
-        aria-label={`${isCollapsed ? "Развернуть" : "Свернуть"} машину ${group.label}`}
+        aria-label={isCollapsed ? t.expand(label) : t.collapse(label)}
         className="flex min-h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-xs text-muted-foreground hover:bg-hover"
         onClick={() => setCollapsed((current) => current.includes(group.key)
           ? current.filter((key) => key !== group.key) : [...current, group.key])}>
         <Icon name={isCollapsed ? "ChevronRight" : "ChevronDown"} className="size-3 shrink-0" />
         <Icon name="Laptop" className="size-3 shrink-0" />
-        <span className="truncate" title={group.label}>{group.label}</span>
+        <span className="truncate" title={label}>{label}</span>
       </button>
       {!isCollapsed && <ProjectThreadTree {...props} rootItems={group.items} />}
     </div>;
