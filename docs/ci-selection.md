@@ -62,6 +62,13 @@ doc links once per workflow. Secrets scans all fetched history. The separate `Pl
 workflow runs Linux tests on PRs touching its script, tests or workflow, and on
 manual request.
 
+[`check-star-policy.mjs`](../scripts/check-star-policy.mjs) runs in the same
+hygiene job and again after each plugin build. It fails if code, a bundle, a
+script or a workflow stars a repository, and if text for agents or CLI output
+asks for a star. The app of a plugin may show the request as one plain link to
+this repository, a store card may contain it once and have 3800 characters. A
+plugin without a link passes.
+
 ## Browser checks
 
 `ui-smoke` selects only registered previews whose UI, frontend, preview,

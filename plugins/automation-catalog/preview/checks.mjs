@@ -1,8 +1,34 @@
 const SETTINGS = "/settings/plugins/automation-catalog";
+const REPOSITORY = "https://github.com/OXI-717/bb-plugins";
 const visible = locator => locator.waitFor({ state: "visible" });
+
+// One quiet repository link beside the title, on one line and apart from the actions.
+async function repositoryLink(page, main, check) {
+  const link = main.getByRole("link", { name: "★ Поставить звезду на GitHub", exact: true });
+  check(await link.count() === 1, "expected one repository link");
+  if (await link.count() !== 1) return;
+  check(await link.evaluate((el, href) => el.getAttribute("href") === href && el.target === "_blank" &&
+    el.rel === "noopener noreferrer", REPOSITORY), "wrong repository link");
+  check(await link.evaluate(el => el.getClientRects().length === 1 && getComputedStyle(el).fontSize === "12px"),
+    "repository link is split or restyled");
+  await link.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  check(await link.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).boxShadow !== "none"),
+    "repository link has no visible focus");
+  await link.blur();
+  const create = main.getByRole("button", { name: "Создать автоматизацию", exact: true });
+  check(await create.isVisible() && await create.isEnabled(), "actions are not available");
+}
 
 export async function checks(page, { name, expect }, check) {
   const main = page.getByRole("main");
+  await repositoryLink(page, main, check);
+  if (["loading", "error", "empty"].includes(name)) {
+    await visible(main.getByText(expect));
+    await repositoryLink(page, main, check);
+    return;
+  }
   const link = main.getByRole("link", { name: "Открыть настройки плагина", exact: true });
   const triage = main.getByRole("button", { name: "Разобрать проблемы (1)", exact: true });
   await visible(triage);

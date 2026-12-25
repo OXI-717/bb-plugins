@@ -31,9 +31,11 @@ const reasoning = z.enum([
 export function ConnectionsPanel({
   threadId,
   projectId,
+  showRepositoryLink = false,
 }: {
   threadId?: string;
   projectId?: string | null;
+  showRepositoryLink?: boolean;
 }) {
   const rpc = useRpc<typeof contract>();
   const navigate = useBbNavigate();
@@ -403,6 +405,16 @@ export function ConnectionsPanel({
           {notice}
         </p>
       ) : null}
+      {showRepositoryLink ? (
+        <a
+          className="mc-repository"
+          href="https://github.com/OXI-717/bb-plugins"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          ★ Поставить звезду на GitHub
+        </a>
+      ) : null}
     </section>
   );
 }
@@ -450,6 +462,6 @@ export default definePluginApp((app) => {
     path: "models",
     title: "OXI Model Connections",
     icon: "Layers",
-    component: () => <ConnectionsPanel />,
+    component: () => <ConnectionsPanel showRepositoryLink />,
   });
 });

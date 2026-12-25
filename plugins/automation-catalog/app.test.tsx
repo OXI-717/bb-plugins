@@ -418,3 +418,54 @@ describe("retained one-off observations", () => {
     expect(slot.queryByRole("button", { name: retained.name })).toBeNull();
   });
 });
+
+describe("repository link", () => {
+  const name = "★ Поставить звезду на GitHub";
+  const base = {
+    catalog_parent_status: () => ({ status: "ok" }),
+    catalog_display_names: () => ({ hosts: [], projects: [] }),
+    catalog_compose_context: () => ({ parentThreadId: "thread_catalog", parentTitle: "Automation discussions", projectId: "project_catalog" }),
+    catalog_list: () => ({ tasks: [task], sources: [source] }),
+  };
+  async function open(rpc: Record<string, unknown> = {}, subPath = "") {
+    const app = await loadPluginApp(() => import("./app"));
+    return renderSlot(app.navPanels[0]!, { subPath }, { rpc: { ...base, ...rpc } as typeof base });
+  }
+
+  it.each([
+    ["regular", {}, "Daily report"],
+    ["loading", { catalog_list: () => new Promise(() => {}) }, "Загрузка автоматизаций…"],
+    ["error", { catalog_list: () => { throw new Error("offline"); } }, /Не удалось обновить каталог/],
+    ["empty", { catalog_list: () => ({ tasks: [], sources: [] }) }, /Нет подключённых автоматизаций/],
+  ] as const)("shows one plain link beside the title: %s", async (_state, rpc, text) => {
+    const slot = await open(rpc);
+    await slot.findByText(text);
+    const links = slot.getAllByRole("link", { name });
+    expect(links).toHaveLength(1);
+    const link = links[0]!;
+    expect(link.getAttribute("href")).toBe("https://github.com/OXI-717/bb-plugins");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.parentElement!.querySelector("h1")?.textContent).toBe("Автоматизации");
+    expect(link.parentElement!.querySelector("button")).toBeNull();
+  });
+
+  it("stays out of the audit log, task card and creation form", async () => {
+    const audits = await open({ catalog_audit_list: () => ({ records: [], total: 0 }) }, "audits");
+    await audits.findByRole("heading", { name: /Журнал/ });
+    expect(audits.queryByRole("link", { name })).toBeNull();
+    cleanup();
+
+    const card = await open({ catalog_detail: () => ({ task, source, runs: [task.lastRun], total: 1 }) }, "ext_daily");
+    await card.findByRole("heading", { name: "Daily report" });
+    expect(card.queryByRole("link", { name })).toBeNull();
+    cleanup();
+
+    const list = await open();
+    await list.findByText("Daily report");
+    fireEvent.click(list.getByRole("button", { name: "Создать автоматизацию" }));
+    fireEvent.click(list.getByRole("button", { name: /Автоматизация BB/ }));
+    await waitFor(() => expect(list.queryByRole("heading", { name: "Автоматизации" })).toBeNull());
+    expect(list.queryByRole("link", { name })).toBeNull();
+  });
+});

@@ -64,9 +64,9 @@ it('names a secret that breaks after the route was prepared for the browser prox
   await f.egress.acquire(account);
   const file=await f.secretFile();
   await fs.writeFile(file,JSON.stringify({url:'http://test-user:private-value@other.proxy.example:8080/'}));
-  expect((await failure(()=>f.egress.browserProxy(account))).diagnostic).toMatchObject({reason:'secret_mismatch',phase:'proxy_secret'});
+  expect((await failure(()=>f.egress.browserExit(account))).diagnostic).toMatchObject({reason:'secret_mismatch',phase:'proxy_secret'});
   await fs.unlink(file);
-  expect((await failure(()=>f.egress.browserProxy(account))).diagnostic).toMatchObject({reason:'secret_unreadable',errorCode:'ENOENT'});
+  expect((await failure(()=>f.egress.browserExit(account))).diagnostic).toMatchObject({reason:'secret_unreadable',errorCode:'ENOENT'});
 });
 
 it('names host, destination and binding refusals',async()=>{
