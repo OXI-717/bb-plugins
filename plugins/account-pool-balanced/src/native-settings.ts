@@ -32,9 +32,10 @@ export const nativeThresholds=(rule?:WeeklyRule):PoolThresholdConfig=>({switchTh
 export function nativeWeeklyBudget(settings:NativeSettings,cap:ProgressiveCap|null,rule:WeeklyRule|undefined):Account['weeklyBudget']{
   return settings.weeklyBudget??(rule&&!cap?{rule,override:null}:undefined);
 }
-/** Hours before the weekly reset when a reserve account joins the primary ones. The pool-wide
- * number does not apply: until now a reserve was taken only when no primary account could work. */
-export const nativeDrainHours=(policy:AccountPolicy|undefined)=>policy?.enabled&&policy.reserveDrainHours!==null?reserveHours({policy},0):null;
+/** What the pool settings say to Antigravity accounts. */
+export interface NativePoolRules {weeklyRule?:WeeklyRule;reserveDrainHours:number}
+/** Until the server gives its settings no reserve joins the primary accounts. */
+export const NO_POOL_RULES:NativePoolRules={reserveDrainHours:0};
 
 /** The busiest group of each window, in the record other providers keep their quota in. */
 export function nativeAccountQuota(accountId:string,windows:NativeQuotaWindows):AccountQuota{
@@ -46,8 +47,8 @@ export function nativeAccountQuota(accountId:string,windows:NativeQuotaWindows):
 
 type Row=NativeAccounts['accounts'][number];
 /** One account as every other provider describes it. */
-export function nativeSummary({row,settings,usage,rule,proxy,now,week}:{row:Row;settings:NativeSettings;usage:NativeUsage|undefined;
-  rule:WeeklyRule|undefined;proxy:boolean;now:number;week:WorkWeek}):NativeAccountSummary{
+export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;settings:NativeSettings;usage:NativeUsage|undefined;
+  pool:NativePoolRules;proxy:boolean;now:number;week:WorkWeek}):NativeAccountSummary{
   const {accountId}=row,cap=row.cap??null,role=row.role??'primary',state=row.admission?.state;
   const enabled=row.executors.some(executor=>executor.enabled),machines=enabled?row.executors.filter(executor=>executor.enabled):row.executors;
   const quota=nativeAccountQuota(accountId,row.quotaWindows??{fiveHour:null,weekly:null});
@@ -59,15 +60,15 @@ export function nativeSummary({row,settings,usage,rule,proxy,now,week}:{row:Row;
     lastUsedAt:usage?.at??null,lastUsedHostId:usage?.hostId??null,role,cap,projects:accountProjectsSchema.parse(row.projects),
     ...(settings.policy?{policy:settings.policy}:{}),...(settings.weeklyBudget?{weeklyBudget:settings.weeklyBudget}:{}),
     drainOnce:settings.drain!==undefined,...(settings.drain?.allProjects?{drainAllProjects:true}:{})};
-  const drainHours=nativeDrainHours(settings.policy);
-  // A reserve account has no cap until the owner sets one, unlike those of other providers.
-  const standing=capStanding({...account,role:cap?role:'primary'},quota,nativeThresholds(cap?undefined:rule),(drainHours??0)*3_600_000,now,week);
+  const drainHours=reserveHours(settings,pool.reserveDrainHours);
+  const budget=nativeWeeklyBudget(settings,cap,pool.weeklyRule);
+  const standing=capStanding(account,quota,nativeThresholds(cap?undefined:pool.weeklyRule),drainHours*3_600_000,now,week);
+  const capReached=state==='reserve-only'&&!budget&&(cap!==null||standing.capReached);
   const running=row.leases?.filter(lease=>lease.phase==='active'&&lease.kind!=='catalog').length??row.active;
   return {...account,...quotaFields,...standing,
-    drainOpensAt:drainHours===null?null:standing.drainOpensAt,drainHours,
-    capReached:state==='reserve-only'&&cap!==null&&!settings.weeklyBudget,
+    drainHours,capReached,
     lastUsedHostName:null,successfulRequests:null,resetCredits:null,inFlight:running,queuedRequests:row.queued,concurrencyLimit:row.maxConcurrentSessions??1,
-    status:!enabled?'disabled':state==='exhausted'||(state==='reserve-only'&&(cap===null||settings.weeklyBudget!==undefined))?'exhausted':'ready',
+    status:!enabled?'disabled':state==='exhausted'||(state==='reserve-only'&&!capReached)?'exhausted':'ready',
     eligible:enabled&&(state==='open'||state==='quota-unknown')&&row.uncertain===0&&
       !row.leases?.some(lease=>lease.phase==='queued'&&lease.waitReason==='guard-unavailable'),
     unavailable:['requests','modelRules',...(proxy?[]:['proxy' as const])]};

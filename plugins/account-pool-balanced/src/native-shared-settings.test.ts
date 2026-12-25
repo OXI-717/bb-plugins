@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {describe,expect,it} from 'vitest';
 import {nativeAccountsSchema,nativeThreadAccountSchema} from './native-accounts.js';
 import {NativeSessions,nativeHttp,type NativeCaller} from './native-sessions.js';
+import type {NativePoolRules} from './native-settings.js';
 import type {NativeQuotaView} from './native-quota-wire.js';
 import {RELEASED_STATE} from './native-released-state-fixture.js';
 import type {AccountPolicy,AccountSummary,WeeklyRule} from './contracts.js';
@@ -23,12 +24,12 @@ function keyed(entries:Record<string,unknown>={}){
 }
 type Reply={status:number;leaseId?:string;state?:string;error?:string;opensAt:string|null};
 async function fixture({names=['one'],kv=keyed(),capacity=4,configure=true}={}){
-  let now=START,rule:WeeklyRule|undefined;
+  let now=START,pool:NativePoolRules={reserveDrainHours:0};
   const readings=new Map<string,NativeQuotaView|undefined>();
   const start=async()=>{
     const next=new NativeSessions(kv,()=>now);
     await next.initialize();
-    next.setQuotaSource(accountId=>readings.get(accountId),undefined,()=>rule);
+    next.setQuotaSource(accountId=>readings.get(accountId),undefined,()=>pool);
     return next;
   };
   let sessions=await start();
@@ -46,7 +47,7 @@ async function fixture({names=['one'],kv=keyed(),capacity=4,configure=true}={}){
   };
   return {kv,readings,send,get sessions(){return sessions;},at:(value:number)=>{now=value;},
     use:(name:string,short:number,week?:number,weekEnds?:number)=>{readings.set(id(name),quota(now,short,week,weekEnds));},
-    common:(value:WeeklyRule|undefined)=>{rule=value;},
+    common:(weeklyRule:WeeklyRule|undefined,reserveDrainHours=0)=>{pool={weeklyRule,reserveDrainHours};},
     restart:async()=>{await sessions.close();sessions=await start();},
     summary:async(name='one')=>nativeAccountsSchema.parse(await sessions.accounts()).accounts.find(a=>a.accountId===id(name))!.summary!,
     account:async(name='one')=>(await sessions.accounts()).accounts.find(a=>a.accountId===id(name))!,
@@ -287,6 +288,111 @@ describe('a reserve account',()=>{
   });
 });
 
+describe('a reserve account without a cap of its own',()=>{
+  // 80 of 168 hours are left at START, so the pool cap that grows from 15 % to 98 % allows 58.5 %.
+  const allowed=.98-.83*80/168;
+  async function pair(){
+    const target=await fixture({names:['one','two']});
+    await target.sessions.setRole('account-one','primary');
+    await target.sessions.setRole('account-two','reserve');
+    // Another switch has to send the chats to the reserve.
+    await target.sessions.setEnabled('account-one',false);
+    return target;
+  }
+  it('has the growing weekly cap of the pool, and the refusal names the time when it is enough again',async()=>{
+    const target=await pair();
+    target.use('two',90,58);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',status:200});
+    target.use('two',10,59);
+    const refused=await target.launch('thread-2'),opens=START+(80-168*(.98-.59)/.83)*HOUR;
+    expect(refused).toMatchObject({status:409,error:'native-quota-reserved'});
+    expect(Math.abs(Date.parse(refused.opensAt!)-opens)).toBeLessThan(2_000);
+    const summary=await target.summary('two');
+    expect(summary).toMatchObject({cap:null,capReached:true,status:'ready',eligible:false});
+    expect(summary.capLimit).toBeCloseTo(allowed,6);
+    expect((await target.account('two')).quotaWindows).toMatchObject({fiveHour:{limit:null},weekly:{limit:summary.capLimit}});
+    target.at(opens+2_000);target.use('two',0,59);
+    expect(await target.launch('thread-3')).toMatchObject({status:200});
+  });
+
+  it('gives way to the cap, the weekly rule and the use until exhaustion that the owner sets',async()=>{
+    const target=await pair();
+    target.use('two',10,80);
+    expect((await target.account('two')).admission).toMatchObject({state:'reserve-only'});
+    await target.sessions.setCap('account-two',{early:.9,late:.9});
+    expect((await target.account('two')).admission).toMatchObject({state:'open'});
+    target.use('two',0,1);
+    await target.sessions.setCap('account-two',{early:0,late:0});
+    expect((await target.account('two')).admission).toMatchObject({state:'reserve-only',opensAt:null});
+    await target.sessions.setCap('account-two',null);
+    target.use('two',10,80);
+    await target.sessions.setWeeklyBudget(rule(fixed(85),null,'two'));
+    expect((await target.account('two')).admission).toMatchObject({state:'open'});
+    await target.sessions.setWeeklyBudget(rule(null,(await target.summary('two')).weeklyBudget,'two'));
+    target.common(fixed(85));
+    expect((await target.account('two')).admission).toMatchObject({state:'open'});
+    target.common(undefined);
+    await target.sessions.setDrainOnce('account-two',true);
+    expect((await target.account('two')).admission).toMatchObject({state:'open'});
+  });
+
+  it('lets priority threads use what it keeps',async()=>{
+    const target=await pair();
+    const {revision}=(await target.sessions.priorityReserve('account-two'))!;
+    await target.sessions.updatePriorityReserve({accountId:'account-two',expectedRevision:revision,reservedSlots:1,priorityThreadIds:['thread-priority']},'bb-client');
+    target.use('two',10,90);
+    expect(await target.launch('thread-priority')).toMatchObject({executorId:'executor-two',status:200});
+    expect(await target.launch('thread-1')).toMatchObject({status:409,error:'native-quota-reserved'});
+  });
+
+  it('goes on with the chats that have begun on it, unless a limit of the owner stops them',async()=>{
+    const target=await pair();
+    const first=await target.launch('thread-1');
+    target.use('two',10,90);
+    expect(await target.poll('thread-1',first.leaseId!)).toMatchObject({status:200,state:'active'});
+    await target.release('thread-1',first.leaseId!);
+    // Its history is here: no other account could go on with it.
+    await target.restart();
+    const again=await target.launch('thread-1');
+    expect(again).toMatchObject({executorId:'executor-two',status:200,state:'active'});
+    expect(await target.launch('thread-2')).toMatchObject({status:409});
+    await target.release('thread-1',again.leaseId!);
+    await target.sessions.setCap('account-two',{early:.5,late:.5});
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',status:409,error:'native-quota-reserved'});
+  });
+
+  it('is one where the project says so, as for other providers',async()=>{
+    const target=await fixture();
+    await target.sessions.setAccountProjects('account-one',{onlySelected:false,rules:[{projectId:'project-two',role:'reserve'}]});
+    target.use('one',10,80);
+    expect(await target.launch('thread-1')).toMatchObject({status:200});
+    expect(await target.launch('thread-2','project-two')).toMatchObject({status:409});
+    await target.sessions.setRole('account-one','reserve');
+    await target.sessions.setAccountProjects('account-one',{onlySelected:false,rules:[{projectId:'project-two',role:'primary'}]});
+    expect(await target.launch('thread-3')).toMatchObject({status:409});
+    expect(await target.launch('thread-4','project-two')).toMatchObject({status:200});
+  });
+
+  it('joins the primary accounts in the hours of the pool settings, or in its own',async()=>{
+    const target=await fixture({names:['one','two']});
+    await target.sessions.setRole('account-one','primary');await target.sessions.setPriority('account-one',5);
+    await target.sessions.setRole('account-two','reserve');await target.sessions.setPriority('account-two',1);
+    target.common(undefined,24);
+    const joins=START+(80-24)*HOUR,measure=()=>{target.use('one',0,10);target.use('two',0,10);};
+    expect(await target.summary('two')).toMatchObject({drainHours:24,drainOpensAt:joins});
+    target.at(joins-1);measure();
+    expect(await target.choice('thread-1')).toBe('executor-one');
+    target.at(joins);measure();
+    expect(await target.choice('thread-2')).toBe('executor-two');
+    await target.sessions.setPolicy('account-two',{...LIMITS,reserveDrainHours:12});
+    expect(await target.choice('thread-3')).toBe('executor-one');
+    await target.sessions.setPolicy('account-two',LIMITS);
+    // A personal reserve that the owner closed stays closed in these hours as well.
+    await target.sessions.setCap('account-two',{early:0,late:0});
+    expect(await target.choice('thread-4')).toBe('executor-one');
+  });
+});
+
 describe('changes by the owner',()=>{
   it('reach the next start and stop nothing that runs',async()=>{
     const target=await fixture({names:['one','two']});
@@ -300,6 +406,13 @@ describe('changes by the owner',()=>{
     // The begun chat belongs to its account: it is refused there, not moved.
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',status:403});
     expect(await target.summary()).toMatchObject({enabled:false,status:'disabled',autopilotAllowed:false,projects:{onlySelected:true}});
+  });
+
+  it('leave a machine alone that is switched off on its own',async()=>{
+    const target=await fixture();
+    await target.sessions.configure(executor('one',{id:'executor-spare',hostId:'host-two',callerIds:['host-two'],enabled:false}));
+    await target.sessions.setEnabled('account-one',true);
+    expect((await target.account()).executors.map(({enabled})=>enabled)).toEqual([true,false]);
   });
 
   it('are refused for a stale form and for an unknown account',async()=>{
@@ -353,8 +466,8 @@ describe('changes by the owner',()=>{
   });
 });
 
-describe('the state of 0.4.166',()=>{
-  const NAMES=['one','two','three'];
+describe('the state of 0.4.167',()=>{
+  const NAMES=['one','two','three','four'];
   const released=()=>fixture({names:NAMES,kv:keyed(structuredClone(RELEASED_STATE)),configure:false});
   const old=(target:Awaited<ReturnType<typeof released>>)=>Object.fromEntries(Object.keys(RELEASED_STATE).map(key=>[key,target.kv.data.get(key)]));
 
@@ -365,11 +478,21 @@ describe('the state of 0.4.166',()=>{
     expect(await target.account('two')).toMatchObject({cap:null,priority:1,maxConcurrentSessions:24,executors:[{enabled:true,autopilotAllowed:false}],admission:{state:'open'}});
     expect(await target.account('three')).toMatchObject({cap:{early:0,late:0},role:'reserve',priority:3,admission:{state:'reserve-only',opensAt:null}});
     expect(await target.sessions.priorityReserve('account-two')).toMatchObject({reservedSlots:2,priorityThreadIds:['thread-priority']});
-    // The answers 0.4.166 itself gave for this state.
+    // The answers 0.4.167 itself gave for this state.
     expect(await target.choice('thread-begun')).toBe('executor-one');
     expect(await target.choice('thread-new')).toBe('executor-one');
     expect(await target.choice('thread-other','project-two')).toBe('executor-one');
-    for(const name of NAMES)expect(await target.summary(name)).toMatchObject({drainOnce:false,drainHours:null});
+    for(const name of NAMES)expect(await target.summary(name)).toMatchObject({drainOnce:false});
+  });
+
+  it('keeps its reserve accounts as stored: the pool cap is applied to them, never written',async()=>{
+    const target=await released();
+    expect(await target.account('four')).toMatchObject({role:'reserve',priority:4,cap:null,admission:{state:'open'}});
+    target.use('four',10,70);
+    expect(await target.account('four')).toMatchObject({cap:null,admission:{state:'reserve-only'}});
+    expect(await target.summary('four')).toMatchObject({cap:null,capReached:true});
+    await target.restart();
+    expect(old(target)).toEqual(RELEASED_STATE);
   });
 
   it('is not touched by the new settings, so that release can take over again',async()=>{

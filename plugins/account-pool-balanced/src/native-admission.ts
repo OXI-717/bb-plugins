@@ -19,6 +19,8 @@ const SAME_RESET_MS=10*60_000;
 export interface NativeLimits {
   /** Applies to both windows, and to neither while the account has a weekly rule. */
   cap?:ProgressiveCap|null;
+  /** The pool's cap of a reserve account without one of its own. Like elsewhere it applies to the week alone. */
+  reserveCap?:ProgressiveCap|null;
   policy?:AccountPolicy;
   weeklyBudget?:Account['weeklyBudget'];
   /** Until the quota is used up nothing below that and no schedule holds the account back. */
@@ -54,13 +56,14 @@ function weeklyCeiling(budget:NonNullable<Account['weeklyBudget']>,overridden:bo
  * sessions out whatever is known: that is a personal reserve. */
 export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:NativeLimits,now:number,week:WorkWeek=CALENDAR_WEEK):NativeQuotaVerdict{
   const drain=limits.drain===true,policy=limits.policy?.enabled&&!drain?limits.policy:undefined;
-  const budget=drain?undefined:limits.weeklyBudget,cap=drain||budget?null:limits.cap??null;
+  const budget=drain?undefined:limits.weeklyBudget,cap=drain||budget?null:limits.cap??null,reserveCap=drain||budget||cap?null:limits.reserveCap??null;
   const fiveHourKeep=kept(policy?.fiveHourKeep),weeklyKeep=budget?null:kept(policy?.weeklyKeep);
   const overridden=!!budget?.override&&(reading?.rows??[]).some(row=>row.window==='weekly'&&Math.abs(row.resetAt-budget.override!.resetAt)<=SAME_RESET_MS);
   const rows=(reading?.rows??[]).map(row=>{
     const used=(100-row.remainingPercent)/100,window={utilization:used+EXACT,resetAt:row.resetAt,lengthMs:LENGTH_MS[row.window]};
     const current=row.resetAt>now,bounds:{limit:number;until:()=>number}[]=[];
     if(current&&cap)bounds.push({limit:allowedUtilization(cap,window,now,week),until:()=>windowOpensAt(cap,window,now,week)});
+    if(current&&reserveCap&&row.window==='weekly')bounds.push({limit:allowedUtilization(reserveCap,window,now,week),until:()=>windowOpensAt(reserveCap,window,now,week)});
     const fixed=row.window==='fiveHour'?fiveHourKeep:weeklyKeep;
     if(current&&fixed!==null)bounds.push({limit:fixed,until:()=>row.resetAt});
     if(current&&budget&&row.window==='weekly')bounds.push({limit:weeklyCeiling(budget,overridden,{used,resetAt:row.resetAt},now).ceiling,until:()=>{

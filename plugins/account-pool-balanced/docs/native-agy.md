@@ -37,8 +37,8 @@ Open the Google subscription card in Accounts to use the existing Projects form.
 Choose **All projects** to include future projects, or **Only selected** to limit
 execution to the listed projects. As with other accounts, an empty list permits
 all projects. Saving applies atomically to every executor sharing the subscription;
-active/queued/uncertain leases, ambiguous executor selection and stale forms refuse changes. Native lists are limited to 32 project IDs. Native executors do
-not implement project-specific primary/reserve roles, so those controls are hidden.
+active/queued/uncertain leases, ambiguous executor selection and stale forms refuse changes through `native.setProjects`. Lists are limited to 32 project IDs. `account.setProjects` and
+`bb pool account projects` also take the primary/reserve role of each project, and need no free account.
 
 Legacy registrations retain their `projectIds` allowlist until explicitly changed.
 The optional `projects` field uses the existing account projects contract and takes
@@ -48,7 +48,15 @@ network checks, prepared runtime bindings and host workspace limits still apply.
 **Add account** in the Google section registers a subscription on the pool server
 machine from its name alone. The account starts disabled, without automation and
 open to all projects. The host launcher still needs its own private profile, and
-sign-in stays with the official client.
+sign-in stays with the official client. The command does the same:
+
+```sh
+bb pool account add --provider agy --draft --email <email> [--label <name>]
+```
+
+New accounts get priority 100. `bb pool account list` and `bb pool status` show these accounts with the others, and
+`priority`, `role`, `projects`, `cap`, `reorder`, `enable`, `disable`, `refresh`, `remove`, `egress bind`
+and `egress unbind` accept them.
 
 ### Exit of a Google account
 
@@ -77,7 +85,7 @@ gateways. The choice works only for accounts that run on the pool server machine
 Use the SAME subscription identifier for executors sharing one real Google
 account; do not infer identity from a path or copy a native profile. Multiple
 accounts on one host need different priorities in their cards, or an explicit
-preferred executor set with `bb pool native prefer <executor-id>`. The choice is
+preferred executor set with `bb pool native prefer <executor-id>` (obsolete, use the priority). The choice is
 stored separately from admitted process bindings, so existing sessions keep
 their account and queued work is not rebound. A stale UI revision refuses;
 unknown/disabled executors cannot be selected. With no explicit preference,
@@ -485,8 +493,31 @@ bb pool account cap <account-id> 0.4 0.8
 bb pool account cap <account-id> off
 ```
 
-There is no cap until the owner sets one, not even for a reserve account. The cap applies to both windows
-and to the busiest group of models. It can be changed while sessions run.
+This cap applies to both windows and to the busiest group of models. It can be changed while
+sessions run. A primary account has no cap until the owner sets one. A reserve account without
+one of its own gets the cap that the pool gives every reserve: 15% of the week at its start, growing to 98% at the
+reset. That cap is applied, never stored, and concerns the weekly window alone. As for other
+providers, the role in the project decides whether the account is a reserve.
+
+The other settings are those of Claude and Codex accounts, with the same calls and commands:
+
+| Setting | On an Antigravity account |
+| --- | --- |
+| Weekly rule, steps, manual ceiling | Replaces every cap for the week, also the five-hour part of the account's own cap. Each group of models is judged with its own reset. |
+| Personal limits for 5 h and 7 d | Ordinary sessions stop when only that share is left. With a weekly rule the 7 d share does not apply. |
+| Personal schedule | Outside its hours nobody starts, priority threads neither. The refusal names the next opening. |
+| Use until exhaustion | The account goes first, past its limits and its schedule, until a measurement shows an exhausted window. Then the earlier settings apply again. |
+| Hours of reserve use | A reserve joins the primary accounts this long before its weekly reset. Without a personal number the pool setting `reserveDrainHours` applies. |
+| Common weekly rule | `weeklyRules.agy`. Only for accounts without a weekly rule and without a cap of their own. |
+| E-mail | Written down by the owner. The official client does not tell it. |
+| Proxy, exit | Only on the pool server machine, see [the exit](#exit-of-a-google-account). |
+
+Four things do not apply, and the summary names the first two in `unavailable`:
+
+- Model rules: the client chooses and changes the model inside a chat without telling Pooler.
+- The number of requests: they go from the client to Google and do not pass Pooler.
+- The pool-wide fixed thresholds for 5 h, 7 d and other windows.
+- The balancing strategy: Antigravity accounts are chosen as described below.
 
 `admission` is one answer to the question whether an ordinary session can start now, with
 the time from which it can. `closedBy` names the group of models and the window that hold it back:
@@ -494,7 +525,8 @@ the time from which it can. `closedBy` names the group of models and the window 
 | State | New sessions |
 | --- | --- |
 | `open` | Start. |
-| `reserve-only` | The cap is reached. Only [priority threads](#priority-threads) start and may use the rest. |
+| `schedule` | The personal schedule is closed. Nobody starts, priority threads neither. |
+| `reserve-only` | A limit is reached: the cap, the weekly rule or a personal limit. Only [priority threads](#priority-threads) start and may use the rest. |
 | `exhausted` | A window is used up in every group of models. Nobody starts, priority threads neither. |
 | `slots-full` | There is quota but no free slot. Sessions wait in the queue. |
 | `quota-unknown` | There is no measurement of the last five minutes. Sessions start. |
@@ -524,15 +556,18 @@ bb pool account cap <account-id> 0 0
 
 Ordinary chats never start there, whatever its quota is and even if every other account is
 closed. They are refused with the time of the account that opens first. Its
-[priority threads](#priority-threads) can use it. Without the cap of zero a reserve
-account takes ordinary chats when the primary ones cannot.
+[priority threads](#priority-threads) can use it. The hours of reserve use, a common weekly rule and a new week
+do not open it. Without the cap of zero a reserve account takes ordinary chats when the
+primary ones cannot and shortly before its weekly reset, both within the cap of the pool.
 
 ### Chats that have begun
 
 A chat that has begun stays with its account. The official client keeps the
 history of a chat in the private profile of one account, and another account cannot
 read it. If that account is closed, the chat is refused with the reason and the time, and goes on
-there later. Pooler never moves it on its own.
+there later. Pooler never moves it on its own. For the same reason the pool's cap of a reserve
+account holds back new chats only: one that has begun there goes on until the quota is used up. A
+limit that the owner has set for the account holds back both.
 
 The owner can move a begun chat to another permitted account (`native.moveThread`, with
 `"historyLoss": "accepted"`). The agent then starts without its memory of the chat; the messages stay
@@ -572,10 +607,15 @@ an account can pass its cap by what its running sessions still use. A process th
 gives its slot back between prompts is still the same process and passes the check, also after an
 update of Pooler.
 
-A refused launch gets one of these answers. The first two carry the time in the
+Changes of the account reach the next launch in the same way. It can be switched off, and its projects
+and automation can be changed, while sessions run: they go on, and new ones follow the new settings. Only a smaller number of
+sessions, another exit or proxy, the callers and the removal wait until the account is free.
+
+A refused launch gets one of these answers. The first three carry the time in the
 `X-BB-Native-Opens-At` response header (ISO 8601):
 
-- `409 native-quota-reserved`: the cap is reached.
+- `409 native-quota-reserved`: a limit is reached.
+- `409 native-account-schedule`: the personal schedule is closed.
 - `409 native-quota-exhausted`: a window is used up.
 - `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
   longer permitted for the project.
@@ -609,6 +649,12 @@ The caps are in `native-agy-caps-v1`, the account of each chat in
 rollback accounts run without a cap, and a chat can be given to another account. The caps return
 with the next upgrade. If their record cannot be read, accounts run without a cap and the
 server log gets one warning.
+
+The settings shared with other providers are in `native-agy-settings-v1`, the time of the last use in
+`native-agy-usage-v1` and the common weekly rule in `weekly-rule-agy:v1`. Pooler 0.4.167 and
+earlier ignore them and read everything else as before. After a rollback, accounts therefore run without
+weekly rules, personal limits, schedules and the pool's reserve cap; own caps, roles, priorities and projects stay in force.
+The settings return with the next upgrade.
 
 ## Read-only lease status
 

@@ -458,7 +458,7 @@ export function createAccountPoolPlugin(
       await dropRemovedQuota();
     };
     nativeSessions.setQuotaSource(accountId=>nativeQuota.latest(accountId),at=>({
-      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}),()=>config.get().weeklyRules?.agy);
+      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}),()=>({weeklyRule:config.get().weeklyRules?.agy,reserveDrainHours:config.get().reserveDrainHours}));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
