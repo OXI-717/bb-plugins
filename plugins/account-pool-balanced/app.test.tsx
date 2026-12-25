@@ -681,7 +681,7 @@ describe("Account Pool settings", () => {
       ...empty, id:`11111111-1111-4111-8111-11111111111${suffix}`, email:label, label, ...props,
     });
     const slot = render([
-      row(1, "neural@example.com", {provider:"neuraldeep", providerBudgetEvidence:{
+      row(1, "neural@example.com", {provider:"neuraldeep", policy:{enabled:true, fiveHourKeep:null, weeklyKeep:50, reserveDrainHours:null, schedule:null}, providerBudgetEvidence:{
         provider:"neuraldeep", source:"usage", observedAt:Date.now(),
         windows:[
           {id:"session", remainingPercent:0, resetAt:null, durationMinutes:null},
@@ -700,6 +700,7 @@ describe("Account Pool settings", () => {
     expect(neural.getByText("Осталось 65 из 100 запр.")).toBeTruthy();
     expect(neural.getByText(/лимит достигнут/)).toBeTruthy();
     expect(neural.getAllByText("Сброс неизвестен")).toHaveLength(2);
+    expect(neural.getByText(/потолок 50% · 70% от потолка/)).toBeTruthy();
     const cycle = within(slot.getByRole("button", {name:"Открыть cycle@example.com"}));
     expect(cycle.getByText("ЦИКЛ")).toBeTruthy();
     expect(cycle.getByText("Осталось 62%")).toBeTruthy();

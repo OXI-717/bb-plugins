@@ -150,3 +150,20 @@ export function opencodeGoQuotaFromUsages(
   },additionalWindows);
   return normalized===null?null:{...normalized,providerBudgetEvidence:providerEvidenceFromUsage('opencode-go',payload,now)};
 }
+
+/** Both chat windows, for the same thresholds as every other provider. NeuralDeep reports no reset time. */
+export function neuralDeepQuotaFromUsages(
+  accountId: string,
+  payload: unknown,
+  previous: AccountQuota,
+  now: number,
+): AccountQuota {
+  const evidence = providerEvidenceFromUsage("neuraldeep", payload, now);
+  return {
+    ...previous, accountId, providerBudgetEvidence: evidence,
+    ...(evidence ? { limitWindows: evidence.windows.map((window): LimitWindow => ({
+      slot: window.id === "session" ? "primary" : "secondary", windowMinutes: window.durationMinutes,
+      utilization: 1 - window.remainingPercent / 100, resetAt: null, status: null, observedAt: now, source: "usage",
+    })) } : {}),
+  };
+}

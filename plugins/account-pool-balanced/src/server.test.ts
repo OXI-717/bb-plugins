@@ -23,6 +23,7 @@ import {
   statusReportSchema,
   statusSchema,
   type AccountSummary,
+  PROVIDER_BUDGET_MAX_AGE_MS,
 } from "./contracts.js";
 import { z } from "zod";
 import * as accountBrowser from "./browser-profiles.js";
@@ -1269,6 +1270,93 @@ describe("Account Pool plugin", () => {
     const status = statusReportSchema.parse(JSON.parse((await fixture.host.harness.behavior.runCli(["status","--json"])).stdout));
     const quota = status.accounts.find(account=>account.id===fixture.account.id)!;
     expect(JSON.stringify(quota)).not.toContain("synthetic-neuraldeep-key");
+  });
+
+  it("holds NeuralDeep to the ceilings of the account and the pool", async () => {
+    let now = 1_900_000_000_000;
+    let used = { session: 10, week: 99 };
+    let limits: () => Promise<Response> | Response = () => Response.json({
+      key: { status: "ok" }, decision: { can_request: true }, chat: { cooldown_sec: 0,
+        session: { limit: 100, remaining: 100 - used.session }, week: { limit: 1000, remaining: 1000 - used.week * 10 } },
+    });
+    const answer = limits;
+    let sent = 0;
+    const fixture = await createFixture({upstreamUrl:"https://upstream.example/v1",provider:"neuraldeep",options:{now:()=>now,fetch:async input=>{
+      if (new URL(new Request(input).url).pathname.endsWith("/limits")) return limits();
+      sent++;
+      return Response.json({ choices: [] });
+    }}});
+    const { callRpc: rpc, fetchHttp } = fixture.host.harness.behavior;
+    const accountId = fixture.account.id;
+    const refresh = () => rpc("account.refreshUsage", { accountId });
+    const current = async () => statusSchema.parse(await rpc("status.get", null)).accounts[0]!;
+    const send = async (key = fixture.key) => {
+      const response = await fetchHttp("POST", "/neuraldeep/v1/chat/completions", {
+        headers: authHeaders(key), body: JSON.stringify({ model: "synthetic", messages: [] }) });
+      return { status: response.status, code: response.headers.get("x-bb-pool-error"), text: await response.text() };
+    };
+
+    // The account's own ceiling.
+    await rpc("account.setPolicy", { accountId, policy: { enabled: true, weeklyKeep: 50 } });
+    await refresh();
+    expect(await current()).toMatchObject({
+      eligible: false, status: "exhausted", weeklySpending: { ceiling: .5, utilization: .99, resetAt: null },
+      fiveHourUtilization: null, sevenDayUtilization: null,
+    });
+    const refusal = await send();
+    // OpenCode takes 403 for a sign-in error, so a BB thread gets 400, as with the other OpenCode providers.
+    expect(refusal).toMatchObject({ status: 400, code: "POOL_QUOTA_THRESHOLD" });
+    expect(refusal.text).toContain("used 99%, порог / threshold 50%");
+    const tokenFile = path.join(fixture.dataDir, "external.token");
+    expect((await fixture.host.harness.behavior.runCli(["client", "add", "external", "--output", tokenFile])).exitCode).toBe(0);
+    expect(await send((await fs.readFile(tokenFile, "utf8")).trim())).toMatchObject({ status: 403, code: "POOL_QUOTA_THRESHOLD" });
+    expect(sent).toBe(0);
+    used = { session: 10, week: 49 };
+    await refresh();
+    expect(await current()).toMatchObject({ eligible: true, status: "ready" });
+    expect(await send()).toMatchObject({ status: 200 });
+
+    // The pool's ceilings, for the week and for the session.
+    await rpc("account.setPolicy", { accountId, policy: { enabled: false } });
+    await rpc("config.set", { switchThreshold: .9 });
+    for (const [session, week, eligible] of [[10, 89, true], [10, 90, false], [89, 10, true], [90, 10, false]] as const) {
+      used = { session, week };
+      await refresh();
+      expect(await current(), `${session}/${week}`).toMatchObject({ eligible });
+    }
+
+    // The progressive limit of the account.
+    used = { session: 10, week: 40 };
+    await rpc("account.setCap", { accountId, cap: { early: .3, late: .8 } });
+    await refresh();
+    expect(await current()).toMatchObject({ eligible: false, capReached: true, capLimit: .3 });
+    await rpc("account.setCap", { accountId, cap: null });
+    expect(await current()).toMatchObject({ eligible: true });
+
+    // A check in progress and a single failed check keep the ceiling closed.
+    used = { session: 10, week: 95 };
+    await refresh();
+    let finish: ((response: Response) => void) | undefined;
+    limits = () => new Promise(resolve => { finish = resolve; });
+    const running = refresh();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect((await current()).providerBudgetEvidence).toBeUndefined();
+    expect(await current()).toMatchObject({ eligible: false });
+    finish!(Response.json({}, { status: 503 }));
+    await running;
+    expect(await current()).toMatchObject({ eligible: false, quotaCollection: "error" });
+
+    // No reset is reported, so a reading that cannot be renewed ends by age.
+    limits = () => Response.json({}, { status: 503 });
+    now += PROVIDER_BUDGET_MAX_AGE_MS;
+    await refresh();
+    expect(await current()).toMatchObject({ eligible: false });
+    now += 1;
+    await refresh();
+    expect(await current()).toMatchObject({ eligible: true, limitWindows: [] });
+    limits = answer;
+    await refresh();
+    expect(await current()).toMatchObject({ eligible: false });
   });
 
   it("keeps NeuralDeep project and issued-purpose admission ahead of upstream dispatch", async () => {

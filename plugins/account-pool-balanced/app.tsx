@@ -506,11 +506,16 @@ function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
+function weeklyCeiling(account: PoolAccount, limits: QuotaThresholds): number {
+  return account.weeklySpending?.ceiling ?? Math.min(limits.weekly, account.capLimit ?? limits.weekly);
+}
+
 function usesScopedQuota(account: PoolAccount) {
   return account.provider === "neuraldeep" || (account.provider === "agy" && !account.native);
 }
 
-function scopedQuotaSlots(account: AccountSummary, now = Date.now()): QuotaSlot[] {
+function scopedQuotaSlots(account: AccountSummary, threshold: PoolThresholdConfig, now = Date.now()): QuotaSlot[] {
+  const limits = account.provider === "neuraldeep" ? dashboardThresholds(account, threshold) : null;
   const proof = account.providerBudgetEvidence;
   if (proof?.provider !== account.provider || now < proof.observedAt || now - proof.observedAt > PROVIDER_BUDGET_MAX_AGE_MS) return [];
   return proof.windows.map((window, index) => {
@@ -520,7 +525,8 @@ function scopedQuotaSlots(account: AccountSummary, now = Date.now()): QuotaSlot[
       label: account.provider === "agy" ? `Окно ${index + 1}` : session ? "Сессия" : "Неделя",
       utilization: 1 - window.remainingPercent / 100,
       status: null,
-      limit: 1,
+      limit: limits === null ? 1 : session ? limits.other : weeklyCeiling(account, limits),
+      weekly: limits !== null && !session,
       resetAt: window.resetAt,
       requests: account.provider === "neuraldeep" ? proof.chatRequests?.[session ? "session" : "weekly"] : undefined,
     };
@@ -537,7 +543,7 @@ function remainingQuota(utilization: number | null): string | null {
 
 function quotaSlots(account: PoolAccount, threshold: PoolThresholdConfig): QuotaSlot[] {
   const limits = dashboardThresholds(account, threshold);
-  const weeklyLimit = account.weeklySpending?.ceiling ?? Math.min(limits.weekly, account.capLimit ?? limits.weekly);
+  const weeklyLimit = weeklyCeiling(account, limits);
   const generic = account.limitWindows.map(window => {
     const weekly = window.windowMinutes === 10080;
     return {
@@ -693,7 +699,7 @@ function AccountRow({
 }) {
   const cap = !account.weeklySpending ? capText(account) : null;
   const status = statusPresentation(account, threshold);
-  const slots = usesScopedQuota(account) ? scopedQuotaSlots(account) : quotaSlots(account, threshold);
+  const slots = usesScopedQuota(account) ? scopedQuotaSlots(account, threshold) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
   const proof = account.providerBudgetEvidence;
   const cooldown = slots.length > 0 && proof?.provider === "neuraldeep" && account.provider === "neuraldeep"
@@ -2827,7 +2833,7 @@ function capSummary(account: PoolAccount): string | null {
 /** Every scale of one account, with the ceiling it is held to. */
 function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold: PoolThresholdConfig }) {
   const limits = dashboardThresholds(account, threshold);
-  const weeklySkipAt = account.weeklySpending?.ceiling ?? Math.min(limits.weekly, account.capLimit ?? limits.weekly);
+  const weeklySkipAt = weeklyCeiling(account, limits);
   const shared = (
     utilization: number | null,
     resetAt: number | null,
@@ -2840,7 +2846,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
     source: "header",
   });
   const scoped = usesScopedQuota(account);
-  const slots = scoped ? scopedQuotaSlots(account) : quotaSlots(account, threshold);
+  const slots = scoped ? scopedQuotaSlots(account, threshold) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
   const rows = account.native?.quota?.rows ?? [];
   const groups = new Set(rows.map(row => row.group)).size;

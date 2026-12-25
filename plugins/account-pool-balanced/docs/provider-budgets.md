@@ -48,6 +48,11 @@ Its public response contract does not promise reset timestamps: those stay null,
 and a reset-dependent consumer policy must refuse rather than invent them.
 `providerAllowed` carries the provider decision; RPM counts are never presented
 as a subscription percentage. No quota multiplier is applied again.
+The same two ratios are held to the pool's ceilings: the weekly one to the weekly
+threshold, the account's policy and its progressive limit, the session one to the
+threshold for other windows. Both stay in force during a check and after one failed
+check. If no check succeeds for more than ten minutes, the ceiling is lifted, because
+no reset time could end the old reading.
 
 Proof starts only at a new complete valid collector response; old normalized
 cache is never promoted. Out-of-range, missing, ambiguous duplicate or malformed
