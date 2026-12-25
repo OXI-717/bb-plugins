@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it} from 'vitest';
-import type {AccountSummary} from './contracts.js';
+import type {Account,AccountSummary} from './contracts.js';
 import type {NativeAccounts} from './native-accounts.js';
 import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
 
@@ -120,6 +120,13 @@ describe('the common commands',()=>{
     expect(await target.cli('account','add','--provider','agy','--import')).toMatchObject({exitCode:1,text:expect.stringContaining('--draft')});
     expect(await target.cli('account','remove',id)).toMatchObject({exitCode:0});
     expect((await target.cli('account','list')).text).not.toContain(id);
+  });
+
+  it('answer the call that adds such an account, not only store it',async()=>{
+    const target=await pool();
+    const added=await target.client('account.add',{provider:'agy',source:{kind:'draft',email:'new@example.com'},label:null,priority:50}) as Account;
+    expect(added).toMatchObject({provider:'agy',email:'new@example.com',enabled:false,priority:50});
+    expect(await target.summary(added.id)).toMatchObject({priority:50});
   });
 
   it('bind and unbind the exit',async()=>{
