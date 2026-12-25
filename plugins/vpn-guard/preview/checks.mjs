@@ -9,12 +9,13 @@ export async function checks(page, scenario, check) {
   const button = name => main.getByRole('button', {name, exact: true});
   const visible = locator => locator.waitFor({state: 'visible'});
   await visible(main.getByRole('heading', {name: t.title, exact: true}));
-  // Every state, including errors, ends with the same single project link.
+  // Every state, including errors, has the same single project link in the description.
   const star = main.getByRole('link');
   check(await star.count() === 1, 'expected one project link');
   check(await star.innerText() === t.starOnGitHub, 'project link text');
   check(await star.getAttribute('href') === 'https://github.com/OXI-717/bb-plugins', 'project link address');
-  check(await star.evaluate(node => node.closest('main').lastElementChild.contains(node)), 'project link is not last');
+  check(await star.evaluate(node => node.parentElement.previousElementSibling.matches('header')), 'project link is not in the description');
+  check(await star.evaluate(node => node.getClientRects().length === 1), 'project link is split');
   const machines = main.locator('.vg-current-machines');
   if (scenario.expect === 'loading') {
     await visible(main.getByText(t.loading, {exact: true}));

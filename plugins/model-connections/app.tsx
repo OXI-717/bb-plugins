@@ -252,7 +252,24 @@ export function ConnectionsPanel({
       <header className="mc-header">
         <div>
           <h2>OXI Model Connections</h2>
-          <p>Выберите подключение и модель</p>
+          <p>
+            <span className="mc-lead">Выберите подключение и модель</span>
+            {showRepositoryLink ? (
+              <>
+                {" "}
+                <a
+                  className="mc-repository"
+                  href="https://github.com/OXI-717/bb-plugins"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Icon name="GithubLogo" className="mc-github" aria-hidden />
+                  <span>Звезда на GitHub</span>
+                  <Icon name="ExternalLink" className="mc-external" aria-hidden />
+                </a>
+              </>
+            ) : null}
+          </p>
         </div>
         <button
           type="button"
@@ -405,16 +422,6 @@ export function ConnectionsPanel({
         <p className="mc-notice" role="status">
           {notice}
         </p>
-      ) : null}
-      {showRepositoryLink ? (
-        <a
-          className="mc-repository"
-          href="https://github.com/OXI-717/bb-plugins"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          ★ Поставить звезду на GitHub
-        </a>
       ) : null}
     </section>
   );
