@@ -71,7 +71,12 @@ export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;
     status:!enabled?'disabled':state==='exhausted'||(state==='reserve-only'&&!capReached)?'exhausted':'ready',
     eligible:enabled&&(state==='open'||state==='quota-unknown')&&row.uncertain===0&&
       !row.leases?.some(lease=>lease.phase==='queued'&&lease.waitReason==='guard-unavailable'),
-    unavailable:['requests','modelRules',...(proxy?[]:['proxy' as const])]};
+    unavailable:['requests','modelRules','browser',...(proxy?[]:['proxy' as const])]};
+}
+/** Like in the list of the other accounts: a reserve is not next in turn while a primary account can work. */
+export function markReserves(accounts:readonly NativeAccountSummary[],now:number){
+  const leads=({role,drainOnce,drainOpensAt}:NativeAccountSummary)=>role==='primary'||drainOnce||(drainOpensAt!==null&&drainOpensAt<=now);
+  if(accounts.some(account=>account.eligible&&leads(account)))for(const account of accounts)if(!leads(account))account.eligible=false;
 }
 
 /** The next moment the personal schedule admits work; null if it never does. */

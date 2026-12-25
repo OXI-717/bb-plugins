@@ -19,8 +19,8 @@ import {assessNativeQuota} from './native-admission.js';
 import {DEFAULT_RESERVE_CAP,drainOpensAt} from './balancer.js';
 import {reserveHours} from './account-policy.js';
 import {changeWeeklyBudget} from './weekly-budget.js';
-import {nativeAccountQuota,nativeSettingsRecordSchema,nativeSummary,NO_POOL_RULES,nativeUsageRecordSchema,nativeWeeklyBudget,NATIVE_SETTINGS_KEY,NATIVE_USAGE_KEY,
-  type NativeSettings,type NativeUsage} from './native-settings.js';
+import {nativeAccountQuota,nativeSettingsRecordSchema,nativeSummary,markReserves,NO_POOL_RULES,nativeUsageRecordSchema,nativeWeeklyBudget,NATIVE_SETTINGS_KEY,NATIVE_USAGE_KEY,
+  type NativePoolRules,type NativeSettings,type NativeUsage} from './native-settings.js';
 import {nativeAccountCapSchema,type NativeAccountAdmission,type NativeQuotaView} from './native-quota-wire.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
@@ -1325,6 +1325,7 @@ export class NativeSessions {
       return {...row,summary:nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
         proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})};
     });
+    markReserves(accounts.map(({summary})=>summary),now);
     return {...view,accounts,selectionRevision:this.selectionRevision()};
   }
   private budgetView(accountId:string){

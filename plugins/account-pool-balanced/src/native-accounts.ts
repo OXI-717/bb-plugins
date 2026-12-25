@@ -49,8 +49,9 @@ export const NATIVE_UNAVAILABLE_TEXT = {
   requests: 'Запросы идут из официального клиента Google мимо Pooler, их число неизвестно.',
   modelRules: 'Модель выбирает официальный клиент Google, Pooler не может её ограничить.',
   proxy: 'Прокси работает только для аккаунта на машине сервера Pooler.',
+  browser: 'Вход держит официальный клиент Google, отдельного браузера у этого аккаунта нет.',
 } as const;
-export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy']);
+export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy', 'browser']);
 export type NativeUnavailable = z.infer<typeof nativeUnavailableSchema>;
 
 /** The account in the shape every other provider has: the same fields, computed by the same code. */

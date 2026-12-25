@@ -935,6 +935,7 @@ export function registerPoolCli(
         if (argv[0] === "browser" && argv[1] === "open") {
           const query = argv[2];
           if (query === undefined || query.startsWith("--")) throw new Error(HELP);
+          if (operations.native?.hasAccount(query)) throw new Error(NATIVE_UNAVAILABLE_TEXT.browser);
           const flags = parseFlags(argv.slice(3), [], ["url"]);
           if(config.get().browserHostId){
             if(!browser)throw Error('Remote browser host transport is unavailable.');

@@ -512,10 +512,11 @@ The other settings are those of Claude and Codex accounts, with the same calls a
 | E-mail | Written down by the owner. The official client does not tell it. |
 | Proxy, exit | Only on the pool server machine, see [the exit](#exit-of-a-google-account). |
 
-Four things do not apply, and the summary names the first two in `unavailable`:
+Five things do not apply, and the summary names the first three in `unavailable`:
 
 - Model rules: the client chooses and changes the model inside a chat without telling Pooler.
 - The number of requests: they go from the client to Google and do not pass Pooler.
+- The account browser: the official client holds the sign-in, and Pooler does not always know its route to the network.
 - The pool-wide fixed thresholds for 5 h, 7 d and other windows.
 - The balancing strategy: Antigravity accounts are chosen as described below.
 

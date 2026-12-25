@@ -356,6 +356,9 @@ describe('a reserve account without a cap of its own',()=>{
     const again=await target.launch('thread-1');
     expect(again).toMatchObject({executorId:'executor-two',status:200,state:'active'});
     expect(await target.launch('thread-2')).toMatchObject({status:409});
+    // The list to choose from says the same for each of the two.
+    const choice=async(threadId:string)=>(await target.sessions.threadChoices({hostId:'host-one',projectId:'project-one',threadId})).accounts.find(a=>a.accountId==='account-two')?.admission.state;
+    expect([await choice('thread-1'),await choice('thread-2')]).toEqual(['open','reserve-only']);
     await target.release('thread-1',again.leaseId!);
     await target.sessions.setCap('account-two',{early:.5,late:.5});
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',status:409,error:'native-quota-reserved'});
@@ -379,11 +382,15 @@ describe('a reserve account without a cap of its own',()=>{
     await target.sessions.setRole('account-two','reserve');await target.sessions.setPriority('account-two',1);
     target.common(undefined,24);
     const joins=START+(80-24)*HOUR,measure=()=>{target.use('one',0,10);target.use('two',0,10);};
-    expect(await target.summary('two')).toMatchObject({drainHours:24,drainOpensAt:joins});
+    expect(await target.summary('two')).toMatchObject({drainHours:24,drainOpensAt:joins,eligible:false});
+    // The reserve is next only while no primary account can work.
+    target.use('one',100);
+    expect(await target.summary('two')).toMatchObject({eligible:true});
     target.at(joins-1);measure();
     expect(await target.choice('thread-1')).toBe('executor-one');
     target.at(joins);measure();
     expect(await target.choice('thread-2')).toBe('executor-two');
+    expect([(await target.summary('one')).eligible,(await target.summary('two')).eligible]).toEqual([true,true]);
     await target.sessions.setPolicy('account-two',{...LIMITS,reserveDrainHours:12});
     expect(await target.choice('thread-3')).toBe('executor-one');
     await target.sessions.setPolicy('account-two',LIMITS);
@@ -443,7 +450,7 @@ describe('changes by the owner',()=>{
 
   it('show when and where the account was last used',async()=>{
     const target=await fixture();
-    expect(await target.summary()).toMatchObject({lastUsedAt:null,successfulRequests:null,unavailable:['requests','modelRules','proxy']});
+    expect(await target.summary()).toMatchObject({lastUsedAt:null,successfulRequests:null,unavailable:['requests','modelRules','browser','proxy']});
     const {leaseId}=await target.launch('thread-1');
     target.at(START+20_000);
     await target.poll('thread-1',leaseId!);
