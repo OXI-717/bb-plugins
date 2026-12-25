@@ -53,7 +53,7 @@
   "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsc --outDir dist/test --noEmit false && node --test app.test.mjs core.test.mjs server.test.mjs task.test.mjs cache.test.mjs fallback.test.mjs"
+    "test": "tsc --outDir dist/test --noEmit false && node --test app.test.mjs card-language.test.mjs core.test.mjs server.test.mjs task.test.mjs cache.test.mjs fallback.test.mjs"
   },
   "keywords": [
     "1password",

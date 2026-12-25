@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { definePluginApp, useRpc, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
+import type {CardTexts} from './card-copy.js';
 import {copy} from './copy.js';
-import {readUiLanguage,saveUiLanguage} from './ui-language.js';
+import {readUiLanguage,saveUiLanguage,type UiLanguage} from './ui-language.js';
 import type {Plan} from './intake.js';
 import type {deliveryContract} from './server.js';
 export function queueSubmission(queue:{current:Promise<void>},send:()=>Promise<void>) {
@@ -12,6 +13,13 @@ export async function submitCredential(submit:PluginPendingInteractionProps['sub
     try {report?.('submit-started');} catch { /* Diagnostics never block submission. */ }
     try {await submit(value);}
     catch(error) {try {report?.('submit-failed');} catch {} throw error;}
+}
+// Only texts are taken from the English version: the mode, the fields to fill in and every ID stay
+// those of the request. A card without it, for example one opened by an older server, stays Russian.
+function inLanguage<T extends {en?: CardTexts}>(payload: T, language: UiLanguage): T {
+    if (language !== 'en' || !payload.en) return payload;
+    const {title, purpose, label, vaultLabel, projectName, threadName, hostLabel, secrets} = payload.en;
+    return {...payload, title, purpose, label, vaultLabel, projectName, threadName, hostLabel, secrets};
 }
 export function CredentialForm({interaction,submit,cancel,reportDelivery,reportSubmission}: PluginPendingInteractionProps & {reportDelivery?:(visible:boolean)=>void;reportSubmission?:(phase:'submit-started'|'submit-failed')=>void}) {
             const [language,setLanguage]=useState(readUiLanguage);
@@ -32,7 +40,7 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
                 document.addEventListener('visibilitychange',changed);
                 return ()=>{observer.disconnect();document.removeEventListener('visibilitychange',changed);};
             },[reportDelivery,interaction.id,interaction.threadId]);
-            const payload = interaction.payload as {
+            const payload = inLanguage(interaction.payload as {
                 mode: string;
                 title: string;
                 username?: string;
@@ -50,7 +58,8 @@ export function CredentialForm({interaction,submit,cancel,reportDelivery,reportS
                 vaultLabel: string;
                 purpose: string;
                 secrets: {variable?: string; reference?: string; item?: string; field?: string}[];
-            };
+                en?: CardTexts;
+            }, language);
             const storing = payload.mode === 'store';
             const fields=storing ? payload.fields : undefined;
             const clear=()=>{setPassword('');setValues([]);};
