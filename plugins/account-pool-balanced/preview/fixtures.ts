@@ -2,7 +2,7 @@
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
 import { providerSchema } from "../src/contracts.js";
 import type { NativePriorityThread } from "../src/native-management-wire.js";
-import type { NativeAccounts } from "../src/native-accounts.js";
+import type { NativeAccounts, NativeThreadChoices } from "../src/native-accounts.js";
 import type { NativeAdmissionState } from "../src/native-quota-wire.js";
 import { codexResetSource } from "../src/codex-reset-wire.js";
 
@@ -123,6 +123,16 @@ const rejected = {
   url: `https://team-pool.${"department-".repeat(4)}one.example/api/v1/plugins/account-pool-balanced/http/v1`,
 };
 
+/** Where the chat of the thread header can go. After a move the first account still has its history. */
+const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeThreadChoices => ({currentAccountId, accounts: [
+  {accountId: "first", label: "first@example.com", role: "primary", admission: {state: "exhausted", opensAt: now + hour},
+    ...(currentAccountId === "first" ? {} : {keepsHistory: true as const})},
+  {accountId: "second", label: "second@example.com", role: "primary", admission: {state: "open", opensAt: null},
+    ...(oldLauncher ? {blocked: "launcher" as const} : {})},
+  {accountId: "third", label: `third-${"long-".repeat(10)}name@example.com`, role: "reserve", admission: {state: "reserve-only", opensAt: null},
+    ...(oldLauncher ? {blocked: "launcher" as const} : {})},
+]});
+
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
@@ -143,6 +153,15 @@ export function fixture(name: string) {
       routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
       ...(name === "subscription-error" ? {remoteSubscription: rejected} : {}),
     }),
+    // The header of a chat on the first account. Its process is still open.
+    "thread.account": rpc["thread.account"].output.parse({state: "unobserved", account: null, lastUsedAt: null, native: {
+      phase: "active", since: now - hour, pinned: true,
+      account: {label: "first@example.com", role: "primary", used: 1, capacity: 8, ...googleQuota(0.97, 0.7),
+        admission: {state: "exhausted", opensAt: now + hour}},
+    }}),
+    "thread.accountChoices": rpc["thread.accountChoices"].output.parse({available: false, currentAccountId: null, mode: "auto",
+      pinned: false, accounts: [], native: threadChoices("first", name === "thread-old-launcher")}),
+    "native.moveThread": rpc["native.moveThread"].output.parse(threadChoices("second", false)),
     "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),

@@ -14,6 +14,24 @@ function Canary() {
 
 if (scenario.startsWith("__canary_")) {
   renderSlot({component: Canary}, {});
+} else if (scenario.startsWith("thread-")) {
+  const app = await loadPluginApp(() => import("../app"));
+  const data = __PREVIEW_RESPONSES__[scenario];
+  let choices: typeof data["thread.accountChoices"] = data["thread.accountChoices"];
+  // The thread header has no settings page around it. The runner looks for this class.
+  renderSlot(app.threadHeaderActions[0]!, {threadId: "thread", projectId: "project", isCompactViewport: innerWidth < 640}, {rpc: {
+    "thread.account": () => {
+      const {native, ...rest} = data["thread.account"];
+      if (!native || choices.available !== false || choices.native?.currentAccountId !== "second") return data["thread.account"];
+      return {...rest, native: {...native, pinned: false, historyLost: {reason: "moved" as const, at: Date.now(), pending: true, to: "second@example.com"}}};
+    },
+    "thread.accountChoices": () => choices,
+    "native.moveThread": () => {
+      if (choices.available === false) choices = {...choices, native: data["native.moveThread"]};
+      return data["native.moveThread"];
+    },
+    "config.get": () => data["config.get"],
+  }}).container.classList.add("pool-overview-root");
 } else {
   const app = await loadPluginApp(() => import("../app"));
   const data = __PREVIEW_RESPONSES__[scenario];

@@ -325,6 +325,7 @@ describe('a chat moved by the owner',()=>{
   const begun=async()=>{
     const target=await fixture({names:['one','two']});
     const {leaseId}=await target.launch('thread-1');
+    await target.poll('thread-1',leaseId!,STOPS);
     return {...target,target,leaseId:leaseId!};
   };
 
@@ -382,6 +383,7 @@ describe('a chat moved by the owner',()=>{
     const target=await fixture({names:['one','two']});
     const request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
     const running=await target.send(thread('thread-1'),request);
+    await target.poll('thread-1',running.leaseId!,STOPS);
     await target.move('thread-1','two','one');
     const next=await target.launch('thread-1');
     expect(next).toMatchObject({executorId:'executor-two',state:'active'});
@@ -496,6 +498,153 @@ describe('a chat that has begun',()=>{
     await target.sessions.configure(executor('one'));
     expect((await target.header('thread-1'))?.refused).toBeUndefined();
     expect(await target.launch('thread-1')).toMatchObject({state:'active'});
+  });
+});
+
+describe('the process that a moved chat leaves behind',()=>{
+  const begun=async(headers:Record<string,string>|null=STOPS,threadId='thread-1')=>{
+    const target=await fixture({names:['one','two']});
+    const asked:unknown[]=[];
+    target.sessions.onIdleStopAsked=entry=>{asked.push(entry);};
+    const leaseId=(await target.launch(threadId)).leaseId!;
+    if(headers)await target.poll(threadId,leaseId,headers);
+    return {target,asked,leaseId,poll:(own=STOPS as Record<string,string>)=>target.poll(threadId,leaseId,own)};
+  };
+  const other=async(target:Awaited<ReturnType<typeof fixture>>)=>(await target.choices('thread-1')).accounts.find(a=>a.accountId==='account-two')!;
+
+  it('is asked to stop when it is idle, although nobody waits for its slot',async()=>{
+    const {target,asked,leaseId,poll}=await begun();
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    // Only the launcher's own report ends it, and until then it is asked again.
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    expect(asked).toEqual([{accountId:'account-one',threadId:'thread-1',reason:'moved'}]);
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await target.header('thread-1')).toMatchObject({historyLost:{reason:'moved',pending:false}});
+  });
+
+  it('finishes its answer first',async()=>{
+    const {target,poll}=await begun();
+    target.busy.add('thread-1');
+    await target.move('thread-1','two','one');
+    for(let i=0;i<3;i++){const reply=await poll();expect(reply.state).toBe('active');expect(reply.stopIfIdle).toBeUndefined();}
+    target.busy.delete('thread-1');
+    expect((await poll()).stopIfIdle).toBe(true);
+  });
+
+  it('answers a message that arrives together with the move, and stops after it',async()=>{
+    const {target,leaseId,poll}=await begun();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    // The message was at the launcher first, so it ignored the request and goes on.
+    target.busy.add('thread-1');
+    const reply=await poll();
+    expect(reply).toMatchObject({status:200,state:'active'});
+    expect(reply.stopIfIdle).toBeUndefined();
+    expect(await target.choice('thread-1')).toBe('executor-two');
+    target.busy.delete('thread-1');
+    expect((await poll()).stopIfIdle).toBe(true);
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('is asked nothing while BB does not answer',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    target.turnState.mockRejectedValueOnce(Error('offline'));
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    expect((await poll()).stopIfIdle).toBe(true);
+  });
+
+  it('is asked after a failed turn and in a priority thread too',async()=>{
+    const {target,poll}=await begun();
+    target.turnState.mockResolvedValue({finished:false,failed:true,since:0} as never);
+    // Without a move a failed turn proves nothing.
+    expect((await poll()).stopIfIdle).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    const priority=await fixture({names:['one','two'],capacity:4});
+    await priority.reserve(1,['thread-1']);
+    const lease=(await priority.launch('thread-1')).leaseId!;
+    await priority.poll('thread-1',lease,STOPS);
+    await priority.move('thread-1','two','one');
+    expect((await priority.poll('thread-1',lease,STOPS)).stopIfIdle).toBe(true);
+  });
+
+  it('keeps the chat where it is when its launcher cannot stop, until that process has ended',async()=>{
+    const {target,leaseId,poll}=await begun({});
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-launcher-outdated');
+    expect(await target.choice('thread-1')).toBe('executor-one');
+    expect((await poll({})).stopIfIdle).toBeUndefined();
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+    // The launcher has been updated meanwhile, or the process is gone.
+    await poll();
+    expect((await other(target)).blocked).toBeUndefined();
+    await poll({});
+    await target.release('thread-1',leaseId);
+    expect((await other(target)).blocked).toBeUndefined();
+    await target.move('thread-1','two','one');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('is not judged before its launcher has been heard, also after a restart',async()=>{
+    const {target,poll}=await begun(null);
+    for(let round=0;round<2;round++){
+      expect(await other(target)).toMatchObject({blocked:'unconfirmed'});
+      await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-process-unconfirmed');
+      await poll();
+      expect((await other(target)).blocked).toBeUndefined();
+      await target.restart();
+    }
+  });
+
+  it('is still asked after a restart of Pooler',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    await target.restart();
+    // The first poll only makes the session active again.
+    expect(await poll()).toMatchObject({state:'active'});
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+  });
+
+  it('holds the chat too when it keeps no slot between prompts, until its host reports the end',async()=>{
+    const {target,leaseId}=await begun(null,'thread-2');
+    await target.release('thread-2',leaseId);
+    const lease=await target.acquire('thread-1','one',{'x-bb-native-task-process':`${BOOT}/4321`});
+    await target.rest('thread-1',lease.leaseId!);
+    // Nobody can ask this process anything: it does not poll.
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-chat-launcher-outdated');
+    const stopped=vi.fn(async()=>{throw Error('offline');});
+    target.sessions.processStopped=stopped;
+    expect(await other(target)).toMatchObject({blocked:'launcher'});
+    target.sessions.processStopped=async()=>true;
+    expect(stopped).toHaveBeenCalledWith('host-one',expect.objectContaining({groupId:4321}));
+    await target.move('thread-1','two','one');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('goes on with the whole history when the owner moves the chat back in time',async()=>{
+    const {target,poll}=await begun();
+    await target.move('thread-1','two','one');
+    expect((await poll()).stopIfIdle).toBe(true);
+    const [one,two]=(await target.choices('thread-1')).accounts;
+    expect(one).toMatchObject({accountId:'account-one',keepsHistory:true});
+    expect(two!.keepsHistory).toBeUndefined();
+    expect(one!.blocked).toBeUndefined();
+    // Going back needs nothing from the launcher.
+    await poll({});
+    await target.move('thread-1','one','two');
+    const reply=await poll();
+    expect(reply.state).toBe('active');
+    expect(reply.stopIfIdle).toBeUndefined();
+    expect(await target.header('thread-1')).toMatchObject({phase:'active',pinned:true});
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+    await target.restart();
+    expect((await poll()).stopIfIdle).toBeUndefined();
   });
 });
 
