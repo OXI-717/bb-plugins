@@ -3,6 +3,7 @@
 ## 0.4.165
 
 - Antigravity chats that already run on a direct machine, one that needs no VPN, no longer end with `poll-failed` when the BB server is slow. Every few seconds a running chat confirms that it may go on, and Pooler asked VPN Guard each time and waited for the answer. Now a chat goes on at once if Guard confirmed the machine within the last 30 seconds, and one new check for all chats of that machine runs in the background. If Guard is late or cannot check, chats go on for up to 90 seconds after its last confirmation. A refusal by Guard, such as a manual block, ends this and stops the chat at its next confirmation at the latest. New chats, waiting ones, model lists and machines that require VPN are checked as before. The 90 seconds need VPN Guard 0.1.46; with an older one only the 30 seconds apply. See [Antigravity](docs/native-agy.md#a-running-session-on-a-direct-machine).
+- Codex turns on a connected BB no longer fail because the model list came too late. Pooler keeps the last list of each account in memory and gives it to clients with an issued key at once for ten minutes. After that it asks the provider first, and if there is no answer in time it uses the saved list for up to six hours. A revoked key, a disabled account or a changed scope still stops access at the next request, and a refusal by the provider or VPN Guard during a refresh erases the saved list. Connected BBs do not need an update for this. See [Codex model discovery](README.md#codex-model-discovery) (#573).
 
 ## 0.4.164
 
