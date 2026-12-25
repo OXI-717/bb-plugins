@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.169
+
+- The quota of Devin accounts is collected again. Devin refuses a quota request that does not name a client and its version with HTTP 400, so Pooler now sends them (#589).
+- When the quota of an account cannot be read, the settings page says why: the provider refused, the connection failed, the answer could not be read, or VPN Guard or the exit stopped the request. The server log names a new reason once (#587).
+- `bb pool status --read-only --monitor --json` says which accounts have no quota data, why, and since when, so a monitor can notice that collection stopped. For ordinary accounts the time starts again after a restart of the pool (#592).
+
 ## 0.4.168
 
 - The owner can move a begun Antigravity chat to another account from the thread header. The agent forgets the chat, its messages stay in BB, and until the first answer on the new account the chat can go back. A running answer is finished first, then the process on the old account stops. The move needs a launcher that can stop on request; with an older one the dialog says why the chat cannot be moved while it is open. See [Antigravity](docs/native-agy.md#chats-that-have-begun) (#564).
