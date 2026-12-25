@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.12
 
 Role threads can have a logical address, `<project>:<domain>`, such as `demo:memory`. `role address set|unset|list` manage the registry with revisions and the last 20 changes. `role resolve <address> --json` returns the live thread and its status; an unknown address, an archived thread, a deleted thread, a missing role and an unavailable BB each have their own exit code. The `listRoleAddresses` and `resolveRoleAddress` RPC methods read the same data.
 
