@@ -3,6 +3,7 @@ import { definePluginApp, useRpc, useSdk, type StandardSchemaV1InferOutput } fro
 import type { rpcContract } from './contract.js';
 import { copy, readableError, type Language } from './copy.js';
 import { createStatusRequests, createStatusReads } from './status-requests.js';
+import {readUiLanguage,saveUiLanguage} from './ui-language.js';
 import {eventText,eventTime} from './event-copy.js';
 import {StoppedThreads} from './stopped-threads.js';
 import './app.css';
@@ -11,12 +12,9 @@ const sharedStatusReads=new WeakMap<object,ReturnType<typeof createStatusReads>>
 
 type Status = StandardSchemaV1InferOutput<(typeof rpcContract)['status']['output']>;
 function isHostReady(host:Status['hosts'][number]){return host.available&&(host.networkMode==='direct'||host.vpn==='connected');}
-function initialLanguage():Language {
-  try {return localStorage.getItem('vpn-guard-language')==='en'?'en':'ru';} catch {return 'ru';}
-}
 export function GuardPage() {
   const rpc=useRpc<typeof rpcContract>();
-  const [language,setLanguage]=useState<Language>(initialLanguage);
+  const [language,setLanguage]=useState<Language>(readUiLanguage);
   const t=copy[language];
   const [status,setStatus]=useState<Status|null>(null);
   const [statusFresh,setStatusFresh]=useState(false);
@@ -60,7 +58,7 @@ export function GuardPage() {
     await change(()=>rpc.call('setHosts',{hostIds:[...ids]}));
   }
   function chooseLanguage(next:Language) {
-    setLanguage(next);try {localStorage.setItem('vpn-guard-language',next);} catch { /* session language still works */ }
+    setLanguage(next);saveUiLanguage(next);
   }
   const ready=!!status&&!busy&&statusFresh;
   const selectedHosts=status?.hosts.filter(host=>host.selected)??[];

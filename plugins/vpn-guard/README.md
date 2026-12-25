@@ -2,7 +2,7 @@
 
 BB 0.46+ selected-machine admission control for Codex, Claude, Cursor, Devin, and Grok. Starts in Observe mode. Enforce mode holds new protected messages and stops running protected threads when the host VPN is unavailable. **Block** persists a manual override even with a connected VPN and in Observe mode; **Unblock** returns to the selected mode. Kimi and Z.AI remain available.
 
-If a host cannot be read, running protected threads stop only after 90 seconds of continuous unobservability while new turns wait immediately. A failed traffic probe right after connected evidence acts on running work after 20 seconds of confirmation; other disconnected states and manual blocks act immediately. The panel includes an RU/EN language switcher.
+If a host cannot be read, running protected threads stop only after 90 seconds of continuous unobservability while new turns wait immediately. A failed traffic probe right after connected evidence acts on running work after 20 seconds of confirmation; other disconnected states and manual blocks act immediately. The panel opens in Russian for a Russian browser and in English for any other; the RU/EN switcher overrides this and its choice is remembered.
 
 Optional global suspension for built-in Codex and Claude plugins requires explicit opt-in and automatically restores only confirmed Guard-owned disables after VPN recovers across all selected hosts. `Send-now` bypasses admission queuing; active connections and bridge processes are not guaranteed to terminate immediately. See [operations and limits](docs/operations.md) and the [shared UI standard](../../docs/plugin-ui-standard.md). Built from the public BB Plugin SDK; state reading follows Account Pooler policy (MIT).
 
