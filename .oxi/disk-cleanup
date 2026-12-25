@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Cleanup plan of this project for disk-cleanup (kind = project-hooks).
+
+Prints a JSON plan and never deletes anything: disk-cleanup verifies every item itself and removes it.
+Named here: caches that the next run rebuilds, and worktrees whose pull request is merged.
+Never named: .cache, .qa, .task-runner and similar folders with evidence, drafts of pull requests and settings.
+Standard library only, Python 3.9 or newer, one file (nothing next to it is verified).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# --- settings of this project -------------------------------------------------------
+REPOSITORY = "OXI-717/bb-plugins"
+TRUNK = "main"
+WORKTREE_IDLE_DAYS = 3.0
+CACHE_IDLE_DAYS = 7.0
+# (pattern from the project root, category); only what Git ignores and the next run recreates
+CACHES = (
+    ("scripts/__pycache__", "bytecode-cache"),
+    ("plugins/*/scripts/__pycache__", "bytecode-cache"),
+    ("plugins/*/coverage", "test-report"),
+    ("plugins/*/node_modules/.cache", "build-cache"),
+    ("plugins/*/node_modules/.vite", "build-cache"),
+)
+# ------------------------------------------------------------------------------------
+WORKTREES_DIR = ".worktrees"
+DAY = 86400
+
+
+def output(root: Path, *command: str, **env: str) -> str:
+    """Output of a read-only command. A failure stops the hook: a silently short plan would hide it."""
+    result = subprocess.run(command, cwd=root, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40, check=True)
+    return os.fsdecode(result.stdout)
+
+
+def git(cwd: Path, *args: str) -> str:
+    return output(cwd, "git", "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args)
+
+
+def idle_worktrees(root: Path, idle_days: float) -> list[tuple[Path, str, str, float]]:
+    """Path, branch, HEAD and idle days of unlocked worktrees on a branch inside .worktrees."""
+    found = []
+    for block in git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")[1:]:  # the first is the main checkout
+        entry = {key: value for key, _, value in (line.partition(" ") for line in block.split("\0"))}
+        path = Path(entry.get("worktree", ""))
+        if "locked" in entry or "prunable" in entry or "branch" not in entry or root / WORKTREES_DIR not in path.parents:
+            continue
+        try:
+            log = path / git(path, "rev-parse", "--git-path", "logs/HEAD").strip()
+            # The time of the last entry: `git gc` rewrites every log, so its mtime says nothing.
+            last = re.findall(r"^.*> (\d+) [+-]\d{4}(?:\t|$)", log.read_text(errors="replace"), re.MULTILINE)[-1]
+            idle = (time.time() - int(last)) / DAY
+        except (OSError, IndexError, subprocess.SubprocessError):
+            continue  # a broken neighbour must not hide the others
+        if idle >= idle_days:
+            found.append((path, entry["branch"][len("refs/heads/"):], entry["HEAD"], idle))
+    return found
+
+
+def merged_heads(root: Path, branches: list[str]) -> list[set[str]]:
+    """For every branch, the heads of its pull requests merged into the trunk, in one request."""
+    if not branches:
+        return []
+    account = (root / ".gh-account").read_text().strip()
+    token = output(root, "gh", "auth", "token", "--hostname", "github.com", "--user", account).strip()
+    owner, name = map(json.dumps, REPOSITORY.split("/"))
+    fields = " ".join(
+        f"b{number}: pullRequests(headRefName: {json.dumps(branch)}, baseRefName: {json.dumps(TRUNK)}, "
+        "states: MERGED, last: 20) { nodes { headRefOid } }" for number, branch in enumerate(branches))
+    answer = json.loads(output(root, "gh", "api", "graphql", "-f",
+                               f"query={{ repository(owner: {owner}, name: {name}) {{ {fields} }} }}", GH_TOKEN=token))
+    found = answer["data"]["repository"]
+    return [{node["headRefOid"] for node in found[f"b{number}"]["nodes"]} for number in range(len(branches))]
+
+
+def worktrees(root: Path, idle_days: float) -> list[dict[str, str]]:
+    idle = idle_worktrees(root, idle_days)
+    heads = merged_heads(root, [branch for _, branch, _, _ in idle])
+    return [{"relpath": path.relative_to(root).as_posix(), "reason": f"pull request merged, idle {days:.0f} days"}
+            for (path, _, head, days), merged in zip(idle, heads) if head in merged]
+
+
+def caches(root: Path, idle_days: float) -> list[dict[str, str]]:
+    found = []
+    for pattern, category in CACHES:
+        for path in sorted(root.glob(pattern)):
+            idle = (time.time() - path.lstat().st_mtime) / DAY
+            if path.is_dir() and not path.is_symlink() and idle >= idle_days:
+                found.append({"relpath": path.relative_to(root).as_posix(), "category": category,
+                              "reason": f"rebuildable, idle {idle:.0f} days"})
+    return found
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--mode", choices=("plan",), required=True, help="the only mode: this script never deletes")
+    parser.add_argument("--json", action="store_true", required=True)
+    parser.add_argument("--worktree-idle-days", type=float, default=WORKTREE_IDLE_DAYS)
+    parser.add_argument("--cache-idle-days", type=float, default=CACHE_IDLE_DAYS)
+    args = parser.parse_args()
+    root = Path(os.environ.get("OXI_PROJECT_ROOT") or os.getcwd()).resolve()
+    plan = {"schema_version": 1, "paths": caches(root, args.cache_idle_days),
+            "worktrees": worktrees(root, args.worktree_idle_days)}
+    json.dump(plan, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
