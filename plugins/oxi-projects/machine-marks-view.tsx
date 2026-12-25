@@ -25,7 +25,7 @@ export function MachineHeaderMark({threadId}:HeaderProps){
  if(!config?.enabled)return null;
  const mark=resolveMachineMark(t,known?.host??(fallback?.threadId===threadId?fallback.host:null),config);
  const label=mark?.label??(fallback?.failed?t.machines.unresolved:t.machines.unassigned);
- return <span style={{position:'relative',display:'inline-flex'}}><button type="button" style={mark?machineMarkStyle(mark.kind):undefined} aria-label={label} title={label} aria-expanded={open} onClick={()=>setOpen(!open)} onBlur={()=>setOpen(false)} onKeyDown={e=>{if(e.key==='Escape')setOpen(false);}} className="inline-flex size-7 items-center justify-center rounded text-xs hover:bg-muted">{mark?<MachineGlyph icon={mark.icon}/>: '?'}</button>{open?<span role="tooltip" className="absolute right-0 top-full z-50 mt-1 w-max max-w-64 rounded border bg-popover p-2 text-xs text-popover-foreground">{label}</span>:null}</span>;
+ return <span style={{position:'relative',display:'inline-flex'}}><button type="button" style={mark?machineMarkStyle(mark.kind):undefined} aria-label={mark?t.machines.ofThread(label):label} title={label} aria-expanded={open} onClick={()=>setOpen(!open)} onBlur={()=>setOpen(false)} onKeyDown={e=>{if(e.key==='Escape')setOpen(false);}} className="inline-flex size-7 items-center justify-center rounded text-xs hover:bg-muted">{mark?<MachineGlyph icon={mark.icon}/>: '?'}</button>{open?<span role="tooltip" className="absolute right-0 top-full z-50 mt-1 w-max max-w-64 rounded border bg-popover p-2 text-xs text-popover-foreground">{label}</span>:null}</span>;
 }
 export function MachineMarksSettings(){
  const t=useCopy(),texts=t.machines;

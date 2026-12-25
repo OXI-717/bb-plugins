@@ -1990,7 +1990,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.cli.register({
     name: 'project-work',
-    summary: 'Browse project-scoped Linear, GitHub, and Jira issues',
+    summary: 'Browse and move project issues in Linear, GitHub and Jira; manage connections',
     commands: [
       {
         name: 'status',

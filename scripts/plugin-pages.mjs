@@ -8,7 +8,7 @@ import { join, relative, resolve, sep } from 'node:path';
 export const MAX_OVERVIEW_CHARS = 500;
 export const STAR_LINE = 'Full stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)';
 /** Plugins whose pages are not ready yet. Remove a plugin here together with the fix of its page. */
-export const UNFINISHED_PAGES = ['oxi-projects'];
+export const UNFINISHED_PAGES = [];
 /** BB shows the title of a tab in the interface too, so this one stays in Russian. */
 const VISIBLE_RUSSIAN_TITLES = { 'oxi-projects': ['Задача проекта'] };
 

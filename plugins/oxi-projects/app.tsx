@@ -1107,7 +1107,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       ) : null}
                       {metadata.issueTypeOptions.length > 0 ? (
                         <IssuePropertySelect
-                          icon="Ticket"
+                          icon="Layers"
                           label="Issue type"
                           value={issueType || null}
                           options={metadata.issueTypeOptions}
@@ -1208,7 +1208,7 @@ function DirectCreateIssueAction({
       }}
     >
       <Icon
-        name={variant === 'labeled' ? 'Ticket' : 'Plus'}
+        name={variant === 'labeled' ? 'ListTodo' : 'Plus'}
         className="size-4"
       />
       {variant === 'labeled' ? 'New issue' : null}
@@ -1279,7 +1279,7 @@ function ComposerCreateIssueAction() {
                   }
                   if (!hasPrompt) {
                     toast.info(
-                      'Write a prompt first, then click the Taskboard ticket.'
+                      'Write a prompt first, then click Create Taskboard issue.'
                     );
                     composer.focus();
                     return;
@@ -1291,7 +1291,7 @@ function ComposerCreateIssueAction() {
                   setOpen(true);
                 }}
               >
-                <Icon name="Ticket" className="size-4" aria-hidden="true" />
+                <Icon name="ListTodo" className="size-4" aria-hidden="true" />
               </Button>
             </span>
           </TooltipTrigger>
@@ -7150,9 +7150,11 @@ function TaskboardSettingsInfo() {
           href="https://github.com/OXI-717/bb-plugins"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-block rounded-sm py-2.5 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="inline-block whitespace-nowrap rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
-          ★ Star on GitHub
+          <Icon name="Github" aria-hidden className="mr-1.5 inline-block size-3.5 align-[-0.2em] fill-current [&_*]:stroke-0" />
+          <span className="underline underline-offset-2">Star on GitHub</span>
+          <Icon name="ExternalLink" aria-hidden className="ml-1.5 inline-block size-3 align-[-0.1em]" />
         </a>
       </p>
     </div>
