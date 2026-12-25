@@ -15,6 +15,7 @@ const LATE:Verdict={allowed:false,temporary:true,reason:'timeout'};
 const unknownMethod=()=>Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
 const after=(ms:number,verdict:Verdict)=>()=>new Promise<Verdict>(resolve=>{setTimeout(()=>resolve(verdict),ms);});
 const never=()=>new Promise<never>(()=>{});
+const LONG='x-bb-native-max-lease-ms';
 
 /** Requests in their key check. About once a minute it writes the last use of the key to a real file. */
 const keyChecks=new Set<Promise<unknown>>();
@@ -59,17 +60,20 @@ async function fixture({initial=DIRECT,olderGuard=false}={}){
   expect((await cli('native','mode','managed')).exitCode).toBe(0);
   const token=(await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId,projectId:'project-one',threadId:'thread-one'}))
     .find(entry=>entry.name==='OXI_AGY_NATIVE_TOKEN')!.value;
-  const post=async(input:object)=>{
-    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify(input)});
-    return {status:response.status,failure:response.headers.get('x-bb-native-guard-failure'),...await response.json() as {leaseId?:string;state?:string;error?:string}};
+  const post=async(input:object,extra:Record<string,string>={})=>{
+    const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`,...extra},body:JSON.stringify(input)});
+    return {status:response.status,failure:response.headers.get('x-bb-native-guard-failure'),...await response.json() as {leaseId?:string;state?:string;ttlMs?:number;error?:string}};
   };
   expect((await cli('config','set','vpnGuardEnabled','true')).exitCode).toBe(0);
-  const acquire=(name='one',kind:'task'|'catalog'='task')=>post({action:'acquire',executorId:`native-${name}`,sessionId:randomUUID(),kind});
+  const acquire=(name='one',kind:'task'|'catalog'='task',extra?:Record<string,string>)=>
+    post({action:'acquire',executorId:`native-${name}`,sessionId:randomUUID(),kind},extra);
   const lease=await acquire();
   expect(lease).toMatchObject({status:200,state:'active'});
   const other=async(name:string)=>{await configure(name);return (await acquire(name)).leaseId!;};
   const release=(leaseId:string)=>post({action:'release',leaseId,stopped:true});
   const poll=(leaseId=lease.leaseId!)=>post({action:'poll',leaseId});
+  /** The poll of a launcher that can hold a slot for ninety seconds. */
+  const longPoll=(leaseId=lease.leaseId!,term='90000')=>post({action:'poll',leaseId},{[LONG]:term});
   /** Lets the time pass until the request is answered, and tells how long that took. */
   const timed=async<T>(work:Promise<T>)=>{
     const from=performance.now();let done=false;
@@ -80,7 +84,7 @@ async function fixture({initial=DIRECT,olderGuard=false}={}){
   };
   const pass=async(ms:number)=>{await vi.advanceTimersByTimeAsync(ms);await settle();};
   const lines=(text:string)=>host.harness.inspection.logEntries.map(entry=>JSON.stringify(entry)).filter(line=>line.includes(text));
-  return {state,cli,other,release,configure,acquire,poll,timed,pass,lines,
+  return {state,cli,other,release,configure,acquire,poll,longPoll,timed,pass,lines,
     dispose:async()=>{await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});}};
 }
 /** Real turns of the event loop: stream work does not follow the fake clock, and that clock stands still while a file is written. */
@@ -263,5 +267,62 @@ describe('everything else asks Guard as before',()=>{
     expect(await f.timed(f.poll(waiting.leaseId))).toMatchObject({state:'queued'});
     expect(await f.timed(f.poll(catalog.leaseId))).toMatchObject({state:'queued'});
     expect(f.state.calls).toEqual(['networkDecisionV4','networkDecisionV4','networkDecisionV4']);
+  }));
+});
+
+describe('a launcher that can hold its slot for ninety seconds',()=>{
+  it('gets the long term with its first heartbeat and outlasts sixty seconds without a server, not a hundred',()=>using({},async f=>{
+    await f.configure('two');
+    const {leaseId,ttlMs}=await f.acquire('two','task',{[LONG]:'90000'});
+    // The start of a session is confirmed for the usual term.
+    expect(ttlMs).toBe(30_000);
+    expect(await f.timed(f.longPoll(leaseId))).toMatchObject({status:200,state:'active',ttlMs:90_000});
+    await f.pass(60_000);
+    expect(await f.timed(f.longPoll(leaseId))).toMatchObject({status:200,state:'active',ttlMs:90_000});
+    await f.pass(100_000);
+    expect(await f.timed(f.longPoll(leaseId))).toMatchObject({status:409,error:'native-stop-unconfirmed'});
+  }));
+
+  it('an older launcher and an unknown request keep thirty seconds',()=>using({},async f=>{
+    expect(await f.timed(f.poll())).toMatchObject({status:200,ttlMs:30_000});
+    for(const term of ['1','60000','90001','1e5','true'])expect(await f.timed(f.longPoll(undefined,term))).toMatchObject({status:200,ttlMs:30_000});
+    await f.pass(31_000);
+    expect(await f.timed(f.poll())).toMatchObject({status:409});
+  }));
+
+  it('gets thirty seconds on a machine that requires VPN',()=>using({initial:{allowed:true,reason:'connected'}},async f=>{
+    for(let i=0;i<3;i++){expect(await f.timed(f.longPoll())).toMatchObject({status:200,state:'active',ttlMs:30_000});await f.pass(4_000);}
+  }));
+
+  it('gets thirty seconds for a waiting session and the model list',()=>using({},async f=>{
+    const waiting=await f.acquire('one','task',{[LONG]:'90000'});
+    expect(await f.timed(f.longPoll(waiting.leaseId))).toMatchObject({state:'queued',ttlMs:30_000});
+    await f.configure('two');
+    const catalog=await f.acquire('two','catalog',{[LONG]:'90000'});
+    for(let i=0;i<2;i++)expect(await f.timed(f.longPoll(catalog.leaseId))).toMatchObject({state:'active',ttlMs:30_000});
+  }));
+
+  it('is stopped by a refusal, a release and maintenance as fast as before',()=>using({},async f=>{
+    const lease=await f.other('two');
+    for(const id of [undefined,lease])expect(await f.timed(f.longPoll(id))).toMatchObject({ttlMs:90_000});
+    await f.release(lease);
+    expect(await f.timed(f.longPoll(lease))).toMatchObject({status:403,error:'native-lease-denied'});
+    f.state.v5=async()=>BLOCK;f.state.v4=async()=>BLOCK;
+    // The poll that starts the check may still pass; the next one meets its answer.
+    await f.timed(f.longPoll());await f.pass(4_000);
+    expect(await f.timed(f.longPoll())).toMatchObject({status:403,error:'native-guard-blocked'});
+    f.state.v5=async()=>DIRECT;f.state.v4=async()=>DIRECT;
+    expect((await f.cli('native','mode','off')).exitCode).toBe(0);
+    expect((await f.timed(f.longPoll())).status).toBeGreaterThanOrEqual(400);
+  }));
+
+  it('goes back to thirty seconds when its machine requires VPN, and keeps the slot while the lost reply could count',()=>using({},async f=>{
+    expect(await f.timed(f.longPoll())).toMatchObject({ttlMs:90_000});
+    f.state.v5=async()=>({allowed:false,reason:'vpn_unavailable'});f.state.v4=async()=>({allowed:true,reason:'connected'});
+    await f.timed(f.longPoll());await f.pass(4_000);
+    expect(await f.timed(f.longPoll())).toMatchObject({status:200,ttlMs:30_000});
+    // This reply may not have arrived: the launcher would then run on under the earlier term.
+    await f.pass(60_000);
+    expect(await f.timed(f.longPoll())).toMatchObject({status:200,state:'active',ttlMs:30_000});
   }));
 });
