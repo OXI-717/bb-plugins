@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { classifyConnections, pooledRoutes } from "./catalog";
 import { contract, catalogInput } from "./contract";
+import { copy } from "./copy";
 import { knownSpawnRejection } from "./spawn-rejection";
 
 const poolOutput = z.object({
@@ -55,7 +56,7 @@ export default function plugin(bb: BbPluginApi) {
       return await readCatalog(input, targetProject, signal);
     } catch (error) {
       if (signal.aborted)
-        throw Error("BB не ответил за 20 секунд. Повторите попытку", { cause: error });
+        throw Error(copy.ru.server.bbTimeout, { cause: error });
       throw error;
     }
   }
@@ -75,18 +76,18 @@ export default function plugin(bb: BbPluginApi) {
           signal,
         })
       : null;
-    if (thread && !environment) throw Error("Рабочая среда треда недоступна");
+    if (thread && !environment) throw Error(copy.ru.server.environmentUnavailable);
     if (thread && (thread.deletedAt !== null || thread.archivedAt !== null))
-      throw Error("Тред недоступен");
+      throw Error(copy.ru.server.threadUnavailable);
     const hosts = await bb.sdk.hosts.list({ signal });
     const hostId =
       environment?.hostId ??
       input.hostId ??
       (await bb.sdk.system.config({ signal })).primaryHostId;
     if (!hostId || !hosts.some((h) => h.id === hostId))
-      throw Error("Выберите доступную машину");
+      throw Error(copy.ru.server.chooseAvailableMachine);
     if (thread && input.hostId && input.hostId !== hostId)
-      throw Error("Машина треда изменилась");
+      throw Error(copy.ru.server.threadMachineChanged);
     const routing = thread?.environmentId
       ? { environmentId: thread.environmentId }
       : { hostId };
@@ -155,13 +156,17 @@ export default function plugin(bb: BbPluginApi) {
         (remote ? remote.configured && remote.pin?.hostId === hostId && (!projectId || remote.pin.projectId === projectId)
           : subscription === "active") &&
         states.providers.some(state => state.providerId === "codex" && state.status === "ready");
-      codex.detail = codex.selectable ? "Внешний пул Codex" : "Внешний пул Codex недоступен";
+      codex.detailCode = codex.selectable
+        ? "externalCodexPool"
+        : "externalCodexPoolUnavailable";
+      codex.detail = copy.ru.details[codex.detailCode];
     }
     if (threadRouteUnknown)
       for (const row of connections)
         if (row.id === thread?.providerId) {
           row.selectable = false;
-          row.detail = "Маршрут треда не подтверждён";
+          row.detailCode = "threadRouteUnconfirmed";
+          row.detail = copy.ru.details[row.detailCode];
         }
     return {
       hostId,
@@ -176,10 +181,10 @@ export default function plugin(bb: BbPluginApi) {
   async function apply(input: z.infer<typeof contract.apply.input>) {
     const current = await catalog({ threadId: input.threadId });
     if (current.currentProviderId !== input.providerId)
-      throw Error("Другой движок запускается в новом треде");
+      throw Error(copy.ru.server.otherEngineNewThread);
     const row = current.connections.find((r) => r.id === input.providerId);
     if (!row?.selectable || row.group !== input.expectedGroup)
-      throw Error("Подключение изменилось. Обновите список");
+      throw Error(copy.ru.server.connectionChanged);
     await bb.sdk.threads.update({
       threadId: input.threadId,
       model: input.model,
@@ -193,7 +198,7 @@ export default function plugin(bb: BbPluginApi) {
     visibility: async ({ hostId, providerId, hidden }) => {
       const snapshot = await catalog({ hostId });
       if (!snapshot.connections.some((row) => row.id === providerId))
-        throw Error("Подключение не найдено");
+        throw Error(copy.ru.server.connectionNotFound);
       await journal(async () => {
         const stored = await bb.storage.kv.get(`hidden:${hostId}`);
         const ids = (
@@ -237,14 +242,12 @@ export default function plugin(bb: BbPluginApi) {
       });
       if (prior) {
         if (prior.hash !== hash)
-          throw Error("Запрос изменился. Проверьте уже созданные треды");
+          throw Error(copy.ru.server.requestChanged);
         if (prior.threadId) return { threadId: prior.threadId };
-        throw Error(
-          "Запуск уже запрошен. Проверьте список тредов перед повтором",
-        );
+        throw Error(copy.ru.server.launchAlreadyRequested);
       }
       if (request.providerId !== expectedProviderId)
-        throw Error("Выбрано другое подключение. Вернитесь к списку");
+        throw Error(copy.ru.server.differentConnectionSelected);
       let hostId: string | undefined;
       if (request.environment.type === "reuse")
         hostId = (
@@ -259,11 +262,11 @@ export default function plugin(bb: BbPluginApi) {
         hostId = request.environment.machine.hostId;
       else if (request.environment && "hostId" in request.environment)
         hostId = request.environment.hostId;
-      if (!hostId) throw Error("Выберите рабочую среду на конкретной машине");
+      if (!hostId) throw Error(copy.ru.server.chooseMachineEnvironment);
       const snapshot = await catalog({ hostId }, request.projectId);
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
       if (!row?.selectable || row.group !== expectedGroup)
-        throw Error("Подключение изменилось. Обновите список");
+        throw Error(copy.ru.server.connectionChanged);
       if (sourceThreadId) {
         const source = await bb.sdk.threads.get({ threadId: sourceThreadId });
         if (
@@ -271,13 +274,11 @@ export default function plugin(bb: BbPluginApi) {
           source.deletedAt !== null ||
           source.archivedAt !== null
         )
-          throw Error(
-            "Исходный тред недоступен или находится в другом проекте",
-          );
+          throw Error(copy.ru.server.sourceThreadUnavailable);
       }
       for (const key of ["providerId", "model", "reasoningLevel"] as const)
         if (!request.executionInputSources[key])
-          throw Error("Подтвердите выбор модели в форме создания");
+          throw Error(copy.ru.server.confirmModelChoice);
       await journal(async () => {
         const stored = await bb.storage.kv.get("creation-claims");
         let rows =
@@ -291,10 +292,10 @@ export default function plugin(bb: BbPluginApi) {
               (row.hash === hash && row.threadId === null),
           )
         )
-          throw Error("Этот запрос уже отправляется");
+          throw Error(copy.ru.server.requestAlreadySending);
         const pending = rows.filter((row) => row.threadId === null);
         if (pending.length >= 64)
-          throw Error("Есть неподтверждённые запуски. Проверьте список тредов");
+          throw Error(copy.ru.server.unconfirmedLaunches);
         const capacity = Math.min(47, 63 - pending.length);
         rows = [
           ...pending,
