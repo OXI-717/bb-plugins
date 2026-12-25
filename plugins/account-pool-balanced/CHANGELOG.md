@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.169
+
+- The quota of Devin accounts is collected again. Devin refuses a quota request that does not name a client and its version with HTTP 400, so Pooler now sends them (#589).
+- When the quota of an account cannot be read, the settings page says why: the provider refused, the connection failed, the answer could not be read, or VPN Guard or the exit stopped the request. The server log names a new reason once (#587).
+- `bb pool status --read-only --monitor --json` says which accounts have no quota data, why, and since when, so a monitor can notice that collection stopped. For ordinary accounts the time starts again after a restart of the pool (#592).
+
+## 0.4.168
+
+- The owner can move a begun Antigravity chat to another account from the thread header. The agent forgets the chat, its messages stay in BB, and until the first answer on the new account the chat can go back. A running answer is finished first, then the process on the old account stops. The move needs a launcher that can stop on request; with an older one the dialog says why the chat cannot be moved while it is open. See [Antigravity](docs/native-agy.md#chats-that-have-begun) (#564).
+- A running Antigravity chat on a direct machine can outlive 90 seconds without an answer from the BB server, for example during a restart, instead of 30. The launcher has to ask for the longer term; with an older one the 30 seconds stay. A refusal by VPN Guard, a revoked key and maintenance end the chat as fast as before, and machines that require VPN keep the limit of 30 seconds. If a machine disappears, its slot stays taken for up to 90 seconds (#576).
+- Grok accounts can be signed in again from the CLI with `bb pool account add --provider grok --login --account-id <id>`, and prepared before sign-in with `--draft --email <email>`. The settings page does not offer this yet (#583).
+- The cards of providers that cannot be given an exit (Cursor, Kimi, Z.ai, NeuralDeep, OpenCode Go, Devin and Grok) show it as a plain value with one line of explanation instead of a list that is always disabled (#582).
+- The plugin card in BB is short and entirely in English. The list of features, the requirements and the install commands are now in the README (#584).
+- The link to the repository at the top of the settings page is one quiet grey line with the GitHub icon, in the same style as in the other plugins (#584).
+
 ## 0.4.167
 
 - The settings page starts with the link to the repository and "Маршрутизация", which leads to the routing block with the switch "Переход между выходами". Both used to stand below all accounts, so on a pool with many accounts people did not find them. The link no longer repeats at the end of the page, and no setting changes (#580).

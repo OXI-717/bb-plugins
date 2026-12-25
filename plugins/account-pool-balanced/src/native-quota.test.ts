@@ -145,8 +145,47 @@ it('retains the last good sample across a failed background pull and restart',as
   expect(restored.statusAccount([primary])).toEqual({
     quota:{observedAt:time,rows:report.rows},
     status:{observedAt:time,stale:true,error:'collection-failed'},
+    failedSince:time+5*60_000,
   });
   expect(JSON.stringify(stored)).not.toContain('raw collector output');
+});
+
+it('keeps the start of a failure while its reason changes and drops it after a measurement',async()=>{
+  let now=time;
+  let answer:()=>unknown=()=>{throw Error('raw collector output');};
+  const quota=new NativeQuota(async()=>[primary],async()=>answer(),()=>now);
+  const since=()=>{const {status,failedSince}=quota.statusAccount([primary]);return [status.error,failedSince];};
+  expect(since()).toEqual([null,undefined]);
+  await quota.refreshAll();
+  expect(since()).toEqual(['collection-failed',time]);
+  now+=5*60_000;
+  answer=()=>({});
+  await quota.refreshAll();
+  expect(since()).toEqual(['invalid-report',time]);
+  now+=5*60_000;
+  answer=()=>({...report,observedAt:now,rows:report.rows.map(row=>({...row,resetAt:now+3_600_000}))});
+  await quota.refreshAll();
+  expect(since()).toEqual([null,undefined]);
+  now+=5*60_000;
+  answer=()=>({});
+  await quota.refreshAll();
+  expect(since()).toEqual(['invalid-report',now]);
+});
+
+it('counts a failure of one worker only after the last measurement by another',async()=>{
+  let now=time;
+  const second={...primary,executorId:'second-worker'};
+  const failing=new Set([primary.executorId]);
+  const quota=new NativeQuota(async()=>[primary,second],async target=>{
+    if(failing.has(target.executorId))throw Error('offline');
+    return {...report,...target,observedAt:now,rows:report.rows.map(row=>({...row,resetAt:now+3_600_000}))};
+  },()=>now);
+  await quota.refreshAccount([primary,second]);
+  expect(quota.statusAccount([primary,second])).toMatchObject({status:{error:null},failedSince:undefined});
+  now+=5*60_000;
+  failing.add(second.executorId);
+  await quota.refreshAccount([primary,second]);
+  expect(quota.statusAccount([primary,second])).toMatchObject({status:{error:'collection-failed'},failedSince:now});
 });
 
 it('persists and deduplicates all crossed thresholds per group, window and reset',async()=>{
@@ -195,12 +234,12 @@ it('does not send an event until the new threshold and sample can be recorded to
     ...report,observedAt:now,rows:report.rows.map(row=>({...row,resetAt:row.resetAt+now-time})),
   }),()=>now,undefined,{storage,onThresholds:publish});
   await expect(quota.refreshAll()).rejects.toThrow('Native quota refresh could not be saved.');
-  expect(quota.statusAccount([primary]).status).toMatchObject({stale:true,error:'storage-unavailable'});
+  expect(quota.statusAccount([primary])).toMatchObject({status:{stale:true,error:'storage-unavailable'},failedSince:time});
   expect(publish).not.toHaveBeenCalled();
   now+=61_000;
   await quota.refreshAll();
   expect(publish).toHaveBeenCalledOnce();
-  expect(quota.statusAccount([primary]).status).toMatchObject({stale:false,error:null});
+  expect(quota.statusAccount([primary])).toMatchObject({status:{stale:false,error:null},failedSince:undefined});
   expect(quota.recentAlerts([primary]).map(event=>event.threshold)).toEqual([70,85,90]);
 });
 
