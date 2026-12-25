@@ -73,7 +73,7 @@ it('refuses missing, mismatched and forged scopes and unbound RPC input',async()
   const f=await fixture();
   expect((await f.runCli(['native','leases','--json'],{})).exitCode).toBe(1);
   for(const args of [status,['readiness','--read-only','--json']]){
-    for(const flags of [['--all-projects'],['--monitor'],['--project','other'],['--project','alpha','--project','alpha'],['--project',''],['--project']])
+    for(const flags of [['--monitor','--all-projects'],['--monitor','--project','alpha'],['--all-projects','--project','alpha'],['--project','other'],['--project','alpha','--project','alpha'],['--project',''],['--project']])
       expect((await f.runCli([...args,...flags],context)).exitCode).toBe(1);
     for(const ctx of [{},{threadId:context.threadId},{projectId:context.projectId},{...context,projectId:'other'},{...context,threadId:'other'}])
       expect((await f.runCli(args,ctx)).exitCode).toBe(1);
@@ -87,23 +87,34 @@ it('refuses missing, mismatched and forged scopes and unbound RPC input',async()
     await expect(f.callRpc(method,{projectId:'other'})).rejects.toThrow();
 });
 
-it('preserves the monitor schema and explicit standalone overview without a grant', async () => {
+it.each([
+  ['without context', {}],
+  ['in a project', { projectId: 'alpha' }],
+  ['in a thread', context],
+])('preserves the monitor schema and explicit pool overview %s', async (_name, ctx) => {
   const f = await fixture();
   const foreign = await f.add('other', .13);
   const all = [...status, '--all-projects'];
-  const overview = JSON.parse((await f.runCli(all)).stdout);
-  expect(overview).toMatchObject({ scope: 'all', projectId: null, accounts: [{ accountId: foreign }] });
+  const execute = (args: string[]) =>
+    f.runCli(['management', 'execute', '--request', JSON.stringify({ token: 'obsolete', argv: args })], ctx);
+  for (const result of [await f.runCli(all, ctx), await execute(all)]) {
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ scope: 'all', projectId: null, accounts: [{ accountId: foreign }] });
+  }
+  const readiness = await f.runCli(['readiness', '--read-only', '--all-projects', '--json'], ctx);
+  expect(readiness.exitCode).toBe(0);
+  expect(JSON.parse(readiness.stdout)).toMatchObject({ scope: 'all', projectId: null });
 
   const argv = ['status', '--read-only', '--monitor', '--json'];
-  const direct = await f.runCli(argv);
-  const legacy = await f.runCli(['management', 'execute', '--request', JSON.stringify({ token: 'obsolete', argv })]);
+  const direct = await f.runCli(argv, ctx);
+  const legacy = await execute(argv);
   for (const result of [direct, legacy]) {
     expect(result.exitCode).toBe(0);
     const monitor = JSON.parse(result.stdout);
     expect(Object.keys(monitor).sort()).toEqual(['accounts', 'httpInFlight', 'native', 'sampledAt', 'schemaVersion']);
     expect(monitor).toMatchObject({ schemaVersion: 1, accounts: [{ accountId: foreign }] });
   }
-  const foreignRequest = { token: 'obsolete', argv: [...status, '--project', 'other'] };
-  expect((await f.runCli(['management', 'execute', '--request', JSON.stringify(foreignRequest)], context)).exitCode).toBe(1);
-  expect((await f.runCli([...all, '--project', 'alpha'])).exitCode).toBe(1);
+  expect(f.get).not.toHaveBeenCalled();
+  expect((await execute([...status, '--project', 'other'])).exitCode).toBe(1);
+  expect((await f.runCli([...all, '--project', 'alpha'], ctx)).exitCode).toBe(1);
 });

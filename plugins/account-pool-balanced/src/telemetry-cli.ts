@@ -27,9 +27,9 @@ export async function telemetryCli(argv:string[],ctx:PluginCliContext,api:Teleme
     }
   }
   const monitor=flags.has('--monitor'),all=flags.has('--all-projects');
-  const projectContext=ctx.threadId!==undefined||ctx.projectId!==undefined;
-  if(monitor&&(projectContext||all||requested||argv[0]!=='status'||!flags.has('--json')))throw new PoolManagementLocked();
-  if(all&&(projectContext||requested))throw new PoolManagementLocked();
+  // Pool-wide views are explicit. BB schedules always carry a project, so context does not matter here.
+  if(monitor&&(all||requested||argv[0]!=='status'||!flags.has('--json')))throw new PoolManagementLocked();
+  if(all&&requested)throw new PoolManagementLocked();
   let projectId:string|null=null;
   if(!monitor&&!all){
     // The argument is an assertion. BB verifies the thread's current project.
