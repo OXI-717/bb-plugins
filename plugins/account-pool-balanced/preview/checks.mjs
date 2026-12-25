@@ -1,6 +1,37 @@
 const visible = locator => locator.waitFor({state: 'visible'});
 const remaining = row => row.getByText('Осталось 79%', {exact: true});
 
+/** The dialog of the thread header, where the owner moves a begun chat. */
+async function threadChecks(page, {name, expect}, check) {
+  const trigger = page.getByRole('button', {name: /Подписка треда/});
+  await trigger.click();
+  const move = page.getByRole('region', {name: 'Перенос чата'});
+  await visible(move);
+  // It stays in the page under the open dialog.
+  await page.locator('.pool-overview-root button').evaluateAll(all => all.forEach(element => { element.style.visibility = 'hidden'; }));
+  const second = move.getByRole('button', {name: /^second@example\.com/});
+  if (name === 'thread-old-launcher') {
+    check(await second.isDisabled() && await move.getByRole('button', {name: /^third-/}).isDisabled(), 'a move is offered to an old launcher');
+    await visible(move.getByText(expect));
+    return;
+  }
+  await second.click();
+  const confirm = move.getByRole('group', {name: 'Подтверждение переноса'});
+  await visible(confirm.getByText(expect));
+  if (name === 'thread-move') {
+    check(await confirm.getByRole('button', {name: 'Перенести чат', exact: true}).evaluate(button => {
+      const {top, bottom, left, width} = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(left + width / 2, (top + bottom) / 2));
+    }), 'the confirmation opens out of sight');
+    return;
+  }
+  await confirm.getByRole('button', {name: 'Перенести чат', exact: true}).click();
+  await visible(page.getByText(/Чат переносят на аккаунт «second@example\.com»/).last());
+  await move.getByRole('button', {name: /^first@example\.com/}).click();
+  await visible(confirm.getByText('Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.'));
+  check(!(await confirm.innerText()).includes('Агент забудет'), 'going back threatens a loss');
+}
+
 // The first line of the page: seen without scrolling, reachable by keyboard, large enough for a finger.
 // A pool without accounts does not show the repository link.
 const withoutAccounts = ['routing', 'empty', 'subscribed', 'subscription-error'];
@@ -21,6 +52,7 @@ async function firstLine(page, name, check) {
 }
 
 export async function checks(page, {name, expect}, check) {
+  if (name.startsWith('thread-')) return threadChecks(page, {name, expect}, check);
   const overview = page.getByRole('region', {name: 'Обзор пула'});
   const claude = page.locator('#pool-provider-claude');
   await visible(overview);
@@ -109,6 +141,18 @@ export async function checks(page, {name, expect}, check) {
     check(text.includes('Ключи команды (3) продолжают работать') && text.includes('Со своим пределом остатка: 1.') &&
       text.includes('Порог действует и на ключи команды (1)'), 'the card does not explain the team keys');
     await note.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
+  if (name === 'exit-fixed') {
+    const cursor = page.locator('#pool-provider-cursor');
+    await cursor.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const card = cursor.getByRole('region', {name: 'snapshot@example.com'});
+    await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
+    const block = card.getByRole('region', {name: 'Выходной профиль'});
+    await visible(block.getByText('Текущий маршрут Pooler', {exact: true}));
+    check(await block.getByText(expect, {exact: true}).isVisible(), 'no reason for the fixed exit');
+    check(await block.locator('select, input, button').count() === 0, 'a control that never works');
+    await block.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
   if (name === 'exit-unavailable') {

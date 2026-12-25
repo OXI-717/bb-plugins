@@ -20,7 +20,10 @@ The priority threads case opens the account settings, changes how many sessions
 stay free, picks all conductors by one button and saves. Its threads include two
 with one title, a long title and a chosen one that BB archived. The unavailable
 exit case opens an account card with a failed exit and names from a script.
+The fixed exit case opens the card of a provider whose exit cannot be chosen.
 The Google exit case adds an account and chooses its exit.
+The thread cases open the dialog of the thread header: moving a begun Google chat, taking it
+back, and the reason when its launcher cannot stop on request.
 The failed refresh case starts with a successful HTTP account snapshot and
 triggers a second read through the SDK's realtime subscription. The empty
 and long-address cases use the same settings slot and styles.
