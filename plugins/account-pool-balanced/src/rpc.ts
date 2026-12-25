@@ -247,7 +247,7 @@ export const accountPoolRpcContract = defineRpcContract({
     output: codexLoginCancelSchema,
   },
   "grokLogin.start": {
-    input: z.null(),
+    input: z.object({accountId: z.string().uuid()}).strict().nullable(),
     output: codexLoginStartSchema,
   },
   "grokLogin.poll": {
@@ -422,9 +422,9 @@ export function createRpcHandlers(
     "codexLogin.cancel": (input) => ({
       cancelled: codexLogin.cancel(input),
     }),
-    "grokLogin.start": () => {
+    "grokLogin.start": (input) => {
       if (grokLogin === undefined) throw new Error("Grok sign-in is unavailable.");
-      return grokLogin.start();
+      return grokLogin.start(input?.accountId);
     },
     "grokLogin.poll": (input) => {
       if (grokLogin === undefined) throw new Error("Grok sign-in is unavailable.");

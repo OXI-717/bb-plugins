@@ -30,7 +30,9 @@ export interface GrokDeviceLoginOptions {
   args?: string[];
   beforeSpawn?: () => Promise<void>;
   spawnLogin?: (env: NodeJS.ProcessEnv) => LoginChild;
-  addAccount: (credentials: GrokSubscriptionCredentials) => Promise<AccountSummary>;
+  /** Refuses an account that cannot be signed in again, before the operator gets a code. */
+  assertTarget?: (accountId: string) => Promise<void>;
+  addAccount: (credentials: GrokSubscriptionCredentials, targetAccountId?: string) => Promise<AccountSummary>;
 }
 
 type LoginChild = ChildProcessByStdio<null, Readable, Readable>;
@@ -39,6 +41,7 @@ interface LoginSession {
   sessionId: string;
   child: LoginChild;
   grokHome: string;
+  targetAccountId?: string;
   expiresAt: number;
   verificationUri: string | null;
   userCode: string | null;
@@ -63,7 +66,9 @@ export class GrokDeviceLogin {
     this.args = options.args ?? ["login", "--device-auth"];
   }
 
-  async start(): Promise<GrokDeviceLoginStart> {
+  /** Without a target the sign-in adds a new account; with one it signs that account in again. */
+  async start(targetAccountId?: string): Promise<GrokDeviceLoginStart> {
+    if (targetAccountId !== undefined) await this.options.assertTarget?.(targetAccountId);
     const grokHome = await mkdtemp(path.join(tmpdir(), "bb-pool-grok-login-"));
     const env: NodeJS.ProcessEnv = { ...process.env, GROK_HOME: grokHome };
     for (const name of [
@@ -102,6 +107,7 @@ export class GrokDeviceLogin {
       sessionId: randomUUID(),
       child,
       grokHome,
+      ...(targetAccountId === undefined ? {} : { targetAccountId }),
       expiresAt: this.now() + LOGIN_TIMEOUT_MS,
       verificationUri: null,
       userCode: null,
@@ -169,12 +175,18 @@ export class GrokDeviceLogin {
       if (this.sessions.get(session.sessionId) !== session || this.now() >= session.expiresAt) {
         return { status: "error", message: "Grok sign-in expired or was cancelled. Start again." };
       }
-      const account = await this.options.addAccount(credentials);
+      const account = await this.options.addAccount(credentials, session.targetAccountId);
       await this.disposeSession(session);
       return { status: "complete", account };
-    } catch {
+    } catch (error) {
       await this.disposeSession(session);
-      return { status: "error", message: "Grok credentials could not be saved. Start again." };
+      return {
+        status: "error",
+        // Only our own fixed messages start this way; anything else may carry file paths.
+        message: error instanceof Error && error.message.startsWith("Grok ")
+          ? `${error.message} Start again.`
+          : "Grok credentials could not be saved. Start again.",
+      };
     } finally {
       session.polling = false;
     }

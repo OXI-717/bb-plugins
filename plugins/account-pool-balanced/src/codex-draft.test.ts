@@ -144,9 +144,9 @@ describe("Codex account added before sign-in", () => {
     expect(await f.find(draft.id)).toMatchObject({ enabled: true });
   });
 
-  it("allows drafts only for Claude and Codex and keeps one draft per provider email", async () => {
+  it("allows drafts only for Claude, Codex and Grok and keeps one draft per provider email", async () => {
     const f = await setup();
-    await expect(f.addDraft("kimi", "prepared@example.test")).rejects.toThrow("Claude и Codex");
+    await expect(f.addDraft("kimi", "prepared@example.test")).rejects.toThrow("Claude, Codex и Grok");
     await expect(f.addDraft("agy", "prepared@example.test")).rejects.toThrow();
     await f.addDraft("codex", "prepared@example.test");
     await expect(f.addDraft("codex", "PREPARED@example.test")).rejects.toThrow("Codex уже");
