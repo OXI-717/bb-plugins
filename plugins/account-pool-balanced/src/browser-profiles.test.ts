@@ -580,7 +580,7 @@ describe("openAccountBrowser", () => {
 
   it('allocates only the selected account in a separate root for a bound proxy, without changing shared profiles',async()=>{
     const box=await sandbox();let launch:any;
-    const options={...baseOptions(box),query:ACCOUNTS[0]!.id,proxyUrl:'http://fixture:synthetic@proxy.example:18444/',fetcher:geoFetcher,transportImpl:async(value:any)=>{launch=value;}};
+    const options={...baseOptions(box),query:ACCOUNTS[0]!.id,proxyUrl:'http://fixture:synthetic@proxy.example:18444/',signInHosts:[],fetcher:geoFetcher,transportImpl:async(value:any)=>{launch=value;}};
     const first=await openAccountBrowser(options);
     expect(first.profileDir).toContain('Pool Routed Accounts/'+ACCOUNTS[0]!.id);
     expect(launch.profileDirectories).toHaveLength(1);expect(launch.proxyUrl).toBe(options.proxyUrl);
@@ -664,6 +664,7 @@ describe("openAccountBrowser", () => {
       ...baseOptions(box),
       query: "a@example.test",
       proxyUrl: "http://secretuser:secretpass@proxy.example:18444/",
+      signInHosts: [],
       readVpn: verifiedVpn,
       fetcher: () => Promise.resolve(null),
       logGeo: (line) => logs.push(line),
@@ -690,6 +691,7 @@ describe("openAccountBrowser", () => {
       ...baseOptions(box),
       query: "a@example.test",
       proxyUrl: "http://secretuser:secretpass@proxy.example:18444/",
+      signInHosts: [],
       readVpn: verifiedVpn,
       fetcher: async () => (++calls === 1 ? null : { success: true, timezone: { id: "Europe/Berlin" }, city: "Berlin", country_code: "DE" }),
       logGeo: (line) => logs.push(line),
@@ -723,7 +725,7 @@ describe("openAccountBrowser", () => {
         query: "a@example.test",
         proxyUrl,
         readVpn: verifiedVpn,
-        fetcher: createGeoFetcher(proxyUrl, 250),
+        geoTimeoutMs: 250,
         onGeoDiagnostic: (entry) => diagnostics.push(entry),
         logGeo: (line) => logs.push(line),
         spawnImpl,
