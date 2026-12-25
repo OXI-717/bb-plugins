@@ -30,7 +30,7 @@ export class SharedReadTimeoutError extends Error {
 const abortReason=(signal:AbortSignal)=>signal.reason instanceof Error?signal.reason:new DOMException('This operation was aborted','AbortError');
 
 export function sharedFlight<K,T>(
-  read:(key:K,signal:AbortSignal,timeoutMs:number|undefined)=>Promise<T>,
+  read:(key:K,signal:AbortSignal,timeoutMs:number|undefined,generation:number)=>Promise<T>,
   options:{lifetime?:AbortSignal;joinWindowMs?:number;
     /** The read's transport timeout is independent of individual caller limits. */
     extendDeadline?:boolean}={},
@@ -78,7 +78,7 @@ export function sharedFlight<K,T>(
     const failed=(error:unknown)=>{if(finish())rejectRead(error);};
     queueMicrotask(()=>{
       if(flight.settled)return;
-      try {void read(key,signal,timeoutMs).then(value=>{if(finish())resolveRead(value);},failed);}
+      try {void read(key,signal,timeoutMs,request.generation).then(value=>{if(finish())resolveRead(value);},failed);}
       catch(error){failed(error);}
     });
     return flight;

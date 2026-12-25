@@ -117,6 +117,28 @@ The response is checked again on arrival: the status file must remain at most 90
 
 Concurrent `readState` checks for the same machine and Guard policy generation share a single pending RPC, even when they arrive more than 250 ms apart. Every caller still checks evidence freshness at arrival and has its own budget and cancellation. The last departing caller or plugin disposal cancels the shared read; the host RPC also has its own 10-second limit. Guard never caches completed reads or admission decisions. List reads and native point lookups retain their 1-second and 250 ms join windows respectively. Standard V4 can wait up to 4 seconds for policy, host and VPN evidence, within Pooler's 4.5-second budget. Dispatch and V3 retain the 2.5-second deadline.
 
+A shared read can hang although the machine would answer the next one. A read that stays silent for 3 seconds therefore gets one fresh read next to it:
+
+- The first permission wins. It counts from the start of the read that brought it.
+- A refusal from either read ends both and wins over a permission that arrives at the same moment. Refusals are: VPN off, an unknown or stale state, a machine that is not connected, an answer nobody can read.
+- A manual block or any other change of the policy ends both reads. Checks then ask again under the new policy.
+- A second read that fails without an answer changes nothing. When the first one fails, both end, so no check waits longer than with a single read.
+- A machine never has more than two reads, however many checks wait and however often the policy changes. A machine that answers in time has one.
+
+This holds for every check that needs VPN evidence: ordinary requests of all providers, new messages, native sessions and the status panel. No admission deadline and no term of a session changes.
+
+A check that runs out of time writes the warning `VPN Guard late check`, once per series and step. Any answer about the machine ends the series. The line names no machine:
+
+| Field | Meaning |
+| --- | --- |
+| `handler`, `checkId` | which check it was; ordinary checks appear as `networkDecision` without an ID |
+| `step` | where it waited: `entry` (no time left when Guard got it), `pool_policy`, `hosts_list`, `read_state` |
+| `beforeEntryMs` | for a poll of a running session, the part of its 7.5 seconds that had passed before Guard got it; `null` elsewhere |
+| `elapsedMs` | time spent in Guard |
+| `readMs`, `reads` | age of the machine read and the number of reads, when the step is `read_state` |
+
+Если чтение состояния машины молчит 3 секунды, Guard начинает рядом второе, свежее. Засчитывается первое подтверждение, отказ любого из двух отменяет оба. Больше двух чтений на машину не бывает. Сроки проверок и сеансов не меняются. Об опоздании Guard пишет одну строку `VPN Guard late check` на серию и шаг, без адреса и имени машины.
+
 `networkDecisionV4` returns the V3 decision plus two optional fields. `hostConfirmed: true` appears only when a fresh catalog read in that check found the machine connected, so Pooler can skip its duplicate enrollment lookup. `timings` holds monotonic durations in milliseconds: `poolPolicyMs`, `hostsListMs`, `readStateRpcMs` (server round trip), `readStateHostMs` (handler execution on the target machine; `null` for older host workers) and `totalMs`. When the budget or the caller ends the check, measured stages are kept and `stageAtTimeout` and `stageElapsedMs` name the stage still waiting. Such a check never reports `hostConfirmed`. `networkDecisionV3` keeps its exact older shape.
 
 `networkDecisionV5` is the V2 decision for ordinary Pooler requests with one addition: `temporary: true` for a direct machine whose check gave no confirmation. The reason is `timeout` (the 3.5-second budget ended, also when a stalled event loop delivered the answer too late), `check_failed` (the catalog read failed before that) or `host_unavailable` (the catalog reports the machine as not connected). A manual block, a pending native plugin restore, a machine missing from the catalog and every refusal for a machine that requires VPN have `temporary: false`. `networkDecision` and `networkDecisionV2` keep their answers. Each unconfirmed direct check writes one debug line, `VPN Guard direct check`, with the provider, the reason, elapsed time, deadline overrun and, if there is one, the transport code such as `ECONNRESET`.
