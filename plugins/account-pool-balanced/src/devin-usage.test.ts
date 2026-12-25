@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { AccountQuota } from "./contracts.js";
 import { createDevinAdapter } from "./devin-adapter.js";
 import type { AdapterUsageContext } from "./provider-adapter.js";
+import { EgressUnavailable } from "./account-egress.js";
+import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
+import { quotaFailure } from "./quota-failure.js";
 
 const now = 1_900_000_000_000;
 const day = [136, 1, 144, 130, 255, 137, 7];
@@ -14,13 +17,15 @@ const response = (bytes: number[]) => new Response(Uint8Array.from(bytes), { hea
 function fixture(reply: () => Response = () => response(both)) {
   const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => reply());
   let quota = { observedAt: now - 1, limitWindows: [{ windowMinutes: 1440, utilization: 1, resetAt: now + 1 }], heldUntil: now + 1 } as AccountQuota;
+  const freshSecret = vi.fn(async () => ({ kind: "api-key", apiKey: "synthetic" }));
   const context = {
-    account: { id: "fixture" }, now: () => now, fetch,
-    freshSecret: vi.fn(async () => ({ kind: "api-key", apiKey: "synthetic" })),
+    account: { id: "fixture" }, now: () => now, fetch, freshSecret,
     quotas: { get: () => quota, put: (next: AccountQuota) => { quota = next; } },
   } as unknown as AdapterUsageContext;
-  return { fetch, quota: () => quota, refresh: () => createDevinAdapter().refreshUsage(context) };
+  return { fetch, freshSecret, quota: () => quota, refresh: () => createDevinAdapter().refreshUsage(context) };
 }
+
+type Fixture = ReturnType<typeof fixture>;
 
 describe("Devin usage", () => {
   it("sends one unary request with the selected credential in metadata and Basic auth", async () => {
@@ -78,7 +83,9 @@ describe("Devin usage", () => {
 
   it.each([401, 403, 429, 500, 302, 200])("does not retry or echo HTTP %i error content", async status => {
     const f = fixture(() => new Response("sensitive", { status }));
-    await expect(f.refresh()).rejects.toThrow(status === 200 ? /^Invalid Devin quota response\.$/ : new Error(`Devin quota request failed (HTTP ${status}).`));
+    const error: unknown = await f.refresh().then(() => null, reason => reason);
+    expect(error).toHaveProperty("message", status === 200 ? "Invalid Devin quota response." : `Devin quota request failed (HTTP ${status}).`);
+    expect(quotaFailure(error)).toEqual(status === 200 ? { reason: "invalid-response", detail: "content-type" } : { reason: "http", httpStatus: status });
     expect(f.fetch).toHaveBeenCalledOnce();
     expect(f.quota()).toMatchObject({ observedAt: null, limitWindows: [{ utilization: 1 }] });
   });
@@ -87,6 +94,26 @@ describe("Devin usage", () => {
     const f = fixture(() => { throw Error("sensitive"); });
     await expect(f.refresh()).rejects.toThrow(/^Devin quota request failed\.$/);
     expect(f.fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a broken connection", { reason: "network" }, (f: Fixture) => f.fetch.mockRejectedValueOnce(Error("sensitive"))],
+    ["an unreadable key", { reason: "credential" }, (f: Fixture) => f.freshSecret.mockRejectedValueOnce(Error("sensitive"))],
+    ["a Guard without an answer", { reason: "guard-unanswered" }, (f: Fixture) => f.fetch.mockRejectedValueOnce(new GuardRequiredError("devin", true, "timeout"))],
+    ["a Guard refusal", { reason: "guard-refused" }, (f: Fixture) => f.fetch.mockRejectedValueOnce(new GuardRequiredError("devin"))],
+    ["a missing VPN", { reason: "vpn-required" }, (f: Fixture) => f.fetch.mockRejectedValueOnce(new VpnRequiredError("devin"))],
+    ["a missing exit", { reason: "egress-unavailable" }, (f: Fixture) => f.fetch.mockRejectedValueOnce(new EgressUnavailable("transport_missing"))],
+    ["too many fields", { reason: "invalid-response", detail: "fields" }, (f: Fixture) =>
+      f.fetch.mockResolvedValueOnce(response([...both, ...Array(4096).fill([24, 0]).flat()]))],
+    ["a truncated message", { reason: "invalid-response", detail: "format" }, (f: Fixture) => f.fetch.mockResolvedValueOnce(response([10, 5]))],
+    ["a body that breaks off", { reason: "network" }, (f: Fixture) => f.fetch.mockResolvedValueOnce(
+      new Response(new ReadableStream({ start(controller) { controller.error(Error("sensitive")); } }), { headers: proto }))],
+  ] as const)("names %s as the reason", async (_name, failure, arrange) => {
+    const f = fixture();
+    arrange(f);
+    const error: unknown = await f.refresh().then(() => null, reason => reason);
+    expect(quotaFailure(error)).toEqual(failure);
+    expect(String(error)).not.toContain("sensitive");
   });
 
   it("rejects an oversized declared length before decoding a valid body", async () => {
@@ -101,7 +128,7 @@ describe("Devin usage", () => {
     try {
       const f = fixture();
       f.fetch.mockImplementationOnce(() => new Promise<Response>(() => {}));
-      const result = expect(f.refresh()).rejects.toThrow(/Devin/);
+      const result = expect(f.refresh()).rejects.toMatchObject({ failure: { reason: "timeout" } });
       await vi.advanceTimersByTimeAsync(10_001);
       await result;
       expect(f.fetch.mock.calls[0]![1]?.signal?.aborted).toBe(true);
@@ -140,7 +167,7 @@ describe("Devin usage", () => {
     try {
       const cancel = vi.fn();
       const f = fixture(() => new Response(new ReadableStream({ cancel }), { headers: proto }));
-      const result = expect(f.refresh()).rejects.toThrow(/Devin/);
+      const result = expect(f.refresh()).rejects.toMatchObject({ failure: { reason: "timeout" } });
       await vi.advanceTimersByTimeAsync(10_001);
       await result;
       expect(cancel).toHaveBeenCalledOnce();

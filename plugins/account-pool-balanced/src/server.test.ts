@@ -1010,14 +1010,29 @@ describe("Account Pool plugin", () => {
       expect((await status()).accounts.find(a => a.id === resourceId), failure).toMatchObject({
         eligible: false, quotaCollection: "error", observedAt: null, limitWindows: [],
         weeklySpending: { utilization: null, resetAt: null },
+        quotaFailure: { malformed: { reason: "invalid-response", detail: "format" }, HTTP: { reason: "http", httpStatus: 500 } }[failure]
+          ?? { reason: "vpn-required" },
       });
       expect((await read()).accounts.find((a: { accountId: string }) => a.accountId === resourceId).windows).toEqual([]);
       connected = true;
       expect(await usage(false)).toMatchObject({ observedAt: null, usage: { status: "error" } });
       payload = wire;
       httpStatus = 200;
-      if (failure !== "manual Guard") await usage();
+      if (failure !== "manual Guard") {
+        await usage();
+        expect((await status()).accounts.find(a => a.id === resourceId)).not.toHaveProperty("quotaFailure");
+      }
     }
+    const checks = () => fixture.host.harness.inspection.logEntries
+      .filter(entry => entry.message.startsWith("Account Pooler quota check failed")).length;
+    expect(checks()).toBe(2);
+    httpStatus = 500;
+    for (const count of [3, 3]) {
+      await expect(usage()).rejects.toThrow(/HTTP 500/);
+      expect(checks(), "a repeated reason is logged once").toBe(count);
+    }
+    httpStatus = 200;
+    await usage();
     now += 604_800_000;
     expect((await status()).accounts.find(a => a.id === resourceId)?.eligible).toBe(true);
   });

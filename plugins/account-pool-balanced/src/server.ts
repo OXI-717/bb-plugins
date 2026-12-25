@@ -659,6 +659,7 @@ export function createAccountPoolPlugin(
       onCatalogTiming: read => catalogTiming.record(read),
       onCursorQuota: event => bb.log.warn("Account Pooler cursor quota refresh " + JSON.stringify(event)),
       onEgressUnavailable: logEgress,
+      onQuotaFailure: event => bb.log.warn("Account Pooler quota check failed " + JSON.stringify(event)),
       onUpstreamError: (provider, error, context) => {
         const diagnostic = describeTransportError(error);
         const code = context.egressAttempt || diagnostic.category === 'policy' ? diagnostic.code : transportErrorCode(error);

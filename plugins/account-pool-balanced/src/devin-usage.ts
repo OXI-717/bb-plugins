@@ -1,10 +1,11 @@
-import type { LimitWindow } from "./contracts.js";
+import type { LimitWindow, QuotaFailure } from "./contracts.js";
+import { QuotaRequestError } from "./quota-failure.js";
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_FIELDS = 4096;
 
-function invalid(): never {
-  throw new Error("Invalid Devin quota response.");
+function invalid(detail: NonNullable<QuotaFailure["detail"]> = "format"): never {
+  throw new QuotaRequestError("Invalid Devin quota response.", { reason: "invalid-response", detail });
 }
 
 export async function readDevinStatus(response: Response, signal: AbortSignal): Promise<Uint8Array> {
@@ -14,8 +15,10 @@ export async function readDevinStatus(response: Response, signal: AbortSignal): 
   try {
     reader = response.body?.getReader();
     signal.throwIfAborted();
-    if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/proto" ||
-        Number(response.headers.get("content-length")) > MAX_BYTES) invalid();
+    if (response.status !== 200)
+      throw new QuotaRequestError(`Devin quota request failed (HTTP ${response.status}).`, { reason: "http", httpStatus: response.status });
+    if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/proto") invalid("content-type");
+    if (Number(response.headers.get("content-length")) > MAX_BYTES) invalid("size");
     if (!reader) return new Uint8Array();
     const bytes = new Uint8Array(MAX_BYTES);
     let offset = 0;
@@ -23,14 +26,15 @@ export async function readDevinStatus(response: Response, signal: AbortSignal): 
       const chunk = await reader.read();
       signal.throwIfAborted();
       if (chunk.done) return bytes.subarray(0, offset);
-      if (chunk.value.length > MAX_BYTES - offset) invalid();
+      if (chunk.value.length > MAX_BYTES - offset) invalid("size");
       bytes.set(chunk.value, offset);
       offset += chunk.value.length;
     }
-  } catch {
+  } catch (error) {
     cancel();
-    if (response.status !== 200) throw new Error(`Devin quota request failed (HTTP ${response.status}).`);
-    return invalid();
+    if (error instanceof QuotaRequestError) throw error;
+    // The body broke off. Its error can include details of the connection.
+    throw new QuotaRequestError("Devin quota request failed.", { reason: "network" });
   } finally {
     signal.removeEventListener("abort", cancel);
     reader?.releaseLock();
@@ -56,7 +60,7 @@ export function devinWindows(bytes: Uint8Array, observedAt: number): LimitWindow
       invalid();
     }
     while (offset < message.length) {
-      if (++fields > MAX_FIELDS) invalid();
+      if (++fields > MAX_FIELDS) invalid("fields");
       const tag = Number(varint());
       if (tag < 8 || tag > 0xffffffff) invalid();
       const field = tag >>> 3;
