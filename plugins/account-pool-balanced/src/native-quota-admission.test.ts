@@ -357,6 +357,40 @@ describe('a chat moved by the owner',()=>{
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
   });
 
+  it.each([['before anything has started there',false],['also after the chat has started there',true]])(
+    'refuses a waiting session of the account it left, asked again or polled, %s',async(_,started)=>{
+      const target=await fixture({names:['one','two']});
+      const first=await target.launch('thread-1');
+      await target.release('thread-1',first.leaseId!);
+      const other=await target.acquire('thread-2'),request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
+      const waiting=await target.send(thread('thread-1'),request);
+      expect(waiting.state).toBe('queued');
+      await target.move('thread-1','two','one');
+      if(started){
+        const next=await target.launch('thread-1');
+        expect(next).toMatchObject({executorId:'executor-two',state:'active'});
+        await target.release('thread-1',next.leaseId!);
+      }
+      await target.release('thread-2',other.leaseId!);
+      // The slot is free now, so nothing but the move keeps the session out.
+      for(const reply of [await target.send(thread('thread-1'),request),await target.poll('thread-1',waiting.leaseId!),await target.acquire('thread-1')])
+        expect(reply).toMatchObject({status:409,error:'native-chat-account-moved'});
+      expect(await target.choice('thread-1')).toBe('executor-two');
+    });
+
+  it('finishes the answer that was running at the move, and that answer does not take the chat back',async()=>{
+    const target=await fixture({names:['one','two']});
+    const request={action:'acquire',executorId:'executor-one',sessionId:randomUUID()};
+    const running=await target.send(thread('thread-1'),request);
+    await target.move('thread-1','two','one');
+    const next=await target.launch('thread-1');
+    expect(next).toMatchObject({executorId:'executor-two',state:'active'});
+    await target.release('thread-1',next.leaseId!);
+    expect(await target.send(thread('thread-1'),request)).toMatchObject({state:'active',leaseId:running.leaseId});
+    expect(await target.poll('thread-1',running.leaseId!)).toMatchObject({state:'active'});
+    expect(await target.choice('thread-1')).toBe('executor-two');
+  });
+
   it('does not start on the account it left when the move comes during the network check',async()=>{
     let pass=()=>{},waiting=false;
     const sessions=new NativeSessions(keyed(),()=>START,async()=>{if(waiting)await new Promise<void>(resolve=>{pass=resolve;});});
