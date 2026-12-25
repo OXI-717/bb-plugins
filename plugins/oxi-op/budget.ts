@@ -1,16 +1,24 @@
-import {budgetExceeded} from './errors.js';
+import {budgetRefusal, type Available} from './errors.js';
+import type {Cost} from './upstream.js';
 
 type Storage = {get<T>(key: string): Promise<T | undefined>; set(key: string, value: unknown): Promise<void>; delete(key: string): Promise<void>};
 type Row = {calls: Map<number, number>; reserved: number};
 export type Limits = {soft: number; hard: number};
-export type State = 'ok' | 'warning' | 'exceeded';
+/** For all projects together: the last `reserve` calls below `hard` are only for manual emergencies. */
+export type TotalLimits = {hard: number; reserve: number};
+export type State = 'ok' | 'warning' | 'reserve' | 'exceeded';
 
 const minuteMs = 60_000;
 const windowMinutes = 24 * 60;
 const indexKey = 'upstream-calls';
 const rowKey = (projectId: string) => indexKey + ':' + encodeURIComponent(projectId);
-export const budgetState = (used: number, {soft, hard}: Limits): State =>
-    hard > 0 && used >= hard ? 'exceeded' : soft > 0 && used >= soft ? 'warning' : 'ok';
+export const budgetState = (used: number, {soft, hard, reserve = 0}: Limits & Partial<TotalLimits>): State =>
+    hard > 0 && used >= hard ? 'exceeded' : hard > 0 && used >= hard - reserve ? 'reserve' : soft > 0 && used >= soft ? 'warning' : 'ok';
+/** What `calls` made or set aside leave of the shared limit. A reserve above the limit takes all of it. */
+export const totalAvailable = (calls: number, {hard, reserve}: TotalLimits) => ({
+    normal: hard ? Math.max(0, hard - reserve - calls) : Infinity,
+    emergency: hard ? Math.max(0, hard - calls) : Infinity,
+});
 
 /**
  * How many times each project made op contact 1Password during the last 24 hours. Only a number per
@@ -70,6 +78,7 @@ export function createBudget(storage: Storage) {
     const usage = (projectId: string) => ({
         project: used(rows.get(projectId) ?? {calls: new Map(), reserved: 0}),
         total: [...rows.values()].reduce((sum, row) => sum + used(row), 0),
+        reserved: [...rows.values()].reduce((sum, row) => sum + row.reserved, 0),
     });
     return {
         async usage(projectId: string) {
@@ -79,16 +88,24 @@ export function createBudget(storage: Storage) {
         /**
          * Set calls aside before the work starts, so parallel commands cannot spend the same ones.
          * Fewer than `least` available calls refuse the work; between the two, the work itself must
-         * keep to what was granted.
+         * keep to what was granted. Both the limit of the project and the shared one apply, and calls
+         * set aside by work that still runs count in both. Only `emergency` work gets the reserve.
          */
-        async reserve(projectId: string, most: number, least: number, {hard}: Limits) {
+        async reserve({projectId, most, least, unrefused}: Cost, {hard}: Limits, total: TotalLimits, emergency = false) {
             await load();
             const row = rowOf(projectId);
-            const granted = hard ? Math.min(most, Math.max(0, hard - used(row) - row.reserved)) : most;
-            if (granted < least) throw budgetExceeded();
+            const all = usage(projectId);
+            const shared = totalAvailable(all.total + all.reserved, total);
+            const available: Available = {
+                ...(hard ? {project: Math.max(0, hard - all.project - row.reserved)} : {}),
+                ...(total.hard ? {account: shared.emergency} : {}),
+            };
+            const granted = unrefused ? most : Math.min(most, available.project ?? Infinity, emergency ? shared.emergency : shared.normal);
+            if (granted < least) throw budgetRefusal(least, available);
             row.reserved += granted;
             return {
                 granted,
+                available,
                 async settle(calls: number) {
                     row.reserved -= granted;
                     if (!calls) return;

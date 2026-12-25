@@ -199,6 +199,22 @@ test('emergency access works with a used-up budget and changes neither the budge
   assert.equal((await s.ops()).filter(line => line.startsWith('max-op')).length, 2);
 });
 
+test('emergency desktop access works without any shared budget left and costs none', async t => {
+  const minute = Math.floor(Date.now() / 60_000);
+  for (const calls of [800, 900, 1200]) {
+    const s = await stand(t);
+    await s.bb.storage.kv.set('upstream-calls', ['third-project']);
+    await s.bb.storage.kv.set('upstream-calls:third-project', [[minute, calls]]);
+    const before = (await s.report()).budget24h;
+    assert.deepEqual([before.totalUpstreamCalls24h, before.totalAvailableForNormal], [calls, 0]);
+    assert.equal(JSON.parse(await s.start({fallbackDesktop: false})).code, calls < 900 ? 'account-reserve-protected' : 'account-budget-exceeded');
+    assert.equal(s.cards().length, 0, 'a refusal opens no card');
+    assert.equal((await s.approve(s.start())).exitCode, 0);
+    assert.deepEqual((await s.report()).budget24h, before);
+    assert((await s.ops()).every(line => line.startsWith('max-op||')));
+  }
+});
+
 test('a rate limit or a used-up budget never opens a card by itself', async t => {
   const limited = await stand(t);
   await limited.limit();
