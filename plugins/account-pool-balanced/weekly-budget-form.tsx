@@ -61,7 +61,7 @@ export function WeeklyBudgetForm({ account, cap, noQuota, save, deadline }: {
       <h4 className="pool-settings-heading">{title}</h4>
       <p className="text-sm">
         {weeklyModeLabel(account)}
-        {current ? " · потолок " + Number((current.ceiling * 100).toFixed(1)) + "%" : ""}
+        {current ? " · потолок " + Number((current.ceiling * 100).toFixed(cap ? 0 : 1)) + "%" : ""}
         {current?.mode === "override" && current.nextChangeAt !== null
           ? " · действует до " + deadline(current.nextChangeAt)
           : ""}
