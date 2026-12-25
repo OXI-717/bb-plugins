@@ -82,6 +82,9 @@ export function fixture(name: string) {
   const native = ["fresh", "stale", "never", "quota-error", "priority-threads", "google-exit"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
+    // The pool's own threshold is reached while the provider still has room.
+    : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
+      teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
   return {

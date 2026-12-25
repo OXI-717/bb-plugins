@@ -23,6 +23,7 @@ import { modelRulesApply, type ModelRules } from "./src/model-rules.js";
 import { ProviderWeeklyForm, WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
+import { TeamKeysNotice } from "./team-keys-notice";
 import { policyThresholds, poolThresholds, reserveHours, scheduleAllows, type PoolThresholdConfig } from "./src/account-policy.js";
 import { drainsAllProjects } from "./src/project-policy.js";
 import type { AccountPolicy } from "./src/contracts.js";
@@ -342,6 +343,10 @@ function ResetTime({ timestamp, now }: { timestamp: number | null; now: number }
   return timestamp === null
     ? <span>Сброс неизвестен</span>
     : <time dateTime={new Date(timestamp).toISOString()}>{resetLabel(timestamp, now)}</time>;
+}
+
+function pageLocale(): "ru" | "en" {
+  return typeof document !== "undefined" && /^en(?:-|$)/i.test(document.documentElement.lang) ? "en" : "ru";
 }
 
 function dashboardThresholds(account: AccountSummary, threshold: PoolThresholdConfig) {
@@ -1733,7 +1738,7 @@ function AccountPoolSettings() {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
-  const english = typeof document !== "undefined" && /^en(?:-|$)/i.test(document.documentElement.lang);
+  const english = pageLocale() === "en";
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <PoolUpdatePanel />
@@ -2877,6 +2882,7 @@ function AccountCard({
         {current && <SettingsBadge>Текущий</SettingsBadge>}
         {lent && <SettingsBadge>Временно все проекты</SettingsBadge>}
       </div>
+      <TeamKeysNotice account={account} threshold={threshold} locale={pageLocale()} />
       <div className="space-y-3">
         {collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
           <div className="flex flex-wrap gap-2">
