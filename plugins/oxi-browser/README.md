@@ -22,7 +22,7 @@ bb plugin install oxi-browser@oxi-public
 Or pin an immutable release tag directly from Git:
 
 ```sh
-bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.3 --subdirectory plugins/oxi-browser --tag-prefix oxi-browser/
+bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.4 --subdirectory plugins/oxi-browser --tag-prefix oxi-browser/
 ```
 
 No frontend bundle is required; the plugin runs a BB server entry and a host entry on your chosen enrolled machine.
