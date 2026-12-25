@@ -61,6 +61,7 @@ export class NativeQuota {
   private writeTail = Promise.resolve();
   private loadFailed = false;
   private saveFailed = false;
+  private storageFailedAt: number | undefined;
 
   constructor(
     private readonly targets: () => Promise<NativeQuotaCandidate[]>,
@@ -79,6 +80,8 @@ export class NativeQuota {
     } catch {
       this.loadFailed = true;
     }
+    if (this.loadFailed) this.storageFailedAt ??= this.now();
+    else if (!this.saveFailed) this.storageFailedAt = undefined;
   }
 
   async inventory() {
@@ -98,16 +101,17 @@ export class NativeQuota {
       .reduce<(typeof this.state.reports)[number] | undefined>(
         (latest, entry) => !latest || entry.observedAt > latest.observedAt ? entry : latest, undefined,
       );
-    const failure = this.state.failures.filter(entry => readable.has(key(entry)) && entry.at <= now)
-      .reduce<(typeof this.state.failures)[number] | undefined>(
-        (latest, entry) => !latest || entry.at >= latest.at ? entry : latest, undefined,
-      );
+    // A failure counts only after the last measurement: another worker may have measured the account since.
+    const failures = this.state.failures.filter(entry => readable.has(key(entry)) && entry.at <= now
+      && (!report || entry.at > report.observedAt || (entry.at === report.observedAt && key(entry) === key(report))));
+    const failure = failures.reduce<(typeof failures)[number] | undefined>(
+      (latest, entry) => !latest || entry.at >= latest.at ? entry : latest, undefined,
+    );
+    const storageFailed = current.size > 0 && (this.loadFailed || this.saveFailed);
     const quota = report ? {observedAt:report.observedAt, rows:report.rows} : null;
     const unsupported = current.size > 0 && readable.size === 0;
-    const error = current.size && (this.loadFailed || this.saveFailed) ? 'storage-unavailable' as const :
-      unsupported ? 'collection-failed' as const :
-        failure && (!report || failure.at > report.observedAt
-          || (failure.at === report.observedAt && key(failure) === key(report))) ? failure.error : null;
+    const error = storageFailed ? 'storage-unavailable' as const :
+      unsupported ? 'collection-failed' as const : failure?.error ?? null;
     const reason = error !== 'collection-failed' ? undefined :
       unsupported ? 'unsupported-machine' as const : failure && this.reasons.get(key(failure));
     return {
@@ -118,6 +122,8 @@ export class NativeQuota {
         error,
         ...(reason ? {reason} : {}),
       },
+      failedSince:storageFailed ? this.storageFailedAt
+        : failures.length ? Math.min(...failures.map(entry => entry.at)) : undefined,
     };
   }
 
@@ -312,8 +318,11 @@ export class NativeQuota {
       };
       const added: NativeQuotaAlert[] = [];
       if (typeof result === 'string') {
-        if (this.state.failures.some(failure=>key(failure)===id && failure.error===result)) return false;
-        next.failures.push({...target,at:now,error:result});
+        const before = this.state.failures.find(failure=>key(failure)===id);
+        if (before?.error === result) return false;
+        // Another reason does not start a new failure, unless the account was measured in between.
+        const continues = before && next.reports.every(report=>report.accountId!==target.accountId || report.observedAt<before.at);
+        next.failures.push({...target,at:continues ? before.at : now,error:result});
       } else {
         const previous = next.reports.find(report=>key(report)===id);
         if (previous && previous.observedAt > result.observedAt) return true;
@@ -341,11 +350,13 @@ export class NativeQuota {
       } catch {
         if (!this.saveFailed) {
           this.saveFailed = true;
+          this.storageFailedAt ??= now;
           if (!signal.aborted) this.onChange();
         }
         throw Error('Native quota storage unavailable.');
       }
       this.saveFailed = false;
+      this.storageFailedAt = undefined;
       // The store is authoritative for what was observed and deduplicated.
       // An in-flight write may finish after shutdown or executor removal. Keep
       // its committed history, but publish only while the same target is enrolled.
