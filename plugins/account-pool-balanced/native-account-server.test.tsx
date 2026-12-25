@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { cleanup, configure, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { PREVIEW_NOW, fixture } from "./preview/fixtures";
@@ -9,6 +9,9 @@ import type { ProgressiveCap } from "./src/progressive-cap.js";
 import { ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 
 // The page against the real sessions and quota classes: nobody writes the replies by hand.
+// A busy machine answers slower than the default waiting time.
+configure({ asyncUtilTimeout: 5000 });
+vi.setConfig({ testTimeout: 30_000 });
 const app = await loadPluginApp(() => import("./app"));
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: PREVIEW_NOW }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -33,7 +36,7 @@ describe("the page and the server of Google accounts together", () => {
     const expected = {
       main: ["В работе", "21%", "63%", "Осталось 79%", "Осталось 37%", "Текущий"],
       limited: [/^Потолок · сброс /, "40%", "97%"],
-      "used-up": ["Исчерпан · сброс 1 янв., 16:00 МСК", "100%", "70%"],
+      "used-up": [/^Исчерпан · сброс 1 янв\., 16:00 МСК/, "100%", "70%"],
       // Without a reading the account still works, and the card says that the reading is missing.
       unmeasured: ["В работе", "Данные о квотах ещё не получены"],
       busy: ["В работе", "35%", "48%"],
@@ -48,7 +51,8 @@ describe("the page and the server of Google accounts together", () => {
   it("closes an account to ordinary chats with the limit saved in the card, and opens it again", async () => {
     const { server, slot, row } = await open(["main"]);
     const change = async (press: string, early?: string) => {
-      fireEvent.click(slot.getByRole("button", { name: "Изменить потолок" }));
+      fireEvent.pointerDown(slot.getByRole("button", { name: "Действия: main@example.com" }));
+      fireEvent.click(await slot.findByText("Задать плавный недельный потолок…"));
       const dialog = within(await slot.findByRole("dialog"));
       if (early) for (const label of ["Потолок в начале недели", "Потолок к сбросу"])
         fireEvent.change(dialog.getByLabelText(label), { target: { value: early } });

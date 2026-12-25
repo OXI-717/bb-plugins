@@ -348,7 +348,7 @@ it("places the public Codex monitor next to account credits without mixing eithe
   expect(providerSection("claude").queryByText("Публичные сбросы Codex")).toBeNull();
   expect(codex.getByText("↻ Сброс ×1")).toBeTruthy();
   fireEvent.click(await slot.findByRole("button", { name: "Открыть codex@example.com" }));
-  expect(codex.getByText("Сохранённые сбросы лимита использования")).toBeTruthy();
+  expect(codex.getByText("Сохранённые сбросы", { selector: "h3" }).closest("details")!.querySelector("summary")!.textContent).toMatch(/^Особенности Codex/);
 });
 
 it.each([
@@ -504,7 +504,8 @@ describe("Account Pool settings", () => {
     expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     fireEvent.click(slot.getByText("Выбранные аккаунты", { selector: "summary" }));
     const overview = await slot.findByRole("region", { name: "Выбранные аккаунты" });
-    expect(within(overview).getByText("Не выбран")).toBeTruthy();
+    expect(within(overview).getAllByText("Не выбран").length).toBeGreaterThan(0);
+    expect(within(overview).queryByText("Выбирается для сеанса")).toBeNull();
     expect(slot.queryByText("В пуле нет аккаунтов")).toBeNull();
     expect(slot.getByRole("switch", {name: "Направлять треды Antigravity"})).toBeTruthy();
     expect(slot.rpcCalls.some(call => call.method.startsWith("agyLogin."))).toBe(false);
@@ -733,7 +734,7 @@ describe("Account Pool settings", () => {
       {id: "official-desktop", enabled: true, autopilotAllowed: false},
     ], active: 0, queued: 0, uncertain: 1}]})});
     const row = await slot.findByRole("button", {name: "Открыть Аккаунт Google"});
-    expect(within(row).getByText("Зависло мест: 1")).toBeTruthy();
+    expect(within(row).getByText("Ошибка")).toBeTruthy();
     expect(within(row).queryByText("В работе")).toBeNull();
   });
 
@@ -1848,7 +1849,7 @@ describe("Account Pool settings", () => {
     fireEvent.click(slot.getByText(/Доступ и маршрут/, { selector: "summary" }));
     fireEvent.click(slot.getByText("Диагностика", { selector: "summary" }));
     expect(slot.getByText(/Резерв · приоритет/)).toBeTruthy();
-    expect(slot.getByText("15% → 98% · сейчас 45%")).toBeTruthy();
+    expect(slot.getByText("Плавный недельный потолок · 15% → 98% · сейчас 45%")).toBeTruthy();
     expect(slot.getByText("Запросы через пул")).toBeTruthy();
     expect(slot.getByText("12 успешных с момента начала учёта")).toBeTruthy();
     expect(slot.getAllByText((text) => text.includes("сброс") && text.includes("МСК"))).toBeTruthy();
@@ -1910,9 +1911,8 @@ describe("Account Pool settings", () => {
       },
     })]);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть codex@example.com" }));
-    expect(slot.getByText("Сохранённые сбросы лимита использования")).toBeTruthy();
-    fireEvent.click(slot.getByText(/Сохранённые сбросы лимита использования/, { selector: "summary" }));
-    expect(slot.getAllByText(/Доступно: 2/)).toHaveLength(2);
+    fireEvent.click(slot.getByText("Особенности Codex", { selector: "summary" }));
+    expect(slot.getByText(/Доступно: 2/)).toBeTruthy();
     expect(slot.getByText(/действует до 5 октября 2030.*23:17:35 МСК/)).toBeTruthy();
     expect(slot.getByText(/действует до 23 октября 2030.*01:12:41 МСК/)).toBeTruthy();
   });
@@ -1927,8 +1927,8 @@ describe("Account Pool settings", () => {
       },
     })]);
     fireEvent.click(await slot.findByRole("button", { name: "Открыть person@example.com" }));
-    fireEvent.click(slot.getByText(/Сохранённые сбросы лимита использования/, { selector: "summary" }));
-    expect(slot.getAllByText(/Доступно: 2/)).toHaveLength(2);
+    fireEvent.click(slot.getByText("Особенности Claude", { selector: "summary" }));
+    expect(slot.getByText(/Доступно: 2/)).toBeTruthy();
     expect(slot.getByText("Сброс лимитов Claude · сбросов: 2")).toBeTruthy();
     expect(slot.getByText(/22 апреля 2030.*12:17:35 МСК/)).toBeTruthy();
     expect(slot.getByText("Обновляет: 5 часов, недельный лимит")).toBeTruthy();
@@ -2774,7 +2774,7 @@ it("pool overview distinguishes first failure, recovery and stale status without
   failed = false;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
   await within(region).findByText("всё в норме");
-  expect(region.textContent).toContain("Запросы сейчас17");
+  expect(region.textContent).toContain("В работе сейчас17");
   expect(slot.queryByText("synthetic outage")).toBeNull();
   failed = true;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
@@ -2839,7 +2839,7 @@ it("pool overview marks pending native data and stays Russian in an English docu
     }] }));
     // One number for the pool: seven requests and three sessions.
     expect(region.textContent).toContain("В работе сейчас10/ 4 в очереди");
-    expect(region.textContent).not.toContain("Antigravity");
+    expect(region.textContent).not.toContain("Сеансы");
   } finally {
     document.documentElement.removeAttribute("lang");
   }

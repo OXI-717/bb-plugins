@@ -20,10 +20,14 @@ export type PoolAccount = AccountSummary & {
   quotaGroups?: Array<{ group: string; window: "fiveHour" | "weekly"; utilization: number; resetAt: number | null; limit: number }>;
   /** When a closed account opens, when the server knows it. */
   opensAt?: number | null;
-  /** The smooth ceiling holds the short window too, and only priority threads go past it. */
+  /** A smooth ceiling of its own holds the short window too, and only priority threads go past it. */
   capsBothWindows?: boolean;
   /** What went wrong and what to do about it. */
   notice?: string;
+  /** Why the last check of the quota failed and what to do about it. */
+  quotaReason?: string;
+  /** One exit holds for the whole account, not only for new chats. */
+  exitScope?: "account";
   /** The provider does not tell the address, so the owner writes it. */
   manualEmail?: boolean;
   /** Sessions whose end nobody confirmed. */
@@ -67,10 +71,10 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
       group, window, utilization: 1 - remainingPercent / 100, resetAt,
       limit: native.quotaWindows?.[window]?.groups?.find(entry => entry.group === group)?.limit ?? 1,
     })) } : {}),
-    opensAt: native.admission?.opensAt ?? null, capsBothWindows: summary.cap !== null,
-    ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` }
-      : native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
-    stuckSessions: native.uncertain, manualEmail: true,
+    opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
+    ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` } : {}),
+    ...(native.quotaStatus?.error ? { quotaReason: QUOTA_ERROR[native.quotaStatus.error] } : {}),
+    stuckSessions: native.uncertain, manualEmail: true, exitScope: "account",
     awaitsSignIn: !summary.enabled && observedAt === null,
   };
 }
@@ -98,9 +102,9 @@ export function admissionText({ state, opensAt }: NativeAccountAdmission, now = 
 }
 /** What failed and what to do about it. */
 const QUOTA_ERROR = {
-  "collection-failed": "Машина аккаунта не отдала квоты. Pooler повторит через несколько минут. Если не поможет, проверьте, что машина включена, и нажмите «Проверить аккаунт» в блоке «Особенности Antigravity».",
-  "invalid-report": "Машина аккаунта прислала непонятный ответ о квотах. Pooler повторит через несколько минут. Если не поможет, обновите Antigravity на машине аккаунта.",
-  "storage-unavailable": "Pooler не смог прочитать или сохранить квоты. Проверьте свободное место на сервере BB и журнал Pooler.",
+  "collection-failed": "Машина аккаунта не отдала квоты. Проверьте, что она включена, и нажмите «Обновить квоты» в разделе «Аккаунт и действия». Pooler и сам повторит через несколько минут.",
+  "invalid-report": "Машина аккаунта прислала непонятный ответ о квотах. Обновите на ней Antigravity и нажмите «Обновить квоты» в разделе «Аккаунт и действия».",
+  "storage-unavailable": "Pooler не смог прочитать или сохранить квоты. Проверьте свободное место на сервере BB и нажмите «Обновить квоты» в разделе «Аккаунт и действия».",
 } as const;
 export type NativePatch = Omit<NativeAccountUpdate, "expectedRevision">;
 
@@ -111,7 +115,9 @@ export function knownUpdateError(cause: unknown): string | null {
   if (text.includes("native-executor-busy")) return "Изменить проекты, машины или снизить предел сеансов можно, когда аккаунт освободится.";
   if (text.includes("An account with this name exists already")) return "Аккаунт с таким именем уже есть.";
   if (text.includes("No more Google accounts can be added")) return "Больше аккаунтов Antigravity добавить нельзя.";
-  if (text.includes("native-selection-changed")) return "Настройки изменились в другой сессии. Обновите данные и повторите.";
+  if (text.includes("native-account-enabled")) return "Сначала выключите аккаунт, затем удалите.";
+  if (text.includes("native-projects-ambiguous")) return "Одним и тем же проектам подойдут два аккаунта Antigravity. Сначала задайте им приоритет.";
+  if (text.includes("native-selection-changed") || text.includes("native-projects-changed")) return "Настройки изменились в другой сессии. Обновите данные и повторите.";
   return null;
 }
 

@@ -269,8 +269,9 @@ function moment(timestamp: number): string {
   return `${part("day")}.${part("month")} ${part("hour")}:${part("minute")} (${part("weekday")})`;
 }
 
-function accountFullName(account: AccountSummary): string {
-  return account.email?.trim() || "Email не указан";
+function accountFullName(account: PoolAccount): string {
+  // Where the provider does not tell the address, the owner has given the account a name.
+  return account.email?.trim() || (account.manualEmail && account.label.trim()) || "Email не указан";
 }
 function relative(timestamp: number, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - timestamp) / 60_000));
@@ -638,6 +639,18 @@ const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
 const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.browser}` : undefined;
 
+/** A finished check of the quota: what the page knew before it and why it failed. */
+type QuotaCheck = { accountId: string; observedAt: number | null; error: string | null };
+/** What a check gave, in the same words for every provider. The row and the card say it. */
+function quotaCheckText(account: PoolAccount, check: QuotaCheck, shownAbove?: string | null): { failed: boolean; text: string } {
+  const reason = check.error ?? account.quotaReason;
+  if (reason) return { failed: true, text: `Новые квоты не получены. ${reason === shownAbove ? "Причина вверху карточки." : reason}` };
+  if (account.quotaCollection === "error") return { failed: true, text: "Новые квоты не получены. Причина не сообщена, Pooler повторит сам." };
+  if (account.observedAt === null) return { failed: false, text: "Источник не отдал данных о квотах." };
+  return { failed: false, text: check.observedAt === null || account.observedAt > check.observedAt ? "Квоты обновлены."
+    : `Новых данных нет, последние получены ${relative(account.observedAt)}.` };
+}
+
 type AccountAction =
   | "browser"
   | "toggle"
@@ -667,6 +680,7 @@ function AccountRow({
   current,
   pending,
   refreshing,
+  quotaCheck,
   onAction,
   onOpen,
   expanded,
@@ -679,6 +693,8 @@ function AccountRow({
   current: boolean;
   pending: boolean;
   refreshing: boolean;
+  /** The last finished check of this account. The closed row says its result, the open card does it by the button. */
+  quotaCheck: QuotaCheck | null;
   onAction: (action: AccountAction) => void;
   onOpen: () => void;
   expanded: boolean;
@@ -702,6 +718,7 @@ function AccountRow({
     transition,
   } = useSortable({ id: account.id, disabled: pending || reorderDisabled });
   const name = accountFullName(account);
+  const checked = quotaCheck && !refreshing && !expanded ? quotaCheckText(account, quotaCheck) : null;
   return (
     <div
       ref={setNodeRef}
@@ -754,7 +771,8 @@ function AccountRow({
             )}
             {cap === null ? null : <span>{cap}</span>}
             {collection === null && cooldown > 0 && <span>Пауза при сборе · {cooldown} с</span>}
-            {refreshing ? <span>обновляю квоты…</span> : null}
+            {refreshing ? <span role="status">обновляю квоты…</span> : null}
+            {checked && <span role="status" className={cn("[overflow-wrap:anywhere]", checked.failed && "text-destructive-text")}>{checked.text}</span>}
           </>
         }
         metrics={collection !== null ? <QuotaEmpty state={collection} />
@@ -1220,6 +1238,7 @@ function AccountPoolSettings() {
   const [codexStep, setCodexStep] = useState<CodexDeviceLoginStart | null>(
     null,
   );
+  const [quotaCheck, setQuotaCheck] = useState<QuotaCheck | null>(null);
   const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
@@ -1415,6 +1434,7 @@ function AccountPoolSettings() {
     setPending(key);
     setError(null);
     setBrowserError(null);
+    setQuotaCheck(null);
     try {
       await action();
       await refreshAll();
@@ -1424,6 +1444,21 @@ function AccountPoolSettings() {
     } finally {
       setPending(null);
     }
+  }
+  /** One check for every provider: the page waits for it and then says what came of it, where it was started. */
+  async function checkQuota(account: PoolAccount): Promise<void> {
+    if (pending !== null) return;
+    setPending(`refresh-${account.id}`);
+    setError(null);
+    setBrowserError(null);
+    setQuotaCheck(null);
+    let failure: string | null = null;
+    try { await rpc.call("account.refreshUsage", { accountId: account.id }); }
+    catch (cause) { const text = errorText(cause); failure = knownAccountError(text) ?? text; }
+    // The reason of a failed check can also come with the accounts.
+    await refreshAll().catch(() => undefined);
+    setQuotaCheck({ accountId: account.id, observedAt: account.observedAt, error: failure });
+    setPending(null);
   }
   /** The name, the sessions and the machines of a Google account. Everything else goes through the common calls. */
   async function updateNative(patch: NativePatch): Promise<void> {
@@ -1614,6 +1649,7 @@ function AccountPoolSettings() {
       setDialog({ kind: "remove", accountId: account.id });
       return;
     }
+    if (action === "refresh") return checkQuota(account);
     await run(`${action}-${account.id}`, async () => {
       if (action === "toggle")
         await rpc.call(account.enabled ? "account.disable" : "account.enable", {
@@ -1623,8 +1659,6 @@ function AccountPoolSettings() {
         await rpc.call("account.setDrainOnce", { accountId: account.id, enabled: !account.drainOnce });
       if (action === "lend")
         await rpc.call("account.setDrainOnce", { accountId: account.id, enabled: true, allProjects: !drainsAllProjects(account) });
-      if (action === "refresh")
-        await rpc.call("account.refreshUsage", { accountId: account.id });
     });
   }
   async function openBrowser(accountId: string, url?: string): Promise<void> {
@@ -1970,6 +2004,7 @@ function AccountPoolSettings() {
                         refreshing={
                           pending === `refresh-${account.id}`
                         }
+                        quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                         reorderDisabled={providerAccounts.length < 2}
                         onAction={(action) =>
                           void accountAction(account, action)
@@ -2034,6 +2069,8 @@ function AccountPoolSettings() {
                             }
                             close={() => toggleAccountDetails(account.id)}
                             pending={pending !== null}
+                            refreshing={pending === `refresh-${account.id}`}
+                            quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                             reauthorize={() => account.native ? setDialog({ kind: "native-login", accountId: account.id })
                               : void (account.provider === "codex" ? startCodex(account.id) : startClaude(account.id))}
                             act={(action) => void accountAction(account, action)}
@@ -2829,6 +2866,8 @@ function AccountCard({
   close,
   act,
   pending,
+  refreshing,
+  quotaCheck,
   reauthorize,
 }: {
   account: PoolAccount;
@@ -2852,6 +2891,8 @@ function AccountCard({
   close: () => void;
   act: (action: "toggle" | "refresh" | "remove" | "drain" | "lend" | "role" | "priority" | "cap") => void;
   pending: boolean;
+  refreshing: boolean;
+  quotaCheck: QuotaCheck | null;
   reauthorize: () => void;
 }) {
   const [autopilotPending, setAutopilotPending] = useState(false);
@@ -2877,6 +2918,7 @@ function AccountCard({
   const storedError = account.error && accountErrorText(account.error);
   // A check that fails for the stored reason would only repeat it.
   const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
+  const checked = quotaCheck && !refreshing ? quotaCheckText(account, quotaCheck, storedError) : null;
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2884,7 +2926,7 @@ function AccountCard({
         <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>Свернуть</Button>
       </div>
       {storedError && <p role="alert" className="text-sm text-destructive-text">{storedError}</p>}
-      {account.notice && <p role="alert" className="text-sm text-destructive-text">{account.notice}</p>}
+      {[account.notice, checked?.failed ? undefined : account.quotaReason].map(text => text && <p key={text} role="alert" className="text-sm text-destructive-text">{text}</p>)}
       {refreshText !== null && refreshText !== storedError ? <p role="alert" className="text-sm text-destructive-text">{refreshText}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
@@ -2926,7 +2968,7 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.native ? "account" : "conversation"} hosts={hosts} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.exitScope} hosts={hosts} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
               {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>
@@ -2969,9 +3011,8 @@ function AccountCard({
         <summary>Аккаунт и действия</summary>
         <div className="space-y-3 pb-3">
           <div className="pool-settings-footer">
-          {account.draft || account.awaitsSignIn ? <Button size="sm" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
-          <Button size="sm" variant="outline" disabled={pending || !!account.draft} onClick={() => act("refresh")}>
-            Обновить квоты
+          <Button size="sm" variant="outline" aria-busy={refreshing} disabled={pending || !!account.draft} onClick={() => act("refresh")}>
+            {refreshing ? "Обновляю квоты…" : "Обновить квоты"}
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -2994,7 +3035,9 @@ function AccountCard({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          {account.draft || account.awaitsSignIn ? <Button size="sm" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
           </div>
+          {checked && <p role="status" className={cn("text-sm [overflow-wrap:anywhere]", checked.failed ? "text-destructive-text" : "text-muted-foreground")}>{checked.text}</p>}
           <section className="pool-browser-section">
             <div className="pool-browser-actions">
               <Button size="sm" variant="outline" disabled={pending || !!browserUnavailable(account)} onClick={() => openBrowser()}>
