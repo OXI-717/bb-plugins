@@ -62,6 +62,7 @@ export function acceptNativeGuardDecision(value:unknown,hostId:string,checkId:st
 }
 
 const unknownMethodSchema=z.object({status:z.literal(404),code:z.literal('unknown_method')});
+const goneSchema=z.object({status:z.union([z.literal(404),z.literal(410)])});
 export const NATIVE_GUARD_V4_RETRY_MS=60_000;
 const activeHost=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
 export const confirmsNativeHost=(value:unknown,hostId:string)=>activeHost.safeParse(value).data?.id===hostId;
@@ -80,7 +81,12 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       trace.detail?.({guardTimings:timings,hostLookup:hostConfirmed?'guard':'pooler'});
       if(hostConfirmed)return allowed;
       trace.stage('server-host-recheck');
-      if(!confirmsNativeHost(await access.getHost(hostId,signal),hostId))
+      // A machine that is gone is an answer about it. A call that failed is not.
+      const host=await access.getHost(hostId,signal).catch(error=>{
+        if(goneSchema.safeParse(error).success)return null;
+        throw error;
+      });
+      if(!confirmsNativeHost(host,hostId))
         throw new GuardRequiredError('agy',true,'rpc_failed',{checkId:trace.checkId,reason:'host_unavailable'});
       trace.stage('validate-host');
       return allowed;
