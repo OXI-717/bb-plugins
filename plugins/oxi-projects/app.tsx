@@ -1107,7 +1107,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                       ) : null}
                       {metadata.issueTypeOptions.length > 0 ? (
                         <IssuePropertySelect
-                          icon="Ticket"
+                          icon="Layers"
                           label="Issue type"
                           value={issueType || null}
                           options={metadata.issueTypeOptions}
@@ -1208,7 +1208,7 @@ function DirectCreateIssueAction({
       }}
     >
       <Icon
-        name={variant === 'labeled' ? 'Ticket' : 'Plus'}
+        name={variant === 'labeled' ? 'ListTodo' : 'Plus'}
         className="size-4"
       />
       {variant === 'labeled' ? 'New issue' : null}
@@ -1279,7 +1279,7 @@ function ComposerCreateIssueAction() {
                   }
                   if (!hasPrompt) {
                     toast.info(
-                      'Write a prompt first, then click the Taskboard ticket.'
+                      'Write a prompt first, then click Create Taskboard issue.'
                     );
                     composer.focus();
                     return;
@@ -1291,7 +1291,7 @@ function ComposerCreateIssueAction() {
                   setOpen(true);
                 }}
               >
-                <Icon name="Ticket" className="size-4" aria-hidden="true" />
+                <Icon name="ListTodo" className="size-4" aria-hidden="true" />
               </Button>
             </span>
           </TooltipTrigger>
