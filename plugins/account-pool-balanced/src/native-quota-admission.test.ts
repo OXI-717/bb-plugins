@@ -21,13 +21,14 @@ function keyed(entries:[string,unknown][]=[]){
   return {data,get:async<T>(key:string)=>structuredClone(data.get(key)) as T,
     set:async(key:string,value:unknown)=>{data.set(key,structuredClone(value));}};
 }
-type Reply={status:number;leaseId?:string;state?:string;stopIfIdle?:true;error?:string;opensAt:string|null;wait?:{reason:string}};
+type Reply={status:number;leaseId?:string;state?:string;ttlMs?:number;stopIfIdle?:true;error?:string;opensAt:string|null;wait?:{reason:string}};
 async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<string,object>}={}){
   let now=START;
   const readings=new Map<string,NativeQuotaView|undefined>(),busy=new Set<string>(),rejections:NativeHttpRejection[]=[];
   const turnState=vi.fn(async({threadId}:{threadId:string})=>({finished:!busy.has(threadId),since:Number(threadId.split('-').at(-1))||0}));
   const start=async()=>{
-    const next=new NativeSessions(kv,()=>now);
+    // Guard has confirmed the machine as direct. Only a launcher that asks for the long term gets it.
+    const next=new NativeSessions(kv,()=>now,async(_hostId,_caller,budget)=>{if(budget)budget.direct=true;});
     next.turnState=turnState;
     await next.initialize();
     next.setQuotaSource(accountId=>readings.get(accountId));
@@ -50,7 +51,8 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
   const target={
     kv,readings,busy,turnState,rejections,update,send,
     get sessions(){return sessions;},now:()=>now,at:(value:number)=>{now=value;},
-    restart:async()=>{await sessions.close();sessions=await start();},
+    /** An update stops the old version first; a crash does not. */
+    restart:async(how:'update'|'crash'='update')=>{if(how==='update')await sessions.close();sessions=await start();},
     use:(name:string,short:number,week?:number)=>{readings.set(`account-${name}`,quota(now,short,week));},
     role:(name:string,role:'primary'|'reserve',priority=0)=>update(name,{role,priority}),
     move:(threadId:string,name:string,seen:string)=>sessions.moveThread({hostId:'host-one',projectId:'project-one',threadId},`account-${name}`,`account-${seen}`),
@@ -79,6 +81,7 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
   return target;
 }
 const STOPS={'x-bb-native-stop-if-idle':'1'};
+const LONG={...STOPS,'x-bb-native-max-lease-ms':'90000'};
 
 describe('one account',()=>{
   it.each([[59,200,undefined],[60,409,'native-quota-reserved'],[75,409,'native-quota-reserved'],[100,409,'native-quota-exhausted']])(
@@ -645,6 +648,88 @@ describe('the process that a moved chat leaves behind',()=>{
     expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
     await target.restart();
     expect((await poll()).stopIfIdle).toBeUndefined();
+  });
+});
+
+describe('a moved chat whose process was promised ninety seconds',()=>{
+  const moved=async()=>{
+    const target=await fixture({names:['one','two']});
+    const leaseId=(await target.launch('thread-1')).leaseId!;
+    const poll=()=>target.poll('thread-1',leaseId,LONG),pass=(ms:number)=>target.at(target.now()+ms);
+    expect(await poll()).toMatchObject({state:'active',ttlMs:90_000});
+    await target.move('thread-1','two','one');
+    return {target,leaseId,poll,pass};
+  };
+  const lost=async(target:Awaited<ReturnType<typeof fixture>>)=>(await target.header('thread-1'))?.historyLost;
+
+  it('stops at its next heartbeat, and nobody waits for the rest of the term',async()=>{
+    const {target,leaseId,poll,pass}=await moved();
+    pass(5_000);
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await target.acquire('thread-2')).toMatchObject({state:'active'});
+    expect(await lost(target)).toMatchObject({reason:'moved',pending:false});
+  });
+
+  it('is asked to stop after a silence that only the long term outlasts, once its answer is finished',async()=>{
+    const {target,poll,pass}=await moved();
+    target.busy.add('thread-1');
+    pass(80_000);
+    const reply=await poll();
+    expect(reply).toMatchObject({state:'active',ttlMs:90_000});
+    expect(reply.stopIfIdle).toBeUndefined();
+    target.busy.delete('thread-1');
+    pass(80_000);
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+  });
+
+  it.each(['still runs','has stopped'])('loses nothing when the owner moves it back before the next message, and its process %s',async how=>{
+    const {target,leaseId,poll,pass}=await moved();
+    expect(await poll()).toMatchObject({stopIfIdle:true});
+    if(how==='has stopped')await target.release('thread-1',leaseId);
+    await target.move('thread-1','one','two');
+    expect(await lost(target)).toBeUndefined();
+    if(how==='has stopped'){
+      expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
+      expect(await lost(target)).toBeUndefined();
+      return;
+    }
+    // Neither the earlier request nor a crash brings the stop back, and the long term goes on.
+    for(let round=0;round<2;round++){
+      pass(80_000);
+      expect((await poll()).state).toBe('active');
+      const reply=await poll();
+      expect(reply).toMatchObject({state:'active',ttlMs:90_000});
+      expect(reply.stopIfIdle).toBeUndefined();
+      expect(await target.choice('thread-1')).toBe('executor-one');
+      await target.restart('crash');
+    }
+    expect(await lost(target)).toBeUndefined();
+  });
+
+  it('is still asked to stop when Pooler crashes right after the move',async()=>{
+    const {target,leaseId,poll,pass}=await moved();
+    await target.restart('crash');
+    pass(80_000);
+    // The first heartbeat only makes the session active again, for the usual term.
+    const first=await poll();
+    expect(first).toMatchObject({state:'active',ttlMs:30_000});
+    expect(first.stopIfIdle).toBeUndefined();
+    expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
+    await target.release('thread-1',leaseId);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    expect(await lost(target)).toMatchObject({reason:'moved',pending:false});
+  });
+
+  it('does not hold the chat when Pooler crashes right after the move and the process never comes back',async()=>{
+    const {target,poll,pass}=await moved();
+    await target.restart('crash');
+    pass(90_000);
+    expect(await poll()).toMatchObject({status:409,error:'native-stop-unconfirmed'});
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    // The old slot stays taken until the end of that process is confirmed.
+    expect(await target.acquire('thread-2')).toMatchObject({state:'queued',wait:{reason:'uncertain'}});
   });
 });
 

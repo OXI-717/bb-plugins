@@ -547,6 +547,7 @@ for priority threads and after a failed turn:
 - A running answer is finished first. The request comes with a `poll` after BB reports the end of the turn.
 - A message that reaches the launcher before the stop is answered on the old account. The launcher ignores the request
   then and gets it again after that answer. A message that arrives during the stop itself is refused with an error that asks to send it again.
+- The request does not wait for the end of [a longer term](#a-longer-term-for-a-silent-server), and it is repeated after a crash of Pooler.
 - After the `release` the next message starts a process on the new account.
 - A message that waits for a slot on the old account is refused with `native-chat-account-moved` and has to be sent again.
 
