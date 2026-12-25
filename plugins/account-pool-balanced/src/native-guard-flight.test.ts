@@ -438,3 +438,47 @@ it('still writes refusals, changed decisions and recovery at once',async()=>{
     expect(pollLines(f).filter(line=>line.includes('native poll correlation')&&line.includes(recovered.headers.get('x-request-id')!))).toHaveLength(1);
   }finally{await f.host.harness.lifecycle.dispose();}
 });
+
+it('admits a poll that arrives at the end of a stalled check and refuses the first one retryably',async()=>{
+  let stalled=false;const checks:string[]=[];
+  const f=await fixture(async request=>{
+    if(stalled){
+      checks.push((request.input as {checkId:string}).checkId);
+      if(checks.length===1)return new Promise(()=>{});
+      await new Promise(resolve=>setTimeout(resolve,2000));
+    }
+    return v4(request,{allowed:true,reason:'connected',hostConfirmed:true});
+  });
+  try{
+    const peer=await f.acquirePeer(1);
+    vi.useFakeTimers();stalled=true;
+    const first=f.poll();
+    await vi.advanceTimersByTimeAsync(7000);
+    const late=f.post({action:'poll',leaseId:peer});
+    await vi.advanceTimersByTimeAsync(2000);
+    // Installed launchers repeat an active poll only on this code with this header.
+    expect((await first).status).toBe(503);
+    expect(await (await first).json()).toEqual({error:'native-guard-unavailable'});
+    expect((await first).headers.get('x-bb-native-guard-failure')).toBe('timeout');
+    expect((await late).status).toBe(200);
+    expect(checks).toHaveLength(2);
+  }finally{vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});
+
+it('refuses fifteen polls of two overlapping checks when one of them reports a prohibition',async()=>{
+  let held=false;const answers:Array<(decision:Record<string,unknown>)=>void>=[];
+  const f=await fixture(async request=>held
+    ? new Promise(resolve=>{answers.push(decision=>resolve(v4(request,decision)));})
+    : v4(request,{allowed:true,reason:'connected',hostConfirmed:true}));
+  try{
+    const leases=[f.leaseId];
+    for(let index=1;index<15;index++)leases.push(await f.acquirePeer(index));
+    vi.useFakeTimers();held=true;
+    const polls:ReturnType<typeof f.post>[]=[];
+    for(const leaseId of leases){polls.push(f.post({action:'poll',leaseId}));await vi.advanceTimersByTimeAsync(150);}
+    expect(answers).toHaveLength(2);
+    answers[0]!({allowed:false,reason:'manual_block'});await vi.advanceTimersByTimeAsync(0);
+    answers[1]!({allowed:true,reason:'connected',hostConfirmed:true});
+    expect((await Promise.all(polls)).map(response=>response.status)).toEqual(Array(15).fill(403));
+  }finally{vi.useRealTimers();await f.host.harness.lifecycle.dispose();}
+});

@@ -41,8 +41,15 @@ export interface GuardLink {checkId:string;joined:boolean;ageMs:number;progress:
 export const GUARD_JOIN_WINDOW_MS=1000;
 /** Checks of one provider that may run at a time. At the limit callers join the latest. */
 export const GUARD_MAX_CHECKS=2;
+/** A new check with less time than this would only end in a timeout. */
+export const GUARD_MIN_CHECK_MS=500;
+/** Polls refused together are answered this far apart, within their own time, so their retries are too. */
+export const GUARD_REFUSAL_STEP_MS=25;
+export const GUARD_REFUSAL_SPREAD_MS=500;
 // Budget is per fresh read. A timeout permits one more read, never an upstream replay.
 export const GUARD_CHECK_TIMEOUT_MS=4000;
+// No answer came. Any other refusal is an answer about the network or the machine.
+const unanswered=new Set<string|undefined>(['timeout','cancelled','rpc_failed','host_rpc_failed','pool_policy_unavailable']);
 const rpcStatus=z.object({status:z.number().optional(),code:z.string().optional()});
 function rpcFailure(error:unknown){
   const parsed=rpcStatus.safeParse(error).data;
@@ -50,17 +57,20 @@ function rpcFailure(error:unknown){
     (error instanceof Error&&error.name==='TimeoutError')?'timeout' as const:'rpc_failed' as const;
 }
 export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIMEOUT_MS,observe?:(event:GuardDiagnostic)=>void,mode?:'native'|'active-poll') {
-  type Waiter={signal:AbortSignal;deadline:number;onCheck?:(checkId:string)=>void};
-  type NativeFlight={controller:AbortController;waiters:Set<Waiter>;hasAcquire:boolean};
+  /** An acquire has no signal of its own; its deadline is the full budget of one check. */
+  type Waiter={signal?:AbortSignal;deadline:number;onCheck?:(checkId:string)=>void};
+  type NativeFlight={controller:AbortController;waiters:Set<Waiter>};
   type Progress={attempt:1|2;stage:GuardStage};
-  type Flight={checkId:string;result:Promise<void|'direct'>;joinUntil:number;startedAt:number;progress:Progress;native?:NativeFlight;
-    supersede?:(settle:()=>void)=>void;reject?:(error:unknown)=>void;resolve?:(value:void|'direct')=>void};
-  const pending=new Map<PoolProvider,Flight>();
+  type Flight={checkId:string;result:Promise<void|'direct'>;deadline:number;startedAt:number;progress:Progress;native?:NativeFlight;
+    supersede:(settle:()=>void)=>void;reject:(error:unknown)=>void;resolve:(value:void|'direct')=>void};
   const hostLost=new WeakSet<GuardRequiredError>();
   // Shared checks still running, oldest first.
   const running=new Map<PoolProvider,Flight[]>();
-  const interested=(native:NativeFlight,now:number)=>native.hasAcquire||
-    [...native.waiters].some(w=>!w.signal.aborted&&now<w.deadline);
+  let nextRefusalAt=-Infinity;
+  const interested=(native:NativeFlight,now:number)=>[...native.waiters].some(w=>!w.signal?.aborted&&now<w.deadline);
+  /** Such a refusal holds for every running check. A check without an answer speaks only for itself. */
+  const closesAll=(error:unknown)=>error instanceof GuardRequiredError&&(error.code==='VPN_GUARD_BLOCKED'||hostLost.has(error)||
+    error.nativeDenial!==undefined&&!unanswered.has(error.nativeDenial.reason));
   const check=async(provider:PoolProvider,checkId:string,firstDeadline:number|undefined,progress:Progress,native?:NativeFlight,superseded?:AbortSignal)=>{
     const checkOnce=async(attempt:1|2)=>{
       const started=performance.now();let stageStarted=started;
@@ -135,34 +145,74 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
       return checkOnce(2);
     }
   };
-  function join(provider:PoolProvider,flight:Flight,waiter?:Waiter){
-    const native=flight.native;
-    if(!native)return flight.result;
-    // Acquires have no poll signal and remain interested until the flight ends.
-    if(!waiter){native.hasAcquire=true;return flight.result;}
+  function forget(provider:PoolProvider,flight:Flight){
+    const rest=(running.get(provider)??[]).filter(one=>one!==flight);
+    if(rest.length)running.set(provider,rest);else running.delete(provider);
+  }
+  /** Temporary refusal of a poll. The first one leaves at once, the next ones a step apart. */
+  function refuse(waiter:Waiter,error:unknown,reject:(error:unknown)=>void){
+    const now=performance.now();
+    const at=Math.min(Math.max(now,nextRefusalAt),now+GUARD_REFUSAL_SPREAD_MS,waiter.deadline);
+    if(mode!=='active-poll'||waiter.signal?.aborted||now>=waiter.deadline){reject(error);return;}
+    nextRefusalAt=at+GUARD_REFUSAL_STEP_MS;
+    if(at<=now){reject(error);return;}
+    const done=()=>{clearTimeout(timer);waiter.signal?.removeEventListener('abort',done);reject(error);};
+    const timer=setTimeout(done,at-now);
+    waiter.signal?.addEventListener('abort',done,{once:true});
+  }
+  function wait(provider:PoolProvider,flight:Flight,waiter:Waiter,joined:boolean){
+    const native=flight.native!;
     try{waiter.onCheck?.(flight.checkId);}catch{/* Diagnostics cannot change admission. */}
     native.waiters.add(waiter);
     return new Promise<void|'direct'>((resolve,reject)=>{
+      let timer:ReturnType<typeof setTimeout>|undefined;
       const detach=()=>{
         native.waiters.delete(waiter);
-        waiter.signal.removeEventListener('abort',cancel);
+        if(timer!==undefined)clearTimeout(timer);
+        waiter.signal?.removeEventListener('abort',cancel);
       };
       const cancel=()=>{
         detach();
         reject(new GuardRequiredError(provider,true,'timeout'));
-        if(!native.hasAcquire&&!native.waiters.size){
-          if(pending.get(provider)===flight)pending.delete(provider);
-          native.controller.abort();
-        }
+        if(!native.waiters.size){forget(provider,flight);native.controller.abort();}
       };
-      waiter.signal.addEventListener('abort',cancel,{once:true});
+      waiter.signal?.addEventListener('abort',cancel,{once:true});
+      if(waiter.deadline<flight.deadline)timer=setTimeout(cancel,Math.ceil(waiter.deadline-performance.now()));
       flight.result.then(value=>{
         detach();
         // Another waiter may still be live when this caller's timer is late.
-        if(waiter.signal.aborted||performance.now()>=waiter.deadline)reject(new GuardRequiredError(provider,true,'timeout'));
+        if(waiter.signal?.aborted||performance.now()>=waiter.deadline)reject(new GuardRequiredError(provider,true,'timeout'));
         else resolve(value);
-      },error=>{detach();reject(error);});
+      },error=>{
+        detach();
+        if(!(error instanceof GuardRequiredError)||error.failureReason!=='timeout'||closesAll(error)){reject(error);return;}
+        // The check ran out of its time, not of this caller's. Only a fresh permission may still admit it.
+        if(joined&&!waiter.signal?.aborted&&waiter.deadline-flight.deadline>=GUARD_MIN_CHECK_MS&&
+          waiter.deadline-performance.now()>=GUARD_MIN_CHECK_MS)resolve(admit(provider,waiter));
+        else refuse(waiter,error,reject);
+      });
     });
+  }
+  /**
+   * A native caller joins a running check only if that check lasts about as long as the caller
+   * may wait. Otherwise it starts its own, so a late caller never inherits the end of a stalled
+   * one. At the limit it waits for the check that lasts longest and asks again if that times out.
+   */
+  function admit(provider:PoolProvider,waiter:Waiter,now=performance.now()):Promise<void|'direct'> {
+    if(waiter.signal?.aborted||now>=waiter.deadline)return Promise.reject(new GuardRequiredError(provider,true,'timeout'));
+    // After an event-loop stall, an expired flight may still await its timer.
+    // Its late completion must neither admit nor evict the next wave.
+    for(const one of running.get(provider)??[])if(now>=one.deadline||!interested(one.native!,now)){
+      forget(provider,one);one.native!.controller.abort();
+    }
+    const flights=running.get(provider)??[];
+    const longest=flights.reduce<Flight|undefined>((best,one)=>best&&best.deadline>one.deadline?best:one,undefined);
+    if(longest&&(waiter.deadline-longest.deadline<=GUARD_JOIN_WINDOW_MS||flights.length>=GUARD_MAX_CHECKS))
+      return wait(provider,longest,waiter,true);
+    if(waiter.deadline-now<Math.min(GUARD_MIN_CHECK_MS,timeoutMs))
+      return new Promise((_,reject)=>refuse(waiter,new GuardRequiredError(provider,true,'timeout'),reject));
+    const deadline=Math.min(now+timeoutMs,mode==='active-poll'?waiter.deadline:Infinity);
+    return wait(provider,launch(provider,now,deadline,{controller:new AbortController(),waiters:new Set()}),waiter,false);
   }
   /**
    * Callers that ask at about the same time share one check. A later caller starts its own, so
@@ -178,11 +228,11 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
     catch{/* Diagnostics cannot change admission. */}
     return flight.result;
   }
-  function launch(provider:PoolProvider,now:number):Flight {
+  function launch(provider:PoolProvider,now:number,deadline=Infinity,native?:NativeFlight):Flight {
     const checkId=randomUUID(),progress:Progress={attempt:1,stage:'permission'},superseded=new AbortController();
     let resolve!:(value:void|'direct')=>void,reject!:(error:unknown)=>void;
     const result=new Promise<void|'direct'>((yes,no)=>{resolve=yes;reject=no;});
-    const flight:Flight={checkId,result,joinUntil:Infinity,startedAt:now,progress,resolve,reject,
+    const flight:Flight={checkId,result,deadline,startedAt:now,progress,native,resolve,reject,
       supersede(settle){settle();superseded.abort(new GuardRequiredError(provider,true,'rpc_failed'));}};
     running.set(provider,[...running.get(provider)??[],flight]);
     // Removes this check and those it settles. Returns the latter.
@@ -194,38 +244,20 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
       if(rest.length)running.set(provider,rest);else running.delete(provider);
       return settled;
     };
-    check(provider,checkId,undefined,progress,undefined,superseded.signal).then(value=>{
+    check(provider,checkId,native?deadline:undefined,progress,native,superseded.signal).then(value=>{
       const older=finish('older');resolve(value);
-      for(const one of older)one.supersede!(()=>one.resolve!(value));
+      for(const one of older)one.supersede(()=>one.resolve(value));
     },error=>{
       // A call that failed says nothing about other checks. A refusal closes them.
-      const refused=error instanceof GuardRequiredError&&(error.code==='VPN_GUARD_BLOCKED'||hostLost.has(error));
-      const others=finish(refused?'all':'none');reject(error);
-      for(const one of others)one.supersede!(()=>one.reject!(error));
+      const others=finish(closesAll(error)?'all':'none');reject(error);
+      for(const one of others)one.supersede(()=>one.reject(error));
     });
     return flight;
   }
-  return (provider:PoolProvider,waiter?:Waiter,link?:(value:GuardLink)=>void):Promise<void|'direct'>=>{
+  return (provider:PoolProvider,waiter?:Waiter&{signal:AbortSignal},link?:(value:GuardLink)=>void):Promise<void|'direct'>=>{
     if(!requiresGuardCheck(provider))return Promise.resolve();
     if(!mode)return shared(provider,link);
-    if(waiter&&(waiter.signal.aborted||performance.now()>=waiter.deadline))
-      return Promise.reject(new GuardRequiredError(provider,true,'timeout'));
-    const current=pending.get(provider);
-    if(current){
-      const now=performance.now();
-      if(now<current.joinUntil&&interested(current.native!,now))return join(provider,current,waiter);
-      current.native!.controller.abort();
-    }
-    // After an event-loop stall, an expired native flight may still await its
-    // timer. Its late completion must neither admit nor evict the next wave.
-    const joinUntil=Math.min(performance.now()+timeoutMs,mode==='active-poll'?waiter?.deadline??Infinity:Infinity);
-    const native={controller:new AbortController(),waiters:new Set<Waiter>(),hasAcquire:false};
-    const checkId=randomUUID(),progress:Progress={attempt:1,stage:'permission'};
-    const result=check(provider,checkId,joinUntil,progress,native).finally(()=>{
-      if(pending.get(provider)?.result===result)pending.delete(provider);
-    });
-    const flight:Flight={checkId,result,joinUntil,startedAt:performance.now(),progress,native};
-    pending.set(provider,flight);
-    return join(provider,flight,waiter);
+    const now=performance.now();
+    return admit(provider,waiter??{deadline:now+timeoutMs},now);
   };
 }
