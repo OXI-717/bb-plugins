@@ -8,6 +8,7 @@ import {
   experimental_ProviderIcon as ProviderIcon,
   experimental_Icon as Icon,
   type ExperimentalProviderModelPickerValue as Selection,
+  type PluginThreadHeaderActionProps,
   type PluginThreadPanelProps,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
@@ -426,18 +427,19 @@ export function ConnectionsPanel({
     </section>
   );
 }
-function HeaderButton() {
+function HeaderButton({ isCompactViewport }: PluginThreadHeaderActionProps) {
   const navigate = useBbNavigate();
   return (
     <button
       type="button"
       className="mc-header-button"
+      aria-label="OXI Model Connections"
       onClick={() =>
         navigate.openThreadPanel({ actionId: "connections", title: "OXI Model Connections" })
       }
     >
       <Icon name="Layers" className="mc-icon" />
-      <span>OXI Model Connections</span>
+      {isCompactViewport ? null : <span>OXI Model Connections</span>}
     </button>
   );
 }
