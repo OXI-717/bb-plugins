@@ -368,6 +368,22 @@ describe("a check of the quota, the same for every provider", () => {
     expect(await actions(held.slot, "held@example.com")).toEqual(["Выключить", "Удалить"]);
   });
 
+  it("offers an exit and a proxy only where the server can assign them", async () => {
+    const base = fixture("providers")["status.get"], agy = { ...base.accounts[0]!, provider: "agy" as const, email: "held@example.com", kind: "oauth" as const };
+    const controls = async (slot: ReturnType<typeof open>["slot"], email: string) => {
+      fireEvent.click(await slot.findByRole("button", { name: `Открыть ${email}` }));
+      const card = within(slot.getByRole("region", { name: email }));
+      return [card.queryAllByRole("combobox", { name: "Выходной профиль", hidden: true }).length, card.queryAllByLabelText("Прокси аккаунта").length,
+        card.queryAllByText("Выбор выхода для этого провайдера пока не поддержан.").length];
+    };
+    const managed = open([googleAccount()]);
+    expect(await controls(managed.slot, "native@example.com")).toEqual([1, 1, 0]);
+    managed.slot.unmount();
+    // The exits of the server know accounts of Claude, Codex and the official Google client, not this one.
+    const held = open([], { "status.get": () => ({ ...base, accounts: [agy] }), "native.accounts": () => ({ managed: false, selectionRevision: revision, accounts: [] }) });
+    expect(await controls(held.slot, "held@example.com")).toEqual([0, 0, 1]);
+  });
+
   it("answers in the closed row when it was started from the menu there", async () => {
     const { slot } = pool([googleAccount()], { "account.refreshUsage": () => { throw Error("Провайдер отказал (HTTP 403)."); } });
     fireEvent.pointerDown(await slot.findByRole("button", { name: "Действия: devin@example.com" }));

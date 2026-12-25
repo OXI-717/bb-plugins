@@ -646,6 +646,10 @@ const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
 const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.browser}` : undefined;
 
+/** Accounts of the official Google client say themselves whether they can choose an exit; for the others the provider decides. */
+const exitUnavailable = (account: PoolAccount) => account.native === undefined ? undefined
+  : account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : null;
+
 /** Pooler can sign the same account in again. A Google account it holds itself can only be added anew. */
 const canSignInAgain = (account: PoolAccount) =>
   account.kind === "oauth" && (["claude", "codex", "grok"].includes(account.provider) || account.native !== undefined);
@@ -3003,7 +3007,7 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={exitUnavailable(account)} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
               {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>

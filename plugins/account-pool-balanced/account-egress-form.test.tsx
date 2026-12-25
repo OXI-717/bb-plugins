@@ -113,6 +113,6 @@ it("names a prepared exit as its display name or by its place", () => {
 it("shows the route of a single account as a value when only that account cannot choose", () => {
   const view = render(<EgressControl {...props} provider="agy" save={vi.fn()} unavailable="Аккаунт на другой машине." />);
   expect(view.getByRole("region", { name: "Выходной профиль" }).textContent).toBe(`Выходной профиль${proxy.label}Аккаунт на другой машине.`);
-  view.rerender(<EgressControl {...props} provider="agy" save={vi.fn()} />);
+  view.rerender(<EgressControl {...props} provider="agy" save={vi.fn()} unavailable={null} />);
   expect((view.getByRole("combobox") as HTMLSelectElement).value).toBe(proxy.id);
 });

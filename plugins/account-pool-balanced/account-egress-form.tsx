@@ -46,11 +46,11 @@ const SAVE_ERROR: Record<string, string> = {
 const saveError=(cause:unknown,fallback:string)=>
  Object.entries(SAVE_ERROR).find(([code])=>cause instanceof Error&&cause.message.includes(code))?.[1]??fallback;
 
-/** The server assigns an exit to the accounts of these providers only. */
-const exitReason=(provider:PoolProvider)=>['claude','codex','agy'].includes(provider)?undefined:'Выбор выхода для этого провайдера пока не поддержан.';
+/** The server assigns an exit to the accounts of these providers, and to single accounts that say so themselves. */
+const exitReason=(provider:PoolProvider)=>['claude','codex'].includes(provider)?undefined:'Выбор выхода для этого провайдера пока не поддержан.';
 
 export function EgressControl({accountId,provider,unavailable=exitReason(provider),scope='conversation',state,pending,error,save,hosts=[]}:{
- accountId:string;provider:PoolProvider;/** Why this account cannot choose; by default what holds for its provider. */unavailable?:string;scope?:EgressScope;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
+ accountId:string;provider:PoolProvider;/** Why this account cannot choose, null when it can; by default what holds for its provider. */unavailable?:string|null;scope?:EgressScope;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
  save:(ref:{id:string;version:number}|null)=>void;
 }){
  const ref=state?.bindings[accountId];
@@ -105,7 +105,7 @@ export function ProxyControl({pending,scope='conversation',save}:{pending:boolea
    <Button size="sm" type="submit" disabled={pending||!url.trim()}>Сохранить прокси</Button>
  </form>;
 }
-export function AccountEgressForm({accountId,provider,unavailable=exitReason(provider),scope,hosts,saved}:{accountId:string;provider:PoolProvider;unavailable?:string;scope?:EgressScope;hosts:Hosts;saved?:()=>void}){
+export function AccountEgressForm({accountId,provider,unavailable=exitReason(provider),scope,hosts,saved}:{accountId:string;provider:PoolProvider;unavailable?:string|null;scope?:EgressScope;hosts:Hosts;saved?:()=>void}){
  const rpc=useRpc<typeof accountPoolRpcContract>();
  const [state,setState]=useState<Snapshot|null>(null),[pending,setPending]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;rpc.call('egress.status',null).then(value=>{if(active)setState(value);}).catch(()=>{if(active)setError('Не удалось получить профили выхода.');});return()=>{active=false;};},[accountId]);
