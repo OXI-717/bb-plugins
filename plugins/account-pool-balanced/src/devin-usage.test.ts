@@ -40,7 +40,13 @@ describe("Devin usage", () => {
     expect(request.headers.get("authorization")).toBe("Basic synthetic");
     expect(request.headers.get("connect-protocol-version")).toBe("1");
     expect(request.headers.get("content-type")).toBe("application/proto");
-    expect([...new Uint8Array(await request.arrayBuffer())]).toEqual([10, 11, 26, 9, ...Buffer.from("synthetic")]);
+    // Recorded from the official CLI 3000.11.234, without its opaque field 31.
+    const field = (tag: number, value: string) => [tag, value.length, ...Buffer.from(value)];
+    const metadata = [
+      ...field(10, "chisel"), ...field(18, "3000.11.234"), ...field(26, "synthetic"), ...field(34, "en"),
+      ...field(42, "linux"), ...field(58, "3000.11.234"), ...field(98, "chisel"),
+    ];
+    expect([...new Uint8Array(await request.arrayBuffer())]).toEqual([10, metadata.length, ...metadata]);
     expect(f.quota()).toMatchObject({ observedAt: now, heldUntil: now + 1, limitWindows: [
       { slot: "primary", utilization: 0.73, windowMinutes: 1440, resetAt: now + 3600000, observedAt: now },
       { slot: "secondary", utilization: 1, windowMinutes: 10080, resetAt: now + 604800000, observedAt: now },
@@ -81,7 +87,7 @@ describe("Devin usage", () => {
     expect(f.quota()).toMatchObject({ observedAt: null, limitWindows: [{ utilization: 1 }] });
   });
 
-  it.each([401, 403, 429, 500, 302, 200])("does not retry or echo HTTP %i error content", async status => {
+  it.each([400, 401, 403, 429, 500, 302, 200])("does not retry or echo HTTP %i error content", async status => {
     const f = fixture(() => new Response("sensitive", { status }));
     const error: unknown = await f.refresh().then(() => null, reason => reason);
     expect(error).toHaveProperty("message", status === 200 ? "Invalid Devin quota response." : `Devin quota request failed (HTTP ${status}).`);
