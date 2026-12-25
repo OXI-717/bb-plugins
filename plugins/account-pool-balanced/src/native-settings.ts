@@ -32,6 +32,11 @@ export const nativeThresholds=(rule?:WeeklyRule):PoolThresholdConfig=>({switchTh
 export function nativeWeeklyBudget(settings:NativeSettings,cap:ProgressiveCap|null,rule:WeeklyRule|undefined):Account['weeklyBudget']{
   return settings.weeklyBudget??(rule&&!cap?{rule,override:null}:undefined);
 }
+/** The client tells the time left, so the same reset moves a little between two measurements. */
+const SAME_RESET_MS=10*60_000;
+/** Is the week of the manual ceiling still the one that is measured? One model group is enough. */
+export const overrideHolds=(budget:Account['weeklyBudget'],weekly:readonly {resetAt:number}[])=>
+  !!budget?.override&&weekly.some(({resetAt})=>Math.abs(resetAt-budget.override!.resetAt)<=SAME_RESET_MS);
 /** What the pool settings say to Antigravity accounts. */
 export interface NativePoolRules {weeklyRule?:WeeklyRule;reserveDrainHours:number}
 /** Until the server gives its settings no reserve joins the primary accounts. */
@@ -62,7 +67,10 @@ export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;
     drainOnce:settings.drain!==undefined,...(settings.drain?.allProjects?{drainAllProjects:true}:{})};
   const drainHours=reserveHours(settings,pool.reserveDrainHours);
   const budget=nativeWeeklyBudget(settings,cap,pool.weeklyRule);
-  const standing=capStanding(account,quota,nativeThresholds(cap?undefined:pool.weeklyRule),drainHours*3_600_000,now,week);
+  // The shared calculation knows an exact reset only: give it the one shown now, as admission does.
+  const weekly=row.quotaWindows?.weekly,own=settings.weeklyBudget;
+  const measured=weekly&&own?.override&&overrideHolds(own,weekly.groups??[weekly])?{...account,weeklyBudget:{...own,override:{...own.override,resetAt:weekly.resetAt}}}:account;
+  const standing=capStanding(measured,quota,nativeThresholds(cap?undefined:pool.weeklyRule),drainHours*3_600_000,now,week);
   const capReached=state==='reserve-only'&&!budget&&(cap!==null||standing.capReached);
   const running=row.leases?.filter(lease=>lease.phase==='active'&&lease.kind!=='catalog').length??row.active;
   return {...account,...quotaFields,...standing,
