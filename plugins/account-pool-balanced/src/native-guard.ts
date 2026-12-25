@@ -1,9 +1,9 @@
 import {z} from 'zod';
 import {GuardRequiredError} from './network-errors.js';
-import {hostGuardDecisionSchema,type GuardRead} from './guard-network.js';
+import {guardDecisionV5Schema,hostGuardDecisionSchema,type GuardRead} from './guard-network.js';
 
 const allowReasons=z.enum(['outside_scope','observe','connected','direct']);
-const hardReasons=z.enum(['manual_block','vpn_unavailable','restore_required','pool_policy_denied','no_route','no_core','probe_failed']);
+export const hardReasons=z.enum(['manual_block','vpn_unavailable','restore_required','pool_policy_denied','no_route','no_core','probe_failed']);
 const temporaryReasons=z.enum([
   'pool_policy_unavailable','host_unavailable','host_rpc_failed','timeout','cancelled',
   'invalid_evidence','file_stale_or_schema','probe_unverified','probe_stale',
@@ -63,6 +63,7 @@ export function acceptNativeGuardDecision(value:unknown,hostId:string,checkId:st
 
 const unknownMethodSchema=z.object({status:z.literal(404),code:z.literal('unknown_method')});
 export const unknownGuardMethod=(error:unknown)=>unknownMethodSchema.safeParse(error).success;
+const invalidOutputSchema=z.union([z.object({code:z.literal('invalid_output')}),z.object({body:z.object({code:z.literal('invalid_output')})})]);
 const goneSchema=z.object({status:z.union([z.literal(404),z.literal(410)])});
 export const NATIVE_GUARD_V4_RETRY_MS=60_000;
 const activeHost=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
@@ -70,9 +71,10 @@ export const confirmsNativeHost=(value:unknown,hostId:string)=>activeHost.safePa
 type Availability={available:()=>boolean;markMissing:()=>void};
 export interface NativeGuardAccess {
   getHost:(hostId:string,signal:AbortSignal)=>Promise<unknown>;
-  callGuard:(method:'networkDecisionV4Poll'|'networkDecisionV4'|'networkDecisionV3'|'networkDecisionV2',input:Record<string,string|number>,signal:AbortSignal)=>Promise<unknown>;
+  callGuard:(method:'networkDecisionV5'|'networkDecisionV4Poll'|'networkDecisionV4'|'networkDecisionV3'|'networkDecisionV2',input:Record<string,string|number>,signal:AbortSignal)=>Promise<unknown>;
   v4:Availability;
   poll:Availability;
+  v5:Availability;
 }
 export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRead {
   return async(provider,signal,trace)=>{
@@ -126,5 +128,33 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       decision={...legacy.data,schema:'bb-vpn-guard/network-decision/3',checkId:trace.checkId,temporary:false};
     }
     return accept(decision);
+  };
+}
+/**
+ * The check behind the renewal of a session on a direct machine. Only V5 says that a late check
+ * was one of a direct machine. A Guard without it is asked in the ordinary way.
+ */
+export function nativeDirectGuardRead(hostId:string,access:NativeGuardAccess):GuardRead {
+  const ordinary=nativeGuardRead(hostId,access);
+  return async(provider,signal,trace)=>{
+    if(!access.v5.available())return ordinary(provider,signal,trace);
+    trace.host(hostId);trace.stage('guard-rpc');
+    const {checkId}=trace;
+    let reply:unknown;
+    try{reply=await access.callGuard('networkDecisionV5',{hostId,provider},signal);}
+    catch(error){
+      // An answer nobody can read is not a late one.
+      if(invalidOutputSchema.safeParse(error).success)throw new GuardRequiredError('agy',true,'invalid_decision',{checkId,reason:'invalid_decision'});
+      if(!unknownGuardMethod(error))throw error;
+      signal.throwIfAborted();trace.checkDeadline?.();
+      access.v5.markMissing();
+      return ordinary(provider,signal,trace);
+    }
+    const decision=guardDecisionV5Schema.safeParse(reply).data;
+    if(decision?.hostId!==hostId)throw new GuardRequiredError('agy',true,'invalid_decision',{checkId,reason:'invalid_decision'});
+    if(decision.allowed)return decision;
+    if(!decision.temporary)throw new GuardRequiredError('agy',false,undefined,{checkId,reason:decision.reason});
+    const reason=decision.reason==='check_failed'?'rpc_failed':decision.reason;
+    throw new GuardRequiredError('agy',true,reason==='timeout'?'timeout':'rpc_failed',{checkId,reason});
   };
 }

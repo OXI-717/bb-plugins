@@ -152,6 +152,45 @@ reserve inference capacity, participate in inference retry pacing, or feed
 cached usage headers back into quota accounting. Account eligibility,
 provider quota denials, other holds and maintenance still apply.
 
+### Remembered catalogs for issued clients
+
+The provider marks its catalogs `no-store`, so every read used to be a new download. A
+client with an issued key could lose a turn when that took too long. Pooler therefore
+keeps the last complete catalog of each account and kind of request in process memory.
+This is a deliberate exception to `no-store`. Any successful read fills it; only issued
+clients are answered from it, on `GET /v1/models` and for the list in
+`GET /v1/subscription`. Sessions and machines of this BB still read from the provider.
+
+| Age of the catalog | What an issued client gets |
+|---|---|
+| Up to 5 minutes | The remembered catalog |
+| 5 to 10 minutes | The remembered catalog; the read also starts a refresh for later ones |
+| 10 minutes to 6 hours | A refreshed catalog; the remembered one if the refresh fails for now or takes longer than two seconds from arrival |
+| Over 6 hours | Only a new download |
+
+Before each such answer Pooler selects the account as for any read and checks the key,
+its accounts, project and purpose, the account's state, quota and exit profile, and
+maintenance. A revoked key, a removed or disabled account and a changed scope stop at the
+next read. The subscription applies the current model rules to every list. Nothing leaves
+the server, so Guard, the exit and the account's sign-in are not used, and a VPN scope is
+checked by its exit profile only. If any check fails, the request takes the ordinary way.
+
+A refresh uses the key of the client that caused it and passes Guard and every other
+check. Each account runs one at a time, and none starts by a timer. A timeout, a broken
+connection, 429, a server error, an invalid catalog or an unanswered Guard check keeps the
+remembered catalog; the account then rests for ten seconds before the next refresh. A 401
+or 403 to a catalog request of the account, or a Guard refusal of a refresh, erases its
+catalogs.
+
+The kind of request is the upstream URL with `client_version`, the exit profile and the
+forwarded headers except the media type, the coding and session identifiers. A read with
+a session identifier, and an answer with `Vary: *` or without context windows, never use
+the memory. It holds up to 64 catalogs and 16 MiB, drops the least recently used first and
+is empty after a restart. The model catalog log shows `memory` or `stale` as the cache
+outcome and marks a refresh with `refresh`.
+
+### Reads that go to the provider
+
 Every reader authenticates, selects an eligible account, obtains its current
 credentials and passes network policy. For assigned routes the lookup runs
 after host preparation inside the assigned transport's dispatch check. That
@@ -184,7 +223,7 @@ HTTP 200 JSON catalogs with model metadata are reusable, for at most
 30 seconds from upstream dispatch. Transfer, validation and upstream Age
 consume that lifetime. Shorter max-age directives win. Private entries stay
 within a single credential. No-store, no-cache, wildcard Vary and ambiguous
-expiry suppress reuse. A list of IDs or a catalog without any explicit context
+expiry suppress reuse here; [issued clients](#remembered-catalogs-for-issued-clients) are the exception to the first two. A list of IDs or a catalog without any explicit context
 windows passes through uncached. Mixed catalogs retain optional fields exactly.
 Full model instructions can exceed 512 KiB; the buffer grows on
 demand up to 2 MiB of decoded bytes. Larger catalogs fail closed.
