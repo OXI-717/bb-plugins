@@ -21,6 +21,21 @@ ERROR_PATTERNS = (
 )
 
 
+FAILED_COMMAND = re.compile(
+    r'(?:Source unavailable \(|Source command failed: )'
+    r'((?:bb|aim-auto|launchctl|systemctl|journalctl|sysctl|log)(?: [a-z][a-z_-]{0,40}){0,5}|external command)'
+    r': (exit \d{1,3}|signal \d{1,3}|timeout|response too large|rejected)(?=\)|\s|"|$)')
+
+
+def failure_details(stderr, stdout=''):
+    """Closed diagnostics: a safe class, plus the subcommand name when our scripts reported one."""
+    match = FAILED_COMMAND.search((stdout or '') + '\n' + (stderr or ''))
+    if not match:
+        return dict(errorClass=classify_failure(stderr, stdout))
+    return dict(errorClass='timeout' if match[2] == 'timeout' else 'command_failed',
+                operation=match[1], failure=match[2])
+
+
 def classify_failure(stderr, stdout=''):
     """Map subprocess output to a closed allowlist of safe diagnostic classes."""
     combined = (stderr or '') + '\n' + (stdout or '')
@@ -106,7 +121,7 @@ def main():
                 if result.returncode == 0:
                     state['lastSuccess'][identifier] = time.time()
                 else:
-                    record['errorClass'] = classify_failure(result.stderr, result.stdout)
+                    record.update(failure_details(result.stderr, result.stdout))
                 state['results'].append(record)
             except (OSError, subprocess.TimeoutExpired) as error:
                 record = dict(source=identifier, error=type(error).__name__)
@@ -124,12 +139,12 @@ def main():
                 if audit.returncode == 0:
                     try:
                         report = json.loads(audit.stdout)
-                        if isinstance(report, dict) and 'notification' in report:
-                            record['notification'] = report['notification']
+                        if isinstance(report, dict):
+                            record.update({key: report[key] for key in ('notification', 'bindings') if key in report})
                     except ValueError:
                         pass
                 else:
-                    record['errorClass'] = classify_failure(audit.stderr, audit.stdout)
+                    record.update(failure_details(audit.stderr, audit.stdout))
                 state['results'].append(record)
             except (OSError, subprocess.TimeoutExpired) as error:
                 record = dict(source='inventory-audit', error=type(error).__name__)

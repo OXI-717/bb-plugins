@@ -18,12 +18,58 @@ import time
 from catalog_history import LaunchLedger, launch_events, read_receipts
 
 
-def command(argv, env=None):
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=env)
+# Closed list: anything else is reported without its words, which may be private.
+SAFE_OPERATIONS = tuple(sorted((
+    'bb', 'bb plugin rpc call automations automations_overview', 'bb plugin rpc call automation-catalog catalog_list',
+    'bb plugin rpc call automation-catalog catalog_publish', 'bb plugin config auto-archive', 'bb host list',
+    'bb thread show', 'bb thread list', 'bb automation runs', 'bb auto-archive permanent list',
+    'bb oxi-thread-list role list', 'aim-auto', 'aim-auto tasks', 'aim-auto runs', 'launchctl', 'launchctl print',
+    'launchctl print-disabled', 'systemctl', 'systemctl show', 'journalctl', 'sysctl', 'log', 'log show',
+), key=len, reverse=True))
+
+
+class SourceCommandError(RuntimeError):
+    """Names a known subcommand and a failure class; never arguments, IDs or output."""
+    def __init__(self, operation, failure, *, code=None):
+        super().__init__(f'Source command failed: {operation}: {failure}')
+        self.operation, self.failure, self.code = operation, failure, code
+
+
+class SourceCommandTimeout(subprocess.TimeoutExpired):
+    """Same exception type for existing handlers, without the command line in its text."""
+    def __init__(self, operation, timeout):
+        super().__init__(operation, timeout)
+        self.operation, self.failure = operation, 'timeout'
+
+    def __str__(self):
+        return f'Source command failed: {self.operation}: {self.failure}'
+
+
+def operation_name(argv):
+    words = ' '.join([Path(argv[0]).name, *(word for word in argv[1:] if not word.startswith('-'))]) + ' '
+    return next((name for name in SAFE_OPERATIONS if words.startswith(name + ' ')), 'external command')
+
+
+def reply_code(output):
+    """Machine error code of a JSON reply, for callers that must tell absence from an outage."""
+    try:
+        code = json.loads(output)['error']['code']
+        return code if re.fullmatch(r'[a-z_]{1,40}', code) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def command(argv, env=None, *, timeout=30, limit=8_000_000):
+    operation = operation_name(argv)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise SourceCommandTimeout(operation, timeout) from None
     if result.returncode:
-        raise RuntimeError('Source command failed: ' + Path(argv[0]).name)
-    if len(result.stdout) > 8_000_000:
-        raise RuntimeError('Source response exceeds 8 MB')
+        failure = f'signal {-result.returncode}' if result.returncode < 0 else f'exit {result.returncode}'
+        raise SourceCommandError(operation, failure, code=reply_code(result.stdout))
+    if len(result.stdout) > limit:
+        raise SourceCommandError(operation, 'response too large')
     return result.stdout
 
 
@@ -312,7 +358,7 @@ def bb_collect(server, host, *, max_runs=MAX_SNAPSHOT_RUNS):
         task['agent'] = dict(targetThreadId=execution.get('targetThreadId'), provider=execution.get('providerId'), model=execution.get('model'),
                              reasoning=execution.get('reasoningLevel'), serviceTier=execution.get('serviceTier'),
                              modelSource='existing-thread' if execution.get('targetThreadId') else 'automation') if execution.get('mode') == 'agent' else None
-        history_failed = False
+        history_failed = None
         try:
             history = read(['automation', 'runs', item['id'], '--project', project['id'], '--limit', '100'])
             if not isinstance(history, dict) or not isinstance(history.get('runs'), list):
@@ -322,8 +368,8 @@ def bb_collect(server, host, *, max_runs=MAX_SNAPSHOT_RUNS):
                                  status=run['status'], startedAt=run.get('startedAt'), finishedAt=run.get('finishedAt'),
                                  exitCode=run.get('exitCode'), summary=('Skipped: ' + run['skipReason']) if run.get('skipReason') else None,
                                  hasOutput=bool(run.get('output'))))
-        except (RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            history_failed = True
+        except (RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+            history_failed = error
             task['history'] = 'not-connected'
             note = ' Run history temporarily unavailable for this poll.'
             task['description'] = (task['description'][:2000 - len(note)] + note)
@@ -338,9 +384,12 @@ def bb_collect(server, host, *, max_runs=MAX_SNAPSHOT_RUNS):
         for task, history, history_failed in pool.map(collect_entry, entries):
             tasks.append(task)
             runs_by_task.append(history)
-            if history_failed:
+            if history_failed is not None:
                 failed_history += 1
+                last_failure = history_failed
     if entries and failed_history == len(entries):
+        if isinstance(last_failure, (SourceCommandError, SourceCommandTimeout)):
+            raise last_failure
         raise RuntimeError('Automation run history unavailable for all BB entries')
     return tasks, budget_runs(runs_by_task, limit=max_runs)
 
@@ -411,7 +460,9 @@ def main():
         else:
             snapshot['tasks'], snapshot['runs'] = aim_collect(args.host, args.scope or 'unknown', args.team, args.include_results)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        snapshot['error'] = 'Source unavailable (' + type(error).__name__ + ')'
+        known = isinstance(error, (SourceCommandError, SourceCommandTimeout))
+        snapshot['error'] = 'Source unavailable (' + (
+            f'{error.operation}: {error.failure}' if known else type(error).__name__) + ')'
         snapshot['tasks'], snapshot['runs'] = [], []
     if args.metadata_registry and snapshot['error'] is None:
         try:

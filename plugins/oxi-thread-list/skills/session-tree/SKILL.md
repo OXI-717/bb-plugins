@@ -1,6 +1,6 @@
 ---
 name: session-tree
-description: Inspect or adjust OXI Session Tree's optional machine groups inside projects, per-project overrides, saved collapse state and thread roles (orchestrator, conductor).
+description: Inspect or adjust OXI Session Tree's optional machine groups inside projects, per-project overrides, saved collapse state, thread roles (orchestrator, conductor) and role addresses such as demo:memory.
 ---
 
 Use `bb oxi-thread-list prefs list --json` to inspect this sidebar provider.
@@ -31,3 +31,31 @@ prompt item does.
 
 The older `conductor list|set|unset` commands still work: `conductor list`
 returns conductors only, and `conductor unset` leaves an orchestrator unchanged.
+
+## Role addresses
+
+An address `<project>:<domain>` (`demo:memory`) names a role thread. Find the
+thread with `bb oxi-thread-list role resolve <address> --json` each time; do not
+save the id. Check the exit code before using the answer:
+
+- `0`: `{"address", "threadId", "role", "revision", "status"}`. `status` may be
+  `error`; decide whether to wait or to report it.
+- `10` unknown address, `11` archived, `12` deleted, `13` the thread lost its
+  role. Do not guess a replacement thread; report it.
+- `14` BB did not confirm the state, `1` the command failed or could not reach
+  BB. Nothing is known; try later.
+- `15` and `16`: damaged storage. Report it.
+
+`role address list [--project P] --json` shows the registry without checking the
+threads. `role address set <address> <threadId>` needs a live thread with a role;
+an address taken by another thread also needs `--expected-revision N` with the
+revision you have just read. After `revision_conflict` read again and reconsider
+instead of retrying. `role address unset <address>` frees it. Assign, replace or
+free addresses only when the user asked for it.
+
+`role rebind <address> <newThreadId> --dry-run --json` only prints a plan. Report
+`copies` whose `stateCheck` is `stores-recipient-id`: these scripts keep the
+recipient, and sometimes the provider, in their own state and can stop if only
+the address changes. Report `notChecked` as unknown, never as clean. There is no
+command that applies the plan, and a move is not atomic: BB, Account Pooler and
+Auto Archive share no transaction. README.md has every exit code.

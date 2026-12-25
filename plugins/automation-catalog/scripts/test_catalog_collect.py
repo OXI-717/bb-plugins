@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 import json
 import os
@@ -234,6 +236,54 @@ class CollectorTests(unittest.TestCase):
         run = c.aim_run({'id': 'r1', 'task_id': 't1', 'state': 'queued', 'created_at': '2026-09-21T00:00:00Z', 'result': 'PRIVATE'}, 'server', False)
         self.assertIsNone(run['startedAt'])
         self.assertIsNone(run['summary'])
+
+class SafeCommandErrorTests(unittest.TestCase):
+    PRIVATE = ['auto_private', '--project', 'proj_private']
+
+    def failure(self, argv, **result):
+        with patch.object(c.subprocess, 'run', **result):
+            with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)) as caught:
+                c.command(argv)
+        return caught.exception
+
+    def test_error_names_the_subcommand_and_failure_class_only(self):
+        done = lambda code, out='': dict(return_value=subprocess.CompletedProcess([], code, out, 'PRIVATE STDERR'))
+        for argv, result, expected in (
+                (['bb', 'automation', 'runs', *self.PRIVATE], done(3, 'PRIVATE'), 'bb automation runs: exit 3'),
+                (['bb', 'automation', 'runs', *self.PRIVATE], done(-9), 'bb automation runs: signal 9'),
+                (['bb', 'automation', 'runs', *self.PRIVATE], done(0, 'x' * 8_000_001), 'bb automation runs: response too large'),
+                (['/opt/tools/bb', 'automation', 'runs', *self.PRIVATE],
+                 dict(side_effect=subprocess.TimeoutExpired(['bb', *self.PRIVATE], 30, output='PRIVATE')), 'bb automation runs: timeout'),
+                (['systemctl', '--user', 'show', 'private.timer'], done(1), 'systemctl show: exit 1'),
+                (['bb', 'private-words'], done(1), 'bb: exit 1'),
+                (['/opt/private-tool', 'x'], done(1), 'external command: exit 1')):
+            with self.subTest(expected=expected):
+                self.assertEqual(str(self.failure(argv, **result)), 'Source command failed: ' + expected)
+
+    def test_timeout_keeps_its_type_for_existing_handlers(self):
+        error = self.failure(['bb', 'thread', 'show', 'thr_private'], side_effect=subprocess.TimeoutExpired('bb', 30))
+        self.assertIsInstance(error, subprocess.TimeoutExpired)
+
+    def test_total_history_failure_names_the_command(self):
+        entries = [dict(project=dict(id='p', name='N'), automation=dict(id='a', name='A', execution=dict(mode='script')))]
+        def command(args, env=None):
+            if args[1] == 'plugin':
+                return json.dumps(dict(automations=entries))
+            if args[1] == 'host':
+                return '[]'
+            raise c.SourceCommandError('bb automation runs', 'exit 1')
+        with patch.object(c, 'command', side_effect=command):
+            with self.assertRaisesRegex(RuntimeError, 'bb automation runs: exit 1'):
+                c.bb_collect('https://example.invalid', 'worker')
+
+    def test_published_source_error_carries_the_name(self):
+        out = io.StringIO()
+        with patch.object(c, 'aim_collect', side_effect=c.SourceCommandError('aim-auto tasks', 'timeout')), \
+                patch.object(c.sys, 'argv', ['collect', 'aim', '--source-id', 's', '--name', 'n', '--host', 'h']), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(c.main(), 1)
+        self.assertEqual(json.loads(out.getvalue())['error'], 'Source unavailable (aim-auto tasks: timeout)')
+
 
 if __name__ == '__main__':
     unittest.main()
