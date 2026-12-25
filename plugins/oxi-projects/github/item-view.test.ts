@@ -1,6 +1,8 @@
-import {expect, it, vi} from 'vitest';
+import {afterEach, expect, it, vi} from 'vitest';
 import {githubRead} from './http';
 import {readApi} from './upstream-read';
+
+afterEach(() => {vi.restoreAllMocks();});
 
 const page = (nodes: unknown[], next: string | null = null) => ({nodes, pageInfo: {hasNextPage: next !== null, endCursor: next}});
 const note = (body: string) => ({author: {login: 'example-user'}, body, createdAt: '2026-10-15T10:00:00Z'});
@@ -55,5 +57,15 @@ it('fails instead of returning a partial item', async () => {
   await expect(readApi(async () => answer(null)).getIssue(target)).rejects.toThrow('GitHub');
   const gh = vi.fn(async () => answer(item(page([note('one')], 'same'))));
   await expect(readApi(gh).getIssue(target)).rejects.toThrow('GitHub');
+  expect(gh).toHaveBeenCalledTimes(2);
+});
+
+it('limits the size of an item across all its pages', async () => {
+  const size = Buffer.byteLength;
+  vi.spyOn(Buffer, 'byteLength').mockImplementation((value, encoding) =>
+    typeof value === 'string' && value.startsWith('{"data"') ? 40 * 1024 * 1024 : size(value, encoding));
+  let pages = 0;
+  const gh = vi.fn(async () => answer(item(page([note('one')], `next-${++pages}`))));
+  await expect(readApi(gh).getIssue(target)).rejects.toMatchObject({kind: 'response_too_large'});
   expect(gh).toHaveBeenCalledTimes(2);
 });

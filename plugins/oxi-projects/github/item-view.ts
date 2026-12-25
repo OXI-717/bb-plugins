@@ -1,4 +1,6 @@
 import {copy} from '../copy';
+import {GithubCliError} from './cli-failure';
+import {MAX_BYTES} from './http';
 
 type Gh = (args: string[], timeout?: number) => Promise<string>;
 type Node = Record<string, any>;
@@ -28,11 +30,15 @@ async function readItem<K extends string>(
   const rows = Object.fromEntries(names.map(list => [list, []])) as unknown as Record<K, Node[]>;
   const cursors = new Map<K, string>();
   const deadline = Date.now() + VIEW_MS;
+  let bytes = 0;
   for (let open = names; ;) {
     const raw = await gh([
       'api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
       ...[...cursors].flatMap(([list, cursor]) => ['-f', `${list}=${cursor}`]),
     ], Math.max(1, deadline - Date.now()));
+    // One budget for the whole item: anyone who may comment decides how many pages there are.
+    bytes += Buffer.byteLength(raw, 'utf8');
+    if (bytes > MAX_BYTES) throw new GithubCliError('response_too_large', null, copy.ru.server.stageApi);
     const item: Node | undefined = JSON.parse(raw)?.data?.repository?.item;
     if (!item) throw new Error(copy.ru.server.listPartial);
     const more: K[] = [];

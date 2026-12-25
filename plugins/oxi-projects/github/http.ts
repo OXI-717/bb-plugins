@@ -6,7 +6,7 @@ import type {Runner} from './api';
 import {cliFailureKind, GithubCliError, isRetryableGithubRead, type CliFailureKind} from './cli-failure';
 
 const API = 'https://api.github.com';
-const MAX_BYTES = 64 * 1024 * 1024;
+export const MAX_BYTES = 64 * 1024 * 1024;
 /** How long one `gh auth token` answer serves an account. */
 const LOGIN_MS = 10 * 60_000;
 /** After GitHub rejected a login, or `gh` had none, the account is asked for again no sooner than this. */
