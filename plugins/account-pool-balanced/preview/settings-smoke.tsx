@@ -54,8 +54,7 @@ if (scenario.startsWith("__canary_")) {
       "native.accounts": () => reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
         accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))},
       "projects.list": () => data["projects.list"],
-      "native.addAccount": () => data["native.addAccount"],
-      "account.setEmail": () => ({account: null}),
+      "account.add": () => data["native.accounts"].accounts[0]!.summary,
       "egress.bind": input => { bound = input as typeof bound; return null; },
       // The exit in force comes with the next read, as from the server.
       "egress.status": () => bound?.ref ? {...data["egress.status"], bindings: {[bound.accountId]: bound.ref}} : data["egress.status"],

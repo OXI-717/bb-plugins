@@ -51,7 +51,7 @@ describe("a Google account in the common list", () => {
   });
 
   it("draws the same row as Claude and Codex, with the ceiling of the account", async () => {
-    const { slot, row } = open([googleAccount({ cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) })]);
+    const { slot, row } = open([googleAccount({ cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) })]);
     const google = await row();
     for (const name of ["claude", "codex"]) {
       const other = await slot.findByRole("button", { name: `Открыть ${name}@example.com` });
@@ -60,7 +60,7 @@ describe("a Google account in the common list", () => {
         expect(within(google).getByText(text)).toBeTruthy();
       }
     }
-    expect(google.textContent).toContain("потолок 91%");
+    expect(google.textContent).toContain("потолок 93%");
     // Words that no other provider has.
     expect(google.textContent).not.toMatch(/Google|Сеансы|Замер|последний запуск|предел/i);
   });
@@ -351,8 +351,7 @@ describe("a new Google account", () => {
   it("is prepared first and then offers to sign in, as for Claude and Codex", async () => {
     const accounts: Google[] = [];
     const { slot, section, row } = open(accounts, {
-      "native.addAccount": () => { accounts.push(googleAccount(unused)); return { state: "added", accountId: "example" }; },
-      "account.setEmail": () => ({ account: {} }),
+      "account.add": () => { accounts.push(googleAccount(unused)); return { id: "example" }; },
     });
     await section().findByText("Аккаунтов пока нет.");
     fireEvent.pointerDown(section().getByRole("button", { name: "Добавить аккаунт" }));
@@ -362,8 +361,8 @@ describe("a new Google account", () => {
     fireEvent.change(dialog.getByLabelText("Почта нового аккаунта"), { target: { value: "person@example.com" } });
     fireEvent.click(dialog.getByRole("button", { name: "Создать и настроить" }));
     expect(within(await row()).getByText("Ожидает входа")).toBeTruthy();
-    expect(slot.rpcCalls.filter(call => ["native.addAccount", "account.setEmail"].includes(call.method)).map(call => call.input))
-      .toEqual([{ label: "native@example.com" }, { accountId: "example", email: "person@example.com", expectedEmail: null }]);
+    expect(slot.rpcCalls.filter(call => call.method === "account.add").map(call => call.input))
+      .toEqual([{ provider: "agy", source: { kind: "draft", email: "person@example.com" }, label: "native@example.com", priority: 100 }]);
     const card = within(await section().findByRole("region", { name: "native@example.com" }));
     const button = card.getByRole("button", { name: "Войти в аккаунт" });
     expect(button.closest("details")!.open).toBe(true);
@@ -374,12 +373,12 @@ describe("a new Google account", () => {
   });
 
   it("starts from the sign-in as well", async () => {
-    const { slot, section } = open([], { "native.addAccount": () => ({ state: "refused", code: "label-exists" }) });
+    const { slot, section } = open([], { "account.add": () => { throw new Error("An account with this name exists already."); } });
     await section().findByText("Аккаунтов пока нет.");
     fireEvent.pointerDown(section().getByRole("button", { name: "Добавить аккаунт" }));
     fireEvent.click(await slot.findByRole("menuitem", { name: /^Вход в Antigravity/ }));
     const dialog = within(await slot.findByRole("dialog"));
-    fireEvent.change(dialog.getByLabelText("Имя нового аккаунта"), { target: { value: "native@example.com" } });
+    fireEvent.change(dialog.getByLabelText("Почта нового аккаунта"), { target: { value: "native@example.com" } });
     fireEvent.click(dialog.getByRole("button", { name: "Создать и настроить" }));
     expect((await dialog.findByRole("alert")).textContent).toBe("Аккаунт с таким именем уже есть.");
   });

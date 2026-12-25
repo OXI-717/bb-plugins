@@ -124,8 +124,7 @@ type DialogState =
       accountId: string;
     }
   | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
-  | { kind: "draft-account"; provider: "claude" | "codex" }
-  | { kind: "native-account"; signIn: boolean }
+  | { kind: "draft-account"; provider: "claude" | "codex" | "agy"; signIn: boolean }
   | { kind: "native-login"; accountId: string }
   | { kind: "api-key"; provider: PoolProvider }
   | null;
@@ -1221,7 +1220,6 @@ function AccountPoolSettings() {
   const [codexStep, setCodexStep] = useState<CodexDeviceLoginStart | null>(
     null,
   );
-  const [nativeLabel, setNativeLabel] = useState("");
   const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
@@ -1543,8 +1541,10 @@ function AccountPoolSettings() {
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
   ): Promise<void> {
-    if(provider==='agy'&&managedAgy){setNativeLabel("");setDraftEmail("");setError(null);setDialog({kind:"native-account",signIn:choice==="login"});return;}
-    if(choice==='draft'){if(provider!=='claude'&&provider!=='codex')return;setDraftEmail("");setDraftLabel("");setDialog({kind:"draft-account",provider});return;}
+    // The official Google client signs in on the machine of an account, so the account comes first.
+    const signsInLater=provider==='agy'&&managedAgy;
+    if(choice==='draft'||signsInLater){if(provider!=='claude'&&provider!=='codex'&&!signsInLater)return;setDraftEmail("");setDraftLabel("");setError(null);
+      setDialog({kind:"draft-account",provider:signsInLater?'agy':provider as 'claude'|'codex',signIn:choice==='login'});return;}
     if (choice === "login") {
       if (provider === "agy") await startAgy();
       else if (provider === "grok") await startGrok();
@@ -1692,7 +1692,7 @@ function AccountPoolSettings() {
   const currentLabel = (provider: PoolProvider): string => {
     if (provider === "agy") {
       if (nativeAccounts === null) return nativeError === null ? "Загрузка…" : "Данные недоступны";
-      if (nativeAccounts.managed) return "Выбирается для сеанса";
+      if (managedAgy) return currentGoogle ? accountFullName(currentGoogle) : "Не выбран";
     }
     if (status === null) return statusError === null ? "Загрузка…" : "Данные недоступны";
     if (provider === "codex" && subscriptionEngaged(subscription)) return "Внешний пул";
@@ -1700,9 +1700,9 @@ function AccountPoolSettings() {
     const selected = accounts.find((account) => account.id === id);
     return selected ? accountFullName(selected) : "Не выбран";
   };
-  // Pooler sends no requests for Google accounts: the current one was used last and still has a session.
+  // The server keeps no selected Google account: like elsewhere, the current one took the last session.
   const currentGoogle = accounts.reduce<PoolAccount | null>((newest, account) =>
-    account.native && account.inFlight > 0 && (account.lastUsedAt ?? 0) > (newest?.lastUsedAt ?? 0) ? account : newest, null);
+    account.native && account.enabled && (account.lastUsedAt ?? 0) > (newest?.lastUsedAt ?? 0) ? account : newest, null);
   const currentId = (provider: PoolProvider): string | null =>
     provider === "agy" && managedAgy ? currentGoogle?.id ?? null : status?.activeAccounts[provider] ?? null;
   const reserveAccounts = accounts
@@ -2058,7 +2058,7 @@ function AccountPoolSettings() {
           <ConfigFieldRow
             compact
             label="Балансировка"
-            description="Учитывает загрузку и остаток квоты доступных аккаунтов. При выключенной балансировке Pooler выбирает по приоритету."
+            description="Учитывает загрузку и остаток квоты доступных аккаунтов. При выключенной балансировке Pooler выбирает по приоритету. На выбор аккаунта Antigravity не влияет."
             error={null}
           >
             <Switch
@@ -2312,8 +2312,8 @@ function AccountPoolSettings() {
             ] as const).map(([field, label]) => (
               <ConfigFieldRow key={field} label={label}
                 description={field === "switchThreshold"
-                  ? "Доля использованной квоты. Действует для расчётного цикла Cursor и для окон 5 ч и 7 д без отдельного потолка."
-                  : `${config?.[field] == null ? `Унаследован потолок ${thresholdPercent(threshold.switchThreshold)}%.` : "Задан отдельный потолок."} Пустое поле возвращает общий порог.`}
+                  ? "Доля использованной квоты. Действует для расчётного цикла Cursor и для окон 5 ч и 7 д без отдельного потолка. На аккаунты Antigravity не действует."
+                  : `${config?.[field] == null ? `Унаследован потолок ${thresholdPercent(threshold.switchThreshold)}%.` : "Задан отдельный потолок."} Пустое поле возвращает общий порог. На аккаунты Antigravity не действует.`}
                 error={configErrors[field]}>
                 <Input type="number" min="0" max={field === "switchThreshold" ? 1 : 100} step="any" aria-label={label}
                   className={field === "switchThreshold" ? undefined : "min-w-0 max-w-full box-border"}
@@ -2561,12 +2561,13 @@ function AccountPoolSettings() {
             </div>
           </DialogFrame>
         ) : null}
-        {dialog?.kind==='draft-account'?<DialogFrame title={`Новый аккаунт ${dialog.provider==='codex'?'Codex':'Claude'}`} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
+        {dialog?.kind==='draft-account'?<DialogFrame title={`Новый аккаунт ${PROVIDERS.find(entry=>entry.id===dialog.provider)?.title}`} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
           const added=await rpc.call('account.add',{provider:dialog.provider,source:{kind:'draft',email:draftEmail.trim()},label:draftLabel.trim()||draftEmail.trim(),priority:100});
           setExpandedAccount(added.id);
-          setDialog(null);
+          setDialog(dialog.signIn?{kind:'native-login',accountId:added.id}:null);
         })}>Создать и настроить</Button>}>
           <AccountDraftForm email={draftEmail} label={draftLabel} onEmail={setDraftEmail} onLabel={setDraftLabel}/>
+          {error?<p role="alert" className="text-sm text-destructive-text">{error}</p>:null}
         </DialogFrame>:null}
         {dialog?.kind === "api-key" ? (
           <DialogFrame
@@ -2643,19 +2644,6 @@ function AccountPoolSettings() {
             </p>
           </DialogFrame>
         ) : null}
-        {dialog?.kind === "native-account" ? <DialogFrame title="Новый аккаунт Antigravity" footer={
-          <Button disabled={!nativeLabel.trim() || pending !== null} onClick={() => void run("native-account", async () => {
-            const result = await rpc.call("native.addAccount", { label: nativeLabel.trim() });
-            if (result.state === "refused") throw new Error(result.code === "label-exists" ? "Аккаунт с таким именем уже есть." : "Больше аккаунтов Google добавить нельзя.");
-            if (draftEmail.trim()) await rpc.call("account.setEmail", { accountId: result.accountId, email: draftEmail.trim(), expectedEmail: null });
-            await refreshNative();
-            setExpandedAccount(result.accountId);
-            setDialog(dialog.signIn ? { kind: "native-login", accountId: result.accountId } : null);
-          })}>Создать и настроить</Button>}>
-          <AccountDraftForm label={nativeLabel} email={draftEmail} onEmail={setDraftEmail} onLabel={setNativeLabel} />
-          <p className="text-sm text-muted-foreground">Почту можно указать позже: Google её не сообщает.</p>
-          {error ? <p role="alert" className="text-sm text-destructive-text">{error}</p> : null}
-        </DialogFrame> : null}
         {dialog?.kind === "native-login" ? <DialogFrame title="Вход в Antigravity" footer={<Button onClick={closeDialog}>Готово</Button>}>
           <p>Вход в Google выполняет официальный клиент Antigravity на машине аккаунта{accounts.flatMap(account => account.id === dialog.accountId && account.native ? `: ${accountMachines(account.native, status?.hosts ?? [])}` : [])}. Pooler не получает пароль и код.</p>
           <p>Сначала выберите выход в разделе «Доступ и маршрут»: вход пойдёт через него. Затем войдите в клиенте на этой машине и включите аккаунт.</p>

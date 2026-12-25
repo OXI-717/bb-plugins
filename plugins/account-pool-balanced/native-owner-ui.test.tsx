@@ -135,7 +135,7 @@ describe('editing who may start work on one executor', () => {
   async function editor(target: Awaited<ReturnType<typeof open>>) {
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
-    fireEvent.click((await slot.findAllByRole('button', {name: 'Кто может запускать'}))[0]!);
+    fireEvent.click((await slot.findAllByRole('button', {name: 'Показать список'}))[0]!);
     const form = within(await slot.findByRole('region', {name: 'Кто может запускать: executor-one'}));
     await form.findByRole('list', {name: 'Запуск задач'});
     return {slot, form};
@@ -230,7 +230,7 @@ describe('keeping sessions free for priority threads', () => {
     answerThreads(target.pool.host.harness.sdk, threads, conductors);
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
-    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Настроить'}));
     const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
     await form.findByLabelText('Сколько сеансов держать свободными');
     await waitFor(() => expect(form.queryByText('Загружаю список тредов…')).toBeNull());
@@ -280,8 +280,7 @@ describe('keeping sessions free for priority threads', () => {
     expect(after.leases).toMatchObject([{id: lease.leaseId, state: 'active'}]);
     expect(after.managementAudit).toMatchObject([{action: 'priority-reserve-update', origin: 'bb-client', reservedSlots: {from: 0, to: 6}}]);
     // The page itself now explains why sessions stay free.
-    await slot.findByText('Приоритетным тредам: 6');
-    expect(slot.getByText('Держим свободными: 6 из 24')).toBeTruthy();
+    await slot.findByText('Держим свободными: 6 из 24');
     expect(saveButton(form).disabled).toBe(true);
   });
 
@@ -295,7 +294,7 @@ describe('keeping sessions free for priority threads', () => {
     fireEvent.click(saveButton(form));
     await form.findByText('Сохранено. Сеансы не держим, треды из списка идут первыми в очереди. Действует сразу, и для очереди тоже. Работающие сеансы продолжаются.');
     expect((await target.snapshot()).priorityReserve).toEqual({'subscription-one': {reservedSlots: 0, priorityThreadIds: ['thread-priority-1']}});
-    expect(slot.queryByText(/^Приоритетным тредам/)).toBeNull();
+    expect(slot.queryByText(/^Держим свободными/)).toBeNull();
     toggle(form, 'Priority 1');
     expect(form.getByText('Удалено: Priority 1')).toBeTruthy();
     fireEvent.click(saveButton(form));
@@ -340,7 +339,7 @@ describe('keeping sessions free for priority threads', () => {
     const {slot, form} = await editor(target);
     choose(form, 3);
     toggle(form, 'Priority 1');
-    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '24'}});
+    fireEvent.change(slot.getByLabelText('Одновременная работа'), {target: {value: '24'}});
     await waitFor(() => expect(slots(form).options).toHaveLength(24));
     expect(slots(form).value).toBe('3');
     expect(chosen(form)).toEqual(['Priority 1']);
@@ -348,7 +347,7 @@ describe('keeping sessions free for priority threads', () => {
     fireEvent.click(saveButton(form));
     await form.findByText(/^Сохранено\. Держим свободными: 6, остальным доступно 18 из 24\./);
     // The capacity cannot be lowered into the reserve, and the page says what to do first.
-    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '6'}});
+    fireEvent.change(slot.getByLabelText('Одновременная работа'), {target: {value: '6'}});
     await within(slot.getByRole('region', {name: 'Example Google'})).findByText('Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.');
     expect((await target.pool.client('native.accounts', null) as {accounts: Array<{maxConcurrentSessions: number}>}).accounts[0]!.maxConcurrentSessions).toBe(24);
   });
@@ -365,9 +364,9 @@ describe('keeping sessions free for priority threads', () => {
     answerThreads(target.pool.host.harness.sdk, priority(1));
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
-    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Настроить'}));
     await slot.findByText('Загружаю настройки…');
-    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '8'}});
+    fireEvent.change(slot.getByLabelText('Одновременная работа'), {target: {value: '8'}});
     // Answer only after the form has asked again for the new capacity.
     await waitFor(() => expect(requests).toBe(2));
     answer();
@@ -509,7 +508,7 @@ describe('keeping sessions free for priority threads', () => {
     toggle(form, 'Priority 1');
     // A new capacity reads the list again, and by then BB has archived the thread.
     answerThreads(target.pool.host.harness.sdk, [{id: 'thread-priority-1', title: 'Priority 1', archivedAt: 1}, ...priority(2).slice(1)]);
-    fireEvent.change(slot.getByLabelText('Одновременных сеансов'), {target: {value: '8'}});
+    fireEvent.change(slot.getByLabelText('Одновременная работа'), {target: {value: '8'}});
     await form.findByText('не удалось проверить');
     expect(chosen(form)).toEqual(['Тред без названия']);
     toggle(form, 'Тред без названия');
@@ -526,7 +525,7 @@ describe('keeping sessions free for priority threads', () => {
     sdk.stub('threads.list', async () => { throw Error('down'); });
     const slot = target.page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Example Google'}));
-    fireEvent.click(await slot.findByRole('button', {name: 'Приоритетные треды'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Настроить'}));
     const form = within(await slot.findByRole('region', {name: 'Приоритетные треды'}));
     await form.findByText('Не удалось получить список тредов. Выбранные треды не изменены.');
     expect(form.getByText('Выбрано тредов: 2 из 32')).toBeTruthy();
@@ -581,6 +580,7 @@ describe('adding a Google account and choosing its exit', () => {
     fireEvent.pointerDown(google.getByRole('button', {name: 'Добавить аккаунт'}));
     fireEvent.click(await slot.findByText('Добавить без входа…'));
     const dialog = within(await slot.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('textbox', {name: 'Почта нового аккаунта'}), {target: {value: 'third@example.com'}});
     fireEvent.change(dialog.getByRole('textbox', {name: 'Имя нового аккаунта'}), {target: {value: 'Example Google'}});
     fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
     await dialog.findByText('Аккаунт с таким именем уже есть.');
@@ -588,14 +588,15 @@ describe('adding a Google account and choosing its exit', () => {
     // The button stays off until the refused request has fully ended.
     await waitFor(() => expect(dialog.getByRole('button', {name: 'Создать и настроить'}).hasAttribute('disabled')).toBe(false));
     fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
-    const picker = await slot.findByRole('combobox', {name: 'Выходной профиль Google'});
+    const card = within(await slot.findByRole('region', {name: 'third@example.com'}));
+    const picker = await card.findByRole('combobox', {name: 'Выходной профиль'});
     expect(slot.queryByRole('dialog')).toBeNull();
     const added = (await snapshot()).executors.at(-1);
     expect(added).toMatchObject({label: 'third@example.com', hostId: 'host-one', enabled: false, autopilotAllowed: false, projects: {onlySelected: false}});
     await waitFor(() => expect(picker.hasAttribute('disabled')).toBe(false));
     fireEvent.change(picker, {target: {value: 'exit-one'}});
     await slot.findByText(/Адрес для запуска: 127\.0\.0\.1:\d+/);
-    expect(calls(slot, 'native.setEgress')).toHaveLength(1);
+    expect(calls(slot, 'egress.bind')).toHaveLength(1);
     // The form follows the address on its own once it is open.
     await slot.findByText(/Соединений после запуска пула ещё не было/);
     expect(slot.queryByRole('button', {name: 'Применить актуальную конфигурацию'})).toBeNull();
@@ -606,14 +607,17 @@ describe('adding a Google account and choosing its exit', () => {
     fireEvent.click(await slot.findByRole('button', {name: label}));
     fireEvent.click(await slot.findByRole('button', {name: 'Применить актуальную конфигурацию'}));
     await waitFor(() => expect(slot.queryByRole('button', {name: 'Применить актуальную конфигурацию'})).toBeNull());
-    expect(calls(slot, 'native.setEgress').at(-1)?.input).toMatchObject({ref: {id: 'exit-one', version: 2}});
+    expect(calls(slot, 'egress.bind').at(-1)?.input).toMatchObject({ref: {id: 'exit-one', version: 2}});
   });
 
   it('explains why an account on another machine has no exit choice', async () => {
     const {page} = await open();
     const slot = page();
     fireEvent.click(await slot.findByRole('button', {name: 'Открыть Second Google'}));
-    await slot.findByText('Выбор узла работает для аккаунтов, которые запускаются на сервере пула.');
-    expect(slot.getByRole('combobox', {name: 'Выходной профиль Google'}).hasAttribute('disabled')).toBe(true);
+    await slot.findByText('Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler.');
+    // The route is shown as text, not as a control that never works.
+    const exit = within(slot.getByRole('region', {name: 'Выходной профиль'}));
+    await exit.findByText('Текущий маршрут Pooler');
+    expect(exit.queryByRole('combobox')).toBeNull();
   });
 });

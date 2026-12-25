@@ -1,6 +1,8 @@
 // Build-time only: validate each wire response before it enters the browser bundle.
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
-import { providerSchema } from "../src/contracts.js";
+import { accountPolicySchema, DEFAULT_ACCOUNT_POOL_CONFIG, providerSchema } from "../src/contracts.js";
+import { CALENDAR_WEEK } from "../src/balancer.js";
+import { nativeSummary } from "../src/native-settings.js";
 import type { NativePriorityThread } from "../src/native-management-wire.js";
 import { nativeAccountSummarySchema, type NativeAccounts, type NativeThreadChoices } from "../src/native-accounts.js";
 import type { NativeAdmissionState } from "../src/native-quota-wire.js";
@@ -41,26 +43,15 @@ export function googleQuota(fiveHour: number, weekly: number, more: { limits?: [
     },
   } satisfies Partial<Google>;
 }
-/** The summary as the server states it: the same fields as for every other provider. */
+/** The summary of the server itself: a card here shows what the pool would say about these readings. */
 export function googleSummary(account: Google): NonNullable<Google["summary"]> {
-  const {state = "open"} = account.admission ?? {}, {fiveHour = null, weekly = null} = account.quotaWindows ?? {};
-  const enabled = account.executors.some(executor => executor.enabled), ages = account.leases?.map(lease => lease.ageMs) ?? [];
-  const label = account.label ?? "Аккаунт Google", cap = account.cap ?? null;
-  return nativeAccountSummarySchema.parse({
-    ...httpAccount(0, false), provider: "agy", kind: "oauth", id: account.accountId, email: label, label, accountUuid: null, subscriptionType: null, 
-    enabled, autopilotAllowed: account.executors.some(executor => executor.autopilotAllowed),
-    priority: account.priority ?? 0, role: account.role ?? "primary", projects: account.projects, cap,
-    fiveHourUtilization: fiveHour?.utilization ?? null, fiveHourResetAt: fiveHour?.resetAt ?? null,
-    sevenDayUtilization: weekly?.utilization ?? null, sevenDayResetAt: weekly?.resetAt ?? null,
-    observedAt: account.quota?.observedAt ?? null, successfulRequests: null, lastUsedAt: ages.length ? now - Math.min(...ages) : null,
-    lastUsedHostId: null, lastUsedHostName: null, inFlight: account.active, queuedRequests: account.queued, concurrencyLimit: account.maxConcurrentSessions ?? 1,
-    status: !enabled ? "disabled" : state === "exhausted" ? "exhausted" : "ready",
-    eligible: enabled && (state === "open" || state === "quota-unknown"),
-    capReached: state === "reserve-only", capLimit: cap ? weekly?.limit ?? null : null, drainOpensAt: null,
-    ...(state === "schedule" ? {policy: {enabled: true, schedule: {timeZone: "UTC", intervals: [{days: [0, 1, 2, 3, 4, 5, 6], start: "15:00", end: "23:00"}]}}} : {}),
-    drainHours: null, unavailable: ["requests", "modelRules"],
-    weeklySpending: {mode: "pool", ceiling: weekly?.limit ?? 1, utilization: weekly?.utilization ?? null, resetAt: weekly?.resetAt ?? null, nextChangeAt: null},
-  });
+  const ages = account.leases?.map(lease => lease.ageMs) ?? [];
+  return nativeAccountSummarySchema.parse(nativeSummary({
+    row: account, pool: {reserveDrainHours: DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours}, proxy: true, now, week: CALENDAR_WEEK,
+    usage: ages.length ? {at: now - Math.min(...ages), hostId: "host_example1"} : undefined,
+    settings: account.admission?.state === "schedule" ? {policy: accountPolicySchema.parse({enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+      schedule: {timeZone: "UTC", intervals: [{days: [0, 1, 2, 3, 4, 5, 6], start: "15:00", end: "23:00"}]}})} : {},
+  }));
 }
 export function googleAccount(more: Partial<Google> = {}): Google {
   const account = googleFields(more);
@@ -87,7 +78,7 @@ export function googleSessions(...minutes: number[]): Partial<Google> {
 /** One account in every state the server can report for new sessions. */
 export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
   "open": {},
-  "reserve-only": { cap: { early: 0.9, late: 1 }, ...googleQuota(0.4, 0.93, { limits: [0.95, 0.91] }),
+  "reserve-only": { cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.4, 0.94, { limits: [0.92, 0.93] }),
     admission: { state: "reserve-only", opensAt: now + 2.5 * hour } },
   "exhausted": { ...googleQuota(1, 0.7), admission: { state: "exhausted", opensAt: now + hour } },
   "quota-unknown": { ...googleQuota(0.21, 0.63, { observedAt: now - 6 * 60_000, stale: true }),
@@ -112,7 +103,7 @@ function nativeAccounts(name: string): Google[] {
     case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "google-card": return [
-      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) }),
+      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
     default: return [];
@@ -210,7 +201,6 @@ export function fixture(name: string) {
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
       state: "saved", reserve: reserve(6, [...chosen, ...marked]), added: marked, removed: [],
     }),
-    "native.addAccount": rpc["native.addAccount"].output.parse({state: "added", accountId: "example"}),
     "native.egress": rpc["native.egress"].output.parse({supported: true, ref: null, port: null, listening: false, lastConnectedAt: null}),
     "egress.status": rpc["egress.status"].output.parse(name === "google-exit" ? {schema: 1, bindings: {}, pins: {}, unassigned: {},
       profiles: [1, 2].map(version => ({id: "example-exit", version, label: "Example exit", node: "example-exit", hostIds: ["example-host"],

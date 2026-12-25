@@ -25,8 +25,8 @@ with its account, because the official client keeps the history there. The owner
 move it from the thread header.
 
 Sign-in stays with Google's official client on the machine that runs the account.
-What only these accounts have is under **Дополнительно** in the card: exit, session
-count, priority threads, stuck places and machines. Removal is a
+What only these accounts have is under **Особенности Antigravity** in the card:
+priority threads, callers, the sign-in machine, stuck places and the access check. Removal is a
 [CLI command](docs/native-agy.md#removing-an-account). See
 [Antigravity](docs/native-agy.md) and the [account card](NATIVE-ACCOUNT-SETTINGS.md).
 
@@ -411,7 +411,7 @@ is left untouched and no machine is asked for the isolated Grok directory.
 
 # Recovering a native lease
 
-Use **Проверить процесс и освободить** under **Дополнительно** in the account card, or run
+Use **Проверить процесс и освободить** under **Особенности Antigravity** in the account card, or run
 `bb pool native check-stopped <lease-id>`. Pooler checks the exact expired
 lease on its assigned host. A live process, missing identity, or unavailable
 host leaves the lease in place. The CLI returns JSON and exit code 2 when
@@ -439,12 +439,12 @@ If none of these protections apply, confirmation frees only the selected lease.
 
 ## Executor access and client trust
 
-Open **Дополнительно**, then **Кто может запускать** in the account card to edit its task and model catalog
+Open **Особенности Antigravity**, then the list under **Кто может запускать** in the account card to edit its task and model catalog
 caller lists. Review additions and removals before saving. The server checks
 the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
-Open **Приоритетные треды** in the same place to keep some of its sessions free for
+Set **Приоритетные треды** in the same place to keep some of its sessions free for
 BB threads chosen by title, or for all conductors. Ordinary threads, workers and
 autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).

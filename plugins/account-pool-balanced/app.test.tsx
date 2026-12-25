@@ -419,31 +419,31 @@ describe("Account Pool settings", () => {
 
   it('opens the native card and saves the existing all-projects control',async()=>{
     const projects={onlySelected:true,rules:[{projectId:'project-one',role:'inherit' as const}]};
-    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-one',projects,projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"native.updateAccount":()=>null});
+    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-one',projects,projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"account.setProjects":()=>({account:{}})});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Аккаунт Google'}));
     const control=await slot.findByLabelText('Где использовать');
     expect(control.closest('.pool-settings')).not.toBeNull();
     expect((control as HTMLSelectElement).value).toBe('selected');
     expect(await slot.findByLabelText('Роль в project-one')).toBeTruthy();
     fireEvent.change(control,{target:{value:'all'}});
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-one',projects:{...projects,onlySelected:false},expectedRevision:'b'.repeat(64)}}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.setProjects',input:{accountId:'subscription-one',projects:{...projects,onlySelected:false},expectedProjects:projects}}));
   });
 
-  it('opens explicit settings and saves priority through the revision-bound action',async()=>{
+  it('opens explicit settings and saves the priority by the common call',async()=>{
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{
       accountId:'subscription-two',label:'Second Google',projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,
       executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
-    }]}),"native.updateAccount":()=>null});
+    }]}),"account.setPriority":()=>({account:{}}),"native.updateAccount":()=>null});
     expect(await slot.findByRole('button',{name:'Открыть Second Google'})).toBeTruthy();
     expect(slot.queryByRole('button',{name:'Использовать'})).toBeNull();
     fireEvent.pointerDown(slot.getByRole('button',{name:'Действия: Second Google'}));
     fireEvent.click(await slot.findByText('Задать приоритет…'));
     const priority=await slot.findByLabelText('Приоритет аккаунта');
     fireEvent.change(priority,{target:{value:'2'}});fireEvent.click(slot.getByRole('button',{name:'Сохранить'}));
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',priority:2,expectedRevision:'b'.repeat(64)}}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.setPriority',input:{accountId:'subscription-two',priority:2}}));
     await waitFor(()=>expect(slot.queryByRole('dialog')).toBeNull());
     fireEvent.click(slot.getByRole('button',{name:'Открыть Second Google'}));
-    const concurrency=await slot.findByLabelText('Одновременных сеансов') as HTMLSelectElement;
+    const concurrency=await slot.findByLabelText('Одновременная работа') as HTMLSelectElement;
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
     expect(concurrency.value).toBe('1');
     fireEvent.change(concurrency,{target:{value:'2'}});
@@ -456,7 +456,7 @@ describe("Account Pool settings", () => {
       executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:2,queued:1,uncertain:0,maxConcurrentSessions:2,
     }]}),"native.updateAccount":()=>null});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Second Google'}));
-    const concurrency=await slot.findByLabelText('Одновременных сеансов') as HTMLSelectElement;
+    const concurrency=await slot.findByLabelText('Одновременная работа') as HTMLSelectElement;
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
     expect(concurrency.value).toBe('2');
     expect((await slot.findByRole('option',{name:'1'}) as HTMLOptionElement).disabled).toBe(true);
@@ -468,23 +468,23 @@ describe("Account Pool settings", () => {
 
   it('saves native role, project role and automation switches in the same account settings without legacy preference calls',async()=>{
     const item={accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0};
-    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[item]}),"native.updateAccount":()=>null});
+    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[item]}),"account.setRole":()=>({account:{}}),"account.setAutopilotAllowed":()=>({account:{}}),"account.setProjects":()=>({account:{}})});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: Second Google'}));
     fireEvent.click(await slot.findByRole('button',{name:'Изменить роль'}));
     fireEvent.click(await slot.findByRole('button',{name:'Резерв'}));
     fireEvent.click(slot.getByRole('button',{name:'Сохранить'}));
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),role:'reserve'}}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.setRole',input:{accountId:'subscription-two',role:'reserve'}}));
     await waitFor(()=>expect(slot.queryByRole('dialog')).toBeNull());
     await waitFor(()=>expect((slot.getByLabelText('Разрешить автопилоту') as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(slot.getByLabelText('Разрешить автопилоту'));
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),executor:{id:'second-host',autopilotAllowed:true}}}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.setAutopilotAllowed',input:{accountId:'subscription-two',allowed:true,expectedAllowed:false}}));
     await waitFor(()=>expect(slot.getByLabelText('Роль в project-one').closest('fieldset')?.disabled).toBe(false));
     fireEvent.change(slot.getByLabelText('Роль в project-one'),{target:{value:'primary'}});
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),projects:{onlySelected:false,rules:[{projectId:'project-one',role:'primary'}]}}}));
+    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'account.setProjects',input:{accountId:'subscription-two',projects:{onlySelected:false,rules:[{projectId:'project-one',role:'primary'}]},expectedProjects:item.projects}}));
     expect(slot.rpcCalls.some(call=>call.method==='native.prefer')).toBe(false);
   });
   it('shows a useful error when native settings conflict instead of claiming a saved priority',async()=>{
-    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"native.updateAccount":()=>{throw Error('native-selection-changed');}});
+    const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"account.setRole":()=>{throw Error('native-selection-changed');}});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Second Google'}));
     fireEvent.click(await slot.findByRole('button',{name:'Изменить роль'}));
     fireEvent.click(await slot.findByRole('button',{name:'Резерв'}));
@@ -498,12 +498,13 @@ describe("Account Pool settings", () => {
       {id: "official-worker", enabled: true, autopilotAllowed: true},
     ], active: 1, queued: 2, uncertain: 0, maxConcurrentSessions: 2}]})});
     const row = await slot.findByRole("button", { name: "Открыть Аккаунт Google" });
-    expect(within(row).getByText("В очереди: 2")).toBeTruthy();
-    expect(within(row).getByText("Сеансы 1 из 2")).toBeTruthy();
+    // The queue and the places are counted for the provider, not in a row, as everywhere.
+    expect(row.textContent).not.toMatch(/Сеансы|В очереди/);
+    expect(providerSection("agy").getByText(/В работе: 1; в очереди: 2\. Предел на аккаунт: 2\./)).toBeTruthy();
     expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     fireEvent.click(slot.getByText("Выбранные аккаунты", { selector: "summary" }));
     const overview = await slot.findByRole("region", { name: "Выбранные аккаунты" });
-    expect(within(overview).getByText("Выбирается для сеанса")).toBeTruthy();
+    expect(within(overview).getByText("Не выбран")).toBeTruthy();
     expect(slot.queryByText("В пуле нет аккаунтов")).toBeNull();
     expect(slot.getByRole("switch", {name: "Направлять треды Antigravity"})).toBeTruthy();
     expect(slot.rpcCalls.some(call => call.method.startsWith("agyLogin."))).toBe(false);
@@ -570,14 +571,12 @@ describe("Account Pool settings", () => {
         {...native, accountId:"second", label:"Google second", priority:20, active:0},
         {...native, accountId:"first", label:"Google first", priority:2, active:1, queued:2},
       ]}),
-      "native.updateAccount": () => null,
+      "account.setPriority": () => ({account:{}}),
     });
     const first = await slot.findByRole("button", {name:"Открыть Google first"});
     const second = slot.getByRole("button", {name:"Открыть Google second"});
     expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(first).getByText("Приоритет 2")).toBeTruthy();
-    expect(within(first).getByText("Сеансы 1 из 1")).toBeTruthy();
-    expect(within(second).getByText("Сеансы 0 из 1")).toBeTruthy();
     for (const row of [first, second]) expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     expect(providerSection("agy").getByText(/В работе: 1; в очереди: 2\. Предел на аккаунт: 1\./)).toBeTruthy();
     expect(slot.queryByText("Текущий")).toBeNull();
@@ -588,11 +587,11 @@ describe("Account Pool settings", () => {
     fireEvent.change(await slot.findByRole("spinbutton", {name:"Приоритет аккаунта"}), {target:{value:"4"}});
     fireEvent.click(slot.getByRole("button", {name:"Сохранить"}));
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({
-      method:"native.updateAccount", input:{accountId:"first", expectedRevision:"b".repeat(64), priority:4},
+      method:"account.setPriority", input:{accountId:"first", priority:4},
     }));
   });
 
-  it("refreshes managed session slots and quota when native telemetry changes", async () => {
+  it("refreshes the sessions and the quota when native telemetry changes", async () => {
     const now = Date.now();
     const initial = {
       accountId: "google-primary", label: "Google primary", maxConcurrentSessions: 8,
@@ -610,22 +609,20 @@ describe("Account Pool settings", () => {
     let current: typeof initial = initial;
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [current]})});
     const row = await slot.findByRole("button", {name: "Открыть Google primary"});
-    expect(within(row).getByText("Сеансы 3 из 8")).toBeTruthy();
+    expect(providerSection("agy").getByText(/В работе: 3;/)).toBeTruthy();
     current = updated;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    expect(await within(row).findByText("Сеансы 8 из 8")).toBeTruthy();
-    expect(within(row).getByText("5Ч")).toBeTruthy();
+    expect(await within(row).findByText("5Ч")).toBeTruthy();
+    expect(providerSection("agy").getByText(/В работе: 9;/)).toBeTruthy();
     expect(within(row).getByText("Осталось 79%")).toBeTruthy();
     expect(within(row).getByText("7Д")).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
-    expect(within(row).getByText(/^Замер · /)).toBeTruthy();
     current = {
       ...updated,
       quotaStatus: {observedAt: now, stale: true, error: "collection-failed"},
     } as typeof initial;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    expect(await within(row).findByText(/^Замер устарел · .* · машина аккаунта не отдала квоты$/)).toBeTruthy();
-    expect(within(row).getByText("5Ч · устарело")).toBeTruthy();
+    expect(await within(row).findByText("5Ч · устарело")).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
   });
 
@@ -655,7 +652,7 @@ describe("Account Pool settings", () => {
       active: 0, queued: 0, uncertain: 0,
     }] }) });
     const row = await slot.findByRole("button", { name: "Открыть Example" });
-    expect(row.textContent).toMatch(/Замер устарел · .* · машина аккаунта не отдала квоты/);
+    expect(row.textContent).toContain("5Ч · устарело");
     expect(row.textContent).toContain("Осталось 37%");
   });
 
@@ -2802,17 +2799,16 @@ it("pool overview ignores a late status success after a newer error", async () =
   expect(region.textContent).toContain("Статус пула недоступен");
 });
 
-it("pool overview keeps native diagnostics reachable with routing off without a capacity alarm", async () => {
+it("pool overview says that the Antigravity accounts are not known, with routing off without a capacity alarm", async () => {
   const slot = render([], {
     "status.get": () => ({ ...status(), routing: { ...status().routing, agy: false } }),
     "native.accounts": () => { throw Error("registry unavailable"); },
   });
   const region = await slot.findByRole("region", { name: "Обзор пула" });
-  const diagnostic = await within(region).findByRole("button", { name: /Antigravity · данные недоступны/ });
+  await within(region).findByText("Неполные данные");
   expect(region.textContent).not.toContain("всё в норме");
   expect(within(region).queryByRole("button", { name: /Внимание/ })).toBeNull();
-  fireEvent.click(diagnostic);
-  expect(document.activeElement).toBe(document.getElementById("pool-provider-agy"));
+  expect(await providerSection("agy").findByText("Не удалось загрузить аккаунты: registry unavailable")).toBeTruthy();
 });
 
 it.each(["offline", "blocked"])("pool overview never claims healthy capacity while %s", async reason => {
@@ -2841,9 +2837,9 @@ it("pool overview marks pending native data and stays Russian in an English docu
       projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
       active: 3, queued: 4, uncertain: 0,
     }] }));
-    expect(region.textContent).toContain("Запросы сейчас7");
-    expect(region.textContent).toContain("Сеансы Antigravity · открыто 3 · в очереди 4 · зависло 0");
-    expect(region.textContent).toContain("занимает место и между запросами");
+    // One number for the pool: seven requests and three sessions.
+    expect(region.textContent).toContain("В работе сейчас10/ 4 в очереди");
+    expect(region.textContent).not.toContain("Antigravity");
   } finally {
     document.documentElement.removeAttribute("lang");
   }

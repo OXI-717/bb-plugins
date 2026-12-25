@@ -176,7 +176,7 @@ export async function checks(page, {name, expect}, check) {
     check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
       'expected refresh failure not reported');
     check(await remaining(row).isVisible(), 'cached card disappeared');
-    check(!/всё в норме|Готово аккаунтов|Запросы сейчас/.test(await overview.innerText()),
+    check(!/всё в норме|Готово аккаунтов|В работе сейчас/.test(await overview.innerText()),
       'cached status presented as current');
     return;
   }
@@ -242,7 +242,7 @@ export async function checks(page, {name, expect}, check) {
     await agy.getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
     await page.getByRole('menuitem', {name: /^Добавить без входа/}).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Имя нового аккаунта').fill('native@example.com');
+    await dialog.getByLabel('Почта нового аккаунта').fill('native@example.com');
     await dialog.getByRole('button', {name: 'Создать и настроить', exact: true}).click();
     const card = agy.getByRole('region', {name: 'native@example.com'});
     // As with every prepared account, the first thing offered is to sign in.

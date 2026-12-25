@@ -67,7 +67,7 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
       group, window, utilization: 1 - remainingPercent / 100, resetAt,
       limit: native.quotaWindows?.[window]?.groups?.find(entry => entry.group === group)?.limit ?? 1,
     })) } : {}),
-    opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
+    opensAt: native.admission?.opensAt ?? null, capsBothWindows: summary.cap !== null,
     ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` }
       : native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
     stuckSessions: native.uncertain, manualEmail: true,
@@ -109,6 +109,8 @@ export function knownUpdateError(cause: unknown): string | null {
   const text = cause instanceof Error ? cause.message : "";
   if (text.includes("native-reserve-exceeds-capacity")) return "Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.";
   if (text.includes("native-executor-busy")) return "Изменить проекты, машины или снизить предел сеансов можно, когда аккаунт освободится.";
+  if (text.includes("An account with this name exists already")) return "Аккаунт с таким именем уже есть.";
+  if (text.includes("No more Google accounts can be added")) return "Больше аккаунтов Antigravity добавить нельзя.";
   if (text.includes("native-selection-changed")) return "Настройки изменились в другой сессии. Обновите данные и повторите.";
   return null;
 }

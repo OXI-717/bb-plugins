@@ -60,9 +60,9 @@ and `egress unbind` accept them.
 
 ### Exit of a Google account
 
-**Дополнительно** in the account card offers the same exit profiles as Claude and Codex accounts. For
+**Доступ и маршрут** in the account card offers the same exit profiles as Claude and Codex accounts. For
 the chosen profile Pooler opens a local CONNECT address on the server machine,
-one stable port per account, and shows it in the card. Point the launcher of that
+one stable port per account, and shows it in the card under **Особенности Antigravity**. Point the launcher of that
 account at this address. Pooler holds the credentials of the exit and passes the
 client's own TLS through unread.
 
@@ -295,7 +295,7 @@ quarantined. A check that the stop of a version cuts off gets
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
 `bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
-the same single lease in **Дополнительно** of the account card; the conditions and the trust
+the same single lease in **Особенности Antigravity** of the account card; the conditions and the trust
 behind that button are in the [README](../README.md#recovering-a-native-lease).
 
 For local macOS tasks, the trusted scoped launcher creates an inert process
@@ -438,7 +438,7 @@ slot to ordinary tasks, and needs a listed thread for a reserve above zero. Beca
 a thread gets one session, slots beyond the number of listed threads stay idle; the
 settings page points that out.
 
-Open **Дополнительно**, then **Приоритетные треды** in the account card to pick the threads by title.
+Open **Особенности Antigravity**, then **Приоритетные треды** in the account card to pick the threads by title.
 The form offers every visible thread that is not archived, with its project, machine
 and creation time. **Выбрать всех дирижёров** picks the threads that the OXI Session
 Tree plugin marks as conductors. Pooler never infers this role: without an answer from
@@ -687,10 +687,12 @@ checks do not establish those live results.
 
 Google accounts from the native registry use the same rows, quota scales, cards and
 menus as Claude and Codex accounts. Executors with the same `accountId` share one card;
-no proxy OAuth account or duplicate Google login is created. The row shows the admission
-state, both quota windows and the time of the reading. A reading that is old or failed is
-marked as stale. **Дополнительно** in the card holds what only these accounts have: exit,
-session count, priority threads, stuck places, machines, callers and the access check.
+no proxy OAuth account or duplicate Google login is created. The row and the card take the
+common account summary of the server, so their blocks, words and order are the same for every provider. A reading that is
+old or failed is marked as stale. One block, **Особенности Antigravity**, holds what only these accounts have: priority threads,
+callers, sign-in machines, stuck places, the access check and the account name. Claude and Codex keep their saved resets in
+the same place; a provider without anything of its own has no such block. A test compares the blocks of the card between
+providers and fails on a difference outside its short list.
 The section refreshes every 15 seconds and reports registry read failures.
 
 Registration is configuration evidence only. The card does not claim that a
