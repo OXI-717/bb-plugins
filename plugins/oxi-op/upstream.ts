@@ -3,8 +3,11 @@ import {referencedItems} from './contract.js';
 
 type InputRoute = {projectId: string; vaultId: string; authentication?: string; operations?: {name: string; references: Record<string, string>}[]};
 type Input = {route?: InputRoute; projectId?: string; budget?: number; operation?: string; keys?: Record<string, {item: string}>; steps?: {kind: string; vaultId?: string; toVaultId?: string}[]};
-/** `most` op calls are set aside before the work starts; with fewer than `least` it is refused. */
-export type Cost = {projectId: string; most: number; least: number};
+/**
+ * `most` op calls are set aside before the work starts; with fewer than `least` it is refused.
+ * `unrefused` work starts in any case, so all its calls are set aside even above a limit.
+ */
+export type Cost = {projectId: string; most: number; least: number; unrefused?: true};
 const exactly = (calls: number) => ({most: calls, least: calls});
 
 /** What a host call can cost the shared 1Password quota. Desktop access has no such quota. */
@@ -30,8 +33,8 @@ export function upstreamCost(method: string, input: object): Cost | undefined {
             case 'describeScope': return exactly(1);
             // Counted but never refused: the synthetic item must go, and a prepared task has already
             // used up its single permission.
-            case 'deleteSelftest': return {most: 3, least: 0};
-            case 'runPrepared': return {most: 1, least: 0};
+            case 'deleteSelftest': return {most: 3, least: 0, unrefused: true as const};
+            case 'runPrepared': return {most: 1, least: 0, unrefused: true as const};
             default: return undefined;
         }
     };

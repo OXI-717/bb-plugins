@@ -1,5 +1,5 @@
 import {createHmac, randomBytes} from 'node:crypto';
-import {budgetExceeded, OpError} from './errors.js';
+import {budgetRefusal, OpError, type Available} from './errors.js';
 import {keyValue, type KeyItem, type KeyReference} from './core.js';
 import type {CachePolicy} from './contract.js';
 
@@ -16,6 +16,7 @@ type Request = {
     keys: KeyReference[];
     refresh?: boolean;
     maxUpstreamCalls?: number;
+    upstreamAvailable?: Available;
     fetch: (item: string, signal?: AbortSignal) => Promise<KeyItem>;
     signal: AbortSignal;
 };
@@ -141,7 +142,7 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
     }
 
     /** Decide for all requested keys at once what is known and what must be read. */
-    function open({scope, policy, keys, refresh = false, maxUpstreamCalls = Infinity, fetch, signal}: Request) {
+    function open({scope, policy, keys, refresh = false, maxUpstreamCalls = Infinity, upstreamAvailable = {project: maxUpstreamCalls}, fetch, signal}: Request) {
         const live = policy && adopt(policy, scope.vaultId) && policy.ttlSeconds > 0 ? policy : undefined;
         const fingerprint = createHmac('sha256', fingerprintKey).update(scope.token).digest('hex');
         const owner = [scope.projectId, scope.profile, scope.hostId, scope.vaultId, fingerprint];
@@ -198,7 +199,7 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
         }
 
         const missing = [...requested].filter(([item, fields]) => !known(item, fields));
-        if (missing.length > maxUpstreamCalls) throw budgetExceeded();
+        if (missing.length > maxUpstreamCalls) throw budgetRefusal(missing.length, upstreamAvailable);
         return {
             usage,
             async read({item, field}: KeyReference) {

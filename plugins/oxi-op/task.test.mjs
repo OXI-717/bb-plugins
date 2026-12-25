@@ -46,6 +46,14 @@ test('a prepared task is counted, and a used-up budget does not waste its single
  const report=JSON.parse((await s.op.harness.behavior.runCli(['diagnose','--profile',route.profile],{projectId:caller.projectId,threadId:'x'})).stdout);
  assert.deepEqual([report.budget24h.projectUpstreamCalls24h,report.budget24h.state],[2,'exceeded']);
 });
+test('a prepared task runs and is counted without any shared budget left',async t=>{
+ const s=await setup(t);
+ await s.op.bb.storage.kv.set('upstream-calls',['third-project']);await s.op.bb.storage.kv.set('upstream-calls:third-project',[[Math.floor(Date.now()/60000),900]]);
+ await start(s);await setImmediate();
+ assert.equal((await s.sessions.request(caller,{action:'poll',leaseId:s.lease.leaseId})).unlock.state,'completed');
+ const {budget24h}=JSON.parse((await s.op.harness.behavior.runCli(['diagnose','--profile',route.profile],{projectId:caller.projectId,threadId:'x'})).stdout);
+ assert.deepEqual([budget24h.totalUpstreamCalls24h,budget24h.totalReservedInFlight,budget24h.totalState],[901,0,'exceeded']);
+});
 for(const [name,change] of Object.entries({approval:{requireApproval:true},host:{hostId:'foreign'},missingOperation:{operations:[]},
  references:{operations:[{...route.operations[0],references:{PASSWORD:'op://example-vault/example/password'}}]},missingProject:{projectId:'foreign'},missingProfile:{profile:'foreign'}})){
  test('explicit '+name+' mismatch consumes once, refuses before host and keeps slot uncertain',async t=>{
