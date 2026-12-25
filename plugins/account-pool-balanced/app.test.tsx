@@ -323,6 +323,22 @@ it("shows no subscription block next to the administrator's pin", async () => {
   expect(view.queryByText("Подписка на внешний пул")).toBeNull();
 });
 
+it("offers the VPN switch for every provider and changes only the chosen one", async () => {
+  let saved = config();
+  const view = render([account()], { "config.get": () => saved,
+    "config.set": (patch: Partial<AccountPoolConfig>) => saved = { ...saved, ...patch } });
+  await view.findByRole("checkbox", { name: "Только через VPN Grok" });
+  const box = (name: string) => view.getByRole("checkbox", { name: `Только через VPN ${name}` }) as HTMLInputElement;
+  await waitFor(() => expect(box("Grok").disabled).toBe(false));
+  expect(view.getAllByRole("checkbox", { name: /^Только через VPN / })).toHaveLength(10);
+  for (const name of ["Claude", "Codex", "Cursor", "Devin"]) expect(box(name).checked, name).toBe(true);
+  for (const name of ["Kimi For Coding", "Z.ai Coding Plan", "OpenCode Go", "Grok"]) expect(box(name).checked, name).toBe(false);
+  fireEvent.click(box("Grok"));
+  await waitFor(() => expect(box("Grok").checked).toBe(true));
+  expect(view.rpcCalls.filter(call => call.method === "config.set").map(call => call.input))
+    .toEqual([{ vpnOnlyProviders: ["codex", "claude", "cursor", "devin", "grok"] }]);
+});
+
 const resetObservation: CodexResetObservation = {
   generatedAt: "2030-01-03T03:04:05.000Z", checkedAt: "2030-01-03T03:05:00.000Z",
   latestReset: { id: "confirmed-test", resetType: "regular", announcedAt: "2030-01-01T04:30:45.000Z", source: "observed" },

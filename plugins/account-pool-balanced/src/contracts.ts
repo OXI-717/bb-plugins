@@ -4,6 +4,20 @@ import { nativeKeptReasonSchema, type NativeKeptReason } from "./native-probe-wi
 export const NATIVE_MAX_CONCURRENT_SESSIONS = 24;
 export const POOL_TOKEN_HEADER = "x-bb-account-pool-token";
 
+export const providerSchema = z.enum([
+  "claude",
+  "codex",
+  "kimi",
+  "zai",
+  "opencode-go",
+  "neuraldeep",
+  "agy",
+  "cursor",
+  "devin",
+  "grok",
+]);
+export type PoolProvider = z.infer<typeof providerSchema>;
+
 export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   anthropicUpstreamBaseUrl: "https://api.anthropic.com",
   codexUpstreamBaseUrl: "https://chatgpt.com/backend-api/codex",
@@ -28,7 +42,7 @@ export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   routingStrategy: "sequential" as const,
   reserveDrainHours: 24,
   restDays: [0, 6],
-  vpnOnlyProviders: ["codex", "claude", "cursor", "devin"] as Array<"codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy">,
+  vpnOnlyProviders: ["codex", "claude", "cursor", "devin"] as PoolProvider[],
   vpnStatusFile: null as string | null,
   browserHostId: null as string | null,
   vpnGuardEnabled: false,
@@ -108,6 +122,8 @@ const codexHostCatalogs = z.array(z.object({
 }).strict()).max(64).refine(rows => new Set(rows.map(r => r.hostId)).size === rows.length,
   'Only one discovery project per host');
 
+const vpnOnlyProvidersSchema = z.array(providerSchema).max(providerSchema.options.length).refine(v => new Set(v).size === v.length);
+
 export const accountPoolConfigSchema = z
   .object({
     anthropicUpstreamBaseUrl: httpUrlSchema.default(
@@ -159,7 +175,7 @@ export const accountPoolConfigSchema = z
       DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours,
     ),
     restDays: restDaysSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.restDays),
-    vpnOnlyProviders: z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6).refine(v => new Set(v).size === v.length).default(DEFAULT_ACCOUNT_POOL_CONFIG.vpnOnlyProviders),
+    vpnOnlyProviders: vpnOnlyProvidersSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.vpnOnlyProviders),
     vpnStatusFile: z.string().min(1).nullable().default(null),
     browserHostId: z.string().min(1).max(160).nullable().default(null),
     vpnGuardEnabled: z.boolean().default(false),
@@ -196,7 +212,7 @@ export const accountPoolConfigSetInputSchema = z
     routingStrategy: routingStrategySchema.optional(),
     reserveDrainHours: reserveDrainHoursSchema.optional(),
     restDays: restDaysSchema.optional(),
-    vpnOnlyProviders: z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6).refine(v => new Set(v).size === v.length).optional(),
+    vpnOnlyProviders: vpnOnlyProvidersSchema.optional(),
     vpnStatusFile: z.string().min(1).nullable().optional(),
     browserHostId: z.string().min(1).max(160).nullable().optional(),
     vpnGuardEnabled: z.boolean().optional(),
@@ -212,19 +228,6 @@ export interface AccountPoolConfigController {
   set: (input: AccountPoolConfigSetInput) => Promise<AccountPoolConfig>;
 }
 
-export const providerSchema = z.enum([
-  "claude",
-  "codex",
-  "kimi",
-  "zai",
-  "opencode-go",
-  "neuraldeep",
-  "agy",
-  "cursor",
-  "devin",
-  "grok",
-]);
-export type PoolProvider = z.infer<typeof providerSchema>;
 export const accountKindSchema = z.enum(["oauth", "api-key"]);
 export const modelFamilySchema = z.enum([
   "fable",
