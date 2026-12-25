@@ -196,14 +196,14 @@ const BOARD_FILTER_FIELDS = [
   'labels'
 ] as const satisfies readonly WorkItemFilterField[];
 
-const EMPTY_FILTER_FIELDS: Readonly<
-  Record<string, keyof Copy['board']['empty'] | undefined>
-> = {
-  [UNASSIGNED_ASSIGNEE_FILTER]: 'assignee',
-  [NO_PRIORITY_FILTER]: 'priority',
-  [NO_PROJECT_FILTER]: 'project',
-  [NO_LABELS_FILTER]: 'labels'
-};
+// A map, because a tracker may have a label with a name like "constructor".
+const EMPTY_FILTER_FIELDS: ReadonlyMap<string, keyof Copy['board']['empty']> =
+  new Map([
+    [UNASSIGNED_ASSIGNEE_FILTER, 'assignee'],
+    [NO_PRIORITY_FILTER, 'priority'],
+    [NO_PROJECT_FILTER, 'project'],
+    [NO_LABELS_FILTER, 'labels']
+  ]);
 
 type SourceFilter = typeof ALL_SOURCES | WorkSource;
 
@@ -2391,10 +2391,10 @@ function TrackerFilterBar({
   const sourceLabel = (option: SourceFilter) =>
     option === ALL_SOURCES ? texts.allSources : sourceName(option);
   // A value for "nothing set" has no word of its own in the tracker.
-  const optionLabel = (option: FilterOption) =>
-    EMPTY_FILTER_FIELDS[option.value]
-      ? texts.empty[EMPTY_FILTER_FIELDS[option.value]!]
-      : option.label;
+  const optionLabel = (option: FilterOption) => {
+    const empty = EMPTY_FILTER_FIELDS.get(option.value);
+    return empty ? texts.empty[empty] : option.label;
+  };
   const keepOpen = (event: Event) => event.preventDefault();
   const selectedNames = (
     selected: readonly string[],

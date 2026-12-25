@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 // Names, keys, addresses and the words of the tracker stay as they come.
-const kept = /^(DEMO-\d+(: Example task DEMO-\d+)?|DEMO|Example\b.*|example|second|GitHub|Linear|Jira|Todo|In Progress|Backlog|Done|Canceled|High|Low|Urgent|TaskNotes|EP|PR|GitHub Issues|RU|EN|ONE|TWO|ENG|OTHER|proj_example|org\/site|you@example\.com|project = .*|https?:.*|panel:example|x{81}|(★ )?Star on GitHub)$/;
+const kept = /^(DEMO-\d+(: Example task DEMO-\d+)?|DEMO|Example\b.*|example|constructor|second|GitHub|Linear|Jira|Todo|In Progress|Backlog|Done|Canceled|High|Low|Urgent|TaskNotes|EP|PR|GitHub Issues|RU|EN|ONE|TWO|ENG|OTHER|proj_example|org\/site|you@example\.com|project = .*|https?:.*|panel:example|x{81}|(★ )?Star on GitHub)$/;
 describe('every state of the board', () => {
   it.each(Object.entries(boards))('%s', async (_, board) => {
     const calls: unknown[] = [];
@@ -135,6 +135,11 @@ describe('a change of the language', () => {
     expect(saved[0]).toBeTruthy();
     expect(saved[1]).toEqual(saved[0]);
   });
+});
+
+it('shows and finds a label of the tracker named like a built-in property', async () => {
+  await open({...boards.thread!, steps: [/^Фильтры, /, [/^Поиск по значениям фильтров$/, 'constr']]});
+  expect(screen.getAllByRole('menuitemcheckbox').map(item => item.textContent)).toEqual(['constructor']);
 });
 
 describe('English answers', () => {

@@ -7,7 +7,7 @@ const item = (key: string, status: string, stateCategory: string, more = {}) => 
 const items = [
   item('DEMO-1', 'In Progress', 'in_progress'),
   item('DEMO-2', 'Todo', 'todo', {priority: null, assignee: null, project: null, labels: []}),
-  item('DEMO-3', 'Backlog', 'backlog', {priority: 'Urgent', updatedAt: updated(2)}),
+  item('DEMO-3', 'Backlog', 'backlog', {priority: 'Urgent', labels: ['constructor'], updatedAt: updated(2)}),
   item('DEMO-4', 'Done', 'done', {priority: 'Low'}),
   item('DEMO-5', 'Canceled', 'canceled', {priority: 'No priority'}),
 ];
