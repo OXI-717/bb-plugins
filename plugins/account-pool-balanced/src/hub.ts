@@ -22,7 +22,7 @@ import { upstreamContentType, RequestJournal, newTrace, observationSchema, type 
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import type { CodexResetSignals } from "./codex-reset-signals.js";
 import type { CodexResetSignal, CodexResetStatus } from "./codex-reset-wire.js";
-import type { GuardLink } from './guard-network.js';
+import { requiresGuardCheck, type GuardLink } from './guard-network.js';
 import { NetworkFlights, type processOpenResponses, type StopRule } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
 import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueForRefresh } from "./provider-adapter.js";
@@ -435,7 +435,7 @@ export class AccountPoolHub {
     };
   }
 
-  private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.some(value=>value===provider)||(settings.vpnGuardEnabled&&provider!=="kimi"&&provider!=="zai");}
+  private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.includes(provider)||(settings.vpnGuardEnabled&&requiresGuardCheck(provider,false));}
   async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void, remember = true, link?: (value:GuardLink)=>void): Promise<void> { await this.vpn.assert(provider,observeGuard,remember,link);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
 
   private admissionRefusal(): PoolMaintenanceError | Error | undefined {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
@@ -28,6 +29,7 @@ import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
+import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
 import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
@@ -167,9 +169,13 @@ export function createAccountPoolPlugin(
     // Older versions sanitize config on startup. Keep provider rules in their own key.
     const rulesKey = "weekly-rules:v1";
     const { weeklyRules: _ignored, ...baseSettings } = currentSettings;
-    await bb.storage.kv.set("config", baseSettings);
+    const storedConfig = (value: typeof currentSettings) => ({ ...value, vpnOnlyProviders: configVpnOnly(value.vpnOnlyProviders) });
+    await bb.storage.kv.set("config", storedConfig(baseSettings));
     const rules = weeklyRulesSchema.parse(await bb.storage.kv.get(rulesKey) ?? {});
-    currentSettings = Object.keys(rules).length ? { ...baseSettings, weeklyRules: rules } : baseSettings;
+    currentSettings = {
+      ...baseSettings, ...(Object.keys(rules).length ? { weeklyRules: rules } : {}),
+      vpnOnlyProviders: [...configVpnOnly(baseSettings.vpnOnlyProviders), ...parseVpnOnly(await bb.storage.kv.get(VPN_ONLY_KEY))],
+    };
     let nativePolicyGeneration=0;
     let onAdmissionLimitsChanged = () => {};
     let configWrite = Promise.resolve();
@@ -196,7 +202,11 @@ export function createAccountPoolPlugin(
             else delete updated[change.provider];
             await bb.storage.kv.set(rulesKey, updated);
           } else {
-            await bb.storage.kv.set("config", next);
+            // The separate record comes first: if the second write fails, a new requirement is kept.
+            const separate = separateVpnOnly(next.vpnOnlyProviders);
+            if (patch.vpnOnlyProviders && !isDeepStrictEqual(separate, separateVpnOnly(currentSettings.vpnOnlyProviders)))
+              await bb.storage.kv.set(VPN_ONLY_KEY, separate);
+            await bb.storage.kv.set("config", storedConfig(next));
           }
           if (Object.keys(updated).length) next.weeklyRules = updated;
           const limitChanged = next.maxConcurrentRequestsPerAccount !== currentSettings.maxConcurrentRequestsPerAccount || next.claudeRequestStartIntervalMs !== currentSettings.claudeRequestStartIntervalMs;

@@ -4,7 +4,8 @@ import type {PoolProvider} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardTimings} from './native-guard.js';
 
-export function requiresGuardCheck(provider:PoolProvider):boolean {return provider!=='kimi'&&provider!=='zai';}
+/** Kimi and Z.ai ask Guard only while the operator keeps them on VPN. */
+export function requiresGuardCheck(provider:PoolProvider,vpnOnly:boolean):boolean {return vpnOnly||provider!=='kimi'&&provider!=='zai';}
 export const guardDecisionSchema=z.object({
   schema:z.literal('bb-vpn-guard/network-decision/1'),allowed:z.boolean(),
   reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required']),
@@ -270,7 +271,6 @@ export function createGuardNetworkCheck(read:GuardRead,timeoutMs=GUARD_CHECK_TIM
     return flight;
   }
   return (provider:PoolProvider,waiter?:Waiter&{signal:AbortSignal},link?:(value:GuardLink)=>void):Promise<void|'direct'>=>{
-    if(!requiresGuardCheck(provider))return Promise.resolve();
     if(!mode)return shared(provider,link);
     const now=performance.now();
     return admit(provider,waiter??{deadline:now+timeoutMs},now);

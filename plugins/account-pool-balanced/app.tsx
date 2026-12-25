@@ -1966,12 +1966,12 @@ function AccountPoolSettings() {
                     })
                   }
                 />}
-                {["codex", "claude", "cursor", "devin", "neuraldeep", "agy"].includes(provider.id) && <label className="flex items-center gap-1 text-xs">
-                  <input type="checkbox" aria-label={`Только через VPN ${provider.title}`} checked={config?.vpnOnlyProviders?.some(value => value === provider.id) ?? true} disabled={config === null || pending !== null}
+                <label className="flex items-center gap-1 text-xs">
+                  <input type="checkbox" aria-label={`Только через VPN ${provider.title}`} checked={(config ?? DEFAULT_ACCOUNT_POOL_CONFIG).vpnOnlyProviders.includes(provider.id)} disabled={config === null || pending !== null}
                     onChange={e => void saveRouting({ vpnOnlyProviders: e.target.checked
-                      ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id as "codex" | "claude" | "cursor" | "devin" | "neuraldeep" | "agy"]
+                      ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
-                </label>}
+                </label>
                 {external || (managed && loading) ? null : <AddAccountMenu
                   managed={managed}
                   provider={provider.id}
