@@ -31,7 +31,8 @@ it('authenticates prepared runtime grants against the server profile registry be
     expect((await configure()).exitCode).toBe(0);
     expect((await host.harness.behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
     const visible=await host.harness.behavior.callRpc('native.accounts',null);
-    expect(visible).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[{accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'native-one',hostId:'host-one',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0}]});
+    expect(visible).toEqual({managed:true,selectionRevision:expect.any(String),accounts:[{accountId:'subscription-one',projects:{onlySelected:true,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:expect.any(String),mixedProjects:false,executors:[{id:'native-one',hostId:'host-one',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0,
+      quotaWindows:{fiveHour:null,weekly:null},cap:null,admission:{state:'quota-unknown',opensAt:null,closedBy:null}}]});
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'});
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value;
     const sessionId=randomUUID();
@@ -896,4 +897,74 @@ it('retains quota reports for a valid inventory larger than a plugin KV value',a
     await reloaded?.harness.lifecycle.dispose();
     await lifecycle.dispose();
   }
+});
+
+it('sets, shows and removes the spending cap of a managed account with the ordinary command',async()=>{
+  const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
+  try{
+    await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    const run=(...args:string[])=>host.harness.behavior.runCli(args);
+    const cap=async()=>nativeAccountsSchema.parse(await host.harness.behavior.callRpc('native.accounts',null)).accounts[0]!.cap;
+    const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
+    expect((await run('native','configure',JSON.stringify(executor))).exitCode).toBe(0);
+    expect(await cap()).toBeNull();
+    const set=await run('account','cap','subscription-one','0.4','0.8');
+    expect(set).toMatchObject({exitCode:0});
+    expect(set.stdout).toContain('subscription-one');
+    expect(await cap()).toEqual({early:.4,late:.8});
+    for(const wrong of [['0.8','0.4'],['0.4','1.5'],['text','0.8']]){
+      expect((await run('account','cap','subscription-one',...wrong)).exitCode).not.toBe(0);
+      expect(await cap()).toEqual({early:.4,late:.8});
+    }
+    expect((await run('account','cap','subscription-two','0.4','0.8')).exitCode).not.toBe(0);
+    expect((await run('account','cap','subscription-one','off')).exitCode).toBe(0);
+    expect(await cap()).toBeNull();
+  }finally{await host.harness.lifecycle.dispose();}
+});
+
+it('asks a session to stop for a waiting one only when BB shows its own turn as finished',async()=>{
+  const settled=(threadId:string)=>({id:threadId,projectId:'project-one',providerId:'acp-agy',status:'idle',queuedMessageCount:0,updatedAt:1,environment:{hostId:'host-one'}});
+  let shown:(threadId:string)=>object=threadId=>({...settled(threadId),status:'active'});
+  const get=vi.fn(async({threadId}:{threadId:string})=>shown(threadId));
+  const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one'),threads:{get:get as never}}});
+  vi.useFakeTimers({toFake:['Date']});
+  try{
+    await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],projectIds:['project-one'],enabled:true};
+    await host.harness.behavior.runCli(['native','configure',JSON.stringify(executor)]);
+    await host.harness.behavior.runCli(['native','mode','managed']);
+    const session=async(threadId:string)=>{
+      const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'project-one',threadId});
+      const authorization=`Bearer ${env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value}`;
+      const send=async(body:object)=>(await host.harness.behavior.fetchHttp('POST','/native/agy',
+        {headers:{authorization,'x-bb-native-stop-if-idle':'1'},body:JSON.stringify(body)})).json();
+      const {leaseId,state}=await send({action:'acquire',executorId:'native-one',sessionId:randomUUID()});
+      return {state,poll:()=>send({action:'poll',leaseId})};
+    };
+    const idle=await session('thread-one');
+    expect(idle.state).toBe('active');
+    await idle.poll();
+    const waiting=await session('thread-two');
+    expect(waiting.state).toBe('queued');
+    /** One search, then the poll of the session that holds the slot. */
+    const asked=async()=>{
+      vi.setSystemTime(Date.now()+6_000);
+      get.mockClear();
+      await waiting.poll();
+      await vi.waitFor(()=>expect(get).toHaveBeenCalled());
+      await new Promise(resolve=>setTimeout(resolve,20));
+      return (await idle.poll()).stopIfIdle===true;
+    };
+    const refused=[{status:'active'},{status:'error'},{queuedMessageCount:1},{queuedMessageCount:undefined},{providerId:'acp-other'},
+      {projectId:'project-two'},{environment:{hostId:'host-two'}},{environment:null}];
+    for(const change of refused){
+      shown=threadId=>({...settled(threadId),...change});
+      expect(await asked(),JSON.stringify(change)).toBe(false);
+    }
+    shown=()=>{throw Error('not available');};
+    expect(await asked()).toBe(false);
+    shown=settled;
+    expect(await asked()).toBe(true);
+  }finally{vi.useRealTimers();await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});}
 });

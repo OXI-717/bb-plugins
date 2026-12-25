@@ -44,6 +44,7 @@ import type { GrokDeviceLogin } from "./grok-device-login.js";
 import type { ExternalClients } from "./external-clients.js";
 import type {NativeEgress} from './native-egress.js';
 import type {NativeSessions} from './native-sessions.js';
+import {nativeAccountUpdateSchema} from './native-accounts.js';
 
 interface ParsedFlags {
   booleans: Set<string>;
@@ -691,9 +692,25 @@ export function registerPoolCli(
               argv[4]?.trim() === "")
           )
             throw new Error(HELP);
+          const cap = off ? null : { early: Number(argv[3]), late: Number(argv[4]) };
+          // Accounts of the official Antigravity client live in their own registry, with identifiers of their own.
+          const native = nativeSessions ? await nativeSessions.accounts() : undefined;
+          const own = native?.accounts.find((account) => account.accountId === argv[2]);
+          if (nativeSessions && native && own) {
+            const input = nativeAccountUpdateSchema.parse({
+              accountId: own.accountId,
+              expectedRevision: native.selectionRevision,
+              cap,
+            });
+            await nativeSessions.updateAccount(input);
+            return {
+              exitCode: 0,
+              stdout: `Set ${own.label ?? own.accountId} cap to ${formatCap(cap)}.\n`,
+            };
+          }
           const input = accountCapInputSchema.parse({
             accountId: argv[2],
-            cap: off ? null : { early: Number(argv[3]), late: Number(argv[4]) },
+            cap,
           });
           const account = await operations.setCap(input.accountId, input.cap);
           if (account === null) throw new Error("Account not found.");

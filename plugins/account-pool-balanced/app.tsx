@@ -1,6 +1,8 @@
 import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {NativeAccountExtras} from './native-account-settings';
+import {NativeThreadMove} from './native-thread-move';
+import type {NativeThreadChoices} from './src/native-accounts.js';
 import {closedByText, limitsText, nativeStatus, nativeSummary, nativeThreadView, nativeUpdateError, newestSessionAge, readingAdvice, readingText, spendersText, type NativePatch, type PoolAccount} from './native-account-view';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
 import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
@@ -3294,6 +3296,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   const [choices,setChoices]=useState<import('./src/rpc.js').ThreadAccountChoices|null>(null);
   const [selectionError,setSelectionError]=useState<string|null>(null);
   const [switching,setSwitching]=useState(false);
+  const [nativeChoices,setNativeChoices]=useState<NativeThreadChoices|null>(null);
 
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
@@ -3340,6 +3343,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     const clearPicker=()=>{
       pickerContext.current++;
       setChoices(null);
+      setNativeChoices(null);
       setSelectionError(null);
     };
     if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
@@ -3350,7 +3354,12 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     const before=completedSwitches.current;
     rpc.call('thread.accountChoices',{threadId}).then(value=>{
       if(disposed)return;
-      if(value.available===false)return clearPicker();
+      if(value.available===false){
+        clearPicker();
+        // A read started before a move completed may still name the old account.
+        if(before===completedSwitches.current)setNativeChoices(value.native??null);
+        return;
+      }
       // A read started before the switch completed may still show the old pin.
       if(before!==completedSwitches.current)return;
       setChoices(value);
@@ -3432,6 +3441,13 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           <p className="text-xs text-muted-foreground">{readingText(native.account)}</p>
         </section>}
         {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
+        {native && nativeChoices && <NativeThreadMove key={nativeChoices.currentAccountId} threadId={threadId} choices={nativeChoices}
+          move={input=>rpc.call('native.moveThread',input)}
+          moved={result=>{
+            completedSwitches.current++;
+            setNativeChoices(result);
+            rpc.call('thread.account',{threadId}).then(setStatus,()=>{/* The next poll reads it. */});
+          }} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
