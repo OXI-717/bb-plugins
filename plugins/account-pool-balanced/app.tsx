@@ -772,7 +772,7 @@ function AccountRow({
             {refreshing ? <span>обновляю квоты…</span> : null}
           </>
         }
-        metrics={collection !== null ? <QuotaEmpty state={collection} />
+        metrics={collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
           : slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />)}
         actions={
           <DropdownMenu>
@@ -2844,7 +2844,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
   const collection = quotaCollectionState(account, slots);
   const rows = account.native?.quota?.rows ?? [];
   const groups = new Set(rows.map(row => row.group)).size;
-  return collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
+  return collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} /> : scoped ? (
           <div className="flex flex-wrap gap-2">
             {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
           </div>
