@@ -37,10 +37,19 @@ async function threadChecks(page, {name, expect}, check) {
 const withoutAccounts = ['routing', 'empty', 'subscribed', 'subscription-error'];
 async function firstLine(page, name, check) {
   const bare = withoutAccounts.includes(name);
-  const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
+  const star = page.getByRole('link', {name: 'Звезда на GitHub', exact: true});
   const jump = page.getByRole('button', {name: 'Маршрутизация', exact: true});
   if (!bare) await visible(star);
   check(await star.count() === (bare ? 0 : 1), 'wrong number of repository links');
+  if (!bare) check(await star.evaluate(link => {
+    const text = link.querySelector('span'), muted = document.createElement('i');
+    muted.style.color = 'var(--muted-foreground)';
+    link.after(muted);
+    const style = getComputedStyle(link), quiet = style.color === getComputedStyle(muted).color;
+    muted.remove();
+    return quiet && style.fontSize === '12px' && style.borderTopWidth === '0px' && link.getClientRects().length === 1 &&
+      getComputedStyle(text).textDecorationLine === 'underline' && link.querySelectorAll('svg').length === 2;
+  }), 'the repository link is not one quiet line with two icons');
   for (const item of bare ? [jump] : [star, jump]) {
     check(await item.evaluate(element => {
       const box = element.getBoundingClientRect();
@@ -206,7 +215,7 @@ export async function checks(page, {name, expect}, check) {
     }
     check(labels.every(Boolean), 'another way to add an account');
     check((await agy.innerText()).includes(expect), 'no reason or time for the second account');
-    const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
+    const star = page.getByRole('link', {name: 'Звезда на GitHub', exact: true});
     await page.keyboard.press('Tab');
     check(await star.evaluate(link => document.activeElement === link && getComputedStyle(link).boxShadow !== 'none'),
       'the keyboard does not reach the repository link first');
