@@ -44,12 +44,7 @@ export const nativeLeaseSummarySchema = z.object({
 }).strict();
 export type NativeLeaseSummary = z.infer<typeof nativeLeaseSummarySchema>;
 
-/** What an Antigravity account cannot have, with one short reason. The official client talks to Google itself. */
-export const NATIVE_UNAVAILABLE_TEXT = {
-  requests: 'Запросы идут из официального клиента Google мимо Pooler, их число неизвестно.',
-  modelRules: 'Модель выбирает официальный клиент Google, Pooler не может её ограничить.',
-  proxy: 'Прокси работает только для аккаунта на машине сервера Pooler.',
-} as const;
+export { NATIVE_UNAVAILABLE_TEXT } from './native-quota-wire.js';
 export const nativeUnavailableSchema = z.enum(['requests', 'modelRules', 'proxy']);
 export type NativeUnavailable = z.infer<typeof nativeUnavailableSchema>;
 
@@ -153,9 +148,15 @@ export const nativeThreadChoicesSchema = z.object({
     /** For the project of this thread. */
     role: nativeAccountRoutingSchema.shape.role,
     admission: nativeAccountAdmissionSchema,
+    /** The chat cannot be moved here now, because of its process on another account.
+     * `launcher`: that process cannot be asked to stop. `unconfirmed`: Pooler does not know yet. */
+    blocked: z.enum(['launcher', 'unconfirmed']).optional(),
+    /** The chat was moved away and has not started elsewhere: its history is here. */
+    keepsHistory: z.literal(true).optional(),
   }).strict()).max(32),
 }).strict();
 export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
+export type NativeMoveBlock = NonNullable<NativeThreadChoices['accounts'][number]['blocked']>;
 /** Only the owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
 export const nativeMoveThreadInputSchema = z.object({
   threadId: z.string().min(1).max(256),

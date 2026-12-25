@@ -80,3 +80,10 @@ export type NativeAccountAdmission = z.infer<typeof nativeAccountAdmissionSchema
 
 /** The spending cap, the same record as for other providers. Null: no cap. */
 export const nativeAccountCapSchema = accountCapSchema;
+
+/** What an Antigravity account cannot have, with one short reason. The official client talks to Google itself. */
+export const NATIVE_UNAVAILABLE_TEXT = {
+  requests: 'Запросы идут из официального клиента Google мимо Pooler, их число неизвестно.',
+  modelRules: 'Модель выбирает официальный клиент Google, Pooler не может её ограничить.',
+  proxy: 'Прокси работает только для аккаунта на машине сервера Pooler.',
+} as const;

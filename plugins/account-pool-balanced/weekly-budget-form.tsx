@@ -13,8 +13,11 @@ function ruleSteps(rule: WeeklyRule | undefined) {
     : [{ hours: "48", ceiling: "65" }, { hours: "24", ceiling: "80" }];
 }
 
-export function WeeklyBudgetForm({ account, save, deadline }: {
+export function WeeklyBudgetForm({ account, cap, noQuota, save, deadline }: {
   account: AccountSummary;
+  /** The smooth weekly ceiling, while no weekly rule replaces it. */
+  cap?: string | null;
+  noQuota?: boolean;
   save: (input: WeeklyBudgetChange["change"], expected: WeeklyBudgetChange["expected"]) => Promise<void>;
   deadline: (timestamp: number) => string;
 }) {
@@ -63,6 +66,8 @@ export function WeeklyBudgetForm({ account, save, deadline }: {
           ? " · действует до " + deadline(current.nextChangeAt)
           : ""}
       </p>
+      {cap && <p className="pool-settings-help">Плавный недельный потолок · {cap}</p>}
+      {noQuota && <p className="pool-settings-help">Пока квоты нет, потолок не действует.</p>}
       {current?.mode === "scheduled" && current.nextChangeAt !== null && current.nextChangeAt !== current.resetAt &&
         <p className="pool-settings-help">Следующая ступень · {deadline(current.nextChangeAt)}</p>}
       {original?.mode === "scheduled" && (

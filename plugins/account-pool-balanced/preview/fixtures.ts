@@ -2,7 +2,7 @@
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
 import { providerSchema } from "../src/contracts.js";
 import type { NativePriorityThread } from "../src/native-management-wire.js";
-import type { NativeAccounts } from "../src/native-accounts.js";
+import { nativeAccountSummarySchema, type NativeAccounts, type NativeThreadChoices } from "../src/native-accounts.js";
 import type { NativeAdmissionState } from "../src/native-quota-wire.js";
 import { codexResetSource } from "../src/codex-reset-wire.js";
 
@@ -40,7 +40,30 @@ export function googleQuota(fiveHour: number, weekly: number, more: { limits?: [
     },
   } satisfies Partial<Google>;
 }
+/** The summary as the server states it: the same fields as for every other provider. */
+export function googleSummary(account: Google): NonNullable<Google["summary"]> {
+  const {state = "open"} = account.admission ?? {}, {fiveHour = null, weekly = null} = account.quotaWindows ?? {};
+  const enabled = account.executors.some(executor => executor.enabled), ages = account.leases?.map(lease => lease.ageMs) ?? [];
+  const label = account.label ?? "Аккаунт Google", cap = account.cap ?? null;
+  return nativeAccountSummarySchema.parse({
+    ...httpAccount(0, false), provider: "agy", kind: "oauth", id: account.accountId, email: label, label, accountUuid: null, subscriptionType: null, 
+    enabled, autopilotAllowed: account.executors.some(executor => executor.autopilotAllowed),
+    priority: account.priority ?? 0, role: account.role ?? "primary", projects: account.projects, cap,
+    fiveHourUtilization: fiveHour?.utilization ?? null, fiveHourResetAt: fiveHour?.resetAt ?? null,
+    sevenDayUtilization: weekly?.utilization ?? null, sevenDayResetAt: weekly?.resetAt ?? null,
+    observedAt: account.quota?.observedAt ?? null, successfulRequests: null, lastUsedAt: ages.length ? now - Math.min(...ages) : null,
+    lastUsedHostId: null, lastUsedHostName: null, inFlight: account.active, queuedRequests: account.queued, concurrencyLimit: account.maxConcurrentSessions ?? 1,
+    status: !enabled ? "disabled" : state === "exhausted" ? "exhausted" : "ready",
+    eligible: enabled && (state === "open" || state === "quota-unknown"),
+    capReached: state === "reserve-only", capLimit: cap ? weekly?.limit ?? null : null, drainOpensAt: null,
+    drainHours: null, unavailable: ["requests", "modelRules", "proxy"],
+  });
+}
 export function googleAccount(more: Partial<Google> = {}): Google {
+  const account = googleFields(more);
+  return more.summary ? account : {...account, summary: googleSummary(account)};
+}
+function googleFields(more: Partial<Google>): Google {
   return {
     accountId: "example", label: "native@example.com", role: "primary", priority: 0, active: 0, queued: 0, uncertain: 0,
     projects: { onlySelected: false, rules: [] }, projectsRevision: "a".repeat(64), mixedProjects: false,
@@ -124,6 +147,16 @@ const rejected = {
   url: `https://team-pool.${"department-".repeat(4)}one.example/api/v1/plugins/account-pool-balanced/http/v1`,
 };
 
+/** Where the chat of the thread header can go. After a move the first account still has its history. */
+const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeThreadChoices => ({currentAccountId, accounts: [
+  {accountId: "first", label: "first@example.com", role: "primary", admission: {state: "exhausted", opensAt: now + hour},
+    ...(currentAccountId === "first" ? {} : {keepsHistory: true as const})},
+  {accountId: "second", label: "second@example.com", role: "primary", admission: {state: "open", opensAt: null},
+    ...(oldLauncher ? {blocked: "launcher" as const} : {})},
+  {accountId: "third", label: `third-${"long-".repeat(10)}name@example.com`, role: "reserve", admission: {state: "reserve-only", opensAt: null},
+    ...(oldLauncher ? {blocked: "launcher" as const} : {})},
+]});
+
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
@@ -135,6 +168,8 @@ export function fixture(name: string) {
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
           ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
+      { ...httpAccount(3, false), email: "cursor@example.com", label: "cursor@example.com", provider: "cursor", kind: "api-key", subscriptionType: null,
+        fiveHourUtilization: null, fiveHourResetAt: null },
     ]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
@@ -147,6 +182,15 @@ export function fixture(name: string) {
       routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
       ...(name === "subscription-error" ? {remoteSubscription: rejected} : {}),
     }),
+    // The header of a chat on the first account. Its process is still open.
+    "thread.account": rpc["thread.account"].output.parse({state: "unobserved", account: null, lastUsedAt: null, native: {
+      phase: "active", since: now - hour, pinned: true,
+      account: {label: "first@example.com", role: "primary", used: 1, capacity: 8, ...googleQuota(0.97, 0.7),
+        admission: {state: "exhausted", opensAt: now + hour}},
+    }}),
+    "thread.accountChoices": rpc["thread.accountChoices"].output.parse({available: false, currentAccountId: null, mode: "auto",
+      pinned: false, accounts: [], native: threadChoices("first", name === "thread-old-launcher")}),
+    "native.moveThread": rpc["native.moveThread"].output.parse(threadChoices("second", false)),
     "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),

@@ -26,6 +26,8 @@ export type PoolAccount = AccountSummary & {
   freeReserve?: boolean;
   /** What went wrong and what to do about it. */
   notice?: string;
+  /** The provider does not tell the address, so the owner writes it. */
+  manualEmail?: boolean;
   /** Sessions whose end nobody confirmed. */
   stuckSessions?: number;
   /** The account was prepared here and has never worked. */
@@ -68,7 +70,7 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
     opensAt: native.admission?.opensAt ?? null, freeReserve: true,
     ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` }
       : native.quotaStatus?.error ? { notice: QUOTA_ERROR[native.quotaStatus.error] } : {}),
-    stuckSessions: native.uncertain,
+    stuckSessions: native.uncertain, manualEmail: true,
     awaitsSignIn: !summary.enabled && observedAt === null,
   };
 }
@@ -82,17 +84,16 @@ function clock(at: number, now: number) {
   return format(at, day) === format(now, day) ? time : `${format(at, day)}, ${time}`;
 }
 
-/** What the server decided about new sessions, in one phrase. Nothing is computed here. */
+/** What the server decided about new sessions, in the words of the common account picker. Nothing is computed here. */
 export function admissionText({ state, opensAt }: NativeAccountAdmission, now = Date.now()) {
-  const from = opensAt === null ? null : clock(opensAt, now);
+  const until = opensAt === null ? "" : ` до ${clock(opensAt, now)}`;
   switch (state) {
-    case "open": return "В работе";
-    // Without a time the limit is zero: ordinary threads never start here.
-    case "reserve-only": return from ? `Остаток для приоритетных тредов, обычные с ${from}` : "Только приоритетные треды";
-    case "exhausted": return `Исчерпан${from ? `, новые сеансы с ${from}` : ""}`;
-    case "schedule": return `Вне расписания${from ? `, новые сеансы с ${from}` : ""}`;
-    case "quota-unknown": return "Остаток неизвестен, выбирается последним";
-    case "slots-full": return `Все места заняты${from ? `, свободно с ${from}` : ""}`;
+    // Without a reading the account still works.
+    case "open": case "quota-unknown": return "готов";
+    case "reserve-only": return `потолок${until}`;
+    case "exhausted": return `лимит исчерпан${until}`;
+    case "schedule": return `вне расписания${until}`;
+    case "slots-full": return `все места заняты${until}`;
   }
 }
 /** What failed and what to do about it. */
@@ -101,15 +102,6 @@ const QUOTA_ERROR = {
   "invalid-report": "Машина аккаунта прислала непонятный ответ о квотах. Pooler повторит через несколько минут. Если не поможет, обновите Antigravity на машине аккаунта.",
   "storage-unavailable": "Pooler не смог прочитать или сохранить квоты. Проверьте свободное место на сервере BB и журнал Pooler.",
 } as const;
-/** When the scales were read. An old reading says so before its time. */
-export function readingText({ quotaWindows, quotaStatus }: Pick<NativeAccount, "quotaWindows" | "quotaStatus">, now = Date.now()) {
-  const problem = quotaStatus?.error != null;
-  const read = [quotaWindows?.fiveHour, quotaWindows?.weekly].filter(window => window != null);
-  if (read.length === 0) return problem ? "Замера нет" : "Ждём первый замер квоты";
-  const old = problem || read.some(window => window.stale);
-  return `${old ? "Замер устарел" : "Замер"} · ${clock(Math.min(...read.map(window => window.observedAt)), now)}`;
-}
-
 export type NativePatch = Omit<NativeAccountUpdate, "expectedRevision">;
 
 /** The words for a refusal that the server gives as a code, or null for any other text. */
@@ -122,29 +114,32 @@ export function knownUpdateError(cause: unknown): string | null {
 }
 
 /** The agent never loses its memory of a chat without a word about it. */
-function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>) {
+function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>, running: boolean) {
   const target = to ? `аккаунт «${to}»` : reason === "moved" ? "этот аккаунт" : "другой аккаунт";
+  if (pending && running && to) return `Чат переносят на ${target}: процесс на прежнем аккаунте остановится после ответа, и дальше агент не будет помнить прежнюю переписку.`;
   if (pending) return `${reason === "moved" ? "Чат переносят" : "Аккаунт чата удалён"}: следующее сообщение пойдёт на ${target}, и агент не будет помнить прежнюю переписку.`;
   return `${reason === "moved" ? "Чат перенесён на другой аккаунт" : "Прежний аккаунт чата удалён"}: агент не помнит переписку до ${clock(at, Date.now())}.`;
 }
 
-/** The account of one thread: its name, the state of the session and why it waits. */
+/** The account of one thread: its name, whether it is available and why the thread waits. */
 export function nativeThreadView({ phase, waitReason, since, account, refused, pinned, historyLost }: NativeThreadAccount) {
   const name = account ? account.label ?? NATIVE_NAME
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : "Удалённый аккаунт";
   const at = clock(since, Date.now());
+  const rule = pinned && !refused ? " Тред закреплён за аккаунтом: здесь его история."
+    : phase === "ended" ? " Аккаунт выбирается по правилам пула." : "";
+  const open = account ? ` Открытых сеансов аккаунта: ${account.used} из ${account.capacity}.` : "";
   const view = (state: string, details: string) => ({
     name, state, account,
-    details: historyLost ? `${details} ${lostText(historyLost)}`
-      : pinned && !refused ? `${details} Чат продолжается на этом аккаунте: здесь его история.` : details,
-    admission: account?.admission ? admissionText(account.admission) : null,
+    details: `${details}${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active")}` : ""}`,
     summary: account && nativeSummary({
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
       active: account.used, queued: 0, uncertain: 0,
       quota: account.quota, quotaStatus: account.quotaStatus, quotaWindows: account.quotaWindows,
     }),
   });
+  const available = account?.admission ? admissionText(account.admission) : account ? "доступен" : "сейчас недоступен";
   if (refused) {
     const from = refused.opensAt === null ? "" : ` Новый сеанс с ${clock(refused.opensAt, Date.now())}.`;
     const last = `Последний запуск (${clock(refused.at, Date.now())}) не начался:`;
@@ -154,9 +149,9 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
     if (refused.reason === "exhausted") return view("лимит исчерпан", `${last} квота исчерпана.${from}`);
     return view("ждёт остатка", `${last} остаток оставлен приоритетным тредам.${from}`);
   }
-  if (phase === "active") return view("активен", `Сеанс Antigravity открыт с ${at} и занимает место аккаунта.`);
+  if (phase === "active") return view(available, `Последний подтверждённый сеанс: ${name}. Открыт с ${at}.`);
   if (phase === "uncertain") return view("стоп не подтверждён", "Остановка сеанса не подтверждена. Место аккаунта занято до проверки.");
-  if (phase === "ended") return view("сеанс завершён", `Последний аккаунт этого треда, сеанс от ${at}.${pinned ? "" : " Для следующего сеанса аккаунт выберут правила пула."}`);
+  if (phase === "ended") return view(available, `Последний подтверждённый сеанс: ${name}. Начат ${at}, завершён.`);
   if (waitReason === "guard-unavailable") return view("ждёт проверки VPN", `Тред ждёт с ${at}: VPN Guard ещё не разрешил запуск.`);
   const reason = waitReason === "uncertain" ? "остановка другого сеанса аккаунта не подтверждена"
     : waitReason === "diagnostic" ? "идёт проверка аккаунта"

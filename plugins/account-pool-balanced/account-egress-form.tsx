@@ -3,7 +3,6 @@ import React,{useEffect,useState} from 'react';
 import {useRpc} from '@get-bb/plugin-sdk/app';
 import type {z} from 'zod';
 import type {egressDisplayStateSchema} from './src/account-egress.js';
-import type {PoolProvider} from './src/contracts.js';
 import type {accountPoolRpcContract} from './src/rpc.js';
 import {exitNames,machineNames} from './account-labels';
 
@@ -33,19 +32,35 @@ export function selectableProfiles(state:Snapshot|null,ref:Ref){
  return latestProfiles;
 }
 
-export function EgressControl({accountId,provider,state,pending,error,save,hosts=[]}:{
- accountId:string;provider:PoolProvider;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
+/** What a new route applies to. The official Google client keeps one route for the whole account. */
+export type EgressScope='conversation'|'account';
+const SAVE_ERROR: Record<string, string> = {
+ 'native-egress-account-busy': 'У аккаунта есть сеансы. Сменить выход можно, когда они завершатся.',
+ 'native-egress-unsupported-host': 'Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler.',
+ 'native-egress-profile-unavailable': 'Этот выход недоступен на сервере Pooler. Выберите другой.',
+ 'native-egress-port-limit': 'На сервере Pooler закончились адреса для запуска. Уберите выход у ненужного аккаунта.',
+ 'native-egress-account-not-found': 'Аккаунт не найден. Обновите страницу.',
+};
+const saveError=(cause:unknown,fallback:string)=>
+ Object.entries(SAVE_ERROR).find(([code])=>cause instanceof Error&&cause.message.includes(code))?.[1]??fallback;
+
+export function EgressControl({accountId,unavailable,scope='conversation',state,pending,error,save,hosts=[]}:{
+ accountId:string;/** Why this account cannot choose; absent when it can. */unavailable?:string;scope?:EgressScope;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
  save:(ref:{id:string;version:number}|null)=>void;
 }){
  const ref=state?.bindings[accountId];
- const supported=provider==='claude'||provider==='codex';
  const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
  const latestProfiles = selectableProfiles(state, ref);
  const latestSelected = ref && latestProfiles.get(ref.id);
  const names = exitNames(state?.profiles ?? [], state?.displayNames);
+ if(unavailable)return <section className="pool-settings-section">
+   <div className="pool-settings-field"><span>Выходной профиль</span>
+     <span>{selected?names.get(`${selected.id}:${selected.version}`):'Текущий маршрут Pooler'}</span></div>
+   <p className="pool-settings-help">{unavailable}</p>
+ </section>;
  return <section className="pool-settings-section">
    <label className="pool-settings-field"><span>Выходной профиль</span>
-     <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль" disabled={!state||pending||!supported}
+     <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль" disabled={!state||pending}
        value={latestSelected?.id ?? ''} onChange={event=>{
          const {value} = event.currentTarget;
          if (value === '') {
@@ -55,7 +70,7 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
          const profile = latestProfiles.get(value);
          if (profile) save({id:profile.id,version:profile.version});
        }}>
-       <option value="">Текущий маршрут</option>
+       <option value="">Текущий маршрут Pooler</option>
        {Array.from(latestProfiles.values(), profile=>
          <option key={profile.id} value={profile.id}>
            {names.get(`${profile.id}:${profile.version}`)}
@@ -63,8 +78,8 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
        )}
      </select>
    </label>
-   <p className="pool-settings-help">{supported?'Изменение применяется к новым разговорам. Начатые продолжают по прежнему маршруту.':'Для официального клиента этого провайдера поддержка транспорта ещё не подтверждена.'}</p>
-   {supported && selected && latestSelected && selected.version < latestSelected.version &&
+   <p className="pool-settings-help">{scope==='account'?'Изменение действует для всего аккаунта, в том числе для входа. Сменить выход можно, когда сеансов нет.':'Изменение применяется к новым разговорам. Начатые продолжают по прежнему маршруту.'}</p>
+   {selected && latestSelected && selected.version < latestSelected.version &&
      <Button size="sm" type="button" disabled={pending}
        onClick={()=>save({id:latestSelected.id,version:latestSelected.version})}>Применить актуальную конфигурацию</Button>}
    {selected?.transport==='http-connect'&&<p className="pool-settings-help">Прокси: {selected.endpoint}</p>}
@@ -72,25 +87,25 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
    {error&&<p role="alert">{error}</p>}
  </section>;
 }
-export function ProxyControl({pending,save}:{pending:boolean;save:(url:string)=>Promise<void>}){
+export function ProxyControl({pending,scope='conversation',save}:{pending:boolean;scope?:EgressScope;save:(url:string)=>Promise<void>}){
  const [url,setUrl]=useState('');
  return <form className="pool-settings-section" onSubmit={async event=>{event.preventDefault();try{await save(url);}finally{setUrl('');}}}>
    <label className="pool-settings-field"><span>HTTP/HTTPS-прокси аккаунта</span>
      <input className="pool-settings-control" style={{width:'100%'}} maxLength={4096} type="password" autoComplete="new-password" aria-label="Прокси аккаунта"
        placeholder="http://user:password@proxy.example:8080" value={url} disabled={pending} onChange={event=>setUrl(event.target.value)}/>
    </label>
-   <p className="pool-settings-help">Адрес и пароль сохраняются на сервере. Модельные запросы, квоты и обновление входа идут через этот прокси. При отказе прямого обхода нет. SOCKS не поддерживается. Для новых разговоров; начатые сохраняют прежний маршрут.</p>
+   <p className="pool-settings-help">Адрес и пароль сохраняются на сервере. Модельные запросы, квоты и обновление входа идут через этот прокси. При отказе прямого обхода нет. SOCKS не поддерживается. {scope==='account'?'Действует для всего аккаунта. Сменить прокси можно, когда сеансов нет.':'Для новых разговоров; начатые сохраняют прежний маршрут.'}</p>
    <Button size="sm" type="submit" disabled={pending||!url.trim()}>Сохранить прокси</Button>
  </form>;
 }
-export function AccountEgressForm({accountId,provider,hosts}:{accountId:string;provider:PoolProvider;hosts:Hosts}){
+export function AccountEgressForm({accountId,unavailable,scope,hosts}:{accountId:string;unavailable?:string;scope?:EgressScope;hosts:Hosts}){
  const rpc=useRpc<typeof accountPoolRpcContract>();
  const [state,setState]=useState<Snapshot|null>(null),[pending,setPending]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;rpc.call('egress.status',null).then(value=>{if(active)setState(value);}).catch(()=>{if(active)setError('Не удалось получить профили выхода.');});return()=>{active=false;};},[accountId]);
- return <><EgressControl accountId={accountId} provider={provider} state={state} pending={pending} error={error} hosts={hosts}
-   save={async ref=>{setPending(true);setError('');try{await rpc.call('egress.bind',{accountId,ref});setState(await rpc.call('egress.status',null));}catch{setError('Не удалось сохранить профиль выхода.');}finally{setPending(false);}}}/>
-   {(provider==='claude'||provider==='codex')&&<ProxyControl key={accountId} pending={pending||state===null} save={async url=>{
+ return <><EgressControl accountId={accountId} unavailable={unavailable} scope={scope} state={state} pending={pending} error={error} hosts={hosts}
+   save={async ref=>{setPending(true);setError('');try{await rpc.call('egress.bind',{accountId,ref});setState(await rpc.call('egress.status',null));}catch(cause){setError(saveError(cause,'Не удалось сохранить профиль выхода.'));}finally{setPending(false);}}}/>
+   {!unavailable&&<ProxyControl key={accountId} scope={scope} pending={pending||state===null} save={async url=>{
      setPending(true);setError('');try{await rpc.call('egress.proxy',{accountId,url});setState(await rpc.call('egress.status',null));}
-     catch{setError('Не удалось сохранить прокси. Проверьте адрес HTTP/HTTPS.');}finally{setPending(false);}
+     catch(cause){setError(saveError(cause,'Не удалось сохранить прокси. Проверьте адрес HTTP/HTTPS.'));}finally{setPending(false);}
    }}/>}</>;
 }

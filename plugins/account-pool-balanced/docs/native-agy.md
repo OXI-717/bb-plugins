@@ -516,12 +516,30 @@ there later. Pooler never moves it on its own.
 
 The owner can move a begun chat to another permitted account (`native.moveThread`, with
 `"historyLoss": "accepted"`). The agent then starts without its memory of the chat; the messages stay
-visible in BB. A running answer is finished on the old account, and the next message goes to the new one. Until
-then the owner can move the chat back and nothing is lost. If the account of a chat has been removed, its next message goes to
+visible in BB. Until the chat has started on the new account the owner can move it back, and nothing is lost.
+If the account of a chat has been removed, its next message goes to
 another account. In both cases `historyLost` in the thread header gives the reason and the time.
 
-The settings do not offer the move yet. A Linux launcher keeps its process between prompts, and a process that is
-still warm answers the next message on the old account. The move takes effect only after that process ends.
+A process that is still open would answer the next message on the old account. So Pooler asks it to stop, in the way
+described under [Making room for waiting sessions](#making-room-for-waiting-sessions), but without a waiting session, and also
+for priority threads and after a failed turn:
+
+- A running answer is finished first. The request comes with a `poll` after BB reports the end of the turn.
+- A message that reaches the launcher before the stop is answered on the old account. The launcher ignores the request
+  then and gets it again after that answer. A message that arrives during the stop itself is refused with an error that asks to send it again.
+- After the `release` the next message starts a process on the new account.
+- A message that waits for a slot on the old account is refused with `native-chat-account-moved` and has to be sent again.
+
+Pooler knows what a launcher can do from its last `poll`: `X-BB-Native-Stop-If-Idle: 1` or no such header. It keeps this
+per session, in memory. `blocked` in the list of accounts, and a refusal of `native.moveThread`, say why a chat cannot be moved now:
+
+- `launcher` (`409 native-chat-launcher-outdated`): the process of this chat is open, and its launcher does not send the
+  header. The same holds for a launcher that gives its slot back between prompts and keeps the process: it does not poll. Its host is
+  asked whether that process has ended.
+- `unconfirmed` (`409 native-chat-process-unconfirmed`): the launcher has not polled yet, for example right after a restart of
+  Pooler, or the end of the process is not confirmed.
+
+A chat without an open process can be moved with any launcher. So can a chat that goes back to the account of its process.
 
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.
@@ -540,7 +558,7 @@ A refused launch gets one of these answers. The first two carry the time in the
 - `409 native-quota-exhausted`: a window is used up.
 - `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
   longer permitted for the project.
-- `409 native-chat-account-moved`: the owner has moved this chat. The next message goes to its new account.
+- `409 native-chat-account-moved`: the owner has moved this chat. Its next process starts on the new account.
 
 A waiting session gets the same answer to its next `poll` when the quota ends in the meantime.
 

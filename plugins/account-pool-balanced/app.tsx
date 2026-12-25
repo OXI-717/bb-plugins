@@ -2,12 +2,15 @@ import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {AccountSpecifics, type AccountSpecific} from './account-specifics';
 import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
-import {knownUpdateError, nativeSummary, nativeThreadView, readingText, type NativePatch, type PoolAccount} from './native-account-view';
+import {knownUpdateError, nativeSummary, nativeThreadView, type NativePatch, type PoolAccount} from './native-account-view';
+import {NativeThreadMove} from './native-thread-move';
+import type {NativeThreadChoices} from './src/native-accounts.js';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
 import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
 import {AccountListRow, AccountRowStatus, QuotaEmpty, ResetCreditBadge, SettingsBadge} from './account-list-row';
 import {PoolSelectedAccounts, PoolTechnicalDetails, PoolUpdatePanel} from './pool-update-panel';
-import { NATIVE_UNAVAILABLE_TEXT, type NativeAccounts } from "./src/native-accounts.js";
+import type { NativeAccounts } from "./src/native-accounts.js";
+import { NATIVE_UNAVAILABLE_TEXT } from "./src/native-quota-wire.js";
 import {AccountEgressForm} from "./account-egress-form";
 import {accountErrorText, knownAccountError} from "./account-labels";
 import {AccountEmailForm} from './account-email-form';
@@ -405,7 +408,7 @@ function statusPresentation(
   label: string;
   dot: string;
 } {
-  if(account.draft)return {label:"Ожидает входа",dot:"bg-muted-foreground"};
+  if(account.draft||account.awaitsSignIn)return {label:"Ожидает входа",dot:"bg-muted-foreground"};
   if (account.enabled && !account.drainOnce && !scheduleAllows(account.policy, Date.now())) return { label: "Вне расписания", dot: "bg-muted-foreground" };
   if (account.status === "ready" && account.capReached) {
     const resetAt = account.opensAt ?? weeklyResetAt(account);
@@ -633,6 +636,9 @@ const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
 const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
+/** Why an account has no exit of its own to choose. */
+const exitUnavailable = (account: PoolAccount) => account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler."
+  : ["claude", "codex", "agy"].includes(account.provider) ? undefined : "Выбор выхода для этого провайдера пока не поддержан.";
 const browserUnavailable = (account: PoolAccount) => account.unavailable ? "Недоступно. Вход хранит официальный клиент на машине аккаунта." : undefined;
 
 type AccountAction =
@@ -1108,9 +1114,8 @@ function DialogFrame({
     >
       <DialogHeader className="flex-row items-start justify-between gap-4 space-y-0">
         <DialogTitle>{title}</DialogTitle>
-        <DialogClose aria-label="Закрыть" className="-mr-1 shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
+        <DialogClose aria-label="Закрыть" className="shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
           <Icon name="X" className="size-4" />
-          <span className="sr-only">Закрыть</span>
         </DialogClose>
       </DialogHeader>
       <div className="min-h-0 space-y-5 overflow-y-auto">{children}</div>
@@ -1536,7 +1541,7 @@ function AccountPoolSettings() {
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
   ): Promise<void> {
-    if(provider==='agy'&&managedAgy){setNativeLabel("");setError(null);setDialog({kind:"native-account",signIn:choice==="login"});return;}
+    if(provider==='agy'&&managedAgy){setNativeLabel("");setDraftEmail("");setError(null);setDialog({kind:"native-account",signIn:choice==="login"});return;}
     if(choice==='draft'){if(provider!=='claude'&&provider!=='codex')return;setDraftEmail("");setDraftLabel("");setDialog({kind:"draft-account",provider});return;}
     if (choice === "login") {
       if (provider === "agy") await startAgy();
@@ -1748,27 +1753,22 @@ function AccountPoolSettings() {
       save: input => rpc.call("native.updateCallers", input),
       saved: refreshNative,
     },
-    exit: {
-      profiles: () => rpc.call("egress.status", null),
-      load: accountId => rpc.call("native.egress", { accountId }),
-      save: input => rpc.call("native.setEgress", input),
-    },
+    launchAddress: accountId => rpc.call("native.egress", { accountId }),
     reserve: {
       load: accountId => rpc.call("native.priorityReserve", { accountId }),
       threads: accountId => rpc.call("native.priorityThreads", { accountId }),
       save: input => rpc.call("native.updatePriorityReserve", input),
       saved: refreshNative,
     },
-  }) : { exit: <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} hosts={status?.hosts ?? []} /> };
+  }) : {};
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <PoolUpdatePanel />
       <PoolOverviewStrip
-        overview={{ ...poolOverview, inFlight: status?.inFlight ?? poolOverview.inFlight }}
+        overview={{ ...poolOverview, inFlight: (status?.inFlight ?? 0) + accounts.reduce((sum, account) => sum + (account.native ? account.inFlight : 0), 0) }}
         failure={statusError === null ? undefined : statusIsCached ? "stale" : "failed"}
         offline={status?.accepting === false}
-        nativeState={nativeError !== null ? "failed" : nativeAccounts === null ? "loading" : undefined}
-        onFocusNative={() => focusProvider("agy")}
+        partial={nativeError !== null || nativeAccounts === null}
         weekly={overviewEntries.flatMap(({ title, kpi }) => {
           if (!kpi.inheritedWeekly) return [];
           const { low, high, nextStep } = kpi.inheritedWeekly;
@@ -1968,7 +1968,6 @@ function AccountPoolSettings() {
                           <AccountCard
                             key={account.id}
                             parts={cardParts(account)}
-                            saveLabel={label => void run(`label-${account.id}`, () => updateNative({ accountId: account.id, label }))}
                             onPolicyUnsavedChange={setPolicyUnsaved}
                             loadProjects={() => rpc.call("projects.list", null)}
                             saveAutopilot={async (allowed, expectedAllowed) => {
@@ -1994,7 +1993,7 @@ function AccountPoolSettings() {
                             }}
                             saveEmail={async (email,expectedEmail)=>{
                               const result=await rpc.call('account.setEmail',{accountId:account.id,email,expectedEmail});
-                              if(!result.account)throw Error('Account removed');await refresh();
+                              if(!result.account)throw Error('Account removed');await refreshAll();
                             }}
                             savePolicy={async policy => {
                               const result = await rpc.call("account.setPolicy", { accountId: account.id, policy });
@@ -2447,7 +2446,7 @@ function AccountPoolSettings() {
             {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
             <p className="text-sm text-muted-foreground">
               Основные аккаунты берут трафик как обычно. Резервные включаются,
-              только когда ни один основной не подходит{selectedAccount.freeReserve ? " или близок недельный сброс."
+              только когда ни один основной не подходит{selectedAccount.freeReserve ? `${selectedAccount.drainHours === null ? "" : " или близок недельный сброс"}.`
                 : " или близок недельный сброс, и всегда остаются под своим недельным потолком."}
             </p>
             <div className="flex gap-2">
@@ -2480,7 +2479,7 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Удалить cap
+                  Убрать потолок
                 </Button>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
@@ -2639,17 +2638,19 @@ function AccountPoolSettings() {
           <Button disabled={!nativeLabel.trim() || pending !== null} onClick={() => void run("native-account", async () => {
             const result = await rpc.call("native.addAccount", { label: nativeLabel.trim() });
             if (result.state === "refused") throw new Error(result.code === "label-exists" ? "Аккаунт с таким именем уже есть." : "Больше аккаунтов Google добавить нельзя.");
+            if (draftEmail.trim()) await rpc.call("account.setEmail", { accountId: result.accountId, email: draftEmail.trim(), expectedEmail: null });
             await refreshNative();
             setExpandedAccount(result.accountId);
             setDialog(dialog.signIn ? { kind: "native-login", accountId: result.accountId } : null);
           })}>Создать и настроить</Button>}>
-          <AccountDraftForm label={nativeLabel} onLabel={setNativeLabel} />
+          <AccountDraftForm label={nativeLabel} email={draftEmail} onEmail={setDraftEmail} onLabel={setNativeLabel} />
+          <p className="text-sm text-muted-foreground">Почту можно указать позже: Google её не сообщает.</p>
           {error ? <p role="alert" className="text-sm text-destructive-text">{error}</p> : null}
         </DialogFrame> : null}
         {dialog?.kind === "native-login" ? <DialogFrame title="Вход в Antigravity" footer={<Button onClick={closeDialog}>Готово</Button>}>
           <p>Вход в Google выполняет официальный клиент Antigravity на машине аккаунта{accounts.flatMap(account => account.id === dialog.accountId && account.native ? `: ${accountMachines(account.native, status?.hosts ?? [])}` : [])}. Pooler не получает пароль и код.</p>
           <p>Сначала выберите выход в разделе «Доступ и маршрут»: вход пойдёт через него. Затем войдите в клиенте на этой машине и включите аккаунт.</p>
-          <p>Проверить вход можно кнопкой «Проверить аккаунт» в разделе «Диагностика».</p>
+          <p>Проверить вход можно кнопкой «Проверить аккаунт» в блоке «Особенности Antigravity» карточки.</p>
         </DialogFrame> : null}
         {dialog?.kind==='agy-login'?<DialogFrame title="Вход в Antigravity" footer={loginDone?<Button onClick={closeDialog}>Готово</Button>:<Button disabled={!agyStep||!pastedCode.trim()||pending!==null} onClick={()=>void run('agy-complete',async()=>{
           if(!agyStep)return;
@@ -2812,7 +2813,6 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
 function AccountCard({
   account,
   parts,
-  saveLabel,
   openBrowser,
   browserPending,
   browserNotice,
@@ -2836,7 +2836,6 @@ function AccountCard({
 }: {
   account: PoolAccount;
   parts: AccountCardParts;
-  saveLabel: (label: string) => void;
   openBrowser: (url?: string) => void;
   browserPending: boolean;
   browserNotice: string | null;
@@ -2871,6 +2870,7 @@ function AccountCard({
   const joinsBeforeReset = account.drainHours !== null;
   drainHours = account.drainHours ?? reserveHours(account, drainHours);
   const cap = capSummary(account);
+  const noQuota = quotaCollectionState(account, usesScopedQuota(account) ? scopedQuotaSlots(account) : quotaSlots(account, threshold)) !== null;
   const providerId = parts.accountId ??
     (account.provider === "claude"
       ? account.accountUuid
@@ -2901,7 +2901,7 @@ function AccountCard({
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />
       </div>
-      <WeeklyBudgetForm account={account} save={saveWeekly} deadline={timestamp => moment(timestamp) + " МСК"} />
+      <WeeklyBudgetForm account={account} cap={account.weeklyBudget || account.weeklySpending?.inherited ? null : cap} noQuota={noQuota} save={saveWeekly} deadline={timestamp => moment(timestamp) + " МСК"} />
       <details>
         <summary>Доступ и маршрут <span>{role} · {projectAccess}</span></summary>
         <div className="space-y-3 pb-3">
@@ -2910,6 +2910,11 @@ function AccountCard({
             <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>Изменить роль</Button>
             <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>Изменить приоритет</Button>
           </div>
+          {account.role === "reserve" && !account.drainOnce ? (
+            <p className="text-sm text-muted-foreground">
+              {`Используется, только когда ни один основной аккаунт не подходит${joinsBeforeReset ? `, или за ${drainHours} рабочих часов до его недельного сброса` : ""}.`}
+            </p>
+          ) : null}
           <section className="pool-settings-section">
             <label className="pool-settings-toggle">
               <input type="checkbox" checked={account.autopilotAllowed} disabled={pending || autopilotPending}
@@ -2925,11 +2930,11 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          {parts.exit}
+          <AccountEgressForm key={account.id} accountId={account.id} unavailable={exitUnavailable(account)} scope={account.native ? "account" : "conversation"} hosts={hosts} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
-              {parts.capacity ?? <><output className="tabular-nums" aria-label="Одновременная работа">{account.concurrencyLimit}</output>
-                <span className="pool-settings-help">Запросов на всех машинах. Предел общий для аккаунтов пула, меняется в «Дополнительно» внизу страницы.</span></>}
+              {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>
+                <span className="pool-settings-help">Запросов на всех машинах. Меняется в «Дополнительно» внизу страницы.</span></>}
             </label>
           </section>
           {modelRulesApply(account.provider) && <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />}
@@ -2962,17 +2967,6 @@ function AccountCard({
             </div>
           )}
           </section>
-          {account.role === "reserve" && !account.drainOnce ? (
-            <p className="text-sm text-muted-foreground">
-              {`Используется, только когда ни один основной аккаунт не подходит${joinsBeforeReset ? `, или за ${drainHours} рабочих часов до его недельного сброса` : ""}.`}
-            </p>
-          ) : null}
-          {cap === null || account.weeklyBudget || account.weeklySpending?.inherited ? null : (
-            <div className="grid grid-cols-[7rem_1fr] items-center gap-3 text-sm">
-              <div className="text-muted-foreground">Недельный потолок</div>
-              <div className="min-w-0">{cap}</div>
-            </div>
-          )}
         </div>
       </details>
       <details open={account.draft || account.awaitsSignIn ? true : undefined}>
@@ -2993,9 +2987,9 @@ function AccountCard({
               <DropdownMenuItem disabled={pending || !!account.draft} onSelect={() => act("toggle")}>
                 {account.enabled ? "Выключить" : "Включить"}
               </DropdownMenuItem>
-              {(account.provider === "claude" || account.provider === "codex") && account.kind === "oauth" && (
+              {["claude", "codex", "agy"].includes(account.provider) && account.kind === "oauth" && (
                 <DropdownMenuItem disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onSelect={reauthorize}>
-                  {account.draft?"Войти в аккаунт":"Авторизоваться заново"}
+                  {account.draft || account.awaitsSignIn ? "Войти в аккаунт" : "Авторизоваться заново"}
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
@@ -3027,8 +3021,7 @@ function AccountCard({
             </div>}
             {browserNotice === null ? null : <p role="status" className="pool-settings-help">{browserNotice}</p>}
           </section>
-          {parts.rename && <AccountNameForm name={parts.rename} pending={pending} save={saveLabel} />}
-          {account.kind === "api-key" && <AccountEmailForm email={account.email} save={saveEmail} onUnsavedChange={setEmailUnsaved} />}
+          {(account.kind === "api-key" || account.manualEmail) && <AccountEmailForm email={account.email} save={saveEmail} onUnsavedChange={setEmailUnsaved} />}
         </div>
       </details>
       <AccountSpecifics provider={PROVIDERS.find(({ id }) => id === account.provider)!.title} items={[...savedResets(account), ...parts.specifics ?? []]} open={!!account.stuckSessions} />
@@ -3044,7 +3037,7 @@ function AccountCard({
         <dt className="text-muted-foreground">Тип</dt>
         <dd>
           {account.kind === "oauth"
-            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : account.provider === "agy" ? "Google" : "ChatGPT"}`
+            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : account.provider === "agy" ? "Google" : account.provider === "grok" ? "xAI" : "ChatGPT"}`
             : "API-ключ"}
         </dd>
         <dt className="text-muted-foreground">Приоритет</dt>
@@ -3098,18 +3091,6 @@ function savedResets(account: AccountSummary): AccountSpecific[] {
       </>
     )}
   </div> }];
-}
-
-function AccountNameForm({ name, pending, save }: { name: string; pending: boolean; save: (name: string) => void }) {
-  const [draft, setDraft] = useState(name);
-  useEffect(() => setDraft(name), [name]);
-  const next = draft.trim();
-  return <section className="pool-settings-section" aria-label="Имя аккаунта">
-    <label className="pool-settings-field">Имя аккаунта
-      <input className="pool-settings-control" maxLength={120} value={draft} disabled={pending} onChange={event => setDraft(event.target.value)} />
-    </label>
-    <div><Button size="sm" variant="outline" disabled={pending || !next || next === name} onClick={() => save(next)}>Сохранить имя</Button></div>
-  </section>;
 }
 
 function LoginDialog({
@@ -3256,6 +3237,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   const [choices,setChoices]=useState<import('./src/rpc.js').ThreadAccountChoices|null>(null);
   const [selectionError,setSelectionError]=useState<string|null>(null);
   const [switching,setSwitching]=useState(false);
+  const [nativeChoices,setNativeChoices]=useState<NativeThreadChoices|null>(null);
 
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
@@ -3302,6 +3284,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     const clearPicker=()=>{
       pickerContext.current++;
       setChoices(null);
+      setNativeChoices(null);
       setSelectionError(null);
     };
     if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
@@ -3312,7 +3295,12 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     const before=completedSwitches.current;
     rpc.call('thread.accountChoices',{threadId}).then(value=>{
       if(disposed)return;
-      if(value.available===false)return clearPicker();
+      if(value.available===false){
+        clearPicker();
+        // A read started before a move completed may still name the old account.
+        if(before===completedSwitches.current)setNativeChoices(value.native??null);
+        return;
+      }
       // A read started before the switch completed may still show the old pin.
       if(before!==completedSwitches.current)return;
       setChoices(value);
@@ -3343,7 +3331,12 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   const availability = choice ? THREAD_ACCOUNT_STATE[choice.state] : account === null || account === undefined ? "" : !account.enabled ? "выключен" : account.eligible ? "доступен" : "сейчас недоступен";
   const native = !error && status?.native ? nativeThreadView(status.native) : null;
   const quotaAccount: PoolAccount | null = native ? native.summary : account ?? null;
-  const label = native ? `${native.name} · ${native.state}` : error ? "Пул: ошибка проверки" : status === null ? "Пул: проверка…" : status.state === "bypassed" ? "Вне пула" : status.state === "unobserved" ? "Пул: ещё нет данных" : `${(account ? accountFullName(account) : "Удалённый аккаунт")} · ${availability}`;
+  const observed = !error && status?.state === "observed";
+  const heading = native ? native.name : error ? "Пул: ошибка проверки" : status === null ? "Пул: проверка…" : status.state === "bypassed" ? "Вне пула" : status.state === "unobserved" ? "Пул: ещё нет данных" : account ? accountFullName(account) : "Удалённый аккаунт";
+  const state = native ? native.state : observed ? availability : "";
+  const label = state ? `${heading} · ${state}` : heading;
+  const role = native ? native.account && { name: native.account.role, provider: "agy", observedAt: native.summary?.observedAt ?? null }
+    : account ? { name: account.role ?? "primary", provider: account.provider, observedAt: account.observedAt } : null;
   const details = native ? native.details : status?.state === "observed"
     ? `Последний подтверждённый запрос: ${label}. ${status.lastUsedAt === null ? "" : new Date(status.lastUsedAt).toLocaleString("ru-RU")}. ${choices?.pinned ? 'Тред закреплён за аккаунтом ('+(choices.mode==='manual'?'вручную':'автоматически')+').' : 'Аккаунт выбирается по правилам пула.'} Активных запросов аккаунта: ${account?.inFlight ?? 0}.`
     : "Аккаунт выбирается при запросе. Здесь отображаются только подтверждённые данные пула.";
@@ -3354,8 +3347,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       className={
         isCompactViewport
           ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
-          : native ? "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
-          : "max-w-36 shrink min-w-0 truncate text-xs text-muted-foreground"
+          : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
       }
       title={details}
       aria-label={`Подписка треда: ${label}`}
@@ -3377,23 +3369,22 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           <path d="M2 8.5 8 11.75 14 8.5" />
           <path d="M2 11.25 8 14.25 14 11.25" />
         </svg>
-      ) : native ? <>
-        <span className="min-w-0 truncate">{native.name}</span>
-        <span className="shrink-0 whitespace-pre"> · {native.state}</span>
-      </> : (
-        label
-      )}
+      ) : <>
+        <span className="min-w-0 truncate">{heading}</span>
+        {state && <span className="shrink-0 whitespace-pre"> · {state}</span>}
+      </>}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
         <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
-        {native?.account && <section aria-label="Аккаунт треда" className="min-w-0 space-y-2 text-sm">
-          {native.admission && <p>{native.admission}</p>}
-          <p>Роль в этом проекте: {native.account.role === null ? "проект отключён" : native.account.role === "reserve" ? "Резерв" : "Основной"}</p>
-          <p>Занято мест: {native.account.used} из {native.account.capacity}{native.account.reservedSlots ? ` · приоритетным тредам:\u00a0${native.account.reservedSlots}` : ""}</p>
-          <p className="text-xs text-muted-foreground">{readingText(native.account)}</p>
-        </section>}
         {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
+        {native && nativeChoices && <NativeThreadMove key={nativeChoices.currentAccountId} threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"}
+          move={input=>rpc.call('native.moveThread',input)}
+          moved={result=>{
+            completedSwitches.current++;
+            setNativeChoices(result);
+            rpc.call('thread.account',{threadId}).then(setStatus,()=>{/* The next poll reads it. */});
+          }} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
@@ -3405,7 +3396,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           </div>}
         </section>}
 
-        {account ? <p className="text-sm">{account.role === "reserve" ? "Резерв" : "Основной"} · {account.provider} · квоты обновлены {account.observedAt === null ? "никогда" : new Date(account.observedAt).toLocaleString("ru-RU")}</p> : null}
+        {role && <p className="text-sm">{role.name === null ? "Проект отключён" : role.name === "reserve" ? "Резерв" : "Основной"}{native && role.name !== null ? " в этом проекте" : ""} · {PROVIDERS.find(({ id }) => id === role.provider)?.title ?? role.provider} · квоты обновлены {role.observedAt === null ? "никогда" : new Date(role.observedAt).toLocaleString("ru-RU")}</p>}
       </DialogFrame>
     </Dialog>
   </>;
