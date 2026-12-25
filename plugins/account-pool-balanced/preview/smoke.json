@@ -7,6 +7,7 @@
   "lang": "ru",
   "screens": [
     {"width": 390, "height": 844, "touch": true},
+    {"width": 1280, "height": 900, "touch": false},
     {"width": 1440, "height": 900, "touch": false}
   ],
   "themes": ["light", "dark"],
@@ -15,6 +16,7 @@
     {"name": "__canary_overflow", "failure": "overflow"}
   ],
   "scenarios": [
+    {"name": "routing", "expect": "Переход между выходами"},
     {"name": "fresh", "expect": "Замер · 14:59"},
     {"name": "stale", "expect": "Замер устарел · 14:54"},
     {"name": "never", "expect": "Ждём первый замер квоты"},
@@ -25,6 +27,7 @@
     {"name": "google-card", "expect": "90% → 100% · сейчас 5 ч до 95%, 7 д до 91%"},
     {"name": "priority-threads", "expect": "Сохранено. Держим свободными: 6, остальным доступно 18 из 24."},
     {"name": "exit-unavailable", "expect": "Назначенный выход аккаунта недоступен."},
+    {"name": "team-keys", "expect": "Сработал внутренний порог Pooler"},
     {"name": "google-exit", "expect": "Адрес для запуска: 127.0.0.1:18460."},
     {"name": "thread-move", "expect": "Идущий ответ закончится на прежнем аккаунте, затем процесс там остановится."},
     {"name": "thread-back", "expect": "Агент забудет переписку: она хранится на прежнем аккаунте."},

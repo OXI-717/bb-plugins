@@ -111,7 +111,9 @@ error fallback. Do not switch modes during an active session.
 
 Managed mode requires routing to remain enabled. Bypass or a missing/ambiguous
 executor fails closed. Guard is checked for the EXECUTOR host, including each
-heartbeat, without changing its policy. A VPN-only native executor without the
+heartbeat, without changing its policy. A heartbeat on a direct machine does not
+always wait for that check, see
+[below](#a-running-session-on-a-direct-machine). A VPN-only native executor without the
 Guard host decision is refused. No server VPN evidence is substituted for a
 remote machine's egress.
 
@@ -199,6 +201,39 @@ Guard uses the remaining absolute RPC deadline for active polls, capped at
 may use a shorter budget. Pooler falls back to an older RPC only after an exact
 unknown-method response; each unconfirmed allow needs a fresh matching,
 active, connected host record. No launcher request or response fields change.
+
+### A running session on a direct machine
+
+A machine in direct mode needs no VPN: Guard only confirms that BB still lists it as
+connected. A slow BB server must not end the sessions that already run there. So a
+poll of an active task lease that has not expired uses the last `direct` answer of
+Guard for that machine:
+
+| Last `direct` answer | Poll |
+| --- | --- |
+| up to 30 seconds ago | renews the lease at once; a new check runs in the background, one per machine for all sessions |
+| 30 to 90 seconds ago | waits for that check, at most 4 seconds; a late or failed check, or a machine that is not connected, still renews the lease |
+| older, or none since Pooler started | waits for the ordinary check and is refused as described above |
+
+The age counts from the start of the check that brought the answer. A renewal gives
+the usual 30 seconds, so a session can run for at most 120 seconds after the last
+confirmation.
+
+Any other answer ends the confirmation: a manual block, a plugin change that awaits
+review, a machine missing from the catalog, or a machine that now requires VPN. Such
+an answer counts whoever asked for it, also a new session. A poll that is not
+finished yet gets a refusal at once, later ones ask Guard again. An older check that
+ends after a refusal does not restore the confirmation.
+
+New, queued, catalog and diagnostic requests, the first poll after a restart of
+Pooler and machines that require VPN never use this. Routing, bypass, executor,
+revocation and maintenance are checked on every poll.
+
+Only `networkDecisionV5` (VPN Guard 0.1.46) says that a late check was one of a direct
+machine. With an older Guard the first row applies and the second does not. The first
+renewal without a new answer writes the warning `Account Pooler renews Antigravity
+sessions of a direct machine without a new Guard answer`, once until the next
+confirmation.
 
 An account shares one queue for interactive sessions and headless tasks across
 machines. In the account settings, **Одновременных сеансов** sets the number of
@@ -303,8 +338,9 @@ generates one, so every response and rejection stays attributable.
 - With Guard V3, a missing fresh confirmation keeps a new or waiting lease queued.
   This queue entry does not block eligible work on another host. An active lease
   receives a retryable 503 with its previous expiry intact. A definite denial
-  still receives 403. Only a fresh permission from Guard may activate or renew a
-  protected lease. Guard versions without V3 retain their V2 denial behavior.
+  still receives 403. Only a fresh permission from Guard may activate a protected
+  lease or renew one, except for
+  [a running session on a direct machine](#a-running-session-on-a-direct-machine). Guard versions without V3 retain their V2 denial behavior.
 - Pooler asks Guard V4 first. When V4 reports `hostConfirmed` for a decision made
   after Guard's own catalog read in the same check, Pooler skips its own
   enrollment lookup. A validated V4 timeout already refuses admission with

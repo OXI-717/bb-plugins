@@ -532,6 +532,7 @@ const quotaChangeSchema = z.object({
   expected: z.object({
     hostId: z.string(), projectId: z.string(), purpose: z.literal("autopilot").nullable(),
     accountScope: clientAccountScopeSchema, revision: z.uuid(), enabled: z.boolean(),
+    source: z.enum(["default", "operator"]), summary: z.unknown().optional(),
   }).strict(),
   enabled: z.boolean(),
 }).strict();
@@ -540,6 +541,22 @@ function quotaBinding(token: StoredHubToken) {
   return createHash("sha256").update(JSON.stringify([
     token.hostId, token.projectId, token.purpose, token.accountScope, token.mintedAt, token.value,
   ])).digest("hex");
+}
+
+/** A key issued to people outside BB for named accounts. The pool's own thresholds guard BB's work, not theirs. */
+function isTeamKey(token: StoredHubToken): boolean {
+  return isExternalClient(token.hostId) && !!token.projectId && !token.threadId && token.purpose === undefined &&
+    !!token.accountScope?.accountIds.length;
+}
+
+/** What the pool's own thresholds mean for one team key. It does not name the key. */
+export interface TeamKeyThresholds {
+  projectId: string;
+  accountIds: readonly string[];
+  /** The thresholds stop this key too, because an operator said so. */
+  limited: boolean;
+  /** The key leaves a part of the account's quota unused by its own limits. */
+  ownReserve: boolean;
 }
 
 const scopeChangeSchema = z.object({
@@ -569,7 +586,10 @@ function limitsBinding(token: StoredHubToken) {
 }
 
 export class HubTokenStore {
+  // Only decisions an operator saved. Without one the default of the key applies.
   private readonly quotaRecords = new Map<string, z.infer<typeof quotaRecordSchema>>();
+  // Compare-and-swap revisions of keys that have no saved decision.
+  private readonly quotaRevisions = new Map<string, string>();
   // Null limits mean a saved policy this process could not read.
   private readonly limitRecords = new Map<string, { revision: string; limits: ClientLimits | null }>();
   private readonly scopeRevisions = new Map<string, string>();
@@ -606,10 +626,9 @@ export class HubTokenStore {
       );
       this.cacheToken(token);
       if (token.accountScope) {
-        const file = this.quotaPath(token.hostId);
-        if (names.includes(path.basename(file))) {
-          const record = quotaRecordSchema.parse(JSON.parse(await fs.readFile(file, "utf8")));
-          if (record.binding === quotaBinding(token)) this.quotaRecords.set(token.hostId, record);
+        if (names.includes(path.basename(this.quotaPath(token.hostId)))) {
+          const record = await this.readQuotaRecord(token.hostId);
+          if (record && (!record.enabled || record.binding === quotaBinding(token))) this.quotaRecords.set(token.hostId, record);
         }
       }
       if (isExternalClient(token.hostId) && names.includes(path.basename(this.limitsPath(token.hostId))))
@@ -743,6 +762,11 @@ export class HubTokenStore {
       const value = storedHubTokenSchema.parse({ ...this.create(hostId), ...(projectId === null ? {} : {projectId}), ...(purpose ? {purpose} : {}), ...(accountScope ? {accountScope} : {}) });
       // A file left by an earlier client of this name must not make the new one unreadable.
       if (isExternalClient(hostId)) await this.removeLimits(hostId);
+      if (accountScope) {
+        // A refusal outlives the revoked key: issuing the same name again must not lift it.
+        const record = await this.readQuotaRecord(hostId);
+        if (record?.enabled === false) this.quotaRecords.set(hostId, record);
+      }
       await this.write(hostId, value);
       return value.value;
     }), this.groupLocks);
@@ -752,6 +776,25 @@ export class HubTokenStore {
     return path.join(this.secretsDir, "quota-" + this.tokenDigest(hostId) + ".json");
   }
 
+  private async readQuotaRecord(hostId: string) {
+    try {
+      return quotaRecordSchema.parse(JSON.parse(await fs.readFile(this.quotaPath(hostId), "utf8")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  /** The saved decision in force: a refusal always, a permission only for the issuance and accounts it was given for. */
+  private quotaDecision(token: StoredHubToken) {
+    const record = this.quotaRecords.get(token.hostId);
+    return record && (!record.enabled || record.binding === quotaBinding(token)) ? record : undefined;
+  }
+
+  private refusesQuotaException(hostId: string): boolean {
+    return this.quotaRecords.get(hostId)?.enabled === false;
+  }
+
   async clientQuotaPolicy(hostId: string, input?: unknown) {
     await this.initialize();
     return this.serialized(hostId, async () => {
@@ -759,25 +802,27 @@ export class HubTokenStore {
       if (!token?.accountScope || !token.projectId || token.threadId || !token.accountScope.accountIds.length)
         throw Error("A scoped external client is required.");
       const binding = quotaBinding(token);
-      const record = this.quotaRecords.get(hostId) ?? { binding, enabled: false, revision: randomUUID() };
+      const record = this.quotaDecision(token);
+      const revision = record?.revision ?? this.quotaRevisions.get(hostId) ?? randomUUID();
       const snapshot = {
         hostId, projectId: token.projectId, purpose: token.purpose ?? null,
-        accountScope: structuredClone(token.accountScope), revision: record.revision, enabled: record.enabled,
+        accountScope: structuredClone(token.accountScope), revision, enabled: record?.enabled ?? isTeamKey(token),
+        source: record ? "operator" as const : "default" as const,
       };
       if (input === undefined) {
-        this.quotaRecords.set(hostId, record);
+        if (!record) this.quotaRevisions.set(hostId, revision);
         return snapshot;
       }
-      const { expected, enabled } = quotaChangeSchema.parse(input);
+      const { expected: { summary: _summary, ...expected }, enabled } = quotaChangeSchema.parse(input);
       if (JSON.stringify(expected) !== JSON.stringify(snapshot)) throw Error("Client policy changed. Read it again.");
       const next = { binding, enabled, revision: randomUUID() };
       await this.replaceSidecar(this.quotaPath(hostId), next);
       this.quotaRecords.set(hostId, next);
-      return { ...snapshot, enabled, revision: next.revision };
+      return { ...snapshot, enabled, revision: next.revision, source: "operator" as const };
     });
   }
 
-  /** Point an issued client at other accounts. Its secret, project and limits stay; a quota exception does not. */
+  /** Point an issued client at other accounts. Its secret, project, limits and a refused quota exception stay; a granted one does not. */
   async clientScopePolicy(hostId: string, input?: unknown, validate?: (scope: ClientAccountScope) => Promise<void>) {
     await this.initialize();
     return this.serialized(hostId, async () => {
@@ -795,10 +840,19 @@ export class HubTokenStore {
       if (!validate) throw Error("The account scope cannot be verified here.");
       await validate(accountScope);
       if (JSON.stringify(accountScope) === JSON.stringify(snapshot.accountScope)) return snapshot;
-      // Approval to pass the quota thresholds was given for the old accounts. Drop it before
-      // the new ones apply, so it neither reaches them nor returns with a later rebind.
-      this.quotaRecords.delete(hostId);
-      await fs.rm(this.quotaPath(hostId), { force: true });
+      if (this.refusesQuotaException(hostId)) {
+        // The refusal belongs to the client and follows it. A new revision outdates earlier snapshots.
+        const refusal = { binding: quotaBinding({ ...token, accountScope }), enabled: false, revision: randomUUID() };
+        await this.replaceSidecar(this.quotaPath(hostId), refusal);
+        this.quotaRecords.set(hostId, refusal);
+      } else {
+        // Approval to pass the quota thresholds was given for the old accounts. Drop it before
+        // the new ones apply, so it neither reaches them nor returns with a later rebind.
+        // The default of the key applies again.
+        this.quotaRecords.delete(hostId);
+        await fs.rm(this.quotaPath(hostId), { force: true });
+      }
+      this.quotaRevisions.delete(hostId);
       await this.write(hostId, { ...token, accountScope });
       this.scopeRevisions.delete(hostId);
       return { ...snapshot, accountScope: structuredClone(accountScope), revision: this.scopeRevision(hostId) };
@@ -876,12 +930,24 @@ export class HubTokenStore {
     }
   }
 
+  /** Whether the pool's own thresholds are lifted: for a team key unless refused, for any other scoped key only when granted. */
   allowsQuotaException(presented: string | null, scope: ClientAccountScope): boolean {
     const token = this.dispatchCredential(presented);
-    if (!token?.accountScope || token.threadId || presented !== token.value) return false;
-    const record = this.quotaRecords.get(token.hostId);
-    return record?.enabled === true && record.binding === quotaBinding(token) &&
-      JSON.stringify(token.accountScope) === JSON.stringify(scope);
+    if (!token?.accountScope || token.threadId || JSON.stringify(token.accountScope) !== JSON.stringify(scope)) return false;
+    // The default also holds for a rotated value in its grace period. A granted exception does not.
+    if (isTeamKey(token)) return !this.refusesQuotaException(token.hostId);
+    return presented === token.value && this.quotaDecision(token)?.enabled === true;
+  }
+
+  /** For the account cards. A key with unreadable limits is refused everywhere and therefore left out. */
+  teamKeyThresholds(): TeamKeyThresholds[] {
+    return this.readAll().filter(isTeamKey).flatMap(token => {
+      const limits = this.limitRecords.get(token.hostId)?.limits;
+      return limits === null ? [] : [{
+        projectId: token.projectId!, accountIds: token.accountScope!.accountIds, limited: this.refusesQuotaException(token.hostId),
+        ownReserve: limits !== undefined && (limits.minAccountRemaining5hPercent !== null || limits.minAccountRemainingWeeklyPercent !== null),
+      }];
+    });
   }
 
   async forThread(hostId: string, projectId: string | null, threadId: string): Promise<string> {
@@ -1047,9 +1113,11 @@ export class HubTokenStore {
   private async removeRecord(hostId: string): Promise<void> {
     await this.serialized(hostId, async () => {
       await fs.rm(this.tokenPath(hostId), { force: true });
+      const refused = this.refusesQuotaException(hostId);
       const old = this.forget(hostId);
       if (isExternalClient(hostId)) await this.removeLimits(hostId);
-      if (old?.accountScope) await fs.rm(this.quotaPath(hostId), { force: true });
+      // A refusal stays on disk for a key issued later under the same name. It holds no secret.
+      if (old?.accountScope && !refused) await fs.rm(this.quotaPath(hostId), { force: true });
     });
   }
 
@@ -1058,6 +1126,7 @@ export class HubTokenStore {
     if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
     this.tokens.delete(hostId);
     this.quotaRecords.delete(hostId);
+    this.quotaRevisions.delete(hostId);
     this.scopeRevisions.delete(hostId);
     this.persistedLastUsedAt.delete(hostId);
     return old;
@@ -1109,7 +1178,10 @@ export class HubTokenStore {
   private cacheToken(token:StoredHubToken):void{
     const old=this.tokens.get(token.hostId);
     if(old)for(const value of [old.value,...old.previous.map(item=>item.value)])this.tokenIndex.delete(this.tokenDigest(value));
-    if (old?.value !== token.value) this.quotaRecords.delete(token.hostId);
+    if (old?.value !== token.value) {
+      if (!this.refusesQuotaException(token.hostId)) this.quotaRecords.delete(token.hostId);
+      this.quotaRevisions.delete(token.hostId);
+    }
     this.tokens.set(token.hostId,token);
     for(const value of [token.value,...token.previous.map(item=>item.value)])this.tokenIndex.set(this.tokenDigest(value),token.hostId);
   }

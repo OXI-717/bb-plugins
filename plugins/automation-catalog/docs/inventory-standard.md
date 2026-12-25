@@ -118,3 +118,44 @@ deduplication is disabled and observed BB entries produce findings again. A
 previous unknown BB card becomes recovered only through fresh error-free
 confirmation; losing the authoritative source or the host inventory holds it
 open as unresolved instead of closing it.
+
+## Thread bindings
+
+Set `bindingAudit: true` (default `false`) to check which threads the enabled BB
+automations of this server depend on. The check runs inside the same audit, reads
+only, uses no model and changes nothing. One `binding` card covers one cause:
+
+| Level | Meaning |
+| --- | --- |
+| `storage` | State lives in `thread-storage/<id>` of an archived or missing thread. The card gives the cleanup date from the auto-archive settings, or says that it is unknown, off or protected. |
+| `address` | The target, a variable, the prompt, the working directory or the stored script addresses an archived or missing thread. |
+| `role` | Live conductor or orchestrator threads are absent from `bb auto-archive permanent list`. |
+| `failing` | At least 20 finished runs in the latest 100, 90% or more of them failed. |
+| `reference` | A prompt or script only reads such a thread. The card stays active, without a blocked state or a history event. |
+
+Comments, docstrings, `@thread:` decision links, assertions, examples, directory
+labels outside `thread-storage` and defaults replaced by a configured variable are
+not bindings. Scripts called from the stored script are not followed. Pinned,
+`📌`-titled and explicitly kept threads are shown as protected. The permanent mark
+and the unarchive count of an archived thread are not readable here, so the removal
+date is the earliest one and applies only if the thread is not marked permanent.
+
+Reads happen at most once per `bindingIntervalMs` (default and minimum one hour),
+one CLI process at a time within a 75-second budget. Results are kept between
+cycles in `binding-cache.json` next to the configuration. A failed or malformed
+read is "not checked": earlier cards stay open and no new ones appear. Absence of a
+thread needs a second confirming read. If the cache is lost, open cards are held
+until one complete read; a partial read is never recovery evidence. The cycle log records the status and the
+names of failed reads. Switching the option off withdraws the cards without a
+recovery event. Cards, cache and state contain only automation IDs, binding places,
+variable names, thread IDs and roles, never prompts, scripts or variable values.
+
+Deploy `catalog_bindings.py`, `catalog_audit.py`, `catalog_compliance.py`,
+`catalog_collect.py` and `catalog_sync.py` together.
+
+## Failed commands
+
+A failed source command is reported as a known subcommand and a failure class, for
+example `bb automation runs: exit 1`, `timeout` or `response too large`. The same
+`operation` and `failure` appear in `last-cycle.json` and in the cycle log.
+Arguments, identifiers and command output are never included.

@@ -49,6 +49,15 @@ export async function checks(page, {name, expect}, check) {
       style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent';
   }), 'missing plugin styles');
 
+  if (name === 'routing') {
+    const toggle = page.getByRole('switch', {name: expect, exact: true});
+    await visible(toggle);
+    check(await toggle.getAttribute('aria-checked') === 'false', 'cross-exit failover enabled by default');
+    await toggle.click();
+    await visible(page.getByRole('switch', {name: expect, checked: true}));
+    await toggle.evaluate(el => el.scrollIntoView({block: 'center'}));
+    return;
+  }
   if (name === 'empty') {
     await visible(page.getByRole('heading', {name: expect}));
     const add = page.getByRole('button', {name: 'Войти в Claude', exact: true});
@@ -94,6 +103,16 @@ export async function checks(page, {name, expect}, check) {
     const addresses = (await rows.allInnerTexts()).map(text => text.match(/preview-\d+-a{48}@example\.com/)?.[0]);
     check(addresses.every(Boolean) && new Set(addresses).size === expect, 'missing or repeated addresses');
     await rows.first().scrollIntoViewIfNeeded();
+    return;
+  }
+  if (name === 'team-keys') {
+    await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const note = claude.getByRole('note', {name: expect});
+    await visible(note);
+    const text = await note.innerText();
+    check(text.includes('Ключи команды (3) продолжают работать') && text.includes('Со своим пределом остатка: 1.') &&
+      text.includes('Порог действует и на ключи команды (1)'), 'the card does not explain the team keys');
+    await note.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
   if (name === 'exit-unavailable') {

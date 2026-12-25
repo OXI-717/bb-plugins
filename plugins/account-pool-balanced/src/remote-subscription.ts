@@ -2,7 +2,7 @@ import { unlink } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import { z } from "zod";
-import { CATALOG_MAX_BYTES, codexRelay, readBounded, type RelayContext, type RelayTarget } from "./codex-relay.js";
+import { CATALOG_MAX_BYTES, codexRelay, readBounded, type ReadyOptions, type RelayContext, type RelayTarget } from "./codex-relay.js";
 import type { PoolProvider } from "./contracts.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
@@ -18,6 +18,9 @@ const FILE_SCHEMA = "bb-account-pool/remote-subscription/1";
 const FILE_MAX_BYTES = 8192;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 const CHECK_TIMEOUT_MS = 5000;
+/** Pauses between background checks of an unavailable pool. The last one repeats. */
+const RECOVERY_DELAYS_MS = [10_000, 20_000, 30_000] as const;
+const RECOVERY_BUDGET_MS = 8000;
 
 // The page shows these as they are. No address, key or server reply may appear in them.
 const TEXT = {
@@ -128,12 +131,40 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
     saved = record;
     damaged = suspended = false;
     condition = conditionOf(record);
+    clearTimeout(recovery?.timer);
+    recovery = null;
+    followUp();
   }
   function observe(next: Condition) {
     // A failed connection proves nothing about a key that the pool has already refused.
     if (next === condition || (next === "unavailable" && condition === "unauthorized")) return;
     condition = next;
+    followUp();
     changed(status().state);
+  }
+
+  /** The pool is only out of reach: a good answer is enough to use it again. A refused key is not such a case. */
+  const recoverable = () => condition === "unavailable" && saved !== null && !damaged && !suspended && !disposed;
+  type Recovery = { attempts: number; timer?: ReturnType<typeof setTimeout> };
+  let recovery: Recovery | null = null;
+  /** Call after every change of the state: keeps one background check going while it can help, and none otherwise. */
+  function followUp() {
+    if (!recoverable()) {
+      clearTimeout(recovery?.timer);
+      recovery = null;
+    } else if (!recovery) schedule(recovery = { attempts: 0 });
+  }
+  function schedule(own: Recovery) {
+    own.timer = setTimeout(async () => {
+      // A pause for maintenance says nothing about the pool, so it does not lengthen the wait.
+      if (maintenance.nativeAdmission === "open") {
+        own.attempts++;
+        // Success arrives through `accepted`, a refused key through `rejected`.
+        await relay.check({ hostId: "" }, { budgetMs: RECOVERY_BUDGET_MS });
+      }
+      if (recovery === own) schedule(own);
+    }, RECOVERY_DELAYS_MS[Math.min(own.attempts, RECOVERY_DELAYS_MS.length - 1)]);
+    own.timer.unref();
   }
 
   const target = (): RelayTarget | null =>
@@ -142,7 +173,9 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
     base, send, now, maintenance, target, catalogVersion: CODEX_CATALOG_CLIENT_VERSION,
     permits: () => target() !== null,
     rejected: () => observe("unauthorized"),
+    accepted: () => { if (recoverable()) observe("active"); },
   });
+  followUp(); // The saved description may already say that Codex was unavailable.
 
   /** One bounded request with the key. Undefined means that the server has no such route. */
   async function read({ url, token }: RelayTarget, route: string, maxBytes: number, cancelled: AbortSignal): Promise<unknown> {
@@ -234,12 +267,14 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
     assertAccountAllowed(provider: PoolProvider) {
       if (isLocal({ provider }) && (claimed || engaged())) throw Error(TEXT.occupied);
     },
-    async ready(ctx: RelayContext) {
+    async ready(ctx: RelayContext, options?: ReadyOptions) {
       const checked = saved;
-      const result = await relay.ready(ctx);
+      const result = await relay.check(ctx, options);
       // A check that crossed a replacement or a maintenance pause says nothing about this subscription.
-      if (checked && checked === saved && (result || maintenance.nativeAdmission === "open")) observe(result ? "active" : "unavailable");
-      return result;
+      // A tolerated interruption is no news either.
+      if (checked && checked === saved && result !== "tolerated" && (result === "ready" || maintenance.nativeAdmission === "open"))
+        observe(result === "ready" ? "active" : "unavailable");
+      return result !== "refused";
     },
     async set(input: RemoteSubscriptionInput) {
       const url = normalizePoolUrl(input.url);
@@ -260,7 +295,7 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
       if (!saved && !damaged) throw Error(TEXT.absent);
       return withoutLocalAccounts(async () => {
         // The owner asked for it and no local account is in the way: from here the saved subscription is in force.
-        if (suspended) { suspended = false; changed(status().state); }
+        if (suspended) { suspended = false; followUp(); changed(status().state); }
         const current = saved;
         if (!current) throw Error(TEXT.damaged);
         let snapshot: Stored["snapshot"];
@@ -291,6 +326,7 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
       cancel();
       // Still engaged: a launch that is already on its way gets a refused handle, not a local login.
       disposed = true;
+      followUp();
       relay.close();
     },
   };
