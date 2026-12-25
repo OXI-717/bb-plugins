@@ -207,12 +207,19 @@ an integer exit code and optional stdout and stderr strings. Projects owns
 thread preparation, launch and attachment for work references.
 
 Administrators can configure an absolute GitHub account credential directory
-in addition to CLI account storage. It must be an owner-only directory
+as an alternative to CLI account storage. It must be an owner-only directory
 containing owner-only regular files named for the selected logins. The server
 checks the identity of each file with GitHub before accessing the repository.
-An account without a file uses its `gh` login. If its file exists but is unsafe,
-empty, rejected or belongs to another login, the request fails with an error
-instead of switching to `gh`.
+The directory limits which logins Projects can use: a request for an account
+without a file fails with an error.
+
+To use `gh` logins as well, turn on **Use the GitHub CLI login for accounts
+without a credential file** (`githubAccountCliFallback`, off by default). Then
+everyone who can edit project connections can reach any login saved in `gh` on
+the BB host. The setting is changed only in the plugin settings; the project
+connection editors cannot change it. A file that exists but is unsafe, empty,
+rejected or belongs to another login is always an error, it never switches to
+`gh`. Without a directory nothing changes: Projects uses `gh`.
 
 ### Project Control tab
 

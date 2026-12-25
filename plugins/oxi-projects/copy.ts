@@ -4,6 +4,9 @@ import type {UiLanguage} from './ui-language';
 // from here too, so this file must stay free of React; the hooks are in
 // use-copy.ts. Texts for agents and CLI answers do not depend on the language
 // and stay next to their code.
+/** BB shows one name for a setting in both languages, so messages quote it as it is. */
+export const GITHUB_CLI_FALLBACK_LABEL = 'Use the GitHub CLI login for accounts without a credential file';
+
 const ru = {
   locale: 'ru-RU',
   language: 'Язык',
@@ -462,6 +465,7 @@ const ru = {
     cliMissing: 'GitHub CLI не найден на хосте BB. Установите gh или задайте абсолютный GH_PATH для процесса BB.',
     cliGone: 'GitHub CLI недоступен после повторного поиска.',
     noToken: (account: string) => `Аккаунт ${account}: нет сохранённого токена`,
+    noCredentialFile: (account: string) => `Аккаунт ${account}: нет файла в каталоге учётных данных GitHub. Администратор может добавить файл или включить в настройках плагина «${GITHUB_CLI_FALLBACK_LABEL}».`,
     repositoryForeign: 'Репозиторий не относится к выбранному проекту',
     githubFailed: 'Ошибка GitHub',
     repositoriesRepeat: 'Репозитории проекта не должны повторяться',
@@ -1020,6 +1024,7 @@ const en: Copy = {
     cliMissing: 'The GitHub CLI was not found on the BB host. Install gh or set an absolute GH_PATH for the BB process.',
     cliGone: 'The GitHub CLI is unavailable after a second search.',
     noToken: account => `Account ${account}: no saved token`,
+    noCredentialFile: account => `Account ${account}: no file in the GitHub credential directory. An administrator can add the file or turn on “${GITHUB_CLI_FALLBACK_LABEL}” in the plugin settings.`,
     repositoryForeign: 'The repository does not belong to the selected project',
     githubFailed: 'GitHub error',
     repositoriesRepeat: 'The repositories of a project must not repeat',
