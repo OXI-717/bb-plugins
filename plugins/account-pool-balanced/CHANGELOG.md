@@ -5,7 +5,7 @@
 Two things behave differently after the update:
 
 - **A reserve Antigravity account without a ceiling of its own follows the common reserve rules.** Before, new chats could use up the whole week of such an account. Now they stop at the common reserve ceiling, which grows from 15% at the start of the week to 98% at the reset, and the account joins the primary ones in the last hours before the weekly reset (24 by default). A ceiling set for the account stays in force and goes first. Chats that have begun and priority threads are not held by the common ceiling (#586).
-- **A chat on an Antigravity account that was switched off finishes its answer and then closes.** The same happens when its project is removed from the account or automation is withdrawn. Before, an open chat could go on using such an account for days. The history stays with the account, and the chat goes on once the account serves it again. A launcher that cannot stop on request leaves the chat open; the card of the account says how many chats are left and whether they have to be closed by hand (#604).
+- **A chat on an Antigravity account that was switched off finishes its answer and then closes.** The same happens when its project is removed from the account or automation is withdrawn. Before, none of this could be changed while the account had a session. The history stays with the account, and the chat goes on once the account serves it again. Pooler cannot ask an old launcher or an external program without a BB thread to stop: such a session stays open until it is closed there. The card of the account says how many are left and how many of them have to be closed by hand (#604).
 
 Also new:
 
