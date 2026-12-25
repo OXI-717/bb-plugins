@@ -2,7 +2,7 @@
 
 ## 0.2.21
 
-The plugin page has a short overview, its own icon instead of a lightning bolt and the **Experimental** tag. The description names messages from agents, which need a grant. The plugin ID, settings and behavior are unchanged. The recommended stack moved to the README.
+The plugin page has a short overview, its own icon instead of a lightning bolt and the **Experimental** tag. The description names messages from agents, which need a grant. Remote threads and connection states show a globe, BB had no icon with the old name. The plugin ID, settings and behavior are unchanged. The recommended stack moved to the README.
 
 ## 0.2.20
 

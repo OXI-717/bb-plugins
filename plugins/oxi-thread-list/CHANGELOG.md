@@ -2,7 +2,7 @@
 
 ## 0.1.13
 
-The plugin page has a short overview and English action names. The names in the interface are unchanged. The command summary mentions role addresses, and the recommended stack moved to the README.
+The plugin page has a short overview and English action names. The names in the interface are unchanged. **Restart session** has a reload icon instead of a lightning bolt. The command summary mentions role addresses, and the recommended stack moved to the README.
 
 ## 0.1.12
 

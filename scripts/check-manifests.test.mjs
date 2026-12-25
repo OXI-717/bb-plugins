@@ -168,7 +168,7 @@ test('an overview has no heading, no install command and ends with the star line
   rejects(card(`${STAR_LINE}\n\nText.\n`), /must end with this line/);
 });
 test('an icon is a known BB name or an SVG file inside the plugin', () => {
-  rejects(manifest('Network'), /BB 0\.43\.3 has no icon "Network" and would show a lightning bolt/);
+  rejects(manifest('Network'), /BB has no icon "Network" and would show a lightning bolt/);
   rejects(manifest(undefined), /icon is missing/);
   rejects(manifest('./assets/icon.svg'), /icon \.\/assets\/icon\.svg does not exist/);
   assert.deepEqual(pages({ ...manifest('./assets/icon.svg'), 'assets/icon.svg': '<svg/>' }), []);
@@ -177,8 +177,39 @@ test('an icon is a known BB name or an SVG file inside the plugin', () => {
 });
 test('recorded icon names do not vouch for an older BB', () => {
   assert.deepEqual(pages(manifest('Archive', '>=0.43.3')), []);
-  rejects(manifest('Archive', '>=0.43.2'), /recorded for BB 0\.43\.3, but engines\.bb is >=0\.43\.2/);
-  rejects(manifest('Archive', '>=0.42'), /recorded for BB 0\.43\.3/);
+  rejects(manifest('Archive', '>=0.43.2'), /recorded since BB 0\.43\.3, but engines\.bb is >=0\.43\.2/);
+  rejects(manifest('Archive', '>=0.42'), /recorded since BB 0\.43\.3/);
+});
+test('an icon has to exist in the oldest BB of the plugin', () => {
+  rejects(manifest('FolderSearch', '>=0.51.0'), /icon "FolderSearch" only since 0\.52\.0, but engines\.bb is >=0\.51\.0/);
+  assert.deepEqual(pages(manifest('FolderSearch', '>=0.52.0')), []);
+});
+test('icon names in the interface exist in BB', () => {
+  const app = (code, more = {}) => ({ 'app.tsx': code, ...more });
+  const wrong = /^demo: app\.tsx:\d+: BB has no icon "RefreshCw" and would show a lightning bolt/;
+  for (const code of [
+    '<Icon name="RefreshCw" className="x" />',
+    '<Icon className={cn("x", { y: true })}\n  name={"RefreshCw"} />',
+    "<RegisteredIcon name={busy === 'Shown' ? 'Check' : 'RefreshCw'} />",
+    '<MenuItem icon="RefreshCw" />',
+    "slots.action({ id: 'go', title: 'Go', icon: 'RefreshCw', item: () => null });",
+    "h(Row, { icon: 'RefreshCw', label });",
+  ]) rejects(app(code), wrong);
+  assert.match(pages(app('<Icon name="refresh" />')).join(), /has no icon "refresh"/);
+  assert.match(pages(app("const item = { icon: 'FolderSearch' };")).join(), /only since 0\.52\.0/);
+  // Data, other values of icon, tests, previews and own copies of BB components.
+  assert.deepEqual(pages(app(`<Icon name={row.icon} />; <Icon name="Check" />; const mark = { icon: 'laptop' };
+<Row icon="./assets/icon.svg" />; // <Icon name="RefreshCw" />`, {
+    'app.test.tsx': '<Icon name="RefreshCw" />', 'preview/main.tsx': '<Icon name="RefreshCw" />', 'components/ui/button.tsx': '<Icon name="RefreshCw" />',
+  })), []);
+});
+test('an allowed wrong icon has to be needed', () => {
+  assert.ok(!check().stderr);
+  const res = check((_edit, root) => {
+    const file = join(root, 'plugins/vpn-guard/app.tsx');
+    writeFileSync(file, readFileSync(file, 'utf8').replace("icon:'Shield'", "icon:'Lock'"));
+  });
+  assert.match(res.stderr, /vpn-guard: KNOWN_WRONG_ICONS .* does not need "Shield" any more/);
 });
 test('the title of a registration is English', () => {
   const app = (code) => ({ 'app.tsx': code });

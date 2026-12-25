@@ -271,7 +271,7 @@ export type RestartSessionData = { index: ThreadIndex; pending: ReadonlySet<stri
 export const restartSessionAction: PluginThreadActionRegistration<RestartSessionData> = {
   id: "restart-session",
   title: "Restart session",
-  icon: "Refresh",
+  icon: "ArrowReloadHorizontal",
   group: experimental_THREAD_ACTION_GROUPS.state,
   useData() {
     const { status, threads } = experimental_useSidebarThreads();
@@ -285,7 +285,7 @@ export const restartSessionAction: PluginThreadActionRegistration<RestartSession
     if (row && (row.isHidden || row.archivedAt !== null)) return null;
     const busy = data.pending.has(thread.id);
     return {
-      icon: "Refresh",
+      icon: "ArrowReloadHorizontal",
       label: restartSessionLabel,
       detail: busy ? "Перезапуск уже выполняется…" : "Остановить процесс и очистить контекст",
       disabled: busy,

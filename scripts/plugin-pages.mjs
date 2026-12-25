@@ -12,6 +12,9 @@ export const UNFINISHED_PAGES = ['oxi-projects'];
 /** BB shows the title of a tab in the interface too, so this one stays in Russian. */
 const VISIBLE_RUSSIAN_TITLES = { 'oxi-projects': ['Задача проекта'] };
 
+/** Icon names in released interfaces that wait for the next version of the plugin. */
+const KNOWN_WRONG_ICONS = { 'vpn-guard': ['Shield'] };
+
 const CYRILLIC = /[\u0400-\u04FF]/;
 const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'coverage', 'test', 'tests', 'preview', 'skills', 'docs']);
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -120,14 +123,24 @@ function* walk(dir, root) {
   }
 }
 
+const readSources = (dir) => [...walk(dir, dir)].sort().map((path) => {
+  const source = readFileSync(join(dir, path), 'utf8');
+  let code;
+  let list;
+  return {
+    path,
+    source,
+    get code() { return code ??= mask(source); },
+    get objects() { return list ??= objects(source, this.code); },
+  };
+});
+const lineAt = (file, index) => `${file.path}:${file.source.slice(0, index).split('\n').length}`;
+/** Blanks the conditions of ?: expressions, they are not part of the value. */
+const withoutConditions = (code) => code.replace(/[^?:]*[^?:]\?(?![.?])/g, (text) => ' '.repeat(text.length));
+
 /** Finds Russian or unreadable labels that BB prints in Capabilities. */
-function labelFailures(dir, id) {
+function labelFailures(files, id) {
   const failures = [];
-  const files = [...walk(dir, dir)].sort().map((path) => {
-    const source = readFileSync(join(dir, path), 'utf8');
-    let code;
-    return { path, source, get code() { return code ??= mask(source); } };
-  });
   const constant = (file, name, exported) => {
     if (!file.source.includes(name)) return null;
     const { code } = file;
@@ -139,10 +152,7 @@ function labelFailures(dir, id) {
   };
   /** The text of a label, or null when this check cannot read it. */
   const read = (file, start, end, seen = new Set()) => {
-    const code = file.code.slice(start, end)
-      .replace(/\bas\s+(?:const|string)\b/g, '')
-      // The condition of a ?: expression is not part of the label.
-      .replace(/[^?:]*[^?:]\?(?![.?])/g, '');
+    const code = withoutConditions(file.code.slice(start, end).replace(/\bas\s+(?:const|string)\b/g, ''));
     if (/[.(]|=>/.test(code)) return null;
     let text = file.source.slice(start, end);
     for (const [name] of code.matchAll(/[A-Za-z_$][\w$]*/g)) {
@@ -162,7 +172,7 @@ function labelFailures(dir, id) {
   };
   for (const file of files) {
     if (!/\b(?:title|summary)\b/.test(file.source)) continue;
-    for (const object of objects(file.source, file.code)) {
+    for (const object of file.objects) {
       const before = file.code.slice(Math.max(0, object.start - 200), object.start);
       const has = (...keys) => keys.some((key) => object.keys.has(key));
       const labels = [];
@@ -171,7 +181,7 @@ function labelFailures(dir, id) {
       for (const label of labels) {
         const place = object.keys.get(label);
         const text = place && read(file, place.start, place.end);
-        const at = `${file.path}:${file.source.slice(0, place?.start ?? object.start).split('\n').length}`;
+        const at = lineAt(file, place?.start ?? object.start);
         if (text === null) failures.push(`${at}: the check cannot read this ${label}. Write it as text or as a constant with text`);
         else if (CYRILLIC.test(text) && !(label === 'title' && VISIBLE_RUSSIAN_TITLES[id]?.some((title) => text.includes(title)))) {
           failures.push(`${at}: ${label} must be English, BB prints it in Capabilities`);
@@ -185,6 +195,16 @@ function labelFailures(dir, id) {
 const version = (range) => /^>=\s*(\d+)\.(\d+)(?:\.(\d+))?/.exec(range ?? '')?.slice(1).map((part) => Number(part ?? 0));
 const older = (a, b) => { const i = a.findIndex((part, index) => part !== b[index]); return i !== -1 && a[i] < b[i]; };
 
+function iconProblem(icon, manifest, icons) {
+  const lowest = version(manifest.engines?.bb);
+  const [oldest] = Object.keys(icons.addedIn);
+  if (!lowest || older(lowest, version(`>=${oldest}`))) return `icon names are recorded since BB ${oldest}, but engines.bb is ${manifest.engines?.bb}`;
+  const added = Object.keys(icons.addedIn).find((release) => icons.addedIn[release].includes(icon));
+  if (!added) return `BB has no icon "${icon}" and would show a lightning bolt`;
+  if (older(lowest, version(`>=${added}`))) return `BB has the icon "${icon}" only since ${added}, but engines.bb is ${manifest.engines.bb}`;
+  return null;
+}
+
 function iconFailures(dir, manifest, icons) {
   const icon = manifest.bb?.branding?.icon;
   if (typeof icon !== 'string' || !icon) return ['bb.branding.icon is missing'];
@@ -193,10 +213,62 @@ function iconFailures(dir, manifest, icons) {
     if (!file.endsWith('.svg') || !file.startsWith(resolve(dir) + sep)) return [`icon ${icon} must be an SVG file inside the plugin`];
     return existsSync(file) ? [] : [`icon ${icon} does not exist`];
   }
-  if (!icons.names.includes(icon)) return [`BB ${icons.bbVersion} has no icon "${icon}" and would show a lightning bolt`];
-  const lowest = version(manifest.engines?.bb);
-  if (!lowest || older(lowest, version(`>=${icons.bbVersion}`))) return [`icon names are recorded for BB ${icons.bbVersion}, but engines.bb is ${manifest.engines?.bb}`];
-  return [];
+  const problem = iconProblem(icon, manifest, icons);
+  return problem ? [problem] : [];
+}
+
+/** Finds icon names in the interface that BB would replace with a lightning bolt. */
+function interfaceIconFailures(files, id, manifest, icons) {
+  const failures = [];
+  const wrong = new Set(KNOWN_WRONG_ICONS[id]);
+  const unused = new Set(wrong);
+  const check = (file, start, end, pattern) => {
+    // Only names written in place. A name that comes from data or a call is not checked.
+    const code = withoutConditions(file.code.slice(start, end));
+    if (/[({]|=>/.test(code)) return;
+    for (const { index, 0: { length } } of code.matchAll(/(["'`]) *\1/g)) {
+      const name = file.source.slice(start + index + 1, start + index + length - 1);
+      if (!pattern.test(name)) continue;
+      unused.delete(name);
+      const problem = !wrong.has(name) && iconProblem(name, manifest, icons);
+      if (problem) failures.push(`${lineAt(file, start + index)}: ${problem}`);
+    }
+  };
+  // icon="..." and icon: '...' may hold other values, BB names start with a capital letter.
+  const ANY = /^[^/]*$/;
+  const NAME = /^[A-Z][A-Za-z0-9]*$/;
+  for (const file of files) {
+    if (/(?:^|\/)(?:vendor|components\/ui)\//.test(file.path) || !/icon/i.test(file.source)) continue;
+    for (const { index, 0: tag } of file.code.matchAll(/<(?:\w*_|Registered|Plugin)?Icon(?=[\s/])/g)) {
+      const start = nameAttribute(file.code, index + tag.length);
+      if (start !== -1) check(file, ...attributeValue(file.code, start), ANY);
+    }
+    for (const { index, 0: text } of file.code.matchAll(/\sicon=(?=[{"'])/g)) check(file, ...attributeValue(file.code, index + text.length), NAME);
+    for (const { keys } of file.objects) {
+      const place = keys.get('icon');
+      if (place) check(file, place.start, place.end, NAME);
+    }
+  }
+  for (const name of unused) failures.push(`KNOWN_WRONG_ICONS in scripts/plugin-pages.mjs does not need "${name}" any more`);
+  return failures;
+}
+
+/** Where the value of name= starts in a JSX tag, or -1. */
+function nameAttribute(code, start) {
+  let depth = 0;
+  for (let i = start; i < code.length; i++) {
+    if (code[i] === '{') depth++;
+    else if (code[i] === '}') depth--;
+    else if (depth === 0 && code[i] === '>') return -1;
+    else if (depth === 0 && /^\sname=[{"']/.test(code.slice(i, i + 7))) return i + 6;
+  }
+  return -1;
+}
+/** Where the value of a JSX attribute stands, without the braces around it. */
+function attributeValue(code, start) {
+  if (code[start] !== '{') return [start, code.indexOf(code[start], start + 1) + 1];
+  const end = code.indexOf('}', start);
+  return [start + 1, end];
 }
 
 function overviewFailures(text) {
@@ -220,7 +292,10 @@ export function checkPluginPages(root, ids, { icons, unfinished = UNFINISHED_PAG
       ...iconFailures(dir, manifest, icons),
     ];
     // One failure is enough to keep an unfinished plugin, reading its code takes longer.
-    if (!unfinished.includes(id) || !found.length) found.push(...labelFailures(dir, id));
+    if (!unfinished.includes(id) || !found.length) {
+      const files = readSources(dir);
+      found.push(...labelFailures(files, id), ...interfaceIconFailures(files, id, manifest, icons));
+    }
     if (!unfinished.includes(id)) failures.push(...found.map((failure) => `${id}: ${failure}`));
     else if (!found.length) failures.push(`${id}: the page follows all rules now, remove the plugin from UNFINISHED_PAGES in scripts/plugin-pages.mjs`);
   }

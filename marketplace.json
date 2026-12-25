@@ -123,7 +123,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/model-connections",
-          "range": "^0.1.6",
+          "range": "^0.1.7",
           "tagPrefix": "model-connections/"
         }
       }
