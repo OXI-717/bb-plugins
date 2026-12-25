@@ -93,6 +93,15 @@ export const nativeThreadAccountSchema = z.object({
   }).strict().optional(),
   /** The chat has begun, and its history is on this account: it does not move to another one. */
   pinned: z.boolean().optional(),
+  /** The agent does not remember the chat before `at`: the owner moved it to another account,
+   * or its account was removed. `pending`: that comes with the next message; `to` is the new
+   * account of a move while the old one is still shown below. */
+  historyLost: z.object({
+    reason: z.enum(['moved', 'account-removed']),
+    at: z.number().int().nonnegative(),
+    pending: z.boolean(),
+    to: z.string().optional(),
+  }).strict().optional(),
   /** Null when the last account is no longer configured. */
   account: z.object({
     label: z.string().optional(),
@@ -109,6 +118,30 @@ export const nativeThreadAccountSchema = z.object({
   }).strict().nullable(),
 }).strict();
 export type NativeThreadAccount = z.infer<typeof nativeThreadAccountSchema>;
+
+const nativeAccountIdSchema = nativeAccountUpdateSchema.shape.accountId;
+/** Accounts that a begun chat can be moved to: switched on and permitted for its project and machine. */
+export const nativeThreadChoicesSchema = z.object({
+  /** Where the next message goes. Null while the chat has no account: it has not begun, or the account was removed. */
+  currentAccountId: nativeAccountIdSchema.nullable(),
+  accounts: z.array(z.object({
+    accountId: nativeAccountIdSchema,
+    label: z.string().optional(),
+    /** For the project of this thread. */
+    role: nativeAccountRoutingSchema.shape.role,
+    admission: nativeAccountAdmissionSchema,
+  }).strict()).max(32),
+}).strict();
+export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
+/** Only the owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
+export const nativeMoveThreadInputSchema = z.object({
+  threadId: z.string().min(1).max(256),
+  accountId: nativeAccountIdSchema,
+  /** The account the owner saw; the move is refused if it is another one by now. */
+  expectedAccountId: nativeAccountIdSchema,
+  historyLoss: z.literal('accepted'),
+}).strict();
+export type NativeMoveThreadInput = z.infer<typeof nativeMoveThreadInputSchema>;
 
 /** UI metadata only: never expose caller authority, execution bindings or credentials. */
 export function summarizeNativeAccounts(state: {

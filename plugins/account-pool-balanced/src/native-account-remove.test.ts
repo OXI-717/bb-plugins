@@ -187,7 +187,9 @@ describe('threads that last used a removed account',()=>{
     expect(target.data.get(THREADS)).toEqual({entries:[entries[1]]});
     // The list never runs ahead of the registry.
     expect(target.writes.indexOf(THREADS)).toBeGreaterThan(target.writes.indexOf(STATE));
-    expect(await target.sessions.threadAccount(scope('thread-one'))).toBeNull();
+    // The header can still say why the agent forgot this chat, but names no account.
+    expect((await target.sessions.threadAccount(scope('thread-one')))?.view).toEqual({phase:'ended',since:500,account:null,
+      historyLost:{reason:'account-removed',at:500,pending:true}});
     expect((await target.sessions.threadAccount(scope('thread-two')))?.view.account).toMatchObject({label:'Kept card'});
   });
 

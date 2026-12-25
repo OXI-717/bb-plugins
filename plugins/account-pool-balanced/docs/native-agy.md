@@ -126,7 +126,8 @@ bb pool native remove subscription-one --confirmed
 The command removes all executors of the account and every stored setting that
 names it or them: host preferences, role, priority and label, the number of
 sessions, the priority reserve, the exit with its local address, the saved quota
-with its alerts, and the notes that threads last used this account. Lease events
+with its alerts, and the list of threads that last used this account. Each of these
+threads keeps a small record, so that its header can say why the agent no longer remembers the chat. Lease events
 and audit trails stay as history. Other accounts keep their settings and are
 chosen as before; if the removed account had the only stored role or priority,
 one remaining account gets its default written down to keep that choice.
@@ -405,7 +406,8 @@ Pooler reads the quota that the official client reports for each account: a five
 a weekly window. `native.accounts` shows both in the form used for other providers, as
 the share used, the reset, the time of the measurement and whether it is out of date.
 Google measures several groups of models separately. Which model a session will use is
-not known when it starts, so each window shows the group closest to its limit.
+not known when it starts, so each window shows the group closest to its limit, and
+`groups` lists the use of every group.
 
 An account can have a spending cap, the same `early` and `late` shares as for other
 providers. The allowed share grows from `early` at the start of a window to `late` at
@@ -416,11 +418,11 @@ bb pool account cap <account-id> 0.4 0.8
 bb pool account cap <account-id> off
 ```
 
-There is no cap until the owner sets one, for a reserve account either. The cap applies to both windows
+There is no cap until the owner sets one, not even for a reserve account. The cap applies to both windows
 and to the busiest group of models. It can be changed while sessions run.
 
 `admission` is one answer to the question whether an ordinary session can start now, with
-the time from which it can:
+the time from which it can. `closedBy` names the group of models and the window that hold it back:
 
 | State | New sessions |
 | --- | --- |
@@ -430,16 +432,49 @@ the time from which it can:
 | `slots-full` | There is quota but no free slot. Sessions wait in the queue. |
 | `quota-unknown` | There is no measurement of the last five minutes. Sessions start. |
 
-A new chat goes to an account that is open and has a free slot. If none is, Pooler takes an account
-with unknown quota, then one where the session has to wait, and last the closed one that opens first. Among equal accounts
-the role and the priority of the project decide, then the host preference, then the order in which they were
-added. Only accounts that the project may use on that machine are considered. A chosen
-place is kept for 45 seconds, so that two starts do not both count on the last slot.
+A new chat goes to an account that can start it now: open, with a free slot. Among those,
+the role for the project decides first, then fresh and complete quota, the priority, the
+host preference, and the order in which the accounts were added. Two rules concern accounts without fresh quota:
+
+- An account with unknown quota is not chosen while another one with fresh quota can start the chat.
+- A reserve account does not stand in for a primary one only because the quota of the primary one is
+  unknown. It is used when the primary accounts are closed or have no free slot, and only within its own cap.
+
+If no account can start the chat now, it waits for a slot of an open account. If all are closed, it is
+refused with the time of the one that opens first. Only enabled accounts that the project
+may use on that machine are considered. A chosen place is kept for 45 seconds, so that two
+starts do not both count on the last slot.
+
+### An account that ordinary chats never use
+
+Give it the role `reserve` and a cap of zero:
+
+```sh
+bb pool account cap <account-id> 0 0
+```
+
+Ordinary chats never start there, whatever its quota is and even if every other account is
+closed. They are refused with the time of the account that opens first. Its
+[priority threads](#priority-threads) can use it. Without the cap of zero a reserve
+account takes ordinary chats when the primary ones cannot.
+
+### Chats that have begun
 
 A chat that has begun stays with its account. The official client keeps the
 history of a chat in the private profile of one account, and another account cannot
 read it. If that account is closed, the chat is refused with the reason and the time, and goes on
-there later. Pooler never continues it elsewhere without its history.
+there later. Pooler never moves it on its own.
+
+The owner can move a begun chat to another permitted account (`native.moveThread`, with
+`"historyLoss": "accepted"`). The agent then starts without its memory of the chat; the messages stay
+visible in BB. A running answer is finished on the old account, and the next message goes to the new one. Until
+then the owner can move the chat back and nothing is lost. If the account of a chat has been removed, its next message goes to
+another account. In both cases `historyLost` in the thread header gives the reason and the time.
+
+Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
+stored none, the first launch chooses an account like a new chat.
+
+### Running sessions and refusals
 
 Limits apply only to new processes. A running session is never stopped for quota, so
 an account can pass its cap by what its running sessions still use. A process that
@@ -453,6 +488,7 @@ A refused launch gets one of these answers. The first two carry the time in the
 - `409 native-quota-exhausted`: a window is used up.
 - `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
   longer permitted for the project.
+- `409 native-chat-account-moved`: the owner has moved this chat. The next message goes to its new account.
 
 A waiting session gets the same answer to its next `poll` when the quota ends in the meantime.
 

@@ -1,5 +1,5 @@
 import {CALENDAR_WEEK,windowAllowance,windowOpensAt,type ProgressiveCap,type WorkWeek} from './balancer.js';
-import {nativeQuotaMaxAgeMs,type NativeQuotaView,type NativeQuotaWindows} from './native-quota-wire.js';
+import {nativeQuotaMaxAgeMs,type NativeAccountAdmission,type NativeQuotaView,type NativeQuotaWindows} from './native-quota-wire.js';
 
 type Row=NativeQuotaView['rows'][number];
 const HOUR_MS=3_600_000;
@@ -9,8 +9,12 @@ const EXACT=1e-9;
 
 export interface NativeQuotaVerdict {
   state:'open'|'reserve-only'|'exhausted'|'quota-unknown';
-  /** When ordinary sessions can start again. */
+  /** False with fresh quota for no window: nothing but a cap of zero can be judged then. */
+  known:boolean;
+  /** When ordinary sessions can start again. Null if they can now, and under a cap of zero: never. */
   opensAt:number|null;
+  /** What keeps ordinary sessions out until then. */
+  closedBy:NonNullable<NativeAccountAdmission['closedBy']>|null;
   /** When priority threads can: the cap does not bind them, an exhausted window does. */
   priorityOpensAt:number|null;
   /** Some, but not all model groups are exhausted. The account serves, another one is a better choice. */
@@ -19,7 +23,8 @@ export interface NativeQuotaVerdict {
 }
 
 /** What one stored measurement says about new sessions. The same cap as for other providers,
- * applied to both windows. A window that has been reset since holds nothing back. */
+ * applied to both windows. A window that has been reset since holds nothing back.
+ * A cap of zero keeps ordinary sessions out whatever is known: that is a personal reserve. */
 export function assessNativeQuota(reading:NativeQuotaView|undefined,cap:ProgressiveCap|null,now:number,week:WorkWeek=CALENDAR_WEEK):NativeQuotaVerdict{
   const rows=(reading?.rows??[]).map(row=>{
     const window={utilization:(100-row.remainingPercent)/100+EXACT,resetAt:row.resetAt,lengthMs:LENGTH_MS[row.window]};
@@ -32,15 +37,19 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,cap:Progress
     // The group that closes the window decides what is shown, otherwise the busiest one.
     const [row]=rows.filter(r=>r.window===name).sort((a,b)=>Number(b.resetAt>now)-Number(a.resetAt>now)||
       Number(b.closedUntil!==null)-Number(a.closedUntil!==null)||b.used-a.used);
-    return row?{utilization:row.used,resetAt:row.resetAt,observedAt:reading!.observedAt,stale:!recent||row.resetAt<=now,limit:row.limit}:null;
+    return row?{utilization:row.used,resetAt:row.resetAt,observedAt:reading!.observedAt,stale:!recent||row.resetAt<=now,limit:row.limit,group:row.group,
+      groups:rows.filter(r=>r.window===name).map(r=>({group:r.group,utilization:r.used,resetAt:r.resetAt,closed:recent&&(r.spent||r.closedUntil!==null)}))}:null;
   };
   const windows={fiveHour:shown('fiveHour'),weekly:shown('weekly')};
   const known=recent&&rows.some(row=>row.resetAt>now);
-  if(!known)return {state:'quota-unknown',opensAt:null,priorityOpensAt:null,partly:false,windows};
+  const never=cap?.late===0;
+  if(!known)return {state:never?'reserve-only':'quota-unknown',known,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows};
   // Which model a session will use is not known here, so only an account without any usable group is exhausted.
   const groups=[...new Set(rows.map(row=>row.group))].map(group=>Math.max(0,...rows.filter(row=>row.group===group&&row.spent).map(row=>row.resetAt)));
   const spentUntil=Math.min(...groups),capUntil=Math.max(0,...rows.map(row=>row.closedUntil??0));
   const opensAt=Math.max(spentUntil,capUntil)||null;
-  return {state:spentUntil?'exhausted':capUntil?'reserve-only':'open',opensAt,priorityOpensAt:spentUntil||null,
+  const last=rows.find(row=>opensAt!==null&&(row.closedUntil===opensAt||(row.spent&&row.resetAt===opensAt)));
+  return {state:spentUntil?'exhausted':capUntil||never?'reserve-only':'open',known,opensAt:never?null:opensAt,
+    closedBy:last&&!never?{group:last.group,window:last.window}:null,priorityOpensAt:spentUntil||null,
     partly:!spentUntil&&groups.some(until=>until>0),windows};
 }

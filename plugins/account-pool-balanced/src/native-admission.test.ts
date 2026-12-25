@@ -93,10 +93,36 @@ describe('several model groups',()=>{
   });
 });
 
+describe('the reason a client can show',()=>{
+  it('names the group and the window that open last, and the use of every group',()=>{
+    const verdict=assessNativeQuota(reading(row('fiveHour',80),row('weekly',10),row('fiveHour',10,undefined,OTHER),row('weekly',75,undefined,OTHER)),flat,NOW);
+    expect(verdict.closedBy).toEqual({group:OTHER,window:'weekly'});
+    expect(verdict.windows.fiveHour).toMatchObject({group:GEMINI,groups:[{group:GEMINI,utilization:.8,closed:true},{group:OTHER,utilization:.1,closed:false}]});
+    expect(verdict.windows.weekly).toMatchObject({group:OTHER,groups:[{group:GEMINI,utilization:.1,closed:false},{group:OTHER,utilization:.75,closed:true}]});
+    const spent=assessNativeQuota(reading(row('fiveHour',100),row('weekly',10)),null,NOW);
+    expect(spent.closedBy).toEqual({group:GEMINI,window:'fiveHour'});
+    expect(assessNativeQuota(reading(row('fiveHour',10),row('weekly',10)),flat,NOW).closedBy).toBeNull();
+  });
+});
+
+describe('a cap of zero: a personal reserve',()=>{
+  const none={early:0,late:0};
+  it('keeps ordinary sessions out for good, with full, unknown, old and reset quota',()=>{
+    const untouched=reading(row('fiveHour',0),row('weekly',0));
+    for(const [stored,now] of [[untouched,NOW],[undefined,NOW],[{...untouched,observedAt:NOW-nativeQuotaMaxAgeMs},NOW],
+      [reading(row('fiveHour',50,NOW+30_000),row('weekly',50,NOW+30_000)),NOW+30_000]] as const)
+      expect(assessNativeQuota(stored,none,now)).toMatchObject({state:'reserve-only',opensAt:null,priorityOpensAt:null});
+  });
+  it('still tells priority threads when an exhausted window opens',()=>{
+    const short=row('fiveHour',100);
+    expect(assessNativeQuota(reading(short,row('weekly',10)),none,NOW)).toMatchObject({state:'exhausted',opensAt:null,priorityOpensAt:short.resetAt});
+  });
+});
+
 describe('quota that is not known',()=>{
   it('says so without a measurement, with an old one and with one from the future',()=>{
     const stored=reading(row('fiveHour',100),row('weekly',100));
-    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',opensAt:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
+    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',known:false,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
     expect(assessNativeQuota({...stored,observedAt:NOW-nativeQuotaMaxAgeMs+1},flat,NOW).state).toBe('exhausted');
     for(const observedAt of [NOW-nativeQuotaMaxAgeMs,NOW+1]){
       const old=assessNativeQuota({...stored,observedAt},flat,NOW);

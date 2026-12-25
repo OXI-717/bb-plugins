@@ -52,6 +52,9 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
     get sessions(){return sessions;},now:()=>now,at:(value:number)=>{now=value;},
     restart:async()=>{await sessions.close();sessions=await start();},
     use:(name:string,short:number,week?:number)=>{readings.set(`account-${name}`,quota(now,short,week));},
+    role:(name:string,role:'primary'|'reserve',priority=0)=>update(name,{role,priority}),
+    move:(threadId:string,name:string,seen:string)=>sessions.moveThread({hostId:'host-one',projectId:'project-one',threadId},`account-${name}`,`account-${seen}`),
+    choices:(threadId:string)=>sessions.threadChoices({hostId:'host-one',projectId:'project-one',threadId}),
     cap:(name:string,cap:object|null=flat)=>update(name,{cap}),
     account:async(name:string)=>nativeAccountsSchema.parse(await sessions.accounts()).accounts.find(a=>a.accountId===`account-${name}`)!,
     choice:(threadId:string,projectId?:string)=>sessions.executorFor(thread(threadId,projectId)),
@@ -136,7 +139,7 @@ describe('one account',()=>{
   it('starts with an unknown or an old measurement and says so',async()=>{
     const target=await fixture({capacity:3});
     target.readings.delete('account-one');
-    expect((await target.account('one')).admission).toEqual({state:'quota-unknown',opensAt:null});
+    expect((await target.account('one')).admission).toEqual({state:'quota-unknown',opensAt:null,closedBy:null});
     const {leaseId}=await target.launch('thread-1');
     await target.release('thread-1',leaseId!);
     target.use('one',100);
@@ -198,7 +201,7 @@ describe('choice between accounts',()=>{
   it('prefers a free slot to a queue',async()=>{
     const target=await fixture({names:['one','two']});
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
-    expect((await target.account('one')).admission).toEqual({state:'slots-full',opensAt:null});
+    expect((await target.account('one')).admission).toEqual({state:'slots-full',opensAt:null,closedBy:null});
     expect(await target.launch('thread-2')).toMatchObject({executorId:'executor-two',state:'active'});
   });
 
@@ -222,6 +225,152 @@ describe('choice between accounts',()=>{
     expect(await target.choice('thread-2')).toBe('executor-two');
     target.at(START+45_000);
     expect(await target.choice('thread-3')).toBe('executor-one');
+  });
+});
+
+describe('a personal reserve',()=>{
+  const roles=async(capacity=1)=>{
+    const target=await fixture({names:['reserve','main'],capacity});
+    await target.role('main','primary');await target.role('reserve','reserve');
+    return target;
+  };
+
+  it('stays untouched while it is closed to ordinary chats: they are refused with the time of the main account',async()=>{
+    const target=await roles();
+    await target.cap('reserve',{early:0,late:0});
+    target.use('reserve',0,0);
+    for(const used of [100,80]){
+      await target.cap('main');
+      target.use('main',used);
+      const error=used===100?'native-quota-exhausted':'native-quota-reserved';
+      expect(await target.launch(`thread-${used}`)).toMatchObject({executorId:'executor-main',status:409,error,opensAt:new Date(START+2*HOUR).toISOString()});
+      expect(await target.header(`thread-${used}`)).toMatchObject({refused:{opensAt:START+2*HOUR}});
+    }
+    // Nor with a direct request, with unknown quota, or because the main account is full.
+    expect(await target.acquire('thread-3','reserve')).toMatchObject({error:'native-quota-reserved',opensAt:null});
+    target.readings.clear();
+    expect(await target.acquire('thread-3','reserve')).toMatchObject({error:'native-quota-reserved'});
+    expect(await target.launch('thread-4')).toMatchObject({executorId:'executor-main',state:'active'});
+    expect(await target.launch('thread-5')).toMatchObject({executorId:'executor-main',state:'queued'});
+    expect(await target.account('reserve')).toMatchObject({role:'reserve',active:0,admission:{state:'reserve-only',opensAt:null}});
+  });
+
+  it('serves its priority threads although it is closed to the others',async()=>{
+    const target=await roles(4);
+    await target.cap('reserve',{early:0,late:0});
+    await target.reserve(1,['thread-priority-1'],'reserve');
+    target.use('main',100);
+    expect(await target.launch('thread-priority-1')).toMatchObject({executorId:'executor-reserve',state:'active'});
+  });
+
+  it('is used within its cap only when the main account cannot work',async()=>{
+    const target=await roles(4);
+    await target.cap('reserve');
+    // Much more left on the reserve, or no fresh quota of the main one: the role still decides.
+    target.use('main',95);target.use('reserve',0,0);
+    expect(await target.choice('thread-1')).toBe('executor-main');
+    target.readings.delete('account-main');
+    expect(await target.choice('thread-2')).toBe('executor-main');
+    target.use('main',100);
+    expect(await target.choice('thread-3')).toBe('executor-reserve');
+    target.use('reserve',60);
+    expect(await target.launch('thread-4')).toMatchObject({status:409});
+  });
+
+  it('is never chosen while it is switched off',async()=>{
+    const target=await roles();
+    await target.sessions.configure(executor('reserve',{enabled:false}));
+    target.use('main',100);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-main',error:'native-quota-exhausted'});
+  });
+
+  it('with unknown quota does not replace a main account that only has no free slot',async()=>{
+    const target=await roles();
+    await target.launch('thread-1');
+    target.readings.delete('account-reserve');
+    expect(await target.launch('thread-2')).toMatchObject({executorId:'executor-main',state:'queued'});
+    target.use('reserve',10);
+    expect(await target.launch('thread-3')).toMatchObject({executorId:'executor-reserve',state:'active'});
+  });
+});
+
+describe('a chat moved by the owner',()=>{
+  const begun=async()=>{
+    const target=await fixture({names:['one','two']});
+    const {leaseId}=await target.launch('thread-1');
+    return {...target,target,leaseId:leaseId!};
+  };
+
+  it('goes on with the chosen account from its next message, says so, and stays there',async()=>{
+    const {target,leaseId}=await begun();
+    expect(await target.choices('thread-1')).toMatchObject({currentAccountId:'account-one',accounts:[{accountId:'account-one'},{accountId:'account-two',role:'primary',admission:{state:'open'}}]});
+    await target.move('thread-1','two','one');
+    // The answer in progress is finished where it is.
+    expect(await target.poll('thread-1',leaseId)).toMatchObject({state:'active'});
+    expect(await target.header('thread-1')).toMatchObject({phase:'active',historyLost:{reason:'moved',at:START,pending:true}});
+    expect(await target.choices('thread-1')).toMatchObject({currentAccountId:'account-two'});
+    await target.restart();
+    expect(await target.choice('thread-1')).toBe('executor-two');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    await target.restart();
+    expect(await target.header('thread-1')).toMatchObject({historyLost:{reason:'moved',at:START,pending:false}});
+    expect(await target.choice('thread-1')).toBe('executor-two');
+  });
+
+  it('starts nothing more on the account it left, waiting sessions included',async()=>{
+    const target=await fixture({names:['one','two']});
+    const first=await target.launch('thread-1');
+    await target.release('thread-1',first.leaseId!);
+    const other=await target.acquire('thread-2'),waiting=await target.launch('thread-1');
+    expect([other.state,waiting.state]).toEqual(['active','queued']);
+    await target.move('thread-1','two','one');
+    expect(await target.poll('thread-1',waiting.leaseId!)).toMatchObject({status:409,error:'native-chat-account-moved'});
+    expect(await target.acquire('thread-1')).toMatchObject({status:409,error:'native-chat-account-moved'});
+    await target.release('thread-1',waiting.leaseId!);
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+  });
+
+  it('keeps its history when the owner moves it back before the next message',async()=>{
+    const {target,leaseId}=await begun();
+    await target.release('thread-1',leaseId);
+    await target.move('thread-1','two','one');
+    await target.move('thread-1','one','two');
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
+    expect((await target.header('thread-1'))?.historyLost).toBeUndefined();
+  });
+
+  it('is refused for a stale view, a closed account and a chat without an account',async()=>{
+    const {target}=await begun();
+    await expect(target.move('thread-1','one','two')).rejects.toThrow('native-chat-account-changed');
+    await expect(target.move('thread-9','two','one')).rejects.toThrow('native-chat-without-account');
+    await target.sessions.configure(executor('two',{enabled:false}));
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-executor-denied');
+    expect((await target.choices('thread-1')).accounts).toHaveLength(1);
+    expect(await target.choice('thread-1')).toBe('executor-one');
+  });
+
+  it('is not reported as moved when that cannot be stored',async()=>{
+    const {target}=await begun();
+    const set=target.kv.set;
+    target.kv.set=async()=>{throw Error('disk full');};
+    await expect(target.move('thread-1','two','one')).rejects.toThrow('native-storage-unavailable');
+    target.kv.set=set;
+    expect(await target.choices('thread-1')).toMatchObject({currentAccountId:'account-one'});
+  });
+});
+
+describe('a chat whose account was removed',()=>{
+  it('goes on with another account, and the header keeps saying why the agent forgot it',async()=>{
+    const target=await fixture({names:['one','two']});
+    const {leaseId}=await target.launch('thread-1');
+    await target.release('thread-1',leaseId!);
+    await target.sessions.configure(executor('one',{enabled:false}));
+    await target.sessions.removeAccount('account-one');
+    expect(await target.header('thread-1')).toMatchObject({phase:'ended',account:null,historyLost:{reason:'account-removed',pending:true}});
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
+    await target.restart();
+    expect(await target.header('thread-1')).toMatchObject({pinned:true,historyLost:{reason:'account-removed',pending:false}});
   });
 });
 
@@ -411,6 +560,24 @@ describe('room for waiting sessions',()=>{
   });
 });
 
+describe('the end of a lease during a check',()=>{
+  it('is a temporary refusal, not an answer about a lease that is gone',async()=>{
+    let now=START,hanging=false;
+    const sessions=new NativeSessions(keyed(),()=>now,async()=>{if(hanging)await new Promise(()=>{});});
+    await sessions.initialize();
+    await sessions.configure(executor('one'));
+    await sessions.setManaged(true);
+    const {leaseId}=await sessions.request(thread('thread-1'),{action:'acquire',executorId:'executor-one',sessionId:randomUUID()});
+    hanging=true;now+=29_800;
+    const started=performance.now();
+    const response=await nativeHttp(new Request('https://pool.example/native/agy',{method:'POST',headers:{authorization:'Bearer fixture-credential'},
+      body:JSON.stringify({action:'poll',leaseId})}),sessions,async()=>thread('thread-1'));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({error:'native-guard-unavailable'});
+    expect(performance.now()-started).toBeLessThan(2_000);
+  });
+});
+
 describe('stored state',()=>{
   it('keeps the caps and the account of each chat across a restart',async()=>{
     const target=await fixture({names:['one','two']});
@@ -418,7 +585,7 @@ describe('stored state',()=>{
     await target.launch('thread-1');
     await target.restart();
     expect((await target.account('one')).cap).toEqual({early:.4,late:.8});
-    expect(target.kv.data.get(HOME+'thread-1')).toEqual({hostId:'host-one',projectId:'project-one',executorId:'executor-one',accountId:'account-one'});
+    expect(target.kv.data.get(HOME+'thread-1')).toEqual({hostId:'host-one',projectId:'project-one',executorId:'executor-one',accountId:'account-one',at:START});
     await target.cap('one',null);
     await target.restart();
     expect((await target.account('one')).cap).toBeNull();

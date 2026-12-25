@@ -5,6 +5,7 @@ import { CodexResetMonitor } from "./codex-reset-monitor.js";
 import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {startCatalogTiming} from './catalog-timing.js';
+import type {NativeMoveThreadInput} from './native-accounts.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {admittedByRules,projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
@@ -856,13 +857,29 @@ export function createAccountPoolPlugin(
             selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || pinned===a.id};
         })};
     };
-    const unavailable=():ThreadAccountChoices=>({
+    const unavailable=():Extract<ThreadAccountChoices,{available:false}>=>({
       available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],
     });
+    const nativeScope=async(threadId:string)=>{
+      const thread=await bb.sdk.threads.get({threadId,include:'environment'});
+      const hostId='environment' in thread?thread.environment?.hostId:undefined;
+      if(thread.providerId!=='acp-agy'||!hostId||!nativeSessions.managed()||await routing.isBypassed(threadId)||
+        !await operations.isRoutingEnabled('agy'))return null;
+      return {hostId,projectId:thread.projectId,threadId};
+    };
     const selection={
+      async move({threadId,accountId,expectedAccountId}:NativeMoveThreadInput){
+        const scope=await nativeScope(threadId);
+        if(!scope)throw Error('Тред не использует аккаунты Antigravity пула');
+        await nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        return nativeSessions.threadChoices(scope);
+      },
       async choices(threadId:string){
         const context=await selectionContext(threadId);
-        if(!context)return unavailable();
+        if(!context){
+          const scope=await nativeScope(threadId);
+          return {...unavailable(),...(scope?{native:await nativeSessions.threadChoices(scope)}:{})};
+        }
         const result=await localChoices(context);
         return (await selectionContext(threadId))?.key===context.key ? result : unavailable();
       },
