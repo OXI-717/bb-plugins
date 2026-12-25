@@ -330,6 +330,32 @@ describe('a chat moved by the owner',()=>{
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
   });
 
+  it('does not start on the account it left when the move comes during the network check',async()=>{
+    let pass=()=>{},waiting=false;
+    const sessions=new NativeSessions(keyed(),()=>START,async()=>{if(waiting)await new Promise<void>(resolve=>{pass=resolve;});});
+    await sessions.initialize();
+    for(const name of ['one','two'])await sessions.configure(executor(name));
+    await sessions.setManaged(true);
+    const who=thread('thread-1'),scope={hostId:'host-one',projectId:'project-one',threadId:'thread-1'};
+    const start=()=>sessions.request(who,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()});
+    const first=await start();
+    await sessions.request(who,{action:'release',leaseId:first.leaseId,stopped:true});
+    // A new session, and one that already waits for its slot.
+    const other=await sessions.request(thread('thread-2'),{action:'acquire',executorId:'executor-one',sessionId:randomUUID()});
+    const queued=await start();
+    expect(queued.state).toBe('queued');
+    await sessions.request(thread('thread-2'),{action:'release',leaseId:other.leaseId,stopped:true});
+    for(const request of [()=>sessions.request(who,{action:'poll',leaseId:queued.leaseId}),start]){
+      waiting=true;
+      const pending=request().then(()=>'started',error=>(error as Error).message);
+      await new Promise(resolve=>setTimeout(resolve,20));
+      await sessions.moveThread(scope,'account-two','account-one');
+      waiting=false;pass();
+      expect(await pending).toBe('native-chat-account-moved');
+      await sessions.moveThread(scope,'account-one','account-two');
+    }
+  });
+
   it('keeps its history when the owner moves it back before the next message',async()=>{
     const {target,leaseId}=await begun();
     await target.release('thread-1',leaseId);

@@ -1575,6 +1575,7 @@ export class NativeSessions {
     if(reservation&&!diagnostic)throw new NativeSessionError(403,'native-diagnostic-only');
     let checkedHost:string|undefined;
     let guardPending:GuardRequiredError|undefined;
+    let startsOn:string|undefined;
     if(input.action!=='release'){
       if(!this.state.managed)throw new NativeSessionError(503,'native-not-managed');
       const previous=input.action==='poll'?this.owned(caller,input.leaseId):undefined;
@@ -1588,6 +1589,7 @@ export class NativeSessions {
           throw new NativeSessionError(403,'native-chat-account-unavailable');
         }
         this.assertNotMoved(home,executor.accountId);
+        startsOn=executor.accountId;
       }
       if(!executor||!this.allowed(executor,caller,input.action==='acquire'?input.kind:previous!.kind))throw new NativeSessionError(403,'native-executor-denied');
       if(taskProcess&&!localTaskProcessScope(caller,executor)&&!(externalTaskScope(caller,executor)&&'unit' in taskProcess))
@@ -1605,7 +1607,9 @@ export class NativeSessions {
     // Asked last, right before the lane: the answer must be as fresh as it can be.
     const idle=input.action==='poll'&&this.yielding.has(input.leaseId)&&await this.turnFinished(this.owned(caller,input.leaseId),budget);
     budget?.check();
-    return this.serial<NativeReply>(()=>{
+    return this.serial<NativeReply>(async()=>{
+    // Once more inside the lane: the owner can move the chat while the checks above wait.
+    if(startsOn!==undefined)this.assertNotMoved(await this.threadHome(caller),startsOn);
     if(input.action==='release'){
       if(!this.state.leases.some(l=>l.id===input.leaseId)){
         // The lease is gone. Its owner, and nobody else, gets the same
