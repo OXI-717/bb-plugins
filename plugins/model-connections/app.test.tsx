@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { classifyConnections } from "./catalog";
 import plugin, { ConnectionsPanel } from "./app";
+import { NARROW_HEADER_PX } from "./narrow-header";
 const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn(), openThreadPanel: vi.fn() }));
 // The real BB client walks the input before sending and refuses anything JSON
 // would drop or change. Without this check a mock accepts { hostId: undefined }.
@@ -374,7 +376,7 @@ describe("repository link", () => {
 
 describe("thread header button", () => {
   const name = "OXI Model Connections";
-  function header(isCompactViewport: boolean) {
+  function header(isCompactViewport: boolean, Wrapper: "header" | "div" = "div") {
     let Header: ComponentType<PluginThreadHeaderActionProps> | undefined;
     const slots = new Proxy({}, {
       get: (_, slot) => (registration: { component: typeof Header }) => {
@@ -383,7 +385,7 @@ describe("thread header button", () => {
     });
     (plugin as unknown as (app: unknown) => void)({ slots });
     if (!Header) throw Error("the header button is not registered");
-    return render(<Header threadId="thread-one" projectId="project" isCompactViewport={isCompactViewport} />);
+    return render(<Wrapper><Header threadId="thread-one" projectId="project" isCompactViewport={isCompactViewport} /></Wrapper>);
   }
 
   it.each([
@@ -397,5 +399,39 @@ describe("thread header button", () => {
     expect(button.querySelector('[data-icon="Layers"]')).not.toBeNull();
     fireEvent.click(button);
     expect(state.openThreadPanel).toHaveBeenCalledExactlyOnceWith({ actionId: "connections", title: name });
+  });
+
+  it("turns the label into an icon by the width of the header and stops watching at the end", () => {
+    // jsdom has no layout. The header gets its width here, as BB sets it from outside.
+    let width = NARROW_HEADER_PX;
+    const observers: Array<{ observed: Element[]; stopped: boolean; notify: () => void }> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      private readonly entry: (typeof observers)[number];
+      constructor(notify: () => void) { observers.push(this.entry = { observed: [], stopped: false, notify }); }
+      observe(target: Element) { this.entry.observed.push(target); }
+      disconnect() { this.entry.stopped = true; }
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.tagName === "HEADER" ? width : 0, 48);
+    });
+    try {
+      const { unmount } = header(false, "header");
+      const button = screen.getByRole("button", { name });
+      const resize = (next: number) => act(() => { width = next; observers.forEach(({ notify }) => notify()); });
+      expect([button.textContent, button.title]).toEqual([name, ""]);
+      // A header hidden for a moment says nothing about the room.
+      resize(0);
+      expect(button.textContent).toBe(name);
+      resize(NARROW_HEADER_PX - 0.5);
+      expect([button.textContent, button.title, button.getAttribute("aria-label")]).toEqual(["", name, name]);
+      resize(NARROW_HEADER_PX);
+      expect([button.textContent, button.title]).toEqual([name, ""]);
+      expect(observers.map(({ observed, stopped }) => [observed.map(target => target.tagName), stopped])).toEqual([[["HEADER"], false]]);
+      unmount();
+      expect(observers[0]!.stopped).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
   });
 });
