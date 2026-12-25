@@ -121,7 +121,7 @@ export function NativeCallersForm({accountId, executorId, access}: {accountId: s
     <div className="space-y-2">
       <Button size="sm" variant="outline" disabled={pending} aria-expanded={open} aria-controls={`pool-native-callers-${executorId}`}
         onClick={() => setOpen(value => !value)}>
-        {open ? 'Скрыть список вызывающих' : 'Кто может запускать'}
+        {open ? 'Скрыть список' : 'Показать список'}
       </Button>
       {open ? (
         <section id={`pool-native-callers-${executorId}`} aria-label={`Кто может запускать: ${executorId}`} className="min-w-0 space-y-3 [overflow-wrap:anywhere] rounded-md border border-border px-3 py-2">

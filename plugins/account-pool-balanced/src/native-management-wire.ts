@@ -161,6 +161,8 @@ export const nativeManagementAuditSchema=z.discriminatedUnion('action',[
   // `threadId` is the BB thread that ran the CLI, if there was one.
   z.object({at:z.number(),action:z.literal('executor-enabled-update'),origin:z.enum(['bb-client','operator-cli']),
     accountId:id,executorId:id,hostId:id,enabled:z.object({from:z.boolean(),to:z.boolean()}).strict(),threadId:id.optional()}).strict(),
+  z.object({at:z.number(),action:z.literal('executor-autopilot-update'),origin:z.enum(['bb-client','operator-cli']),
+    accountId:id,executorId:id,hostId:id,allowed:z.object({from:z.boolean(),to:z.boolean()}).strict(),threadId:id.optional()}).strict(),
 ]);
 export type NativeManagementAudit=z.infer<typeof nativeManagementAuditSchema>;
 export interface NativeManagementActor {origin:'bb-client'|'operator-cli';threadId?:string;}

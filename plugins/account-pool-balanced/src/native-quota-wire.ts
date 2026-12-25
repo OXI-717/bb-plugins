@@ -78,9 +78,10 @@ export type NativeQuotaWindows = z.infer<typeof nativeQuotaWindowsSchema>;
 /** May the account start an ordinary session now? One answer; clients show it and calculate nothing.
  * `reserve-only`: the cap is reached, only its priority threads start. Without a time the cap is zero: always so.
  * `exhausted`: no quota is left for anyone.
+ * `schedule`: outside the hours the owner gave the account; nobody starts until `opensAt`.
  * `slots-full`: quota is there, but no slot is free.
  * `quota-unknown`: sessions start, although no other account with fresh quota was available. */
-export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'quota-unknown', 'slots-full']);
+export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'schedule', 'quota-unknown', 'slots-full']);
 export const nativeAccountAdmissionSchema = z.object({
   state: nativeAdmissionStateSchema,
   /** When ordinary sessions can start again by the clock; null if they can now or if no time is known. */
@@ -93,3 +94,11 @@ export type NativeAccountAdmission = z.infer<typeof nativeAccountAdmissionSchema
 
 /** The spending cap, the same record as for other providers. Null: no cap. */
 export const nativeAccountCapSchema = accountCapSchema;
+
+/** What an Antigravity account cannot have, with one short reason. The official client talks to Google itself. */
+export const NATIVE_UNAVAILABLE_TEXT = {
+  requests: 'Запросы идут из официального клиента Google мимо Pooler, их число неизвестно.',
+  modelRules: 'Модель выбирает официальный клиент Google, Pooler не может её ограничить.',
+  proxy: 'Прокси работает только для аккаунта на машине сервера Pooler.',
+  browser: 'Вход держит официальный клиент Google, отдельного браузера у этого аккаунта нет.',
+} as const;

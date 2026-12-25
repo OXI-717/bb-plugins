@@ -1,8 +1,10 @@
 // Build-time only: validate each wire response before it enters the browser bundle.
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
-import { providerSchema } from "../src/contracts.js";
+import { accountPolicySchema, DEFAULT_ACCOUNT_POOL_CONFIG, providerSchema } from "../src/contracts.js";
+import { CALENDAR_WEEK } from "../src/balancer.js";
+import { nativeSummary } from "../src/native-settings.js";
 import type { NativePriorityThread } from "../src/native-management-wire.js";
-import type { NativeAccounts, NativeThreadChoices } from "../src/native-accounts.js";
+import { nativeAccountSummarySchema, type NativeAccounts, type NativeThreadChoices } from "../src/native-accounts.js";
 import type { NativeAdmissionState } from "../src/native-quota-wire.js";
 import { codexResetSource } from "../src/codex-reset-wire.js";
 
@@ -20,7 +22,8 @@ function httpAccount(index: number, long: boolean) {
     representativeClaim: null, familyWeekly: {fable: null, sonnet: null, opus: null, haiku: null, other: null},
     limitWindows: [], observedAt: now, heldUntil: null, error: null, successfulRequests: 0,
     resetCredits: null, inFlight: 0, capLimit: null, eligible: true, capReached: false,
-    drainOpensAt: null, status: "ready",
+    drainOpensAt: null, status: "ready", concurrencyLimit: 2,
+    weeklySpending: {mode: "pool", ceiling: 0.98, utilization: 0.63, resetAt: now + 24 * hour, nextChangeAt: null},
   };
 }
 
@@ -40,7 +43,23 @@ export function googleQuota(fiveHour: number, weekly: number, more: { limits?: [
     },
   } satisfies Partial<Google>;
 }
+/** The summary of the server itself: a card here shows what the pool would say about these readings. */
+export function googleSummary(account: Google): NonNullable<Google["summary"]> {
+  const ages = account.leases?.map(lease => lease.ageMs) ?? [];
+  return nativeAccountSummarySchema.parse(nativeSummary({
+    row: account, pool: {reserveDrainHours: DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours}, proxy: true, now, week: CALENDAR_WEEK,
+    usage: ages.length ? {at: now - Math.min(...ages), hostId: "host_example1"} : undefined,
+    settings: account.admission?.state === "schedule" ? {policy: accountPolicySchema.parse({enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+      schedule: {timeZone: "UTC", intervals: [{days: [0, 1, 2, 3, 4, 5, 6], start: "15:00", end: "23:00"}]}})} : {},
+  }));
+}
 export function googleAccount(more: Partial<Google> = {}): Google {
+  const account = googleFields(more);
+  // A reply has no empty fields: the fake host refuses `undefined`.
+  if (account.quota === undefined) delete account.quota;
+  return more.summary ? account : {...account, summary: googleSummary(account)};
+}
+function googleFields(more: Partial<Google>): Google {
   return {
     accountId: "example", label: "native@example.com", role: "primary", priority: 0, active: 0, queued: 0, uncertain: 0,
     projects: { onlySelected: false, rules: [] }, projectsRevision: "a".repeat(64), mixedProjects: false,
@@ -59,17 +78,21 @@ export function googleSessions(...minutes: number[]): Partial<Google> {
 /** One account in every state the server can report for new sessions. */
 export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
   "open": {},
-  "reserve-only": { cap: { early: 0.9, late: 1 }, ...googleQuota(0.4, 0.93, { limits: [0.95, 0.91] }),
+  "reserve-only": { cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.4, 0.94, { limits: [0.92, 0.93] }),
     admission: { state: "reserve-only", opensAt: now + 2.5 * hour } },
   "exhausted": { ...googleQuota(1, 0.7), admission: { state: "exhausted", opensAt: now + hour } },
   "quota-unknown": { ...googleQuota(0.21, 0.63, { observedAt: now - 6 * 60_000, stale: true }),
     admission: { state: "quota-unknown", opensAt: null } },
+  "schedule": { admission: { state: "schedule", opensAt: now + 3 * hour } },
   "slots-full": { active: 8, queued: 2, admission: { state: "slots-full", opensAt: null } },
 };
 function nativeAccounts(name: string): Google[] {
   const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
   switch (name) {
-    case "fresh": case "google-exit": return [googleAccount()];
+    case "fresh": return [googleAccount()];
+    // A prepared account that has never signed in.
+    case "google-exit": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
+      executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] })];
     case "stale": return [googleAccount(googleStates["quota-unknown"])];
     case "never": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null },
       quotaStatus: { observedAt: null, stale: false, error: null }, admission: { state: "quota-unknown", opensAt: null } })];
@@ -78,9 +101,14 @@ function nativeAccounts(name: string): Google[] {
       admission: { state: "quota-unknown", opensAt: null } })];
     // Ordinary threads fill their share while five sessions stay free.
     case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
+    // Switched off while chats were open: one of them runs under a launcher that cannot stop on request.
+    case "closed-chats": {
+      const account = googleAccount({ ...googleSessions(5, 40, 180), executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] });
+      return [{ ...account, summary: { ...account.summary!, closedChats: { open: 3, lasting: 1 } } }];
+    }
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "google-card": return [
-      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) }),
+      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
     default: return [];
@@ -144,6 +172,12 @@ export function fixture(name: string) {
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
           ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
+      { ...httpAccount(3, false), email: "cursor@example.com", label: "cursor@example.com", provider: "cursor", kind: "api-key", subscriptionType: null,
+        fiveHourUtilization: null, fiveHourResetAt: null },
+      { ...httpAccount(4, false), email: "devin@example.com", label: "devin@example.com", provider: "devin", kind: "api-key", subscriptionType: null,
+        fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
+        limitWindows: [["primary", 1440, 0.21, 6 * hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
+          ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
     ]
     : name === "exit-fixed" ? [{...httpAccount(0, false), provider: "cursor"}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
@@ -176,17 +210,14 @@ export function fixture(name: string) {
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
       state: "saved", reserve: reserve(6, [...chosen, ...marked]), added: marked, removed: [],
     }),
-    "native.addAccount": rpc["native.addAccount"].output.parse({state: "added", accountId: "example"}),
     "native.egress": rpc["native.egress"].output.parse({supported: true, ref: null, port: null, listening: false, lastConnectedAt: null}),
-    "native.setEgress": rpc["native.setEgress"].output.parse({state: "saved", egress: {
-      supported: true, ref: {id: "example-exit", version: 2}, port: 18460, listening: true, lastConnectedAt: null}}),
     "egress.status": rpc["egress.status"].output.parse(name === "google-exit" ? {schema: 1, bindings: {}, pins: {}, unassigned: {},
       profiles: [1, 2].map(version => ({id: "example-exit", version, label: "Example exit", node: "example-exit", hostIds: ["example-host"],
         transport: "ssh-connect", endpoint: "http://127.0.0.1:19081", dns: "remote", ipv4: true, ipv6: false, failure: "closed",
         expectedExit: ["192.0.2.1"], assurance: "proxy-enforced"})),
       displayNames: {"example-exit:2": `example-exit-${"a".repeat(60)}`}} : {
       schema: 1, profiles: [exit("exit-one", "north"), exit("exit-two", "south")],
-      bindings: Object.fromEntries(accounts.filter(({provider}) => provider !== "cursor").map(({id}) => [id, {id: "exit-one", version: 1}])),
+      bindings: Object.fromEntries([...accounts.flatMap(({id, provider}) => provider === "cursor" ? [] : id), "example"].map(id => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),

@@ -44,7 +44,8 @@ select.pool-settings-control { contain:paint; }
 .pool-settings button[aria-label='Закрыть'] { width:28px; height:28px; padding:0; border:0; background:transparent; }
 .pool-settings footer, .pool-settings .pool-settings-footer { display:flex; flex-wrap:wrap; justify-content:flex-start; gap:8px; }
 .pool-settings button.pool-settings-link { border-color:transparent; background:transparent; padding-inline:4px; color:var(--muted-foreground,#666); }
-.pool-settings button.pool-settings-link:hover { color:var(--foreground,#222); text-decoration:underline; }
+.pool-settings button.pool-settings-link:not(:disabled):hover { color:var(--foreground,#222); text-decoration:underline; }
+.pool-settings button.pool-settings-link:disabled { opacity:.5; }
 .pool-account-card { border:1px solid var(--border,#ddd); border-radius:8px; padding:12px; min-width:0; background:var(--card,var(--background,white)); }
 .pool-account-card details { border-top:1px solid var(--border,#ddd); }
 .pool-account-card summary { cursor:pointer; padding:10px 0; }
