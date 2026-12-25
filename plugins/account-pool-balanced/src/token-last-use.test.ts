@@ -147,7 +147,7 @@ it('stops the plugin only after a last use that was under way is stored', async 
   await createAccountPoolPlugin({fetch: vi.fn(async () => new Response('{}'))})(host.bb);
   const env = await host.harness.behavior.resolveProviderEnv('codex', {hostId: 'host-one', projectId: 'project-a', threadId: 'thread-one'});
   const used = vi.spyOn(HubTokenStore.prototype, 'settled');
-  const token = env.map(entry => entry.value).find(value => /^[A-Za-z0-9_-]{43}$/u.test(value))!;
+  const token = env.flatMap(({value}) => typeof value === 'string' ? value : []).find(value => /^[A-Za-z0-9_-]{43}$/u.test(value))!;
   expect(token).toBeDefined();
   const disk = slowDisk();
   await host.harness.behavior.fetchHttp('POST', '/native/agy', {headers: {authorization: `Bearer ${token}`}, body: '{}'});
