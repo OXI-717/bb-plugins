@@ -1,3 +1,4 @@
+import { copy } from "../copy.js";
 import { z } from "zod";
 import type { createCatalog } from "./catalog.js";
 
@@ -23,7 +24,7 @@ export async function manageBbCatalog(
   if (action === "resume" && current.enabled) throw new Error("Already enabled");
   await command("automation", action, task.id, "--project", task.projectId, ...(action === "delete" ? ["--yes"] : []));
   try { onConfirmed?.(); }
-  catch { throw new Error("Настройка в BB изменена, но запись в журнал не сохранена. Обновите каталог и проверьте историю перед повторным действием."); }
+  catch { throw new Error(copy.ru.server.journalNotSaved); }
   if (action === "delete") catalog.remove(key);
   else catalog.setBbState(key, action === "pause" ? "paused" : "active");
   return { ok: true as const };

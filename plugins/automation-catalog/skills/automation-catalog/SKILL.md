@@ -17,7 +17,7 @@ and at most 64 KiB. Unsupported/dynamic scripts are reported as such.
 The detail panel separates the scheduling host from the target agent host, links
 to the target thread and native BB schedule, and copies a direct catalog link.
 Prompt text is not persisted in shared catalog snapshots. Search uses a 30-second
-in-memory cache; “Обновить BB” invalidates it. Sending a prompt successfully is not
+in-memory cache; “Update BB” (“Обновить BB”) invalidates it. Sending a prompt successfully is not
 proof that the receiving agent completed its work.
 For the complete inventory, use `bb plugin rpc call automation-catalog catalog_list --json`.
 
@@ -40,7 +40,7 @@ Opening a draft never starts a thread or invokes a model. An unavailable or arch
 blocks submission rather than creating an orphan. Existing automation discussions carry
 their catalog task key in the plugin's thread metadata.
 
-For a locally managed BB automation, the history row's “Открыть результат” reads
+For a locally managed BB automation, the history row's “Open the result” (“Открыть результат”) reads
 that exact run from BB on demand (up to the 200 latest retained runs). Only status,
 output availability and native navigation are returned to the panel; raw stdout and
 stderr stay server-side and are not added to catalog snapshots or storage. Agent
@@ -54,7 +54,7 @@ Collectors accept `--host-prefix` for project-qualified display names. Snapshots
 may carry `hostLabel`; raw `host` remains the scheduler identity. Display labels
 appear in cards and host filters and are searchable without rewriting run keys.
 
-The overview’s “Разобрать проблемы” button opens a parent-bound draft for problem diagnosis and cleanup, without starting an agent. It respects search/source/host/project/scope filters across all status sections and pages. The draft includes at most 40 metadata records and asks the agent to re-read the current inventory before changes; an intentional pause alone is not a cleanup reason. Model and project remain editable before submission.
+The overview’s “Review problems” (“Разобрать проблемы”) button opens a parent-bound draft for problem diagnosis and cleanup, without starting an agent. It respects search/source/host/project/scope filters across all status sections and pages. The draft includes at most 40 metadata records and asks the agent to re-read the current inventory before changes; an intentional pause alone is not a cleanup reason. Model and project remain editable before submission.
 
 The triage button and attention section select exactly the same unresolved execution incidents. Unknown state and missing entries have separate sections. Source freshness is displayed separately. Age alone never resolves a failure. Verified one-off systemd executions are retained evidence: they stay in the executions section with their outcome and never join the attention list or the triage draft; only their evidence-queue overflow demands attention.
 

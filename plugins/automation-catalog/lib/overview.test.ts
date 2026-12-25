@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { category, nextStep, resultText } from "./overview";
+import { copy } from "../copy";
+import { category, nextStep as nextStepIn, resultText as resultTextIn } from "./overview";
 import type { CatalogTask } from "../src/catalog-types";
+const nextStep = (task: CatalogTask) => nextStepIn(copy.ru, task);
+const resultText = (summary: string) => resultTextIn(copy.ru, summary);
 const task = { state: "active", history: "available", missing: false, lastRun: null } as CatalogTask;
 describe("operational overview", () => {
   it("keeps current tasks separate from inventory, history and pauses", () => {

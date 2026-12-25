@@ -1,13 +1,14 @@
+import type { Copy } from "../copy";
 import type { CatalogTask } from "../src/catalog-types";
 
 export const unlinkedProject = "__catalog_unlinked_project__";
-export function projectLabel(task: CatalogTask): string {
-  if (!task.projectId) return task.projectName ? `${task.projectName} · без привязки к BB` : "Без привязки к проекту";
-  return task.projectId === "proj_personal" ? "Личные автоматизации (Personal)" : task.projectName || "Название проекта не передано";
+export function projectLabel(t: Copy, task: CatalogTask): string {
+  if (!task.projectId) return task.projectName ? t.project.notInBb(task.projectName) : t.project.none;
+  return task.projectId === "proj_personal" ? t.project.personal : task.projectName || t.project.unnamed;
 }
-export function modelLabel(task: CatalogTask): string {
+export function modelLabel(t: Copy, task: CatalogTask): string {
   const agent = task.agent;
-  if (agent?.modelSource === "existing-thread") return `Модель из треда · в настройках: ${agent.model || "не указана"}`;
-  if (agent || task.executor === "agent") return `Модель: ${agent?.model || "не передана источником"}${agent?.provider ? ` · ${agent.provider}` : ""}`;
-  return "Вызовы моделей не проверены";
+  if (agent?.modelSource === "existing-thread") return t.model.fromThread(agent.model || t.model.unset);
+  if (agent || task.executor === "agent") return `${t.model.label(agent?.model || t.model.notReported)}${agent?.provider ? ` · ${agent.provider}` : ""}`;
+  return t.model.unchecked;
 }

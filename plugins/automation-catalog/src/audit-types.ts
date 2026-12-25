@@ -1,3 +1,4 @@
+import { copy } from "../copy";
 import { z } from "zod";
 
 const text = (max: number) => z.string().trim().max(max);
@@ -18,7 +19,7 @@ export const auditAppendSchema = z.object({
   evidence: z.array(text(1000).min(1)).max(16).default([]),
   authorThreadId: id.nullable().default(null),
 }).strict().refine(value => value.outcome !== "passed" || value.evidence.length > 0, {
-  message: "Для успешной проверки укажите подтверждение результата.", path: ["evidence"],
+  message: copy.ru.server.auditNoEvidence, path: ["evidence"],
 });
 export const auditRecordSchema = z.object({
   id,
