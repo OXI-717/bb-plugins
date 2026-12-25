@@ -1,19 +1,19 @@
 /* BB's neutral light and dark palette for the standalone preview. */
 :root.light {
   color-scheme: light;
-  --canvas: oklch(1 0 0); --ink: oklch(0.3211 0 0); --muted-foreground: oklch(0.44 0 0);
+  --canvas: oklch(1 0 0); --ink: oklch(0.3211 0 0); --timeline-accent: oklch(0.55 0.1 250); --muted-foreground: oklch(0.44 0 0);
   --destructive: oklch(45% 0.19 25.8625); --primary: oklch(27% 0 0);
   --border: color-mix(in oklch, var(--ink) 14%, var(--canvas));
   --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
 }
 :root.dark {
   color-scheme: dark;
-  --canvas: oklch(0.195 0 0); --ink: oklch(0.81 0 0); --muted-foreground: oklch(0.78 0 0);
+  --canvas: oklch(0.195 0 0); --ink: oklch(0.81 0 0); --timeline-accent: oklch(0.72 0.09 250); --muted-foreground: oklch(0.78 0 0);
   --destructive: oklch(56% 0.19 22.1703); --primary: oklch(82% 0 0);
   --border: color-mix(in oklch, var(--ink) 19.4%, var(--canvas));
   --input: color-mix(in oklch, var(--ink) 32.6%, var(--canvas));
 }
-:root { --foreground: var(--ink); --background: var(--canvas); --ring: var(--primary); --radius: 0.5rem; }
+:root { --foreground: var(--ink); --background: var(--canvas); --popover: var(--canvas); --popover-foreground: var(--ink); --state-hover: color-mix(in oklab, var(--ink) 5.9%, transparent); --ring: var(--primary); --radius: 0.5rem; }
 /* Layered, so that the plugin's own utilities win as they do in the host. */
 @layer base {
   *, *::before, *::after { box-sizing: border-box; border: 0 solid var(--border); }

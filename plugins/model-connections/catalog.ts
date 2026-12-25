@@ -1,3 +1,5 @@
+import { copy, type DetailCode } from "./copy";
+
 export interface CatalogProvider {
   id: string;
   name: string;
@@ -14,6 +16,7 @@ export interface Connection extends CatalogProvider {
   selectable: boolean;
   hidden: boolean;
   detail: string;
+  detailCode: DetailCode;
   mark: string | null;
 }
 export const pooledRoutes: Readonly<Record<string, string>> = {
@@ -50,22 +53,22 @@ export function classifyConnections(
       key !== undefined &&
       pool?.routing[key] === true &&
       pool.accounts.some((a) => a.provider === key && a.enabled);
-    let detail = local
-      ? "Нужна проверка подключения"
+    let detailCode: DetailCode = local
+      ? "needsCheck"
       : pool === null
-        ? "Пул недоступен"
+        ? "poolUnavailable"
         : pool.routing[key] !== true
-          ? "Маршрут выключен"
+          ? "routeDisabled"
           : !configured
-            ? "Нет включённых аккаунтов"
-            : "Через пул";
-    if (local && state === "ready") detail = "Локальная авторизация";
-    if (state === "not_installed") detail = "Не установлен";
-    else if (local && state === "unauthenticated") detail = "Требуется вход";
-    else if (local && state === "expired") detail = "Требуется повторный вход";
+            ? "noEnabledAccounts"
+            : "viaPool";
+    if (local && state === "ready") detailCode = "localAuth";
+    if (state === "not_installed") detailCode = "notInstalled";
+    else if (local && state === "unauthenticated") detailCode = "loginRequired";
+    else if (local && state === "expired") detailCode = "reloginRequired";
     else if (local && state === "unsupported_version")
-      detail = "Требуется обновление";
-    if (!p.available) detail = "Подключение недоступно";
+      detailCode = "updateRequired";
+    if (!p.available) detailCode = "connectionUnavailable";
     const marks: Record<string, string> = {
       kimi: "K",
       zai: "GLM",
@@ -81,7 +84,8 @@ export function classifyConnections(
         p.available &&
         state !== "not_installed" &&
         (local ? state === "ready" : !!configured),
-      detail,
+      detail: copy.ru.details[detailCode],
+      detailCode,
       mark:
         !p.logoUrl && p.icon === "Toolbox" && key ? (marks[key] ?? null) : null,
     });
