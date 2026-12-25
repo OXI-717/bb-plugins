@@ -21,7 +21,8 @@ See [updating Pooler](docs/updating.md) without stopping sessions.
 Google accounts for Antigravity use the same rows, quota scales, cards, roles,
 priorities, project rules and spending limits as Claude and Codex accounts. A new
 chat goes to a permitted account that can start it. A chat that has begun stays
-with its account, because the official client keeps the history there.
+with its account, because the official client keeps the history there. The owner can
+move it from the thread header.
 
 Sign-in stays with Google's official client on the machine that runs the account.
 What only these accounts have is under **Дополнительно** in the card: exit, session
@@ -385,8 +386,9 @@ Whether an account can start a session follows from its last measurement and its
 limits, the same as for Claude and Codex: a cap set with `bb pool account cap <account-id> <early> <late>`, a weekly
 rule, personal limits and a schedule. At a limit only
 priority threads start; an exhausted window is closed for everyone. A new chat then goes
-to another permitted account, and a chat that has begun waits for its own one. A reserve account is used when the primary ones cannot work and shortly before its weekly reset, within the common reserve cap of
-15% to 98%. A cap of `0 0` closes it to ordinary chats. See
+to another permitted account, and a chat that has begun waits for its own one until the owner
+moves it. A reserve account is used when the primary ones cannot work and shortly before its weekly reset, within
+the common reserve cap of 15% to 98%. A cap of `0 0` closes it to ordinary chats. See
 [Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 
 The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.

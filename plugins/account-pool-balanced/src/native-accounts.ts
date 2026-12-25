@@ -153,9 +153,15 @@ export const nativeThreadChoicesSchema = z.object({
     /** For the project of this thread. */
     role: nativeAccountRoutingSchema.shape.role,
     admission: nativeAccountAdmissionSchema,
+    /** The chat cannot be moved here now, because of its process on another account.
+     * `launcher`: that process cannot be asked to stop. `unconfirmed`: Pooler does not know yet. */
+    blocked: z.enum(['launcher', 'unconfirmed']).optional(),
+    /** The chat was moved away and has not started elsewhere: its history is here. */
+    keepsHistory: z.literal(true).optional(),
   }).strict()).max(32),
 }).strict();
 export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
+export type NativeMoveBlock = NonNullable<NativeThreadChoices['accounts'][number]['blocked']>;
 /** Only the owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
 export const nativeMoveThreadInputSchema = z.object({
   threadId: z.string().min(1).max(256),

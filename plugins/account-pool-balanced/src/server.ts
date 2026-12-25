@@ -329,13 +329,14 @@ export function createAccountPoolPlugin(
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
-    nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to make room '+JSON.stringify(entry));
+    nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
     nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
       const own=thread.id===threadId&&thread.projectId===projectId&&thread.providerId==='acp-agy'&&
         'environment' in thread&&thread.environment?.hostId===hostId;
-      // Only a settled thread with nothing queued has finished its turn; an error or any other state proves nothing.
-      return {finished:own&&thread.status==='idle'&&thread.queuedMessageCount===0,since:thread.updatedAt};
+      // Only a settled thread with nothing queued has finished its turn. A failed one is told apart; any other state proves nothing.
+      const settled=own&&thread.queuedMessageCount===0;
+      return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',since:thread.updatedAt};
     };
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
@@ -343,6 +344,7 @@ export function createAccountPoolPlugin(
       ('unit' in binding
         ? await browserHost.call('linuxTaskProcessStatus',binding,{hostId,timeoutMs:5000})
         : await browserHost.call('catalogProcessStatus',binding,{hostId,timeoutMs:5000})).stopped;
+    nativeSessions.processStopped=verifyNativeStopped;
     // External launch claims are checked on the executor host from the server
     // record. An older host without this method fails the call and keeps the lease.
     nativeSessions.verifyExternalTask=(hostId,check)=>browserHost.call('externalTaskStatus',check,{hostId,timeoutMs:5000});

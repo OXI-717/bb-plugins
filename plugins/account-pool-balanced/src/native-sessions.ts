@@ -7,7 +7,7 @@ import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIV
 import {GuardRequiredError} from './network-errors.js';
 import type {NativeGuardDenial} from './native-guard.js';
 import {drainsAllProjects,projectRole,projectTier} from './project-policy.js';
-import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount, type NativeThreadChoices, type NativeAccounts, type NativeAccountSummary} from './native-accounts.js';
+import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount, type NativeMoveBlock, type NativeThreadChoices, type NativeAccounts, type NativeAccountSummary} from './native-accounts.js';
 import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
   nativeReleaseUncertainInputSchema,
   type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,type NativeLiveSignal,
@@ -192,7 +192,8 @@ const PLAN_MS=45_000;
 export const NATIVE_IDLE_SEARCH_MS=5_000;
 const IDLE_CHECK_MS=1_500;
 /** What BB says about the turn of one thread. `since` only orders the candidates. */
-export interface NativeTurnState {finished:boolean;since:number}
+/** `failed`: the last turn ended with an error and none is running. */
+export interface NativeTurnState {finished:boolean;failed?:boolean;since:number}
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
 type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never;
@@ -305,8 +306,10 @@ export class NativeSessions {
   private longTerms=new Set<string>();
   /** Chats that asked for a start lately, and the account that has their history. */
   private begunOn=new Map<string,string>();
-  /** Leases whose launcher can stop on `stopIfIdle`, as of its last poll. */
-  private stoppable=new Set<string>();
+  /** Can the launcher of this lease stop on `stopIfIdle`? As of its last poll; absent before the first one. */
+  private stoppable=new Map<string,boolean>();
+  /** Leases on an account that the owner moved their chat away from. */
+  private leaving=new Set<string>();
   /** Idle leases chosen to make room. `asked`: the launcher has been told. */
   private yielding=new Map<string,{asked:boolean}>();
   private idleSearch=new Map<string,number>();
@@ -314,8 +317,10 @@ export class NativeSessions {
   poolHost:string|null=null;
   /** Set by the server. Without it no session is ever asked to make room. */
   turnState:(scope:NativeThreadScope,signal:AbortSignal)=>Promise<NativeTurnState>=async()=>({finished:false,since:0});
-  /** An idle session has been asked to stop for a waiting one. Bounded metadata only. */
-  onIdleStopAsked:(entry:{accountId:string;threadId:string})=>void=()=>{};
+  /** An idle session has been asked to stop, for a waiting one or because its chat was moved. Bounded metadata only. */
+  onIdleStopAsked:(entry:{accountId:string;threadId:string;reason:'waiting'|'moved'})=>void=()=>{};
+  /** Has a process that holds no slot between prompts ended? Set by the server; without an answer it counts as running. */
+  processStopped:(hostId:string,process:NativeTaskProcess)=>Promise<boolean>=async()=>false;
   /** Set before initialize(). Accounts run without a cap until the owner sets it again. */
   onCapsUnreadable:()=>void=()=>{};
   /** Set before initialize(). Accounts run without a personal rule, limits and schedule until the owner sets them again. */
@@ -382,6 +387,9 @@ export class NativeSessions {
       lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:
         this.startedAt+(this.longTerms.has(lease.id)?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS);
       this.interrupted.add(lease.id);
+      const {hostId,projectId,threadId}=lease.caller;
+      if(threadId!==undefined&&projectId!==null&&
+        this.leftBehind(await this.storedHome({hostId,projectId,threadId}).catch(()=>undefined),lease.executor.accountId))this.leaving.add(lease.id);
     }
     this.sweep();
     // A waiting lease that lapsed while the plugin was down is remembered first.
@@ -469,20 +477,43 @@ export class NativeSessions {
   }
   /** What the owner can choose from for one chat. Reads only. */
   async threadChoices(scope:NativeThreadScope):Promise<NativeThreadChoices>{
+    await this.settleResting(scope);
     const home=await this.threadHome(scope);
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
       const permitted=this.state.executors.filter(e=>this.allowed(e,scope));
       return {currentAccountId:home?.accountId??null,accounts:[...new Set(permitted.map(e=>e.accountId))].map(accountId=>{
         const executor=permitted.find(e=>e.accountId===accountId)!,{label,role}=this.routing(executor) as {label?:string;role:'primary'|'reserve'};
-        const name=label??executor.label;
-        return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor,scope.projectId)};
+        const name=label??executor.label,blocked=home&&home.accountId!==accountId?this.moveBlocked(scope,accountId):null;
+        return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor,{projectId:scope.projectId,begun:home!==undefined}),
+          ...(blocked?{blocked}:{}),...(home?.moved?.from.accountId===accountId?{keepsHistory:true as const}:{})};
       })};
     });
   }
+  private threadLeases({hostId,projectId,threadId}:NativeThreadScope){
+    return this.state.leases.filter(({kind,state,caller})=>kind==='task'&&state!=='queued'&&
+      caller.hostId===hostId&&caller.projectId===projectId&&caller.threadId===threadId);
+  }
+  /** Nobody reports the end of a process that holds no slot, so its host is asked. */
+  private async settleResting({hostId,threadId}:NativeThreadScope){
+    const entry=this.resting.get(threadId);
+    if(!entry)return;
+    const host=this.state.executors.find(e=>e.id===entry.executorId)?.hostId??hostId;
+    if(await this.processStopped(host,entry.process).catch(()=>false)&&this.resting.get(threadId)===entry)this.resting.delete(threadId);
+  }
+  /** Why this chat cannot go to that account now. A process that stays open on another account would
+   * answer the next message there, so it must be one that stops when Pooler asks. */
+  private moveBlocked(scope:NativeThreadScope,accountId:string):NativeMoveBlock|null{
+    const now=this.now(),others=this.threadLeases(scope).filter(l=>l.executor.accountId!==accountId);
+    const resting=this.resting.get(scope.threadId);
+    if(others.some(l=>this.stoppable.get(l.id)===false)||
+      (resting&&this.state.executors.find(e=>e.id===resting.executorId)?.accountId!==accountId))return 'launcher';
+    return others.some(l=>this.effectiveState(l,now)!=='active'||!this.stoppable.has(l.id))?'unconfirmed':null;
+  }
   /** Only on the owner's explicit order: the chat goes on with another account and without the
-   * agent's memory of it. A running answer is finished where it is; the next message starts there. */
+   * agent's memory of it. A running answer is finished where it is. Then the process there is asked to stop. */
   async moveThread(scope:NativeThreadScope,accountId:string,expectedAccountId:string){
+    await this.settleResting(scope);
     return this.enqueue(async()=>{
       const home=await this.threadHome(scope);
       if(!home)throw new NativeSessionError(409,'native-chat-without-account');
@@ -491,6 +522,8 @@ export class NativeSessions {
       const permitted=this.state.executors.filter(e=>e.accountId===accountId&&this.allowed(e,scope));
       const executor=permitted.find(e=>e.id===this.pick(permitted,scope.projectId))??permitted[0];
       if(!executor)throw new NativeSessionError(403,'native-executor-denied');
+      const blocked=this.moveBlocked(scope,accountId);
+      if(blocked)throw new NativeSessionError(409,blocked==='launcher'?'native-chat-launcher-outdated':'native-chat-process-unconfirmed');
       const from=home.moved?.from??{accountId:home.accountId,at:home.at,...(home.executorId?{executorId:home.executorId}:{})};
       const {hostId,projectId,threadId}=scope;
       // Back before anything has started elsewhere: the history is still there.
@@ -501,6 +534,8 @@ export class NativeSessions {
       catch{throw new NativeSessionError(503,'native-storage-unavailable');}
       this.unsavedHomes.delete(threadId);
       this.refusals.delete(threadId);
+      for(const lease of this.threadLeases(scope))
+        if(this.leftBehind(next,lease.executor.accountId))this.leaving.add(lease.id);else this.leaving.delete(lease.id);
     });
   }
   /** The owner moved the chat away from this account, whether or not it has started elsewhere since. */
@@ -693,6 +728,7 @@ export class NativeSessions {
     this.liveVerdict.delete(lease.id);
     this.interrupted.delete(lease.id);
     this.stoppable.delete(lease.id);
+    this.leaving.delete(lease.id);
     this.yielding.delete(lease.id);
     if(!lease.externalTaskProcess)return;
     const now=this.now();
@@ -749,7 +785,7 @@ export class NativeSessions {
       this.externalDirty=true;
     }
     for(const leaseId of this.kept.keys())if(!this.state.leases.some(l=>l.id===leaseId))this.kept.delete(leaseId);
-    for(const map of [this.contact,this.liveVerdict,this.yielding,this.stoppable])for(const leaseId of map.keys())if(!this.state.leases.some(l=>l.id===leaseId))map.delete(leaseId);
+    for(const map of [this.contact,this.liveVerdict,this.yielding,this.stoppable,this.leaving])for(const leaseId of map.keys())if(!this.state.leases.some(l=>l.id===leaseId))map.delete(leaseId);
   }
   private draining(accountId:string){
     const drain=this.settings.get(accountId)?.drain;
@@ -896,8 +932,8 @@ export class NativeSessions {
     return active+lane.filter(l=>l.state==='queued').length+planned<capacity;
   }
   /** One answer for an ordinary session, for the owner and the interface. */
-  private accountAdmission(executor:Executor,projectId:string|null=null):NativeAccountAdmission{
-    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId,{projectId,begun:false});
+  private accountAdmission(executor:Executor,chat?:{projectId:string|null;begun:boolean}):NativeAccountAdmission{
+    const {state,opensAt,closedBy}=this.quotaVerdict(executor.accountId,chat);
     if(state==='exhausted'||state==='reserve-only'||state==='schedule')return {state,opensAt,closedBy};
     // An unconfirmed stop holds the whole account and counts as a full one.
     if(!this.hasRoom(executor,{hostId:executor.hostId,projectId:null},false))return {state:'slots-full',opensAt:null,closedBy:null};
@@ -1723,7 +1759,7 @@ export class NativeSessions {
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget);
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
-    if(http?.stopsIfIdle)this.stoppable.add(lease.id);else this.stoppable.delete(lease.id);
+    this.stoppable.set(lease.id,http?.stopsIfIdle===true);
     const active=lease.kind==='task'&&((lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease))&&!diagnosticToken;
     // A check must not outlive the lease it is for: the answer would be about a lease that is gone.
     const deadline=Math.min((http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS),
@@ -1802,7 +1838,8 @@ export class NativeSessions {
     }
     budget?.check();
     // Asked last, right before the lane: the answer must be as fresh as it can be.
-    const idle=input.action==='poll'&&this.yielding.has(input.leaseId)&&await this.turnFinished(this.owned(caller,input.leaseId),budget);
+    const idle=input.action==='poll'&&(this.yielding.has(input.leaseId)||this.leaving.has(input.leaseId))&&
+      await this.turnFinished(this.owned(caller,input.leaseId),budget);
     budget?.check();
     return this.serial<NativeReply>(async()=>{
     // Once more inside the lane: the owner can move the chat while the checks above wait.
@@ -1980,12 +2017,14 @@ export class NativeSessions {
       return active>=capacity;
     }).length;
   }
-  /** Could this session make room at all? Never a priority thread, never work without a BB turn to ask about,
-   * never one whose launcher cannot refuse when a prompt has just arrived. */
-  private canYield(lease:Lease){
-    return lease.kind==='task'&&lease.state==='active'&&lease.deadline>this.now()&&this.stoppable.has(lease.id)&&
-      lease.caller.threadId!==undefined&&lease.caller.projectId!==null&&lease.caller.purpose===undefined&&!this.isPriority(lease);
+  /** Can this session be asked at all? Never without a BB turn to ask about, never one whose launcher
+   * cannot refuse when a prompt has just arrived. */
+  private canStop(lease:Lease){
+    return lease.kind==='task'&&lease.state==='active'&&lease.deadline>this.now()&&this.stoppable.get(lease.id)===true&&
+      lease.caller.threadId!==undefined&&lease.caller.projectId!==null;
   }
+  /** Could it make room for others? Never a priority thread. */
+  private canYield(lease:Lease){return this.canStop(lease)&&lease.caller.purpose===undefined&&!this.isPriority(lease);}
   private async askTurn(lease:Lease,budget?:NativeDeadline):Promise<NativeTurnState>{
     const {hostId,projectId,threadId}=lease.caller;
     const left=budget?Math.min(IDLE_CHECK_MS,budget.deadline-performance.now()-1_000):IDLE_CHECK_MS;
@@ -1999,7 +2038,12 @@ export class NativeSessions {
       new Promise<NativeTurnState>(resolve=>signal.addEventListener('abort',()=>resolve(unknown),{once:true})),
     ]);
   }
-  private async turnFinished(lease:Lease,budget?:NativeDeadline){return (await this.askTurn(lease,budget)).finished;}
+  private async turnFinished(lease:Lease,budget?:NativeDeadline){
+    if(!this.canStop(lease))return false;
+    const {finished,failed}=await this.askTurn(lease,budget);
+    // A chat is often moved because its last turn failed on this account.
+    return finished||(failed===true&&this.leaving.has(lease.id));
+  }
   /** Looks for finished chats while others wait. Only chooses; nothing is stopped or released here. */
   private searchIdle(accountId:string){
     const now=this.now();
@@ -2023,13 +2067,14 @@ export class NativeSessions {
   /** Decided inside the lane, after BB confirmed the finished turn once more. The slot is freed only by the
    * launcher's own report of the stop, so a chat that goes on at this very moment loses nothing. */
   private askToStop(lease:Lease,idle:boolean){
-    const mark=this.yielding.get(lease.id);
-    if(!mark)return false;
+    const mark=this.yielding.get(lease.id),leaving=this.leaving.has(lease.id);
+    if(!mark&&!leaving)return false;
     const others=this.state.leases.filter(l=>l!==lease&&l.executor.accountId===lease.executor.accountId&&this.yielding.get(l.id)?.asked).length;
-    if(!idle||!this.canYield(lease)||this.waitingForRoom(lease.executor.accountId)<=others){this.yielding.delete(lease.id);return false;}
-    if(!mark.asked){
-      mark.asked=true;
-      try{this.onIdleStopAsked({accountId:lease.executor.accountId,threadId:lease.caller.threadId!});}catch{/* Diagnostics cannot alter a lease. */}
+    const wanted=leaving?this.canStop(lease):this.canYield(lease)&&this.waitingForRoom(lease.executor.accountId)>others;
+    if(!idle||!wanted){this.yielding.delete(lease.id);return false;}
+    if(!mark?.asked){
+      this.yielding.set(lease.id,{asked:true});
+      try{this.onIdleStopAsked({accountId:lease.executor.accountId,threadId:lease.caller.threadId!,reason:leaving?'moved':'waiting'});}catch{/* Diagnostics cannot alter a lease. */}
     }
     return true;
   }
