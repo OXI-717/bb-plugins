@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.22
+
+Federation now starts in the browser when the server is slow. The page no longer waits for the first settings answer, which BB cancelled after 10 seconds with "The plugin couldn't start". Remote threads appear as soon as the answer arrives. A settings request without an answer is cancelled after 30 seconds and sent again. Permissions, messages, SSH and the server side are unchanged.
+
 ## 0.2.21
 
 The plugin page has a short overview, its own icon instead of a lightning bolt and the **Experimental** tag. The description names messages from agents, which need a grant. Remote threads and connection states show a globe, BB had no icon with the old name. The plugin ID, settings and behavior are unchanged. The recommended stack moved to the README.
