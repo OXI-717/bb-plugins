@@ -181,12 +181,21 @@ export async function checks(page, {name, expect}, check) {
     await visible(remaining(row));
     await visible(overview.getByText('всё в норме', {exact: true}));
     await page.evaluate(() => window.refreshStatus());
-    await visible(overview.getByRole('alert').filter({hasText: expect}));
-    check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
-      'expected refresh failure not reported');
+    // One failed reading, and then its quick repeat, change nothing on the page.
+    await page.clock.runFor(2_000);
+    check(await page.getByText(expect).count() === 0, 'a short failure is reported');
+    check(await page.getByRole('alert').count() === 0, 'a short failure is shown as an error');
+    await page.clock.runFor(60_000);
+    await visible(page.getByRole('status').filter({hasText: expect}));
+    check(await page.getByText(expect).count() === 1, 'the same line twice');
+    check(await page.getByRole('alert').count() === 0, 'old data is shown as an error');
     check(await remaining(row).isVisible(), 'cached card disappeared');
-    check(!/всё в норме|Готово аккаунтов|В работе сейчас/.test(await overview.innerText()),
-      'cached status presented as current');
+    check(await page.getByRole('button', {name: 'Открыть native@example.com', exact: true}).isVisible(), 'Antigravity accounts disappeared');
+    return;
+  }
+  if (name === 'first-fail') {
+    await visible(page.locator('#pool-provider-agy').getByRole('alert').filter({hasText: expect}));
+    check(await remaining(claude.getByRole('button', {name: 'Открыть claude@example.com', exact: true})).isVisible(), 'other accounts disappeared');
     return;
   }
 

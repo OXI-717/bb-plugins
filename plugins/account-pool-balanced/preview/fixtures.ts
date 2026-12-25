@@ -89,7 +89,7 @@ export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
 function nativeAccounts(name: string): Google[] {
   const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
   switch (name) {
-    case "fresh": return [googleAccount()];
+    case "fresh": case "status-fail": return [googleAccount()];
     // A prepared account that has never signed in.
     case "google-exit": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
       executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] })];
@@ -107,7 +107,7 @@ function nativeAccounts(name: string): Google[] {
       return [{ ...account, summary: { ...account.summary!, closedChats: { open: 3, lasting: 1 } } }];
     }
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
-    case "providers": case "google-card": return [
+    case "providers": case "first-fail": case "google-card": return [
       googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
@@ -167,7 +167,7 @@ export function fixture(name: string) {
     // The pool's own threshold is reached while the provider still has room.
     : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
       teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]
-    : name === "providers" || name === "google-card" || name === "server" ? [
+    : name === "providers" || name === "first-fail" || name === "google-card" || name === "server" ? [
       { ...httpAccount(0, false), email: "claude@example.com" },
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>

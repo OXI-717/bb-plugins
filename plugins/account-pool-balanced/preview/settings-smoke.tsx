@@ -35,14 +35,16 @@ if (scenario.startsWith("__canary_")) {
 } else {
   const app = await loadPluginApp(() => import("../app"));
   const data = __PREVIEW_RESPONSES__[scenario];
-  let reads = 0;
+  let reads = 0, nativeReads = 0;
+  // What the page gets when something between it and BB answers instead of BB.
+  const gateway = (method: string) => Object.assign(new Error(`rpc "${method}" failed (HTTP 502)`), {code: "handler_error", status: 502});
   let subscription = data["status.get"].remoteSubscription;
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
     rpc: {
       "status.get": () => {
-        if (++reads > 1 && scenario === "status-fail") throw new Error("Ошибка обновления статуса");
+        if (++reads > 1 && scenario === "status-fail") throw gateway("status.get");
         return {...data["status.get"], ...(subscription ? {remoteSubscription: subscription} : {})};
       },
       "remoteSubscription.set": () => subscription = data["remoteSubscription.set"],
@@ -51,8 +53,11 @@ if (scenario.startsWith("__canary_")) {
       "config.set": input => ({ ...data["config.get"],
         pinnedFailover: typeof input === "object" && input !== null && "pinnedFailover" in input && input.pinnedFailover === true }),
       // The server reports the reserve in force, so a saved one shows on the next read.
-      "native.accounts": () => reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
-        accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))},
+      "native.accounts": () => {
+        if (scenario === "first-fail" || ++nativeReads > 1 && scenario === "status-fail") throw gateway("native.accounts");
+        return reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
+          accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))};
+      },
       "projects.list": () => data["projects.list"],
       "account.refreshUsage": () => ({account: null}),
       "account.add": () => data["native.accounts"].accounts[0]!.summary,

@@ -1,5 +1,6 @@
 import {AccountDraftForm} from './account-draft-form';
 import {useCompactHeader} from './narrow-header';
+import {StaleAbove, StaleNote, useKeptData, useStaleText} from './kept-data';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {AccountSpecifics, type AccountSpecific} from './account-specifics';
 import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
@@ -1201,21 +1202,20 @@ const pageTopLink = "inline-flex min-h-8 items-center whitespace-nowrap rounded-
 function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
-  const [status, setStatus] = useState<(PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }) | null>(null);
+  const statusRead = useKeptData<PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }>(() => rpc.call("status.get", null));
+  const nativeRead = useKeptData<NativeAccounts>(() => rpc.call("native.accounts", null));
+  const configRead = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { poll: false });
+  const { data: status, refresh } = statusRead, { data: nativeAccounts, refresh: refreshNative } = nativeRead;
+  const { data: config, refresh: refreshConfig, set: applyConfig } = configRead;
+  const [statusError, nativeError, configError] = [statusRead, nativeRead, configRead].map(({ error }) => error === null ? null : errorText(error)) as [string | null, string | null, string | null];
   const remoteCodex = status?.remoteCodex;
   // The server reports a subscription only when there is one. The administrator's pin leaves no place for it.
   const subscription = status === null || remoteCodex ? undefined : status.remoteSubscription ?? NO_SUBSCRIPTION;
-  const [nativeAccounts, setNativeAccounts] = useState<NativeAccounts | null>(null);
-  const [nativeError, setNativeError] = useState<string | null>(null);
   const [leaseCheck, setLeaseCheck] = useState<string | null>(null);
   const [leaseNotice, setLeaseNotice] = useState<string | null>(null);
   const [leaseRelease, setLeaseRelease] = useState<string | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
-  const statusIsCached = status !== null && statusError !== null;
-  const statusRequest = useRef(0);
   const providerSections = useRef(new Map<PoolProvider, HTMLDivElement>());
   const routingSection = useRef<HTMLElement>(null);
-  const [config, setConfig] = useState<AccountPoolConfig | null>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
   const [configErrors, setConfigErrors] = useState<
     Record<ConfigField, string | null>
@@ -1278,21 +1278,7 @@ function AccountPoolSettings() {
   const mounted = useRef(true);
   const threshold = config ?? DEFAULT_ACCOUNT_POOL_CONFIG;
   const drafts = { ...configDrafts(threshold), ...configEdits };
-  const applyConfig = useCallback((next: AccountPoolConfig) => {
-    setConfig(next);
-    setDrainDraft(String(next.reserveDrainHours));
-  }, []);
-  const refresh = useCallback(async () => {
-    const request = ++statusRequest.current;
-    try {
-      const next = await rpc.call("status.get", null);
-      if (!mounted.current || request !== statusRequest.current) return;
-      setStatus(next);
-      setStatusError(null);
-    } catch (loadError) {
-      if (mounted.current && request === statusRequest.current) setStatusError(errorText(loadError));
-    }
-  }, [rpc]);
+  useEffect(() => { if (config !== null) setDrainDraft(String(config.reserveDrainHours)); }, [config]);
   async function checkNativeStopped(leaseId: string) {
     setLeaseCheck(leaseId);
     setLeaseNotice(null);
@@ -1311,52 +1297,16 @@ function AccountPoolSettings() {
       if (mounted.current) setLeaseCheck(null);
     }
   }
-  const nativeRequest = useRef(0);
-  const refreshNative = useCallback(async () => {
-    const request = ++nativeRequest.current;
-    try {
-      const next = await rpc.call("native.accounts", null);
-      if (mounted.current && request === nativeRequest.current) { setNativeAccounts(next); setNativeError(null); }
-    } catch (loadError) {
-      if (mounted.current && request === nativeRequest.current) { setNativeAccounts(null); setNativeError(errorText(loadError)); }
-    }
-  }, [rpc]);
-  useEffect(() => {
-    void refreshNative();
-    const timer = window.setInterval(() => void refreshNative(), 15_000);
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") void refreshNative();
-    };
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [refreshNative]);
   useRealtime(ACCOUNT_POOL_NATIVE_CHANGED, () => { void refreshNative(); });
-  const refreshConfig = useCallback(async () => {
-    try {
-      const next = await rpc.call("config.get", null);
-      if (mounted.current) applyConfig(next);
-    } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
-    }
-  }, [applyConfig, rpc]);
   useEffect(() => {
     mounted.current = true;
-    void refresh();
-    void refreshConfig();
     return () => {
       mounted.current = false;
     };
-  }, [refresh, refreshConfig]);
+  }, []);
   useRealtime(ACCOUNT_POOL_ACCOUNTS_CHANGED, () => {
     void refresh();
   });
-  useEffect(() => {
-    const timer = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
   useRealtime(ACCOUNT_POOL_CONFIG_CHANGED, () => {
     void refreshConfig();
     void refresh();
@@ -1794,7 +1744,7 @@ function AccountPoolSettings() {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
-  const stuck = statusIsCached ? [] : status?.uncertainNativeLeases ?? [];
+  const stuck = status?.uncertainNativeLeases ?? [];
   const ownsLease = (account: PoolAccount, lease: (typeof stuck)[number]) =>
     !!account.native?.executors.some(executor => executor.id === lease.executorId);
   const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
@@ -1839,7 +1789,7 @@ function AccountPoolSettings() {
       <PoolUpdatePanel />
       <PoolOverviewStrip
         overview={{ ...poolOverview, inFlight: (status?.inFlight ?? 0) + accounts.reduce((sum, account) => sum + (account.native ? account.inFlight : 0), 0) }}
-        failure={statusError === null ? undefined : statusIsCached ? "stale" : "failed"}
+        failed={status === null && statusError !== null}
         offline={status?.accepting === false}
         partial={nativeError !== null || nativeAccounts === null}
         weekly={overviewEntries.flatMap(({ title, kpi }) => {
@@ -1880,7 +1830,8 @@ function AccountPoolSettings() {
       </p>
       {browserNotice !== null && dialog === null ? <p role="status" className="text-sm text-muted-foreground">{browserNotice.text}</p> : null}
       {browserError !== null && dialog === null ? <p role="alert" className="text-sm text-destructive-text">{browserError.text}</p> : null}
-      {statusError !== null && <p role="alert" className="text-sm text-destructive-text">{statusError}</p>}
+      {[...new Set([statusError, configError])].map(text => text !== null && <p key={text} role="alert" className="text-sm text-destructive-text">{text}</p>)}
+      <StaleNote since={statusRead.staleSince ?? configRead.staleSince} />
       {error === null ? null : (
         <div
           role="alert"
@@ -1900,7 +1851,7 @@ function AccountPoolSettings() {
           close={() => { setLeaseRelease(null); void refresh(); }}
         />
       )}
-      {emptyPool && !statusIsCached ? (
+      {emptyPool ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
           <h2 className="text-sm font-semibold text-foreground">
             В пуле нет аккаунтов
@@ -1932,6 +1883,7 @@ function AccountPoolSettings() {
         clear={() => rpc.call("remoteSubscription.clear", null)}
         settled={refresh}
       />}
+      <StaleAbove.Provider value={statusRead.staleSince !== null}>
       {PROVIDERS.map((provider) => {
         const remote = provider.id === "codex" ? remoteCodex : null;
         const subscribed = provider.id === "codex" && subscriptionEngaged(subscription) ? subscription : null;
@@ -1998,11 +1950,12 @@ function AccountPoolSettings() {
           >
             {provider.id === "codex" && status !== null && !external && <CodexResetMonitorStatus />}
             {managed && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить аккаунты: {nativeError}</p> : null}
+            {managed && <StaleNote since={nativeRead.staleSince} className="pt-2.5" />}
             {provider.id === "agy" && leaseNotice && <p role="status" className="py-2.5 text-sm">{leaseNotice}</p>}
             {provider.id === "agy" && stuckPlaces(stuck.filter(lease => !providerAccounts.some(account => ownsLease(account, lease))))}
             {remote && <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} />}
             {subscribed && <RemoteSubscriptionSummary state={subscribed} />}
-            {external || (managed && nativeError !== null) ? null : loading ? (
+            {external || (managed && loading && nativeError !== null) ? null : loading ? (
               <p className="py-2.5 text-sm text-muted-foreground">Загрузка…</p>
             ) : providerAccounts.length === 0 ? (
               <p className="py-2.5 text-sm text-subtle-foreground">
@@ -2114,6 +2067,7 @@ function AccountPoolSettings() {
           </div>
         );
       })}
+      </StaleAbove.Provider>
       <section ref={routingSection} tabIndex={-1} aria-label="Маршрутизация"
         className="scroll-mt-4 rounded-lg border border-border px-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <div className="py-2.5 text-sm font-medium text-foreground">
@@ -2444,7 +2398,7 @@ function AccountPoolSettings() {
       <PoolTechnicalDetails>
         Хаб {status?.accepting ? "принимает" : "не принимает"} ·{" "}
         {status?.inFlight ?? 0} в работе · используют {hubHosts}
-        {statusIsCached ? " · устаревшие данные" : null}
+        {statusRead.staleSince !== null ? " · устаревшие данные" : null}
         {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
       </PoolTechnicalDetails>
       <Dialog
@@ -3312,99 +3266,42 @@ export function ThreadAccountIndicator({ threadId, isCompactViewport }: { thread
 function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threadId: string; isCompactViewport: boolean }) {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const [compact, buttonRef] = useCompactHeader(isCompactViewport);
-  const [status, setStatus] = useState<ThreadAccountStatus | null>(null);
-  const [choices,setChoices]=useState<import('./src/rpc.js').ThreadAccountChoices|null>(null);
-  const [selectionError,setSelectionError]=useState<string|null>(null);
+  const [switchError,setSwitchError]=useState<string|null>(null);
   const [switching,setSwitching]=useState(false);
-  const [nativeChoices,setNativeChoices]=useState<NativeThreadChoices|null>(null);
-
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState(false);
+  const [remoteThread, setRemoteThread] = useState<string | null>(null);
+  const unsupported = remoteThread === threadId;
+  const statusRead = useKeptData<ThreadAccountStatus>(() => rpc.call("thread.account", { threadId }).catch(error => {
+    if (typeof error !== "object" || error === null || !("serverCode" in error) || error.serverCode !== "federation_plugin_not_federated") throw error;
+    setRemoteThread(threadId);
+    return { state: "unsupported", account: null, lastUsedAt: null };
+  }), { key: unsupported ? null : threadId });
+  const status = statusRead.data, error = statusRead.error !== null, stale = useStaleText(statusRead.staleSince);
   // The ceilings on the scales come from the pool settings. Without them the dialog shows no scales.
-  const [config, setConfig] = useState<AccountPoolConfig | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    let live = true;
-    rpc.call("config.get", null).then(next => { if (live) setConfig(next); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [open, rpc]);
-  useEffect(() => {
-    let disposed = false;
-    let running = false;
-    setStatus(null);
-    setError(false);
-    const refresh = async () => {
-      if (running) return;
-      running = true;
-      try {
-        const result = await rpc.call("thread.account", { threadId });
-        if (!disposed) { setStatus(result); setError(false); }
-      } catch (error) {
-        if (disposed) return;
-        if (typeof error === "object" && error !== null &&
-            "serverCode" in error && error.serverCode === "federation_plugin_not_federated") {
-          clearInterval(timer);
-          setOpen(false);
-          setStatus({ state: "unsupported", account: null, lastUsedAt: null });
-          return;
-        }
-        setError(true);
-      } finally { running = false; }
-    };
-    const timer = setInterval(() => void refresh(), 15000);
-    void refresh();
-    return () => { disposed = true; clearInterval(timer); };
-  }, [rpc, threadId]);
-  // The route can change while thread.account remains "unobserved". Poll
-  // choices while open, but only invalidate a switch when its context ends.
-  const pickerContext=useRef(0);
-  const completedSwitches=useRef(0);
-  useEffect(()=>{
-    const clearPicker=()=>{
-      pickerContext.current++;
-      setChoices(null);
-      setNativeChoices(null);
-      setSelectionError(null);
-    };
-    if(!open || error || !status || status.state==='bypassed' || status.state==='unsupported'){
-      clearPicker();
-      return;
-    }
-    let disposed=false;
-    const before=completedSwitches.current;
-    rpc.call('thread.accountChoices',{threadId}).then(value=>{
-      if(disposed)return;
-      if(value.available===false){
-        clearPicker();
-        // A read started before a move completed may still name the old account.
-        if(before===completedSwitches.current)setNativeChoices(value.native??null);
-        return;
-      }
-      // A read started before the switch completed may still show the old pin.
-      if(before!==completedSwitches.current)return;
-      setChoices(value);
-      setSelectionError(null);
-    }).catch(()=>{
-      if(disposed || before!==completedSwitches.current)return;
-      setChoices(null);
-      setSelectionError('Не удалось загрузить аккаунты');
-    });
-    return ()=>{disposed=true;};
-  },[open,rpc,threadId,status,error]);
+  const { data: config } = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { key: open ? "open" : null, poll: false });
+  // The route can change while thread.account remains "unobserved", so every reading of the status asks for the choices too.
+  const pickable = open && !error && status !== null && status.state !== "bypassed";
+  const picker = useKeptData<import('./src/rpc.js').ThreadAccountChoices>(
+    () => rpc.call("thread.accountChoices", { threadId }), { key: pickable ? threadId : null, poll: false, again: status });
+  const choices = picker.data?.available === false ? null : picker.data;
+  const nativeChoices = picker.data?.available === false ? picker.data.native ?? null : null;
+  const pickerShown = useRef(false);
+  pickerShown.current = choices !== null;
+  useEffect(() => { if (choices === null) setSwitchError(null); }, [choices]);
+  const selectionError = switchError ?? (picker.error === null ? null : 'Не удалось загрузить аккаунты');
   const switchAccount=async(accountId:string|null)=>{
-    const context=pickerContext.current;
-    setSwitching(true);setSelectionError(null);
+    setSwitching(true);setSwitchError(null);
     try{
       const result=await rpc.call('thread.switchAccount',{threadId,accountId});
-      if(context===pickerContext.current){setChoices(result);setSelectionError(null);}
+      // The choice may be gone by now: the chat left the pool or the dialog was closed.
+      if(pickerShown.current)picker.set(result);
     }catch{
-      if(context===pickerContext.current)setSelectionError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
+      if(pickerShown.current)setSwitchError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
     }finally{
-      if(context===pickerContext.current)completedSwitches.current++;
       setSwitching(false);
     }
   };
-  if (status?.state === "unsupported") return null;
+  if (unsupported) return null;
   const account = status?.account;
   const choice = choices?.accounts.find(item=>item.id===account?.id);
   const availability = choice ? THREAD_ACCOUNT_STATE[choice.state] : account === null || account === undefined ? "" : !account.enabled ? "выключен" : account.eligible ? "доступен" : "сейчас недоступен";
@@ -3429,7 +3326,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
           : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
       }
-      title={details}
+      title={stale ? `${details} ${stale}.` : details}
       aria-label={`Подписка треда: ${label}`}
       onClick={() => setOpen(true)}
     >
@@ -3457,13 +3354,13 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
         <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
+        <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
         {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
         {native && nativeChoices && <NativeThreadMove key={nativeChoices.currentAccountId} threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"}
           move={input=>rpc.call('native.moveThread',input)}
           moved={result=>{
-            completedSwitches.current++;
-            setNativeChoices(result);
-            rpc.call('thread.account',{threadId}).then(setStatus,()=>{/* The next poll reads it. */});
+            picker.set({available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],native:result});
+            void statusRead.refresh();
           }} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
           <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>

@@ -2386,6 +2386,7 @@ describe("thread subscription indicator", () => {
           });
         } },
       });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(ui.queryByRole("button", { name: /Подписка треда/ })).toBeNull();
       expect(ui.rpcCalls).toEqual([{ method: "thread.account", input: { threadId: "thr_remote" } }]);
@@ -2785,7 +2786,7 @@ it("renders the pool KPI overview strip and focuses the provider that needs atte
   expect(document.activeElement).toBe(document.getElementById("pool-provider-claude"));
 });
 
-it("pool overview distinguishes first failure, recovery and stale status without showing cached totals", async () => {
+it("pool overview names a first failure, recovers and does not mind a later one", async () => {
   let failed = true;
   const slot = render([], { "status.get": () => {
     if (failed) throw Error("synthetic outage");
@@ -2797,15 +2798,13 @@ it("pool overview distinguishes first failure, recovery and stale status without
   failed = false;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
   await within(region).findByText("всё в норме");
-  expect(region.textContent).toContain("В работе сейчас17");
   expect(slot.queryByText("synthetic outage")).toBeNull();
+  const before = region.textContent;
+  expect(before).toContain("В работе сейчас17");
   failed = true;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
-  await within(region).findByText("Данные устарели · показан последний снимок в карточках");
-  expect(region.textContent).not.toMatch(/17|загрузка|всё в норме/);
-  failed = false;
-  await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
-  await within(region).findByText("всё в норме");
+  expect(region.textContent).toBe(before);
+  expect(slot.queryByText("synthetic outage")).toBeNull();
 });
 
 it("pool overview ignores a late status success after a newer error", async () => {
