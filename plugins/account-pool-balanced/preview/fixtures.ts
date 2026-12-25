@@ -179,6 +179,7 @@ export function fixture(name: string) {
       { ...httpAccount(3, false), email: "cursor@example.com", label: "cursor@example.com", provider: "cursor", kind: "api-key", subscriptionType: null,
         fiveHourUtilization: null, fiveHourResetAt: null },
     ]
+    : name === "exit-fixed" ? [{...httpAccount(0, false), provider: "cursor"}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
   return {

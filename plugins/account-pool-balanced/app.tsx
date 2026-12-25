@@ -637,9 +637,6 @@ const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
 const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
-/** Why an account has no exit of its own to choose. */
-const exitUnavailable = (account: PoolAccount) => account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler."
-  : ["claude", "codex", "agy"].includes(account.provider) ? undefined : "Выбор выхода для этого провайдера пока не поддержан.";
 const browserUnavailable = (account: PoolAccount) => account.unavailable ? "Недоступно. Вход хранит официальный клиент на машине аккаунта." : undefined;
 
 type AccountAction =
@@ -2941,7 +2938,7 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} unavailable={exitUnavailable(account)} scope={account.native ? "account" : "conversation"} hosts={hosts} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.native ? "account" : "conversation"} hosts={hosts} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
               {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>

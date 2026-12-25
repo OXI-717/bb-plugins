@@ -22,6 +22,7 @@ import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
 import { NativeEgress } from "./native-egress.js";
+import type { NativeSetEgressResult } from "./native-egress-wire.js";
 import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
@@ -58,6 +59,7 @@ import { processOpenResponses } from "./network-flights.js";
 import {
   accountPoolConfigSchema,
   accountPoolConfigSetInputSchema,
+  weeklyRuleSchema,
   weeklyRulesSchema,
   POOL_TOKEN_HEADER,
   type AccountPoolConfigController,
@@ -169,6 +171,10 @@ export function createAccountPoolPlugin(
     const { weeklyRules: _ignored, ...baseSettings } = currentSettings;
     await bb.storage.kv.set("config", baseSettings);
     const rules = weeklyRulesSchema.parse(await bb.storage.kv.get(rulesKey) ?? {});
+    // 0.4.166 refuses to start over a provider it does not know in the record above.
+    const agyRuleKey = "weekly-rule-agy:v1";
+    const agyRule = weeklyRuleSchema.safeParse(await bb.storage.kv.get(agyRuleKey));
+    if (agyRule.success) rules.agy = agyRule.data;
     currentSettings = Object.keys(rules).length ? { ...baseSettings, weeklyRules: rules } : baseSettings;
     let nativePolicyGeneration=0;
     let onAdmissionLimitsChanged = () => {};
@@ -194,7 +200,11 @@ export function createAccountPoolPlugin(
               throw Error("Общее правило изменилось. Обновите настройки и повторите.");
             if (change.rule) updated[change.provider] = change.rule;
             else delete updated[change.provider];
-            await bb.storage.kv.set(rulesKey, updated);
+            if (change.provider === "agy") await bb.storage.kv.set(agyRuleKey, change.rule);
+            else {
+              const { agy: _separate, ...stored } = updated;
+              await bb.storage.kv.set(rulesKey, stored);
+            }
           } else {
             await bb.storage.kv.set("config", next);
           }
@@ -318,6 +328,7 @@ export function createAccountPoolPlugin(
     };
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
+    nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
     nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
     nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
@@ -344,6 +355,15 @@ export function createAccountPoolPlugin(
     // metadata, refusal with its code. No credential or process detail is logged.
     nativeSessions.onManagementAudit=entry=>bb.log.info('Account Pooler native owner action '+JSON.stringify(entry));
     nativeSessions.onManagementAuditUnstored=()=>bb.log.warn('Account Pooler native owner action trail is not stored yet; it is retried with the next write.');
+    const addNativeAccount=async(label:string,extra?:{email:string;priority:number})=>{
+      const hostId=await serverHost.identity();
+      if(!hostId)throw Error('Pool server machine unknown');
+      const project=(await bb.sdk.projects.list({includePersonal:true}))[0];
+      if(!project)throw Error('Create a project in BB first');
+      const result=await nativeSessions.addAccount(label,hostId,project.id,extra);
+      bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-add',...result}));
+      return result;
+    };
     const nativeOwner:NativeOwnerActions={
       leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
       executorCallers:(accountId,executorId)=>nativeSessions.executorCallers(accountId,executorId),
@@ -370,15 +390,7 @@ export function createAccountPoolPlugin(
           action:'priority-reserve-update',accountId:input.accountId,code:result.code}));
         return result;
       },
-      addAccount:async label=>{
-        const hostId=await serverHost.identity();
-        if(!hostId)throw Error('Pool server machine unknown');
-        const project=(await bb.sdk.projects.list({includePersonal:true}))[0];
-        if(!project)throw Error('Create a project in BB first');
-        const result=await nativeSessions.addAccount(label,hostId,project.id);
-        bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-add',...result}));
-        return result;
-      },
+      addAccount:label=>addNativeAccount(label),
       egress:accountId=>nativeEgress.view(accountId),
       setEgress:async input=>{
         const result=await nativeEgress.set(input);
@@ -402,7 +414,10 @@ export function createAccountPoolPlugin(
     const nativeQuota=new NativeQuota(
       ()=>nativeSessions.quotaTargets(),
       (target,signal)=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000,signal}),
-      now,notifyNative,{
+      now,()=>{
+        notifyNative();
+        void nativeSessions.settleDrains().catch(()=>bb.log.warn('Account Pooler could not end the use of a native account until exhaustion; it is retried after the next measurement.'));
+      },{
         storage:{
           load:async()=>{
             const row=readNativeQuota.get();
@@ -443,7 +458,7 @@ export function createAccountPoolPlugin(
       await dropRemovedQuota();
     };
     nativeSessions.setQuotaSource(accountId=>nativeQuota.latest(accountId),at=>({
-      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}));
+      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}),()=>config.get().weeklyRules?.agy);
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
@@ -460,9 +475,13 @@ export function createAccountPoolPlugin(
         if(!candidates.length)return account;
         void nativeQuota.refreshAccount(candidates).catch(()=>{});
         const {quota,status}=nativeQuota.statusAccount(candidates);
+        const {summary}=account;
+        // A failed first reading is told apart from one that has not been tried yet.
+        if(summary&&status.error&&summary.observedAt===null)summary.quotaCollection='error';
         return {...account,...(quota?{quota}:{}),quotaStatus:status};
       })};
     };
+    const nativeSummaries=async()=>(await nativeAccountsWithQuota()).accounts.flatMap(({summary})=>summary?[summary]:[]);
     let nativeReconcileInFlight:Promise<void>|null=null;
     const nativeReconcileTimer=setInterval(()=>{
       if(nativeReconcileInFlight)return;
@@ -517,6 +536,7 @@ export function createAccountPoolPlugin(
       lifetime:hostLifetime.signal,
     });
     void serverHost.warm();
+    void serverHost.identity().then(hostId=>{nativeSessions.poolHost=hostId;},()=>{});
     const routeHistory:RouteHistory={
       decisions:new EgressDecisions(db),
       homes:async()=>{
@@ -559,6 +579,12 @@ export function createAccountPoolPlugin(
     const dropRemovedExits=()=>nativeEgress.dropRemoved().catch(()=>
       bb.log.warn('Account Pooler: the exit of a removed native account could not be cleared; it is retried at the next start.'));
     await dropRemovedExits();
+    const applied=(result:NativeSetEgressResult)=>{if(result.state==='refused')throw Error('native-egress-'+result.code);};
+    egress.native={
+      has:accountId=>nativeSessions.hasAccount(accountId),bindings:()=>nativeEgress.bindings(),
+      bind:async(accountId,ref)=>applied(await nativeEgress.set({accountId,ref})),
+      proxy:async(accountId,url)=>applied(await nativeEgress.setProxy(accountId,current=>egress.privateProxy(url,current))),
+    };
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
     // for one it cannot find, and an archived or idle conversation may still resume.
     bb.events.on('thread.deleted',async({thread})=>{
@@ -1004,6 +1030,32 @@ export function createAccountPoolPlugin(
       }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription),
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
+    operations.native={
+      add:async({label,...extra})=>{
+        const added=await addNativeAccount(label,extra);
+        if(added.state==='refused')throw Error(added.code==='label-exists'?'An account with this name exists already.':'No more Google accounts can be added.');
+        return (await nativeSessions.account(added.accountId))!;
+      },
+      hasAccount:id=>nativeSessions.hasAccount(id),
+      list:nativeSummaries,
+      refreshUsage:async id=>{
+        const candidates=(await nativeQuota.inventory()).filter(({accountId})=>accountId===id);
+        await nativeQuota.refreshAccount(candidates,true);
+        return (await nativeSummaries()).find(account=>account.id===id)??null;
+      },
+      remove:async id=>{await nativeSessions.removeAccount(id);return true;},
+      setEnabled:(id,enabled)=>nativeSessions.setEnabled(id,enabled),
+      setAccountProjects:(id,projects,expected)=>nativeSessions.setAccountProjects(id,projects,expected),
+      setAutopilotAllowed:(id,allowed,expected)=>nativeSessions.setAutopilotAllowed(id,allowed,expected),
+      setPolicy:(id,policy)=>nativeSessions.setPolicy(id,policy),
+      setEmail:(id,email,expected)=>nativeSessions.setEmail(id,email,expected),
+      setWeeklyBudget:input=>nativeSessions.setWeeklyBudget(input),
+      setPriority:(id,priority)=>nativeSessions.setPriority(id,priority),
+      setRole:(id,role)=>nativeSessions.setRole(id,role),
+      setDrainOnce:(id,enabled,allProjects)=>nativeSessions.setDrainOnce(id,enabled,allProjects),
+      setCap:(id,cap)=>nativeSessions.setCap(id,cap),
+      reorder:async ids=>{await nativeSessions.reorder(ids);},
+    };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
     registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress);
     registerUsageSource(bb, hub, false, nativeQuota);

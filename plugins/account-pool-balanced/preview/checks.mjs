@@ -143,6 +143,18 @@ export async function checks(page, {name, expect}, check) {
     await note.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
+  if (name === 'exit-fixed') {
+    const cursor = page.locator('#pool-provider-cursor');
+    await cursor.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const card = cursor.getByRole('region', {name: 'snapshot@example.com'});
+    await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
+    const block = card.getByRole('region', {name: 'Выходной профиль'});
+    await visible(block.getByText('Текущий маршрут Pooler', {exact: true}));
+    check(await block.getByText(expect, {exact: true}).isVisible(), 'no reason for the fixed exit');
+    check(await block.locator('select, input, button').count() === 0, 'a control that never works');
+    await block.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'exit-unavailable') {
     await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
     const card = claude.getByRole('region', {name: 'snapshot@example.com'});

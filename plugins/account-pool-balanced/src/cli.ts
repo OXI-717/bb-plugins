@@ -44,7 +44,7 @@ import type { GrokDeviceLogin } from "./grok-device-login.js";
 import type { ExternalClients } from "./external-clients.js";
 import type {NativeEgress} from './native-egress.js';
 import type {NativeSessions} from './native-sessions.js';
-import {nativeAccountUpdateSchema} from './native-accounts.js';
+import {NATIVE_UNAVAILABLE_TEXT,type NativeAccountSummary} from './native-accounts.js';
 
 interface ParsedFlags {
   booleans: Set<string>;
@@ -63,7 +63,7 @@ const HELP = [
   "  bb pool egress <retire|restore> <profile-id> <version>",
   "  bb pool account add --provider claude --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider codex --import [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]",
+  "  bb pool account add --provider <claude|codex|agy> --draft --email <email> [--label <name>]",
   "  bb pool account add --provider claude --login",
   "  bb pool account add --provider codex --login [--account-id <id>]",
   "  bb pool account add --provider grok --login",
@@ -93,7 +93,7 @@ const HELP = [
   '  bb pool native preflight <target-json>',
   '  bb pool native configure <executor-json>',
   '  bb pool native remove <account-id> --confirmed',
-  '  bb pool native prefer <executor-id>',
+  '  bb pool native prefer <executor-id> (obsolete: use account priority)',
   '  bb pool native mode <managed|off>',
   '  bb pool native reserve <account-id> [JSON|off]',
   '  bb pool native work-gateway <http://127.0.0.1:port|off>',
@@ -193,7 +193,7 @@ function formatFamilyQuota(quota: FamilyQuota | null): string {
   ].join(" ");
 }
 
-function formatAccounts(accounts: readonly AccountSummary[]): string {
+function formatAccounts(accounts: readonly (AccountSummary | NativeAccountSummary)[]): string {
   if (accounts.length === 0) return "No accounts configured.";
   const families = modelFamilySchema.options.filter((family) =>
     accounts.some((account) => account.familyWeekly[family] !== null),
@@ -242,7 +242,7 @@ function formatAccounts(accounts: readonly AccountSummary[]): string {
   ].join("\n");
 }
 
-function formatStatus(status: PoolStatusReport): string {
+function formatStatus(status: Omit<PoolStatusReport, "accounts"> & { accounts: readonly (AccountSummary | NativeAccountSummary)[] }): string {
   return [
     `Route: ${status.route}`,
     `Accepting: ${status.accepting}`,
@@ -305,6 +305,11 @@ function formatConfig(config: AccountPoolConfig): string {
     `reserveDrainHours: ${config.reserveDrainHours}`,
     `restDays: ${config.restDays.length === 0 ? "none" : config.restDays.join(",")}`,
   ].join("\n");
+}
+
+/** An Antigravity account may have no name of its own, so its identifier is shown as well. */
+function accountName({ id, label, provider }: Pick<AccountSummary, "id" | "label" | "provider">): string {
+  return provider === "agy" ? `${label} (${id})` : label;
 }
 
 function formatCap(cap: AccountSummary["cap"]): string {
@@ -646,13 +651,14 @@ export function registerPoolCli(
           if (account === null) throw new Error("Account not found.");
           return {
             exitCode: 0,
-            stdout: `Set ${account.label} priority to ${account.priority}.\n`,
+            stdout: `Set ${accountName(account)} priority to ${account.priority}.\n`,
           };
         }
         if (argv[0] === "account" && argv[1] === "model-rules") {
           if (argv.length < 3 || argv.length > 4) throw new Error(HELP);
           const { id } = accountIdInputSchema.parse({ id: argv[2] });
           if (argv.length === 3) {
+            if (operations.native?.hasAccount(id)) throw new Error(NATIVE_UNAVAILABLE_TEXT.modelRules);
             const account = (await operations.list()).find(item => item.id === id);
             if (account === undefined) throw new Error("Account not found.");
             return { exitCode: 0, stdout: JSON.stringify(account.modelRules ?? []) + "\n" };
@@ -680,7 +686,7 @@ export function registerPoolCli(
           if (account === null) throw new Error("Account not found.");
           return {
             exitCode: 0,
-            stdout: `Set ${account.label} role to ${account.role}.\n`,
+            stdout: `Set ${accountName(account)} role to ${account.role}.\n`,
           };
         }
         if (argv[0] === "account" && argv[1] === "cap") {
@@ -693,21 +699,6 @@ export function registerPoolCli(
           )
             throw new Error(HELP);
           const cap = off ? null : { early: Number(argv[3]), late: Number(argv[4]) };
-          // Accounts of the official Antigravity client live in their own registry, with identifiers of their own.
-          const native = nativeSessions ? await nativeSessions.accounts() : undefined;
-          const own = native?.accounts.find((account) => account.accountId === argv[2]);
-          if (nativeSessions && native && own) {
-            const input = nativeAccountUpdateSchema.parse({
-              accountId: own.accountId,
-              expectedRevision: native.selectionRevision,
-              cap,
-            });
-            await nativeSessions.updateAccount(input);
-            return {
-              exitCode: 0,
-              stdout: `Set ${own.label ?? own.accountId} cap to ${formatCap(cap)}.\n`,
-            };
-          }
           const input = accountCapInputSchema.parse({
             accountId: argv[2],
             cap,
@@ -716,7 +707,7 @@ export function registerPoolCli(
           if (account === null) throw new Error("Account not found.");
           return {
             exitCode: 0,
-            stdout: `Set ${account.label} cap to ${formatCap(account.cap)}.\n`,
+            stdout: `Set ${accountName(account)} cap to ${formatCap(account.cap)}.\n`,
           };
         }
         if (argv[0] === "account" && argv[1] === "reorder") {
@@ -761,8 +752,8 @@ export function registerPoolCli(
             throw new Error(
               "Choose exactly one of --draft, --login, --import, or --api-key-stdin.",
             );
-          if (flags.values.get("provider") === "agy") {
-            throw new Error("Use Antigravity login in the Pooler UI; local login/import and API keys are not supported.");
+          if (flags.values.get("provider") === "agy" && !draft) {
+            throw new Error("An Antigravity account is added with --draft; its sign-in happens in the official client.");
           }
           if (loginRequested) {
             const provider = flags.values.get("provider");
@@ -913,7 +904,7 @@ export function registerPoolCli(
         }
         if (argv[0] === "account" && argv[1] === "list") {
           const flags = parseFlags(argv.slice(2), ["json"], []);
-          const accounts = await operations.list();
+          const accounts = [...await operations.list(), ...await operations.native?.list() ?? []];
           return {
             exitCode: 0,
             stdout: flags.booleans.has("json")
@@ -1062,8 +1053,9 @@ export function registerPoolCli(
               operations.status(),
               operations.routedThreadsWithoutLocalLogin(),
             ]);
-          const status: PoolStatusReport = {
+          const status = {
             ...poolStatus,
+            accounts: [...poolStatus.accounts, ...await operations.native?.list() ?? []],
             routedThreadsWithoutLocalLogin,
           };
           return {

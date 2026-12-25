@@ -130,7 +130,13 @@ export class NativeEgress {
       listening:this.listeners.get(accountId)?.server.listening??false,lastConnectedAt:this.connected.get(accountId)??null};
   }
   set(value:unknown):Promise<NativeSetEgressResult>{
-    const {accountId,ref}=nativeSetEgressInputSchema.parse(value);
+    const {accountId,ref:wanted}=nativeSetEgressInputSchema.parse(value);
+    return this.assign(accountId,async()=>wanted);
+  }
+  /** The profile is made only once the account can take it, so a refusal leaves no credential behind. */
+  setProxy(accountId:string,create:(current:NativeEgressRef|null)=>Promise<NativeEgressRef>){return this.assign(accountId,create,true);}
+  bindings(){return Object.fromEntries(Object.entries(this.state.routes).flatMap(([accountId,{ref}])=>ref?[[accountId,ref]]:[]));}
+  private assign(accountId:string,choose:(current:NativeEgressRef|null)=>Promise<NativeEgressRef|null>,creates=false):Promise<NativeSetEgressResult>{
     return this.serial<NativeSetEgressResult>(async()=>{
       const hostId=await this.deps.hostId();
       // One session never mixes two exits, so none may start between the check and the change.
@@ -138,9 +144,11 @@ export class NativeEgress {
         const account=accounts.find(item=>item.accountId===accountId);
         if(!account)return {state:'refused',code:'account-not-found'};
         if(!hostId||!account.executors.some(e=>e.hostId===hostId))return {state:'refused',code:'unsupported-host'};
-        const current=this.state.routes[accountId];
+        const current=this.state.routes[accountId],busy=account.active+account.queued+account.uncertain>0;
+        if(creates&&busy)return {state:'refused',code:'account-busy'};
+        const ref=await choose(current?.ref??null);
         if(current?.ref?.id===ref?.id&&current?.ref?.version===ref?.version)return {state:'saved',egress:this.describe(accountId,true)};
-        if(account.active+account.queued+account.uncertain>0)return {state:'refused',code:'account-busy'};
+        if(busy)return {state:'refused',code:'account-busy'};
         if(ref&&!this.deps.assignable(ref,hostId))return {state:'refused',code:'profile-unavailable'};
         // An account that left the registry gives its port back.
         const removed=Object.keys(this.state.routes).filter(id=>!accounts.some(item=>item.accountId===id));
