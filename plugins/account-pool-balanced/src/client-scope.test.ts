@@ -2887,13 +2887,30 @@ it.each(['gzip', 'gzip, identity;q=0'])('stops during compression at once: %j ge
 it('serves every reader of one no-store download in a form it accepts', async () => {
   const f = await catalogFixture();
   const hold = pendingCatalog();
-  const joined = vi.spyOn(CodexModels.prototype, 'read');
+  const {read} = CodexModels.prototype;
+  let joined!: () => void;
+  vi.spyOn(CodexModels.prototype, 'read').mockImplementation(function (this: CodexModels, ...args) {
+    const result = read.apply(this, args);
+    joined();
+    return result;
+  });
   f.send.mockImplementationOnce(() => hold.result);
   const offers = ['gzip', 'gzip, identity;q=0', 'br', 'identity;q=0', 'gzip;q=0.5, *;q=0', '', 'gzip, identity;q=0, identity'];
-  const reads = offers.map(offer => negotiated(f, offer ? {'accept-encoding': offer} : {}));
-  await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(offers.length));
-  hold.finish(new Response(largeCatalog, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}));
-  const results = await Promise.all(reads);
+  const reads: ReturnType<typeof negotiated>[] = [];
+  let results: Awaited<ReturnType<typeof negotiated>>[];
+  // The time limits of a read are not the subject here, however slow the compression is.
+  vi.useFakeTimers({toFake: ['performance', 'setTimeout', 'clearTimeout']});
+  try {
+    // One after another. Readers that refuse plain JSON may take every compression place if they
+    // come first, and the others then rightly get plain JSON.
+    for (const offer of offers) {
+      const arrival = new Promise<void>(resolve => { joined = resolve; });
+      reads.push(negotiated(f, offer ? {'accept-encoding': offer} : {}));
+      await arrival;
+    }
+    hold.finish(new Response(largeCatalog, {headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}));
+    results = await Promise.all(reads);
+  } finally { vi.useRealTimers(); }
   expect(results.map(r => [r.status, r.coding])).toEqual([
     [200, 'gzip'], [200, 'gzip'], [200, null], [406, null], [200, 'gzip'], [200, null], [200, 'gzip']]);
   expect(results.filter(r => r.status === 200).every(r => r.text === largeCatalog)).toBe(true);
