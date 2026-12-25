@@ -55,6 +55,7 @@ const HELP = [
   "Usage:",
   "  bb pool egress status --json",
   "  bb pool egress display-name <profile-id> <version> <name>",
+  "  bb pool egress timezone <profile-id> <version> <IANA-timezone|auto>",
   "  bb pool egress configure <profile-json>",
   "  bb pool egress bind <account-id> <profile-id> <version>",
   "  bb pool egress unbind <account-id>",
@@ -433,7 +434,7 @@ export function registerPoolCli(
     summary:
       "Manage Claude, Codex, and Grok accounts and inspect the Account Pooler hub",
     commands: [
-      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore>"},
+      {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore|timezone>"},
       {
         name: "account-add",
         summary:
@@ -570,6 +571,11 @@ export function registerPoolCli(
           if(argv[1]==='display-name'&&argv.length===5){
             await egress.setDisplayName({id:argv[2]!,version:Number(argv[3])},argv[4]!);
             return {exitCode:0,stdout:'Egress profile display name saved.\n'};
+          }
+          if(argv[1]==='timezone'&&argv.length===5){
+            const timezone=argv[4]==='auto'?null:argv[4]!;
+            await egress.setTimezone({id:argv[2]!,version:Number(argv[3])},timezone);
+            return {exitCode:0,stdout:timezone===null?'The browser timezone of this exit is detected again.\n':`Account browsers on this exit use ${timezone}.\n`};
           }
           if((argv[1]==='retire'||argv[1]==='restore')&&argv.length===4){
             const retire=argv[1]==='retire',{retiredDamaged}=egress;
@@ -927,7 +933,8 @@ export function registerPoolCli(
             await browser.open(query,flags.values.get("url"));
             return {exitCode:0,stdout:'Opened account browser on the selected Mac.\n'};
           }
-          const result = await openAccountBrowser({
+          // The router applies the account's exit. Without it the browser would connect directly.
+          const result = browser ? (await browser.open(query, flags.values.get("url"))).local! : await openAccountBrowser({
             accounts: await operations.list(),
             query,
             url: flags.values.get("url"),
