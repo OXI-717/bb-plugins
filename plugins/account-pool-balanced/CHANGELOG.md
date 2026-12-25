@@ -6,6 +6,7 @@
 - The owner journal (`bb pool native status --json`, `managementAudit`) records who switched an Antigravity executor on or off, when and from where. An older version starts this journal from empty after a rollback (#597).
 - The "Только VPN" switch is there for every provider, now also for Kimi, Z.ai, OpenCode Go and Grok. For these four it is off until the operator turns it on, so nothing changes with the update. After a return to an older version they work without the requirement (#596).
 - NeuralDeep accounts are held to the pool's ceilings like the others: the weekly window to the weekly threshold, the account's policy and its progressive limit, the session window to the threshold for other windows. Before, the page showed these ceilings but requests passed them. NeuralDeep reports no reset time, so a reading that cannot be renewed for more than ten minutes no longer holds the account (#595).
+- A caller who leaves while Pooler reads the key of an account is recorded as canceled (`499`), not as a failed credential. The log and the statistics no longer show such cancellations as `credential_failed` and `503`; a key that cannot be read is still reported (#599).
 
 ## 0.4.169
 
