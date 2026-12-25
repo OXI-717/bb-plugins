@@ -4,7 +4,7 @@ import { z } from "zod";
 import { copy } from "../copy";
 import { pullSchema, commentSchema } from "./upstream-schemas";
 export const repoName = z.string().regex(/^[\w.-]+\/[\w.-]+$/);
-export const login = z.string().regex(/^[\w-]+$/);
+export const login = z.string().max(100).regex(/^[\w-]+$/);
 export const repository = z.object({ repo: repoName, account: login });
 export const project = z
   .object({

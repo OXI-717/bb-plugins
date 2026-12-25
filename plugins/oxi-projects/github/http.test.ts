@@ -203,6 +203,16 @@ it('remembers a missing login briefly and a failed start not at all', async () =
   expect(cli).toHaveBeenCalledOnce();
 });
 
+it('keeps a limited number of logins and forgets the oldest', async () => {
+  for (let i = 0; i <= 100; i++) await accountClient(`user-${i}`, run);
+  expect(cli).toHaveBeenCalledTimes(101);
+  await accountClient('user-1', run);
+  await accountClient('user-100', run);
+  expect(cli).toHaveBeenCalledTimes(101);
+  await accountClient('user-0', run);
+  expect(cli).toHaveBeenCalledTimes(102);
+});
+
 it('never repeats a change after 401', async () => {
   const client = await accountClient('first', run, {maxAge: 0});
   cli.mockReset().mockRejectedValue(new GithubCliError('authentication', null));

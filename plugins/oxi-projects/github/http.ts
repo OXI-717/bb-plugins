@@ -11,6 +11,7 @@ export const MAX_BYTES = 64 * 1024 * 1024;
 const LOGIN_MS = 10 * 60_000;
 /** After GitHub rejected a login, or `gh` had none, the account is asked for again no sooner than this. */
 const LOGIN_RETRY_MS = 30_000;
+const MAX_LOGINS = 100;
 
 interface GithubRead {
   url: string;
@@ -185,6 +186,9 @@ export function githubHttpRunner(base: Runner, signal: AbortSignal): Runner {
       // The process is shared by all waiting requests, so one of them must not cancel it.
       const token = base(args, env, timeout, {retryRead: options.retryRead}).then(value => value.trim());
       const next: Login = {token, at, rejectedAt: rejected === undefined ? -Infinity : at};
+      // Account names come from editable settings: forget expired ones, and the oldest above the limit.
+      logins.delete(account);
+      for (const [name, entry] of logins) if (at - entry.at >= LOGIN_MS || logins.size >= MAX_LOGINS) logins.delete(name);
       logins.set(account, next);
       // `gh` answered that there is no login: do not start it again for every repository.
       const absent = () => {next.at = at - LOGIN_MS + LOGIN_RETRY_MS;};
