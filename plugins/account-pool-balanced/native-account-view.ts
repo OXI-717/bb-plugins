@@ -50,9 +50,9 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
 function clock(at: number, now: number) {
   const format = (value: number, options: Intl.DateTimeFormatOptions) =>
     new Intl.DateTimeFormat("ru-RU", { timeZone: TIME_ZONE, ...options }).format(value);
-  const day = { day: "2-digit", month: "2-digit" } as const;
+  const day = { day: "numeric", month: "short" } as const;
   const time = format(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  return format(at, day) === format(now, day) ? time : `${format(at, day)} ${time}`;
+  return format(at, day) === format(now, day) ? time : `${format(at, day)}, ${time}`;
 }
 
 /** What the server decided about new sessions, in one phrase. Nothing is computed here. */
@@ -66,6 +66,11 @@ export function admissionText({ state, opensAt }: NativeAccountAdmission, now = 
     case "slots-full": return `Все места заняты${from ? `, свободно с ${from}` : ""}`;
   }
 }
+/** Which group of models and which window hold new sessions back; null when none does or the server does not say. */
+export function closedByText({ admission }: Pick<NativeAccount, "admission">) {
+  const by = admission?.closedBy;
+  return by ? `Новые сеансы закрыла группа моделей «${by.group}», окно ${by.window === "fiveHour" ? "5 часов" : "7 дней"}.` : null;
+}
 const DOTS: Record<NativeAccountAdmission["state"], string> = {
   "open": "bg-success", "reserve-only": "bg-warning", "exhausted": "bg-destructive", "quota-unknown": "bg-warning", "slots-full": "bg-warning",
 };
@@ -76,13 +81,20 @@ export function nativeStatus(native: NativeAccount) {
 }
 
 const QUOTA_ERROR = {
-  "collection-failed": "не удалось получить свежие квоты",
-  "invalid-report": "получен некорректный замер",
-  "storage-unavailable": "хранилище квот недоступно",
+  "collection-failed": ["машина аккаунта не отдала квоты",
+    "Pooler повторит через несколько минут. Если не поможет, проверьте, что машина включена, и нажмите «Проверить аккаунт» в блоке «Дополнительно»."],
+  "invalid-report": ["машина аккаунта прислала непонятный ответ",
+    "Pooler повторит через несколько минут. Если не поможет, обновите Antigravity на машине аккаунта."],
+  "storage-unavailable": ["Pooler не смог прочитать или сохранить замеры",
+    "Проверьте свободное место на сервере BB и журнал Pooler."],
 } as const;
+/** What to do about a failed reading; null while there is nothing to do. */
+export function readingAdvice({ quotaStatus }: Pick<NativeAccount, "quotaStatus">) {
+  return quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error][1] : null;
+}
 /** When the scales were read. An old reading says so before its time. */
 export function readingText({ quotaWindows, quotaStatus }: Pick<NativeAccount, "quotaWindows" | "quotaStatus">, now = Date.now()) {
-  const problem = quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error] : null;
+  const problem = quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error][0] : null;
   const read = [quotaWindows?.fiveHour, quotaWindows?.weekly].filter(window => window != null);
   if (read.length === 0) return problem ? `Замера нет: ${problem}` : "Ждём первый замер квоты";
   const old = problem !== null || read.some(window => window.stale);
@@ -95,9 +107,33 @@ export function limitsText({ quotaWindows }: Pick<NativeAccount, "quotaWindows">
   return parts.length ? parts.join(", ") : null;
 }
 
+/** Who may use up the account, in words: the settings of the card, not a decision about one session. */
+export function spendersText(native: NativeAccount) {
+  if (!native.executors.some(executor => executor.enabled)) return "никто, аккаунт выключен.";
+  const { projects: { onlySelected, rules }, cap } = native;
+  const role = native.role ?? "primary";
+  const where = onlySelected && rules.length > 0 ? `выбранных проектов (${rules.length})` : "всех проектов";
+  const own = rules.filter(rule => rule.role !== "inherit" && rule.role !== role).length;
+  const closed = cap != null && cap.late === 0;
+  return [
+    closed ? `только приоритетные треды ${where}.`
+      : `обычные чаты ${where}${role === "reserve" ? ", когда основные аккаунты недоступны" : ""}.`,
+    ...(cap && !closed ? ["После предела только приоритетные треды."] : []),
+    ...(own > 0 ? [`Проектов со своей ролью: ${own}.`] : []),
+    native.executors.some(executor => executor.enabled && executor.autopilotAllowed) ? "Автопилот допущен." : "Автопилот не допущен.",
+  ].join(" ");
+}
+
+const running = (native: NativeAccount) => native.leases?.filter(lease => lease.phase === "active" && lease.kind !== "catalog") ?? [];
+/** How long ago the newest open session began. The server does not tell when a request was last sent. */
+export function newestSessionAge(native: NativeAccount) {
+  const ages = running(native).map(lease => lease.ageMs);
+  return ages.length ? Math.min(...ages) : null;
+}
+
 /** Sessions that hold a place. Reading the list of models does not take one. */
 function nativeSessions(native: NativeAccount) {
-  return native.leases?.filter(lease => lease.phase === "active" && lease.kind !== "catalog").length ?? native.active;
+  return native.leases ? running(native).length : native.active;
 }
 
 export type NativePatch = Omit<NativeAccountUpdate, "expectedRevision">;
@@ -109,15 +145,23 @@ export function nativeUpdateError(cause: unknown) {
   return "Не удалось сохранить настройки. Обновите данные и повторите.";
 }
 
+/** The agent never loses its memory of a chat without a word about it. */
+function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>) {
+  const target = to ? `аккаунт «${to}»` : reason === "moved" ? "этот аккаунт" : "другой аккаунт";
+  if (pending) return `${reason === "moved" ? "Чат переносят" : "Аккаунт чата удалён"}: следующее сообщение пойдёт на ${target}, и агент не будет помнить прежнюю переписку.`;
+  return `${reason === "moved" ? "Чат перенесён на другой аккаунт" : "Прежний аккаунт чата удалён"}: агент не помнит переписку до ${clock(at, Date.now())}.`;
+}
+
 /** The account of one thread: its name, the state of the session and why it waits. */
-export function nativeThreadView({ phase, waitReason, since, account, refused, pinned }: NativeThreadAccount) {
+export function nativeThreadView({ phase, waitReason, since, account, refused, pinned, historyLost }: NativeThreadAccount) {
   const name = account ? account.label ?? NATIVE_NAME
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : "Удалённый аккаунт";
   const at = new Date(since).toLocaleString("ru-RU");
   const view = (state: string, details: string) => ({
     name, state, account,
-    details: pinned && !refused ? `${details} Чат продолжается на этом аккаунте: здесь его история.` : details,
+    details: historyLost ? `${details} ${lostText(historyLost)}`
+      : pinned && !refused ? `${details} Чат продолжается на этом аккаунте: здесь его история.` : details,
     admission: account?.admission ? admissionText(account.admission) : null,
     summary: account && nativeSummary({
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,

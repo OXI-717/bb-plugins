@@ -230,34 +230,21 @@ export function summarizePoolOverview(
   };
 }
 
-const labels = {
-  ru: {
-    title: "Обзор пула", ready: "Готово аккаунтов", enabled: "вкл.", providers: "Активных провайдеров",
-    of: "из", configured: "настр.", http: "HTTP-запросы", queue: "в оч.", attention: "Внимание",
-    go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
-    loading: "загрузка", failed: "Статус пула недоступен",
-    stale: "Данные устарели · показан последний снимок в карточках",
-    offline: "Хаб не принимает запросы", partial: "Неполные данные",
-    nativeError: "Antigravity · данные недоступны", nativeLoading: "Antigravity · загрузка",
-    leases: "Сеансы Antigravity", active: "открыто", queued: "в очереди", uncertain: "зависло",
-    warm: "Открытый сеанс занимает место и между запросами.",
-  },
-  en: {
-    title: "Pool overview", ready: "Ready accounts", enabled: "enabled", providers: "Active providers",
-    of: "of", configured: "configured", http: "HTTP requests", queue: "queued", attention: "Attention",
-    go: "go to provider", healthy: "all clear", inactive: "No active routes",
-    loading: "loading", failed: "Pool status unavailable",
-    stale: "Stale data · account cards show the last snapshot",
-    offline: "Hub is not accepting requests", partial: "Incomplete data",
-    nativeError: "Antigravity · data unavailable", nativeLoading: "Antigravity · loading",
-    leases: "Antigravity sessions", active: "open", queued: "queued", uncertain: "stuck",
-    warm: "An open session keeps its place between requests.",
-  },
+// The page is Russian whatever language BB declares for its document.
+const t = {
+  title: "Обзор пула", ready: "Готово аккаунтов", enabled: "включено", providers: "Провайдеров в работе",
+  of: "из", configured: "подключённых", http: "Запросы сейчас", queue: "в очереди", attention: "Внимание",
+  go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
+  loading: "загрузка", failed: "Статус пула недоступен",
+  stale: "Данные устарели · показан последний снимок в карточках",
+  offline: "Pooler не принимает запросы", partial: "Неполные данные",
+  nativeError: "Antigravity · данные недоступны", nativeLoading: "Antigravity · загрузка",
+  leases: "Сеансы Antigravity", active: "открыто", queued: "в очереди", uncertain: "зависло",
+  warm: "Открытый сеанс занимает место и между запросами.",
 };
 
 export function PoolOverviewStrip({
   overview, weekly, loading, failure, offline, nativeState, onFocusAttention, onFocusNative,
-  locale = "ru",
 }: {
   overview: PoolOverviewKpis;
   weekly?: readonly string[];
@@ -267,9 +254,7 @@ export function PoolOverviewStrip({
   nativeState?: "loading" | "failed";
   onFocusAttention?: (title: string) => void;
   onFocusNative?: () => void;
-  locale?: keyof typeof labels;
 }) {
-  const t = labels[locale];
   const { leases, attentionProviders: attention } = overview;
   const summary = nativeState || offline || leases?.uncertain ? t.partial :
     overview.readyProviders > 0 ? t.healthy : t.inactive;

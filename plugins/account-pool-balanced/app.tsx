@@ -1,7 +1,7 @@
 import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {NativeAccountExtras} from './native-account-settings';
-import {limitsText, nativeStatus, nativeSummary, nativeThreadView, nativeUpdateError, readingText, type NativePatch, type PoolAccount} from './native-account-view';
+import {closedByText, limitsText, nativeStatus, nativeSummary, nativeThreadView, nativeUpdateError, newestSessionAge, readingAdvice, readingText, spendersText, type NativePatch, type PoolAccount} from './native-account-view';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
 import { CodexResetMonitorStatus } from "./codex-reset-monitor-status";
 import {AccountListRow, AccountRowStatus, QuotaEmpty, ResetCreditBadge, SettingsBadge} from './account-list-row';
@@ -287,24 +287,27 @@ function windowShortLabel(
   if (window.windowMinutes % 60 === 0) return `${window.windowMinutes / 60}Ч`;
   return `${window.windowMinutes}М`;
 }
+const russianPlural = new Intl.PluralRules("ru");
+function counted(count: number, one: string, few: string, many: string): string {
+  const rule = russianPlural.select(count);
+  return `${count} ${rule === "one" ? one : rule === "few" ? few : many}`;
+}
 function windowLongLabel(
   window: LimitWindow,
   provider: PoolProvider = "codex",
 ): string {
   if (window.windowMinutes === null) {
     if (provider === "codex")
-      return window.slot === "primary" ? "5 часов" : "Неделя";
+      return window.slot === "primary" ? "5 часов" : "7 дней";
     return window.slot === "primary" ? "Лимит" : "Второй лимит";
   }
-  if (window.windowMinutes === 7 * 24 * 60) return "Неделя";
   if (window.windowMinutes % 1_440 === 0)
-    return `${window.windowMinutes / 1_440} дн`;
-  if (window.windowMinutes % 60 === 0) return `${window.windowMinutes / 60} ч`;
+    return counted(window.windowMinutes / 1_440, "день", "дня", "дней");
+  if (window.windowMinutes % 60 === 0) return counted(window.windowMinutes / 60, "час", "часа", "часов");
   return `${window.windowMinutes} мин`;
 }
-function resetLabel(timestamp: number | null, now = Date.now()): string {
-  if (timestamp === null) return "";
-  const exact = `${new Intl.DateTimeFormat("ru-RU", {
+function exactTime(timestamp: number): string {
+  return `${new Intl.DateTimeFormat("ru-RU", {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -312,6 +315,10 @@ function resetLabel(timestamp: number | null, now = Date.now()): string {
     hourCycle: "h23",
     timeZone: POOL_TIME_ZONE,
   }).format(timestamp)} МСК`;
+}
+function resetLabel(timestamp: number | null, now = Date.now()): string {
+  if (timestamp === null) return "";
+  const exact = exactTime(timestamp);
   const remaining = timestamp - now;
   if (remaining <= 0) return `сброс ${exact} · ждём свежих квот`;
   const minutes = Math.ceil(remaining / 60_000);
@@ -694,6 +701,7 @@ function AccountRow({
     transition,
   } = useSortable({ id: account.id, disabled: pending || reorderDisabled });
   const name = accountFullName(account);
+  const started = account.native ? newestSessionAge(account.native) : null;
   return (
     <div
       ref={setNodeRef}
@@ -746,6 +754,7 @@ function AccountRow({
             )}
             {cap === null ? null : <span>{cap}</span>}
             {account.native && <>
+              {started === null ? null : <span>последний запуск {relative(Date.now() - started)}</span>}
               <span>Сеансы {account.inFlight} из {account.concurrencyLimit}</span>
               {account.queuedRequests > 0 && <span>В очереди: {account.queuedRequests}</span>}
               {account.native.reservedSlots ? <span>Приоритетным тредам: {account.native.reservedSlots}</span> : null}
@@ -1718,8 +1727,13 @@ function AccountPoolSettings() {
     const selected = accounts.find((account) => account.id === id);
     return selected ? accountFullName(selected) : "Не выбран";
   };
+  // Pooler sends no requests for Google accounts: the current one got the newest session.
+  const currentNative = accounts.reduce<{ id: string; age: number } | null>((newest, { id, native }) => {
+    const age = native ? newestSessionAge(native) : null;
+    return age === null || (newest && newest.age <= age) ? newest : { id, age };
+  }, null);
   const currentId = (provider: PoolProvider): string | null =>
-    status?.activeAccounts[provider] ?? null;
+    provider === "agy" && managedAgy ? currentNative?.id ?? null : status?.activeAccounts[provider] ?? null;
   const reserveAccounts = accounts
     // A Google reserve has no opening time: it only follows the primary accounts.
     .filter((account) => account.enabled && account.role === "reserve" && !account.native)
@@ -1781,12 +1795,10 @@ function AccountPoolSettings() {
       save: input => rpc.call("native.updatePriorityReserve", input),
       saved: refreshNative,
     }} />;
-  const english = typeof document !== "undefined" && /^en(?:-|$)/i.test(document.documentElement.lang);
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <PoolUpdatePanel />
       <PoolOverviewStrip
-        locale={english ? "en" : "ru"}
         overview={{ ...poolOverview, inFlight: status?.inFlight ?? poolOverview.inFlight }}
         failure={statusError === null ? undefined : statusIsCached ? "stale" : "failed"}
         offline={status?.accepting === false}
@@ -1796,10 +1808,8 @@ function AccountPoolSettings() {
           if (!kpi.inheritedWeekly) return [];
           const { low, high, nextStep } = kpi.inheritedWeekly;
           const range = low === high ? percent(low) : percent(low) + "–" + percent(high);
-          if (english) return [title + " · shared weekly ceiling " + range +
-            (nextStep === null ? "" : " · next step " + new Date(nextStep).toLocaleString("en", { timeZone: POOL_TIME_ZONE }) + " MSK")];
           return [title + " · общий потолок на неделю " + range +
-            (nextStep === null ? "" : " · ближайшая ступень " + moment(nextStep) + " МСК")];
+            (nextStep === null ? "" : " · ближайшая ступень " + exactTime(nextStep))];
         })}
         loading={status === null}
         onFocusAttention={title => {
@@ -1905,6 +1915,8 @@ function AccountPoolSettings() {
                 serverAccounts.filter((account) => account.id === id),
               )
             : serverAccounts;
+        // Google accounts have limits of their own; the others share the one from the settings.
+        const capacities = new Set(managed ? providerAccounts.map(account => account.concurrencyLimit) : []);
         const now = Date.now();
         const resets = providerAccounts.map(account => resetCreditStatus(account, now));
         return (
@@ -1917,7 +1929,7 @@ function AccountPoolSettings() {
             title={provider.title}
             resetSummary={provider.id === "claude" ? resetCreditSummary(resets) : null}
             description={external ? "Подключение через внешний пул."
-              : `${managed ? "Вход в Google хранится на машине, где работает аккаунт." : provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. ${managed ? "Предел сеансов у каждого аккаунта свой." : `Предел на аккаунт: ${config?.maxConcurrentRequestsPerAccount ?? 2}.`}`}
+              : `${managed ? "Вход в Google хранится на машине, где работает аккаунт." : provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. ${capacities.size > 1 ? "Предел у каждого аккаунта свой." : `Предел на аккаунт: ${[...capacities][0] ?? config?.maxConcurrentRequestsPerAccount ?? 2}.`}`}
             action={
               <div className="flex flex-wrap items-center gap-2">
                 {!external && <Switch
@@ -2384,6 +2396,10 @@ function AccountPoolSettings() {
         {statusIsCached ? " · устаревшие данные" : null}
         {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
       </PoolTechnicalDetails>
+      {accounts.length > 0 && <a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"
+        className="inline-block rounded-sm text-xs text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        ★ Поставить звезду на GitHub
+      </a>}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
@@ -2895,6 +2911,8 @@ function AccountCard({
   const lent = drainsAllProjects(account);
   const projectAccess = lent ? "Временно все проекты" : account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
   const storedError = account.error && accountErrorText(account.error);
+  const advice = account.native && readingAdvice(account.native);
+  const closedBy = account.native && closedByText(account.native);
   // A check that fails for the stored reason would only repeat it.
   const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
   return (
@@ -2908,13 +2926,16 @@ function AccountCard({
       <div className="flex flex-wrap items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
         <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
+        <SettingsBadge>{role}</SettingsBadge>
         {current && <SettingsBadge>Текущий</SettingsBadge>}
         {lent && <SettingsBadge>Временно все проекты</SettingsBadge>}
       </div>
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />
-        {account.native && <p className="text-xs text-muted-foreground">{readingText(account.native)}</p>}
+        {account.native && <p className="text-xs text-muted-foreground">{readingText(account.native)}{advice && `. ${advice}`}</p>}
+        {closedBy && <p className="text-xs text-muted-foreground">{closedBy}</p>}
       </div>
+      {account.native && <p className="text-sm">Кто расходует: {spendersText(account.native)}</p>}
       {account.native ? <section className="pool-settings-section" aria-label="Предел расхода">
         <h4 className="pool-settings-heading">Предел расхода</h4>
         <p className="text-sm">{cap ?? "Выключен"}</p>

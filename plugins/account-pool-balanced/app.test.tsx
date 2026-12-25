@@ -239,7 +239,7 @@ it("connects an external pool from an empty page, next to the ordinary sign-in",
   expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
   expect(block.getByText(/^Проверено .* МСК$/)).toBeTruthy();
   const overview = view.getByRole("region", { name: "Обзор пула" });
-  expect(overview.textContent).toContain("Активных провайдеров1из 1 настр.");
+  expect(overview.textContent).toContain("Провайдеров в работе1из 1 подключённых");
   expect(overview.textContent).toContain("всё в норме");
   fireEvent.click(block.getByRole("button", { name: "Отключить" }));
   expect(disconnect).not.toHaveBeenCalled();
@@ -374,7 +374,8 @@ describe("Account Pool settings", () => {
     const details = hubStatus.closest("details");
     expect(details?.open).toBe(false);
     const content = Array.from(details?.parentElement?.children ?? []).filter((element) => element.tagName !== "STYLE");
-    expect(content.at(-1)).toBe(details);
+    expect(content.at(-2)).toBe(details);
+    expect(content.at(-1)?.textContent).toBe("★ Поставить звезду на GitHub");
     fireEvent.click(slot.getByText("Технические детали"));
     expect(details?.open).toBe(true);
   });
@@ -541,7 +542,7 @@ describe("Account Pool settings", () => {
     expect(within(first).getByText("Сеансы 1 из 1")).toBeTruthy();
     expect(within(second).getByText("Сеансы 0 из 1")).toBeTruthy();
     for (const row of [first, second]) expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
-    expect(providerSection("agy").getByText(/В работе: 1; в очереди: 2\. Предел сеансов у каждого аккаунта свой\./)).toBeTruthy();
+    expect(providerSection("agy").getByText(/В работе: 1; в очереди: 2\. Предел на аккаунт: 1\./)).toBeTruthy();
     expect(slot.queryByText("Текущий")).toBeNull();
     expect(slot.queryByText(/использован/)).toBeNull();
     expect(slot.queryByRole("button", {name:"Открыть oauth@example.com"})).toBeNull();
@@ -586,7 +587,7 @@ describe("Account Pool settings", () => {
       quotaStatus: {observedAt: now, stale: true, error: "collection-failed"},
     } as typeof initial;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    expect(await within(row).findByText(/^Замер устарел · .* · не удалось получить свежие квоты$/)).toBeTruthy();
+    expect(await within(row).findByText(/^Замер устарел · .* · машина аккаунта не отдала квоты$/)).toBeTruthy();
     expect(within(row).getByText("5Ч · устарело")).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
   });
@@ -617,7 +618,7 @@ describe("Account Pool settings", () => {
       active: 0, queued: 0, uncertain: 0,
     }] }) });
     const row = await slot.findByRole("button", { name: "Открыть Example" });
-    expect(row.textContent).toMatch(/Замер устарел · .* · не удалось получить свежие квоты/);
+    expect(row.textContent).toMatch(/Замер устарел · .* · машина аккаунта не отдала квоты/);
     expect(row.textContent).toContain("Осталось 37%");
   });
 
@@ -1164,9 +1165,8 @@ describe("Account Pool settings", () => {
         name: "Открыть карточку: pro@example.com",
       }),
     );
-    expect(await slot.findByText("Неделя")).toBeTruthy();
+    expect(await slot.findByText("7 дней")).toBeTruthy();
     expect(slot.getByText("5 часов")).toBeTruthy();
-    expect(slot.queryByText("7 дней")).toBeNull();
   });
 
   it.each([
@@ -1277,7 +1277,7 @@ describe("Account Pool settings", () => {
     expect(button.textContent).not.toContain("5Ч");
     fireEvent.click(button);
     const card = await slot.findByRole("region", { name: "Email не указан" });
-    for (const text of ["1 дн", "Неделя", "73% · осталось 27%", "100% · осталось 0%"])
+    for (const text of ["1 день", "7 дней", "73% · осталось 27%", "100% · осталось 0%"])
       expect(card.textContent).toContain(text);
     expect(card.textContent).not.toContain("5 часов");
   });
@@ -1780,7 +1780,7 @@ describe("Account Pool settings", () => {
     fireEvent.click(
       await slot.findByRole("button", { name: "Открыть codex@example.com" }),
     );
-    expect(await slot.findByText("Неделя")).toBeTruthy();
+    expect(await slot.findByText("7 дней")).toBeTruthy();
     expect(slot.queryByText("Второй лимит")).toBeNull();
   });
 
@@ -2663,7 +2663,7 @@ it("navigates from the pool overview to Antigravity after a native account load 
     "native.accounts": () => Promise.reject(new Error("registry unavailable")),
   });
   const overview = within(await slot.findByRole("region", { name: "Обзор пула" }));
-  await overview.findByText("из 1 настр.");
+  await overview.findByText("из 1 подключённых");
   const target = document.getElementById("pool-provider-agy")!;
   expect(await within(target).findByRole("alert")).toHaveProperty(
     "textContent", "Не удалось загрузить аккаунты: registry unavailable",
@@ -2693,16 +2693,16 @@ it("renders the pool KPI overview strip and focuses the provider that needs atte
   });
   const slot = render([reserveClaude, erroredCodex]);
   const overview = await slot.findByRole("region", { name: "Обзор пула" });
-  await within(overview).findByText("/ 2 вкл.");
+  await within(overview).findByText("/ 2 включено");
   expect(overview.textContent).toContain("Готово аккаунтов0");
-  expect(overview.textContent).toContain("Активных провайдеров0");
+  expect(overview.textContent).toContain("Провайдеров в работе0");
   expect(within(overview).getByRole("button", { name: /Внимание/ }).textContent).toContain("2Codex, Claude");
   const styles = [...document.querySelectorAll("style")].filter((style) =>
     style.textContent?.includes(".pool-kpi-strip"),
   );
   expect(styles).toHaveLength(1);
-  expect(overview.textContent).toContain("из 2 настр.");
-  expect(overview.textContent).toContain("/ 2 в оч.");
+  expect(overview.textContent).toContain("из 2 подключённых");
+  expect(overview.textContent).toContain("/ 2 в очереди");
   const target = document.getElementById("pool-provider-codex");
   expect(target).not.toBeNull();
   const scrollIntoView = vi.fn();
@@ -2726,7 +2726,7 @@ it("pool overview distinguishes first failure, recovery and stale status without
   failed = false;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
   await within(region).findByText("всё в норме");
-  expect(region.textContent).toContain("HTTP-запросы17");
+  expect(region.textContent).toContain("Запросы сейчас17");
   expect(slot.queryByText("synthetic outage")).toBeNull();
   failed = true;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
@@ -2769,12 +2769,12 @@ it.each(["offline", "blocked"])("pool overview never claims healthy capacity whi
     vpn: { state: "unknown", guardEnabled: true, blockedProviders: reason === "blocked" ? ["claude"] : [] },
   }) });
   const region = await slot.findByRole("region", { name: "Обзор пула" });
-  await within(region).findByText("из 1 настр.");
+  await within(region).findByText("из 1 подключённых");
   expect(region.textContent).toContain("Готово аккаунтов0");
   expect(region.textContent).not.toContain("всё в норме");
 });
 
-it("pool overview marks pending native data and uses the hub request count in English", async () => {
+it("pool overview marks pending native data and stays Russian in an English document", async () => {
   const native = deferred<object>();
   document.documentElement.lang = "en-GB";
   try {
@@ -2782,17 +2782,17 @@ it("pool overview marks pending native data and uses the hub request count in En
       "status.get": () => ({ ...status(), inFlight: 7 }),
       "native.accounts": () => native.promise,
     });
-    const region = await slot.findByRole("region", { name: "Pool overview" });
-    await within(region).findByText("Incomplete data");
-    expect(region.textContent).not.toContain("all clear");
+    const region = await slot.findByRole("region", { name: "Обзор пула" });
+    await within(region).findByText("Неполные данные");
+    expect(region.textContent).not.toContain("всё в норме");
     await act(async () => native.resolve({ managed: true, accounts: [{
       accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
       projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
       active: 3, queued: 4, uncertain: 0,
     }] }));
-    expect(region.textContent).toContain("HTTP requests7");
-    expect(region.textContent).toContain("Antigravity sessions · open 3 · queued 4 · stuck 0");
-    expect(region.textContent).toContain("keeps its place between requests");
+    expect(region.textContent).toContain("Запросы сейчас7");
+    expect(region.textContent).toContain("Сеансы Antigravity · открыто 3 · в очереди 4 · зависло 0");
+    expect(region.textContent).toContain("занимает место и между запросами");
   } finally {
     document.documentElement.removeAttribute("lang");
   }

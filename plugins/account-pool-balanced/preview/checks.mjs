@@ -85,7 +85,7 @@ export async function checks(page, {name, expect}, check) {
     check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
       'expected refresh failure not reported');
     check(await remaining(row).isVisible(), 'cached card disappeared');
-    check(!/всё в норме|Готово аккаунтов|HTTP-запросы/.test(await overview.innerText()),
+    check(!/всё в норме|Готово аккаунтов|Запросы сейчас/.test(await overview.innerText()),
       'cached status presented as current');
     return;
   }
@@ -114,6 +114,16 @@ export async function checks(page, {name, expect}, check) {
     }
     check(labels.every(Boolean), 'another way to add an account');
     check((await agy.innerText()).includes(expect), 'no reason or time for the second account');
+    check(/Текущий[^]*последний запуск 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
+    // One plain link ends the page; it is reachable by keyboard and stays on the screen.
+    const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
+    check(await star.count() === 1, 'not one repository link');
+    await star.focus();
+    check(await star.evaluate(link => {
+      const box = link.getBoundingClientRect(), page = link.closest('.pool-overview-root');
+      return document.activeElement === link && link.tabIndex === 0 && box.left >= 0 && box.right <= innerWidth
+        && page.lastElementChild.getBoundingClientRect().bottom <= box.bottom + 1;
+    }), 'the repository link is not the last reachable part of the page');
     await agy.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
     return;
   }

@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleStates } from "./preview/fixtures";
+import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleSessions, googleStates } from "./preview/fixtures";
+import { nativeThreadView } from "./native-account-view";
 import type { NativeAccounts, NativeThreadAccount } from "./src/native-accounts.js";
 
 // The same synthetic replies as the preview, checked against the wire schemas there.
@@ -49,7 +50,7 @@ describe("a Google account in the common list", () => {
       googleAccount({ admission: { state: "exhausted", opensAt: PREVIEW_NOW + 48 * 3_600_000 } }),
       googleAccount({ accountId: "b", label: "second@example.com", admission: { state: "reserve-only", opensAt: null } }),
     ]);
-    expect(within(await row()).getByText("Исчерпан, новые сеансы с 03.01 15:00")).toBeTruthy();
+    expect(within(await row()).getByText("Исчерпан, новые сеансы с 3 янв., 15:00")).toBeTruthy();
     expect(within(await row("second")).getByText("Остаток для приоритетных тредов")).toBeTruthy();
   });
 
@@ -84,9 +85,38 @@ describe("a Google account in the common list", () => {
     }
     const { row } = open([account]);
     const text = (await row()).textContent;
-    expect(text).toContain(kept ? "Замер устарел · 14:59 · не удалось получить свежие квоты" : "Замера нет: не удалось получить свежие квоты");
+    expect(text).toContain(kept ? "Замер устарел · 14:59 · машина аккаунта не отдала квоты" : "Замера нет: машина аккаунта не отдала квоты");
     expect(text!.includes("5Ч · устарело")).toBe(kept);
     expect(text!.includes("Ошибка сбора квот")).toBe(!kept);
+  });
+
+  it.each([
+    ["collection-failed", "машина аккаунта не отдала квоты", /повторит через несколько минут.*машина включена.*«Проверить аккаунт»/],
+    ["invalid-report", "машина аккаунта прислала непонятный ответ", /обновите Antigravity на машине/],
+    ["storage-unavailable", "Pooler не смог прочитать или сохранить замеры", /место на сервере BB/],
+  ] as const)("tells in the card what to do about a failed reading: %s", async (error, reason, advice) => {
+    const { row, section } = open([googleAccount({ quotaStatus: { observedAt: PREVIEW_NOW - 60_000, stale: false, error } })]);
+    fireEvent.click(await row());
+    const text = section().getByRole("region", { name: "native@example.com" }).textContent!;
+    expect(text).toContain(`Замер устарел · 14:59 · ${reason}. `);
+    expect(text).toMatch(advice);
+  });
+
+  it("marks the account that got the newest session and says when it began", async () => {
+    const { row, slot } = open([
+      googleAccount(googleSessions(180)),
+      googleAccount({ accountId: "second", label: "second@example.com", ...googleSessions(200, 5) }),
+    ]);
+    const [first, second] = [await row(), await row("second")];
+    expect(within(second).getByText("Текущий")).toBeTruthy();
+    expect(within(second).getByText("последний запуск 5 мин назад")).toBeTruthy();
+    expect(within(first).queryByText("Текущий")).toBeNull();
+    expect(within(first).getByText("последний запуск 3 ч назад")).toBeTruthy();
+    expect(slot.getByText(/В работе: 3; в очереди: 0\. Предел на аккаунт: 8\./)).toBeTruthy();
+    cleanup();
+    const quiet = await open([googleAccount(), googleAccount({ accountId: "second", label: "second@example.com", maxConcurrentSessions: 2 })]).row();
+    expect(quiet.textContent).not.toMatch(/Текущий|последний запуск/);
+    expect(document.getElementById("pool-provider-agy")!.textContent).toContain("Предел у каждого аккаунта свой.");
   });
 
   it("shows no accounts, a loading failure and nothing left of a separate section", async () => {
@@ -121,6 +151,32 @@ describe("the card of a Google account", () => {
     expect(card.getByRole("button", { name: "Приоритетные треды" })).toBeTruthy();
     expect(card.getByRole("button", { name: "Кто может запускать" })).toBeTruthy();
     expect(section().getByRole("region", { name: "native@example.com" }).textContent).not.toMatch(INTERNAL);
+  });
+
+  it("names the group of models and the window that hold new sessions back", async () => {
+    const { row, section } = open([googleAccount({ ...googleStates["reserve-only"],
+      admission: { state: "reserve-only", opensAt: PREVIEW_NOW + 3_600_000, closedBy: { group: "Example", window: "weekly" } } })]);
+    fireEvent.click(await row());
+    expect(within(section().getByRole("region", { name: "native@example.com" }))
+      .getByText("Новые сеансы закрыла группа моделей «Example», окно 7 дней.")).toBeTruthy();
+  });
+
+  it.each([
+    ["a main account", {}, "Основной", "обычные чаты всех проектов. Автопилот не допущен."],
+    ["a reserve with a limit", { role: "reserve", cap: { early: 0.5, late: 0.9 } }, "Резерв",
+      "обычные чаты всех проектов, когда основные аккаунты недоступны. После предела только приоритетные треды. Автопилот не допущен."],
+    ["a personal reserve", { role: "reserve", cap: { early: 0, late: 0 },
+      projects: { onlySelected: true, rules: [{ projectId: "project-one", role: "primary" }] },
+      executors: [{ id: "preview", enabled: true, autopilotAllowed: true }] }, "Резерв",
+      "только приоритетные треды выбранных проектов (1). Проектов со своей ролью: 1. Автопилот допущен."],
+    ["an account that is off", { executors: [{ id: "preview", enabled: false, autopilotAllowed: true }] }, "Основной", "никто, аккаунт выключен."],
+  ] as Array<[string, Partial<Google>, string, string]>)("says at once the role and who may use up %s", async (_name, more, role, text) => {
+    const { row, section } = open([googleAccount(more)]);
+    fireEvent.click(await row());
+    const card = section().getByRole("region", { name: "native@example.com" });
+    const line = within(card).getByText(`Кто расходует: ${text}`);
+    expect(line.closest("details")).toBeNull();
+    expect(within(card).getAllByText(role)[0]!.closest("details")).toBeNull();
   });
 
   it("sets and removes the spending limit through the dialog of the other accounts", async () => {
@@ -232,5 +288,42 @@ describe("a Google account in the thread header", () => {
     const ui = show({ pinned: true });
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     expect(await ui.findByText(/Чат продолжается на этом аккаунте: здесь его история\./)).toBeTruthy();
+  });
+});
+
+describe("a chat that lost the memory of its agent", () => {
+  it.each([
+    [{ reason: "moved", at: PREVIEW_NOW, pending: true, to: "second@example.com" }, "Чат переносят: следующее сообщение пойдёт на аккаунт «second@example.com», и агент не будет помнить прежнюю переписку."],
+    [{ reason: "moved", at: PREVIEW_NOW, pending: true }, "Чат переносят: следующее сообщение пойдёт на этот аккаунт, и агент не будет помнить прежнюю переписку."],
+    [{ reason: "moved", at: PREVIEW_NOW, pending: false }, "Чат перенесён на другой аккаунт: агент не помнит переписку до 15:00."],
+    [{ reason: "account-removed", at: PREVIEW_NOW, pending: true }, "Аккаунт чата удалён: следующее сообщение пойдёт на другой аккаунт, и агент не будет помнить прежнюю переписку."],
+    [{ reason: "account-removed", at: PREVIEW_NOW, pending: false }, "Прежний аккаунт чата удалён: агент не помнит переписку до 15:00."],
+  ] as Array<[NonNullable<NativeThreadAccount["historyLost"]>, string]>)("is told so in the header: %o", (historyLost, text) => {
+    const { details } = nativeThreadView({ phase: "active", since: PREVIEW_NOW, pinned: true, historyLost, account: null });
+    expect(details).toContain(text);
+    expect(details).not.toContain("здесь его история");
+  });
+});
+
+describe("the page around the accounts", () => {
+  const link = { name: "★ Поставить звезду на GitHub" };
+
+  it("ends with one plain link to the repository, outside cards and dialogs", async () => {
+    const { slot, row } = open([googleAccount()]);
+    fireEvent.click(await row());
+    const [found, ...more] = slot.getAllByRole("link", link) as HTMLAnchorElement[];
+    expect(more).toEqual([]);
+    expect([found!.href, found!.target, found!.rel, found!.tabIndex]).toEqual(["https://github.com/OXI-717/bb-plugins", "_blank", "noopener noreferrer", 0]);
+    expect(found!.closest("details, dialog, [role=dialog], [id^=pool-provider]")).toBeNull();
+    const last = document.getElementById("pool-provider-agy")!;
+    expect(last.compareDocumentPosition(found!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    found!.focus();
+    expect(document.activeElement).toBe(found);
+  });
+
+  it("shows no such link in an empty pool", async () => {
+    const { slot } = open([], { "status.get": () => fixture("empty")["status.get"] });
+    expect(await slot.findByText("В пуле нет аккаунтов")).toBeTruthy();
+    expect(slot.queryByRole("link", link)).toBeNull();
   });
 });

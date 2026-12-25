@@ -42,6 +42,15 @@ export const nativeQuotaWindowSchema = z.object({
   stale: z.boolean(),
   /** Share that ordinary sessions may use now; null while the account has no cap. */
   limit: z.number().min(0).max(1).nullable(),
+  /** The model group the numbers above belong to. */
+  group: nativeQuotaRowSchema.shape.group.optional(),
+  /** Every model group in this window. `closed`: this one holds new sessions back now. */
+  groups: z.array(z.object({
+    group: nativeQuotaRowSchema.shape.group,
+    utilization: z.number().min(0).max(1),
+    resetAt: nativeQuotaRowSchema.shape.resetAt,
+    closed: z.boolean(),
+  }).strict()).max(128).optional(),
 }).strict();
 /** Null for a window that was never measured. */
 export const nativeQuotaWindowsSchema = z.object({
@@ -51,7 +60,7 @@ export const nativeQuotaWindowsSchema = z.object({
 export type NativeQuotaWindows = z.infer<typeof nativeQuotaWindowsSchema>;
 
 /** May the account start an ordinary session now? One answer; clients show it and calculate nothing.
- * `reserve-only`: the cap is reached, only its priority threads start.
+ * `reserve-only`: the cap is reached, only its priority threads start. Without a time the cap is zero: always so.
  * `exhausted`: no quota is left for anyone.
  * `slots-full`: quota is there, but no slot is free.
  * `quota-unknown`: sessions start, although no other account with fresh quota was available. */
@@ -60,6 +69,8 @@ export const nativeAccountAdmissionSchema = z.object({
   state: nativeAdmissionStateSchema,
   /** When ordinary sessions can start again by the clock; null if they can now or if no time is known. */
   opensAt: z.number().int().positive().nullable(),
+  /** The model group and window that keep the account closed until then; null if none does. */
+  closedBy: z.object({group: nativeQuotaRowSchema.shape.group, window: nativeQuotaRowSchema.shape.window}).strict().nullable().optional(),
 }).strict();
 export type NativeAdmissionState = z.infer<typeof nativeAdmissionStateSchema>;
 export type NativeAccountAdmission = z.infer<typeof nativeAccountAdmissionSchema>;

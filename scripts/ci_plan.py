@@ -36,7 +36,7 @@ UI_SMOKE_WORKFLOWS = {'.github/workflows/ci-extended.yml'}
 GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
             'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts',
             'remote-evidence.ts', 'passive-state.ts', 'vpn-evidence.ts'}
-POOL_UI = {'reset-credit-status.ts', 'src/account-policy.ts', 'src/balancer.ts',
+POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'src/account-policy.ts', 'src/balancer.ts',
            'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',

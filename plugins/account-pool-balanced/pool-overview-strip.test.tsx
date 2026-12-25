@@ -109,7 +109,7 @@ describe("pool-overview-strip", () => {
     expect(!!view.queryByRole("button", { name: /Внимание \(перейти\).*Codex/ })).toBe(!ready);
   });
 
-  it("keeps native leases distinct from HTTP requests in both languages without lease details", () => {
+  it("keeps native leases distinct from HTTP requests without lease details", () => {
     const kpi = summarizeProviderKpis({
       provider: "agy", loadError: null,
       routingEnabled: true, threshold: DEFAULT_THRESHOLD,
@@ -123,12 +123,8 @@ describe("pool-overview-strip", () => {
     expect(overview).toMatchObject({ inFlight: 0, queued: 0, readyAccounts: 0,
       leases: { active: 3, queued: 4, uncertain: 2 }, attentionProviders: ["Antigravity"] });
     const view = render(<PoolOverviewStrip overview={overview} loading={false} />);
-    expect(view.container.textContent).toContain("HTTP-запросы0");
+    expect(view.container.textContent).toContain("Запросы сейчас0");
     expect(view.container.textContent).toContain("Сеансы Antigravity · открыто 3 · в очереди 4 · зависло 2");
-    view.rerender(<PoolOverviewStrip overview={overview} loading={false} locale="en" />);
-    expect(view.container.textContent).toContain("HTTP requests0");
-    expect(view.container.textContent).toContain("Antigravity sessions · open 3 · queued 4 · stuck 2");
-    expect(view.container.textContent).not.toMatch(/idle/i);
   });
 
   it.each(["stale", "error", "exhausted", "reserve-only"])("does not claim Google capacity on %s quota", reason => {

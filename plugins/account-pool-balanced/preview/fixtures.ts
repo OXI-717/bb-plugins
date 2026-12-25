@@ -49,6 +49,13 @@ export function googleAccount(more: Partial<Google> = {}): Google {
     ...googleQuota(0.21, 0.63), ...more,
   };
 }
+/** Open sessions that began so many minutes ago. */
+export function googleSessions(...minutes: number[]): Partial<Google> {
+  return { active: minutes.length, leases: minutes.map((age, index) => ({
+    leaseId: `00000000-0000-4000-8000-00000000000${index}`, sessionId: `10000000-0000-4000-8000-00000000000${index}`,
+    executorId: "preview", kind: "task", phase: "active", ageMs: age * 60_000, hostId: "host_example1",
+  })) };
+}
 /** One account in every state the server can report for new sessions. */
 export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
   "open": {},
@@ -73,7 +80,7 @@ function nativeAccounts(name: string): Google[] {
     case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "google-card": return [
-      googleAccount({ active: 2, cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) }),
+      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.9, late: 1 }, ...googleQuota(0.21, 0.63, { limits: [0.95, 0.91] }) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
     default: return [];
