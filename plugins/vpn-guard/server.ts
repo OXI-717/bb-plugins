@@ -820,6 +820,11 @@ export default async function plugin(bb: BbPluginApi) {
       if(!interrupted())iteration.stage=null;
       return elapsed;
     };
+    /** How long the answer itself took, however long the check waited for another one before it. */
+    const timed=async<T>(ask:()=>Promise<T>)=>{
+      const from=performance.now(),value=await ask();
+      return {value,ms:performance.now()-from};
+    };
     let stages=fresh();
     let evaluatedVersion=policyVersion;
     async function check() {
@@ -837,9 +842,22 @@ export default async function plugin(bb: BbPluginApi) {
         // Reject a direct check whose policy now requires VPN evidence.
         if(initiallyDirect&&!direct)return temporary('epoch_changed');
         if(config.mode==='observe'&&(source==='dispatch'||!direct))return allow('observe');
+        let readAt=Date.now();
+        const request={hostId,generation:version,signal:iterationSignal,deadline,metrics:iteration.catalog};
+        const askMachine=()=>timed(()=>catalog.directConnected(request));
+        let machine:ReturnType<typeof askMachine>|undefined;
         if(!direct&&source==='native') {
           enter(iteration,'pool_policy');
-          const pool=await poolPolicy(iterationSignal).catch(()=>null);
+          const policy=poolPolicy(iterationSignal).catch(()=>null);
+          // Neither question depends on the other, and each costs turns of BB's event loop. They are
+          // asked together and judged in the usual order. The VPN is still read last, and only on a
+          // machine that is there.
+          if(v4&&provider==='agy') {
+            machine=askMachine();
+            // A refusal by the policy leaves this answer unread.
+            void machine.catch(()=>{});
+          }
+          const pool=await policy;
           iteration.poolPolicyMs=leave(iteration);
           if(version!==policyVersion)continue;
           assertActive();
@@ -847,10 +865,9 @@ export default async function plugin(bb: BbPluginApi) {
           if(!pool.vpnGuardEnabled||(provider!=='opencode-go'&&!pool.vpnOnlyProviders.includes(provider)))
             return deny('pool_policy_denied');
         }
-        const readAt=Date.now();
         enter(iteration,'hosts_list');
-        const request={hostId,generation:version,signal:iterationSignal,deadline,metrics:iteration.catalog};
-        const connected=direct||(v4&&provider==='agy')?await catalog.directConnected(request):await catalog.connected({
+        if(!machine)readAt=Date.now();
+        const {value:connected,ms:hostsListMs}=await (machine??(direct||(v4&&provider==='agy')?askMachine():timed(()=>catalog.connected({
           ...request,
           canLookup:()=>{
             if(version!==policyVersion||interrupted())return false;
@@ -858,8 +875,8 @@ export default async function plugin(bb: BbPluginApi) {
             lookupAttempted=true;
             return true;
           },
-        });
-        iteration.hostsListMs=leave(iteration);
+        }))));
+        leave(iteration);iteration.hostsListMs=hostsListMs;
         if(version!==policyVersion)continue;
         assertActive();
         const networkMode=direct?'direct':'vpn-required';
