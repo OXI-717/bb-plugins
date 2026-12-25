@@ -35,7 +35,9 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
   definePluginApp: (setup: unknown) => setup,
   useRpc: () => client,
   useBbNavigate: () => ({ toThread: state.toThread }),
-  experimental_Icon: () => null,
+  experimental_Icon: ({ name, "aria-hidden": hidden }: { name: string; "aria-hidden"?: boolean }) => (
+    <span data-icon={name} aria-hidden={hidden} />
+  ),
   experimental_ProviderIcon: () => null,
   experimental_ProviderModelPicker: ({
     value,
@@ -305,7 +307,7 @@ describe("without a thread", () => {
 });
 
 describe("repository link", () => {
-  const name = "★ Поставить звезду на GitHub";
+  const name = "Звезда на GitHub";
   type Slot = "navPanel" | "threadPanelAction" | "experimental_newThreadPanelAction";
   function open(slot: Slot) {
     const views = new Map<string, React.ComponentType<Record<string, unknown>>>();
@@ -329,7 +331,7 @@ describe("repository link", () => {
     ["empty", async () => ({ ...snapshot(), connections: [] }), "Нет подходящих подключений"],
   ] as const;
 
-  it.each(states)("ends the navigation panel with one plain link: %s", async (_state, catalog, text) => {
+  it.each(states)("ends the description under the title with one quiet link: %s", async (_state, catalog, text) => {
     state.call.mockImplementation(catalog);
     open("navPanel");
     await screen.findAllByText(text);
@@ -339,7 +341,10 @@ describe("repository link", () => {
     expect(link.getAttribute("href")).toBe("https://github.com/OXI-717/bb-plugins");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(link.parentElement!.lastElementChild).toBe(link);
+    expect(link.textContent).toBe(name);
+    expect(link.querySelectorAll("[aria-hidden=true]")).toHaveLength(2);
+    expect(link.parentElement!.textContent).toBe(`Выберите подключение и модель ${name}`);
+    expect(link.parentElement!.previousElementSibling?.tagName).toBe("H2");
   });
 
   it.each(

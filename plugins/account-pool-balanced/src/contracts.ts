@@ -517,9 +517,27 @@ export const quotaSchema = z
 
 export type AccountQuota = z.infer<typeof quotaSchema>;
 
+/** Why the last quota check of an account failed. Fixed words only: provider texts can name accounts and secrets. */
+export const quotaFailureSchema = z.object({
+  reason: z.enum(["guard-unanswered", "guard-refused", "vpn-required", "egress-unavailable",
+    "credential", "timeout", "network", "http", "invalid-response"]),
+  httpStatus: z.number().int().min(100).max(599).optional(),
+  /** What exactly was wrong with an unreadable response. */
+  detail: z.enum(["content-type", "size", "fields", "format"]).optional(),
+}).strict();
+export type QuotaFailure = z.infer<typeof quotaFailureSchema>;
+
+export type QuotaCheck = {
+  quotaCollection: "error" | "no-data";
+  quotaFailure?: QuotaFailure;
+  /** When the failures began. Kept in memory: a restart of the pool starts the count again. */
+  quotaFailedSince?: number;
+};
+
 export const accountSummarySchema = accountSchema.extend({
   lastUsedHostName: z.string().min(1).nullable(),
   quotaCollection: z.enum(["error", "no-data"]).optional(),
+  quotaFailure: quotaFailureSchema.optional(),
   ...quotaFieldsShape,
   successfulRequests: z.number().int().nonnegative(),
   resetCredits: resetCreditsSchema.nullable(),
