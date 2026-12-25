@@ -1177,6 +1177,9 @@ function ConfigFieldRow({
   );
 }
 
+/** Links in the first line of the page; a finger gets 44 px. */
+const pageTopLink = "inline-flex min-h-8 items-center whitespace-nowrap rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 pointer-coarse:min-h-11";
+
 function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
@@ -1194,6 +1197,7 @@ function AccountPoolSettings() {
   const statusIsCached = status !== null && statusError !== null;
   const statusRequest = useRef(0);
   const providerSections = useRef(new Map<PoolProvider, HTMLDivElement>());
+  const routingSection = useRef<HTMLElement>(null);
   const [config, setConfig] = useState<AccountPoolConfig | null>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
   const [configErrors, setConfigErrors] = useState<
@@ -1805,6 +1809,16 @@ function AccountPoolSettings() {
     }} />;
   return (
     <div className="w-full space-y-6 pool-overview-root">
+      <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground">
+        {accounts.length > 0 && <a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"
+          className={pageTopLink}>
+          ★ Поставить звезду на GitHub
+        </a>}
+        <button type="button" className={pageTopLink} onClick={() => {
+          routingSection.current?.focus({ preventScroll: true });
+          routingSection.current?.scrollIntoView?.({ block: "start" });
+        }}>Маршрутизация<span aria-hidden="true" className="ml-1">↓</span></button>
+      </div>
       <PoolUpdatePanel />
       <PoolOverviewStrip
         overview={{ ...poolOverview, inFlight: status?.inFlight ?? poolOverview.inFlight }}
@@ -2086,7 +2100,8 @@ function AccountPoolSettings() {
           </div>
         );
       })}
-      <div className="rounded-lg border border-border px-4">
+      <section ref={routingSection} tabIndex={-1} aria-label="Маршрутизация"
+        className="scroll-mt-4 rounded-lg border border-border px-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <div className="py-2.5 text-sm font-medium text-foreground">
           Маршрутизация
         </div>
@@ -2256,7 +2271,7 @@ function AccountPoolSettings() {
             </div>
           </ConfigFieldRow>
         </div>
-      </div>
+      </section>
       {config && <Collapsible className="pool-settings rounded-lg border border-border px-4">
         <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium">
           <Icon name="ChevronRight" className="size-4 transition-transform [[data-state=open]>&]:rotate-90" />
@@ -2418,10 +2433,6 @@ function AccountPoolSettings() {
         {statusIsCached ? " · устаревшие данные" : null}
         {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
       </PoolTechnicalDetails>
-      {accounts.length > 0 && <a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"
-        className="inline-block rounded-sm text-xs text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-        ★ Поставить звезду на GitHub
-      </a>}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
