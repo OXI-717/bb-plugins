@@ -12,7 +12,7 @@ import type {
   NewThreadComposerProps,
 } from "@get-bb/plugin-sdk/app";
 import { classifyConnections } from "./catalog";
-import { ConnectionsPanel } from "./app";
+import plugin, { ConnectionsPanel } from "./app";
 const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn() }));
 const client = { call: state.call };
 vi.mock("@get-bb/plugin-sdk/app", () => ({
@@ -251,5 +251,65 @@ describe("separate model chooser", () => {
     expect(
       state.call.mock.calls.some((x) => /disable|routing|bypass/.test(x[0])),
     ).toBe(false);
+  });
+});
+
+describe("repository link", () => {
+  const name = "★ Поставить звезду на GitHub";
+  type Slot = "navPanel" | "threadPanelAction" | "experimental_newThreadPanelAction";
+  function open(slot: Slot) {
+    const views = new Map<string, React.ComponentType<Record<string, unknown>>>();
+    const slots = new Proxy({}, {
+      get: (_, key: string) => (options: { component: React.ComponentType<Record<string, unknown>> }) =>
+        views.set(key, options.component),
+    });
+    (plugin as unknown as (app: unknown) => void)({ slots });
+    const View = views.get(slot)!;
+    const props = {
+      navPanel: { subPath: "" },
+      threadPanelAction: { threadId: "thread-one" },
+      experimental_newThreadPanelAction: { projectId: "project-one" },
+    }[slot];
+    return render(<View {...props} />);
+  }
+  const states = [
+    ["regular", async () => snapshot(), /^Codex/],
+    ["loading", () => new Promise(() => {}), "Проверяю подключения…"],
+    ["error", async () => { throw Error("offline"); }, /Не удалось обновить подключения/],
+    ["empty", async () => ({ ...snapshot(), connections: [] }), "Нет подходящих подключений"],
+  ] as const;
+
+  it.each(states)("ends the navigation panel with one plain link: %s", async (_state, catalog, text) => {
+    state.call.mockImplementation(catalog);
+    open("navPanel");
+    await screen.findAllByText(text);
+    const links = screen.getAllByRole("link", { name });
+    expect(links).toHaveLength(1);
+    const link = links[0]!;
+    expect(link.getAttribute("href")).toBe("https://github.com/OXI-717/bb-plugins");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.parentElement!.lastElementChild).toBe(link);
+  });
+
+  it.each(
+    (["threadPanelAction", "experimental_newThreadPanelAction"] as const).flatMap((slot) =>
+      states.map(([state, catalog, text]) => ({ slot, state, catalog, text })),
+    ),
+  )("is absent from $slot: $state", async ({ slot, catalog, text }) => {
+    state.call.mockImplementation(catalog);
+    open(slot);
+    await screen.findAllByText(text);
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("leaves the new-thread form opened from the navigation panel", async () => {
+    open("navPanel");
+    fireEvent.click(await screen.findByRole("button", { name: /^Cursor/ }));
+    expect(screen.getAllByRole("link", { name })).toHaveLength(1);
+    fireEvent.click(screen.getByText("Выбрать тестовую модель"));
+    fireEvent.click(screen.getByText("Создать тред"));
+    await screen.findByText("Отправить новый тред");
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 });

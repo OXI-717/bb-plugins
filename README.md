@@ -144,6 +144,8 @@ bb plugin build .
 - Each release uses an immutable `<plugin-id>/vX.Y.Z` tag from `main` matching `package.json`, `package-lock.json`, and `marketplace.json` (`^X.Y.Z`).
 - CI validates manifests, public hygiene, secrets, typechecks, unit tests, and plugin builds on GitHub-hosted runners without live provider accounts. See [docs/ci-selection.md](docs/ci-selection.md) and [docs/unified-protection.md](docs/unified-protection.md).
 
+If these plugins are useful to you, please star [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins) on GitHub.
+
 ## License
 
 MIT. Upstream attributions for vendored or forked components are preserved in [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

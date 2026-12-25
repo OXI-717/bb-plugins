@@ -36,6 +36,7 @@ if(params.has('long'))status.hosts[0]!.name='Demo machine with a deliberately lo
 statusSchema.parse(status);
 const rpc={async call(method:string,input?:any){
   if(scenario==='error'&&method==='status')throw new Error('Synthetic host unavailable');
+  if(scenario==='loading'&&method==='status')return new Promise<never>(()=>{});
   switch(method){
     case 'resumeThread':return {accepted:true};
     case 'status':break;
