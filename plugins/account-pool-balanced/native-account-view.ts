@@ -158,7 +158,7 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
   const name = account ? account.label ?? NATIVE_NAME
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : "Удалённый аккаунт";
-  const at = new Date(since).toLocaleString("ru-RU");
+  const at = clock(since, Date.now());
   const view = (state: string, details: string) => ({
     name, state, account,
     details: historyLost ? `${details} ${lostText(historyLost)}`
@@ -172,15 +172,15 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
   });
   if (refused) {
     const from = refused.opensAt === null ? "" : ` Новый сеанс с ${clock(refused.opensAt, Date.now())}.`;
-    const last = `Запуск ${new Date(refused.at).toLocaleString("ru-RU")} не начался:`;
+    const last = `Последний запуск (${clock(refused.at, Date.now())}) не начался:`;
     if (refused.reason === "account-unavailable")
       return view("аккаунт недоступен", `${last} история этого чата на аккаунте, который выключен или закрыт для треда. Включите его или начните новый чат.${from}`);
     if (refused.reason === "exhausted") return view("лимит исчерпан", `${last} квота исчерпана.${from}`);
     return view("ждёт остатка", `${last} остаток оставлен приоритетным тредам.${from}`);
   }
-  if (phase === "active") return view("активен", `Сеанс Antigravity открыт ${at} и занимает место аккаунта.`);
+  if (phase === "active") return view("активен", `Сеанс Antigravity открыт с ${at} и занимает место аккаунта.`);
   if (phase === "uncertain") return view("стоп не подтверждён", "Остановка сеанса не подтверждена. Место аккаунта занято до проверки.");
-  if (phase === "ended") return view("сеанс завершён", `Последний аккаунт этого треда, сеанс открыт ${at}.${pinned ? "" : " Для следующего сеанса аккаунт выберут правила пула."}`);
+  if (phase === "ended") return view("сеанс завершён", `Последний аккаунт этого треда, сеанс от ${at}.${pinned ? "" : " Для следующего сеанса аккаунт выберут правила пула."}`);
   if (waitReason === "guard-unavailable") return view("ждёт проверки VPN", `Тред ждёт с ${at}: VPN Guard ещё не разрешил запуск.`);
   const reason = waitReason === "uncertain" ? "остановка другого сеанса аккаунта не подтверждена"
     : waitReason === "diagnostic" ? "идёт проверка аккаунта"
