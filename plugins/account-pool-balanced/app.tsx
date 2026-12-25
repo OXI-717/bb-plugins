@@ -3280,7 +3280,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   // The ceilings on the scales come from the pool settings. Without them the dialog shows no scales.
   const { data: config } = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { key: open ? "open" : null, poll: false });
   // The route can change while thread.account remains "unobserved", so every reading of the status asks for the choices too.
-  const pickable = open && !error && status !== null && status.state !== "bypassed";
+  const pickable = open && !error && status !== null && status.state !== "bypassed" && status.state !== "unsupported";
   const picker = useKeptData<import('./src/rpc.js').ThreadAccountChoices>(
     () => rpc.call("thread.accountChoices", { threadId }), { key: pickable ? threadId : null, poll: false, again: status });
   const choices = picker.data?.available === false ? null : picker.data;
@@ -3301,7 +3301,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       setSwitching(false);
     }
   };
-  if (unsupported) return null;
+  if (unsupported || status?.state === "unsupported") return null;
   const account = status?.account;
   const choice = choices?.accounts.find(item=>item.id===account?.id);
   const availability = choice ? THREAD_ACCOUNT_STATE[choice.state] : account === null || account === undefined ? "" : !account.enabled ? "выключен" : account.eligible ? "доступен" : "сейчас недоступен";

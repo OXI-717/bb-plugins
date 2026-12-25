@@ -231,3 +231,10 @@ it("asks again for another thread after one that lives on a remote server", asyn
   await wait(1);
   expect(slot.getByRole("button", { name: /^Подписка треда/ })).toBeTruthy();
 });
+
+it("shows no account for a local thread whose provider the pool does not serve", async () => {
+  const slot = renderSlot(app.threadHeaderActions[0]!, { threadId: "thread", projectId: "project", isCompactViewport: false }, { rpc: {
+    "thread.account": () => ({ state: "unsupported", account: null, lastUsedAt: null }) } });
+  await wait(1);
+  expect(slot.queryByRole("button")).toBeNull();
+});

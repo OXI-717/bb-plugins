@@ -17,13 +17,14 @@ export function registerNativeThreadRelease(bb:BbPluginApi){
     due.delete(threadId);
     try{await bb.sdk.threads.stop({threadId});}catch(error){due.add(threadId);throw error;}
   };
-  const settle=(threadId:string)=>{
-    let run=running.get(threadId);
-    if(!run&&due.has(threadId)){
-      run=stop(threadId).catch(()=>bb.log.warn('Account Pooler could not unload an Antigravity chat after its account changed; it is repeated before the next message.'))
-        .finally(()=>running.delete(threadId));
-      running.set(threadId,run);
-    }
+  const settle=(threadId:string):Promise<void>|undefined=>{
+    const current=running.get(threadId);
+    // It may have read the status before the answer ended, so what is still due then is checked again.
+    if(current)return current.then(()=>settle(threadId));
+    if(!due.has(threadId))return undefined;
+    const run=stop(threadId).catch(()=>bb.log.warn('Account Pooler could not unload an Antigravity chat after its account changed; it is repeated before the next message.'))
+      .finally(()=>running.delete(threadId));
+    running.set(threadId,run);
     return run;
   };
   /** False when it is still going on after the hold. */

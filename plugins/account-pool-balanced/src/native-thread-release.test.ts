@@ -18,7 +18,14 @@ async function chat(){
   let status='idle',kept:Launch|undefined,stopFails=false;
   const stops:string[]=[];
   const thread=()=>makeThreadResponse({id:scope.threadId,providerId:'acp-agy',projectId:scope.projectId,status:status as 'idle'});
-  sdk.stub('threads.get',(async()=>({...thread(),environment:{hostId:scope.hostId}})) as never);
+  let statusDelay=0,statusReads=0;
+  sdk.stub('threads.get',(async(input:{include?:string})=>{
+    // Only the unloading asks for the status alone.
+    if(!input.include)statusReads++;
+    const read={...thread(),environment:{hostId:scope.hostId}};
+    if(statusDelay)await new Promise(resolve=>setTimeout(resolve,statusDelay));
+    return read;
+  }) as never);
   const stop=vi.fn(async()=>{stops.push(status);if(stopFails)throw Error('Host is not connected');kept=undefined;return {ok:true};});
   sdk.stub('threads.stop',stop as never);
   const send=async(token:string,body:object)=>{
@@ -45,7 +52,8 @@ async function chat(){
   };
   const configure=async(executor:object)=>expect((await pool.runCli(['native','configure',JSON.stringify(executor)])).exitCode).toBe(0);
   const move=(accountId:string,expectedAccountId:string)=>pool.client('native.moveThread',{threadId:scope.threadId,accountId,expectedAccountId,historyLoss:'accepted'});
-  return {pool,stops,stop,message,move,configure,settle,dispatch,running:()=>{status='active';},failStops:(value:boolean)=>{stopFails=value;}};
+  return {pool,stops,stop,message,move,configure,settle,dispatch,running:()=>{status='active';},failStops:(value:boolean)=>{stopFails=value;},
+    slowStatus:(ms:number)=>{statusDelay=ms;},statusReads:()=>statusReads};
 }
 
 describe('a chat whose account has changed',()=>{
@@ -92,7 +100,19 @@ describe('a chat whose account has changed',()=>{
     f.failStops(false);
     // "Send now" of a queued message skips the hook of BB.
     expect(await f.message({hooked:false})).toBe('native-chat-account-moved');
+    await vi.waitFor(()=>expect(f.stops.length).toBeGreaterThan(1));
     expect(await f.message({hooked:false})).toBe(OTHER.id);
+  });
+  it('is unloaded when its answer ends while its status is being read',async()=>{
+    const f=await chat();
+    await f.message();
+    f.running();
+    f.slowStatus(50);
+    const moved=f.move(OTHER.accountId,EXECUTOR.accountId);
+    await vi.waitFor(()=>expect(f.statusReads()).toBeGreaterThan(0));
+    await f.settle('idle');
+    await moved;
+    await vi.waitFor(()=>expect(f.stops).toEqual(['idle']));
   });
   it('is unloaded also when its account was removed instead',async()=>{
     const f=await chat();
@@ -101,6 +121,7 @@ describe('a chat whose account has changed',()=>{
     await f.message();
     expect((await f.pool.runCli(['native','remove',EXECUTOR.accountId,'--confirmed'])).exitCode).toBe(0);
     expect(await f.message()).toBe('native-executor-denied');
+    await vi.waitFor(()=>expect(f.stops).toHaveLength(1));
     expect(await f.message()).toBe(OTHER.id);
   });
   it('holds a message while the stop takes long, and never longer than BB waits for the answer',async()=>{
