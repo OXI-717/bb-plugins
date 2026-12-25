@@ -13,6 +13,7 @@ import {rpcContract as autopilotWorkContract} from './autopilot/contract.js';
 import {problemContext as autopilotProblemContext} from './autopilot/problems.js';
 import {registerWorkBindings} from "./work-bindings.js";
 import {setupProjectExtension} from "./project-extension.js";
+import {untilAborted} from "./github/abort.js";
 import {setupWorkspace} from "./workspace-server.js";
 import {
   PLUGIN_CLI_OUTPUT_MAX_BYTES,
@@ -954,7 +955,8 @@ export default async function plugin(bb: BbPluginApi) {
   function adapterFor(
     projectId: string,
     entry: ProjectSource,
-    secret: string | undefined
+    secret: string | undefined,
+    signal?: AbortSignal
   ): WorkSourceAdapter {
     if (entry.source === 'linear') {
       return createLinearAdapter({
@@ -974,7 +976,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
     }
     return createGithubAdapter(
-      workspace.scopedGithub(projectId),
+      workspace.scopedGithub(projectId, signal),
       true,
       projectId,
       workspace.cli(projectId)
@@ -982,7 +984,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function adapters(
-    projectId: string
+    projectId: string,
+    signal?: AbortSignal
   ): Promise<Map<WorkSource, WorkSourceAdapter>> {
     for (;;) {
       await waitForMutations(projectId, SOURCES);
@@ -1002,7 +1005,7 @@ export default async function plugin(bb: BbPluginApi) {
       return new Map(
         connected.map(entry => [
           entry.source,
-          adapterFor(projectId, entry, secrets.get(entry.source))
+          adapterFor(projectId, entry, secrets.get(entry.source), signal)
         ])
       );
     }
@@ -1044,7 +1047,8 @@ export default async function plugin(bb: BbPluginApi) {
     source: WorkSource,
     currentAdapters: Map<WorkSource, WorkSourceAdapter>,
     revision: number,
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    signal?: AbortSignal
   ): Promise<void> {
     const adapter = currentAdapters.get(source);
     if (!adapter) throw new Error(`Missing ${source} adapter`);
@@ -1063,9 +1067,12 @@ export default async function plugin(bb: BbPluginApi) {
       const items = (await adapter.list({ refresh: forceRefresh })).map(item =>
         scopedItem(projectId, item)
       );
+      if (signal?.aborted) return;
       if (currentRevision(projectId, source) !== revision) return;
       store.replaceSource(projectId, source, items, new Date().toISOString());
     } catch (error) {
+      // The plugin is stopping: that is not a problem of the source.
+      if (signal?.aborted) return;
       const message = errorMessage(error);
       if (currentRevision(projectId, source) !== revision) return;
       store.setSourceError(projectId, source, message);
@@ -1084,7 +1091,8 @@ export default async function plugin(bb: BbPluginApi) {
     source: WorkSource,
     currentAdapters: Map<WorkSource, WorkSourceAdapter>,
     revision: number,
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    signal?: AbortSignal
   ): Promise<void> {
     const key = syncKey(projectId, source);
     if (currentRevision(projectId, source) !== revision) {
@@ -1098,7 +1106,7 @@ export default async function plugin(bb: BbPluginApi) {
       return active.promise;
     }
     const run = () =>
-      syncOne(projectId, source, currentAdapters, revision, forceRefresh);
+      syncOne(projectId, source, currentAdapters, revision, forceRefresh, signal);
     const pending =
       active?.revision === revision
         ? active.promise.then(() => {
@@ -1116,7 +1124,8 @@ export default async function plugin(bb: BbPluginApi) {
   async function syncAll(
     projectId: string,
     source: WorkSource | undefined,
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    signal?: AbortSignal
   ): Promise<WorkSourceStatus[]> {
     await waitForMutations(projectId, SOURCES);
     if (source) assertConnectedSource(projectId, source);
@@ -1126,7 +1135,8 @@ export default async function plugin(bb: BbPluginApi) {
     const revisions = new Map(
       targets.map(target => [target, currentRevision(projectId, target)])
     );
-    const currentAdapters = await adapters(projectId);
+    const currentAdapters = await adapters(projectId, signal);
+    signal?.throwIfAborted();
     await Promise.all(
       targets
         .filter(target => currentAdapters.has(target))
@@ -1136,10 +1146,12 @@ export default async function plugin(bb: BbPluginApi) {
             target,
             currentAdapters,
             revisions.get(target)!,
-            forceRefresh
+            forceRefresh,
+            signal
           )
         )
     );
+    signal?.throwIfAborted();
     const nextStatuses = await statuses(projectId, currentAdapters);
     bb.realtime.publish('taskboard:changed', {
       projectId,
@@ -2807,10 +2819,18 @@ export default async function plugin(bb: BbPluginApi) {
         }
         try {
           const projectIds = await configuredLiveProjectIds();
-          await Promise.all(
-            projectIds.map(projectId => syncAll(projectId, undefined, false))
+          // BB marks a plugin degraded when its service outlives the stop signal,
+          // and a sync joined here may have been started by somebody else.
+          await untilAborted(
+            Promise.all(
+              projectIds.map(projectId =>
+                syncAll(projectId, undefined, false, signal)
+              )
+            ),
+            signal
           );
         } catch (error) {
+          if (signal.aborted) return;
           bb.log.warn(`Background sync failed: ${errorMessage(error)}`);
         }
         await sleep(SYNC_INTERVAL_MS, signal);

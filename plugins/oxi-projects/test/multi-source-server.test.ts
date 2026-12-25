@@ -72,6 +72,33 @@ test('disconnect during sync does not restore cache', async () => {
   }
 });
 
+test('the sync service stops while a source is still answering and blames no source', async () => {
+  const asked = deferred<void>();
+  const gate = deferred<unknown[]>();
+  const { store, stopSync, dispose } = await startServer({
+    catalog: [{ id: 'e1', bbProjectId: 'proj_a', repos: ['o/r'] }],
+    githubList: () => {
+      asked.resolve();
+      return gate.promise;
+    }
+  });
+  try {
+    await asked.promise;
+    const late = Symbol('late');
+    const stopped = await Promise.race([
+      stopSync(),
+      new Promise(resolve => setTimeout(resolve, 2_000, late).unref())
+    ]);
+    assert.notEqual(stopped, late);
+    gate.reject(new Error('cancelled'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(store.syncState('proj_a', 'github').error, null);
+  } finally {
+    gate.reject(new Error('cancelled'));
+    await dispose();
+  }
+});
+
 test('dedupes catalog repos across entries', async () => {
   const seen: string[][] = [];
   const { rpc, dispose } = await startServer({
