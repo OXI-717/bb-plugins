@@ -137,7 +137,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "thread.account": { input: z.object({ threadId: z.string().min(1) }).strict(), output: threadAccountStatusSchema },
   "account.add": {
     input: accountAddInputSchema,
-    output: accountSchema,
+    output: accountRowSchema,
   },
   "account.list": {
     input: z.null(),
