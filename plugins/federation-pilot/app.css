@@ -37,6 +37,7 @@
 /* Info tab: BB's detail row gives its label a narrow column, and the label here
    is the thread's name. Give it the row, and keep the buttons at the end. */
 .federation-info { --detail-label-width: calc(100% - 88px); }
+.federation-info[lang="ru"] { --detail-label-width: calc(100% - 108px); }
 .federation-info .federation-toggle, .federation-info .federation-detach { display: block; margin-left: auto; }
 
 /* Touch: larger targets, and 16px fields so iOS does not zoom on focus. */
