@@ -32,6 +32,25 @@ async function threadChecks(page, {name, expect}, check) {
   check(!(await confirm.innerText()).includes('Агент забудет'), 'going back threatens a loss');
 }
 
+// The first line of the page: seen without scrolling, reachable by keyboard, large enough for a finger.
+// A pool without accounts does not show the repository link.
+const withoutAccounts = ['routing', 'empty', 'subscribed', 'subscription-error'];
+async function firstLine(page, name, check) {
+  const bare = withoutAccounts.includes(name);
+  const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
+  const jump = page.getByRole('button', {name: 'Маршрутизация', exact: true});
+  if (!bare) await visible(star);
+  check(await star.count() === (bare ? 0 : 1), 'wrong number of repository links');
+  for (const item of bare ? [jump] : [star, jump]) {
+    check(await item.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return scrollY === 0 && box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
+        element.parentElement === document.querySelector('.pool-overview-root').firstElementChild &&
+        box.height >= (innerWidth < 640 ? 44 : 32);
+    }), 'the first line is out of the first screen or too small');
+  }
+}
+
 export async function checks(page, {name, expect}, check) {
   if (name.startsWith('thread-')) return threadChecks(page, {name, expect}, check);
   const overview = page.getByRole('region', {name: 'Обзор пула'});
@@ -48,10 +67,19 @@ export async function checks(page, {name, expect}, check) {
     return style.display === 'flex' && style.borderTopWidth === '1px' &&
       style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent';
   }), 'missing plugin styles');
+  await firstLine(page, name, check);
 
   if (name === 'routing') {
     const toggle = page.getByRole('switch', {name: expect, exact: true});
     await visible(toggle);
+    // From the first line by keyboard: the block comes into view and takes the focus.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    check(await toggle.evaluate(el => {
+      const box = el.getBoundingClientRect(), block = document.activeElement;
+      return scrollY > 0 && box.top >= 0 && box.bottom <= innerHeight && block.contains(el) &&
+        block.getAttribute('aria-label') === 'Маршрутизация' && getComputedStyle(block).boxShadow !== 'none';
+    }), 'the link does not lead to the routing block');
     check(await toggle.getAttribute('aria-checked') === 'false', 'cross-exit failover enabled by default');
     await toggle.click();
     await visible(page.getByRole('switch', {name: expect, checked: true}));
@@ -166,16 +194,11 @@ export async function checks(page, {name, expect}, check) {
     }
     check(labels.every(Boolean), 'another way to add an account');
     check((await agy.innerText()).includes(expect), 'no reason or time for the second account');
-    check(/Текущий[^]*использован 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
-    // One plain link ends the page; it is reachable by keyboard and stays on the screen.
     const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
-    check(await star.count() === 1, 'not one repository link');
-    await star.focus();
-    check(await star.evaluate(link => {
-      const box = link.getBoundingClientRect(), page = link.closest('.pool-overview-root');
-      return document.activeElement === link && link.tabIndex === 0 && box.left >= 0 && box.right <= innerWidth
-        && page.lastElementChild.getBoundingClientRect().bottom <= box.bottom + 1;
-    }), 'the repository link is not the last reachable part of the page');
+    await page.keyboard.press('Tab');
+    check(await star.evaluate(link => document.activeElement === link && getComputedStyle(link).boxShadow !== 'none'),
+      'the keyboard does not reach the repository link first');
+    check(/Текущий[^]*использован 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
     await agy.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
     return;
   }

@@ -156,7 +156,8 @@ transaction. Once dispatched, an acquire or release runs to completion.
 
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,
-  leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
+  leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000. A `poll` can return
+  ttlMs=90000, see [a longer term](#a-longer-term-for-a-silent-server).
   A catalog acquire without `catalogProcess` always returns queued, even when the
   slot is free: the first `poll` activates it. If the acquire reply is lost, the
   client never learns the lease, starts nothing, and the slot frees itself within
@@ -165,7 +166,7 @@ transaction. Once dispatched, an acquire or release runs to completion.
   A current, active task lease has 8 seconds from HTTP entry, including
   authentication, decoding, enrollment, Guard and the serialized lease update.
   Queued, catalog and diagnostic polls retain 4.5 seconds; acquire keeps its
-  existing deadlines. The heartbeat interval and 30-second lease TTL are unchanged.
+  existing deadlines. The heartbeat interval is unchanged.
   A disconnected or expired caller cannot activate or renew a lease. Pooler
   aborts the underlying read when its last waiter leaves. Other polls and
   acquires keep their own limits. If cancellation interrupts a storage write,
@@ -217,7 +218,7 @@ Guard for that machine:
 
 The age counts from the start of the check that brought the answer. A renewal gives
 the usual 30 seconds, so a session can run for at most 120 seconds after the last
-confirmation.
+confirmation. With the longer term below it is 180 seconds.
 
 Any other answer ends the confirmation: a manual block, a plugin change that awaits
 review, a machine missing from the catalog, or a machine that now requires VPN. Such
@@ -228,6 +229,25 @@ ends after a refusal does not restore the confirmation.
 New, queued, catalog and diagnostic requests, the first poll after a restart of
 Pooler and machines that require VPN never use this. Routing, bypass, executor,
 revocation and maintenance are checked on every poll.
+
+### A longer term for a silent server
+
+A launcher that sends `X-BB-Native-Max-Lease-Ms: 90000` can hold its slot for 90
+seconds without an answer, for example while BB restarts. Pooler then answers a poll
+with `ttlMs: 90000`, but only when the poll renews a running task session on a machine
+confirmed as direct in the way described above. Every other reply says 30000: to
+`acquire`, to a waiting, catalog or diagnostic session, to the first poll after a
+restart of Pooler, to a machine that requires VPN and to a launcher without the
+header. The launcher takes the term from each reply, so old and new versions work
+together in any order.
+
+Only the patience with a silent server is longer. A refusal of Guard, a revoked key,
+a released slot and maintenance are answers, and the launcher stops on them at once.
+A reply with a shorter term can get lost, so Pooler keeps the slot until the longest
+term it has promised. If a machine disappears without a release, its slot is taken for
+up to 90 seconds instead of 30 before the usual recovery begins. Pooler stores once
+per session that it has promised the longer term, so a crash of Pooler does not shorten it,
+also when it follows an ordinary restart.
 
 Only `networkDecisionV5` (VPN Guard 0.1.46) says that a late check was one of a direct
 machine. With an older Guard the first row applies and the second does not. The first
@@ -527,6 +547,7 @@ for priority threads and after a failed turn:
 - A running answer is finished first. The request comes with a `poll` after BB reports the end of the turn.
 - A message that reaches the launcher before the stop is answered on the old account. The launcher ignores the request
   then and gets it again after that answer. A message that arrives during the stop itself is refused with an error that asks to send it again.
+- The request does not wait for the end of [a longer term](#a-longer-term-for-a-silent-server), and it is repeated after a crash of Pooler.
 - After the `release` the next message starts a process on the new account.
 - A message that waits for a slot on the old account is refused with `native-chat-account-moved` and has to be sent again.
 

@@ -49,18 +49,30 @@ it('binds Guard outcomes to the current host and check and rejects contradictory
 });
 
 it('bounds a native RPC that does not honor cancellation and emits the same check ID',async()=>{
-  const read=vi.fn<GuardRead>((_provider,_signal,trace)=>new Promise(resolve=>{
-    setTimeout(()=>resolve({...decision,checkId:trace.checkId,allowed:true,temporary:false,reason:'connected'}),20);
-  }));
-  const observe=vi.fn();
-  const check=createGuardNetworkCheck(read,5,observe,'native');
-  await expect(check('agy')).rejects.toMatchObject({
-    nativeDenial:{checkId:expect.any(String),reason:'timeout'},
-  });
-  const [,signal,trace]=read.mock.calls[0]!;
-  expect(signal.aborted).toBe(true);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({checkId:trace.checkId,reason:'timeout'}));
+  // A real budget on a clock the test moves. A budget of a few real milliseconds can be over, or be
+  // refused for a rounding error of the clock, before the check has started.
+  vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
+  try {
+    const read=vi.fn<GuardRead>((_provider,_signal,trace)=>new Promise(resolve=>{
+      setTimeout(()=>resolve({...decision,checkId:trace.checkId,allowed:true,temporary:false,reason:'connected'}),20_000);
+    }));
+    const observe=vi.fn();
+    const check=createGuardNetworkCheck(read,4500,observe,'native');
+    const outcome=check('agy').then(()=>'allowed',error=>error);
+    await vi.advanceTimersByTimeAsync(4499);
+    expect(read).toHaveBeenCalledTimes(1);
+    const [,signal,trace]=read.mock.calls[0]!;
+    expect(signal.aborted).toBe(false);
+    expect(observe).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({checkId:trace.checkId,reason:'timeout'}));
+    expect(await outcome).toMatchObject({nativeDenial:{checkId:trace.checkId,reason:'timeout'}});
+    // The answer that comes after all changes nothing.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(1);
+  } finally {vi.useRealTimers();}
 });
 
 it.each(['poll','acquire'])('does not deliver a late allow to an expired waiter sharing with a live %s',async kind=>{

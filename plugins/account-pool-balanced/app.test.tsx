@@ -412,8 +412,7 @@ describe("Account Pool settings", () => {
     const details = hubStatus.closest("details");
     expect(details?.open).toBe(false);
     const content = Array.from(details?.parentElement?.children ?? []).filter((element) => element.tagName !== "STYLE");
-    expect(content.at(-2)).toBe(details);
-    expect(content.at(-1)?.textContent).toBe("★ Поставить звезду на GitHub");
+    expect(content.at(-1)).toBe(details);
     fireEvent.click(slot.getByText("Технические детали"));
     expect(details?.open).toBe(true);
   });
