@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.47
+
+- When a machine does not answer Guard for three seconds, Guard asks it once more instead of refusing every check that waits for the first answer. A refusal, a manual block or a policy change still wins at once, and the time limits stay the same: 30 seconds for a machine that requires VPN. The log now says where a late check had waited, one line per series and step, without the name of the machine. Account Pooler does not have to be updated (#585).
+
 ## 0.1.46
 
 - For a direct machine, "could not check in time" is now told apart from a refusal, so Account Pooler does not cut off open responses because of a short stall of the BB server. The log names the cause: the check was late, reading the machine list failed, or the machine is not connected. Manual blocks, other refusals and machines that require VPN work as before. The full effect needs Account Pooler 0.4.164; the two plugins can be updated in any order (#569).
