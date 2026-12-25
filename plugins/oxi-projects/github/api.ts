@@ -169,17 +169,19 @@ export async function accountClient(account: string, runner = run, options?: Run
   // Tokens stay in memory: in a request header or a subprocess environment; never persist or return them.
   return async (args: string[], timeout = 30_000, options?: RunnerOptions) => {
     const deadline = Date.now() + timeout;
+    // Reads run side by side, and another one may replace the login while this one waits.
+    const used = token;
     try {
-      return await runner(args, { ...env, GH_TOKEN: token }, timeout, options);
+      return await runner(args, { ...env, GH_TOKEN: used }, timeout, options);
     } catch (error) {
       // The remembered login may have been replaced since. Only reads are repeated, and only with a new one.
       if (!(error instanceof GithubCliError) || error.kind !== 'authentication' || !githubRead(args)) throw error;
       const wait = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-      const next = await untilAborted(signIn({rejected: token}), wait).catch(() => token);
+      const next = await untilAborted(signIn({rejected: used}), wait).catch(() => used);
       const remaining = deadline - Date.now();
-      if (!next || next === token || remaining <= 0) throw error;
+      if (!next || next === used || remaining <= 0) throw error;
       token = next;
-      return runner(args, { ...env, GH_TOKEN: token }, remaining, options);
+      return runner(args, { ...env, GH_TOKEN: next }, remaining, options);
     }
   };
 }

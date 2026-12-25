@@ -168,6 +168,23 @@ it('signs in again after 401 and repeats the read with the new login', async () 
   expect(sentTokens().sort()).toEqual(['Bearer sample-first', 'Bearer sample-first', 'Bearer sample-second', 'Bearer sample-second']);
 });
 
+it('repeats every read of one client that met the old login, also after another read replaced it', async () => {
+  const client = await accountClient('first', run);
+  cli.mockResolvedValue('sample-second');
+  const late = Promise.withResolvers<void>();
+  let old = 0;
+  web.mockImplementation(async (_url, init) => {
+    if (new Headers(init.headers).get('authorization') === 'Bearer sample-second') return Response.json([]);
+    if (++old === 2) await late.promise;
+    return Response.json({message: 'Bad credentials'}, {status: 401});
+  });
+  const reads = [client(LIST), client(LIST)];
+  expect(await reads[0]).toBe('[]');
+  late.resolve();
+  expect(await reads[1]).toBe('[]');
+  expect(cli).toHaveBeenCalledTimes(2);
+});
+
 it('waits for a new login no longer than the read itself may take', async () => {
   const client = await accountClient('first', run);
   cli.mockReturnValue(new Promise(() => {}));
