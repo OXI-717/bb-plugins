@@ -55,6 +55,11 @@ export const DEFAULT_GEO_SOURCES: readonly GeoSource[] = [
   { id: "geojs", url: "https://get.geojs.io/v1/ip/geo.json" },
   { id: "ipapi", url: "https://ipapi.co/json/" },
 ];
+/** Answers with the country of the caller. An exit that admits only its provider still opens these. */
+const PROVIDER_TRACE_URLS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"],
+  codex: ["https://chatgpt.com/cdn-cgi/trace", "https://auth.openai.com/cdn-cgi/trace"],
+};
 const GEO_URL_ENV = "POOL_BROWSER_GEO_URL";
 const GEO_MAX_BYTES = 65536;
 const DIRECT_GEO_TIMEOUT_MS = 4000;
@@ -65,6 +70,10 @@ export type BrowserLaunchErrorCode =
   | "proxy_unreachable"
   | "proxy_auth_failed"
   | "exit_geo_unavailable"
+  | "exit_timezone_ambiguous"
+  | "exit_refused"
+  | "exit_tunnel_unavailable"
+  | "close_browser_first"
   | "vpn_unverified"
   | "helium_running"
   | "helium_missing"
@@ -79,6 +88,10 @@ const BROWSER_LAUNCH_ERROR_CODES: ReadonlySet<string> = new Set<BrowserLaunchErr
   "proxy_unreachable",
   "proxy_auth_failed",
   "exit_geo_unavailable",
+  "exit_timezone_ambiguous",
+  "exit_refused",
+  "exit_tunnel_unavailable",
+  "close_browser_first",
   "vpn_unverified",
   "helium_running",
   "helium_missing",
@@ -151,6 +164,8 @@ export interface GeoAttemptDiagnostic {
 export interface FetchExitGeoOptions {
   readonly routed?: boolean;
   readonly onDiagnostic?: (entry: GeoAttemptDiagnostic) => void;
+  /** The proxy itself is down or refuses the credentials, so no other address can answer. */
+  readonly onProxyDown?: () => void;
 }
 
 export interface GeoProxyAgentOptions {
@@ -406,6 +421,7 @@ async function geoFetchDetailed(
   url: string,
   proxyUrl?: string,
   timeoutMs?: number,
+  parse: (text: string) => unknown = JSON.parse,
 ): Promise<GeoFetchResult> {
   let target: URL;
   try {
@@ -461,7 +477,7 @@ async function geoFetchDetailed(
       chunks.push(Buffer.from(chunk));
     }
     try {
-      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      const payload = parse(Buffer.concat(chunks).toString("utf8"));
       return { outcome: "ok", payload, httpStatus: res.statusCode };
     } catch {
       return { outcome: "invalid_json", payload: null, httpStatus: res.statusCode };
@@ -546,6 +562,37 @@ export function resolveAccount(
   throw new Error(`Account not found: ${needle}`);
 }
 
+/** The value itself when it names a timezone this machine knows. */
+export function ianaTimezone(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 128 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)*$/.test(value)) return null;
+  try { new Intl.DateTimeFormat("en", { timeZone: value }); } catch { return null; }
+  return value;
+}
+
+/** The timezone of a country, or null when its clocks differ between regions within the coming year. */
+export function countryTimezone(country: string, now = Date.now()): string | null {
+  let zones: readonly string[] = [];
+  try {
+    const locale = new Intl.Locale(`und-${country}`) as Intl.Locale & { getTimeZones?: () => string[]; timeZones?: string[] };
+    zones = locale.getTimeZones?.() ?? locale.timeZones ?? [];
+  } catch { return null; }
+  const [first, ...others] = zones;
+  if (first === undefined) return null;
+  const clock = (timeZone: string) => {
+    const format = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "longOffset", hour: "numeric" });
+    return (at: number) => format.formatToParts(at).find((part) => part.type === "timeZoneName")?.value;
+  };
+  const expected = clock(first);
+  for (const zone of others) {
+    const offset = clock(zone);
+    for (let week = 0; week <= 52; week++) {
+      const at = now + week * 7 * 86_400_000;
+      if (offset(at) !== expected(at)) return null;
+    }
+  }
+  return first;
+}
+
 /** Parse and strictly validate an exit geo payload (fail-closed on IANA timezone). */
 export function parseExitGeo(payload: unknown): ExitGeo | null {
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
@@ -555,15 +602,15 @@ export function parseExitGeo(payload: unknown): ExitGeo | null {
   if (timezone !== null && typeof timezone === "object" && !Array.isArray(timezone)) {
     timezone = (timezone as Record<string, unknown>).id;
   }
-  if (typeof timezone !== "string" || timezone.length > 128 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)*$/.test(timezone)) return null;
-  try { new Intl.DateTimeFormat("en", { timeZone: timezone }); } catch { return null; }
+  const valid = ianaTimezone(timezone);
+  if (valid === null) return null;
   const country = typeof record.country_code === "string"
     ? record.country_code
     : typeof record.country === "string"
       ? record.country
       : null;
   return {
-    timezone,
+    timezone: valid,
     city: typeof record.city === "string" ? record.city : null,
     country,
   };
@@ -605,7 +652,7 @@ export async function fetchExitGeo(
             ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
             ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
           });
-          if (result.fatalProxy) return null;
+          if (result.fatalProxy) { options?.onProxyDown?.(); return null; }
           continue;
         }
         const parsed = parseExitGeo(result.payload);
@@ -1016,17 +1063,115 @@ async function migrateToNative(options: EnsureProfileOptions, assertClosed: () =
   await writeJsonAtomic(registryFile, registry);
 }
 
-export interface OpenAccountBrowserOptions {
+export interface ExitTimezoneOptions {
+  provider: string;
+  proxyUrl?: string | undefined;
+  /** Set by the operator for this exit. The exit is still checked, and nothing overrides the value. */
+  timezone?: string | undefined;
+  fetcher?: GeoFetcher | undefined;
+  /** Limit of each attempt. */
+  geoTimeoutMs?: number | undefined;
+  /** Test seams for the public addresses. */
+  geoUrls?: readonly string[] | undefined;
+  traceUrls?: readonly string[] | undefined;
+  onGeoDiagnostic?: ((entry: GeoAttemptDiagnostic) => void) | undefined;
+  logGeo?: ((line: string) => void) | undefined;
+}
+
+/** The country a provider's own address reports for the caller. */
+function parseTrace(text: string): string {
+  const country = /^loc=([A-Z]{2})$/m.exec(text)?.[1];
+  if (!country || country === "XX") throw new Error("No country in the answer.");
+  return country;
+}
+
+/** The timezone of the exit, or a named refusal. A browser never starts with a guessed one. */
+export async function resolveExitTimezone(options: ExitTimezoneOptions): Promise<string> {
+  const diagnostics: GeoAttemptDiagnostic[] = [];
+  const routed = Boolean(options.proxyUrl);
+  const record = (entry: GeoAttemptDiagnostic) => { diagnostics.push(entry); options.onGeoDiagnostic?.(entry); };
+  let proxyDown = false;
+  const explicit = options.timezone === undefined ? null : ianaTimezone(options.timezone);
+  const geo = explicit !== null ? null : await fetchExitGeo(
+    options.fetcher ?? (options.proxyUrl ? createGeoFetcher(options.proxyUrl, options.geoTimeoutMs) : defaultGeoFetcher),
+    options.geoUrls,
+    { routed, onDiagnostic: record, onProxyDown: () => { proxyDown = true; } },
+  );
+  let timezone = geo?.timezone ?? null, country: string | null = null, reached = false;
+  // The services may be closed on this exit while its provider is open.
+  if (timezone === null && options.proxyUrl && !proxyDown) {
+    const urls = options.traceUrls ?? PROVIDER_TRACE_URLS[options.provider] ?? [];
+    for (const url of urls) {
+      const started = Date.now();
+      const result = await geoFetchDetailed(url, options.proxyUrl, options.geoTimeoutMs, parseTrace);
+      record({
+        source: "provider", index: diagnostics.length, routed, durationMs: Math.max(0, Date.now() - started),
+        outcome: result.outcome === "invalid_json" ? "invalid_timezone" : result.outcome,
+        ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+        ...(result.outcome !== "ok" && result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
+      });
+      if (result.httpStatus !== undefined) reached = true;
+      if (result.outcome === "ok") { country = result.payload as string; break; }
+      if (result.fatalProxy || result.outcome === "proxy_timeout") break;
+    }
+    if (explicit !== null && (reached || urls.length === 0)) timezone = explicit;
+    else if (country !== null) timezone = countryTimezone(country);
+  }
+  if (explicit !== null && !options.proxyUrl) timezone = explicit;
+  if (timezone === null || diagnostics.some((entry) => entry.outcome !== "ok")) {
+    const log = options.logGeo ?? ((line: string) => console.warn(line));
+    log(`[account-pool:browser-geo] ${JSON.stringify({ routed, ok: timezone !== null, attempts: diagnostics })}`);
+  }
+  if (timezone !== null) return timezone;
+  if (country !== null) {
+    throw new BrowserLaunchError(
+      "exit_timezone_ambiguous",
+      `The exit is in ${country}, which has several timezones; refusing to guess one for a guarded account browser.`,
+    );
+  }
+  if (routed && diagnostics.length > 0) {
+    if (diagnostics.some((entry) => entry.outcome === "proxy_timeout")) {
+      throw new BrowserLaunchError(
+        "proxy_connect_timeout",
+        "Assigned account proxy timed out while determining exit IP timezone; refusing to open a guarded account browser.",
+      );
+    }
+    if (diagnostics.some((entry) => entry.errorCode === "PROXY_CONNECT_AUTH")) {
+      throw new BrowserLaunchError(
+        "proxy_auth_failed",
+        "Assigned account proxy rejected authentication while determining exit IP timezone; refusing to open a guarded account browser.",
+      );
+    }
+    if (diagnostics.every((entry) => entry.errorCode === "PROXY_CONNECT_REJECTED")) {
+      throw new BrowserLaunchError(
+        "exit_refused",
+        "The assigned exit refused every address, including the provider's own; refusing to open a guarded account browser.",
+      );
+    }
+    if (diagnostics.every((entry) => entry.outcome === "proxy_connect")) {
+      throw new BrowserLaunchError(
+        "proxy_unreachable",
+        "Assigned account proxy is unreachable while determining exit IP timezone; refusing to open a guarded account browser.",
+      );
+    }
+  }
+  throw new BrowserLaunchError(
+    "exit_geo_unavailable",
+    "Cannot determine the exit IP timezone; refusing to open a guarded account with a mismatched browser timezone.",
+  );
+}
+
+export interface OpenAccountBrowserOptions extends Omit<ExitTimezoneOptions, "provider"> {
   accounts: readonly BrowserAccount[];
   query: string;
   routedAccountIds?:readonly string[]|undefined;
-  proxyUrl?: string | undefined;
+  /** An exit on the pool server, reached through a private socket here. The server has read its timezone. */
+  exit?: { key: string; socketPath: string; timezone: string } | undefined;
   url?: string | undefined;
   dataDir: string;
   pluginId: string;
   vpnStatusFile?: string | null;
   heliumRoot?: string | undefined;
-  fetcher?: GeoFetcher | undefined;
   readVpn?: VpnReader | undefined;
   listRunning?: (() => Promise<number[]>) | undefined;
   spawnImpl?: typeof spawn | undefined;
@@ -1035,8 +1180,6 @@ export interface OpenAccountBrowserOptions {
   platformName?: NodeJS.Platform | undefined;
   settleMs?: number | undefined;
   transportImpl?: ((options: TransportLaunch) => Promise<void>) | undefined;
-  onGeoDiagnostic?: ((entry: GeoAttemptDiagnostic) => void) | undefined;
-  logGeo?: ((line: string) => void) | undefined;
 }
 
 export interface OpenAccountBrowserResult {
@@ -1056,11 +1199,13 @@ export async function openAccountBrowser(
 ): Promise<OpenAccountBrowserResult> {
   let root = options.heliumRoot ?? heliumDataRoot(options.platformName ?? currentPlatform());
   const selected=resolveAccount(options.accounts,options.query);
-  if(!options.proxyUrl&&options.routedAccountIds?.includes(selected.id))throw new BrowserLaunchError('proxy_required','Assigned account browser proxy is required.');
-  if(!options.proxyUrl)options={...options,accounts:options.accounts.filter(a=>!options.routedAccountIds?.includes(a.id))};
-  if(options.proxyUrl){
+  if(options.exit&&options.proxyUrl)throw new Error('Choose one account browser exit.');
+  const routed=Boolean(options.proxyUrl||options.exit);
+  if(!routed&&options.routedAccountIds?.includes(selected.id))throw new BrowserLaunchError('proxy_required','Assigned account browser proxy is required.');
+  if(!routed)options={...options,accounts:options.accounts.filter(a=>!options.routedAccountIds?.includes(a.id))};
+  if(routed){
     const account=selected;
-    const proxyUrl=parseProxyUrl(options.proxyUrl).href;
+    const proxyUrl=options.proxyUrl?parseProxyUrl(options.proxyUrl).href:undefined;
     root=path.join(root,'Pool Routed Accounts',account.id);
     options={...options,proxyUrl,accounts:[account],dataDir:path.join(options.dataDir,'account-browser-routes',account.id)};
   }
@@ -1072,6 +1217,7 @@ async function openAccountBrowserLocked(
 ): Promise<OpenAccountBrowserResult> {
   if ((options.platformName ?? currentPlatform()) === "win32") throw new BrowserLaunchError("unsupported_host_os", "Account browser transport currently requires macOS or Linux.");
   const account = resolveAccount(options.accounts, options.query);
+  const routed = Boolean(options.proxyUrl || options.exit);
   // Native switching can reach any account without calling Pooler again.
   const guarded = true;
   if (guarded) {
@@ -1086,49 +1232,8 @@ async function openAccountBrowserLocked(
       );
     }
   }
-  const geoDiagnostics: GeoAttemptDiagnostic[] = [];
-  const routed = Boolean(options.proxyUrl);
-  const geo = await fetchExitGeo(
-    options.fetcher ?? (options.proxyUrl ? createGeoFetcher(options.proxyUrl) : defaultGeoFetcher),
-    undefined,
-    {
-      routed,
-      onDiagnostic: (entry) => {
-        geoDiagnostics.push(entry);
-        options.onGeoDiagnostic?.(entry);
-      },
-    },
-  );
-  if (geo === null || geoDiagnostics.some((entry) => entry.outcome !== "ok")) {
-    const log = options.logGeo ?? ((line: string) => console.warn(line));
-    log(`[account-pool:browser-geo] ${JSON.stringify({ routed, ok: geo !== null, attempts: geoDiagnostics })}`);
-  }
-  if (geo === null && guarded) {
-    if (routed && geoDiagnostics.length > 0) {
-      if (geoDiagnostics.some((entry) => entry.outcome === "proxy_timeout")) {
-        throw new BrowserLaunchError(
-          "proxy_connect_timeout",
-          "Assigned account proxy timed out while determining exit IP timezone; refusing to open a guarded account browser.",
-        );
-      }
-      if (geoDiagnostics.some((entry) => entry.errorCode === "PROXY_CONNECT_AUTH")) {
-        throw new BrowserLaunchError(
-          "proxy_auth_failed",
-          "Assigned account proxy rejected authentication while determining exit IP timezone; refusing to open a guarded account browser.",
-        );
-      }
-      if (geoDiagnostics.every((entry) => entry.outcome === "proxy_connect")) {
-        throw new BrowserLaunchError(
-          "proxy_unreachable",
-          "Assigned account proxy is unreachable while determining exit IP timezone; refusing to open a guarded account browser.",
-        );
-      }
-    }
-    throw new BrowserLaunchError(
-      "exit_geo_unavailable",
-      "Cannot determine the exit IP timezone; refusing to open a guarded account with a mismatched browser timezone.",
-    );
-  }
+  const timezone = options.exit ? ianaTimezone(options.exit.timezone) : await resolveExitTimezone({ ...options, provider: account.provider });
+  if (timezone === null) throw new BrowserLaunchError("exit_geo_unavailable", "The exit timezone is not valid on this machine.");
   const exists = options.exists ?? existsSync;
   const executable = browserExecutableCandidates(
     options.platformName ?? currentPlatform(),
@@ -1145,16 +1250,15 @@ async function openAccountBrowserLocked(
   const heliumRoot = options.heliumRoot ?? heliumDataRoot(options.platformName ?? currentPlatform());
   const profileStore = path.join(options.dataDir, "plugins", options.pluginId, "browser-profiles");
   const registryFile = path.join(profileStore, "registry.json");
-  const timezone = geo?.timezone ?? null;
   const url = safeBrowserUrl(options.url ?? "about:blank");
   const root = heliumRoot;
   const socketPath = path.join(tmpdir(), `bb-pool-${createHash("sha256").update(root).digest("hex").slice(0, 24)}.sock`);
   let registry = await readRegistry(registryFile);
   let entry = registry[account.id];
-  const selectable=()=>Object.entries(registry).filter(([id,e])=>!e.isolated&&(!!options.proxyUrl||!options.routedAccountIds?.includes(id))).map(([,e])=>e);
+  const selectable=()=>Object.entries(registry).filter(([id,e])=>!e.isolated&&(routed||!options.routedAccountIds?.includes(id))).map(([,e])=>e);
   const launchFor = (selected: RegistryEntry): TransportLaunch => ({
-    root, socketPath, executable, ...(options.proxyUrl?{proxyUrl:options.proxyUrl}:{}),
-    routeKey:createHash("sha256").update(JSON.stringify([options.proxyUrl??null,selectable().map(e=>e.profileDirectory).sort()])).digest("hex"),profileDirectory: selected.profileDirectory,
+    root, socketPath, executable, ...(options.proxyUrl?{proxyUrl:options.proxyUrl}:{}),...(options.exit?{exitSocket:options.exit.socketPath}:{}),
+    routeKey:createHash("sha256").update(JSON.stringify([options.exit?`exit ${options.exit.key}`:options.proxyUrl??null,selectable().map(e=>e.profileDirectory).sort()])).digest("hex"),profileDirectory: selected.profileDirectory,
     profileDirectories: selectable().map(e => e.profileDirectory),
     timezone, url, settleMs: options.settleMs ?? 800, env: options.env ?? process.env,
   });
@@ -1163,13 +1267,14 @@ async function openAccountBrowserLocked(
     try {
       if (await handoffBrowser(launchFor(entry))) return browserResult(account, entry, root, timezone, url, guarded);
     } catch (e) {
+      if (e instanceof Error && /^Close this account browser/.test(e.message)) throw new BrowserLaunchError("close_browser_first", e.message);
       if ((e as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw e;
     }
   }
   // A native or older isolated process may be writing either side of migration.
   // Never join it without the current shared supervisor capability.
   const assertClosed = async () => {
-    const running = await (options.listRunning ?? (() => listRunningHelium(executable,root,!options.proxyUrl)))();
+    const running = await (options.listRunning ?? (() => listRunningHelium(executable,root,!routed)))();
     if (running.length) throw new BrowserLaunchError("helium_running", "Helium is running without a live transport supervisor for this profile. Close Helium once before updating the shared profile list.");
   };
   await assertClosed();
@@ -1185,7 +1290,7 @@ async function openAccountBrowserLocked(
   entry = registry[account.id]!;
   await assertClosed();
   await syncLocalStateProfiles(root, selectable());
-  if(!options.proxyUrl&&options.routedAccountIds?.length){
+  if(!routed&&options.routedAccountIds?.length){
     const blocked=new Set(options.routedAccountIds.flatMap(id=>registry[id]?[registry[id]!.profileDirectory]:[]));
     const file=path.join(root,'Local State'),state=await readObject(file),cache=nativeProfileCache(state);
     for(const directory of blocked)delete cache[directory];

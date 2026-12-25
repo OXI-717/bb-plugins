@@ -723,7 +723,7 @@ describe("openAccountBrowser", () => {
         query: "a@example.test",
         proxyUrl,
         readVpn: verifiedVpn,
-        fetcher: createGeoFetcher(proxyUrl, 250),
+        geoTimeoutMs: 250,
         onGeoDiagnostic: (entry) => diagnostics.push(entry),
         logGeo: (line) => logs.push(line),
         spawnImpl,
