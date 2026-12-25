@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleSessions, googleStates } from "./preview/fixtures";
 import { nativeThreadView } from "./native-account-view";
-import type { NativeAccounts, NativeThreadAccount } from "./src/native-accounts.js";
+import type { NativeAccounts, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
 
 // The same synthetic replies as the preview, checked against the wire schemas there.
 const app = await loadPluginApp(() => import("./app"));
@@ -316,9 +316,105 @@ describe("a Google account in the thread header", () => {
   });
 });
 
+describe("moving a begun chat to another account", () => {
+  const open_ = { state: "open", opensAt: null } as const;
+  const choices = (currentAccountId: string | null) => ({ currentAccountId, accounts: [
+    { accountId: "first", label: "first@example.com", role: "primary" as const, admission: open_ },
+    { accountId: "second", label: "second@example.com", role: "reserve" as const, admission: { state: "reserve-only" as const, opensAt: null } },
+  ] });
+  const show = (current: string | null, move: Answer = () => choices("second"), native: NativeThreadChoices = choices(current), phase: NativeThreadAccount["phase"] = "ended") => renderSlot(app.threadHeaderActions[0]!,
+    { threadId: "thread-one", projectId: "project", isCompactViewport: false }, { rpc: {
+      "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase, since: PREVIEW_NOW, pinned: true,
+        account: { label: "first@example.com", role: "primary", used: 0, capacity: 8 } } }),
+      "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native }),
+      "native.moveThread": move,
+      "config.get": () => fixture("providers")["config.get"],
+    } });
+  const moves = (ui: ReturnType<typeof show>) => ui.rpcCalls.filter(call => call.method === "native.moveThread").map(call => call.input);
+
+  it("moves it only after the owner accepts that the agent forgets the chat", async () => {
+    const ui = show("first");
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    const section = within(await ui.findByRole("region", { name: "Перенос чата" }));
+    expect(within(section.getByRole("group", { name: "Другие аккаунты" })).getAllByRole("button")).toHaveLength(1);
+    const second = section.getByRole("button", { name: "second@example.com · резервный · Только приоритетные треды" });
+    fireEvent.click(second);
+    expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся\./)).toBeTruthy();
+    expect(section.getByText(/со следующего сообщения\. До него чат можно вернуть без потерь\./)).toBeTruthy();
+    fireEvent.click(section.getByRole("button", { name: "Отмена" }));
+    expect(section.queryByRole("group", { name: "Подтверждение переноса" })).toBeNull();
+    expect(moves(ui)).toEqual([]);
+    fireEvent.click(second);
+    fireEvent.click(section.getByRole("button", { name: "Перенести чат" }));
+    // The other account is offered now, so the chat can go back.
+    expect(await ui.findByRole("button", { name: "first@example.com · основной · В работе" })).toBeTruthy();
+    expect(moves(ui)).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted" }]);
+  });
+
+  it.each([
+    ["ended", /со следующего сообщения\. До него чат можно вернуть без потерь\./],
+    ["active", /Идущий ответ закончится на прежнем аккаунте, затем процесс там остановится\. Сообщение, отправленное раньше этого, ещё получит ответ там\./],
+    ["queued", /Сообщение, которое сейчас ждёт места, не запустится: отправьте его ещё раз\./],
+  ] as const)("says when the move takes effect: %s", async (phase, text) => {
+    const ui = show("first", undefined, undefined, phase);
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
+    expect(ui.getByText(text)).toBeTruthy();
+  });
+
+  it.each([
+    ["launcher", /не умеет останавливаться по просьбе Pooler.*Обновите программу запуска Antigravity.*или остановите чат в BB\./],
+    ["unconfirmed", /ещё не знает, работает ли прежний процесс чата/],
+  ] as const)("is not available and says why: %s", async (blocked, text) => {
+    const native = choices("first");
+    const ui = show(null, undefined, { ...native, accounts: native.accounts.map(account => account.accountId === "second" ? { ...account, blocked } : account) }, "active");
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    const second = await ui.findByRole("button", { name: /^second@example\.com/ }) as HTMLButtonElement;
+    expect(second.disabled).toBe(true);
+    fireEvent.click(second);
+    expect(ui.queryByRole("group", { name: "Подтверждение переноса" })).toBeNull();
+    expect(ui.getByText(text)).toBeTruthy();
+    expect(moves(ui)).toEqual([]);
+  });
+
+  it("does not warn about a loss on the way back to the account with the history", async () => {
+    const native = choices("second");
+    const ui = show(null, () => choices("first"), { ...native, accounts: native.accounts.map(account => account.accountId === "first" ? { ...account, keepsHistory: true as const } : account) });
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    fireEvent.click(await ui.findByRole("button", { name: /^first@example\.com/ }));
+    expect(ui.getByText("Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.")).toBeTruthy();
+    expect(ui.queryByText(/Агент забудет/)).toBeNull();
+    fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
+    await waitFor(() => expect(moves(ui)).toHaveLength(1));
+  });
+
+  it.each([
+    ["native-chat-launcher-outdated", /не умеет останавливаться/], ["native-chat-process-unconfirmed", /ещё не знает/],
+    ["native-chat-account-changed", /уже сменился/], ["native-executor-denied", /закрыт для проекта/], ["boom", /Повторите попытку/],
+  ])("explains a refusal: %s", async (code, text) => {
+    const ui = show("first", () => { throw Error(code); });
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
+    fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
+    expect((await ui.findByRole("alert")).textContent).toMatch(text);
+    expect(ui.getByRole("group", { name: "Подтверждение переноса" })).toBeTruthy();
+  });
+
+  it.each([
+    ["the chat has not begun", choices(null)],
+    ["there is no other account", { ...choices("first"), accounts: choices("first").accounts.slice(0, 1) }],
+  ])("offers nothing when %s", async (_name, native) => {
+    const ui = show(null, undefined, native);
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    await waitFor(() => expect(ui.rpcCalls.some(call => call.method === "thread.accountChoices")).toBe(true));
+    expect(await ui.findByRole("region", { name: "Аккаунт треда" })).toBeTruthy();
+    expect(ui.queryByRole("region", { name: "Перенос чата" })).toBeNull();
+  });
+});
+
 describe("a chat that lost the memory of its agent", () => {
   it.each([
-    [{ reason: "moved", at: PREVIEW_NOW, pending: true, to: "second@example.com" }, "Чат переносят: следующее сообщение пойдёт на аккаунт «second@example.com», и агент не будет помнить прежнюю переписку."],
+    [{ reason: "moved", at: PREVIEW_NOW, pending: true, to: "second@example.com" }, "Чат переносят на аккаунт «second@example.com»: процесс на прежнем аккаунте остановится после ответа, и дальше агент не будет помнить прежнюю переписку."],
     [{ reason: "moved", at: PREVIEW_NOW, pending: true }, "Чат переносят: следующее сообщение пойдёт на этот аккаунт, и агент не будет помнить прежнюю переписку."],
     [{ reason: "moved", at: PREVIEW_NOW, pending: false }, "Чат перенесён на другой аккаунт: агент не помнит переписку до 15:00."],
     [{ reason: "account-removed", at: PREVIEW_NOW, pending: true }, "Аккаунт чата удалён: следующее сообщение пойдёт на другой аккаунт, и агент не будет помнить прежнюю переписку."],

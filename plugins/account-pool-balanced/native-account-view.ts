@@ -150,8 +150,9 @@ export function nativeUpdateError(cause: unknown) {
 }
 
 /** The agent never loses its memory of a chat without a word about it. */
-function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>) {
+function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>, running: boolean) {
   const target = to ? `аккаунт «${to}»` : reason === "moved" ? "этот аккаунт" : "другой аккаунт";
+  if (pending && running && to) return `Чат переносят на ${target}: процесс на прежнем аккаунте остановится после ответа, и дальше агент не будет помнить прежнюю переписку.`;
   if (pending) return `${reason === "moved" ? "Чат переносят" : "Аккаунт чата удалён"}: следующее сообщение пойдёт на ${target}, и агент не будет помнить прежнюю переписку.`;
   return `${reason === "moved" ? "Чат перенесён на другой аккаунт" : "Прежний аккаунт чата удалён"}: агент не помнит переписку до ${clock(at, Date.now())}.`;
 }
@@ -164,7 +165,7 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
   const at = clock(since, Date.now());
   const view = (state: string, details: string) => ({
     name, state, account,
-    details: historyLost ? `${details} ${lostText(historyLost)}`
+    details: historyLost ? `${details} ${lostText(historyLost, phase === "active")}`
       : pinned && !refused ? `${details} Чат продолжается на этом аккаунте: здесь его история.` : details,
     admission: account?.admission ? admissionText(account.admission) : null,
     summary: account && nativeSummary({
