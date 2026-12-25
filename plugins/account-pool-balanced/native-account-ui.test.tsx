@@ -144,6 +144,8 @@ describe("one card for every provider", () => {
     // One billing period instead of a week; a key instead of a sign-in.
     cursor: { lacks: ["Правила моделей", "HTTP/HTTPS-прокси аккаунта", "Недельное правило", "Фиксированный потолок 7 д, %", "Авторизоваться заново"],
       has: ["Правило расхода на цикл", "Фиксированный потолок на расчётный цикл, %", "Email аккаунта"] },
+    // A key instead of a sign-in; the pool gives it no exit of its own.
+    devin: { lacks: ["Правила моделей", "HTTP/HTTPS-прокси аккаунта", "Авторизоваться заново"], has: ["Email аккаунта"] },
   };
   const own = (element: Element) => [...element.childNodes].filter(node => node.nodeType === 3).map(node => node.textContent!.trim()).join(" ").trim();
   /** The block with the things of one provider: it is compared by its place, not by its contents. */
@@ -160,7 +162,7 @@ describe("one card for every provider", () => {
   async function cards() {
     const { slot } = open([googleAccount()]);
     const found: Record<string, ReturnType<typeof read> & { row: string[]; more: string[] }> = {};
-    for (const [id, name] of [["claude", "claude"], ["codex", "codex"], ["agy", "native"], ["cursor", "cursor"]]) {
+    for (const [id, name] of [["claude", "claude"], ["codex", "codex"], ["agy", "native"], ["cursor", "cursor"], ["devin", "devin"]]) {
       const section = within(document.getElementById(`pool-provider-${id}`)!);
       const items = async (trigger: HTMLElement) => {
         fireEvent.pointerDown(trigger);
@@ -188,7 +190,7 @@ describe("one card for every provider", () => {
       const { lacks, has } = DIFFERENCES[id]!;
       const same = (texts: string[]) => texts.filter(text => !lacks.includes(text) && !has.includes(text));
       const words = (text: string) => id === "cursor" ? text.replace("Правило расхода на цикл", "Недельное правило") : text;
-      expect(card.blocks, id).toEqual(id === "cursor" ? claude!.blocks.filter(block => block !== "Особенности") : claude!.blocks);
+      expect(card.blocks, id).toEqual(id === "cursor" || id === "devin" ? claude!.blocks.filter(block => block !== "Особенности") : claude!.blocks);
       expect(words(card.rule), id).toBe(claude!.rule);
       // Model rules have fields of their own inside.
       const rules = ["Модель", "Режим", "Добавить правило"];

@@ -217,7 +217,7 @@ export async function checks(page, {name, expect}, check) {
   if (name === 'google-card') {
     // One card for every provider: the same blocks and fields in the same order, and one block for the rest.
     const seen = {};
-    for (const [id, email] of [['claude', 'claude'], ['cursor', 'cursor'], ['agy', 'native']]) {
+    for (const [id, email] of [['claude', 'claude'], ['cursor', 'cursor'], ['devin', 'devin'], ['agy', 'native']]) {
       const section = page.locator(`#pool-provider-${id}`);
       await section.getByRole('button', {name: `Открыть ${email}@example.com`, exact: true}).click();
       const card = section.getByRole('region', {name: `${email}@example.com`});
@@ -227,9 +227,17 @@ export async function checks(page, {name, expect}, check) {
       for (const block of ['Доступ и маршрут', 'Аккаунт и действия', 'Диагностика']) await card.locator('summary').filter({hasText: block}).click();
       for (const field of ['Выходной профиль', 'Одновременная работа', 'Индивидуальные настройки', 'Использовать до исчерпания', 'Обновить квоты', 'Квоты обновлены'])
         await visible(card.getByText(field, {exact: true}).first());
+      // The same first button for every provider, and it stays under the finger while it works.
+      const actions = card.locator('details').filter({has: page.locator('summary', {hasText: 'Аккаунт и действия'})}).locator('button');
+      check((await actions.first().innerText()).trim() === 'Обновить квоты' && /^Ещё/.test((await actions.nth(1).innerText()).trim()), `another first action for ${id}`);
+      if (id === 'devin' || id === 'agy') {
+        await actions.first().click();
+        await visible(card.getByRole('status').filter({hasText: 'Новых данных нет'}));
+      }
     }
     check(seen.claude.join() === 'Доступ и маршрут,Аккаунт и действия,Особенности Claude,Диагностика', 'another order of blocks');
     check(seen.agy.join().replace('Antigravity', 'Claude') === seen.claude.join(), 'the Google card has other blocks');
+    check(seen.devin.join() === seen.cursor.join(), 'the Devin card has other blocks');
     check(seen.cursor.join() === seen.claude.filter(block => !block.startsWith('Особенности')).join(), 'an empty block of a provider');
     const card = agy.getByRole('region', {name: 'native@example.com'});
     await card.locator('summary').filter({hasText: 'Особенности Antigravity'}).click();

@@ -121,6 +121,10 @@ describe("pool-overview-strip", () => {
 
   it("asks for attention when a stop is not confirmed", () => {
     expect(summarizePoolOverview([{ title: "Antigravity", kpi: google({ uncertain: 2 }) }]).attentionProviders).toEqual(["Antigravity"]);
+    // Also when the account itself is switched off: the place stays taken until somebody looks.
+    const off = { executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] };
+    expect(summarizePoolOverview([{ title: "Antigravity", kpi: google({ ...off, uncertain: 1 }) }]).attentionProviders).toEqual(["Antigravity"]);
+    expect(summarizePoolOverview([{ title: "Antigravity", kpi: google(off) }]).attentionProviders).toEqual([]);
   });
 
   it.each([

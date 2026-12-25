@@ -96,7 +96,9 @@ export function summarizeProviderKpis(input: {
       a.error === null && (a.heldUntil === null || a.heldUntil <= now),
   );
   const exhaustedAccounts = enabledAccounts.filter((a) => a.status === "exhausted" || a.capReached);
-  const erroredAccounts = enabledAccounts.filter((a) => a.status === "error" || a.error !== null || a.quotaCollection === "error" || a.notice || a.quotaReason || oldReading(a));
+  // A place without a confirmed stop needs a person even when its account is switched off.
+  const erroredAccounts = accounts.filter((a) => a.stuckSessions || (a.enabled &&
+    (a.status === "error" || a.error !== null || a.quotaCollection === "error" || a.quotaReason || oldReading(a))));
   const inFlight = accounts.reduce((sum, a) => sum + a.inFlight, 0);
   const queued = accounts.reduce((sum, a) => sum + a.queuedRequests, 0);
 

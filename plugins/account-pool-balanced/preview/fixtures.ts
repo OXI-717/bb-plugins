@@ -169,6 +169,10 @@ export function fixture(name: string) {
           ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
       { ...httpAccount(3, false), email: "cursor@example.com", label: "cursor@example.com", provider: "cursor", kind: "api-key", subscriptionType: null,
         fiveHourUtilization: null, fiveHourResetAt: null },
+      { ...httpAccount(4, false), email: "devin@example.com", label: "devin@example.com", provider: "devin", kind: "api-key", subscriptionType: null,
+        fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
+        limitWindows: [["primary", 1440, 0.21, 6 * hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
+          ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
     ]
     : name === "exit-fixed" ? [{...httpAccount(0, false), provider: "cursor"}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
