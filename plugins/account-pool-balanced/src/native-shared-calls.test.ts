@@ -1,0 +1,134 @@
+import {afterEach,describe,expect,it} from 'vitest';
+import type {AccountSummary} from './contracts.js';
+import type {NativeAccounts} from './native-accounts.js';
+import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
+
+// Synthetic identities only: the calls and commands of every other provider, given an Antigravity account.
+const cleanups:Array<()=>Promise<unknown>>=[];
+afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
+const ID=EXECUTOR.accountId,OTHER='subscription-two';
+async function pool(...options:Parameters<typeof startNativeOwnerPool>){
+  const target=await startNativeOwnerPool(...options);
+  cleanups.push(target.dispose);
+  const summary=async(id=ID)=>(await target.client('native.accounts',null) as NativeAccounts).accounts.find(account=>account.accountId===id)!.summary!;
+  const cli=async(...args:string[])=>{
+    const {exitCode,stdout='',stderr=''}=await target.runCli(args);
+    return {exitCode,text:stdout+stderr};
+  };
+  return {...target,summary,cli};
+}
+const POLICY={enabled:true,fiveHourKeep:20,weeklyKeep:null,reserveDrainHours:12,schedule:{timeZone:'UTC',intervals:[{days:[1,2],start:'09:00',end:'18:00'}]}};
+const RULE={mode:'scheduled' as const,ceiling:40,steps:[{hoursBeforeReset:24,ceiling:90}]};
+
+describe('the common account calls',()=>{
+  it.each<[string,object,Partial<AccountSummary>]>([
+    ['account.setPolicy',{policy:POLICY},{policy:POLICY}],
+    ['account.setWeeklyBudget',{expected:null,change:{kind:'rule',rule:RULE}},{weeklyBudget:{rule:RULE,override:null}}],
+    ['account.setCap',{cap:{early:.4,late:.8}},{cap:{early:.4,late:.8}}],
+    ['account.setRole',{role:'reserve'},{role:'reserve'}],
+    ['account.setPriority',{priority:7},{priority:7}],
+    ['account.setProjects',{projects:{onlySelected:true,rules:[{projectId:'project-two',role:'reserve'}]}},{projects:{onlySelected:true,rules:[{projectId:'project-two',role:'reserve'}]}}],
+    ['account.setAutopilotAllowed',{allowed:true,expectedAllowed:false},{autopilotAllowed:true}],
+    ['account.setDrainOnce',{enabled:true,allProjects:true},{drainOnce:true,drainAllProjects:true}],
+    ['account.setEmail',{email:'owner@example.com'},{email:'owner@example.com'}],
+  ])('%s is stored for this account alone and shown',async(method,change,shown)=>{
+    const target=await pool(),other=await target.summary(OTHER);
+    expect(await target.client(method,{accountId:ID,...change})).toMatchObject({account:{id:ID,provider:'agy',...shown}});
+    expect(await target.summary()).toMatchObject(shown);
+    expect(await target.summary(OTHER)).toEqual(other);
+    expect(await target.client(method,{accountId:'subscription-none',...change})).toEqual({account:null});
+  });
+
+  it('switch the account, order the accounts and measure the quota',async()=>{
+    const target=await pool();
+    expect(await target.client('account.disable',{id:ID})).toMatchObject({account:{enabled:false}});
+    expect((await target.summary()).status).toBe('disabled');
+    expect(await target.client('account.enable',{id:ID})).toMatchObject({account:{enabled:true}});
+    await target.client('account.reorder',{provider:'agy',accountIds:[OTHER,ID]});
+    expect([(await target.summary()).priority,(await target.summary(OTHER)).priority]).toEqual([2,1]);
+    expect(await target.client('account.refreshUsage',{accountId:ID})).toMatchObject({account:{id:ID,provider:'agy'}});
+  });
+
+  it('say plainly that model rules are not available',async()=>{
+    const target=await pool();
+    expect((await target.summary()).unavailable).toContain('modelRules');
+    await expect(target.client('account.setModelRules',{accountId:ID,modelRules:[]})).rejects.toThrow(/модел/i);
+  });
+
+  it('keep the common weekly rule of these accounts apart from the record 0.4.166 reads',async()=>{
+    const target=await pool(),{kv}=target.host.bb.storage;
+    const set=(provider:string,rule:object|null,expected:object|null=null)=>target.client('config.set',{weeklyRuleChange:{provider,expected,rule}});
+    await set('codex',{mode:'fixed',ceiling:60});
+    const before=await kv.get('weekly-rules:v1');
+    expect(before).toEqual({codex:{mode:'fixed',ceiling:60}});
+    await set('agy',{mode:'fixed',ceiling:70});
+    expect(await kv.get('weekly-rules:v1')).toEqual(before);
+    expect(JSON.stringify(await kv.get('config'))).not.toContain('agy":{"mode');
+    expect(await target.client('config.get',null)).toMatchObject({weeklyRules:{codex:{ceiling:60},agy:{ceiling:70}}});
+    expect((await target.summary()).weeklySpending).toMatchObject({inherited:true,ceiling:.7});
+    await set('agy',null,{mode:'fixed',ceiling:70});
+    expect(await target.client('config.get',null)).toMatchObject({weeklyRules:{codex:{ceiling:60}}});
+    expect((await target.summary()).weeklySpending).not.toMatchObject({inherited:true});
+  });
+
+  it('choose the exit and the proxy, and hide the address of the proxy',async()=>{
+    const target=await pool();
+    expect((await target.summary()).unavailable).not.toContain('proxy');
+    expect((await target.summary(OTHER)).unavailable).toContain('proxy');
+    await target.client('egress.proxy',{accountId:ID,url:'http://user:synthetic-password@127.0.0.1:19081'});
+    const {bindings,profiles}=await target.client('egress.status',null) as {bindings:Record<string,{id:string;version:number}>;profiles:{id:string}[]};
+    expect(profiles.map(({id})=>id)).toContain(bindings[ID]!.id);
+    expect(await target.client('native.egress',{accountId:ID})).toMatchObject({ref:bindings[ID]});
+    expect(JSON.stringify([await target.client('egress.status',null),target.logs()])).not.toContain('synthetic-password');
+    // Two exits must not meet in one session, so a running one keeps its own.
+    const running=await target.admit();
+    expect(running.state).toBe('active');
+    await expect(target.client('egress.bind',{accountId:ID,ref:null})).rejects.toThrow('native-egress-account-busy');
+    await expect(target.client('egress.proxy',{accountId:OTHER,url:'http://127.0.0.1:19082'})).rejects.toThrow('native-egress-unsupported-host');
+  });
+});
+
+describe('the common commands',()=>{
+  it('change an Antigravity account and list it with the others',async()=>{
+    const target=await pool();
+    for(const args of [['role',ID,'reserve'],['priority',ID,'7'],['cap',ID,'0.4','0.8'],['refresh',ID],['disable',ID],['enable',ID],
+      ['projects',ID,JSON.stringify({onlySelected:true,rules:[{projectId:'project-two',role:'inherit'}]})]])
+      expect(await target.cli('account',...args),args.join(' ')).toMatchObject({exitCode:0});
+    expect(await target.summary()).toMatchObject({role:'reserve',priority:7,cap:{early:.4,late:.8},enabled:true,projects:{onlySelected:true}});
+    for(const command of [['account','list'],['status']]){
+      const line=(await target.cli(...command)).text.split('\n').find(text=>text.startsWith(ID+'\t'));
+      expect(line?.split('\t').slice(1,9)).toEqual(['Example Google','-','agy','oauth','true','7','reserve','40%->80%']);
+      const listed=JSON.parse((await target.cli(...command,'--json')).text) as {accounts:AccountSummary[]};
+      expect(listed.accounts.map(({id})=>id)).toEqual([ID,OTHER]);
+    }
+    expect(await target.cli('account','reorder','agy',OTHER,ID)).toMatchObject({exitCode:0});
+    expect(await target.summary()).toMatchObject({priority:2});
+    expect(await target.cli('account','model-rules',ID)).toMatchObject({exitCode:1,text:expect.stringMatching(/модел/i)});
+    expect((await target.cli('account','role','subscription-none','reserve')).exitCode).toBe(1);
+  });
+
+  it('add an account without its sign-in, behind the others, and remove it',async()=>{
+    const target=await pool();
+    await target.client('account.setPriority',{accountId:ID,priority:7});
+    const add=()=>target.cli('account','add','--provider','agy','--draft','--email','new@example.com');
+    const added=await add(),id=/\((native-account-[a-f0-9]+)\)/.exec(added.text)![1]!;
+    expect(added.exitCode).toBe(0);
+    expect(await target.summary(id)).toMatchObject({label:'new@example.com',email:'new@example.com',enabled:false,priority:100});
+    expect(await target.summary()).toMatchObject({priority:7});
+    expect(await add()).toMatchObject({exitCode:1});
+    expect(await target.cli('account','add','--provider','agy','--import')).toMatchObject({exitCode:1,text:expect.stringContaining('--draft')});
+    expect(await target.cli('account','remove',id)).toMatchObject({exitCode:0});
+    expect((await target.cli('account','list')).text).not.toContain(id);
+  });
+
+  it('bind and unbind the exit',async()=>{
+    const target=await pool();
+    const profile={id:'fixture-exit',version:1,label:'Fixture',node:'node-one',hostIds:['host-one'],transport:'ssh-connect',endpoint:'http://127.0.0.1:19081',
+      dns:'remote',ipv4:true,ipv6:false,failure:'closed',expectedExit:['192.0.2.1'],assurance:'proxy-enforced'};
+    expect(await target.cli('egress','configure',JSON.stringify(profile))).toMatchObject({exitCode:0});
+    expect(await target.cli('egress','bind',ID,'fixture-exit','1')).toMatchObject({exitCode:0});
+    expect(await target.client('native.egress',{accountId:ID})).toMatchObject({ref:{id:'fixture-exit',version:1}});
+    expect(await target.cli('egress','unbind',ID)).toMatchObject({exitCode:0});
+    expect(await target.client('native.egress',{accountId:ID})).toMatchObject({ref:null});
+  });
+});

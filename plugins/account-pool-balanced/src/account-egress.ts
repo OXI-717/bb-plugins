@@ -72,6 +72,8 @@ const timezonesKey = 'account-egress-timezones-v1';
 const retiredSchema = z.array(refKeySchema).max(128);
 const retiredKey = 'account-egress-retired-v1';
 export const egressDisplayStateSchema = egressStateSchema.extend({
+  /** Antigravity accounts of the official client included. Their bindings are stored apart. */
+  bindings: z.record(accountRefSchema, refSchema),
   displayNames: displayNamesSchema.optional(),
   /** Timezones the operator set for exits whose country has several. */
   timezones: timezonesSchema.optional(),
@@ -240,6 +242,13 @@ const CAPACITY_REACHED='Egress tracking capacity reached; new assignments requir
 export class AccountEgress {
   private state:z.infer<typeof egressStateSchema> = {schema:1,profiles:[],bindings:{},pins:{},unassigned:{},assignmentBlocked:false};
   private displayNames: z.infer<typeof displayNamesSchema> = {};
+  /** Accounts whose own client opens the connections: their exits are kept and served apart. Set by the server. */
+  native?: {
+    has(accountId: string): boolean;
+    bindings(): Record<string, ProfileRef>;
+    bind(accountId: string, ref: ProfileRef | null): Promise<void>;
+    proxy(accountId: string, url: string): Promise<void>;
+  };
   private timezones: z.infer<typeof timezonesSchema> = {};
   private readonly agents = new Map<string,{ dispatcher: ProxyAgent; options: { uri: string; token?: string } }>();
   private readonly freshAgents = new Set<ProxyAgent>();
@@ -331,6 +340,7 @@ export class AccountEgress {
     const {decisions} = this.history ?? {}, archived = decisions?.count(), retired = this.retiredVersions();
     return {
       ...this.snapshot(), displayNames: {...this.displayNames},
+      bindings: {...this.state.bindings, ...this.native?.bindings()},
       ...(Object.keys(this.timezones).length ? {timezones: {...this.timezones}} : {}),
       ...(archived ? {archived: {decisions: archived, pins: decisions!.profiles()}} : {}),
       ...(retired.size ? {retired: [...retired]} : {}), ...(this.retiredDamaged ? {retiredDamaged: true as const} : {}),
@@ -600,6 +610,7 @@ export class AccountEgress {
   async configureProxy(input:unknown){
     const parsed=accountProxyInputSchema.safeParse(input);
     if(!parsed.success)throw Error('Invalid account proxy settings.');
+    if(this.native?.has(parsed.data.accountId))return this.native.proxy(parsed.data.accountId,parseProxyUrl(parsed.data.url).href);
     const {accountId}=parsed.data,url=parseProxyUrl(parsed.data.url),hostId=await this.hostId();
     return this.update(async()=>{
       if(!await this.accountExists(accountId))throw Error('Account proxy unavailable.');
@@ -625,7 +636,7 @@ export class AccountEgress {
       await this.proxySecrets?.read(profile.secretRef).catch(() => null) === url.href;
   }
   /** One write saves the profile with its binding, so a refused change leaves neither a profile nor a credential. */
-  private async saveProxy(state: Registry, url: URL, hostId: string, use: {accountId: string} | {id: string; label: string}): Promise<ProfileRef> {
+  private async saveProxy(state: Registry, url: URL, hostId: string, use: {accountId?: string} | {id: string; label: string}): Promise<ProfileRef> {
     if (!this.proxySecrets) throw new Error('Proxy credential storage is unavailable.');
     const secretRef = randomUUID(), endpoint = new URL(url);
     endpoint.username = '';
@@ -636,13 +647,24 @@ export class AccountEgress {
       transport: 'http-connect', endpoint: endpoint.href, secretRef, failure: 'closed',
     });
     const next = egressStateSchema.parse({...state, profiles: [...state.profiles, profile],
-      bindings: 'id' in use ? state.bindings : {...state.bindings, [use.accountId]: ref}});
+      bindings: 'id' in use || !use.accountId ? state.bindings : {...state.bindings, [use.accountId]: ref}});
     requireRegistrySpace(next);
     await this.proxySecrets.write(secretRef, url.href);
     await this.persist(next);
     return ref;
   }
-  bind(accountId:string,ref:ProfileRef|null){return this.update(async()=>{
+  /** The private proxy of an account whose own client opens the connections. The same address keeps its profile. */
+  async privateProxy(value: string, current: ProfileRef | null): Promise<ProfileRef> {
+    const url = parseProxyUrl(value), hostId = await this.hostId();
+    return this.update(async () => {
+      const profile = current && this.state.profiles.find(entry => refKey(entry) === refKey(current));
+      if (profile && await this.sameProxy(profile, url, hostId)) return current;
+      return this.saveProxy(this.relieved(this.state), url, hostId, {});
+    });
+  }
+  bind(accountId:string,ref:ProfileRef|null){
+    if(this.native?.has(accountId))return this.native.bind(accountId,ref);
+    return this.update(async()=>{
     z.string().uuid().parse(accountId);
     if(!await this.accountExists(accountId))throw Error('Account unavailable or its native transport is not supported.');
     const state=await this.beforeRebind(accountId,ref===null);
@@ -659,7 +681,8 @@ export class AccountEgress {
     // An old larger snapshot may still be safely reduced during rollback.
     if(ref!==null)requireRegistrySpace(next);
     await this.persist(next);
-  });}
+  });
+  }
   /** Read the full proxy URL and require it to match the immutable profile. */
   private async readProxy(profile:Extract<EgressProfile,{transport:'http-connect'}>):Promise<URL>{
     const began=performance.now();

@@ -31,7 +31,7 @@ import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
-import { budgetAccount, currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
+import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
   Account,
@@ -74,11 +74,10 @@ import type {
   ImportedCodexCredentials,
 } from "./credentials.js";
 import {
-  capLimit,
+  capStanding,
   drainOpensAt,
   gateMembership,
   rankByBalance,
-  weeklyUtilization,
 } from "./balancer.js";
 import {
   accountStatus,
@@ -1153,12 +1152,9 @@ export class AccountPoolHub {
           quotaFields.observedAt = quotaFields.limitWindows[0]?.observedAt ?? null;
         }
         const quotaCollection = this.quotaCollection.get(account.id);
-        const member = budgetAccount(account, settings);
-        const budget = currentWeeklyBudget(member, quota, now);
         const limits = policyThresholds(account, settings, quota, now);
-        const limit = capLimit(member, quota, now, workWeek);
-        const weekly = observedWeek(quotaFields, now);
-        const ceiling = budget?.ceiling ?? Math.min(limits.weekly, limit ?? 1);
+        const standing = capStanding(account, quota, settings,
+          reserveHours(account, settings.reserveDrainHours) * 3600000, now, workWeek, quotaFields);
         const team = teamKeys(account);
         return {
           ...account,
@@ -1173,19 +1169,8 @@ export class AccountPoolHub {
               this.cursorControlAdmission.reserved(account.id) + this.catalogAdmission.reserved(account.id) -
               (this.inFlightByAccount.get(account.id) ?? 0)),
           concurrencyLimit: settings.maxConcurrentRequestsPerAccount,
-          capLimit: limit,
-          weeklySpending: {
-            ...(budget && !account.weeklyBudget ? { inherited: true as const } : {}),
-            mode: account.drainOnce ? "drain" : budget?.mode ?? (account.policy?.enabled && account.policy.weeklyKeep != null && (limit === null || limits.weekly <= limit) ? "fixed" : "pool"),
-            ceiling,
-            utilization: weekly?.utilization ?? null,
-            resetAt: weekly?.resetAt ?? null,
-            nextChangeAt: budget?.nextChangeAt ?? null,
-          },
+          ...standing,
           eligible: eligibleIds.has(account.id),
-          drainOpensAt: drainOpensAt(quota, now, reserveHours(account, settings.reserveDrainHours) * 3600000, workWeek),
-          capReached:
-            limit !== null && (weeklyUtilization(quota, now, member) ?? 0) >= limit,
           status: accountStatus(account, quota, limits, now),
           ...(team ? { teamKeys: team } : {}),
         };
