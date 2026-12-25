@@ -249,6 +249,16 @@ describe("the card of a Google account", () => {
     expect((slot.getByLabelText("Включить two") as HTMLInputElement).checked).toBe(true);
   });
 
+  it("shows the saved autopilot permission of an account that is off, so that it can be withdrawn", async () => {
+    const { slot, row, saved } = open([googleAccount({ executors: [{ id: "preview", enabled: false, autopilotAllowed: true }] })]);
+    fireEvent.click(await row());
+    const box = slot.getByRole("checkbox", { name: "Разрешить автопилоту" }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    await waitFor(() => expect(saved()).toEqual([
+      { accountId: "example", executor: { id: "preview", autopilotAllowed: false }, expectedRevision: revision }]));
+  });
+
   it("says why a busy account kept its projects", async () => {
     const { row, section } = open([googleAccount({ active: 1 })], { "native.updateAccount": () => { throw Error("native-executor-busy"); } });
     fireEvent.click(await row());

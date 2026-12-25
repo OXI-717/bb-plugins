@@ -23,13 +23,16 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
   const { fiveHour = null, weekly = null } = native.quotaWindows ?? {};
   // A failed reading leaves the previous one on the page, whatever its age.
   const failed = native.quotaStatus?.error != null;
-  const enabled = native.executors.some(executor => executor.enabled);
+  const working = native.executors.filter(executor => executor.enabled);
+  const enabled = working.length > 0;
+  // An account that is off keeps its permission, and the owner must see it to withdraw it.
+  const machines = enabled ? working : native.executors;
   const state = native.admission?.state;
   return {
     id: native.accountId, provider: "agy", kind: "oauth", label: native.label ?? NATIVE_NAME, email: native.label ?? NATIVE_NAME,
     accountUuid: null, subscriptionType: "Google", rateLimitTier: null, createdAt: 0,
     lastUsedAt: null, lastUsedHostId: null, lastUsedHostName: null,
-    enabled, autopilotAllowed: enabled && native.executors.every(executor => !executor.enabled || executor.autopilotAllowed),
+    enabled, autopilotAllowed: machines.length > 0 && machines.every(executor => executor.autopilotAllowed),
     priority: nativePriority(native), role: native.role ?? "primary", projects: native.projects,
     cap: native.cap ?? null, capLimit: weekly?.limit ?? null, capReached: state === "reserve-only", drainOpensAt: null,
     fiveHourUtilization: fiveHour?.utilization ?? null, fiveHourResetAt: fiveHour?.resetAt ?? null, fiveHourStatus: null,
