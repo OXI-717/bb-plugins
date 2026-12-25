@@ -333,22 +333,37 @@ describe("a chat that lost the memory of its agent", () => {
 describe("the page around the accounts", () => {
   const link = { name: "★ Поставить звезду на GitHub" };
 
-  it("ends with one plain link to the repository, outside cards and dialogs", async () => {
+  it("starts with one plain link to the repository, outside cards and dialogs", async () => {
     const { slot, row } = open([googleAccount()]);
     fireEvent.click(await row());
     const [found, ...more] = slot.getAllByRole("link", link) as HTMLAnchorElement[];
     expect(more).toEqual([]);
     expect([found!.href, found!.target, found!.rel, found!.tabIndex]).toEqual(["https://github.com/OXI-717/bb-plugins", "_blank", "noopener noreferrer", 0]);
     expect(found!.closest("details, dialog, [role=dialog], [id^=pool-provider]")).toBeNull();
-    const last = document.getElementById("pool-provider-agy")!;
-    expect(last.compareDocumentPosition(found!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const line = document.querySelector(".pool-overview-root")!.firstElementChild!;
+    expect([...line.children].map(item => item.textContent)).toEqual([link.name, "Маршрутизация↓"]);
+    expect(line.nextElementSibling).toBe(slot.getByRole("region", { name: "Обновление Pooler" }));
     found!.focus();
     expect(document.activeElement).toBe(found);
+  });
+
+  it("goes from the first line to the routing settings without changing them", async () => {
+    const { slot, row } = open([googleAccount()]);
+    await row();
+    const routing = slot.getByRole("region", { name: "Маршрутизация" });
+    const scroll = vi.fn();
+    routing.scrollIntoView = scroll;
+    fireEvent.click(slot.getByRole("button", { name: "Маршрутизация" }));
+    expect(document.activeElement).toBe(routing);
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(within(routing).getByRole("switch", { name: "Переход между выходами" })).toBeTruthy();
+    expect(slot.rpcCalls.filter(call => call.method === "config.set")).toEqual([]);
   });
 
   it("shows no such link in an empty pool", async () => {
     const { slot } = open([], { "status.get": () => fixture("empty")["status.get"] });
     expect(await slot.findByText("В пуле нет аккаунтов")).toBeTruthy();
     expect(slot.queryByRole("link", link)).toBeNull();
+    expect(slot.getByRole("button", { name: "Маршрутизация" })).toBeTruthy();
   });
 });
