@@ -55,7 +55,7 @@ export function EgressControl({accountId,provider,state,pending,error,save,hosts
          const profile = latestProfiles.get(value);
          if (profile) save({id:profile.id,version:profile.version});
        }}>
-       <option value="">Текущий маршрут Pooler</option>
+       <option value="">Текущий маршрут</option>
        {Array.from(latestProfiles.values(), profile=>
          <option key={profile.id} value={profile.id}>
            {names.get(`${profile.id}:${profile.version}`)}

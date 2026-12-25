@@ -64,16 +64,15 @@ export function NativeExitForm({accountId, busy, access}: {accountId: string; bu
     } catch { setError('Не удалось сохранить выходной узел.'); }
     finally { changes.current++; setPending(false); }
   };
-  return <section className="pool-settings-section" aria-label="Выходной узел">
-    <h3 className="pool-settings-heading">Выходной узел</h3>
+  return <section className="pool-settings-section">
     <label className="pool-settings-field"><span>Выходной профиль</span>
-      <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль Google"
+      <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль"
         disabled={!profiles || !view?.supported || pending || busy} value={view?.ref ? view.ref.id : ''}
         onChange={event => {
           const profile = choices.get(event.currentTarget.value);
           void save(profile ? {id: profile.id, version: profile.version} : null);
         }}>
-        <option value="">Не выбран</option>
+        <option value="">Текущий маршрут</option>
         {Array.from(choices.values(), profile => <option key={profile.id} value={profile.id}>
           {names.get(`${profile.id}:${profile.version}`)}
         </option>)}

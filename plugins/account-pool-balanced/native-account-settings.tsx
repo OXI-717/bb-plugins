@@ -20,14 +20,33 @@ const PROBE_TEXT: Record<NativeProbeResult['status'], string> = {
 };
 const utc = (at: number) => `${new Date(at).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
 
-/** What only a Google account has. Everything common lives in the account card itself. */
-export function NativeAccountExtras({account, pending, prepared, hosts, update, stuck, loadProjects, probe, callers, exit, reserve}: {
+/** Controls that stand in the common blocks of an account card. Only the exit is needed for every account. */
+export interface AccountCardParts {
+  /** «Доступ и маршрут»: the way to the provider. */
+  exit: ReactNode;
+  /** «Доступ и маршрут»: the machines with the sign-in and who may start sessions on them. */
+  machines?: ReactNode;
+  /** «Доступ и маршрут», after the projects: threads that go first. */
+  priorityThreads?: ReactNode;
+  /** «Аккаунт и действия»: the current name, when it can be changed. */
+  rename?: string;
+  /** «Диагностика»: checks and places without a confirmed stop. */
+  diagnostics?: ReactNode;
+  accountId?: string;
+}
+
+type Update = (patch: Omit<NativePatch, 'accountId'>) => void;
+type Hosts = Array<{hostId: string; hostName: string | null}>;
+const isBusy = (account: NativeAccount) => account.active + account.queued + account.uncertain > 0;
+/** The machine of an account by name; its identifier only when BB knows no name. */
+export const accountMachines = (account: NativeAccount, hosts: Hosts) => [...new Set(account.executors.map(({hostId}) =>
+  hosts.find(host => host.hostId === hostId)?.hostName ?? hostId ?? 'машина не указана'))].join(', ');
+
+export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, exit, reserve}: {
   account: NativeAccount;
   pending: boolean;
-  /** Just added on this page: the exit is the next thing to choose. */
-  prepared: boolean;
-  hosts: Array<{hostId: string; hostName: string | null}>;
-  update: (patch: Omit<NativePatch, 'accountId'>) => void;
+  hosts: Hosts;
+  update: Update;
   /** Places whose session has no confirmed stop, with the controls to free them. */
   stuck: ReactNode;
   loadProjects: () => Promise<Projects>;
@@ -35,47 +54,44 @@ export function NativeAccountExtras({account, pending, prepared, hosts, update, 
   callers: NativeCallersAccess;
   exit: NativeExitAccess;
   reserve: NativePriorityReserveAccess;
-}) {
-  const capacity = account.maxConcurrentSessions ?? 1;
-  const busy = account.active + account.queued + account.uncertain > 0;
+}): AccountCardParts {
   const several = account.executors.length > 1;
-  return <details open={prepared || account.uncertain > 0 ? true : undefined}>
-    <summary>Дополнительно <span>Выход · сеансы · приоритетные треды · машины</span></summary>
-    <div className="space-y-3 pb-3">
-      {stuck}
-      <NativeExitForm accountId={account.accountId} busy={busy} access={exit} />
-      <section className="pool-settings-section" aria-label="Одновременные сеансы">
-        <h3 className="pool-settings-heading">Одновременные сеансы</h3>
-        <label className="pool-settings-field pool-settings-inline">Одновременных сеансов
-          <select className="pool-settings-control" disabled={pending || (busy && capacity === NATIVE_MAX_CONCURRENT_SESSIONS)} value={capacity}
-            onChange={event => update({maxConcurrentSessions: Number(event.target.value)})}>
-            {Array.from({length: NATIVE_MAX_CONCURRENT_SESSIONS}, (_, index) => index + 1).map(value =>
-              <option key={value} value={value} disabled={busy && value < capacity}>{value}</option>)}
-          </select>
-        </label>
-        <p className="pool-settings-help">Общий предел на всех машинах, включая автопилот. Повышение действует сразу, и для очереди тоже. Снизить предел можно, когда аккаунт освободится.</p>
-        <NativePriorityReserveForm accountId={account.accountId} capacity={capacity} reserved={account.reservedSlots ?? 0} access={reserve} />
-      </section>
-      <section className="pool-settings-section" aria-label="Машины аккаунта">
-        <h3 className="pool-settings-heading">{several ? 'Машины' : 'Машина'}</h3>
-        <p className="pool-settings-help">Вход в Google хранится отдельно на каждой машине.{several ? ' Выключенная машина не получает новые сеансы.' : ''}</p>
-        {account.executors.map(executor => {
-          const host = hosts.find(({hostId}) => hostId === executor.hostId)?.hostName ?? executor.hostId ?? 'машина не указана';
-          return <div key={executor.id} className="space-y-2">
-            <p className="text-sm [overflow-wrap:anywhere]">{host} <span className="text-muted-foreground">· {executor.id}</span></p>
-            {several && <>
-              <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Включить ${executor.id}`} checked={executor.enabled}
-                onChange={event => update({executor: {id: executor.id, enabled: event.target.checked}})} />Включена</label>
-              <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Разрешить автопилоту ${executor.id}`} checked={executor.autopilotAllowed}
-                onChange={event => update({executor: {id: executor.id, autopilotAllowed: event.target.checked}})} />Разрешить автопилоту</label>
-            </>}
-            <NativeCallersForm accountId={account.accountId} executorId={executor.id} access={callers} />
-          </div>;
-        })}
-      </section>
-      <NativeProbeForm account={account} loadProjects={loadProjects} probe={probe} />
-    </div>
-  </details>;
+  return {
+    accountId: account.accountId,
+    rename: account.label ?? '',
+    exit: <NativeExitForm key={account.accountId} accountId={account.accountId} busy={isBusy(account)} access={exit} />,
+    machines: <section className="pool-settings-section" aria-label="Машины аккаунта">
+      <h3 className="pool-settings-heading">{several ? 'Машины' : 'Машина'}</h3>
+      <p className="pool-settings-help">Вход в Google хранится отдельно на каждой машине.{several ? ' Выключенная машина не получает новые сеансы.' : ''}</p>
+      {account.mixedProjects && <p role="status" className="pool-settings-help">На машинах этого аккаунта разные проекты. Сохранение проектов применит одну настройку ко всем.</p>}
+      {account.executors.map(executor => {
+        const host = hosts.find(({hostId}) => hostId === executor.hostId)?.hostName ?? executor.hostId ?? 'машина не указана';
+        return <div key={executor.id} className="space-y-2">
+          <p className="text-sm [overflow-wrap:anywhere]">{host} <span className="text-muted-foreground">· {executor.id}</span></p>
+          {several && <>
+            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Включить ${executor.id}`} checked={executor.enabled}
+              onChange={event => update({executor: {id: executor.id, enabled: event.target.checked}})} />Включена</label>
+            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Разрешить автопилоту ${executor.id}`} checked={executor.autopilotAllowed}
+              onChange={event => update({executor: {id: executor.id, autopilotAllowed: event.target.checked}})} />Разрешить автопилоту</label>
+          </>}
+          <NativeCallersForm accountId={account.accountId} executorId={executor.id} access={callers} />
+        </div>;
+      })}
+    </section>,
+    priorityThreads: <NativePriorityReserveForm accountId={account.accountId} capacity={account.maxConcurrentSessions ?? 1} reserved={account.reservedSlots ?? 0} access={reserve} />,
+    diagnostics: <>{stuck}<NativeProbeForm account={account} loadProjects={loadProjects} probe={probe} /></>,
+  };
+}
+
+/** The common limit of requests is one number for the pool; a Google account has its own number of sessions. */
+export function NativeCapacitySelect({account, name, pending, update}: {account: NativeAccount; name: string; pending: boolean; update: Update}) {
+  const capacity = account.maxConcurrentSessions ?? 1, busy = isBusy(account);
+  return <select className="pool-settings-control w-full" aria-label={`Одновременных сеансов ${name}`} value={capacity}
+    disabled={pending || (busy && capacity === NATIVE_MAX_CONCURRENT_SESSIONS)}
+    onChange={event => update({maxConcurrentSessions: Number(event.target.value)})}>
+    {Array.from({length: NATIVE_MAX_CONCURRENT_SESSIONS}, (_, index) => index + 1).map(value =>
+      <option key={value} value={value} disabled={busy && value < capacity}>{value}</option>)}
+  </select>;
 }
 
 function NativeProbeForm({account, loadProjects, probe}: {
