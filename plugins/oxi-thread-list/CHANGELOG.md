@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Role threads can have a logical address, `<project>:<domain>`, such as `demo:memory`. `role address set|unset|list` manage the registry with revisions and the last 20 changes. `role resolve <address> --json` returns the live thread and its status; an unknown address, an archived thread, a deleted thread, a missing role and an unavailable BB each have their own exit code. The `listRoleAddresses` and `resolveRoleAddress` RPC methods read the same data.
+
+`role rebind <address> <newThreadId> --dry-run` lists the copies of the old thread id in BB automations and Auto Archive, marks scripts that keep the recipient or its provider in their own state, and names what it could not check. It changes nothing; applying a move is not available yet.
+
+Addresses use the new `role-addresses:v1` key. The role and conductor commands, RPC methods and stored lists are unchanged.
+
 ## 0.1.9
 
 Standardized English marketplace overview with HTTPS links, category/keywords metadata, and English README cleanup (#476).

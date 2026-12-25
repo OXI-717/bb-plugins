@@ -125,6 +125,117 @@ reloading or per-row requests. Writes are serialized on the server, and a
 window never lets its own slower response override a newer change from
 elsewhere.
 
+## Role addresses
+
+A role address names a role thread, so scripts and people do not need its id:
+`<project>:<domain>`, for example `demo:memory` or `demo:conductor`. Each part
+is up to 64 lowercase letters, digits, dots, dashes and underscores. The
+project part is only a name you choose; it is not checked against BB projects.
+
+- `bb oxi-thread-list role address set <address> <threadId> [--expected-revision N] --json`
+  assigns the address. The thread must be live and have a role, and a thread has
+  at most one address. Repeating the same assignment succeeds with
+  `"changed": false`, whatever revision is passed, so a retry after a lost answer
+  is safe. Replacing another thread needs the current revision.
+- `bb oxi-thread-list role address unset <address> --json` frees it. Repeating is safe.
+- `bb oxi-thread-list role address list [--project P] --json` prints
+  `{"addresses": [{"address", "threadId", "role", "revision", "updatedAt", "history"}], "invalid": [...]}`.
+  It reads the registry only and does not check the threads. `role` is the
+  thread's role now, or `null` when it has lost it.
+- `bb oxi-thread-list role resolve <address> --json` prints
+  `{"address", "threadId", "role", "revision", "status"}` for a live thread.
+  `status` is BB's own: `idle`, `active`, `error` and so on. A thread in
+  `error` is an answer, not a refusal: the caller decides whether to wait.
+
+`resolve` asks BB every time and never repeats an earlier answer. With `--json`
+a refusal prints `{"ok": false, "error": {"code", "message", ...}}` and no
+thread id of the address.
+
+| Exit | `error.code` | Meaning |
+|---:|---|---|
+| 0 | | done |
+| 1 | various | usage or other failure; `server_unreachable` when the `bb` command could not reach BB at all |
+| 2 | `invalid_address` | the address has the wrong format |
+| 10 | `address_not_found` | nobody has this address |
+| 11 | `thread_archived` | the thread is archived |
+| 12 | `thread_deleted` | the thread is deleted or never existed |
+| 13 | `role_missing` | the thread has no role; the address itself is kept |
+| 14 | `bb_unavailable` | BB did not confirm the thread's state; try again later |
+| 15 | `address_corrupt` | this address's stored record is damaged |
+| 16 | `registry_corrupt` | the whole stored registry cannot be read |
+| 20 | `address_taken` | another thread has it; pass its revision to replace it |
+| 21 | `revision_conflict` | the address changed since that revision |
+| 22 | `thread_has_address` | the thread already has another address |
+| 23 | `registry_full` | the registry reached its storage limit |
+| 24 | `dry_run_required` | `role rebind` was called without `--dry-run` |
+
+In a shell script, resolve the address on every run instead of saving the id:
+
+```sh
+if answer=$(bb oxi-thread-list role resolve demo:memory --json); then
+  thread_id=$(printf '%s' "$answer" | jq -r .threadId)
+  bb thread tell "$thread_id" 'The nightly check has finished.'
+else
+  code=$?
+  case $code in
+    1|14) echo 'BB is unavailable, keep the message for the next run' >&2 ;;
+    10|11|12|13) echo 'demo:memory has no working thread, tell the owner' >&2 ;;
+    *) echo "role resolve failed with $code" >&2 ;;
+  esac
+  exit "$code"
+fi
+```
+
+The registry is one value under `role-addresses:v1`, written through the same
+queue as roles. Every change raises the address's revision, also `unset`, and
+the last 20 earlier states stay in `history`. Removing a role keeps the address,
+and `resolve` then refuses with `role_missing`. Damaged records are reported in
+`invalid` and written back untouched; the others keep working. `unset` frees a
+damaged address and keeps the damaged record in its history. If the whole value
+is unreadable, every address command refuses and leaves it alone. Role commands
+do not depend on it.
+
+The `listRoleAddresses` (input `null` or `{"project": ...}`) and
+`resolveRoleAddress` (input `{"address": ...}`) RPC methods are read-only.
+`resolveRoleAddress` returns `{"ok": true, ...}` or
+`{"ok": false, "code", "message"}` with the same codes.
+
+### Planning a move to another thread
+
+`bb oxi-thread-list role rebind <address> <newThreadId> --dry-run --json`
+prints what a move would involve and changes nothing. Without `--dry-run` it
+refuses: applying a move is not implemented.
+
+The plan has both threads, the revisions and `copies`, the places that hold the
+old thread id: target threads, variables, state folders, working directories,
+prompts and scripts of BB automations, and Auto Archive's permanent mark and
+`keepThreadIds`. Each copy says where it is, what is there now and what it
+would become. Text around the id is shown as `…`; prompts, scripts and whole
+variable values are never printed.
+
+`stateCheck` tells whether a script also keeps the recipient in its own state:
+
+- `stores-recipient-id`: the old id is in a state file. Such a script compares
+  the saved id with the configured one, or still has a delivery for the old
+  thread, so changing only the address can stop it. `warnings` repeats this and
+  also says when the same file names the provider. If the old thread is deleted,
+  its provider is unknown and `notChecked` says so.
+- `no-recipient-id-found`: all declared state was read and has no such id. A
+  hashed id cannot be recognised.
+- `not-checked`: the state is unknown, incomplete or belongs to an agent.
+
+State is looked for only in absolute paths from variables whose names contain
+`STATE`, `STORAGE` or `JOURNAL`. Names that suggest secrets are skipped, links
+are not followed, and file size and count are limited. `notChecked` names
+everything the plugin could not read. The Account Pooler reserve
+(`priorityThreadIds`) is always there, because Pooler does not show it to other
+plugins, and so are repositories, system timers and other machines.
+
+A move cannot be atomic. BB automations, Account Pooler and Auto Archive each
+have their own storage and share no transaction; only the registry record
+changes in one step. A script that resolves the address on every run leaves one
+copy less to update.
+
 ## CLI
 
 `bb oxi-thread-list prefs list --json` lists the current preferences.
