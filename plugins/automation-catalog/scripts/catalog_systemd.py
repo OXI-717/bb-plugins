@@ -29,7 +29,8 @@ def properties(command, scope, unit):
     prefix = ['systemctl'] + (['--user'] if scope == 'user' else [])
     keys = ['Id', 'LoadState', 'UnitFileState', 'ActiveState', 'Result',
             'ExecMainCode', 'ExecMainStatus', 'ExecMainStartTimestamp',
-            'ExecMainExitTimestamp', 'InactiveExitTimestamp', 'InvocationID', 'NextElapseUSecRealtime',
+            'ExecMainExitTimestamp', 'InactiveExitTimestamp', 'InactiveEnterTimestamp',
+            'InvocationID', 'NextElapseUSecRealtime',
             'TimersCalendar', 'LastTriggerUSec']
     output = command(prefix + ['show', unit, '--no-pager', '--property=' + ','.join(keys)],
                      env=dict(os.environ, TZ='UTC', LC_ALL='C'))
@@ -155,8 +156,10 @@ def collect(host, selection, command, task_base, cache_path=None):
                 if entry is None or entry['invocation'] != invocation:
                     # Setup steps log before the main process starts.
                     since = min(started, timestamp(live.get('InactiveExitTimestamp', '')) or started)
+                    # Stop steps log after the main process exits.
                     settled = (finished is not None and live.get('ActiveState') in ('inactive', 'failed')
-                               and int(time.time() * 1000) - finished >= SETTLE_MS)
+                               and int(time.time() * 1000) - max(
+                                   finished, timestamp(live.get('InactiveEnterTimestamp', '')) or 0) >= SETTLE_MS)
                     entry = dict(invocation=invocation, counters=read_counters(command, scope, invocation, since))
                 else:
                     settled = True

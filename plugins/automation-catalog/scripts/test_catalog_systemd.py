@@ -143,12 +143,13 @@ class JournalCacheTests(unittest.TestCase):
         self.assertEqual([entry['invocation'] for entry in json.loads(self.path.read_text()).values()], [new])
 
     def test_running_and_just_finished_runs_are_read_again(self):
-        now = time.gmtime(1_800_000_000 - 5)
+        now = time.strftime('%a %Y-%m-%d %H:%M:%S', time.gmtime(1_800_000_000 - 5))
         states = {
             'running': SERVICE.replace('ActiveState=inactive', 'ActiveState=activating').replace('16:00:01', '15:00:01'),
             'post-stop step': SERVICE.replace('ActiveState=inactive', 'ActiveState=deactivating'),
             'just finished': SERVICE.replace('ExecMainExitTimestamp=Fri 2026-11-06 16:00:01',
-                                             'ExecMainExitTimestamp=' + time.strftime('%a %Y-%m-%d %H:%M:%S', now)),
+                                             'ExecMainExitTimestamp=' + now),
+            'just stopped after long stop steps': SERVICE + f'\nInactiveEnterTimestamp={now} UTC',
         }
         for name, service in states.items():
             with self.subTest(name):
