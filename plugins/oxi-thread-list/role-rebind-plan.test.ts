@@ -178,6 +178,38 @@ describe("role rebind", () => {
     ]);
   });
 
+  it("finds a recipient that only the saved state names", async () => {
+    file("state/a/state.json", JSON.stringify({ pending: { to: OLD } }));
+    file("state/b/state.json", "{}");
+    const { body } = await (await setup({
+      automations: [
+        script("auto_resolver", { text: "role resolve demo:memory\n", env: { STATE_DIR: join(dir, "state/a") } }),
+        script("auto_other", { env: { STATE_DIR: join(dir, "state/b") } }),
+        script("auto_undeclared"),
+      ],
+    })).plan();
+    expect(body.copies).toMatchObject([
+      { kind: "automation-state-content", automation: { id: "auto_resolver" }, stateCheck: "stores-recipient-id" },
+    ]);
+    expect(body.warnings).toMatchObject([{ code: "recipient-id-in-state", automationId: "auto_resolver" }]);
+    expect(body.notChecked).toContainEqual(expect.objectContaining({
+      what: "scripts without a declared state path", automationIds: ["auto_undeclared"],
+    }));
+    expect(JSON.stringify(body.notChecked)).not.toContain("auto_other");
+  });
+
+  it("reports the unread part of a state even when a recipient was found", async () => {
+    file("state/state.json", JSON.stringify([OLD]));
+    file("state/large.json", "x".repeat(2 * 1024 * 1024 + 1));
+    const { body } = await (await setup({
+      automations: [script("auto_partial", { env: { THREAD: OLD, STATE_DIR: join(dir, "state") } })],
+    })).plan();
+    expect(body.copies[0].stateCheck).toBe("stores-recipient-id");
+    expect(body.notChecked).toContainEqual(expect.objectContaining({
+      what: "part of the saved state", automationIds: ["auto_partial"],
+    }));
+  });
+
   it("says that a saved provider was not checked when the old thread is gone", async () => {
     file("state/state.json", JSON.stringify({ identity: [OLD, "claude-code"] }));
     const { body } = await (await setup({

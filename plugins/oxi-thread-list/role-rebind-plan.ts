@@ -101,6 +101,8 @@ async function readSmallFile(path: string): Promise<string | null> {
 
 interface StateScan {
   hits: { field: string; provider: boolean }[];
+  /** False when no variable names a state path. */
+  declared: boolean;
   /** False when any part of the declared state was skipped or unreadable. */
   complete: boolean;
 }
@@ -111,7 +113,7 @@ async function scanState(
   threadId: string,
   providerId: string | null,
 ): Promise<StateScan> {
-  const scan: StateScan = { hits: [], complete: true };
+  const scan: StateScan = { hits: [], declared: true, complete: true };
   let entries = 0;
   let bytes = 0;
   const visit = async (variable: string, root: string, path: string, depth: number): Promise<void> => {
@@ -151,7 +153,7 @@ async function scanState(
   const roots = Object.entries(env).filter(
     ([name, value]) => STATE_NAME.test(name) && !SECRET_NAME.test(name) && isAbsolute(value),
   );
-  if (roots.length === 0) scan.complete = false;
+  scan.declared = roots.length > 0;
   for (const [name, path] of roots) await visit(name, path, path, 0);
   return scan;
 }
@@ -167,11 +169,17 @@ async function readStoredScript(dataDir: string, path: string): Promise<string |
   }
 }
 
+interface AutomationPlan extends RebindPlan {
+  scriptUnread: boolean;
+  /** Null when the state was read in full, or an agent has none to read. */
+  stateGap: "undeclared" | "partial" | null;
+}
+
 async function planAutomation(
   dataDir: string,
   { automation, project }: AutomationRow,
   { from, to }: RebindEnds,
-): Promise<RebindPlan & { scriptUnread: boolean }> {
+): Promise<AutomationPlan> {
   const { execution } = automation;
   const old = from.threadId;
   const identity = {
@@ -209,14 +217,14 @@ async function planAutomation(
   const script = isScript ? await readStoredScript(dataDir, execution.storedScriptPath ?? "") : "";
   add("automation-script", "script", script ?? "");
 
-  const result: RebindPlan & { scriptUnread: boolean } = {
-    copies: [], warnings: [], notChecked: [], scriptUnread: script === null,
+  const result: AutomationPlan = {
+    copies: [], warnings: [], notChecked: [], scriptUnread: script === null, stateGap: null,
   };
-  // State is read only for a script that is tied to the old thread anyway.
-  if (copies.length === 0) return result;
   let stateCheck: StateCheck = "not-checked";
   if (isScript) {
+    // Always: a script that resolves the address keeps the id only in its state.
     const scan = await scanState(env, old, from.providerId);
+    result.stateGap = !scan.declared ? "undeclared" : scan.complete ? null : "partial";
     for (const { field } of scan.hits) {
       copies.push({
         kind: "automation-state-content", automation: identity, field,
@@ -246,7 +254,7 @@ async function planAutomation(
             : "The same state also names the old thread's provider, and the new thread uses another one.",
         });
       }
-    } else if (scan.complete) {
+    } else if (result.stateGap === null) {
       stateCheck = "no-recipient-id-found";
     }
   }
@@ -334,6 +342,8 @@ export async function planRebindCopies(
   }
   let unreadable = 0;
   const scriptsUnread: string[] = [];
+  const stateUndeclared: string[] = [];
+  const statePartial: string[] = [];
   for (const row of rows ?? []) {
     signal?.throwIfAborted();
     const parsed = automationSchema.safeParse(row);
@@ -343,6 +353,8 @@ export async function planRebindCopies(
     }
     const part = await planAutomation(bb.server.experimental_dataDir, parsed.data, ends);
     if (part.scriptUnread) scriptsUnread.push(parsed.data.automation.id);
+    if (part.stateGap === "undeclared") stateUndeclared.push(parsed.data.automation.id);
+    if (part.stateGap === "partial") statePartial.push(parsed.data.automation.id);
     merge(part);
   }
   if (unreadable > 0) {
@@ -356,6 +368,21 @@ export async function planRebindCopies(
       what: "automation scripts",
       reason: "The stored script could not be read.",
       automationIds: scriptsUnread,
+    });
+  }
+
+  if (statePartial.length > 0) {
+    plan.notChecked.push({
+      what: "part of the saved state",
+      reason: "Some state files were skipped or could not be read. They may name the old thread too.",
+      automationIds: statePartial,
+    });
+  }
+  if (stateUndeclared.length > 0) {
+    plan.notChecked.push({
+      what: "scripts without a declared state path",
+      reason: "No variable names their state, so it is unknown whether they save the recipient.",
+      automationIds: stateUndeclared,
     });
   }
 

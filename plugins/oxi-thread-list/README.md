@@ -224,10 +224,12 @@ variable values are never printed.
   hashed id cannot be recognised.
 - `not-checked`: the state is unknown, incomplete or belongs to an agent.
 
-State is looked for only in absolute paths from variables whose names contain
-`STATE`, `STORAGE` or `JOURNAL`. Names that suggest secrets are skipped, links
+The state of every script automation is searched, also when nothing else in it
+names the old thread. It is looked for only in absolute paths from variables
+whose names contain `STATE`, `STORAGE` or `JOURNAL`. Names that suggest secrets are skipped, links
 are not followed, and file size and count are limited. `notChecked` names
-everything the plugin could not read. The Account Pooler reserve
+everything the plugin could not read, including scripts whose state was read
+only in part or has no declared path. The Account Pooler reserve
 (`priorityThreadIds`) is always there, because Pooler does not show it to other
 plugins, and so are repositories, system timers and other machines.
 
