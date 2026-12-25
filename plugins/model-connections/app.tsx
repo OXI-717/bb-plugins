@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import type { contract, catalogOutput, rowSchema } from "./contract";
 import { requestIdFor, completeRequestId } from "./creation-id";
+import { useCompactHeader } from "./narrow-header";
 import "./app.css";
 
 type Catalog = z.infer<typeof catalogOutput>;
@@ -429,17 +430,20 @@ export function ConnectionsPanel({
 }
 function HeaderButton({ isCompactViewport }: PluginThreadHeaderActionProps) {
   const navigate = useBbNavigate();
+  const [compact, buttonRef] = useCompactHeader(isCompactViewport);
   return (
     <button
       type="button"
+      ref={buttonRef}
       className="mc-header-button"
       aria-label="OXI Model Connections"
+      title={compact ? "OXI Model Connections" : undefined}
       onClick={() =>
         navigate.openThreadPanel({ actionId: "connections", title: "OXI Model Connections" })
       }
     >
       <Icon name="Layers" className="mc-icon" />
-      {isCompactViewport ? null : <span>OXI Model Connections</span>}
+      {compact ? null : <span>OXI Model Connections</span>}
     </button>
   );
 }
