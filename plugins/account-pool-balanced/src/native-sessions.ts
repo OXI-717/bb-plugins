@@ -805,16 +805,17 @@ export class NativeSessions {
   private choose(all:Executor[],caller:NativeCaller):Executor|undefined{
     const {projectId}=caller;
     const judged=all.map(executor=>{
-      const {state,known,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId);
+      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId);
       const priority=this.isPriority({kind:'task',executor,caller});
       const closed=state==='exhausted'||(state==='reserve-only'&&!priority);
-      return {executor,known,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
+      return {executor,known,nearlySpent,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
         reserve:projectRole({projects:executor.projects,role:this.routing(executor).role},projectId)==='reserve',
-        room:!closed&&this.hasRoom(executor,caller),rank:!known?3:state==='reserve-only'?2:partly?1:0};
+        room:!closed&&this.hasRoom(executor,caller),rank:!known?nearlySpent?4:3:state==='reserve-only'?2:partly?1:0};
     });
     const usable=judged.filter(j=>!j.closed);
     // Fresh quota goes before unknown quota, but a reserve does not stand in for a primary account that can work.
-    const ready=usable.filter(j=>j.room&&(j.known||!usable.some(o=>o.known&&(o.room?!o.reserve||j.reserve:j.reserve&&!o.reserve))));
+    // One that was nearly spent when last seen, in a window that still runs, is not taken for such an account.
+    const ready=usable.filter(j=>j.room&&(j.known||!usable.some(o=>o.known&&(o.room?!o.reserve||j.reserve||j.nearlySpent:j.reserve&&!o.reserve))));
     let matches:Executor[];
     if(ready.length){
       const leading=this.leadingTier(ready.map(j=>j.executor),projectId);
@@ -844,7 +845,6 @@ export class NativeSessions {
   }
   /** The executors of the first role and priority; all of them while no account has either. */
   private leading(matches:Executor[],projectId:string|null){
-    if(!Object.keys(this.state.accountRouting).length||!matches.length)return matches;
     if(!Object.keys(this.state.accountRouting).length||!matches.length)return matches;
     const first=this.leadingTier(matches,projectId),priority=Math.min(...first.map(e=>this.routing(e).priority));
     return first.filter(e=>this.routing(e).priority===priority);

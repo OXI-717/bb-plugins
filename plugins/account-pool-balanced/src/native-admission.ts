@@ -6,11 +6,15 @@ const HOUR_MS=3_600_000;
 const LENGTH_MS:Record<Row['window'],number>={fiveHour:5*HOUR_MS,weekly:7*24*HOUR_MS};
 /** A share computed from a percentage can miss the cap by the last bit; the cap itself is already closed. */
 const EXACT=1e-9;
+/** Used share from which an old measurement no longer speaks for the account. */
+const NEARLY_SPENT=.9;
 
 export interface NativeQuotaVerdict {
   state:'open'|'reserve-only'|'exhausted'|'quota-unknown';
   /** False with fresh quota for no window: nothing but a cap of zero can be judged then. */
   known:boolean;
+  /** Without fresh quota: the last measurement of a window that still runs is a lower bound, and it was close to the end. */
+  nearlySpent:boolean;
   /** When ordinary sessions can start again. Null if they can now, and under a cap of zero: never. */
   opensAt:number|null;
   /** What keeps ordinary sessions out until then. */
@@ -43,13 +47,15 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,cap:Progress
   const windows={fiveHour:shown('fiveHour'),weekly:shown('weekly')};
   const known=recent&&rows.some(row=>row.resetAt>now);
   const never=cap?.late===0;
-  if(!known)return {state:never?'reserve-only':'quota-unknown',known,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows};
+  // Use only grows until the reset, however old the measurement is.
+  const nearlySpent=!known&&reading!==undefined&&reading.observedAt<=now&&rows.some(row=>row.resetAt>now&&row.used+EXACT>=NEARLY_SPENT);
+  if(!known)return {state:never?'reserve-only':'quota-unknown',known,nearlySpent,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows};
   // Which model a session will use is not known here, so only an account without any usable group is exhausted.
   const groups=[...new Set(rows.map(row=>row.group))].map(group=>Math.max(0,...rows.filter(row=>row.group===group&&row.spent).map(row=>row.resetAt)));
   const spentUntil=Math.min(...groups),capUntil=Math.max(0,...rows.map(row=>row.closedUntil??0));
   const opensAt=Math.max(spentUntil,capUntil)||null;
   const last=rows.find(row=>opensAt!==null&&(row.closedUntil===opensAt||(row.spent&&row.resetAt===opensAt)));
-  return {state:spentUntil?'exhausted':capUntil||never?'reserve-only':'open',known,opensAt:never?null:opensAt,
+  return {state:spentUntil?'exhausted':capUntil||never?'reserve-only':'open',known,nearlySpent,opensAt:never?null:opensAt,
     closedBy:last&&!never?{group:last.group,window:last.window}:null,priorityOpensAt:spentUntil||null,
     partly:!spentUntil&&groups.some(until=>until>0),windows};
 }
