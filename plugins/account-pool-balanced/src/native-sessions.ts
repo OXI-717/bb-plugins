@@ -1220,7 +1220,7 @@ export class NativeSessions {
     const parsed=z.string().trim().email().max(254).nullable().parse(email);
     return this.change(accountId,account=>{
       if(expected!==undefined&&account.email!==expected)throw new NativeSessionError(409,'native-selection-changed');
-      this.patchSettings(accountId,{email:parsed??undefined});
+      this.patchSettings(accountId,{email:parsed});
     });
   }
   reorder(accountIds:string[]){return this.serial(()=>{

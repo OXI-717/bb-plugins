@@ -14,7 +14,8 @@ export const nativeSettingsSchema=z.object({
   weeklyBudget:weeklyBudgetSchema.optional(),
   /** Present while the owner lets the account be used up. */
   drain:z.object({allProjects:z.boolean()}).strict().optional(),
-  email:z.string().email().max(254).optional(),
+  /** Null: the owner cleared it. Absent: never written down, a label that is an address stands in. */
+  email:z.string().email().max(254).nullable().optional(),
 }).strict();
 export type NativeSettings=z.infer<typeof nativeSettingsSchema>;
 /** A key of its own: earlier releases ignore it and go on with the cap, the role and the priority alone. */
@@ -57,7 +58,7 @@ export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;
   const {accountId}=row,cap=row.cap??null,role=row.role??'primary',state=row.admission?.state;
   const enabled=row.executors.some(executor=>executor.enabled),machines=enabled?row.executors.filter(executor=>executor.enabled):row.executors;
   const quota=nativeAccountQuota(accountId,row.quotaWindows??{fiveHour:null,weekly:null});
-  const email=settings.email??(z.string().email().safeParse(row.label).data??null);
+  const email=settings.email!==undefined?settings.email:z.string().email().safeParse(row.label).data??null;
   const {accountId:_id,...quotaFields}=quota;
   const account={id:accountId,provider:'agy' as const,kind:'oauth' as const,label:row.label??'Аккаунт Google',email,accountUuid:null,subscriptionType:null,rateLimitTier:null,
     enabled,autopilotAllowed:machines.length>0&&machines.every(executor=>executor.autopilotAllowed),
