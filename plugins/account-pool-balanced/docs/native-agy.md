@@ -475,6 +475,17 @@ run with at most 16 sessions and without a reserve, and the server log gets one
 warning. The next saved reserve or number above 16 replaces the record.
 Reconfiguring the last executor of an account to another one drops both settings.
 
+## Who switched an account on or off
+
+`bb pool native status --json` lists the last owner actions in `managementAudit`, for 14
+days; each also leaves a line in the plugin log. An `executor-enabled-update` names the
+time, the account, the executor and its machine, `enabled` before and after, and `origin`:
+`bb-client` for the settings page or another BB client, `operator-cli` for `bb pool native
+configure` and `bb pool account enable` or `disable`, with the BB thread that ran it. An
+`executor-autopilot-update` tells the same about automation, with `allowed` before and after. An
+account with several machines gets one entry for each of them. The first registration of an executor
+is not listed. Pooler 0.4.170 does not know the second entry: after a rollback its list starts empty.
+
 ## Quota and the choice of an account
 
 Pooler reads the quota that the official client reports for each account: a five-hour and
@@ -483,6 +494,34 @@ the share used, the reset, the time of the measurement and whether it is out of 
 Google measures several groups of models separately. Which model a session will use is
 not known when it starts, so each window shows the group closest to its limit, and
 `groups` lists the use of every group.
+
+Taking chats and knowing the quota are separate. On the machine this server runs on, Pooler
+also reads the quota of an executor that is switched off. Such an executor still gets no
+chat and no model list, and its settings do not change. For each reading Pooler makes a
+one-time permit for this account, executor and machine and gives it only to the launcher
+process it starts, in `OXI_AGY_NATIVE_QUOTA_READING`. The launcher shows it in the header
+`x-bb-native-quota-reading` of its catalog `acquire`. The first session takes the permit; it
+ends after 60 seconds if nobody does, and with the reading in any case. Key, project,
+VPN Guard and the single catalog place apply as before. A request with this header and
+without a valid permit gets `403 native-executor-denied`, a task always does.
+
+Only a Linux machine can read a quota. Pooler does not ask a machine that BB names as another
+system, and shows no error for it while another executor of the account can be read. A failed
+reading has `error: "collection-failed"` in `quotaStatus` and, when it is known, a `reason`:
+
+| Reason | What happened |
+| --- | --- |
+| `unsupported-machine` | No machine of the account can read a quota. |
+| `launcher-missing` | The machine has no launcher. |
+| `launcher-outdated` | The executor is switched off, and its launcher does not mark a reading yet. |
+| `profile-missing` | The machine has no profile for this executor, for example after the account was removed there. |
+| `guard-denied`, `guard-unanswered` | VPN Guard refused, or gave no answer. |
+| `admission-failed` | The reading did not get its place in Pooler. |
+| `client-failed`, `client-timeout` | The official client showed no quota, or did not answer in time. |
+| `report-unreadable` | The launcher could not read the answer of the client. |
+
+The reason is kept in memory only. The plugin log gets one line for each new reason, with the
+executor and the code, never text of the client.
 
 An account can have a spending cap, the same `early` and `late` shares as for other
 providers. The allowed share grows from `early` at the start of a window to `late` at

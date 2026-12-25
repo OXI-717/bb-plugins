@@ -1,6 +1,6 @@
 # OXI 1Password
 
-Native BB tools for project-scoped 1Password credential intake and configured credential use. Requires 1Password CLI on the selected enrolled host and BB SDK 0.6.104 or newer.
+Native BB tools for project-scoped 1Password credential intake and configured credential use. Requires BB 0.48+ (Plugin SDK 0.6.104+) and the 1Password CLI (`op`) on the selected enrolled host. Secrets come only from `op`, BB secret storage or host environment variables; the plugin never reads the OS keychain directly.
 
 ## Private intake
 
@@ -80,6 +80,20 @@ Each operation has `name`, optional `purpose` (a readable reason shown before ap
 1Password service-account vault grants and permissions are immutable after creation; plan the required scope before issuing a token. A service token can read the permitted vault, so a route profile is not an item-level permission boundary. Keep unattended API credentials out of a vault containing administrative passwords. Create additional vaults only when that access distinction is actually needed. See the [official service-account setup documentation](https://www.1password.dev/service-accounts/get-started).
 
 The owner-approved `automate` workflow creates scoped service accounts and verifies their vault access before activating routes. Agents cannot issue accounts without that setup approval. It does not isolate other processes running as the same OS user. BB confirmation governs this plugin's operations; service-account permissions and host isolation define the underlying security boundary. Desktop CLI approval authorizes a terminal session to the account and is broader than one item; the BB form is not a replacement for that account-level authorization.
+
+## Recommended Stack
+
+Part of **Stack B · Zero-Secret-Leak Autonomous Ops** (project -> approved secret access -> network check):
+
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — align per-project 1Password profiles with per-project repositories and issue trackers.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — combine scoped secret approvals with fail-closed host VPN admission control for protected providers.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-op@oxi-public
+bb plugin install vpn-guard@oxi-public
+```
 
 ## Development
 

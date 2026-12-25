@@ -230,7 +230,8 @@ export function RoleHeaderMenu({
 // The id stays "conductor" so hosts that remember header actions keep it.
 export const roleHeaderAction = {
   id: "conductor",
-  title: ROLE_HEADER_TITLE,
+  // BB prints the title on the plugin page. The button has its own Russian name.
+  title: "Thread role",
   component: ({
     threadId,
     isCompactViewport,

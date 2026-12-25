@@ -7,7 +7,7 @@ const { sdk } = vi.hoisted(() => ({ sdk: {threads: {
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   useSdk: () => sdk, definePluginApp: (factory: unknown) => factory,
 }));
-import { PermanentThread } from "./app.js";
+import app, { PermanentThread } from "./app.js";
 afterEach(cleanup);
 it("a late focus refresh cannot undo the saved checkbox state", async () => {
   sdk.threads.getPluginMetadata.mockResolvedValueOnce({permanent: true});
@@ -23,4 +23,9 @@ it("a late focus refresh cannot undo the saved checkbox state", async () => {
   await act(async () => { finishRefresh({permanent: true}); });
   expect(checkbox.checked).toBe(false);
   expect(sdk.threads.updatePluginMetadata).toHaveBeenCalledWith({threadId: "thr_example", set: {permanent: false}});
+});
+it("registers an English title for the plugin page", () => {
+  const register = vi.fn();
+  (app as unknown as (app: unknown) => void)({slots: {experimental_threadHeaderAction: register}});
+  expect(register).toHaveBeenCalledWith(expect.objectContaining({id: "permanent", title: "Permanent thread"}));
 });

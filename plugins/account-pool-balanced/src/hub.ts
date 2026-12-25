@@ -23,7 +23,7 @@ import { upstreamContentType, RequestJournal, newTrace, observationSchema, type 
 import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import type { CodexResetSignals } from "./codex-reset-signals.js";
 import type { CodexResetSignal, CodexResetStatus } from "./codex-reset-wire.js";
-import type { GuardLink } from './guard-network.js';
+import { requiresGuardCheck, type GuardLink } from './guard-network.js';
 import { NetworkFlights, type processOpenResponses, type StopRule } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
 import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueForRefresh } from "./provider-adapter.js";
@@ -442,7 +442,7 @@ export class AccountPoolHub {
     };
   }
 
-  private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.some(value=>value===provider)||(settings.vpnGuardEnabled&&provider!=="kimi"&&provider!=="zai");}
+  private requiresIpv4(provider:PoolProvider):boolean {const settings=this.options.getSettings();return settings.vpnOnlyProviders.includes(provider)||(settings.vpnGuardEnabled&&requiresGuardCheck(provider,false));}
   async assertNetworkAllowed(provider: PoolProvider, observeGuard?: (result:import("./vpn-policy.js").GuardObservation)=>void, remember = true, link?: (value:GuardLink)=>void): Promise<void> { await this.vpn.assert(provider,observeGuard,remember,link);if(this.requiresIpv4(provider)&&!this.options.fetchIpv4)throw new VpnRequiredError(provider); }
 
   private admissionRefusal(): PoolMaintenanceError | Error | undefined {
@@ -1625,7 +1625,11 @@ export class AccountPoolHub {
           // Without a permission a failure must not change the account either.
           if (entryCheck) await abortable(entryCheck, signal);
           if (error instanceof EgressUnavailable || error instanceof VpnRequiredError || error instanceof ClientPolicyDenied || error instanceof AdmissionUnavailable) throw error;
-          if(route.assigned || replayTarget !== null)throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
+          if(route.assigned || replayTarget !== null){
+            // The caller left, or the pool is stopping, while the credential was read. The credential did not fail.
+            signal.throwIfAborted();
+            throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
+          }
           if (pacing !== null) {
             this.releasePacing(selected.account.id, pacing);
             pacing = null;
@@ -3372,7 +3376,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`

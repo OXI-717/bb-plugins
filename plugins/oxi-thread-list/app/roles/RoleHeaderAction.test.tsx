@@ -111,8 +111,8 @@ afterEach(() => {
 });
 
 describe("thread role header menu", () => {
-  it("registers under the stable conductor id with the role title", () => {
-    expect(registration.title).toBe("Роль треда");
+  it("registers under the stable conductor id with an English title for the plugin page", () => {
+    expect(registration.title).toBe("Thread role");
   });
 
   it("shows each role on a compact 28px trigger from one list call", async () => {

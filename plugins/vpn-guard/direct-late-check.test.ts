@@ -16,15 +16,21 @@ async function guard(mode:'enforce'|'observe'='enforce') {
   const policy=vi.fn(async():Promise<unknown>=>({vpnGuardEnabled:true,vpnPolicyVersion:2,vpnOnlyProviders:['claude']}));
   const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{hosts:{list,get},plugins:{list:async()=>({plugins:[]}),callRpc:policy},
     threads:{listRunning:async()=>[]}} as never,experimental_callHostRpc:evidence as never});
-  const debug=vi.spyOn(fake.bb.log,'debug');
+  const debug=vi.spyOn(fake.bb.log,'debug'),register=vi.spyOn(fake.bb.rpc,'register');
   await plugin(fake.bb);
+  const handlers=register.mock.calls[0]![1] as any;
   disposals.push(()=>fake.harness.lifecycle.dispose());
   const rpc=fake.harness.behavior.callRpc;
   await rpc('setHosts',{hostIds:[direct,vpn]});await rpc('setDirectHosts',{hostIds:[direct]});await rpc('setMode',{mode});
   const ask=(method:'networkDecisionV2'|'networkDecisionV5',hostId=direct)=>rpc(method,{hostId,provider:'claude'});
   const logged=()=>debug.mock.calls.map(([line])=>String(line)).filter(line=>line.startsWith('VPN Guard direct check '))
     .map(line=>JSON.parse(line.slice(line.indexOf('{'))) as Record<string,unknown>);
-  return {rpc,ask,get,list,policy,evidence,logged};
+  // BB hands the caller's signal to the handler. The test host does not.
+  const leavingAsk=(signal:AbortSignal)=>handlers.networkDecisionV5({hostId:direct,provider:'claude'},
+    {experimental_caller:{kind:'plugin',pluginId:'account-pool-balanced'},experimental_signal:signal}) as Promise<unknown>;
+  const late=()=>fake.harness.logEntries.filter(entry=>entry.message.startsWith('VPN Guard late check '))
+    .map(entry=>JSON.parse(entry.message.slice(entry.message.indexOf('{'))) as Record<string,unknown>);
+  return {rpc,ask,leavingAsk,late,get,list,policy,evidence,logged};
 }
 const v2Refusal={schema:'bb-vpn-guard/network-decision/2',hostId:direct,allowed:false,reason:'vpn_unavailable'};
 const temporary=(reason:string)=>({schema:'bb-vpn-guard/network-decision/5',hostId:direct,allowed:false,temporary:true,reason});
@@ -37,6 +43,39 @@ it('reports a direct check that ran out of time as unanswered, while V2 keeps it
   await vi.advanceTimersByTimeAsync(3501);
   expect(await answers).toEqual([temporary('timeout'),v2Refusal]);
   expect(g.logged()).toContainEqual(expect.objectContaining({provider:'claude',reason:'timeout'}));
+});
+
+it('does not count a check whose caller left in time as late, and still counts the next real one',async()=>{
+  const g=await guard();vi.useFakeTimers();
+  g.get.mockImplementation(()=>new Promise(()=>{}));
+  const leave=async(afterMs:number)=>{
+    const caller=new AbortController(),asked=g.leavingAsk(caller.signal);
+    await vi.advanceTimersByTimeAsync(afterMs);
+    // BB aborts with a plain string when the connection is closed.
+    caller.abort('Client connection prematurely closed.');
+    return asked;
+  };
+  for(const afterMs of [0,7,400,3_400])expect(await leave(afterMs)).toEqual(temporary('timeout'));
+  expect(g.late()).toEqual([]);
+  expect(g.logged().map(line=>line.reason)).toEqual(['canceled','canceled','canceled','canceled']);
+  const run=async()=>{const asked=g.ask('networkDecisionV5');await vi.advanceTimersByTimeAsync(3_501);expect(await asked).toEqual(temporary('timeout'));};
+  await run();
+  expect(g.late()).toEqual([expect.objectContaining({handler:'networkDecision',step:'hosts_list'})]);
+  expect(g.late()[0]!.elapsedMs).toBeGreaterThanOrEqual(3_500);
+  // A cancel is no answer either: the series goes on without a second line.
+  await leave(5);await run();
+  expect(g.late()).toHaveLength(1);
+  expect(g.logged().at(-1)).toMatchObject({reason:'timeout'});
+});
+
+it('counts a check as late when its caller left only after the time was over',async()=>{
+  const g=await guard(),caller=new AbortController();
+  const clock=performance.now.bind(performance);let stalled=0;
+  vi.spyOn(performance,'now').mockImplementation(()=>clock()+stalled);
+  g.get.mockImplementation(async()=>{stalled+=3900;caller.abort();return connected;});
+  expect(await g.leavingAsk(caller.signal)).toEqual(temporary('timeout'));
+  expect(g.late()).toEqual([expect.objectContaining({handler:'networkDecision',step:'hosts_list'})]);
+  expect(g.logged()[0]).toMatchObject({reason:'timeout'});
 });
 
 it('reports a confirmation that a stalled event loop delivered too late as unanswered',async()=>{

@@ -267,6 +267,23 @@ log notes after how many seconds; this is not a plugin error. Without the flag
 an interrupted `run`, `prune` or `retention` is reported as an error, even while
 the `dryRun` setting is true.
 
+## Recommended Stack
+
+Optional companion in **Stack C · Multi-Host Federation & Automation Control** (distributed via `oxi-public` only to avoid colliding with upstream `auto-archive`):
+
+- **[OXI Session Tree](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-thread-list)** — organize remaining active threads by project, machine, and thread role.
+- **[OXI Projects](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-projects)** — keep active issue trackers and repositories linked beside live threads.
+- **[OXI Automation Catalog](https://github.com/OXI-717/bb-plugins/tree/main/plugins/automation-catalog)** & **[OXI Federation](https://github.com/OXI-717/bb-plugins/tree/main/plugins/federation-pilot)** — monitor schedules and remote BB servers across hosts.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install oxi-projects@oxi-public
+bb plugin install oxi-thread-list@oxi-public
+bb plugin install federation-pilot@oxi-public
+bb plugin install automation-catalog@oxi-public
+# Optional (oxi-public only): bb plugin install auto-archive@oxi-public
+```
+
 ## Development
 
 ```sh

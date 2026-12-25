@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Telemetry} from './telemetry-cli.js';
 import {readOperationalStatus,scopedReadiness} from './operational-status.js';
@@ -29,8 +30,10 @@ import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
+import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
 import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
+import {quotaMachines} from "./quota-machines.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
 import {NativeDirectHosts,NATIVE_DIRECT_CHECK_MS} from './native-direct-hosts.js';
 import {sharedFlight} from "./shared-flight.js";
@@ -170,13 +173,17 @@ export function createAccountPoolPlugin(
     // Older versions sanitize config on startup. Keep provider rules in their own key.
     const rulesKey = "weekly-rules:v1";
     const { weeklyRules: _ignored, ...baseSettings } = currentSettings;
-    await bb.storage.kv.set("config", baseSettings);
+    const storedConfig = (value: typeof currentSettings) => ({ ...value, vpnOnlyProviders: configVpnOnly(value.vpnOnlyProviders) });
+    await bb.storage.kv.set("config", storedConfig(baseSettings));
     const rules = weeklyRulesSchema.parse(await bb.storage.kv.get(rulesKey) ?? {});
     // 0.4.166 refuses to start over a provider it does not know in the record above.
     const agyRuleKey = "weekly-rule-agy:v1";
     const agyRule = weeklyRuleSchema.safeParse(await bb.storage.kv.get(agyRuleKey));
     if (agyRule.success) rules.agy = agyRule.data;
-    currentSettings = Object.keys(rules).length ? { ...baseSettings, weeklyRules: rules } : baseSettings;
+    currentSettings = {
+      ...baseSettings, ...(Object.keys(rules).length ? { weeklyRules: rules } : {}),
+      vpnOnlyProviders: [...configVpnOnly(baseSettings.vpnOnlyProviders), ...parseVpnOnly(await bb.storage.kv.get(VPN_ONLY_KEY))],
+    };
     let nativePolicyGeneration=0;
     let onAdmissionLimitsChanged = () => {};
     let configWrite = Promise.resolve();
@@ -207,7 +214,11 @@ export function createAccountPoolPlugin(
               await bb.storage.kv.set(rulesKey, stored);
             }
           } else {
-            await bb.storage.kv.set("config", next);
+            // The separate record comes first: if the second write fails, a new requirement is kept.
+            const separate = separateVpnOnly(next.vpnOnlyProviders);
+            if (patch.vpnOnlyProviders && !isDeepStrictEqual(separate, separateVpnOnly(currentSettings.vpnOnlyProviders)))
+              await bb.storage.kv.set(VPN_ONLY_KEY, separate);
+            await bb.storage.kv.set("config", storedConfig(next));
           }
           if (Object.keys(updated).length) next.weeklyRules = updated;
           const limitChanged = next.maxConcurrentRequestsPerAccount !== currentSettings.maxConcurrentRequestsPerAccount || next.claudeRequestStartIntervalMs !== currentSettings.claudeRequestStartIntervalMs;
@@ -412,9 +423,14 @@ export function createAccountPoolPlugin(
       ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json
     `);
     const browserHost=bb.hosts.experimental_client({contract:browserHostContract});
+    const quotaMachinesNow=quotaMachines({server:signal=>serverHost.identity(signal),hosts:signal=>bb.sdk.hosts.list({signal})},now);
     const nativeQuota=new NativeQuota(
-      ()=>nativeSessions.quotaTargets(),
-      (target,signal)=>browserHost.call('nativeQuota',target,{hostId:target.hostId,timeoutMs:80_000,signal}),
+      async()=>{
+        const {server,unsupported}=await quotaMachinesNow();
+        return (await nativeSessions.quotaTargets(server)).map(target=>unsupported.has(target.hostId)?{...target,unsupported:true}:target);
+      },
+      (target,signal)=>nativeSessions.readQuota(target,
+        reading=>browserHost.call('nativeQuota',{...target,reading},{hostId:target.hostId,timeoutMs:80_000,signal})),
       now,()=>{
         notifyNative();
         void nativeSessions.settleDrains().catch(()=>bb.log.warn('Account Pooler could not end the use of a native account until exhaustion; it is retried after the next measurement.'));
@@ -427,6 +443,7 @@ export function createAccountPoolPlugin(
           save:async state=>{writeNativeQuota.run(JSON.stringify(state));},
         },
         canCollect:()=>maintenance.nativeAdmission==='open',
+        onFailure:event=>bb.log.warn('Account Pooler native quota check failed '+JSON.stringify(event)),
         onThresholds:(events,signal)=>{
           // Keep the full set in read-only status. Coalesce levels crossed in
           // a single observation into one push and send only fixed fields.
@@ -1048,7 +1065,7 @@ export function createAccountPoolPlugin(
         return (await nativeSummaries()).find(account=>account.id===id)??null;
       },
       remove:async id=>{await nativeSessions.removeAccount(id);return true;},
-      setEnabled:(id,enabled)=>nativeSessions.setEnabled(id,enabled),
+      setEnabled:(id,enabled,by)=>nativeSessions.setEnabled(id,enabled,by),
       setAccountProjects:(id,projects,expected)=>nativeSessions.setAccountProjects(id,projects,expected),
       setAutopilotAllowed:(id,allowed,expected)=>nativeSessions.setAutopilotAllowed(id,allowed,expected),
       setPolicy:(id,policy)=>nativeSessions.setPolicy(id,policy),

@@ -1,6 +1,7 @@
 import { changeWeeklyBudget } from "./weekly-budget.js";
 import type { AccountProjects, WeeklyBudgetChange } from "./contracts.js";
 import { NATIVE_UNAVAILABLE_TEXT, type NativeAccountSummary } from "./native-accounts.js";
+import type { NativeManagementActor } from "./native-management-wire.js";
 import { summarizeDiagnostics } from './diagnostics.js';
 import type {AgyAuthorization} from "./agy-oauth-login.js";
 import { createHash } from 'node:crypto';
@@ -46,7 +47,7 @@ export interface NativeAccountActions {
   list(): Promise<NativeAccountSummary[]>;
   refreshUsage(id: string): Promise<NativeAccountSummary | null>;
   remove(id: string): Promise<boolean>;
-  setEnabled(id: string, enabled: boolean): Promise<Account | null>;
+  setEnabled(id: string, enabled: boolean, by?: NativeManagementActor): Promise<Account | null>;
   setAccountProjects(id: string, projects: AccountProjects, expected?: AccountProjects | null): Promise<Account | null>;
   setAutopilotAllowed(id: string, allowed: boolean, expected: boolean): Promise<Account | null>;
   setPolicy(id: string, policy: Account["policy"]): Promise<Account | null>;
@@ -287,9 +288,9 @@ export class PoolOperations {
     return removed;
   }
 
-  async enable(id: string): Promise<Account | null> {
+  async enable(id: string, by?: NativeManagementActor): Promise<Account | null> {
     const native = this.nativeFor(id);
-    if (native) return native.setEnabled(id, true);
+    if (native) return native.setEnabled(id, true, by);
     const account = await this.accounts.setEnabled(id, true);
     if (account === null) return null;
     const quota = this.quotas.get(id);
@@ -299,9 +300,9 @@ export class PoolOperations {
     return account;
   }
 
-  async disable(id: string): Promise<Account | null> {
+  async disable(id: string, by?: NativeManagementActor): Promise<Account | null> {
     const native = this.nativeFor(id);
-    if (native) return native.setEnabled(id, false);
+    if (native) return native.setEnabled(id, false, by);
     const account = await this.accounts.setEnabled(id, false);
     if (account !== null) this.onAccountsChanged();
     return account;

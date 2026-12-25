@@ -1,5 +1,7 @@
 # OXI Pool Maintenance
 
+Requires BB 0.46.1+.
+
 Install the accepted release with `bb plugin install pool-maintenance@oxi-public`.
 An ordinary Pooler update needs no pause, see
 [Updating Pooler](../account-pool-balanced/docs/updating.md). Use a window for other
@@ -24,3 +26,22 @@ carry its deadline as sendAt; the core clock re-attempts after expiry without a 
 watchdog/daemon/cron. Plugin unload may clear orphan waits: do not unload this plugin
 during maintenance. No global settings, concurrency limits, accounts, models or BB
 core change. Do not acquire a live hold as a test.
+
+## Recommended Stack
+
+Optional companion in **Stack A · 24/7 Resilient Pool**:
+
+- **[OXI Account Pool](https://github.com/OXI-717/bb-plugins/tree/main/plugins/account-pool-balanced)** — the pool whose work the window holds.
+- **[OXI Model Connections](https://github.com/OXI-717/bb-plugins/tree/main/plugins/model-connections)** — unified chooser across local and pooled routes.
+- **[OXI VPN Guard](https://github.com/OXI-717/bb-plugins/tree/main/plugins/vpn-guard)** — keep network admission checks active around maintenance windows.
+- **[OXI Provider Icons](https://github.com/OXI-717/bb-plugins/tree/main/plugins/oxi-provider-icons)** *(optional)* — local provider artwork in pickers.
+
+```sh
+bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
+bb plugin install model-connections@oxi-public
+bb plugin install account-pool-balanced@oxi-public
+bb plugin install vpn-guard@oxi-public
+# Optional:
+# bb plugin install pool-maintenance@oxi-public
+# bb plugin install oxi-provider-icons@oxi-public
+```

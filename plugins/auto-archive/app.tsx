@@ -47,7 +47,8 @@ export function PermanentThread({ threadId }: { threadId: string }) {
 
 export default definePluginApp(app => {
   app.slots.experimental_threadHeaderAction({
-    id: "permanent", title: "Постоянный тред",
+    // BB prints the title on the plugin page. The checkbox has its own Russian name.
+    id: "permanent", title: "Permanent thread",
     component: ({ threadId }) => <PermanentThread key={threadId} threadId={threadId} />,
   });
 });

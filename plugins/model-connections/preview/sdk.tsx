@@ -106,7 +106,7 @@ export function experimental_Icon({
   );
   return (
     <span aria-hidden="true" className={className}>
-      {name === "RefreshCw"
+      {name === "ArrowReloadHorizontal"
         ? "↻"
         : name === "Check"
           ? "✓"

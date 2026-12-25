@@ -1,7 +1,7 @@
 import { EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
 import type { NativeAccounts, NativeAccountUpdate, NativeThreadAccount, NativeUnavailable } from "./src/native-accounts.js";
 import type { QuotaThresholds } from "./src/account-policy.js";
-import type { NativeAccountAdmission } from "./src/native-quota-wire.js";
+import type { NativeAccountAdmission, NativeQuotaReason } from "./src/native-quota-wire.js";
 
 export type NativeAccount = NativeAccounts["accounts"][number];
 
@@ -75,9 +75,9 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
     })) } : {}),
     opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
     ...(native.uncertain ? { notice: `Остановка сеанса не подтверждена, занято мест: ${native.uncertain}. Проверьте их в блоке «Особенности Antigravity».` } : {}),
-    ...(native.quotaStatus?.error ? { quotaReason: QUOTA_ERROR[native.quotaStatus.error] } : {}),
+    ...(native.quotaStatus?.error ? { quotaReason: quotaReason(native.quotaStatus) } : {}),
     stuckSessions: native.uncertain, manualEmail: true, exitScope: "account",
-    awaitsSignIn: !summary.enabled && observedAt === null,
+    awaitsSignIn: !summary.enabled && observedAt === null && summary.lastUsedAt === null,
   };
 }
 
@@ -116,6 +116,22 @@ const QUOTA_ERROR = {
   "invalid-report": "Машина аккаунта прислала непонятный ответ о квотах. Обновите на ней Antigravity и нажмите «Обновить квоты» в разделе «Аккаунт и действия».",
   "storage-unavailable": "Pooler не смог прочитать или сохранить квоты. Проверьте свободное место на сервере BB и нажмите «Обновить квоты» в разделе «Аккаунт и действия».",
 } as const;
+/** The reason is known: what happened, and what to do. */
+const QUOTA_REASON: Record<NativeQuotaReason, string> = {
+  "unsupported-machine": "На машине аккаунта квоты прочитать нельзя. Квоты читает только машина с Linux. Подключите этот аккаунт на сервере Pooler: для замера его можно оставить выключенным.",
+  "launcher-missing": "На машине аккаунта нет пускателя Antigravity. Установите пускатель Antigravity на эту машину.",
+  "launcher-outdated": "Пускатель Antigravity на машине аккаунта устарел и не умеет читать квоты выключенного аккаунта. Обновите его.",
+  "profile-missing": "На машине аккаунта нет его профиля. Подключите аккаунт на этой машине заново или удалите его из Pooler.",
+  "guard-denied": "VPN Guard не разрешил проверку. Проверьте VPN на машине аккаунта и решение VPN Guard.",
+  "guard-unanswered": "VPN Guard не ответил. Pooler повторит через несколько минут. Если не поможет, проверьте VPN Guard.",
+  "admission-failed": "Проверка не дождалась допуска Pooler. Pooler повторит через несколько минут. Если не поможет, посмотрите занятые места аккаунта.",
+  "client-failed": "Antigravity не показал квоты. Pooler повторит через несколько минут. Если не поможет, проверьте вход в Antigravity на машине аккаунта.",
+  "client-timeout": "Antigravity не ответил вовремя. Pooler повторит через несколько минут. Если не поможет, проверьте сеть аккаунта.",
+  "report-unreadable": "Ответ Antigravity не удалось разобрать. Обновите пускатель Antigravity на машине аккаунта: формат ответа мог измениться.",
+};
+const quotaReason = (status: NonNullable<NativeAccount["quotaStatus"]>) =>
+  status.error === null ? undefined : status.error === "collection-failed" && status.reason ? QUOTA_REASON[status.reason] : QUOTA_ERROR[status.error];
+
 export type NativePatch = Omit<NativeAccountUpdate, "expectedRevision">;
 
 /** The words for a refusal that the server gives as a code, or null for any other text. */

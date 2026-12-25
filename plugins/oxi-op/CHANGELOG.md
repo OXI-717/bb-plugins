@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.28
+
+- The plugin page has a short overview and its own icon instead of a lightning bolt. The recommended stack moved to the README, which now names the same BB version as the package.
+
 ## 0.1.27
 
 - Add one hard limit on the service-account `op` calls of all projects together in 24 hours (`totalDailyUpstreamHardLimit`, 900 by default, `0` disables it) on top of the project limits. Calls are set aside in both limits before the work starts and settled by what `op` really did, so parallel commands cannot pass a limit; warm cache hits and `--fallback-desktop` keep working with every limit used up (#533).

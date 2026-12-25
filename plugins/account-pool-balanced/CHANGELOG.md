@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.170
+
+- The quota of an Antigravity account is read on the machine of the Pooler server even when that executor is switched off. It still gets no chats and no model list, and its settings are not written. A switched off executor needs a launcher that marks the reading; with an older one the card asks to update it. When a quota cannot be read, the card now names the reason. See [Antigravity](docs/native-agy.md#quota-and-the-choice-of-an-account) (#597).
+- The owner journal (`bb pool native status --json`, `managementAudit`) records who switched an Antigravity executor on or off, when and from where. An older version starts this journal from empty after a rollback (#597).
+- The "Только VPN" switch is there for every provider, now also for Kimi, Z.ai, OpenCode Go and Grok. For these four it is off until the operator turns it on, so nothing changes with the update. After a return to an older version they work without the requirement (#596).
+- NeuralDeep accounts are held to the pool's ceilings like the others: the weekly window to the weekly threshold, the account's policy and its progressive limit, the session window to the threshold for other windows. Before, the page showed these ceilings but requests passed them. NeuralDeep reports no reset time, so a reading that cannot be renewed for more than ten minutes no longer holds the account (#595).
+- A caller who leaves while Pooler reads the key of an account is recorded as canceled (`499`), not as a failed credential. The log and the statistics no longer show such cancellations as `credential_failed` and `503`; a key that cannot be read is still reported (#599).
+
 ## 0.4.169
 
 - The quota of Devin accounts is collected again. Devin refuses a quota request that does not name a client and its version with HTTP 400, so Pooler now sends them (#589).
