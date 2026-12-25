@@ -3,11 +3,17 @@ import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {
-  nativeQuotaErrorSchema, nativeQuotaMaxAgeMs, nativeQuotaReportSchema, nativeQuotaTargetSchema,
-  type NativeQuotaError, type NativeQuotaTarget, type NativeQuotaView,
+  nativeQuotaAnswerSchema, nativeQuotaErrorSchema, nativeQuotaMaxAgeMs, nativeQuotaReportSchema, nativeQuotaTargetSchema,
+  type NativeQuotaError, type NativeQuotaReason, type NativeQuotaTarget, type NativeQuotaView,
 } from './native-quota-wire.js';
 
-export type NativeQuotaCandidate = NativeQuotaTarget & {label?:string};
+export type NativeQuotaCandidate = NativeQuotaTarget & {
+  label?:string;
+  /** Takes no chats now; its quota is read all the same. */
+  paused?:boolean;
+  /** Its machine cannot read a quota: never asked, and no error while another executor of the account can. */
+  unsupported?:boolean;
+};
 const retryDelay = 60_000;
 const thresholds = [70,85,90] as const;
 const thresholdSchema = z.union([z.literal(70), z.literal(85), z.literal(90)]);
@@ -37,6 +43,8 @@ type Options = {
   storage?: {load:()=>Promise<unknown>;save:(state:State)=>Promise<void>};
   canCollect?: () => boolean;
   onThresholds?: (events:NativeQuotaAlert[], signal:AbortSignal) => void;
+  /** Once for every new reason of an executor. */
+  onFailure?: (event:{executorId:string; reason:NativeQuotaReason}) => void;
 };
 
 const key = ({hostId, executorId, accountId}:NativeQuotaTarget) => JSON.stringify([hostId, executorId, accountId]);
@@ -45,6 +53,8 @@ export const quotaGroupId = (group:string) => createHash('sha256').update(group)
 export class NativeQuota {
   private state: State = {version:1,reports:[],failures:[],alerts:[]};
   private readonly retryAfter = new Map<string, number>();
+  /** In memory only, so the saved state stays readable for older versions. */
+  private readonly reasons = new Map<string, NativeQuotaReason>();
   private readonly inFlight = new Map<string, Promise<boolean>>();
   private readonly hostTail = new Map<string, Promise<void>>();
   private readonly lifetime = new AbortController();
@@ -78,37 +88,46 @@ export class NativeQuota {
     const targets = await this.targets();
     const current = new Set(targets.map(key));
     for (const id of this.retryAfter.keys()) if (!current.has(id)) this.retryAfter.delete(id);
+    for (const id of this.reasons.keys()) if (!current.has(id)) this.reasons.delete(id);
     return targets;
   }
 
-  statusAccount(candidates: NativeQuotaTarget[]) {
+  statusAccount(candidates: NativeQuotaCandidate[]) {
+    // A reading taken before its machine was known as unsupported still counts, its failures do not.
     const current = new Set(candidates.map(key));
+    const readable = new Set(candidates.filter(candidate => !candidate.unsupported).map(key));
     const now = this.now();
     const report = this.state.reports.filter(entry => current.has(key(entry)) && entry.observedAt <= now)
       .reduce<(typeof this.state.reports)[number] | undefined>(
         (latest, entry) => !latest || entry.observedAt > latest.observedAt ? entry : latest, undefined,
       );
     // A failure counts only after the last measurement: another worker may have measured the account since.
-    const failures = this.state.failures.filter(entry => current.has(key(entry)) && entry.at <= now
+    const failures = this.state.failures.filter(entry => readable.has(key(entry)) && entry.at <= now
       && (!report || entry.at > report.observedAt || (entry.at === report.observedAt && key(entry) === key(report))));
     const failure = failures.reduce<(typeof failures)[number] | undefined>(
       (latest, entry) => !latest || entry.at >= latest.at ? entry : latest, undefined,
     );
     const storageFailed = current.size > 0 && (this.loadFailed || this.saveFailed);
     const quota = report ? {observedAt:report.observedAt, rows:report.rows} : null;
+    const unsupported = current.size > 0 && readable.size === 0;
+    const error = storageFailed ? 'storage-unavailable' as const :
+      unsupported ? 'collection-failed' as const : failure?.error ?? null;
+    const reason = error !== 'collection-failed' ? undefined :
+      unsupported ? 'unsupported-machine' as const : failure && this.reasons.get(key(failure));
     return {
       quota,
       status: {
         observedAt:quota?.observedAt ?? null,
         stale:!quota || quota.observedAt + nativeQuotaMaxAgeMs <= now || quota.rows.some(row=>row.resetAt <= now),
-        error:storageFailed ? 'storage-unavailable' as const : failure?.error ?? null,
+        error,
+        ...(reason ? {reason} : {}),
       },
       failedSince:storageFailed ? this.storageFailedAt
         : failures.length ? Math.min(...failures.map(entry => entry.at)) : undefined,
     };
   }
 
-  readAccount(candidates: NativeQuotaTarget[]) {
+  readAccount(candidates: NativeQuotaCandidate[]) {
     const {quota} = this.statusAccount(candidates);
     const now = this.now();
     if (!quota || quota.observedAt + nativeQuotaMaxAgeMs <= now) return null;
@@ -189,8 +208,10 @@ export class NativeQuota {
     if (results.some(result=>result.status==='rejected')) throw Error('Native quota refresh could not be saved.');
   }
 
-  async refreshAccount(candidates: NativeQuotaTarget[], force = false) {
+  async refreshAccount(all: NativeQuotaCandidate[], force = false) {
     if (!this.canCollect()) return;
+    // The executors that take chats come first; the others are asked only if those give nothing.
+    const candidates = all.filter(candidate => !candidate.unsupported).sort((a,b) => Number(a.paused ?? false) - Number(b.paused ?? false));
     if (!force && !this.statusAccount(candidates).status.stale) return;
     const source = this.statusAccount(candidates).quota?.observedAt;
     const preferred = this.state.reports.find(report => report.observedAt === source &&
@@ -227,10 +248,16 @@ export class NativeQuota {
       try {
         value = await this.collect(binding, signal);
       } catch {
-        if (!signal.aborted) await this.record(binding,'collection-failed');
+        if (!signal.aborted) await this.failed(binding);
         return false;
       }
       if (signal.aborted) return false;
+      const answer = nativeQuotaAnswerSchema.safeParse(value);
+      if (answer.success && 'failure' in answer.data) {
+        await this.failed(binding,answer.data.failure);
+        return false;
+      }
+      this.reasons.delete(id);
       const result = nativeQuotaReportSchema.safeParse(value);
       const at = this.now();
       if (!result.success || key(result.data) !== id || result.data.observedAt > at
@@ -248,6 +275,15 @@ export class NativeQuota {
     this.inFlight.set(id,work);
     this.hostTail.set(target.hostId,tail);
     return work;
+  }
+
+  private async failed(target: NativeQuotaTarget, reason?: NativeQuotaReason) {
+    const id = key(target);
+    const changed = this.reasons.get(id) !== reason;
+    if (reason) this.reasons.set(id,reason); else this.reasons.delete(id);
+    if (reason && changed) this.options.onFailure?.({executorId:target.executorId,reason});
+    // A repeated failure is not saved again, but its reason can be a new one.
+    if (!await this.record(target,'collection-failed') && changed && !this.lifetime.signal.aborted) this.onChange();
   }
 
   /** Drops the saved data of accounts that are no longer registered. */

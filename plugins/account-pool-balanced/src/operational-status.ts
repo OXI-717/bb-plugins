@@ -59,8 +59,8 @@ function cursorCycle(quota:AccountQuota, at:number, quotas:StatusQuotas) {
 export async function readOperationalStatus(input: {
   accounts: Pick<AccountStore,'list'>;
   quotas: StatusQuotas;
-  nativeSessions: Pick<NativeSessions,'accounts'|'quotaTargets'>;
-  nativeQuota: Pick<NativeQuota,'statusAccount'|'recentAlerts'>;
+  nativeSessions: Pick<NativeSessions,'accounts'>;
+  nativeQuota: Pick<NativeQuota,'statusAccount'|'recentAlerts'|'inventory'>;
   /** Absent when the last check of an account succeeded or has not run yet. */
   quotaCheck?: (accountId: string) => QuotaCheck | undefined;
   now: () => number;
@@ -68,11 +68,11 @@ export async function readOperationalStatus(input: {
   nativeAdmission: () => 'open'|'paused'|'draining'|'sealed';
 }, project?:{id:string;enabled:(provider:PoolProvider)=>Promise<boolean>}) {
   const [accounts,native,inventory,providers] = await Promise.all([
-    input.accounts.list(),input.nativeSessions.accounts(true,project?.id),input.nativeSessions.quotaTargets(),
+    input.accounts.list(),input.nativeSessions.accounts(true,project?.id),input.nativeQuota.inventory(),
     project?Promise.all(providerSchema.options.map(async p=>await project.enabled(p)?p:null)):null,
   ]);
   const targets=project?inventory.filter(t=>providers?.includes('agy')&&native.accounts.some(a=>
-    a.accountId===t.accountId&&a.executors.some(e=>e.enabled&&e.id===t.executorId))):inventory;
+    a.accountId===t.accountId&&a.executors.some(e=>e.enabled))):inventory;
   const sampledAt=input.now();
   return {
     schemaVersion:1,

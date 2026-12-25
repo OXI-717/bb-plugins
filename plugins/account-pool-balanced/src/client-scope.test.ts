@@ -128,7 +128,7 @@ async function fixture(provider:PoolProvider='claude',ids?:string[],proxyScope=f
     const r=await hub.handle(new Request('http://localhost/pool/v1/'+(method==='GET'?'models':'messages'),{method,signal,headers:{authorization:`Bearer ${key}`,'content-type':'application/json','x-account-id':personal.id,'x-bb-project-id':'other',...(provider==='cursor'?{'x-cursor-rpc-path':'aiserver.v1.AiService/AvailableModels'}:{})},...(method==='GET'?{}:{body:JSON.stringify({accountId:personal.id,accountScope:scope([personal.id]),metadata:{user_id:JSON.stringify({session_id:parent?'child':'same',...(parent?{parent_session_id:parent}:{})})}})})}),provider);
     const text=await r.text();return {status:r.status,text};};
   return {hub,quotaRouteMatches,diagnostics,timings,enrolled,routes,acquire,manual:(id:string|null)=>manual=id,journal,egressErrors,egressUnavailable,request,settings,advance:(ms:number)=>{now+=ms;hub.admissionLimitsChanged();},allowed,personal,accounts,affinity,tokens,token,legacy,seen,refreshes,quotas,fallback,authority,transport:direct,
-    status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:typeof guardAction)=>guardAction=fn};
+    stop:()=>controller.abort(),status:(s:number)=>status=s,route:(r:AccountRoute)=>route=r,pin:(accountId: string)=>pinnedAccount=accountId,onGuard:(fn:typeof guardAction)=>guardAction=fn};
 }
 
 it('cannot widen an exhausted scoped pin even when another account uses the same exit',async()=>{
@@ -3656,4 +3656,38 @@ it.each(['throws', 'rejects'] as const)('returns the download slot when the tran
   expect((await next.response).status).toBe(200);
   next.close();
   expect([free, returned]).toEqual([4, 6]);
+});
+
+it('answers a caller who leaves while the credential is read as canceled, not as a failed credential',async()=>{
+  const f=await fixture();
+  const read=vi.spyOn(f.accounts,'readSecret').mockImplementationOnce(()=>new Promise(()=>{}));
+  const caller=new AbortController(),asked=f.request(f.token,undefined,'POST',caller.signal);
+  await vi.waitFor(()=>expect(read).toHaveBeenCalled());
+  // BB aborts with a plain string when the connection is closed.
+  caller.abort('Client connection prematurely closed.');
+  const answer=await asked;
+  expect(answer.status).toBe(499);
+  expect(answer.text).toContain('request was canceled');
+  expect(f.egressUnavailable).not.toHaveBeenCalled();
+  expect(f.journal.snapshot().rows.filter(row=>row.event==='result').map(row=>row.status)).toEqual([499]);
+  expect(f.seen).toEqual([]);
+});
+it('names a stop of the pool while the credential is read',async()=>{
+  const f=await fixture();
+  const read=vi.spyOn(f.accounts,'readSecret').mockImplementationOnce(()=>new Promise(()=>{}));
+  const asked=f.request();
+  await vi.waitFor(()=>expect(read).toHaveBeenCalled());
+  f.stop();
+  const answer=await asked;
+  expect(answer.status).toBe(503);
+  expect(answer.text).toContain('stopped accepting requests');
+  expect(f.egressUnavailable).not.toHaveBeenCalled();
+});
+it('still reports a credential that cannot be read while the caller waits',async()=>{
+  const f=await fixture();
+  vi.spyOn(f.accounts,'readSecret').mockRejectedValueOnce(new Error('fixture storage failure'));
+  expect((await f.request()).status).toBe(503);
+  expect(f.egressUnavailable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({provider:'claude',operation:'model',reason:'credential_failed',phase:'credential'}));
+  expect(f.seen).toEqual([]);
+  expect((await f.request()).status).toBe(200);
 });

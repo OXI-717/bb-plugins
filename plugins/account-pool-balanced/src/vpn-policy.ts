@@ -74,8 +74,9 @@ export function createVpnPolicy(
   // What the last answered Guard read allowed for each provider. Kept only to judge a
   // later unanswered read; it never admits a request by itself.
   const lastGuardRoute=new Map<PoolProvider,'direct'|'allowed'>();
+  const vpnOnly=(provider:PoolProvider)=>settings().vpnOnlyProviders.includes(provider);
   const assertEvidence=async(provider:PoolProvider)=>{
-    if (!settings().vpnOnlyProviders.some(value => value === provider)) return;
+    if (!vpnOnly(provider)) return;
     const current=await evidence();
     if(current.state!=='connected'||current.assurance!=='verified_ipv4') throw new VpnRequiredError(provider);
   };
@@ -94,7 +95,7 @@ export function createVpnPolicy(
       await assertEvidence(provider);
     },
     async assert(provider: PoolProvider, observeGuard?:(result:GuardObservation)=>void, remember = true, link?:(value:GuardLink)=>void) {
-      if(settings().vpnGuardEnabled && requiresGuardCheck(provider)) {
+      if(settings().vpnGuardEnabled && requiresGuardCheck(provider,vpnOnly(provider))) {
         const started=performance.now();let outcome:GuardObservation['outcome']='unavailable';
         let direct=false;
         try {
