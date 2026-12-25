@@ -184,12 +184,8 @@ repeated snapshots preserve distinct invocation identities in catalog history.
 Earlier invocations between collections may be unavailable. Timer enablement alone
 never establishes execution success. All systemctl timestamps are requested in UTC.
 
-A journal read covers one run: its invocation ID, from the start of the run, at
-most 500 entries. With `--publish`, the counts of a finished run are kept in
-`systemd-journal.json` in the state directory and its journal is not read again. A
-running or just finished run and a failed read are not kept. Only numeric counts from
-recognized cleanup JSON are exported, never paths or arbitrary stdout. Missing
-journal access is explicit; it does not erase the systemctl execution evidence.
+The systemd collector reads unit properties via `systemctl show` only; it does not
+query the systemd journal or export log lines or cleanup counters.
 The collector never invokes sudo, changes unit permissions or starts a service.
 
 The inventory audit also reads a bounded property allowlist for loaded services.

@@ -1,19 +1,9 @@
 """Read explicitly selected systemd timers; never starts or changes a unit."""
 import datetime
-import json
 import os
 import re
-import stat
-import subprocess
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-from catalog_sync import write_json_atomic
-
-COUNTERS = ('eligible', 'kept', 'removed', 'errors')
-CACHE_LIMIT = 262_144
-# The last lines of a run can reach the journal after systemd reports its end.
-SETTLE_MS = 60_000
 
 
 def timestamp(value):
@@ -29,77 +19,17 @@ def properties(command, scope, unit):
     prefix = ['systemctl'] + (['--user'] if scope == 'user' else [])
     keys = ['Id', 'LoadState', 'UnitFileState', 'ActiveState', 'Result',
             'ExecMainCode', 'ExecMainStatus', 'ExecMainStartTimestamp',
-            'ExecMainExitTimestamp', 'InactiveExitTimestamp', 'InactiveEnterTimestamp',
-            'InvocationID', 'NextElapseUSecRealtime',
+            'ExecMainExitTimestamp', 'InvocationID', 'NextElapseUSecRealtime',
             'TimersCalendar', 'LastTriggerUSec']
     output = command(prefix + ['show', unit, '--no-pager', '--property=' + ','.join(keys)],
                      env=dict(os.environ, TZ='UTC', LC_ALL='C'))
     return dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
 
 
-def read_counters(command, scope, invocation, since):
-    """Cleanup counters of one run, or None; raises when the journal cannot be read."""
-    journal = command(['journalctl'] + (['--user'] if scope == 'user' else []) +
-                      ['--no-pager', '--quiet', '-o', 'json', '-n', '500', f'--since=@{since // 1000}',
-                       '_SYSTEMD_INVOCATION_ID=' + invocation])
-    counters = None
-    for line in journal.splitlines():
-        try:
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                continue
-            if event.get('_SYSTEMD_INVOCATION_ID') != invocation:
-                continue
-            data = json.loads(event.get('MESSAGE', ''))
-            if isinstance(data, dict) and all(isinstance(data.get(k), list) for k in COUNTERS):
-                counters = {k: len(data[k]) for k in COUNTERS}
-                value = data.get('removed_allocated_bytes')
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    counters['removed_allocated_bytes'] = value
-        except (ValueError, TypeError):
-            continue
-    return counters
-
-
-def valid_entry(entry):
-    if not isinstance(entry, dict) or set(entry) != {'invocation', 'counters'}:
-        return False
-    counters = entry['counters']
-    return counters is None or (
-        isinstance(counters, dict) and set(counters) - {'removed_allocated_bytes'} == set(COUNTERS)
-        and all(type(value) is int and value >= 0 for value in counters.values()))
-
-
-def load_cache(path):
-    """Finished runs by task. Anything but our own well-formed file counts as empty."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as stream:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > CACHE_LIMIT:
-                return {}
-            data = json.loads(stream.read(CACHE_LIMIT))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {key: entry for key, entry in data.items() if valid_entry(entry)}
-
-
-def save_cache(path, cache):
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_json_atomic(path, cache)
-    except OSError:
-        pass  # Only an optimization: the next cycle reads the journal again.
-
-
-def collect(host, selection, command, task_base, cache_path=None):
+def collect(host, selection, command, task_base):
     if not isinstance(selection, dict) or not 1 <= len(selection) <= 100:
         raise ValueError('Select between 1 and 100 exact timers')
     tasks, runs = [], []
-    cached = load_cache(cache_path) if cache_path else {}
-    finished_runs = {}  # Only selected units, so the file stays bounded.
     for identifier, config in selection.items():
         if not isinstance(identifier, str) or not re.fullmatch(r'(system|user):[a-zA-Z0-9_.@:-]+\.(timer|service)', identifier):
             raise ValueError('Selection must name an exact system: or user: timer')
@@ -151,32 +81,10 @@ def collect(host, selection, command, task_base, cache_path=None):
                 elif live.get('Result') not in (None, '', 'success'):
                     status = 'failed'
             summary = 'Latest retained service execution; earlier invocations may be unavailable.'
-            try:
-                entry = cached.get(identifier)
-                if entry is None or entry['invocation'] != invocation:
-                    # Setup steps log before the main process starts.
-                    since = min(started, timestamp(live.get('InactiveExitTimestamp', '')) or started)
-                    # Stop steps log after the main process exits.
-                    settled = (finished is not None and live.get('ActiveState') in ('inactive', 'failed')
-                               and int(time.time() * 1000) - max(
-                                   finished, timestamp(live.get('InactiveEnterTimestamp', '')) or 0) >= SETTLE_MS)
-                    entry = dict(invocation=invocation, counters=read_counters(command, scope, invocation, since))
-                else:
-                    settled = True
-                if settled:
-                    finished_runs[identifier] = entry
-                if entry['counters'] is not None:
-                    summary += ' Cleanup counters: ' + json.dumps(entry['counters'], sort_keys=True)
-                else:
-                    summary += ' Journal counters unavailable or empty.'
-            except (OSError, RuntimeError, subprocess.TimeoutExpired):
-                summary += ' Journal unavailable; outcome is from systemctl.'
             runs.append(dict(taskId=identifier, host=host, id='systemd:' + invocation,
                              observedAt=int(time.time()*1000), evidence='execution',
                              startedAt=started, finishedAt=finished, status=status,
                              exitCode=exit_code, summary=summary))
             task['history'] = 'available'
         tasks.append(task)
-    if cache_path and finished_runs != cached:
-        save_cache(cache_path, finished_runs)
     return tasks, runs
