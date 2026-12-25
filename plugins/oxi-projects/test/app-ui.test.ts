@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { copy } from '../copy.ts';
 
+// The labels of the board live in copy.ts; app.tsx names them by key.
+const texts = copy.en.board;
 const app = await readFile(new URL('../app.tsx', import.meta.url), 'utf8');
 const contract = await readFile(
   new URL('../contract.ts', import.meta.url),
@@ -50,8 +53,10 @@ test('applies project presets through the released preference store', () => {
   assert.match(app, /browsePreferenceStore\.set\(preferenceScope, preset\.state\)/u);
   assert.doesNotMatch(app, /setCommittedQuery\(preset\.state\.query/u);
   assert.match(app, /state: preferences/u);
-  assert.match(app, /Could not load presets:/u);
-  assert.match(app, /Save current view as/u);
+  assert.match(app, /texts\.failed\(serverText\(t, presetState\.error\)\)/u);
+  assert.equal(texts.presets.failed('offline'), 'Could not load presets: offline');
+  assert.match(app, /\{texts\.saveCurrent\}/u);
+  assert.equal(texts.presets.saveCurrent, 'Save current view as…');
   assert.match(app, /mutationInFlightRef/u);
   assert.match(app, /value=\{nameDrafts\[preset\.id\] \?\? preset\.name\}/u);
 });
@@ -70,7 +75,8 @@ test('keeps preset refreshes, drafts, and focus non-disruptive', () => {
     hook,
     /if \(options\.background\) \{[^}]*setPresets\(\[\]\)/u
   );
-  assert.match(app, /Keeping your loaded presets and edits/u);
+  assert.match(app, /\{texts\.staleHelp\}/u);
+  assert.match(texts.presets.staleHelp, /Keeping your loaded presets and edits/u);
   assert.match(app, /authoritativeNamesRef/u);
   assert.match(app, /presetActionButtonRefs/u);
   assert.match(app, /restorePresetFocus\(preset\.id/u);
@@ -79,7 +85,7 @@ test('keeps preset refreshes, drafts, and focus non-disruptive', () => {
 });
 
 test('announces preset apply and keeps save errors with the draft', () => {
-  assert.match(app, /toast\.success\(`Applied preset/u);
+  assert.match(app, /toast\.success\(t\.board\.presets\.applied\(preset\.name\)\)/u);
   assert.match(app, /<DialogDescription id=\{presetSaveDescriptionId\}>/u);
   assert.match(app, /setPresetSaveError\(message\)/u);
   assert.match(app, /aria-invalid=\{presetSaveError !== null\}/u);
@@ -104,23 +110,25 @@ test('keeps List measured and Kanban unconstrained', () => {
 test('renders assignees as deterministic accessible avatars', () => {
   assert.match(app, /assigneeAvatarIdentity\(assignee\)/u);
   assert.match(app, /role="img"/u);
-  assert.match(app, /aria-label=\{`Assigned to \$\{assignee\}`\}/u);
+  assert.match(app, /aria-label=\{texts\.assignee\(assignee\)\}/u);
+  assert.equal(texts.items.assignee('Example'), 'Assigned to Example');
   assert.match(app, /data-assignee-tone=\{identity\.tone\}/u);
   assert.match(app, /<span aria-hidden="true">\{identity\.initials\}<\/span>/u);
 });
 
 test('uses an explicit constrained filter composition', () => {
   assert.match(app, /data-taskboard-filter-mode="constrained"/u);
-  assert.match(app, /Search filter values/u);
-  assert.match(app, /Filters\{activeFacetCount/u);
-  assert.match(app, /active filter/u);
+  assert.match(app, /aria-label=\{texts\.filters\.find\}/u);
+  assert.match(app, /\{texts\.filters\.button\}\{activeFacetCount/u);
+  assert.match(app, /aria-label=\{texts\.filters\.buttonActive\(activeFacetCount\)\}/u);
+  assert.equal(texts.filters.buttonActive(2), 'Filters, 2 active filter categories');
   assert.match(app, /--radix-dropdown-menu-content-available-height/u);
   assert.match(app, /min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
   assert.match(app, /shrink-0 border-t border-border bg-popover/u);
   assert.match(app, /facetSearchRef/u);
   assert.match(app, /onOpenAutoFocus/u);
   assert.match(app, /event\.preventDefault\(\)/u);
-  assert.match(app, /No matching values/u);
+  assert.match(app, /\{texts\.filters\.nothing\}/u);
   assert.match(app, /data-taskboard-filter-values/u);
   assert.match(app, /overflow-x-hidden overflow-y-auto/u);
 });
@@ -137,10 +145,7 @@ test('centralizes and reuses decorative filter icons across surfaces', () => {
   ];
 
   assert.match(app, /type FilterPresentationKey = 'source' \| WorkItemFilterField/u);
-  assert.match(
-    app,
-    /satisfies Record<FilterPresentationKey, FilterPresentation>/u
-  );
+  assert.match(app, /const FILTER_ICONS: Readonly<Record<FilterPresentationKey, IconName>>/u);
   assert.match(app, /BOARD_FILTER_FIELDS\.map\(field =>/u);
   assert.deepEqual(
     [...app.matchAll(/<FilterSectionLabel filter="([^"]+)"/gu)].map(
@@ -149,17 +154,11 @@ test('centralizes and reuses decorative filter icons across surfaces', () => {
     filters
   );
   for (const filter of filters) {
-    assert.match(
-      app,
-      new RegExp(`icon=\\{FILTER_PRESENTATION\\.${filter}\\.icon\\}`)
-    );
-    assert.match(
-      app,
-      new RegExp(`label=\\{FILTER_PRESENTATION\\.${filter}\\.label\\}`)
-    );
+    assert.match(app, new RegExp(`icon=\\{FILTER_ICONS\\.${filter}\\}`));
+    assert.match(app, new RegExp(`label=\\{(?:label|t\\.board\\.fields|texts\\.fields)\\.${filter}\\}`));
   }
-  assert.match(app, /name=\{presentation\.icon\}[\s\S]*?aria-hidden="true"/u);
-  assert.match(app, /name=\{option\.icon\}[\s\S]*?aria-hidden="true"/u);
+  assert.match(app, /name=\{FILTER_ICONS\[filter\]\}[\s\S]*?aria-hidden="true"/u);
+  assert.match(app, /name=\{FILTER_ICONS\[field\]\}[\s\S]*?aria-hidden="true"/u);
   assert.doesNotMatch(app, /<DropdownMenuLabel>(?:Source|State group|Status|Assignee|Priority|External project|Labels)<\/DropdownMenuLabel>/u);
 });
 
@@ -176,7 +175,7 @@ test('supports direct and composer-assisted creation through one dialog', () => 
   assert.match(app, /restoreRememberedCreateAssignee/u);
   assert.match(app, /rememberCreateAssigneeAfterSuccess/u);
   assert.match(app, /assigneeConfirmation: AssigneeConfirmation/u);
-  assert.match(app, /'New issue'/u);
+  assert.equal(texts.create.button, 'New issue');
 
   const createBody = app.match(
     /const create = async[\s\S]*?\n  const canSubmit/u
@@ -197,20 +196,20 @@ test('supports direct and composer-assisted creation through one dialog', () => 
   assert.match(app, /setDescription\(prefill\.description\)/u);
   assert.match(app, /projectId: string;\s*prompt: string;/u);
   assert.match(app, /projectId=\{draftSession\.projectId\}/u);
-  assert.match(app, /Using your composer prompt/u);
-  assert.match(app, /does not run the prompt or create anything until you confirm/u);
+  assert.match(app, /\{texts\.fromPromptHelp\}/u);
+  assert.match(texts.create.fromPromptHelp, /does not run the prompt or create anything until you confirm/u);
   assert.doesNotMatch(app, /startIssueDraft|getIssueDraft|cancelIssueDraft/u);
   assert.doesNotMatch(app, /A model is reading|Drafted with repository context/u);
   assert.doesNotMatch(contract, /startIssueDraft|getIssueDraft|cancelIssueDraft/u);
   assert.doesNotMatch(server, /threads\.spawn|permissionMode:\s*'auto'/u);
   assert.doesNotMatch(server, /thread\.idle|thread\.failed/u);
-  assert.match(app, /context\.projectName.*sourceName\(context\.source\).*New issue/su);
-  assert.match(app, /Couldn&apos;t load creation options/u);
+  assert.match(app, /texts\.heading\(context\.projectName, sourceName\(context\.source\)\)/u);
+  assert.match(app, /\{texts\.optionsFailed\}/u);
   assert.match(app, /role="alert"/u);
   assert.match(app, /aria-describedby=\{metadataError \? metadataErrorId/u);
   assert.match(app, /if \(!result\.ok\)/u);
   assert.match(app, /result\.error\.safeMessage/u);
-  assert.match(app, /CREATE_METADATA_NETWORK_ERROR/u);
+  assert.match(app, /setMetadataError\(copy\.en\.answers\.optionsUnavailable\)/u);
 });
 
 test('routes detail handoff through the external-content trust boundary', () => {
