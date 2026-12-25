@@ -122,12 +122,23 @@ describe('a cap of zero: a personal reserve',()=>{
 describe('quota that is not known',()=>{
   it('says so without a measurement, with an old one and with one from the future',()=>{
     const stored=reading(row('fiveHour',100),row('weekly',100));
-    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',known:false,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
+    expect(assessNativeQuota(undefined,flat,NOW)).toEqual({state:'quota-unknown',known:false,nearlySpent:false,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows:{fiveHour:null,weekly:null}});
     expect(assessNativeQuota({...stored,observedAt:NOW-nativeQuotaMaxAgeMs+1},flat,NOW).state).toBe('exhausted');
     for(const observedAt of [NOW-nativeQuotaMaxAgeMs,NOW+1]){
       const old=assessNativeQuota({...stored,observedAt},flat,NOW);
       expect(old).toMatchObject({state:'quota-unknown',opensAt:null,windows:{fiveHour:{utilization:1,stale:true},weekly:{stale:true}}});
     }
+  });
+
+  it('keeps an old measurement as a lower bound until its window is reset',()=>{
+    const old=(week:number,resetAt=NOW+HOUR)=>({...reading(row('fiveHour',5),row('weekly',week,resetAt)),observedAt:NOW-2*HOUR});
+    const at=(stored:NativeQuotaView,now=NOW)=>{const {state,nearlySpent}=assessNativeQuota(stored,null,now);return [state,nearlySpent];};
+    expect(at(old(90))).toEqual(['quota-unknown',true]);
+    expect(at(old(100))).toEqual(['quota-unknown',true]);
+    expect(at(old(89))).toEqual(['quota-unknown',false]);
+    expect(at(old(95),NOW+HOUR)).toEqual(['quota-unknown',false]);
+    // Fresh quota is judged by itself.
+    expect(at(reading(row('fiveHour',5),row('weekly',95)))).toEqual(['open',false]);
   });
 
   it('says so when both windows have been reset since',()=>{

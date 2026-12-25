@@ -445,11 +445,13 @@ the time from which it can. `closedBy` names the group of models and the window 
 
 A new chat goes to an account that can start it now: open, with a free slot. Among those,
 the role for the project decides first, then fresh and complete quota, the priority, the
-host preference, and the order in which the accounts were added. Two rules concern accounts without fresh quota:
+host preference, and the order in which the accounts were added. Three rules concern accounts without fresh quota:
 
 - An account with unknown quota is not chosen while another one with fresh quota can start the chat.
 - A reserve account does not stand in for a primary one only because the quota of the primary one is
   unknown. It is used when the primary accounts are closed or have no free slot, and only within its own cap.
+- An old measurement still counts as the least that has been used, until its window is reset. If that is
+  90% or more, any account with fresh quota and a free slot goes first, a reserve account too.
 
 If no account can start the chat now, it waits for a slot of an open account. If all are closed, it is
 refused with the time of the one that opens first. Only enabled accounts that the project
