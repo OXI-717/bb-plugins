@@ -40,7 +40,7 @@ const machineName = (hostId: string | null | undefined, hosts: Hosts) =>
 export const accountMachines = (account: NativeAccount, hosts: Hosts) =>
   [...new Set(account.executors.map(({hostId}) => machineName(hostId, hosts)))].join(', ');
 
-export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, reserve}: {
+export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve}: {
   account: NativeAccount;
   pending: boolean;
   hosts: Hosts;
@@ -51,6 +51,8 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   probe: (input: NativeProbeInput) => Promise<NativeProbeResult>;
   callers: NativeCallersAccess;
   launchAddress: (accountId: string) => Promise<NativeEgressView | null>;
+  /** How many times an exit was saved while the page is open. */
+  exitSaves: number;
   reserve: NativePriorityReserveAccess;
 }): AccountCardParts {
   const several = account.executors.length > 1;
@@ -76,7 +78,7 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
               onChange={event => update({executor: {id: executor.id, autopilotAllowed: event.target.checked}})} />Разрешить автопилоту</label>
           </>}
         </div>)}
-        <NativeLaunchAddress accountId={account.accountId} load={launchAddress} />
+        <NativeLaunchAddress accountId={account.accountId} saves={exitSaves} load={launchAddress} />
       </>},
       {title: 'Проверка доступа', content: <NativeProbeForm account={account} loadProjects={loadProjects} probe={probe} />},
       {title: 'Имя аккаунта', content: <AccountNameForm name={account.label ?? ''} pending={pending} save={label => update({label})} />},

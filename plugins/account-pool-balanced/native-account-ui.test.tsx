@@ -87,8 +87,8 @@ describe("a Google account in the common list", () => {
   });
 
   it.each([
-    ["collection-failed", /не отдала квоты.*повторит через несколько минут.*машина включена.*«Проверить аккаунт» в блоке «Особенности Antigravity»/],
-    ["invalid-report", /непонятный ответ о квотах.*обновите Antigravity на машине/],
+    ["collection-failed", /не отдала квоты.*она включена.*«Обновить квоты» в разделе «Аккаунт и действия».*повторит через несколько минут/],
+    ["invalid-report", /непонятный ответ о квотах.*Обновите на ней Antigravity.*«Обновить квоты» в разделе «Аккаунт и действия»/],
     ["storage-unavailable", /не смог прочитать или сохранить квоты.*место на сервере BB/],
   ] as const)("tells in the card what to do about a failed reading: %s", async (error, advice) => {
     const { row, section } = open([googleAccount({ quotaStatus: { observedAt: PREVIEW_NOW - 60_000, stale: false, error } })]);

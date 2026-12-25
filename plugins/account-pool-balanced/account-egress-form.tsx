@@ -105,14 +105,14 @@ export function ProxyControl({pending,scope='conversation',save}:{pending:boolea
    <Button size="sm" type="submit" disabled={pending||!url.trim()}>Сохранить прокси</Button>
  </form>;
 }
-export function AccountEgressForm({accountId,provider,unavailable=exitReason(provider),scope,hosts}:{accountId:string;provider:PoolProvider;unavailable?:string;scope?:EgressScope;hosts:Hosts}){
+export function AccountEgressForm({accountId,provider,unavailable=exitReason(provider),scope,hosts,saved}:{accountId:string;provider:PoolProvider;unavailable?:string;scope?:EgressScope;hosts:Hosts;saved?:()=>void}){
  const rpc=useRpc<typeof accountPoolRpcContract>();
  const [state,setState]=useState<Snapshot|null>(null),[pending,setPending]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;rpc.call('egress.status',null).then(value=>{if(active)setState(value);}).catch(()=>{if(active)setError('Не удалось получить профили выхода.');});return()=>{active=false;};},[accountId]);
  return <><EgressControl accountId={accountId} provider={provider} unavailable={unavailable} scope={scope} state={state} pending={pending} error={error} hosts={hosts}
-   save={async ref=>{setPending(true);setError('');try{await rpc.call('egress.bind',{accountId,ref});setState(await rpc.call('egress.status',null));}catch(cause){setError(saveError(cause,'Не удалось сохранить профиль выхода.'));}finally{setPending(false);}}}/>
+   save={async ref=>{setPending(true);setError('');try{await rpc.call('egress.bind',{accountId,ref});saved?.();setState(await rpc.call('egress.status',null));}catch(cause){setError(saveError(cause,'Не удалось сохранить профиль выхода.'));}finally{setPending(false);}}}/>
    {!unavailable&&<ProxyControl key={accountId} scope={scope} pending={pending||state===null} save={async url=>{
-     setPending(true);setError('');try{await rpc.call('egress.proxy',{accountId,url});setState(await rpc.call('egress.status',null));}
+     setPending(true);setError('');try{await rpc.call('egress.proxy',{accountId,url});saved?.();setState(await rpc.call('egress.status',null));}
      catch(cause){setError(saveError(cause,'Не удалось сохранить прокси. Проверьте адрес HTTP/HTTPS.'));}finally{setPending(false);}
    }}/>}</>;
 }

@@ -1239,6 +1239,7 @@ function AccountPoolSettings() {
     null,
   );
   const [quotaCheck, setQuotaCheck] = useState<QuotaCheck | null>(null);
+  const [exitSaves, setExitSaves] = useState(0);
   const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
@@ -1794,6 +1795,7 @@ function AccountPoolSettings() {
       saved: refreshNative,
     },
     launchAddress: accountId => rpc.call("native.egress", { accountId }),
+    exitSaves,
     reserve: {
       load: accountId => rpc.call("native.priorityReserve", { accountId }),
       threads: accountId => rpc.call("native.priorityThreads", { accountId }),
@@ -2019,6 +2021,7 @@ function AccountPoolSettings() {
                           <AccountCard
                             key={account.id}
                             parts={cardParts(account)}
+                            exitSaved={() => setExitSaves(count => count + 1)}
                             onPolicyUnsavedChange={setPolicyUnsaved}
                             loadProjects={() => rpc.call("projects.list", null)}
                             saveAutopilot={async (allowed, expectedAllowed) => {
@@ -2859,6 +2862,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
 function AccountCard({
   account,
   parts,
+  exitSaved,
   openBrowser,
   browserPending,
   browserNotice,
@@ -2884,6 +2888,7 @@ function AccountCard({
 }: {
   account: PoolAccount;
   parts: AccountCardParts;
+  exitSaved: () => void;
   openBrowser: (url?: string) => void;
   browserPending: boolean;
   browserNotice: string | null;
@@ -2980,7 +2985,7 @@ function AccountCard({
             <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
             {autopilotError && <p role="alert">{autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.exitScope} hosts={hosts} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : undefined} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
               {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>
