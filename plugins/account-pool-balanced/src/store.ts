@@ -1,4 +1,4 @@
-import type {cursorUsageDetails} from './provider-budget.js';
+import {neuralDeepWindows,type cursorUsageDetails} from './provider-budget.js';
 import type { RemainingReading } from "./account-remaining.js";
 import { clientAccountScopeSchema, isExternalClient, type ClientAccountScope } from "./client-scope.js";
 import { changeClientLimits, clientLimitsSchema, NO_CLIENT_LIMITS, savedClientLimitsSchema, type ClientLimits, type ClientPolicy } from "./client-limits.js";
@@ -6,6 +6,7 @@ import { clientUsageMigration } from "./client-usage.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { PoolKvStorage } from "./core-storage.js";
@@ -17,14 +18,17 @@ import {
   accountSecretSchema,
   EMPTY_FAMILY_WEEKLY,
   hubTokenSummarySchema,
+  limitWindowSchema,
   modelRulesApply,
   providerSchema,
+  PROVIDER_BUDGET_MAX_AGE_MS,
   quotaSchema,
   resetCreditsSchema,
   type Account,
   type AccountQuota,
   type AccountSecret,
   type HubTokenSummary,
+  type LimitWindow,
   type PoolProvider,
   type ResetCredits,
 } from "./contracts.js";
@@ -1457,7 +1461,8 @@ export class QuotaStore {
       sevenDayStatus: row.seven_day_status,
       representativeClaim: row.representative_claim,
       familyWeekly: JSON.parse(row.family_weekly_json),
-      limitWindows: JSON.parse(row.limit_windows_json),
+      limitWindows: this.neuralDeep().get(accountId)?.filter(window => this.now() - window.observedAt <= PROVIDER_BUDGET_MAX_AGE_MS)
+        ?? JSON.parse(row.limit_windows_json),
       ...(row.codex_usage_evidence_json == null ? {} : { codexUsageEvidence: JSON.parse(row.codex_usage_evidence_json) }),
       ...(row.zai_usage_evidence_json == null ? {} : { zaiUsageEvidence: JSON.parse(row.zai_usage_evidence_json) }),
       ...(row.provider_budget_evidence_json == null ? {} : { providerBudgetEvidence: JSON.parse(row.provider_budget_evidence_json) }),
@@ -1474,6 +1479,23 @@ export class QuotaStore {
   cursorUsage(accountId:string, observedAt:number) {
     const cached=this.cursorDetails.get(accountId);
     return cached?.observedAt===observedAt ? cached.details : undefined;
+  }
+
+  // The windows of the last NeuralDeep answer. They outlive the evidence, which every check clears first,
+  // so the ceilings hold during a check and after a failed one. NeuralDeep reports no reset, so only their
+  // age ends them. They have a table of their own: an older version would never renew or end them.
+  private neuralDeepRows?: Map<string, LimitWindow[]>;
+
+  private neuralDeep(): Map<string, LimitWindow[]> {
+    return this.neuralDeepRows ??= new Map((this.db.prepare("SELECT account_id, windows_json FROM pool_neuraldeep_windows").all() as
+      { account_id: string; windows_json: string }[]).map(row => [row.account_id, z.array(limitWindowSchema).parse(JSON.parse(row.windows_json))]));
+  }
+
+  private keepNeuralDeep(accountId: string, windows: LimitWindow[]): void {
+    if (isDeepStrictEqual(this.neuralDeep().get(accountId), windows)) return;
+    this.db.prepare(`INSERT INTO pool_neuraldeep_windows (account_id, windows_json)
+      VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET windows_json = excluded.windows_json`).run(accountId, JSON.stringify(windows));
+    this.neuralDeep().set(accountId, windows);
   }
 
   // The latest complete reading of each window, for clients that must leave part of the quota.
@@ -1496,6 +1518,8 @@ export class QuotaStore {
 
   put(quota: AccountQuota, cursorDetails?:ReturnType<typeof cursorUsageDetails>): void {
     const value = quotaSchema.parse(quota);
+    if (value.providerBudgetEvidence?.provider === "neuraldeep")
+      this.keepNeuralDeep(value.accountId, neuralDeepWindows(value.providerBudgetEvidence));
     this.db
       .prepare(
         `INSERT INTO account_quota (
@@ -1533,7 +1557,7 @@ export class QuotaStore {
         value.sevenDayStatus,
         value.representativeClaim,
         JSON.stringify(value.familyWeekly),
-        JSON.stringify(value.limitWindows),
+        JSON.stringify(this.neuralDeep().has(value.accountId) ? [] : value.limitWindows),
         value.observedAt,
         value.heldUntil,
         value.error,
@@ -1550,6 +1574,8 @@ export class QuotaStore {
   remove(accountId: string): void {
     this.cursorDetails.delete(accountId);
     this.readings.delete(accountId);
+    this.neuralDeep().delete(accountId);
+    this.db.prepare("DELETE FROM pool_neuraldeep_windows WHERE account_id = ?").run(accountId);
     this.db
       .prepare("DELETE FROM account_quota WHERE account_id = ?")
       .run(accountId);
@@ -1714,4 +1740,8 @@ export const QUOTA_MIGRATIONS = [
   codexResetSignalsMigration,
   clientUsageMigration,
   egressDecisionsMigration,
+  `CREATE TABLE pool_neuraldeep_windows (
+    account_id TEXT PRIMARY KEY,
+    windows_json TEXT NOT NULL
+  )`,
 ];

@@ -1,12 +1,11 @@
 import { poolErrorResponse } from "./pool-errors.js";
 import { apiKeyFailure } from "./api-key-errors.js";
-import { PROVIDER_BUDGET_MAX_AGE_MS } from "./contracts.js";
 import type {
   AccountPoolConfig,
   AccountQuota,
   PoolProvider,
 } from "./contracts.js";
-import type { AdapterUsageContext, ProviderAdapter } from "./provider-adapter.js";
+import type { ProviderAdapter } from "./provider-adapter.js";
 import {
   filterRequestHeaders,
   mountedPathSuffix,
@@ -42,16 +41,6 @@ export const OPENCODE_GO_FREE_MODELS = new Set([
   "nemotron-3.5-super-vl-free",
   "pulse-alpha-free",
 ]);
-
-/**
- * NeuralDeep reports no reset time, so nothing else ends a reading. It holds the ceiling during a check
- * and after one failed check, but a reading that cannot be renewed must not close the account for good.
- */
-function dropOldWindows({ account, now, quotas }: AdapterUsageContext) {
-  const quota = quotas.get(account.id);
-  const limitWindows = quota.limitWindows.filter(window => now() - window.observedAt <= PROVIDER_BUDGET_MAX_AGE_MS);
-  if (limitWindows.length < quota.limitWindows.length) quotas.put({ ...quota, limitWindows });
-}
 
 export function isOpenCodeGoFreeModelBody(body: Uint8Array): boolean {
   try {
@@ -205,37 +194,33 @@ export function createOpenAiCompatibleAdapter(
     refreshesApiKeyUsage: true,
     async refreshUsage(context) {
       if(options.provider==='opencode-go'||options.provider==='neuraldeep')context.quotas.put({...context.quotas.get(context.account.id),providerBudgetEvidence:undefined});
-      try {
-        const secret = await context.freshSecret();
-        if (secret.kind !== "api-key") return;
-        const response = await context.fetch(options.usagesUrl, {
-          headers: {
-            authorization: `Bearer ${secret.apiKey}`,
-            accept: "application/json",
-          },
-          signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS),
-        });
-        if (!response.ok) {
-          const failure = await apiKeyFailure(response);
-          if (failure) throw failure;
-          return "error";
-        }
-        const payload: unknown = await response.json().catch(() => null);
-        const quota = options.parseUsages(
-          context.account.id,
-          payload,
-          context.quotas.get(context.account.id),
-          context.now(),
-        );
-        if (quota !== null) context.quotas.put(quota);
-        else if (options.provider === 'zai') context.quotas.put({
-          ...context.quotas.get(context.account.id), zaiUsageEvidence:undefined,
-        });
-        if (payload === null) return "error";
-        if (options.provider === "neuraldeep") return quota?.providerBudgetEvidence ? "observed" : "no-data";
-      } finally {
-        if (options.provider === "neuraldeep") dropOldWindows(context);
+      const secret = await context.freshSecret();
+      if (secret.kind !== "api-key") return;
+      const response = await context.fetch(options.usagesUrl, {
+        headers: {
+          authorization: `Bearer ${secret.apiKey}`,
+          accept: "application/json",
+        },
+        signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        const failure = await apiKeyFailure(response);
+        if (failure) throw failure;
+        return "error";
       }
+      const payload: unknown = await response.json().catch(() => null);
+      const quota = options.parseUsages(
+        context.account.id,
+        payload,
+        context.quotas.get(context.account.id),
+        context.now(),
+      );
+      if (quota !== null) context.quotas.put(quota);
+      else if (options.provider === 'zai') context.quotas.put({
+        ...context.quotas.get(context.account.id), zaiUsageEvidence:undefined,
+      });
+      if (payload === null) return "error";
+      if (options.provider === "neuraldeep") return quota?.providerBudgetEvidence ? "observed" : "no-data";
     },
     errorResponse(status, message, headers, request) {
       return poolErrorResponse(options.provider, status, message, headers, request);
