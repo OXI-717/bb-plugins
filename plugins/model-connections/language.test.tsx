@@ -27,9 +27,15 @@ const state = vi.hoisted(() => ({
   composer: null as { initialPrompt?: string; draftKey?: string } | null,
 }));
 
+// BB hands out one client for the life of the page. A new object on every
+// render would reload the list again and again and drop the chosen connection.
+const client = {
+  call: (method: string, input?: unknown) => state.call(method, input),
+};
+
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   definePluginApp: (setup: unknown) => setup,
-  useRpc: () => ({ call: state.call }),
+  useRpc: () => client,
   useBbNavigate: () => ({
     toThread: state.toThread,
     openThreadPanel: state.openThreadPanel,
@@ -76,10 +82,16 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
     draftKey,
   }: NewThreadComposerProps) => {
     const [submitError, setSubmitError] = useState("");
+    const [draft, setDraft] = useState("");
     state.composer = { initialPrompt, draftKey };
     return (
       <div>
         <p data-testid="composer-prompt">{initialPrompt}</p>
+        <textarea
+          aria-label="Draft"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
         {submitError ? <p role="alert">{submitError}</p> : null}
         <button
           type="button"
@@ -480,6 +492,7 @@ describe("the choice of the language", () => {
     const search = screen.getByLabelText("Найти подключение");
     fireEvent.change(search, { target: { value: "Codex" } });
 
+    const requests = state.call.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "EN" }));
     expect(
       screen.getByText("Model selected. It will apply from the next turn."),
@@ -490,12 +503,28 @@ describe("the choice of the language", () => {
     expect(
       screen.getByRole("button", { name: /^Codex/ }).textContent,
     ).toContain("Via pool · Current engine");
+    // The chosen connection and model survive the switch.
+    expect(
+      screen
+        .getByRole("button", { name: /^Codex/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Apply from the next turn",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in a new thread" }),
     );
     await screen.findByRole("heading", { name: "Continue in a new thread" });
     const before = { ...state.composer };
+    fireEvent.change(screen.getByLabelText("Draft"), {
+      target: { value: "Unsent text" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "RU" }));
     await waitFor(() =>
       expect(
@@ -503,6 +532,11 @@ describe("the choice of the language", () => {
       ).toBeTruthy(),
     );
     expect(state.composer).toEqual(before);
+    // The form is the same one, not a new one with the same settings.
+    expect((screen.getByLabelText("Draft") as HTMLTextAreaElement).value).toBe(
+      "Unsent text",
+    );
+    expect(state.call.mock.calls).toHaveLength(requests);
     expect(before.initialPrompt).toContain("@thread:thread-one");
   });
 });
