@@ -26,6 +26,7 @@ jobs:
       pull-requests: read
     outputs:
       ui_smoke: ${{ steps.select.outputs.ui_smoke }}
+      ui_engines: ${{ steps.select.outputs.ui_engines }}
       cursor: ${{ steps.select.outputs.cursor }}
       session_tree: ${{ steps.select.outputs.session_tree }}
       provider_icons: ${{ steps.select.outputs.provider_icons }}
@@ -392,6 +393,7 @@ jobs:
     uses: ./.github/workflows/ci-extended.yml
     with:
       ui_plugins: ${{ needs.plan.outputs.ui_smoke }}
+      ui_engines: ${{ needs.plan.outputs.ui_engines }}
 
   release-gate:
     if: always()
