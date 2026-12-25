@@ -8,7 +8,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {CredentialForm} from './dist/test/app.js';
 import {cardCopy, cardHeading, cardPayload} from './dist/test/card-copy.js';
 import plugin from './dist/test/server.js';
-import {context, open, scenarios} from './test/cards.mjs';
+import {context, open, scenarios, serve} from './test/cards.mjs';
 
 const before = JSON.parse(readFileSync(new URL('./test/consent-ru.json', import.meta.url), 'utf8'));
 const cyrillic = /\p{Script=Cyrillic}/u;
@@ -144,4 +144,23 @@ test('the line above the window keeps the whole action and shortens only the nam
   assert.equal(opened.card.title.length, 160);
   for (const language of ['ru-RU', 'en-US']) assert(show(opened.card.payload, language).includes(title));
   await close(opened);
+});
+
+test('status still names the project, the session and the machine, in Russian as before', async () => {
+  const [route] = scenarios['store password'].routes;
+  const places = async (setup, ctx) => {
+    const h = serve(plugin, setup);
+    const {exitCode, stdout} = await h.behavior.runCli(['status'], ctx);
+    await h.lifecycle.dispose();
+    assert.equal(exitCode, 0);
+    // The three names stand between these two fields; the whole answer is compared, not only the names.
+    const answer = JSON.parse(stdout), order = Object.keys(answer);
+    assert.deepEqual([order[0], answer.profile, answer.vaultId], ['configured', 'default', route.vaultId]);
+    return Object.fromEntries(order.slice(1, order.indexOf('profile')).map(name => [name, answer[name]]));
+  };
+  const nameless = {...route, label: undefined, vaultLabel: undefined};
+  assert.deepEqual(await places({routes: [route]}, context), {projectName: 'Проект Ёж', threadName: 'Настройка demo-7', hostLabel: 'Ноутбук Макс'});
+  assert.deepEqual(await places({routes: [nameless], unnamed: true}, context), {projectName: 'Название проекта недоступно', threadName: 'Сессия без названия', hostLabel: 'Название машины недоступно'});
+  assert.deepEqual(await places({routes: [nameless], unavailable: true}, context), {projectName: 'Название проекта недоступно', threadName: 'Название сессии недоступно', hostLabel: 'Название машины недоступно'});
+  assert.deepEqual(await places({routes: [route]}, {projectId: context.projectId}), {});
 });
