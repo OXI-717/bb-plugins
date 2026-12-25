@@ -44,7 +44,9 @@
 @layer theme, base, components, utilities;
 @layer base {
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid var(--border); }
-  body { padding: 16px; background: var(--background); color: var(--foreground); font: 14px/1.5 system-ui, sans-serif; }
+  /* The page has no padding of its own in BB: an open menu locks scrolling and would drop it. */
+  .pool-overview-root { padding: 16px; }
+  body { background: var(--background); color: var(--foreground); font: 14px/1.5 system-ui, sans-serif; }
   button, input, select { font: inherit; color: inherit; background: transparent; }
   svg { display: block; }
 }

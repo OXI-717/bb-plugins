@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.163
+
+- Antigravity accounts follow the same quota rules as other providers. `bb pool account cap <id> <early> <late>` limits both windows, the five-hour and the weekly one: at the limit only priority threads start, and an exhausted window is closed for everyone. A new chat goes to a permitted account that can start it, a reserve account only when the main ones cannot or were nearly spent at the last reading, and a limit of `0 0` keeps ordinary chats out for good. A chat that has begun stays with the account that holds its history. A refusal gives the reason and the time. No account has a limit until its owner sets one. See [Antigravity](docs/native-agy.md#quota-and-the-choice-of-an-account) (#561).
+- Google accounts look and work like Claude and Codex accounts in the settings: one kind of row, scales, card, menu and thread header. The card shows at once whether an account is the main one or a reserve and who may use it up; an old or failed reading is marked with its cause. The overview at the top is Russian like the rest of the page, and quota windows have the same names for every provider. On a phone a long name in a list no longer widens the page in WebKit (#551).
+
 ## 0.4.162
 
 - "Open browser" works for accounts with an SSH exit. The browser may run on another machine: its connections go to the Pooler server over BB's own channel, with no new ports, keys or settings. All its traffic takes the assigned exit, and nothing goes direct if the exit or the tunnel fails. Before the launch Pooler checks the addresses that the provider's sign-in needs and names the closed ones. The timezone can come from the country that the provider reports; if that country has several, set it with `bb pool egress timezone`. `bb pool browser open` on the server now uses the exit of the account too. See [Account exits](docs/account-egress.md) (#556).

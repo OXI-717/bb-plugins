@@ -78,7 +78,7 @@ The decision is checked again at dispatch, including after waits and on retries.
 already sent cannot be recalled. No request field, client name, project or egress
 assignment changes it. An explicit usage denial stays authoritative for up to five
 minutes from observation or until replaced. Actual window exhaustion and holds have
-independent lifetimes. Plugin versions up to 0.4.162 do not know the default: after a
+independent lifetimes. Plugin versions up to 0.4.163 do not know the default: after a
 downgrade the thresholds apply to every key without a saved `enabled: true`, and a
 revocation there deletes a saved refusal.
 

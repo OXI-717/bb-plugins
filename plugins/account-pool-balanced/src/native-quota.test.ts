@@ -256,17 +256,17 @@ it('shuts down while a background tick shares a request started by the UI',async
   expect(notify).not.toHaveBeenCalled();
 });
 
-it('reports quota pressure only for a current window at or above 90 % used',async()=>{
+it('gives the latest measurement of an account, whichever executor made it and however old it is',async()=>{
   let now=time;
-  const quota=new NativeQuota(async()=>[primary,reserve],async()=>({...report,rows:[
-    {group:'Gemini Pro',window:'fiveHour',remainingPercent:20,resetAt:time+60_000},
-    {group:'Gemini Pro',window:'weekly',remainingPercent:8,resetAt:time+120_000},
-  ]}),()=>now);
-  expect(quota.pressured('google-primary')).toBe(false);
+  const twin={...primary,executorId:'agy-twin'};
+  const quota=new NativeQuota(async()=>[primary,twin],async target=>({...report,...target,observedAt:now,
+    rows:report.rows.map(row=>({...row,resetAt:row.resetAt+now-time}))}),()=>now);
+  expect(quota.latest('google-primary')).toBeUndefined();
   await quota.refreshAccount([primary]);
-  // 80 % on the five-hour window is below the threshold; 92 % weekly is above it.
-  expect(quota.pressured('google-primary')).toBe(true);
-  expect(quota.pressured('google-reserve')).toBe(false);
-  now=time+120_000;
-  expect(quota.pressured('google-primary')).toBe(false);
+  now=time+90_000;
+  await quota.refreshAccount([twin],true);
+  expect(quota.latest('google-primary')).toMatchObject({observedAt:now,executorId:'agy-twin'});
+  now=time+86_400_000;
+  expect(quota.latest('google-primary')).toMatchObject({observedAt:time+90_000});
+  expect(quota.latest('google-reserve')).toBeUndefined();
 });

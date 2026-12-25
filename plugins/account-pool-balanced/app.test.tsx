@@ -277,7 +277,7 @@ it("connects an external pool from an empty page, next to the ordinary sign-in",
   expect(providerSection("claude").getByLabelText(/Направлять треды/)).toBeTruthy();
   expect(block.getByText(/^Проверено .* МСК$/)).toBeTruthy();
   const overview = view.getByRole("region", { name: "Обзор пула" });
-  expect(overview.textContent).toContain("Активных провайдеров1из 1 настр.");
+  expect(overview.textContent).toContain("Провайдеров в работе1из 1 подключённых");
   expect(overview.textContent).toContain("всё в норме");
   fireEvent.click(block.getByRole("button", { name: "Отключить" }));
   expect(disconnect).not.toHaveBeenCalled();
@@ -412,7 +412,8 @@ describe("Account Pool settings", () => {
     const details = hubStatus.closest("details");
     expect(details?.open).toBe(false);
     const content = Array.from(details?.parentElement?.children ?? []).filter((element) => element.tagName !== "STYLE");
-    expect(content.at(-1)).toBe(details);
+    expect(content.at(-2)).toBe(details);
+    expect(content.at(-1)?.textContent).toBe("★ Поставить звезду на GitHub");
     fireEvent.click(slot.getByText("Технические детали"));
     expect(details?.open).toBe(true);
   });
@@ -437,10 +438,12 @@ describe("Account Pool settings", () => {
     expect(await slot.findByRole('button',{name:'Открыть Second Google'})).toBeTruthy();
     expect(slot.queryByRole('button',{name:'Использовать'})).toBeNull();
     fireEvent.pointerDown(slot.getByRole('button',{name:'Действия: Second Google'}));
-    fireEvent.click(await slot.findByText('Настроить'));
+    fireEvent.click(await slot.findByText('Задать приоритет…'));
     const priority=await slot.findByLabelText('Приоритет аккаунта');
-    fireEvent.change(priority,{target:{value:'2'}});fireEvent.blur(priority);
+    fireEvent.change(priority,{target:{value:'2'}});fireEvent.click(slot.getByRole('button',{name:'Сохранить'}));
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',priority:2,expectedRevision:'b'.repeat(64)}}));
+    await waitFor(()=>expect(slot.queryByRole('dialog')).toBeNull());
+    fireEvent.click(slot.getByRole('button',{name:'Открыть Second Google'}));
     const concurrency=await slot.findByLabelText('Одновременных сеансов') as HTMLSelectElement;
     await waitFor(()=>expect(concurrency.disabled).toBe(false));
     expect(concurrency.value).toBe('1');
@@ -468,10 +471,13 @@ describe("Account Pool settings", () => {
     const item={accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[{projectId:'project-one',role:'inherit'}]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[{id:'second-host',enabled:true,autopilotAllowed:false}],active:0,queued:0,uncertain:0};
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[item]}),"native.updateAccount":()=>null});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть карточку: Second Google'}));
-    fireEvent.change(await slot.findByLabelText('Роль по умолчанию'),{target:{value:'reserve'}});
+    fireEvent.click(await slot.findByRole('button',{name:'Изменить роль'}));
+    fireEvent.click(await slot.findByRole('button',{name:'Резерв'}));
+    fireEvent.click(slot.getByRole('button',{name:'Сохранить'}));
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),role:'reserve'}}));
-    await waitFor(()=>expect(slot.getByLabelText('Разрешить автопилоту second-host').closest('fieldset')?.disabled).toBe(false));
-    fireEvent.click(slot.getByLabelText('Разрешить автопилоту second-host'));
+    await waitFor(()=>expect(slot.queryByRole('dialog')).toBeNull());
+    await waitFor(()=>expect((slot.getByLabelText('Разрешить автопилоту') as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(slot.getByLabelText('Разрешить автопилоту'));
     await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'native.updateAccount',input:{accountId:'subscription-two',expectedRevision:'b'.repeat(64),executor:{id:'second-host',autopilotAllowed:true}}}));
     await waitFor(()=>expect(slot.getByLabelText('Роль в project-one').closest('fieldset')?.disabled).toBe(false));
     fireEvent.change(slot.getByLabelText('Роль в project-one'),{target:{value:'primary'}});
@@ -481,8 +487,10 @@ describe("Account Pool settings", () => {
   it('shows a useful error when native settings conflict instead of claiming a saved priority',async()=>{
     const slot=render([],{"native.accounts":()=>({managed:true,selectionRevision:'b'.repeat(64),accounts:[{accountId:'subscription-two',label:'Second Google',role:'primary',priority:1,projects:{onlySelected:false,rules:[]},projectsRevision:'a'.repeat(64),mixedProjects:false,executors:[],active:0,queued:0,uncertain:0}]}),"native.updateAccount":()=>{throw Error('native-selection-changed');}});
     fireEvent.click(await slot.findByRole('button',{name:'Открыть Second Google'}));
-    fireEvent.change(slot.getByLabelText('Роль по умолчанию'),{target:{value:'reserve'}});
-    await slot.findByText('Настройки изменились в другой сессии. Обновите данные и повторите.');
+    fireEvent.click(await slot.findByRole('button',{name:'Изменить роль'}));
+    fireEvent.click(await slot.findByRole('button',{name:'Резерв'}));
+    fireEvent.click(slot.getByRole('button',{name:'Сохранить'}));
+    await within(await slot.findByRole('dialog')).findByText('Настройки изменились в другой сессии. Обновите данные и повторите.');
   });
 
   it("shows one official Google subscription across executors without an OAuth sign-in", async () => {
@@ -491,16 +499,14 @@ describe("Account Pool settings", () => {
       {id: "official-worker", enabled: true, autopilotAllowed: true},
     ], active: 1, queued: 2, uncertain: 0, maxConcurrentSessions: 2}]})});
     const row = await slot.findByRole("button", { name: "Открыть Аккаунт Google" });
-    expect(within(row).getByText("Включён")).toBeTruthy();
     expect(within(row).getByText("В очереди: 2")).toBeTruthy();
-    expect(within(within(row).getByTitle("Сеансы в работе / предел")).getByText("1 / 2")).toBeTruthy();
-    expect(within(row).queryByText("5Ч")).toBeNull();
+    expect(within(row).getByText("Сеансы 1 из 2")).toBeTruthy();
+    expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
     fireEvent.click(slot.getByText("Выбранные аккаунты", { selector: "summary" }));
     const overview = await slot.findByRole("region", { name: "Выбранные аккаунты" });
     expect(within(overview).getByText("Выбирается для сеанса")).toBeTruthy();
     expect(slot.queryByText("В пуле нет аккаунтов")).toBeNull();
     expect(slot.getByRole("switch", {name: "Направлять треды Antigravity"})).toBeTruthy();
-    expect(slot.queryByRole("button", {name: "Добавить аккаунт Antigravity"})).toBeNull();
     expect(slot.rpcCalls.some(call => call.method.startsWith("agyLogin."))).toBe(false);
   });
   it("keeps managed routing available when the route was previously disabled", async () => {
@@ -509,7 +515,7 @@ describe("Account Pool settings", () => {
       "status.get":()=>({...status([]),routing:{...status([]).routing,agy:false}}),
       "routing.set":()=>null,
     });
-    await slot.findByText("Официальный клиент");
+    await providerSection("agy").findByText("Аккаунтов пока нет.");
     const toggle=slot.getByRole("switch",{name:"Направлять треды Antigravity"});
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
@@ -517,7 +523,7 @@ describe("Account Pool settings", () => {
   });
   it("surfaces native registry failures without offering an OAuth retry", async () => {
     const slot=render([], {"native.accounts":()=>{throw Error("registry unavailable");}});
-    await slot.findByText("Не удалось загрузить исполнителей: registry unavailable");
+    await slot.findByText("Не удалось загрузить аккаунты: registry unavailable");
     expect(slot.getByRole("switch", {name:"Направлять треды Antigravity"})).toBeTruthy();
     expect(slot.rpcCalls.some(call=>call.method.startsWith("agyLogin."))).toBe(false);
   });
@@ -535,7 +541,7 @@ describe("Account Pool settings", () => {
     expect(slot.queryByText(/attest-stopped/)).toBeNull();
     expect(slot.getByRole("button", {name:"Освободить без подтверждения остановки: example-executor"})).toBeTruthy();
     fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
-    await slot.findByText("Остановка подтверждена. Допуск освобождён.");
+    await slot.findByText("Остановка подтверждена. Место освобождено.");
     await waitFor(() => expect(slot.queryByText("example-executor · каталог · 2 мин")).toBeNull());
     expect(slot.rpcCalls).toContainEqual({method:"native.checkStopped", input:{leaseId}});
   });
@@ -549,9 +555,9 @@ describe("Account Pool settings", () => {
       }),
       "native.checkStopped": () => ({state:"kept", reason:"unit-active"}),
     });
-    expect(await slot.findByText("Причина: на машине нет квитанции запуска для этого допуска")).toBeTruthy();
+    expect(await slot.findByText("Причина: на машине нет квитанции запуска для этого сеанса")).toBeTruthy();
     fireEvent.click(slot.getByRole("button", {name:"Проверить процесс и освободить"}));
-    await slot.findByText("Остановка не подтверждена. Допуск сохранён. Причина: задача ещё работает.");
+    await slot.findByText("Остановка не подтверждена. Место остаётся занятым. Причина: задача ещё работает.");
     expect(slot.getByText("example-executor · задача · 45 с")).toBeTruthy();
   });
 
@@ -571,21 +577,17 @@ describe("Account Pool settings", () => {
     const second = slot.getByRole("button", {name:"Открыть Google second"});
     expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(first).getByText("Приоритет 2")).toBeTruthy();
-    expect(within(first).getByText("Активные допуски: 1")).toBeTruthy();
-    expect(within(second).queryByText(/Активные допуски/)).toBeNull();
-    for (const row of [first, second]) {
-      const metrics = within(row).getByTitle("Сеансы в работе / предел");
-      expect(within(metrics).getByText("Нет свежих квот", {exact: true})).toBeTruthy();
-      expect(within(row).queryByText("Источник не отдаёт данные о квотах")).toBeNull();
-    }
-    expect(slot.getByText(/Активные допуски: 1; в очереди: 2/)).toBeTruthy();
+    expect(within(first).getByText("Сеансы 1 из 1")).toBeTruthy();
+    expect(within(second).getByText("Сеансы 0 из 1")).toBeTruthy();
+    for (const row of [first, second]) expect(within(row).getByText("Данные о квотах ещё не получены")).toBeTruthy();
+    expect(providerSection("agy").getByText(/В работе: 1; в очереди: 2\. Предел на аккаунт: 1\./)).toBeTruthy();
     expect(slot.queryByText("Текущий")).toBeNull();
     expect(slot.queryByText(/использован/)).toBeNull();
     expect(slot.queryByRole("button", {name:"Открыть oauth@example.com"})).toBeNull();
-    fireEvent.click(slot.getByRole("button", {name:"Настроить приоритет: Google first"}));
-    const priority = await slot.findByRole("spinbutton", {name:"Приоритет аккаунта"});
-    fireEvent.change(priority, {target:{value:"4"}});
-    fireEvent.blur(priority);
+    fireEvent.click(first);
+    fireEvent.click(await slot.findByRole("button", {name:"Изменить приоритет"}));
+    fireEvent.change(await slot.findByRole("spinbutton", {name:"Приоритет аккаунта"}), {target:{value:"4"}});
+    fireEvent.click(slot.getByRole("button", {name:"Сохранить"}));
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({
       method:"native.updateAccount", input:{accountId:"first", expectedRevision:"b".repeat(64), priority:4},
     }));
@@ -601,31 +603,30 @@ describe("Account Pool settings", () => {
     const updated = {
       ...initial, active: 9,
       leases: Array.from({length: 9}, (_, i) => ({phase: "active", kind: i === 8 ? "catalog" : "task"})),
-      quota: {observedAt: now, rows: [
-        {group: "Gemini Pro", window: "fiveHour", remainingPercent: 79, resetAt: now + 3_600_000},
-        {group: "Gemini Pro", window: "weekly", remainingPercent: 37, resetAt: now + 86_400_000},
-      ]},
+      quotaWindows: {
+        fiveHour: {utilization: 0.21, resetAt: now + 3_600_000, observedAt: now, stale: false, limit: null},
+        weekly: {utilization: 0.63, resetAt: now + 86_400_000, observedAt: now, stale: false, limit: null},
+      },
     };
     let current: typeof initial = initial;
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [current]})});
     const row = await slot.findByRole("button", {name: "Открыть Google primary"});
-    expect(within(row).getByText("3 / 8")).toBeTruthy();
+    expect(within(row).getByText("Сеансы 3 из 8")).toBeTruthy();
     current = updated;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    expect(await within(row).findByText("8 / 8")).toBeTruthy();
-    expect(within(row).getByText("Активные допуски: 9")).toBeTruthy();
-    expect(within(row).getByText("5 часов")).toBeTruthy();
+    expect(await within(row).findByText("Сеансы 8 из 8")).toBeTruthy();
+    expect(within(row).getByText("5Ч")).toBeTruthy();
     expect(within(row).getByText("Осталось 79%")).toBeTruthy();
-    expect(within(row).getByText("7 дней")).toBeTruthy();
+    expect(within(row).getByText("7Д")).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
-    expect(within(row).getByText("Обновлено")).toBeTruthy();
+    expect(within(row).getByText(/^Замер · /)).toBeTruthy();
     current = {
       ...updated,
       quotaStatus: {observedAt: now, stale: true, error: "collection-failed"},
     } as typeof initial;
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    expect(await within(row).findByText(/Устаревший снимок/)).toBeTruthy();
-    expect(within(row).getByText(/Не удалось получить свежие квоты/)).toBeTruthy();
+    expect(await within(row).findByText(/^Замер устарел · .* · машина аккаунта не отдала квоты$/)).toBeTruthy();
+    expect(within(row).getByText("5Ч · устарело")).toBeTruthy();
     expect(within(row).getByText("Осталось 37%")).toBeTruthy();
   });
 
@@ -647,15 +648,16 @@ describe("Account Pool settings", () => {
     expect(status).toEqual({ observedAt, stale: false, error: "collection-failed" });
     const slot = render([], { "native.accounts": () => ({ managed: true, accounts: [{
       accountId: target.accountId, label: "Example", quota, quotaStatus: status,
+      quotaWindows: {
+        fiveHour: { utilization: 0.21, resetAt: observedAt + 3_600_000, observedAt, stale: false, limit: null },
+        weekly: { utilization: 0.63, resetAt: observedAt + 86_400_000, observedAt, stale: false, limit: null },
+      },
       executors: [{ id: target.executorId, enabled: true, autopilotAllowed: false }],
       active: 0, queued: 0, uncertain: 0,
     }] }) });
     const row = await slot.findByRole("button", { name: "Открыть Example" });
-    expect(row.textContent).toContain("Не удалось получить свежие квоты");
-    expect(row.textContent).not.toContain("Обновлено");
-    expect(row.textContent).toContain("Устаревший снимок");
+    expect(row.textContent).toMatch(/Замер устарел · .* · машина аккаунта не отдала квоты/);
     expect(row.textContent).toContain("Осталось 37%");
-    expect(row.querySelector(`time[datetime="${new Date(observedAt).toISOString()}"]`)).toBeTruthy();
   });
 
   it("shows counts, real cycle reset, zero and distinct quota collection states", async () => {
@@ -735,8 +737,8 @@ describe("Account Pool settings", () => {
       {id: "official-desktop", enabled: true, autopilotAllowed: false},
     ], active: 0, queued: 0, uncertain: 1}]})});
     const row = await slot.findByRole("button", {name: "Открыть Аккаунт Google"});
-    expect(within(row).getByText("Остановка не подтверждена: 1")).toBeTruthy();
-    expect(within(row).queryByText("Включён")).toBeNull();
+    expect(within(row).getByText("Зависло мест: 1")).toBeTruthy();
+    expect(within(row).queryByText("В работе")).toBeNull();
   });
 
   it("saves the explicit account permission with compare-and-set and reports conflicts", async () => {
@@ -1201,9 +1203,8 @@ describe("Account Pool settings", () => {
         name: "Открыть карточку: pro@example.com",
       }),
     );
-    expect(await slot.findByText("Неделя")).toBeTruthy();
+    expect(await slot.findByText("7 дней")).toBeTruthy();
     expect(slot.getByText("5 часов")).toBeTruthy();
-    expect(slot.queryByText("7 дней")).toBeNull();
   });
 
   it.each([
@@ -1314,7 +1315,7 @@ describe("Account Pool settings", () => {
     expect(button.textContent).not.toContain("5Ч");
     fireEvent.click(button);
     const card = await slot.findByRole("region", { name: "Email не указан" });
-    for (const text of ["1 дн", "Неделя", "73% · осталось 27%", "100% · осталось 0%"])
+    for (const text of ["1 день", "7 дней", "73% · осталось 27%", "100% · осталось 0%"])
       expect(card.textContent).toContain(text);
     expect(card.textContent).not.toContain("5 часов");
   });
@@ -1817,7 +1818,7 @@ describe("Account Pool settings", () => {
     fireEvent.click(
       await slot.findByRole("button", { name: "Открыть codex@example.com" }),
     );
-    expect(await slot.findByText("Неделя")).toBeTruthy();
+    expect(await slot.findByText("7 дней")).toBeTruthy();
     expect(slot.queryByText("Второй лимит")).toBeNull();
   });
 
@@ -2397,10 +2398,12 @@ describe("thread subscription indicator", () => {
       rpc: {
         "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase, ...(waitReason ? { waitReason } : {}), since: observedAt, account: {
           label: "Example Google", role: "reserve", used: 3, capacity: 8, reservedSlots: 1,
-          quota: { observedAt, rows: [{ group: "Example models", window: "weekly", remainingPercent: 40, resetAt: observedAt + 3_600_000 }] },
+          quotaWindows: { fiveHour: null, weekly: { utilization: 0.6, resetAt: observedAt + 3_600_000, observedAt, stale: false, limit: 0.9 } },
+          admission: { state: "open", opensAt: null },
           quotaStatus: { observedAt, stale: false, error: null },
         } } }),
         "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [] }),
+        "config.get": () => config(),
       },
     });
     const button = await ui.findByRole("button", { name: `Подписка треда: Example Google · ${state}` });
@@ -2408,7 +2411,8 @@ describe("thread subscription indicator", () => {
     fireEvent.click(button);
     expect(await ui.findByText("Роль в этом проекте: резервный")).toBeTruthy();
     expect(ui.getByText("Занято мест: 3 из 8 · приоритетным тредам: 1")).toBeTruthy();
-    expect(ui.getByText("7 дней · Example models")).toBeTruthy();
+    expect(await ui.findByText("7 дней")).toBeTruthy();
+    expect(ui.getByText(/60% · осталось 40% .* потолок 90%/)).toBeTruthy();
     expect(ui.queryByRole("region", { name: "Выбор аккаунта" })).toBeNull();
   });
   it("shows a removed Antigravity account without account details", async () => {
@@ -2697,10 +2701,10 @@ it("navigates from the pool overview to Antigravity after a native account load 
     "native.accounts": () => Promise.reject(new Error("registry unavailable")),
   });
   const overview = within(await slot.findByRole("region", { name: "Обзор пула" }));
-  await overview.findByText("из 1 настр.");
+  await overview.findByText("из 1 подключённых");
   const target = document.getElementById("pool-provider-agy")!;
   expect(await within(target).findByRole("alert")).toHaveProperty(
-    "textContent", "Не удалось загрузить исполнителей: registry unavailable",
+    "textContent", "Не удалось загрузить аккаунты: registry unavailable",
   );
   const scrollIntoView = vi.fn();
   target.scrollIntoView = scrollIntoView;
@@ -2727,16 +2731,16 @@ it("renders the pool KPI overview strip and focuses the provider that needs atte
   });
   const slot = render([reserveClaude, erroredCodex]);
   const overview = await slot.findByRole("region", { name: "Обзор пула" });
-  await within(overview).findByText("/ 2 вкл.");
+  await within(overview).findByText("/ 2 включено");
   expect(overview.textContent).toContain("Готово аккаунтов0");
-  expect(overview.textContent).toContain("Активных провайдеров0");
+  expect(overview.textContent).toContain("Провайдеров в работе0");
   expect(within(overview).getByRole("button", { name: /Внимание/ }).textContent).toContain("2Codex, Claude");
   const styles = [...document.querySelectorAll("style")].filter((style) =>
     style.textContent?.includes(".pool-kpi-strip"),
   );
   expect(styles).toHaveLength(1);
-  expect(overview.textContent).toContain("из 2 настр.");
-  expect(overview.textContent).toContain("/ 2 в оч.");
+  expect(overview.textContent).toContain("из 2 подключённых");
+  expect(overview.textContent).toContain("/ 2 в очереди");
   const target = document.getElementById("pool-provider-codex");
   expect(target).not.toBeNull();
   const scrollIntoView = vi.fn();
@@ -2760,7 +2764,7 @@ it("pool overview distinguishes first failure, recovery and stale status without
   failed = false;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
   await within(region).findByText("всё в норме");
-  expect(region.textContent).toContain("HTTP-запросы17");
+  expect(region.textContent).toContain("Запросы сейчас17");
   expect(slot.queryByText("synthetic outage")).toBeNull();
   failed = true;
   await slot.emitRealtime(ACCOUNT_POOL_CONFIG_CHANGED, {});
@@ -2803,12 +2807,12 @@ it.each(["offline", "blocked"])("pool overview never claims healthy capacity whi
     vpn: { state: "unknown", guardEnabled: true, blockedProviders: reason === "blocked" ? ["claude"] : [] },
   }) });
   const region = await slot.findByRole("region", { name: "Обзор пула" });
-  await within(region).findByText("из 1 настр.");
+  await within(region).findByText("из 1 подключённых");
   expect(region.textContent).toContain("Готово аккаунтов0");
   expect(region.textContent).not.toContain("всё в норме");
 });
 
-it("pool overview marks pending native data and uses the hub request count in English", async () => {
+it("pool overview marks pending native data and stays Russian in an English document", async () => {
   const native = deferred<object>();
   document.documentElement.lang = "en-GB";
   try {
@@ -2816,17 +2820,17 @@ it("pool overview marks pending native data and uses the hub request count in En
       "status.get": () => ({ ...status(), inFlight: 7 }),
       "native.accounts": () => native.promise,
     });
-    const region = await slot.findByRole("region", { name: "Pool overview" });
-    await within(region).findByText("Incomplete data");
-    expect(region.textContent).not.toContain("all clear");
+    const region = await slot.findByRole("region", { name: "Обзор пула" });
+    await within(region).findByText("Неполные данные");
+    expect(region.textContent).not.toContain("всё в норме");
     await act(async () => native.resolve({ managed: true, accounts: [{
       accountId: "native", executors: [{ id: "worker", enabled: true, autopilotAllowed: false }],
       projects: { onlySelected: false, rules: [] }, projectsRevision: "one", mixedProjects: false,
       active: 3, queued: 4, uncertain: 0,
     }] }));
-    expect(region.textContent).toContain("HTTP requests7");
-    expect(region.textContent).toContain("Antigravity leases · active 3 · queued 4 · uncertain 0");
-    expect(region.textContent).toContain("warm between requests");
+    expect(region.textContent).toContain("Запросы сейчас7");
+    expect(region.textContent).toContain("Сеансы Antigravity · открыто 3 · в очереди 4 · зависло 0");
+    expect(region.textContent).toContain("занимает место и между запросами");
   } finally {
     document.documentElement.removeAttribute("lang");
   }

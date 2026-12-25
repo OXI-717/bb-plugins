@@ -14,15 +14,15 @@ export interface NativeCallersAccess {
 }
 
 const LISTS: Array<{name: ListName; title: string; help: string}> = [
-  {name: 'callerIds', title: 'Запуск задач', help: 'Кому пул разрешает запускать сеансы на этом исполнителе. Нужна хотя бы одна запись.'},
-  {name: 'catalogCallerIds', title: 'Каталог моделей', help: 'Кому пул разрешает запрашивать каталог моделей через этот исполнитель. Список может быть пустым.'},
+  {name: 'callerIds', title: 'Запуск задач', help: 'Кому пул разрешает запускать сеансы на этой машине. Нужна хотя бы одна запись.'},
+  {name: 'catalogCallerIds', title: 'Каталог моделей', help: 'Кому пул разрешает запрашивать каталог моделей через эту машину. Список может быть пустым.'},
 ];
 const REFUSAL: Record<NativeCallersRefusal, string> = {
-  'executor-not-found': 'Исполнитель не найден в этом аккаунте. Ничего не изменено. Обновите страницу.',
-  'executor-changed': 'Настройки исполнителя изменились в другой сессии. Ничего не сохранено. Загрузите актуальные списки и повторите правку.',
-  'executor-busy': 'У исполнителя есть сеансы. Списки можно изменить, когда они завершатся. Ничего не сохранено.',
+  'executor-not-found': 'Машина не найдена в этом аккаунте. Ничего не изменено. Обновите страницу.',
+  'executor-changed': 'Настройки машины изменились в другой сессии. Ничего не сохранено. Загрузите актуальные списки и повторите правку.',
+  'executor-busy': 'На этой машине есть сеансы. Списки можно изменить, когда они завершатся. Ничего не сохранено.',
   'unchanged': 'Изменений нет: списки совпадают с сохранёнными.',
-  'callers-ambiguous': 'Ничего не сохранено. С такими списками для части запусков подошли бы два исполнителя, и пул не смог бы выбрать между ними. Разведите их по проектам, роли или приоритету и повторите.',
+  'callers-ambiguous': 'Ничего не сохранено. С такими списками для части запусков подошли бы две машины, и пул не смог бы выбрать между ними. Разведите их по проектам, роли или приоритету и повторите.',
 };
 const leaseText = (leases: NativeExecutorCallers['leases']) =>
   `активных ${leases.active}, в очереди ${leases.queued}, без подтверждения остановки ${leases.uncertain}`;
@@ -127,10 +127,10 @@ export function NativeCallersForm({accountId, executorId, access}: {accountId: s
         <section id={`pool-native-callers-${executorId}`} aria-label={`Кто может запускать: ${executorId}`} className="min-w-0 space-y-3 [overflow-wrap:anywhere] rounded-md border border-border px-3 py-2">
           {failed ? <p role="alert" className="pool-settings-error">Не удалось загрузить списки. Ничего не изменено.</p>
             : stored === undefined ? <p role="status" className="pool-settings-help">Загружаю списки…</p>
-            : stored === null ? <p role="alert" className="pool-settings-error">Исполнитель не найден в этом аккаунте. Обновите страницу.</p>
+            : stored === null ? <p role="alert" className="pool-settings-error">Машина не найдена в этом аккаунте. Обновите страницу.</p>
             : <>
-              <p className="pool-settings-help">Запись — идентификатор машины BB или внешнего клиента (начинается с external_), которому сервер пула выдал допуск. Сам идентификатор прав не даёт: вызывающего подтверждает токен пула.</p>
-              {busy ? <p role="status" className="pool-settings-help">У исполнителя есть сеансы: {leaseText(stored.leases)}. Списки можно изменить, когда они завершатся.</p> : null}
+              <p className="pool-settings-help">Запись — идентификатор машины BB или внешнего клиента (начинается с external_), которому сервер пула разрешил доступ. Сам идентификатор прав не даёт: вызывающего подтверждает токен пула.</p>
+              {busy ? <p role="status" className="pool-settings-help">На этой машине есть сеансы: {leaseText(stored.leases)}. Списки можно изменить, когда они завершатся.</p> : null}
               {LISTS.map(({name, title, help}) => (
                 <fieldset key={name} disabled={pending || busy} className="min-w-0 space-y-1.5">
                   <legend className="text-sm font-medium">{title}</legend>

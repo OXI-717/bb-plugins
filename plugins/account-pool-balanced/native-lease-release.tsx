@@ -2,24 +2,25 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Button} from './ui/components/ui/button';
 import {Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle} from './ui/components/ui/dialog';
 import {Icon} from './ui/components/ui/icon';
+import type {PoolStatus} from './src/contracts.js';
 import type {NativeKeptReason} from './src/native-probe-wire.js';
 import {NATIVE_RELEASE_ACKNOWLEDGEMENT, type NativeLeaseDetail, type NativeLiveSignal, type NativeReleaseRefusal,
   type NativeReleaseUncertainInput, type NativeReleaseUncertainResult} from './src/native-management-wire.js';
 
-// Почему допуск остаётся занятым. Любая причина сохраняет слот до подтверждения.
+// Почему место остаётся занятым. Любая причина сохраняет слот до подтверждения.
 export const NATIVE_KEPT_REASON: Record<NativeKeptReason, string> = {
-  'lease-active': 'допуск ещё активен',
-  'lease-not-expired': 'срок допуска ещё не истёк',
-  'no-binding': 'у допуска нет проверяемой привязки к процессу',
+  'lease-active': 'место занято работающим сеансом',
+  'lease-not-expired': 'срок сеанса ещё не истёк',
+  'no-binding': 'у сеанса нет проверяемой привязки к процессу',
   'unlock-unconfirmed': 'не подтверждено завершение разблокировки',
   'stop-unconfirmed': 'машина не подтвердила остановку',
-  'host-unavailable': 'машина исполнителя не ответила',
-  'lease-changed': 'допуск изменился во время проверки',
-  'unsupported-host': 'машина исполнителя не умеет проверять этот запуск',
-  'receipt-missing': 'на машине нет квитанции запуска для этого допуска',
+  'host-unavailable': 'машина аккаунта не ответила',
+  'lease-changed': 'сеанс изменился во время проверки',
+  'unsupported-host': 'машина аккаунта не умеет проверять этот запуск',
+  'receipt-missing': 'на машине нет квитанции запуска для этого сеанса',
   'receipt-unavailable': 'каталог квитанций запуска недоступен для чтения',
   'receipt-untrusted': 'у квитанции запуска неверный владелец, права или формат',
-  'receipt-mismatch': 'квитанция запуска относится к другому допуску или процессу',
+  'receipt-mismatch': 'квитанция запуска относится к другому сеансу или процессу',
   'namespace-mismatch': 'запуск был в другом пространстве процессов',
   'controller-alive': 'процесс запуска ещё работает',
   'unit-active': 'задача ещё работает',
@@ -30,13 +31,13 @@ export const NATIVE_KEPT_REASON: Record<NativeKeptReason, string> = {
 
 // Признаки работающего процесса. При любом из них освобождение без подтверждения закрыто.
 const LIVE_SIGNAL: Record<NativeLiveSignal, string> = {
-  'lease-active': 'допуск действует, сеанс работает',
-  'lease-not-expired': 'срок допуска ещё не истёк: сеанс недавно выходил на связь',
+  'lease-active': 'сеанс работает',
+  'lease-not-expired': 'срок сеанса ещё не истёк: он недавно выходил на связь',
   'stop-unconfirmed': 'машина не исключила, что локальный процесс ещё работает',
   'restart-grace': 'пул недавно перезапущен и ещё ждёт, не выйдет ли сеанс на связь',
-  'owner-contact': 'сеанс только что обращался к пулу по этому допуску',
+  'owner-contact': 'сеанс только что обращался к пулу',
   'probe-running': 'ещё выполняется проверка аккаунта',
-  'unlock-running': 'для этого допуска ещё выполняется разблокировка',
+  'unlock-running': 'для этого сеанса ещё выполняется разблокировка',
   'controller-alive': 'машина сообщила, что процесс запуска ещё работает',
   'unit-active': 'машина сообщила, что задача ещё работает',
   'unit-substituted': 'машина сообщила, что задача запущена заново или перенесена',
@@ -44,12 +45,12 @@ const LIVE_SIGNAL: Record<NativeLiveSignal, string> = {
 };
 
 const REFUSAL: Record<NativeReleaseRefusal, string> = {
-  'lease-gone': 'Этого допуска уже нет: он освобождён раньше. Ничего не изменено.',
-  'lease-mismatch': 'Запрос не совпал с допуском на сервере. Ничего не изменено. Закройте окно и откройте его заново.',
-  'lease-changed': 'Допуск изменился после открытия окна. Ничего не изменено. Проверьте обновлённые данные ниже.',
-  'not-uncertain': 'Допуск действует, его сеанс работает. Освобождение без подтверждения к нему неприменимо.',
-  'process-alive': 'Есть признак работающего процесса. Допуск сохранён.',
-  'check-running': 'Проверка процесса ещё не завершилась. Допуск сохранён. Повторите через несколько секунд.',
+  'lease-gone': 'Это место уже свободно: его освободили раньше. Ничего не изменено.',
+  'lease-mismatch': 'Запрос не совпал с данными сервера. Ничего не изменено. Закройте окно и откройте его заново.',
+  'lease-changed': 'Сеанс изменился после открытия окна. Ничего не изменено. Проверьте обновлённые данные ниже.',
+  'not-uncertain': 'Сеанс работает. Освободить его место без подтверждения нельзя.',
+  'process-alive': 'Есть признак работающего процесса. Место остаётся занятым.',
+  'check-running': 'Проверка процесса ещё не завершилась. Место остаётся занятым. Повторите через несколько секунд.',
 };
 
 const KIND = {task: 'задача', catalog: 'каталог', diagnostic: 'диагностика'} as const;
@@ -101,15 +102,15 @@ export function NativeLeaseRelease({leaseId, hosts, load, release, released, clo
       if (!live.current) return;
       if (result.state === 'released') {
         released(result.mode === 'verified'
-          ? 'Машина подтвердила остановку. Допуск освобождён обычным порядком, без аварийного подтверждения.'
-          : 'Допуск освобождён по вашему подтверждению, без доказательства остановки. Действие записано в журнал пула.');
+          ? 'Машина подтвердила остановку. Место освобождено обычным порядком, без аварийного подтверждения.'
+          : 'Место освобождено по вашему подтверждению, без доказательства остановки. Действие записано в журнал пула.');
         return;
       }
       setMessage(`${REFUSAL[result.code]}${result.live ? ` Признак: ${LIVE_SIGNAL[result.live]}.` : ''}`);
       await refresh();
     } catch {
       if (!live.current) return;
-      setMessage('Сервер не выполнил действие или его результат неизвестен. Закройте окно, обновите статус и проверьте допуск.');
+      setMessage('Сервер не выполнил действие или его результат неизвестен. Закройте окно, обновите статус и проверьте место.');
       await refresh();
     } finally {
       if (live.current) setPending(false);
@@ -119,7 +120,7 @@ export function NativeLeaseRelease({leaseId, hosts, load, release, released, clo
     <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
       <DialogContent hideCloseButton className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto]">
         <DialogHeader className="flex-row items-start justify-between gap-4 space-y-0">
-          <DialogTitle>Освободить допуск без подтверждения остановки</DialogTitle>
+          <DialogTitle>Освободить место без подтверждения остановки</DialogTitle>
           <DialogClose aria-label="Закрыть" className="-mr-1 shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
             <Icon name="X" className="size-4" />
             <span className="sr-only">Закрыть</span>
@@ -127,29 +128,29 @@ export function NativeLeaseRelease({leaseId, hosts, load, release, released, clo
         </DialogHeader>
         <div className="min-h-0 space-y-4 overflow-y-auto text-sm">
           {message && <p role="alert" className="text-destructive-text">{message}</p>}
-          {failed ? <p role="alert" className="text-destructive-text">Не удалось получить данные допуска. Ничего не изменено. Закройте окно и повторите позже.</p>
-            : detail === undefined ? <p role="status" className="text-muted-foreground">Загружаю данные допуска…</p>
-            : detail === null ? <p role="status">Этого допуска уже нет: он освобождён. Действие не требуется.</p>
+          {failed ? <p role="alert" className="text-destructive-text">Не удалось получить данные сеанса. Ничего не изменено. Закройте окно и повторите позже.</p>
+            : detail === undefined ? <p role="status" className="text-muted-foreground">Загружаю данные сеанса…</p>
+            : detail === null ? <p role="status">Это место уже свободно: его освободили. Действие не требуется.</p>
             : <>
               {blocked ? (
                 <p role="alert" className="rounded-md border border-border px-3 py-2">
-                  Освободить этот допуск сейчас нельзя: {LIVE_SIGNAL[blocked]}. Остановите сеанс на его машине или дождитесь, пока он завершится сам.
+                  Освободить это место сейчас нельзя: {LIVE_SIGNAL[blocked]}. Остановите сеанс на его машине или дождитесь, пока он завершится сам.
                 </p>
               ) : (
                 <div className="space-y-2 rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-destructive-text">
                   <p className="font-medium">У пула нет доказательства, что процесс остановлен.</p>
                   <p>Если процесс ещё работает, второй сеанс на этом аккаунте может превысить лимит подписки. Google может ограничить доступ.</p>
-                  <p>Пул перепроверит остановку и освободит только этот допуск. Сам процесс продолжит работу, если он ещё запущен.</p>
+                  <p>Пул перепроверит остановку и освободит только это место. Сам процесс продолжит работу, если он ещё запущен.</p>
                 </div>
               )}
               <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,auto)_minmax(0,1fr)]">
                 <dt className="text-muted-foreground">Аккаунт</dt>
                 <dd className="[overflow-wrap:anywhere]">{detail.accountLabel ? `${detail.accountLabel} (${detail.accountId})` : detail.accountId}</dd>
-                <dt className="text-muted-foreground">Допуск</dt>
+                <dt className="text-muted-foreground">Сеанс</dt>
                 <dd><code className="[overflow-wrap:anywhere]">{detail.leaseId}</code> · {KIND[detail.kind]}</dd>
-                <dt className="text-muted-foreground">Исполнитель</dt>
+                <dt className="text-muted-foreground">Запись машины</dt>
                 <dd className="[overflow-wrap:anywhere]">{detail.executorId}</dd>
-                <dt className="text-muted-foreground">Машина исполнителя</dt>
+                <dt className="text-muted-foreground">Машина</dt>
                 <dd className="[overflow-wrap:anywhere]">{hostName(detail.executorHostId)}</dd>
                 <dt className="text-muted-foreground">Кто запросил</dt>
                 <dd className="[overflow-wrap:anywhere]">
@@ -170,11 +171,42 @@ export function NativeLeaseRelease({leaseId, hosts, load, release, released, clo
           <Button variant="outline" autoFocus disabled={pending} onClick={close}>{detail && !blocked ? 'Отмена' : 'Закрыть'}</Button>
           {detail && !blocked ? (
             <Button variant="destructive" disabled={pending} onClick={() => void confirm()}>
-              {pending ? 'Проверяю и освобождаю…' : 'Освободить этот допуск'}
+              {pending ? 'Проверяю и освобождаю…' : 'Освободить это место'}
             </Button>
           ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function NativeStuckPlaces({leases, checking, check, release}: {
+  leases: NonNullable<PoolStatus['uncertainNativeLeases']>;
+  checking: string | null;
+  check: (leaseId: string) => void;
+  release: (leaseId: string) => void;
+}) {
+  if (leases.length === 0) return null;
+  return (
+    <section aria-label="Зависшие места" className="rounded-md border border-border px-3 py-2 text-sm">
+      <p className="font-medium">Остановка сеанса не подтверждена, место занято</p>
+      <ul className="mt-2 space-y-2">
+        {leases.map(lease => (
+          <li key={lease.leaseId} className="[overflow-wrap:anywhere]">
+            <span>{lease.executorId} · {KIND[lease.kind]} · {leaseAge(lease.ageMs)}</span>
+            {lease.reason && <p className="text-muted-foreground">Причина: {NATIVE_KEPT_REASON[lease.reason]}</p>}
+            <div className="mt-1 flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={checking !== null} onClick={() => check(lease.leaseId)}>
+                {checking === lease.leaseId ? 'Проверяю…' : 'Проверить процесс и освободить'}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={checking !== null} aria-haspopup="dialog"
+                aria-label={`Освободить без подтверждения остановки: ${lease.executorId}`} onClick={() => release(lease.leaseId)}>
+                Освободить без подтверждения…
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

@@ -14,6 +14,10 @@ Playwright module if needed. Screenshots and `card.json` go into the ignored
 `.task-runner/ui-smoke/<plugin>/<engine>` directory or a fresh directory
 specified with `--receipts DIR`. CI uploads only the card.
 
+In CI a pull request runs Chromium. A pull request that changes the version of
+a plugin runs its preview in WebKit too, even when nothing else changes: main
+and the release tag reuse that result.
+
 For a new preview, follow [VPN Guard](../../plugins/vpn-guard/preview/smoke.json):
 declare a local build command (argv, relative to the package), the served
 directory, explicit asset list, root, landmark, screens, themes and scenarios.

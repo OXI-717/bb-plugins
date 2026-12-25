@@ -164,8 +164,8 @@ describe('storage of a capacity above 16 and of the reserve',()=>{
     // Only a change of these settings costs the extra write.
     writes.length=0;
     await target.start('thread-ordinary');
-    // The thread's last account is a display record of its own, after the lease.
-    expect(writes).toEqual([STATE_KEY,'native-agy-thread-accounts-v1']);
+    // Where the chat's history is and its last account for display are records of their own, after the lease.
+    expect(writes).toEqual([STATE_KEY,'native-agy-thread-home:thread-ordinary','native-agy-thread-accounts-v1']);
     writes.length=0;
     await target.restart();
     expect(writes).toEqual([STATE_KEY]);

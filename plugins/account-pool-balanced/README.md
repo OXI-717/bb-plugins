@@ -16,6 +16,19 @@ limits still apply independently.
 
 See [updating Pooler](docs/updating.md) without stopping sessions.
 
+## Antigravity accounts
+
+Google accounts for Antigravity use the same rows, quota scales, cards, roles,
+priorities, project rules and spending limits as Claude and Codex accounts. A new
+chat goes to a permitted account that can start it. A chat that has begun stays
+with its account, because the official client keeps the history there.
+
+Sign-in stays with Google's official client on the machine that runs the account.
+What only these accounts have is under **Дополнительно** in the card: exit, session
+count, priority threads, stuck places and machines. Removal is a
+[CLI command](docs/native-agy.md#removing-an-account). See
+[Antigravity](docs/native-agy.md) and the [account card](NATIVE-ACCOUNT-SETTINGS.md).
+
 ## Reading the overview
 
 The HTTP count comes from the hub’s `status.get.inFlight`. It includes
@@ -316,7 +329,7 @@ The default interval is 210 seconds. Use `bb pool config set nativeQuotaRefreshS
 to select an interval from 180 to 240 seconds.
 During maintenance, Pooler skips new collection requests.
 
-The native settings card and `bb pool status --read-only --json` retain the
+The account row and card and `bb pool status --read-only --json` retain the
 last accepted value and its observation and reset times. Check `quotaStatus`
 and each window's `stale` flag before using it. After five minutes or the
 window's reset, the last reading is historical. A failed refresh records a
@@ -327,11 +340,14 @@ fixed failure category. Provider Usage shows only current windows.
 and threshold across plugin reloads. The optional BB Push Notifications plugin
 gets one best-effort notification per observation with newly crossed levels.
 Already recorded events remain deduplicated if shutdown or account disablement
-interrupts push delivery. These events never take part in admission or enable disabled executors.
-Executor choice uses one signal from them: while an account has a 90% event in a window
-that has not reset, a new native session prefers another executor that is permitted for the
-same host and project. If every candidate is under pressure, or only one exists, the usual
-order applies, so an alert never blocks work. The preference ends when the window resets.
+interrupts push delivery. These events are only notifications. They never decide where or whether a session starts.
+
+Whether an account can start a session follows from its last measurement and its optional
+spending cap, set with `bb pool account cap <account-id> <early> <late>`. At the cap only
+priority threads start; an exhausted window is closed for everyone. A new chat then goes
+to another permitted account, and a chat that has begun waits for its own one. A reserve account is used only when the primary ones cannot work, and a cap of `0 0`
+closes it to ordinary chats. See
+[Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 
 The Grok ACP environment keeps its isolated `GROK_HOME` even without a Grok account.
 Pooler asks each machine for that directory once, re-verifies it after ten minutes, and
@@ -353,13 +369,13 @@ is left untouched and no machine is asked for the isolated Grok directory.
 
 # Recovering a native lease
 
-Use **Check process and release** in Pooler settings, or run
+Use **Проверить процесс и освободить** under **Дополнительно** in the account card, or run
 `bb pool native check-stopped <lease-id>`. Pooler checks the exact expired
 lease on its assigned host. A live process, missing identity, or unavailable
 host leaves the lease in place. The CLI returns JSON and exit code 2 when
 the lease is kept.
 
-The settings page also offers **Release without stop confirmation** for one
+The same place offers **Освободить без подтверждения…** for one
 uncertain lease. The dialog shows the account, lease ID, executor and host,
 caller, age and reason for keeping the lease. It warns that another session
 could start while the first is still running. **Releasing a lease does not
@@ -381,12 +397,12 @@ If none of these protections apply, confirmation frees only the selected lease.
 
 ## Executor access and client trust
 
-Open **Who can start work** on an executor to edit its task and model catalog
+Open **Дополнительно**, then **Кто может запускать** in the account card to edit its task and model catalog
 caller lists. Review additions and removals before saving. The server checks
 the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
-Open **Priority threads** on an account to keep some of its sessions free for
+Open **Приоритетные треды** in the same place to keep some of its sessions free for
 BB threads chosen by title, or for all conductors. Ordinary threads, workers and
 autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).

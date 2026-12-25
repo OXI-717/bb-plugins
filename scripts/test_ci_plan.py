@@ -156,6 +156,35 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', '0' * 40)['ui_smoke'], SMOKE_PLUGINS)
             self.assertEqual(event_plan('push', 'refs/tags/account-pool-balanced/v0.0.2', 'HEAD', '', '')['ui_smoke'], SMOKE_PLUGINS)
 
+    def test_release_pull_request_checks_its_ui_in_webkit(self):
+        from unittest.mock import patch
+        import ci_plan
+
+        pool, both = 'account-pool-balanced', ['chromium', 'webkit']
+        bump = {'marketplace.json', POOL + 'package.json', POOL + 'package-lock.json'}
+        op = 'plugins/oxi-op/package.json'
+        cases = [([POOL + 'app.tsx'], set(), [pool], ['chromium']),
+                 ([POOL + 'src/server.ts'], set(), [], ['chromium']),
+                 # The UI of a version-only release has met Chromium only.
+                 (sorted(bump), bump, [pool], both),
+                 ([*bump, POOL + 'app.tsx'], bump, [pool], both),
+                 # Metadata that is not a proven version bump is not trusted either.
+                 ([POOL + 'package.json'], set(), [pool], both),
+                 # A plugin without a preview has nothing to open.
+                 ([op], {op}, [], both)]
+        for paths, versions, plugins, engines in cases:
+            with self.subTest(paths=paths), \
+                 patch.object(ci_plan, 'git', return_value='base'), \
+                 patch.object(ci_plan, 'changed_paths', return_value=paths), \
+                 patch.object(ci_plan, 'coherent_version_paths', return_value=versions):
+                result = event_plan('pull_request', '', 'HEAD', 'base', '')
+                self.assertEqual((result['ui_smoke'], result['ui_engines']), (plugins, engines))
+        with patch.object(ci_plan, 'linear_diff', return_value=[POOL + 'app.tsx']), \
+             patch.object(ci_plan, 'tag_baseline', return_value='base'), \
+             patch.object(ci_plan, 'range_tested', return_value=False):
+            for ref in ('refs/heads/main', 'refs/tags/account-pool-balanced/v0.0.2'):
+                self.assertEqual(event_plan('push', ref, 'HEAD', '', 'base')['ui_engines'], both)
+
     def test_cursor_suite_follows_its_wrapper_and_harness(self):
         self.assertFalse(plan(['plugins/account-pool-balanced/app.tsx']).get('cursor'))
         for path in ('scripts/test_cursor_route.py',
@@ -584,12 +613,13 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertTrue(job.startswith("    if: inputs.ui_plugins == ''\n"))
         self.assertIn("if: inputs.ui_plugins != ''", browser)
         self.assertIn('    timeout-minutes: 6\n', browser)
-        self.assertIn('      - name: Exercise the synthetic preview\n        timeout-minutes: 2\n', browser)
+        self.assertIn('      - name: Exercise the synthetic preview\n        timeout-minutes: 4\n', browser)
         self.assertIn("if: matrix.plugin == 'account-pool-balanced'\n"
                       "        working-directory: plugins/account-pool-balanced\n"
                       "        run: npm exec --yes --package=bb-app@", browser)
         self.assertLess(browser.index('bb plugin build .'), browser.index('node scripts/ui-smoke/run.mjs'))
-        self.assertIn("""github.event_name == 'pull_request' && '["chromium"]' || '["chromium","webkit"]'""", browser)
+        self.assertIn('ui_engines: ${{ needs.plan.outputs.ui_engines }}', call)
+        self.assertIn('engine: ${{ fromJSON(inputs.ui_engines) }}', browser)
         self.assertIn('run: node scripts/ui-smoke/run.mjs', browser)
         self.assertNotIn('continue-on-error', browser)
 
