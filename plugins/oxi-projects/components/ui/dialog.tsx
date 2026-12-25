@@ -3,6 +3,7 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 
 import { cn } from '../../lib/utils';
+import { useCopy } from '../../use-copy';
 import { usePortalScopeProps } from '../../lib/portal-scope';
 import { useBrowserDimmingModal } from '../../hooks/useBrowserDimmingModal';
 import {
@@ -75,6 +76,7 @@ type DialogContentProps = React.ComponentPropsWithoutRef<
 
 const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(
   ({ className, children, ...props }, ref) => {
+    const t = useCopy();
     const { isCompactViewport, open, onOpenChange } = useResponsiveDialog();
     useBrowserDimmingModal(open);
     const scopeProps = usePortalScopeProps();
@@ -112,7 +114,7 @@ const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(
           {children}
           <DialogPrimitive.Close className="absolute top-4 right-4 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring disabled:pointer-events-none">
             <Icon name="X" className="size-4" />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">{t.common.close}</span>
           </DialogPrimitive.Close>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

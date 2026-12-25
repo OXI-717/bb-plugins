@@ -6,7 +6,7 @@ import {MACHINE_MARKS_SETTING,defaultMachineMarksConfig,parseMachineMarksConfig}
 import {readMachineRoster} from './machine-roster';
 
 export function setupMachineMarks(bb:BbPluginApi){
- const settings=bb.settings.define({threadMachineMarks:{type:'string',label:'Значки машин у тредов',experimental_multiline:true,default:JSON.stringify(defaultMachineMarksConfig)}});
+ const settings=bb.settings.define({threadMachineMarks:{type:'string',label:'Thread machine icons',experimental_multiline:true,default:JSON.stringify(defaultMachineMarksConfig)}});
  const read=async()=>{const raw=(await settings.get())[MACHINE_MARKS_SETTING];return {config:parseMachineMarksConfig(raw),revision:createHash('sha256').update(raw).digest('hex')};};
  let queue:Promise<unknown>=Promise.resolve();
  bb.rpc.register(machineMarksContract,{

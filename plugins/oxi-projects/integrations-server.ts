@@ -3,9 +3,9 @@ import {copy} from './copy';
 import {integrationContract,type IntegrationName} from './integrations-contract';
 export function setupIntegrations(bb:BbPluginApi) {
  const settings=bb.settings.define({
-  enableMemory:{type:'boolean',label:'Память проекта (oxi-memory)',default:false},
-  enableAutopilot:{type:'boolean',label:'Автопилот и сверка каталога (oxi-autopilot)',default:false},
-  enableTasknotes:{type:'boolean',label:'Задачи Obsidian (TaskNotes)',default:false}
+  enableMemory:{type:'boolean',label:'Project memory (oxi-memory)',default:false},
+  enableAutopilot:{type:'boolean',label:'Autopilot and list comparison (oxi-autopilot)',default:false},
+  enableTasknotes:{type:'boolean',label:'Obsidian tasks (TaskNotes)',default:false}
  });
  async function status(){const s=await settings.get();return {memory:s.enableMemory,autopilot:s.enableAutopilot,tasknotes:s.enableTasknotes};}
  settings.onChange(()=>bb.realtime.publish('project-integrations:changed',{}));

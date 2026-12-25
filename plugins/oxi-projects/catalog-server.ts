@@ -3,7 +3,7 @@ import {copy} from './copy.js';
 import {catalogContract,catalogHostContract,compare,type PanelEntry} from './catalog-contract.js';
 
 export function setupCatalog(bb:BbPluginApi,readPanel:()=>Promise<PanelEntry[]>,requireEnabled:()=>Promise<void>=async()=>{}){
- const settings=bb.settings.define({catalogHost:{type:'string',label:'Хост сверки каталога (autopilot.conf и чекауты)',default:''}});
+ const settings=bb.settings.define({catalogHost:{type:'string',label:'List comparison host (autopilot.conf and checkouts)',default:''}});
  const client=bb.hosts.experimental_client({contract:catalogHostContract});const abort=new AbortController();bb.onDispose(()=>abort.abort());
  async function check(){
   await requireEnabled();
