@@ -12,7 +12,7 @@ node scripts/ui-smoke/run.mjs account-pool-balanced
 ```
 
 The preview validates synthetic replies against the RPC output schemas at
-build time. The providers case puts Claude, Codex and Google accounts side by side.
+build time. The providers case puts Claude, Codex, Cursor and Google accounts side by side.
 The admissions case shows the five admission states of a Google account, including a
 stale reading. The server case takes the same states from the session and quota
 classes of the server on synthetic accounts, and the card case opens its card with every block.

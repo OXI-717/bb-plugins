@@ -173,13 +173,14 @@ it('writes down who switched an executor on or off',async()=>{
     f.sessions.updateAccount({accountId:'google-one',expectedRevision:(await f.sessions.accounts()).selectionRevision,executor:{id:'off-one',...executor}},by);
   await update({enabled:true});
   await f.sessions.configure(off,{origin:'operator-cli',threadId:'thr_one'});
-  // Nothing changed, or something else did.
+  // Nothing changed.
   await f.sessions.configure(off,{origin:'operator-cli'});
   await update({enabled:false});
   await update({autopilotAllowed:true});
   await expect(f.sessions.updateAccount({accountId:'google-one',expectedRevision:'old',executor:{id:'off-one',enabled:true}})).rejects.toThrow();
   await f.sessions.configure({...off,id:'new-one',accountId:'google-new',label:'private@example.invalid',enabled:true},{origin:'operator-cli'});
-  const expected=[{...entry(false,true),origin:'bb-client'},{...entry(true,false),origin:'operator-cli',threadId:'thr_one'}];
+  const expected=[{...entry(false,true),origin:'bb-client'},{...entry(true,false),origin:'operator-cli',threadId:'thr_one'},
+    {at:NOW,action:'executor-autopilot-update',origin:'bb-client',accountId:'google-one',executorId:'off-one',hostId:'server-host',allowed:{from:false,to:true}}];
   expect(seen).toEqual(expected);
   expect((await f.sessions.snapshot()).managementAudit).toEqual(expected);
   expect(JSON.stringify(seen)).not.toContain('example.invalid');

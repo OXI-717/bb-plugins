@@ -1,5 +1,6 @@
-import { reserveHours, scheduleAllows } from "./account-policy.js";
-import type { Account, AccountPolicy } from "./contracts.js";
+import { policyThresholds, reserveHours, scheduleAllows, type PoolThresholdConfig } from "./account-policy.js";
+import { budgetAccount, currentWeeklyBudget, observedWeek } from "./weekly-budget.js";
+import type { Account, AccountPolicy, AccountSummary } from "./contracts.js";
 import type { AccountQuota } from "./contracts.js";
 import {
   CALENDAR_WEEK,
@@ -175,6 +176,36 @@ export function capLimit(
   const window = progressiveWindow(account, quotaWindows(quota, now));
   if (cap === null || (account.weeklyBudget && window === null)) return null;
   return allowedUtilization(cap, window, now, week);
+}
+
+/** Where an account stands against its weekly limits, for the account list. The same for every provider. */
+export function capStanding(
+  account: Pick<Account, "provider" | "policy" | "drainOnce" | "weeklyBudget" | "role" | "cap">,
+  quota: AccountQuota,
+  config: PoolThresholdConfig,
+  drainMs: number,
+  now: number,
+  week: WorkWeek = CALENDAR_WEEK,
+  shown: Parameters<typeof observedWeek>[0] = quota,
+): Pick<AccountSummary, "capLimit" | "capReached" | "drainOpensAt"> & { weeklySpending: NonNullable<AccountSummary["weeklySpending"]> } {
+  const member = budgetAccount(account, config);
+  const budget = currentWeeklyBudget(member, quota, now);
+  const limits = policyThresholds(account, config, quota, now);
+  const limit = capLimit(member, quota, now, week);
+  const weekly = observedWeek(shown, now);
+  return {
+    capLimit: limit,
+    capReached: limit !== null && (weeklyUtilization(quota, now, member) ?? 0) >= limit,
+    drainOpensAt: drainOpensAt(quota, now, drainMs, week),
+    weeklySpending: {
+      ...(budget && !account.weeklyBudget ? { inherited: true as const } : {}),
+      mode: account.drainOnce ? "drain" : budget?.mode ?? (account.policy?.enabled && account.policy.weeklyKeep != null && (limit === null || limits.weekly <= limit) ? "fixed" : "pool"),
+      ceiling: budget?.ceiling ?? Math.min(limits.weekly, limit ?? 1),
+      utilization: weekly?.utilization ?? null,
+      resetAt: weekly?.resetAt ?? null,
+      nextChangeAt: budget?.nextChangeAt ?? null,
+    },
+  };
 }
 
 export function gateMembership<

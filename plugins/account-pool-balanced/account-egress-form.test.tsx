@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EgressControl } from "./account-egress-form";
-import { NativeExitForm } from "./native-exit-form";
 
 afterEach(cleanup);
 
@@ -104,14 +103,16 @@ it("claims no route before it is known and names one that was assigned", () => {
   expect(text()).toContain(named.label);
 });
 
-it("names a prepared exit of a Google account as the other accounts do", async () => {
+it("names a prepared exit as its display name or by its place", () => {
   const prepared = { ...named, id: "prepared-egress", label: "Managed exit north-1" };
-  const access = {
-    profiles: async () => ({ ...state, profiles: [prepared, named], displayNames: { [named.id + ":1"]: "Team route" } }),
-    load: async () => ({ supported: true, ref: null, port: null, listening: false, lastConnectedAt: null }),
-    save: vi.fn(),
-  };
-  const view = render(<NativeExitForm accountId="subscription-one" busy={false} access={access} />);
-  await view.findByRole("option", { name: "Управляемый выход north-1" });
+  const view = render(<EgressControl {...props} save={vi.fn()} state={{ ...state, profiles: [prepared, named], displayNames: { [named.id + ":1"]: "Team route" } }} />);
+  expect(view.getByRole("option", { name: "Управляемый выход north-1" })).toBeTruthy();
   expect(view.getByRole("option", { name: "Team route" })).toBeTruthy();
+});
+
+it("shows the route of a single account as a value when only that account cannot choose", () => {
+  const view = render(<EgressControl {...props} provider="agy" save={vi.fn()} unavailable="Аккаунт на другой машине." />);
+  expect(view.getByRole("region", { name: "Выходной профиль" }).textContent).toBe(`Выходной профиль${proxy.label}Аккаунт на другой машине.`);
+  view.rerender(<EgressControl {...props} provider="agy" save={vi.fn()} unavailable={null} />);
+  expect((view.getByRole("combobox") as HTMLSelectElement).value).toBe(proxy.id);
 });

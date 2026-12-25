@@ -171,7 +171,7 @@ Claude. Для таких процессов нужны отдельные на�
 профиль браузера аккаунта («Claude · почта» или «Codex · почта»). Это запись
 метаданных: токенов ещё нет, аккаунт выключен, включить его до входа нельзя, и
 он не участвует в выборе. Эквивалент CLI:
-`bb pool account add --provider <claude|codex|grok> --draft --email person@example.test --label "Рабочая подписка"`.
+`bb pool account add --provider <claude|codex|grok|agy> --draft --email person@example.test --label "Рабочая подписка"`.
 
 Кнопка «Войти в аккаунт» открывает вход для той же записи: для Codex это вход
 по коду устройства через прокси этого аккаунта
