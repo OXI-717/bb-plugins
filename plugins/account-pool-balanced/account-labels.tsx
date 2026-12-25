@@ -1,3 +1,5 @@
+import type {QuotaFailure} from './src/contracts.js';
+
 const httpStatus = (error: string) => /\bHTTP (\d{3})\b/.exec(error)?.[1];
 const withStatus = (error: string) => { const status = httpStatus(error); return status ? ` (HTTP ${status})` : ''; };
 
@@ -17,6 +19,21 @@ export function accountErrorText(error: string): string {
   return knownAccountError(error) ??
     `Последний запрос аккаунта завершился ошибкой${withStatus(error)}. Технический текст показывает оператору команда «bb pool account list --json».`;
 }
+
+const QUOTA_FAILURES: Record<QuotaFailure['reason'], string> = {
+  'guard-unanswered': 'VPN Guard не ответил',
+  'guard-refused': 'VPN Guard не разрешил соединение',
+  'vpn-required': 'нет подтверждённого VPN',
+  'egress-unavailable': 'назначенный выход недоступен',
+  credential: 'не удалось прочитать ключ аккаунта',
+  timeout: 'провайдер не ответил вовремя',
+  network: 'соединение с провайдером не удалось',
+  http: 'провайдер отказал',
+  'invalid-response': 'ответ провайдера не удалось разобрать',
+};
+/** Why the quota of an account is not known, as the end of «Ошибка сбора квот: …». */
+export const quotaFailureText = ({reason, httpStatus}: QuotaFailure) =>
+  QUOTA_FAILURES[reason] + (httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`);
 
 type Profile = {id: string; version: number; label: string};
 /** Provisioning scripts name an exit with this English phrase and the name of its node. */
