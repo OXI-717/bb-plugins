@@ -396,8 +396,8 @@ Installed plugins have access to their existing allowlisted reads.
 
 Use `bb pool` directly for manual attestation, executor configuration, priority
 reserves and the full status snapshot. Use `status --read-only --json` for the
-thread's project and `status --read-only --monitor --json` for standalone
-monitoring. Pass CLI credentials through stdin. The legacy `management`
+thread's project and `status --read-only --monitor --json` for pool-wide
+monitoring, also from a BB schedule. Pass CLI credentials through stdin. The legacy `management`
 subcommands remain available for existing scripts. See [management access](docs/management-access.md).
 
 Emergency releases, caller edits and reserve changes are logged with bounded
