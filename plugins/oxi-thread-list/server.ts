@@ -642,7 +642,7 @@ export default async function threadListPlugin(bb: BbPluginApi) {
     defineCli({
       name: bb.pluginId,
       summary:
-        "Inspect and change the sidebar thread list's layout preferences and thread roles",
+        "Inspect and change the sidebar thread list's layout, thread roles and role addresses",
       description:
         "Organization mode, sort, section order, hidden groups, and collapsed groups for bb's sidebar thread list. Values are JSON; a bare word is read as a string. Thread roles (conductor, orchestrator) are chosen in the thread header and highlighted in the list.",
       commands: {

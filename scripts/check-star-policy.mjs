@@ -8,9 +8,8 @@ import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const REPO_URL = 'https://github.com/OXI-717/bb-plugins';
-const MAX_CARD_CHARS = 3800;
-// These two files have to spell out what they look for.
-const OWN_FILES = new Set(['scripts/check-star-policy.mjs', 'scripts/check-star-policy.test.mjs']);
+// These files have to spell out what they look for.
+const OWN_FILES = new Set(['scripts/check-star-policy.mjs', 'scripts/check-star-policy.test.mjs', 'scripts/plugin-pages.mjs']);
 const SKIPPED_DIRS = new Set(['.git', '.worktrees', '.task-runner', 'node_modules', 'coverage', '__pycache__']);
 const NOT_CODE = /(?:\.(?:md|css|svg|png|map|sdk|zod)|(?:^|\/)(?:LICENSE|package-lock\.json|\.git))$/;
 const TEST_FILE = /\.(?:test|integration)\.|(?:^|\/)(?:tests?|preview)\/|(?:^|\/)test_[^/]*$/;
@@ -110,7 +109,6 @@ export function checkStarPolicy(root) {
       const card = read(path);
       const count = [...card.matchAll(APPEAL)].length;
       if (count > 1) fail(path, `a card may ask for a star once, found ${count}`);
-      if (card.length > MAX_CARD_CHARS) fail(path, `a card may have ${MAX_CARD_CHARS} characters, found ${card.length}`);
       continue;
     }
     if (NOT_CODE.test(path)) continue;

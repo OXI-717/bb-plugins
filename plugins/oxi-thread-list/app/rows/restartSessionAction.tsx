@@ -12,8 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { useThreadIndex, type ThreadIndex } from "../model/sidebar-thread-index.js";
+import { restartSessionLabel } from "./actionNames.js";
 
-export const restartSessionLabel = "Перезапустить сессию";
 export const recoveryPrompt =
   "Контекст сессии перезапущен. Кратко сверься с текущей задачей и правилами проекта и продолжи работу.";
 
@@ -270,7 +270,7 @@ export type RestartSessionData = { index: ThreadIndex; pending: ReadonlySet<stri
 // long-press drawer and the open thread header's menu at every width.
 export const restartSessionAction: PluginThreadActionRegistration<RestartSessionData> = {
   id: "restart-session",
-  title: restartSessionLabel,
+  title: "Restart session",
   icon: "Refresh",
   group: experimental_THREAD_ACTION_GROUPS.state,
   useData() {

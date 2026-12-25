@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.21
+
+The plugin page has a short overview, its own icon instead of a lightning bolt and the **Experimental** tag. The description names messages from agents, which need a grant. The plugin ID, settings and behavior are unchanged. The recommended stack moved to the README.
+
 ## 0.2.20
 
 Coalesce repeated proxy failure warnings per remote server with bounded exponential backoff (15s to 300s), emit immediate notices on failure reason changes, preserve cooldown across probe-only retries while a read keeps failing, and log a single recovery summary with the suppressed count (#516).

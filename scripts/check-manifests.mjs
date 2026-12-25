@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { checkPluginPages } from './plugin-pages.mjs';
 
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const icons = read(new URL('./bb-icon-names.json', import.meta.url));
 if (process.argv[2]) process.chdir(process.argv[2]);
 const english = (value) => typeof value === 'string' && /^[\x20-\x7e]+$/.test(value);
 const CYRILLIC_RE = /[\u0400-\u04FF]/;
 const MD_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)/g;
-const MAX_OVERVIEW_CHARS = 4000;
 const VALID_CATEGORIES = new Set([
   'agents-and-providers',
   'cloud-and-remote',
@@ -94,7 +95,7 @@ for (const entry of marketplace.plugins) {
   const overviewPath = `${source.subdir}/PLUGIN_OVERVIEW.md`;
   assert(existsSync(overviewPath), `missing PLUGIN_OVERVIEW.md: ${entry.id}`);
   const overview = readFileSync(overviewPath, 'utf8');
-  assert(overview.length > 0 && overview.length <= MAX_OVERVIEW_CHARS, `PLUGIN_OVERVIEW.md exceeds ${MAX_OVERVIEW_CHARS} chars: ${entry.id}`);
+  assert(overview.trim(), `empty PLUGIN_OVERVIEW.md: ${entry.id}`);
   assert(!CYRILLIC_RE.test(overview), `PLUGIN_OVERVIEW.md must be English only: ${entry.id}`);
   for (const match of overview.matchAll(MD_LINK_RE)) {
     assert(match[1].startsWith('https://'), `PLUGIN_OVERVIEW.md link must be https:// (${match[1]}): ${entry.id}`);
@@ -104,6 +105,9 @@ for (const entry of marketplace.plugins) {
 }
 const packages = readdirSync('plugins').filter((id) => existsSync(`plugins/${id}/package.json`));
 assert.deepEqual([...seen].sort(), packages.sort(), 'every plugin must be listed');
+// Length, headings, the star line, icons and labels on the plugin page.
+const pageFailures = checkPluginPages('.', packages, { icons });
+assert.deepEqual(pageFailures, [], pageFailures.join('\n'));
 const expectedCollection = [...seen].filter((id) => !CRAWLER_EXCLUDED_IDS.has(id)).sort();
 assert.deepEqual(collection.plugins.map((p) => p.name).sort(), expectedCollection, 'collection IDs must match non-excluded plugins exactly');
 if (process.env.GITHUB_REF_TYPE === 'tag') {

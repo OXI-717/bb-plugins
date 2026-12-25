@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-oxi-op",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "type": "module",
   "engines": {
     "bb": ">=0.48",
@@ -10,7 +10,7 @@
     "name": "OXI 1Password",
     "description": "Give BB agents project-scoped 1Password access with separate routine and administrative profiles.",
     "branding": {
-      "icon": "LockKeyhole"
+      "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
     "host": "./host.ts",
@@ -58,7 +58,6 @@
     "1password",
     "secrets",
     "credentials",
-    "security",
     "cli",
     "approvals"
   ],
