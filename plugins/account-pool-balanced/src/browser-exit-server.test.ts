@@ -30,7 +30,14 @@ it('opens the browser of an account on an SSH exit through that exit only, on th
   const mac=new BrowserExitHost({browserMs:20_000,returnMs:200,serverMs:45_000},dataDir),opened:Record<string,unknown>[]=[];cleanup.push(()=>mac.dispose());
   let stopBrowser=()=>{};
   vi.stubEnv('POOL_BROWSER_GEO_URL','http://geo.example/');
-  const local=vi.spyOn(accountBrowser,'openAccountBrowser').mockResolvedValue({profileName:'Synthetic',profileDirectory:'Profile 1',timezone:'Europe/Helsinki',url:'about:blank'} as never);
+  const local=vi.spyOn(accountBrowser,'openAccountBrowser').mockImplementation(async({exit})=>{
+    const held=net.connect({path:exit!.socketPath},()=>held.write('HOLD\n'));held.on('error',()=>{}).resume();cleanup.push(()=>held.destroy());
+    return {profileName:'Synthetic',profileDirectory:'Profile 1',timezone:'Europe/Helsinki',url:'about:blank'} as never;
+  });
+  /** One address asked by the browser beside the server. */
+  const visit=(socketPath:string)=>new Promise<string>(resolve=>{let got='';
+    const s=net.connect({path:socketPath},()=>s.write('CONNECT claude.ai:443 HTTP/1.1\r\n\r\n'));
+    s.on('data',chunk=>{got+=chunk;s.destroy();}).on('error',()=>{}).on('close',()=>resolve(got.slice(0,12)));});
   const host=createFakePluginHost({pluginId:'account-pool-balanced',dataDir,sdk:{
     system:{config:async()=>({primaryHostId:'pool-host'}) as never,providerStates:async()=>({providers:[]})},
     hosts:{get:async({hostId}:{hostId:string})=>makeHostResponse({id:hostId}),list:async()=>[makeHostResponse({id:'mac-browser',status:'connected'})]},
@@ -65,12 +72,15 @@ it('opens the browser of an account on an SSH exit through that exit only, on th
   await call('browser.open',{accountId});
   expect((await behavior.runCli(['browser','open',accountId])).exitCode).toBe(0);
   expect(local).toHaveBeenCalledTimes(2);
-  for(const [options] of local.mock.calls)expect(options).toMatchObject({proxyUrl:endpoint+'/',routedAccountIds:[accountId]});
+  const beside=local.mock.calls[0]![0].exit!;
+  for(const [options] of local.mock.calls){expect(options).toMatchObject({exit:{timezone:'Europe/Helsinki'},routedAccountIds:[accountId]});expect(options).not.toHaveProperty('proxyUrl');}
+  expect(asked.splice(0).sort()).toEqual(['claude.ai','geo.example']); // The second click asks nothing again.
+  expect(await visit(beside.socketPath)).toBe('HTTP/1.1 200');expect(asked.splice(0)).toEqual(['claude.ai']);
 
   await call('config.set',{browserHostId:'mac-browser'});
   await call('browser.open',{accountId});
   await call('browser.open',{accountId});
-  expect(asked.sort()).toEqual(['claude.ai','geo.example']); // The second click asks nothing again.
+  expect(asked.sort()).toEqual(['claude.ai','geo.example']);
   expect(opened).toHaveLength(2);expect(opened[1]).toEqual(opened[0]);
   expect(opened[0]).toMatchObject({timezone:'Europe/Helsinki',exitKey:expect.stringMatching(/^[a-f0-9]{24}$/)});
   expect(JSON.stringify(opened)).not.toContain('127.0.0.1');
@@ -79,6 +89,8 @@ it('opens the browser of an account on an SSH exit through that exit only, on th
   admit=false;
   await call('egress.configure',{...profile,endpoint,version:2});
   await call('egress.bind',{accountId,ref:{id:profile.id,version:2}});
+  const before=asked.length;
+  expect(await visit(beside.socketPath)).toBe('');expect(asked).toHaveLength(before);
   await expect(call('browser.open',{accountId})).rejects.toThrow('Полностью закройте его');
   stopBrowser();
   await vi.waitFor(async()=>{await expect(call('browser.open',{accountId})).rejects.toThrow('без которых вход не работает: claude.ai.');},{timeout:10_000,interval:100});

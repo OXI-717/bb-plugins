@@ -1,4 +1,4 @@
-/** The Mac side of an SSH exit: a private Unix socket that only the account browser's supervisor uses. */
+/** The browser side of an SSH exit: a private Unix socket that only the account browser's supervisor uses. */
 import net from 'node:net';
 import {lstat,mkdir,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -17,6 +17,7 @@ export interface ExitHostTimes {
 }
 const TIMES:ExitHostTimes={browserMs:90_000,returnMs:3_000,serverMs:45_000};
 
+interface Tunnel {key:string;tunnelId:string}
 interface Exit {
   tunnelId:string;server:net.Server;socketPath:string;streams:ExitStreams;
   holds:Set<net.Socket>;browser?:NodeJS.Timeout;peer?:NodeJS.Timeout;
@@ -44,7 +45,15 @@ export class BrowserExitHost {
   private readonly finished=new Set<string>();
   private tail:Promise<unknown>=Promise.resolve();
   private nextStream=0;
-  constructor(private readonly times=TIMES,private readonly root=tmpdir()){}
+  constructor(private readonly times=TIMES,private readonly root=tmpdir(),private readonly prefix='bb-pool-exit-'){}
+
+  /** Answers for `browserExitMethods`. */
+  readonly handlers={
+    browserExitStart:async({key,tunnelId}:Tunnel)=>{await this.start(key,tunnelId);return {started:true as const};},
+    browserExitPull:async({key,tunnelId}:Tunnel,{signal}:{signal?:AbortSignal})=>this.pull(key,tunnelId,signal),
+    browserExitPush:async({key,tunnelId,frames}:Tunnel&{frames:ExitFrame[]})=>this.push(key,tunnelId,frames),
+    browserExitStop:async({key,tunnelId}:Tunnel)=>this.stop(key,tunnelId),
+  };
 
   /** Where the browser's supervisor connects, while the tunnel is up. */
   socketPath(key:string):string|undefined{return this.exits.get(key)?.socketPath;}
@@ -58,7 +67,7 @@ export class BrowserExitHost {
         if(!current.holds.size)this.expectBrowser(key,current,this.times.browserMs);
         return;
       }
-      const directory=path.join(this.root,`bb-pool-exit-${key}`),socketPath=path.join(directory,'s');
+      const directory=path.join(this.root,this.prefix+key),socketPath=path.join(directory,'s');
       if(Buffer.byteLength(socketPath)>103)throw Error('The temporary directory path is too long for a browser exit.');
       await mkdir(directory,{recursive:true,mode:0o700});
       const info=await lstat(directory);

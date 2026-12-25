@@ -9,7 +9,7 @@ import {providerSchema} from './contracts.js';
 import {BrowserLaunchError,closedSignInHosts,extractBrowserLaunchErrorCode,ianaTimezone,openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo,type OpenAccountBrowserResult} from './browser-profiles.js';
 import {readVpnEvidence} from './vpn-policy.js';
 import {browserExitMethods,exitKeySchema} from './browser-exit-wire.js';
-import type {BrowserExitTunnels} from './browser-exit-tunnels.js';
+import {POOL_SERVER,type BrowserExitTunnels} from './browser-exit-tunnels.js';
 import {EgressUnavailable,type BrowserExit} from './account-egress.js';
 
 const accountSchema=z.object({id:z.string().uuid(),provider:providerSchema,label:z.string().min(1).max(512),email:z.string().email().max(512).nullable()}).strict();
@@ -35,19 +35,18 @@ export const browserHostContract=defineRpcContract({
  ...browserExitMethods,
 });
 type OpenInput=z.infer<typeof openInput>;
+export type BrowserRoute=Pick<OpenInput,'proxyUrl'|'exitKey'|'timezone'>;
 export interface BrowserRouterOptions {
  getHostId:()=>string|null;
  routedAccountIds?:()=>string[];
  exitForAccount?:(id:string)=>Promise<BrowserExit|undefined>;
- /** The machine this server runs on, which reaches an SSH exit by itself. */
- serverHostId?:()=>Promise<string|null>;
  /** Checks an exit that only the server can reach and returns its timezone. */
  exitTimezone?:(account:BrowserAccount,exit:BrowserExit)=>Promise<string>;
  tunnels?:Pick<BrowserExitTunnels,'ensure'|'release'>;
  listHosts:()=>Promise<readonly {id:string,status:string}[]>;
  accounts:()=>Promise<readonly BrowserAccount[]>;
  callHost:(method:'open'|'list',input:OpenInput|z.infer<typeof listInput>,hostId:string)=>Promise<unknown>;
- localOpen:(query:string,url:string|undefined,exit:BrowserExit|undefined)=>Promise<OpenAccountBrowserResult>;
+ localOpen:(query:string,url:string|undefined,route:BrowserRoute)=>Promise<OpenAccountBrowserResult>;
  localList:()=>Promise<BrowserProfileInfo[]>;
 }
 const NOT_OPENED='Браузер не открыт: другим маршрутом он не запускается.';
@@ -142,29 +141,27 @@ export function createBrowserRouter(options:BrowserRouterOptions){
    const explained=(error:unknown,serverExit:boolean)=>{const message=exitFailureMessage(error,serverExit);return message===null?error:Error(message);};
    const exit=await options.exitForAccount?.(account.id).catch(error=>{throw explained(error,false);});
    const viaServer=exit?.serverKey!==undefined;
-   if(id===null){
-    try{return {opened:true,local:await options.localOpen(account.id,url,exit)};}
-    catch(error){throw explained(error,viaServer);}
-   }
-   await target(id);
+   if(id!==null)await target(id);
    const routedAccountIds=options.routedAccountIds?.();
-   const open=async(route:Partial<OpenInput>)=>browserHostContract.open.output.parse(await options.callHost('open',
-    openInput.parse({accounts,...(routedAccountIds?{routedAccountIds}:{}),accountId:account.id,...(url===undefined?{}:{url}),...route}),id));
-   const failed=(error:unknown)=>Error(exitFailureMessage(error,viaServer)??remoteOpenFailureMessage(error,{routed:Boolean(exit),signIn:false}));
-   // The machine of the pool itself uses the exit's own loopback address.
-   if(exit?.serverKey===undefined||await options.serverHostId?.().catch(()=>null)===id){
+   const open=async(route:BrowserRoute)=>id===null?{opened:true as const,local:await options.localOpen(account.id,url,route)}
+    :browserHostContract.open.output.parse(await options.callHost('open',
+     openInput.parse({accounts,...(routedAccountIds?{routedAccountIds}:{}),accountId:account.id,...(url===undefined?{}:{url}),...route}),id));
+   const failed=(error:unknown)=>id===null?explained(error,viaServer)
+    :Error(exitFailureMessage(error,viaServer)??remoteOpenFailureMessage(error,{routed:Boolean(exit),signIn:false}));
+   if(exit?.serverKey===undefined){
     try{return await open(exit?{proxyUrl:exit.proxyUrl,...(exit.timezone?{timezone:exit.timezone}:{})}:{});}
     catch(error){throw failed(error);}
    }
-   const {tunnels,exitTimezone}=options,key=exit.serverKey;
+   // The browser never gets the address itself, also beside the server: the tunnel checks the assignment for every connection.
+   const {tunnels,exitTimezone}=options,key=exit.serverKey,hostId=id??POOL_SERVER;
    if(!tunnels||!exitTimezone)throw failed(new BrowserLaunchError('exit_tunnel_unavailable','No tunnel to the exit.'));
    let created=false;
    try{
-    const tunnel=await tunnels.ensure({accountId:account.id,hostId:id,key,timezone:()=>exitTimezone(account,exit)});
+    const tunnel=await tunnels.ensure({accountId:account.id,hostId,key,timezone:()=>exitTimezone(account,exit)});
     created=tunnel.created;
     return await open({exitKey:key,timezone:tunnel.timezone});
    }catch(error){
-    if(created)await tunnels.release(account.id,id);
+    if(created)await tunnels.release(account.id,hostId);
     throw failed(error);
    }
   },

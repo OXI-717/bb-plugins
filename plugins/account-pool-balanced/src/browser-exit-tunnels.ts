@@ -1,4 +1,4 @@
-/** The server side of an SSH exit used by an account browser on another machine. */
+/** The server side of an SSH exit used by an account browser. */
 import {randomUUID} from 'node:crypto';
 import net from 'node:net';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -16,6 +16,8 @@ const RETRY_MS=[500,1_000,2_000,5_000,10_000,15_000,30_000,30_000,30_000,30_000,
 /** A tunnel that breaks sooner than this counts as another failed attempt. */
 const STABLE_MS=30_000;
 const MAX_TUNNELS=32;
+/** In place of a machine: the browser runs beside the pool server, and so does its end of the tunnel. */
+export const POOL_SERVER='pool-server';
 
 const savedSchema=z.array(z.object({
   accountId:z.uuid(),hostId:z.string().min(1).max(160),key:exitKeySchema,

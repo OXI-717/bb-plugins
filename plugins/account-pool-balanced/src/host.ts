@@ -19,8 +19,5 @@ export default experimental_defineHostEntry({contract:browserHostContract,handle
  grokHome:async(_input,context)=>({path:await ensureGrokAcpHome(context.experimental_paths.dataDir)}),
  open:async(input,context)=>{context.signal.throwIfAborted();return browser.open(input,context.signal);},
  list:async(input,context)=>{context.signal.throwIfAborted();return browser.list(input);},
- browserExitStart:async({key,tunnelId})=>{await exits.start(key,tunnelId);return {started:true as const};},
- browserExitPull:async({key,tunnelId},context)=>exits.pull(key,tunnelId,context.signal),
- browserExitPush:async({key,tunnelId,frames})=>exits.push(key,tunnelId,frames),
- browserExitStop:async({key,tunnelId})=>exits.stop(key,tunnelId),
+ ...exits.handlers,
 },dispose:()=>exits.dispose()});

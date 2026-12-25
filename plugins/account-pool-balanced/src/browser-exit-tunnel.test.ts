@@ -238,7 +238,7 @@ function router(more:Partial<Parameters<typeof createBrowserRouter>[0]>={}){
   const ensure=vi.fn(async(input:{timezone:()=>Promise<string>})=>({created:true,timezone:await input.timezone()}));
   const exitTimezone=vi.fn(async()=>'Europe/Amsterdam');
   const value=createBrowserRouter({getHostId:()=>'mac',listHosts:async()=>[{id:'mac',status:'connected'},{id:'server',status:'connected'}],
-    accounts:async()=>[account],routedAccountIds:()=>[account.id],exitForAccount:async()=>sshExit,serverHostId:async()=>'server',
+    accounts:async()=>[account],routedAccountIds:()=>[account.id],exitForAccount:async()=>sshExit,
     exitTimezone,tunnels:{ensure,release},callHost,localOpen,localList:async()=>[],...more});
   return {value,callHost,localOpen,ensure,release,exitTimezone};
 }
@@ -249,11 +249,14 @@ it('sends another machine the tunnel instead of the server address',async()=>{
   expect(f.callHost.mock.calls).toEqual([['open',{accounts:[account],routedAccountIds:[account.id],accountId:account.id,exitKey:key,timezone:'Europe/Amsterdam'},'mac']]);
   expect(JSON.stringify(f.callHost.mock.calls)).not.toContain('19081');expect(f.localOpen).not.toHaveBeenCalled();
 });
-it('uses the loopback exit directly on the machine of the pool, in both ways to select it',async()=>{
+it('uses the tunnel on the machine of the pool too, in both ways to select it',async()=>{
   const here=router({getHostId:()=>'server'});await here.value.open(account.id);
-  expect(here.callHost.mock.calls[0]?.[1]).toMatchObject({proxyUrl:sshExit.proxyUrl});expect(here.ensure).not.toHaveBeenCalled();
+  expect(here.callHost.mock.calls[0]?.[1]).toMatchObject({exitKey:key});expect(here.callHost.mock.calls[0]?.[1]).not.toHaveProperty('proxyUrl');
   const local=router({getHostId:()=>null});await local.value.open(account.id);
-  expect(local.localOpen).toHaveBeenCalledWith(account.id,undefined,sshExit);expect(local.callHost).not.toHaveBeenCalled();
+  expect(local.localOpen).toHaveBeenCalledWith(account.id,undefined,{exitKey:key,timezone:'Europe/Amsterdam'});expect(local.callHost).not.toHaveBeenCalled();
+  const failing=router({getHostId:()=>null,localOpen:async()=>{throw new BrowserLaunchError('browser_exited','x');}});
+  await expect(failing.value.open(account.id)).rejects.toMatchObject({code:'browser_exited'});
+  expect(failing.release).toHaveBeenCalledWith(account.id,'pool-server');
 });
 it('passes the timezone of an HTTP exit to the other machine without a tunnel',async()=>{
   const f=router({exitForAccount:async()=>({proxyUrl:'http://proxy.example:1/',timezone:'Europe/Madrid'})});await f.value.open(account.id);
