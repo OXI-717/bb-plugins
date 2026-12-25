@@ -8,7 +8,7 @@ export const MEMORY_REFRESH_MS = 5 * 60_000;
 export const MEMORY_LIMIT_MS = 6 * 60 * 60_000;
 /**
  * How long a request waits for a refresh of an answer that is no longer fresh, counted from its
- * arrival. A connected BB gives up after four seconds and the subscription read after three and a half.
+ * arrival. A connected BB gives up after four seconds and the subscription read after 4.2.
  */
 export const MEMORY_WAIT_MS = 2_000;
 /** After a failed refresh the account rests: its requests use what is remembered without waiting. */

@@ -276,8 +276,57 @@ it('keeps exhausted home by default and returns its reset reason',async()=>{
  const f=await fixture();await f.seedAssigned();f.settings.pinnedFailover=false;
  f.quotas.put({...f.quotas.get(f.a.id),fiveHourUtilization:1,fiveHourResetAt:2000000000000});
  const r=await f.request();expect(r.status).toBe(403);
- expect(r.headers.get('x-bb-pool-error')).not.toBe('POOL_EGRESS_UNAVAILABLE');
- expect(await r.text()).toContain(new Date(2000000000000).toISOString());expect(f.sends).toEqual([]);
+ expect(r.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_EXHAUSTED');
+ const text = await r.text();
+ expect(text).toContain(new Date(2000000000000).toISOString());
+ expect(text).toContain('Закреплённый за этим разговором аккаунт');
+ expect(text).toContain('The account pinned to this conversation');
+ expect(text).toContain('pinnedFailover=false');
+ expect(text).toContain('Other permitted accounts are available');
+ expect(text).toContain('«Пул»');
+ expect(text).not.toContain('Provider quota exhausted');
+ expect(f.sends).toEqual([]);
+});
+
+it.each(['quota', 'project', 'purpose', 'model', 'manual'] as const)('avoids misleading exit advice for %s', async reason => {
+  const f = await fixture();
+  await f.seedAssigned();
+  f.settings.pinnedFailover = false;
+  weekly(f, 1);
+  if (reason === 'quota') f.quotas.put({ ...f.quotas.get(f.b.id), sevenDayUtilization: 1, sevenDayResetAt: 2000000000000 });
+  if (reason === 'project') await f.accounts.setProjects(f.b.id, { onlySelected: true, rules: [{ projectId: 'other', role: 'inherit' }] });
+  if (reason === 'purpose') await f.accounts.setAutopilotAllowed(f.b.id, false, true);
+  if (reason === 'model') await f.accounts.setModelRules(f.b.id, [{ pattern: 'claude-sonnet-fixture', mode: 'deny' }]);
+  if (reason === 'manual') await f.manual.set(f.sessionKey, f.a.id);
+  const response = await f.request('original', 'claude-sonnet-fixture', reason === 'purpose');
+  expect(response.status).toBe(403);
+  const text = await response.text();
+  expect(text).not.toMatch(/pinnedFailover|Other permitted accounts/);
+  if (reason !== 'manual') expect(text).toContain('Provider quota exhausted');
+});
+
+it('explains a missing saved home before selection without changing the error code', async () => {
+  const f = await fixture();
+  await f.seedAssigned();
+  f.settings.pinnedFailover = false;
+  await f.accounts.remove(f.a.id);
+  const response = await f.request();
+  expect(response.headers.get('x-bb-pool-error')).toBe('POOL_NO_ACCOUNTS');
+  expect(await response.text()).toContain('pinnedFailover=false');
+});
+
+it('keeps threshold details for a pinned conversation without a BB thread', async () => {
+  const f = await fixture('codex', false);
+  await f.seedAssigned();
+  f.settings.pinnedFailover = false;
+  f.settings.switchThreshold = 0.9;
+  weekly(f);
+  const response = await f.request();
+  expect(response.headers.get('x-bb-pool-error')).toBe('POOL_QUOTA_THRESHOLD');
+  const text = await response.text();
+  expect(text).toContain('threshold 90%');
+  expect(text).toContain('pinnedFailover=false');
+  expect(text).not.toMatch(/«Пул»|thread header/);
 });
 it.each([true,false])('applies manual account immediately with own route assigned=%s and returns home',async assigned=>{
  const f=await fixture();await f.seedAssigned();f.settings.pinnedFailover=false;

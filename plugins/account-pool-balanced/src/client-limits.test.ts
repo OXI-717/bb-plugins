@@ -220,6 +220,22 @@ it("moves a conversation to an account that has enough left", async () => {
   expect(f.served).toHaveLength(3);
 });
 
+it("does not advertise a pinned alternative protected by the client's reserve", async () => {
+  const f = await poolFixture();
+  const token = await f.client("team", f.first, f.second);
+  await f.limit({ minAccountRemainingWeeklyPercent: 30 });
+  f.pin(f.first, false);
+  f.quota(f.first, 100, 10);
+  f.quota(f.second, 0, 75);
+  const denied = await f.send(token);
+  expect(denied.code).toBe("POOL_QUOTA_EXHAUSTED");
+  expect(denied.text).toContain("Provider quota exhausted");
+  expect(denied.text).not.toContain("pinnedFailover");
+  f.quota(f.second, 0, 10);
+  expect((await f.send(token)).text).toContain("pinnedFailover=false");
+  expect(f.served).toEqual([]);
+});
+
 it("moves a pinned conversation only to an account behind the same exit", async () => {
   const f = await poolFixture();
   const token = await f.client("team", f.first, f.second);
