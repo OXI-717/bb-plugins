@@ -1222,7 +1222,7 @@ describe("Account Pool plugin", () => {
           "x-cursor-streaming": "true",
           "accept-encoding": "gzip",
           "content-encoding": "gzip",
-          "x-unrelated-header": "dropped",
+          "x-unrelated-header": "kept",
           "x-bb-cursor-rpc-path": rpcPath,
         },
         body,
@@ -1244,7 +1244,7 @@ describe("Account Pool plugin", () => {
     expect(requests[0]?.headers.has("accept-encoding")).toBe(false);
     // The body travels untouched, so its own encoding header has to travel with it.
     expect(requests[0]?.headers.get("content-encoding")).toBe("gzip");
-    expect(requests[0]?.headers.has("x-unrelated-header")).toBe(false);
+    expect(requests[0]?.headers.get("x-unrelated-header")).toBe("kept");
     expect(requests[0]?.headers.has("x-bb-cursor-rpc-path")).toBe(false);
     expect(await requests[0]?.text()).toBe(body);
   });
@@ -1996,7 +1996,7 @@ describe("Account Pool plugin", () => {
           "content-type": "application/json",
           authorization: `Bearer ${fixture.key}`,
           "x-opencode-session": "session-one",
-          "x-unrelated-header": "dropped",
+          "x-unrelated-header": "kept",
         },
         body,
       },
@@ -2011,7 +2011,7 @@ describe("Account Pool plugin", () => {
     expect(requests[0]?.headers.get("authorization")).toBe(
       "Bearer sk-go-subscription",
     );
-    expect(requests[0]?.headers.has("x-unrelated-header")).toBe(false);
+    expect(requests[0]?.headers.get("x-unrelated-header")).toBe("kept");
   });
 
   describe("opencode-go provider-specific wire path normalization", () => {
@@ -2173,7 +2173,7 @@ describe("Account Pool plugin", () => {
             "content-type": "application/json",
             authorization: `Bearer ${fixture.key}`,
             "x-opencode-session": "session-one",
-            "x-unrelated-header": "dropped",
+            "x-unrelated-header": "kept",
           },
           body: CHAT_BODY,
         },
@@ -2188,7 +2188,7 @@ describe("Account Pool plugin", () => {
         "Bearer sk-go-subscription",
       );
       expect(requests[0]?.headers.get("content-type")).toBe("application/json");
-      expect(requests[0]?.headers.has("x-unrelated-header")).toBe(false);
+      expect(requests[0]?.headers.get("x-unrelated-header")).toBe("kept");
     });
 
     it("I6: genuine Responses body keeps the native /responses wire upstream", async () => {

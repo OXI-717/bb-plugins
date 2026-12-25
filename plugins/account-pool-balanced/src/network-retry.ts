@@ -38,7 +38,9 @@ async function normalizedCursorFailure(bb:BbPluginApi,failure:PluginTurnFailedEv
 }
 export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:string,providerId:string)=>Promise<boolean>,now=Date.now,random=Math.random,
   /** The external pool that serves Codex on this BB right now, if any. */
-  remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}, options?: {dispatch?: boolean}): Promise<boolean>; refusal(): string} | null = () => null) {
+  remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}, options?: {dispatch?: boolean}): Promise<boolean>; refusal(): string} | null = () => null,
+  /** BB takes one dispatch hook per plugin. False while a chat is still being unloaded from its old account. */
+  released: (threadId: string) => Promise<boolean> = async () => true) {
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -79,6 +81,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   // before a late row appears, after event/startup cancellation already ran.
   const dispatchReads=new Map<string,Promise<{requestId:string|null;eligible:boolean}>>();
    bb.experimental_hooks.on('message.dispatch',async context=>{
+     if (context.attempt === 'start-turn' && !await released(context.thread.id))
+       return { action: 'wait', reason: 'Чат переходит на другой аккаунт', sendAt: now() + 5_000 };
      const external = context.requestedExecution.providerId === 'codex' ? remoteCodex() : null;
      if (external) {
        // A thread may have no machine yet. An empty ID never matches a pinned machine.

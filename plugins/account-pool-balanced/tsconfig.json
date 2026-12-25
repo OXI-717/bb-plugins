@@ -25,6 +25,7 @@
     "app.tsx",
     "app.test.tsx",
     "thread-header.test.tsx",
+    "kept-data.test.tsx",
     "preview/settings-smoke.tsx",
     "management-ui.test.tsx",
     "native-owner-ui.test.tsx"

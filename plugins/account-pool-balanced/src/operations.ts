@@ -453,9 +453,11 @@ export class PoolOperations {
   }
 
   observations() { return this.hub.observations(); }
+  codexClientDay(hostId: string) { return this.hub.codexClientDay(hostId); }
   async trafficHistory(offset = 0, limit = 100) {
     const history = this.hub.trafficHistory(offset,limit);
     if ('unavailable' in history) return history;
+    const codexUsage = await this.hub.codexUsage(offset,limit);
     // Resolve current machine labels only on authorized local inspection, never persist labels in telemetry.
     const clientHashes = new Set(history.rows.map(r => r.clientHash));
     let hosts: PoolHost[] = [], identitiesAvailable = true;
@@ -468,7 +470,7 @@ export class PoolOperations {
       clientHashes.delete(clientHash);
       return [{clientHash,hostId:h.id,hostName:h.name.length<=256?h.name:null}];
     });
-    return {...history,identitiesAvailable,clients};
+    return {...history,identitiesAvailable,clients,codexUsage};
   }
 
   async status(): Promise<PoolStatus> {

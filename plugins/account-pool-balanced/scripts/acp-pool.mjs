@@ -46,6 +46,14 @@ const port = Number(origin.split(':').at(-1));
 if (port > 65535) refuse();
 
 const localKey = randomBytes(32).toString('base64url');
+// Only what belongs to one connection, or to the key of this launcher, stops here. Everything else
+// goes on as it came: Pooler applies the list that all providers share (src/forward-headers.ts).
+const CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'content-length'];
+const passing = (headers, dropped) => {
+  const named = String(headers.connection ?? '').toLowerCase().split(',').map(name => name.trim());
+  const stopped = new Set([...CONNECTION, ...named, ...dropped]);
+  return Object.entries(headers).filter(([name, value]) => !stopped.has(name) && !name.startsWith('x-bb-') && !String(value).includes(localKey));
+};
 const paths = new Set(suffixes.map(suffix => '/v1/' + suffix));
 const server = createServer(async (req, res) => {
   const fail = status => {
@@ -62,12 +70,8 @@ const server = createServer(async (req, res) => {
   const [pathname] = req.url.split('?', 1);
   if (!paths.has(pathname) || !['GET', 'POST'].includes(req.method)) return fail(404);
   if (req.url.includes(localKey) || req.url.includes(token)) return fail(400);
-  const headers = { 'x-bb-account-pool-token': token };
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (/^(?:accept|content-type|content-encoding|user-agent|anthropic-.+|x-stainless-.+|x-opencode-.+|x-grok-.+)$/u.test(name)) {
-      headers[name] = value;
-    }
-  }
+  const headers = Object.fromEntries(passing(req.headers, ['host', 'expect', 'authorization', 'x-api-key', 'cookie']));
+  headers['x-bb-account-pool-token'] = token;
   // Pin both authority and mount. Never follow redirects, forward the
   // caller's Host or use a process-wide proxy for the loopback connection.
   let upstream;
@@ -82,7 +86,9 @@ const server = createServer(async (req, res) => {
       incoming.destroy();
       return fail(502);
     }
-    for (const name of ['content-type', 'content-encoding', 'retry-after', 'x-bb-pool-error', 'x-bb-pool-request-id']) {
+    // The bytes go on as they are, so their coding does too. Marks of Pooler are for this machine.
+    for (const [name, value] of passing(incoming.headers, ['set-cookie'])) res.setHeader(name, value);
+    for (const name of ['x-bb-pool-error', 'x-bb-pool-request-id']) {
       if (incoming.headers[name]) res.setHeader(name, incoming.headers[name]);
     }
     res.writeHead(incoming.statusCode);

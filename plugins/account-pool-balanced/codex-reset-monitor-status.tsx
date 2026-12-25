@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { accountPoolRpcContract } from "./src/rpc.js";
+import { StaleNote, useKeptData } from "./kept-data";
 import { codexResetSource, type CodexResetStatus } from "./src/codex-reset-wire.js";
 
 const label = "Публичные сбросы Codex";
@@ -13,30 +13,7 @@ function ResetTime({ value }: { value: string }) {
 
 export function CodexResetMonitorStatus() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
-  const [status, setStatus] = useState<CodexResetStatus | null>(null);
-  useEffect(() => {
-    let active = true;
-    let pending = false;
-    const read = async () => {
-      if (pending) {
-        setStatus(null);
-        return;
-      }
-      pending = true;
-      try {
-        const next = await rpc.call("codexResets.status", null);
-        if (active) setStatus(next);
-      } catch {
-        if (active) setStatus(null);
-      } finally {
-        pending = false;
-      }
-    };
-    void read();
-    const timer = window.setInterval(() => void read(), 15_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [rpc]);
-
+  const { data: status, staleSince } = useKeptData<CodexResetStatus>(() => rpc.call("codexResets.status", null));
   const fresh = status?.state === "fresh" ? status.data : null;
   return (
     <div role="group" aria-label={label} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border py-2 text-xs leading-snug text-muted-foreground">
@@ -47,6 +24,7 @@ export function CodexResetMonitorStatus() {
         {!fresh.latestReset && !fresh.scheduledReset && <span>Нет подтверждений или анонсов</span>}
       </> : <span>{status?.state === "disabled" ? "Монитор выключен" : status?.state === "stale" ? "Данные устарели" : "Статус неизвестен"}</span>}
       <span>Источник: {codexResetSource}</span>
+      <StaleNote since={staleSince} />
     </div>
   );
 }
