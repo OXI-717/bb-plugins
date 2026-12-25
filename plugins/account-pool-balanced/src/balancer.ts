@@ -17,13 +17,13 @@ export interface WorkWeek {
 
 export const CALENDAR_WEEK: WorkWeek = { restDays: [], offsetMinutes: 0 };
 
-interface QuotaWindow {
+export interface QuotaWindow {
   utilization: number;
   resetAt: number | null;
   lengthMs: number;
 }
 
-interface ProgressiveCap {
+export interface ProgressiveCap {
   early: number;
   late: number;
 }
@@ -191,6 +191,25 @@ function allowedUtilization(
   const share = weekly === null ? null : remainingShare(weekly, now, week);
   if (share === null) return cap.early;
   return cap.late - (cap.late - cap.early) * share;
+}
+
+/** The share a progressive cap allows in one window at this moment. It only grows until the reset. */
+export function windowAllowance(cap: ProgressiveCap, window: QuotaWindow, now: number, week: WorkWeek = CALENDAR_WEEK): number {
+  return allowedUtilization(cap, window, now, week);
+}
+
+/** When a window that has reached its cap falls below it again: as the cap grows, at the latest at the reset. */
+export function windowOpensAt(cap: ProgressiveCap, window: QuotaWindow & { resetAt: number }, now: number, week: WorkWeek = CALENDAR_WEEK): number {
+  const below = (at: number) => window.utilization < allowedUtilization(cap, window, at, week);
+  let closed = now;
+  let open = window.resetAt;
+  if (!below(open - 1)) return open;
+  while (open - closed > 1_000) {
+    const middle = Math.round((closed + open) / 2);
+    if (below(middle)) open = middle;
+    else closed = middle;
+  }
+  return open;
 }
 
 function effectiveCap(account: PoolMembership): ProgressiveCap | null {
