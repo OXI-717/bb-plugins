@@ -9,6 +9,11 @@
 - An issued key no longer sees the organization of the account. It still gets the quota headers, so Claude Code keeps warning about a limit.
 - **After the update copy `acp-pool.mjs` and `devin-pool.mjs` again** where they are installed as separate files. An old copy keeps losing headers.
 
+Also fixed:
+
+- **A moved Antigravity chat starts on its new account with the next message.** Before, a chat that its old account had refused was still refused after the move, message after message, until it was stopped in BB by hand. Pooler now unloads the chat once itself: at once when it is idle, after the answer when one is running.
+- **A short connection failure no longer clears the accounts on the settings page.** The page and the account in the thread header keep what they show and try again. After about a minute a quiet line tells how old the data is. An error is shown only when nothing was loaded yet or when the server refused the request.
+
 ## 0.4.171
 
 Two things behave differently after the update:
