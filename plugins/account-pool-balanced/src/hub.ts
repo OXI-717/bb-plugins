@@ -1640,7 +1640,11 @@ export class AccountPoolHub {
           // Without a permission a failure must not change the account either.
           if (entryCheck) await abortable(entryCheck, signal);
           if (error instanceof EgressUnavailable || error instanceof VpnRequiredError || error instanceof ClientPolicyDenied || error instanceof AdmissionUnavailable) throw error;
-          if(route.assigned || replayTarget !== null)throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
+          if(route.assigned || replayTarget !== null){
+            // The caller left, or the pool is stopping, while the credential was read. The credential did not fail.
+            signal.throwIfAborted();
+            throw new EgressUnavailable('credential_failed', { phase: 'credential', cause: error });
+          }
           if (pacing !== null) {
             this.releasePacing(selected.account.id, pacing);
             pacing = null;
