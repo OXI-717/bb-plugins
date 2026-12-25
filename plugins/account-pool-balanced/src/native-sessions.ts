@@ -157,6 +157,9 @@ const LIVE_KEPT_REASONS:ReadonlySet<NativeKeptReason>=new Set(['controller-alive
 // so the lease record alone understates it. Its own key: an earlier release ignores it.
 const CLOSING_KEY='native-agy-closing-v1';
 const closingSchema=z.object({deadlines:z.record(z.uuid(),z.number()).refine(value=>Object.keys(value).length<=MAX_LEASES)}).strict();
+// Leases that were promised the long term. Heartbeats are not stored, so after a crash only this list tells.
+const LONG_TERMS_KEY='native-agy-long-terms-v1';
+const longTermsSchema=z.object({leases:z.array(z.string()).max(1000)});
 // The caps have a key of their own: a release before them refuses unknown fields in the records above.
 const CAPS_KEY='native-agy-caps-v1';
 const capsSchema=z.object({caps:z.record(id,nativeAccountCapSchema.unwrap()).refine(value=>Object.keys(value).length<=32)}).strict();
@@ -286,6 +289,7 @@ export class NativeSessions {
   /** Accounts chosen for threads whose launcher has not asked yet: two starts must not share the last slot. */
   private plans=new Map<string,{threadId:string;executorId:string;accountId:string;until:number}>();
   private refusals=new Map<string,NonNullable<NativeThreadAccount['refused']>&{accountId:string}>();
+  private longTerms=new Set<string>();
   /** Leases whose launcher can stop on `stopIfIdle`, as of its last poll. */
   private stoppable=new Set<string>();
   /** Idle leases chosen to make room. `asked`: the launcher has been told. */
@@ -337,6 +341,8 @@ export class NativeSessions {
     this.startedAt=this.now();
     // A plugin restart does not establish termination of remote children, nor that they still run.
     const closing=closingSchema.safeParse(await this.storage.get(CLOSING_KEY));
+    const longTerms=longTermsSchema.safeParse(await this.storage.get(LONG_TERMS_KEY));
+    if(longTerms.success)this.longTerms=new Set(longTerms.data.leases);
     for(const lease of this.state.leases){
       if(lease.state!=='active')continue;
       this.uncertain(lease);
@@ -345,7 +351,8 @@ export class NativeSessions {
       const deadline=closing.success?closing.data.deadlines[lease.id]:undefined;
       // A later deadline in the record means a renewal after that stop. Without a word from
       // the previous process (a crash or an earlier release) the owner gets one full term.
-      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:Math.max(lease.deadline,this.startedAt+NATIVE_LEASE_MS);
+      lease.deadline=deadline!==undefined&&deadline>=lease.deadline?deadline:
+        this.startedAt+(this.longTerms.has(lease.id)?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS);
       this.interrupted.add(lease.id);
     }
     this.sweep();
@@ -1744,7 +1751,7 @@ export class NativeSessions {
     }
     // A repeated acquire after a restart learns its lease as queued: only a poll makes it active.
     const state=lease.state==='active'?'active' as const:'queued' as const;
-    const ttlMs=lease.kind==='task'&&budget?.renews&&budget.longLease&&budget.direct?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS;
+    const ttlMs=lease.kind==='task'&&budget?.renews&&budget.longLease&&budget.direct&&await this.promiseLongTerm(lease.id)?NATIVE_LONG_LEASE_MS:NATIVE_LEASE_MS;
     // A reply with a shorter term can get lost. The slot is then held as long as the launcher may still run.
     if(lease.state!=='uncertain')lease.deadline=Math.max(lease.deadline,this.now()+ttlMs);
     // Bounded queue diagnostics for waiting callers only: classification and
@@ -1762,6 +1769,14 @@ export class NativeSessions {
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
         hostId:lease.executor.hostId,kind:lease.kind,caller:structuredClone(lease.caller),...structuredClone(lease.executor.execution)}}:{})};
   },input.action==='poll'&&!diagnostic?result=>result.state==='active':undefined,budget);}
+  /** Stored once per session, before the first reply with the long term. Without the record it gets the usual one. */
+  private async promiseLongTerm(leaseId:string){
+    if(this.longTerms.has(leaseId))return true;
+    const leases=[...this.longTerms].filter(id=>this.state.leases.some(lease=>lease.id===id)).concat(leaseId);
+    try{await this.storage.set(LONG_TERMS_KEY,{leases});}catch{return false;}
+    this.longTerms=new Set(leases);
+    return true;
+  }
   private noteResting({caller:{threadId},executor,taskProcess}:Lease,completed:boolean){
     if(threadId===undefined)return;
     this.resting.delete(threadId);

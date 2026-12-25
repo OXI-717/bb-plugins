@@ -108,6 +108,36 @@ describe('a session that runs while Pooler restarts',()=>{
     expect(await target.poll(chat,leaseId,true)).toEqual(refused);
   });
 
+  it('keeps a long term over a crash',async()=>{
+    const target=await pool();
+    const {leaseId}=await target.start(chat);
+    target.pass(5000);
+    expect((await target.poll(chat,leaseId,true)).body.ttlMs).toBe(NATIVE_LONG_LEASE_MS);
+    target.pass(5000);
+    await target.restart('crash');
+    target.pass(NATIVE_LONG_LEASE_MS-5001);
+    expect(await target.poll(chat,leaseId,true)).toMatchObject({status:200,body:{state:'active'}});
+    await target.restart('crash');
+    target.pass(NATIVE_LONG_LEASE_MS);
+    expect(await target.poll(chat,leaseId,true)).toEqual(refused);
+  });
+
+  it('writes the long term down once, and gives the usual one when it cannot',async()=>{
+    const target=await pool(2),other={...chat,threadId:'thread-two'};
+    const {leaseId}=await target.start(chat),second=await target.start(other);
+    target.kv.set.mockClear();
+    target.kv.set.mockRejectedValueOnce(new Error('disk full'));
+    expect(await target.poll(chat,leaseId,true)).toMatchObject({status:200,body:{state:'active',ttlMs:NATIVE_LEASE_MS}});
+    for(let i=0;i<3;i++)for(const [who,id] of [[chat,leaseId],[other,second.leaseId]] as const)
+      expect((await target.poll(who,id,true)).body.ttlMs).toBe(NATIVE_LONG_LEASE_MS);
+    expect(target.kv.set).toHaveBeenCalledTimes(3);
+    expect(target.data.get('native-agy-long-terms-v1')).toEqual({leases:[leaseId,second.leaseId]});
+    await target.post(chat,{action:'release',leaseId,stopped:true});
+    const third=await target.start(chat);
+    expect((await target.poll(chat,third.leaseId,true)).body.ttlMs).toBe(NATIVE_LONG_LEASE_MS);
+    expect(target.data.get('native-agy-long-terms-v1')).toEqual({leases:[second.leaseId,third.leaseId]});
+  });
+
   it('does not get a longer term from restarts',async()=>{
     const target=await pool();
     const {leaseId}=await target.start(chat);

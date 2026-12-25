@@ -245,7 +245,8 @@ Only the patience with a silent server is longer. A refusal of Guard, a revoked 
 a released slot and maintenance are answers, and the launcher stops on them at once.
 A reply with a shorter term can get lost, so Pooler keeps the slot until the longest
 term it has promised. If a machine disappears without a release, its slot is taken for
-up to 90 seconds instead of 30 before the usual recovery begins.
+up to 90 seconds instead of 30 before the usual recovery begins. Pooler stores once
+per session that it has promised the longer term, so a crash of Pooler does not shorten it.
 
 Only `networkDecisionV5` (VPN Guard 0.1.46) says that a late check was one of a direct
 machine. With an older Guard the first row applies and the second does not. The first
