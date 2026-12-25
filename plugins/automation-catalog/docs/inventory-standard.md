@@ -135,7 +135,8 @@ only, uses no model and changes nothing. One `binding` card covers one cause:
 
 Comments, docstrings, `@thread:` decision links, assertions, examples, directory
 labels outside `thread-storage` and defaults replaced by a configured variable are
-not bindings. Scripts called from the stored script are not followed. Pinned,
+not bindings. A default counts as replaced only in a real environment read
+(`os.environ`, `os.getenv`, `process.env`, `${VAR:-…}`), not in another mapping. Scripts called from the stored script are not followed. Pinned,
 `📌`-titled and explicitly kept threads are shown as protected. The permanent mark
 and the unarchive count of an archived thread are not readable here, so the removal
 date is the earliest one and applies only if the thread is not marked permanent.
@@ -143,7 +144,8 @@ date is the earliest one and applies only if the thread is not marked permanent.
 Reads happen at most once per `bindingIntervalMs` (default and minimum one hour),
 one CLI process at a time within a 75-second budget. Results are kept between
 cycles in `binding-cache.json` next to the configuration. A failed or malformed
-read is "not checked": earlier cards stay open and no new ones appear. Absence of a
+read is "not checked": earlier cards stay open, also when the ID has moved to another
+field, and no new ones appear. Absence of a
 thread needs a second confirming read. If the cache is lost, open cards are held
 until one complete read; a partial read is never recovery evidence. The cycle log records the status and the
 names of failed reads. Switching the option off withdraws the cards without a
