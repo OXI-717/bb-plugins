@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EgressControl } from "./account-egress-form";
+import { NativeExitForm } from "./native-exit-form";
 
 afterEach(cleanup);
 
@@ -81,4 +82,16 @@ it("offers no retired profile, but keeps the assigned one without asking for a r
   expect(view.queryByRole("button")).toBeNull();
   view.rerender(<EgressControl {...props} save={vi.fn()} state={{ ...retired, retired: undefined, bindings: { [accountId]: replacement } }} />);
   expect(view.getByRole("button", { name: "Применить актуальную конфигурацию" })).toBeTruthy();
+});
+
+it("names a prepared exit of a Google account as the other accounts do", async () => {
+  const prepared = { ...named, id: "prepared-egress", label: "Managed exit north-1" };
+  const access = {
+    profiles: async () => ({ ...state, profiles: [prepared, named], displayNames: { [named.id + ":1"]: "Team route" } }),
+    load: async () => ({ supported: true, ref: null, port: null, listening: false, lastConnectedAt: null }),
+    save: vi.fn(),
+  };
+  const view = render(<NativeExitForm accountId="subscription-one" busy={false} access={access} />);
+  await view.findByRole("option", { name: "Управляемый выход north-1" });
+  expect(view.getByRole("option", { name: "Team route" })).toBeTruthy();
 });

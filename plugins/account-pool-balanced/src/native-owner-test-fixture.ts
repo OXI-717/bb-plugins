@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
+import {createFakePluginHost,makeHostResponse,makeThreadResponse} from '@get-bb/plugin-sdk/testing';
 import {createAccountPoolPlugin} from './server.js';
+import {QUOTA_MIGRATIONS} from './store.js';
 
 /** The real plugin on the SDK's fake host, with synthetic identities only.
  * RPC calls enter through the registered handlers with the caller context the
@@ -14,12 +15,34 @@ export const EXECUTOR={id:'executor-one',accountId:'subscription-one',hostId:'ho
 export const SECOND_EXECUTOR={id:'executor-two',accountId:'subscription-two',hostId:'host-two',label:'Second Google',
   callerIds:['host-two'],projectIds:['project-one'],enabled:true,autopilotAllowed:false};
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown}={}){
+export interface FixtureThread {id:string;title:string|null;titleFallback?:string;projectId?:string;providerId?:string;
+  hostId?:string|null;createdAt?:number;updatedAt?:number;archivedAt?:number;visibility?:'visible'|'hidden'}
+/** BB's answers about threads as its server gives them: archived and hidden ones are
+ * outside the list, a deleted one is a 404. Null for the conductors: no role source. */
+export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>unknown):void},threads:FixtureThread[],conductors:string[]|null=null){
+  const whole=({hostId='host-one',...thread}:FixtureThread)=>({
+    ...makeThreadResponse({projectId:'project-one',providerId:'acp-agy',createdAt:Date.UTC(2026,0,1,12),...thread}),environmentHostId:hostId});
+  sdk.stub('threads.list',async(query:{archived?:boolean;includeHidden?:boolean}={})=>threads.map(whole).filter(thread=>
+    (query.archived!==false||thread.archivedAt===null)&&(query.includeHidden===true||thread.visibility==='visible')));
+  sdk.stub('threads.get',async({threadId}:{threadId:string})=>{
+    const found=threads.find(thread=>thread.id===threadId);
+    if(!found)throw Object.assign(new Error('Thread not found'),{status:404,code:'thread_not_found'});
+    const {environmentHostId,...thread}=whole(found);
+    return {...thread,environment:environmentHostId===null?null:{hostId:environmentHostId}};
+  });
+  sdk.stub('projects.list',async()=>[{id:'project-one',name:'Example project'},{id:'project-two',name:'Second project'}]);
+  sdk.stub('plugins.callRpc',async({pluginId,method,input,outputSchema}:{pluginId:string;method:string;input:unknown;outputSchema:{parse(value:unknown):unknown}})=>{
+    if(conductors===null||pluginId!=='oxi-thread-list'||method!=='listRoles'||JSON.stringify(input)!=='{"role":"conductor"}')throw Error('Plugin is not installed');
+    return outputSchema.parse({roles:Object.fromEntries(conductors.map(id=>[id,'conductor'])),threadIds:conductors});
+  });
+}
+
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown;exits?:unknown}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
   const host=createFakePluginHost({pluginId:'account-pool',dataDir,
-    sdk:{hosts:{list:async()=>machines,get:async({hostId})=>{
+    sdk:{system:{config:async()=>({primaryHostId:'host-one'})},projects:{list:async()=>[{id:'project-one',name:'Example project'}]},hosts:{list:async()=>machines,get:async({hostId})=>{
       const machine=machines.find(candidate=>candidate.id===hostId);
       if(!machine)throw Error('Host not enrolled');
       return machine;
@@ -34,19 +57,20 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
   }) as typeof host.bb.rpc.register;
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
+  if(stored.state!==undefined)await host.bb.storage.kv.set('native-agy-sessions-v1',stored.state as never);
+  if(stored.exits!==undefined)await host.bb.storage.kv.set('native-egress-v1',stored.exits as never);
+  if(stored.quota!==undefined){
+    const db=host.bb.storage.database();
+    host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
+    db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
+  }
   await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
-  const key=(await fs.readFile(path.join(dataDir,'plugins','account-pool','secrets','accounts','management','operator.env'),'utf8')).trim().split('=')[1]!;
-  /** A pool CLI command under an operator grant, as an administrator session runs it. */
-  const operator=async(argv:string[],scope:'read'|'manage'='manage')=>{
-    const grant=await registrations['management.unlock']!({key,scope,ttlSeconds:60}) as {token:string};
-    try{return await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({token:grant.token,argv})]);}
-    finally{await registrations['management.lock']!({token:grant.token});}
-  };
+  const runCli=host.harness.behavior.runCli;
   for(const executor of executors){
-    const configured=await operator(['native','configure',JSON.stringify(executor)]);
+    const configured=await runCli(['native','configure',JSON.stringify(executor)]);
     if(configured.exitCode!==0)throw Error('Fixture executor was refused');
   }
-  if((await operator(['native','mode','managed'])).exitCode!==0)throw Error('Fixture mode was refused');
+  if((await runCli(['native','mode','managed'])).exitCode!==0)throw Error('Fixture mode was refused');
   // No default for the context: an absent one must reach the boundary as absent.
   // As the BB server dispatches: contract input, handler with the caller context,
   // contract output, then JSON as it travels to the client.
@@ -57,7 +81,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return JSON.parse(JSON.stringify(contract.output.parse(result))) as unknown;
   };
   return {
-    host,registrations,call,operator,
+    host,registrations,call,runCli,
     /** Calls as the settings page does: a BB client, JSON in and out. */
     client:(method:string,input:unknown)=>call(method,input,CLIENT),
     advance:(ms:number)=>{clock+=ms;},

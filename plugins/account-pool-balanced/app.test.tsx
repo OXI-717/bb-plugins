@@ -183,7 +183,6 @@ function render(
       rpc: {
         "status.get": () => status(accounts),
         "config.get": () => config(),
-        "update.status": () => null,
         "native.accounts": () => ({managed: false, accounts: []}),
         "codexResets.status": () => ({ source: "codex-resets.com", state: "disabled" }),
         ...extraRpc,
@@ -360,11 +359,13 @@ async function openEgressSettings(slot: ReturnType<typeof render>) {
 }
 
 describe("Account Pool settings", () => {
-  it("shows the Pooler version beside the update controls", async () => {
-    const slot = render();
-    const panel = slot.getByRole("region", { name: "Обновление Pooler" });
-    expect(within(panel).getByText(`Версия Pooler ${version}`)).toBeTruthy();
-    expect(await within(panel).findByRole("button", { name: "Обновить Pooler" })).toBeTruthy();
+  it("shows the version and leaves updating to BB", async () => {
+    const slot = render([]);
+    const panel = within(await slot.findByRole("region", { name: "Обновление Pooler" }));
+    expect(panel.getByText(`Версия Pooler ${version}`)).toBeTruthy();
+    expect(panel.getByText("bb plugin update account-pool-balanced")).toBeTruthy();
+    expect(panel.queryAllByRole("button")).toEqual([]);
+    expect(slot.rpcCalls.filter(call => call.method.startsWith("update."))).toEqual([]);
   });
 
   it("puts hub status at the bottom inside collapsed technical details", async () => {
@@ -376,171 +377,6 @@ describe("Account Pool settings", () => {
     expect(content.at(-1)).toBe(details);
     fireEvent.click(slot.getByText("Технические детали"));
     expect(details?.open).toBe(true);
-  });
-
-  const waitId='11111111-1111-4111-8111-111111111111';
-  const nextId='22222222-2222-4222-8222-222222222222';
-  const waiting={operationId:waitId,mode:'drain',hostId:'host-one',terminalId:'one',startedAt:1,state:'running',cancellable:true,
-    progress:{phase:'models',activeBB:0,warmAGY:2,backgroundAGY:1,transportBusy:true,uncertainAGY:0,modelRequests:1,seconds:42}};
-  const pauseLabel='Остановить все сессии и обновить сейчас';
-  const pauseConfirm='Подтвердить остановку и обновить';
-  const cancelLabel='Отменить ожидание';
-  const cancelConfirm='Подтвердить отмену';
-  const panelFor=(slot:ReturnType<typeof render>)=>within(slot.getByRole('region',{name:'Обновление Pooler'}));
-
-  it('confirms immediate update with a second click and no management traffic',async()=>{
-    const start=vi.fn(async()=>({error:'updater-unavailable'}));
-    const slot=render([],{'update.start':start});
-    const panel=panelFor(slot);
-    const button=await panel.findByRole('button',{name:pauseLabel});
-    fireEvent.click(button);
-    expect(panel.getByText(/активные и тёплые сессии на всех хостах/)).toBeTruthy();
-    expect(panel.getByText(/История сохранится.*Текущий ход прервётся/)).toBeTruthy();
-    expect(panel.getByRole('group').querySelector('input,textarea')).toBeNull();
-    fireEvent.click(panel.getByRole('button',{name:'Назад'}));
-    expect(start).not.toHaveBeenCalled();
-    fireEvent.click(button);
-    expect(start).not.toHaveBeenCalled();
-    const confirm=panel.getByRole('button',{name:pauseConfirm});
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
-    await panel.findByText(/Скрипты обновления недоступны/);
-    expect(start).toHaveBeenCalledExactlyOnceWith({mode:'pause'});
-    expect(slot.rpcCalls.some(call=>call.method.startsWith('management.'))).toBe(false);
-  });
-
-  it.each(['lost','refused'])('confirms cancellation for the displayed wait only (%s reply)',async reply=>{
-    const cancel=vi.fn(async()=>{
-      if(reply==='lost')throw Error('lost reply');
-      return {requested:false};
-    });
-    const slot=render([],{'update.status':()=>waiting,'update.cancel':cancel});
-    const panel=panelFor(slot);
-    const button=await panel.findByRole('button',{name:cancelLabel});
-    fireEvent.click(button);
-    expect(panel.getByText(/разблокировать очередь/)).toBeTruthy();
-    expect(panel.getByRole('group').querySelector('input,textarea')).toBeNull();
-    fireEvent.click(panel.getByRole('button',{name:'Назад'}));
-    fireEvent.click(panel.getByRole('button',{name:cancelLabel}));
-    expect(cancel).not.toHaveBeenCalled();
-    const confirm=panel.getByRole('button',{name:cancelConfirm});
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
-    await panel.findByText(/Отмена не подтверждена/);
-    expect(cancel).toHaveBeenCalledExactlyOnceWith({operationId:waitId});
-    expect(panel.getByText(/Тёплые AGY.*2/)).toBeTruthy();
-    expect(panel.getByText(/Фоновые AGY.*1/)).toBeTruthy();
-    expect(panel.getByText('Транспорт Pooler ещё занят.')).toBeTruthy();
-    expect(slot.rpcCalls.some(call=>call.method.startsWith('management.'))).toBe(false);
-  });
-
-  it.each(['pause','replacement','seal'])('rejects a stale confirmation before dispatch (%s)',async fault=>{
-    const action=vi.fn(async()=>({requested:true}));
-    let changed=false;
-    const slot=render([],{'update.start':action,'update.cancel':action,'update.status':()=>{
-      if(!changed)return fault==='pause'?null:waiting;
-      return fault==='seal'?{...waiting,cancellable:false}:{...waiting,operationId:nextId};
-    }});
-    const panel=panelFor(slot);
-    fireEvent.click(await panel.findByRole('button',{name:fault==='pause'?pauseLabel:cancelLabel}));
-    changed=true;
-    fireEvent.click(panel.getByRole('button',{name:fault==='pause'?pauseConfirm:cancelConfirm}));
-    await panel.findByText(/Состояние обновления изменилось/);
-    expect(panel.queryByRole('group')).toBeNull();
-    expect(action).not.toHaveBeenCalled();
-  });
-
-  it('reconciles an ambiguous immediate update without sending another pause',async()=>{
-    const start=vi.fn(async()=>{throw Error('lost reply');});
-    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?
-      {operationId:nextId,mode:'pause',state:'running',hostId:'host-one',terminalId:'two',startedAt:2}:null});
-    const panel=panelFor(slot);
-    fireEvent.click(await panel.findByRole('button',{name:pauseLabel}));
-    fireEvent.click(panel.getByRole('button',{name:pauseConfirm}));
-    await panel.findByText(/попытается возобновить/);
-    expect(start).toHaveBeenCalledExactlyOnceWith({mode:'pause'});
-    expect(panel.queryByRole('alert')).toBeNull();
-  });
-
-  it('starts the server updater from the pool interface and blocks repeated clicks',async()=>{
-    const operation={operationId:'11111111-1111-4111-8111-111111111111',hostId:'host-one',terminalId:'terminal-one',startedAt:1,state:'running'};
-    const start=vi.fn(async()=>operation);
-    const slot=render([],{"update.start":start,"update.status":()=>start.mock.calls.length?operation:null});
-    const button=await slot.findByRole('button',{name:'Обновить Pooler'});
-    fireEvent.click(button);
-    await slot.findByText('Подготовка и обновление выполняются. Работа возобновится автоматически.');
-    expect(slot.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(slot.rpcCalls).toContainEqual({method:'update.start',input:{mode:'drain'}});
-    expect(slot.getByText(/Новые сообщения подождут в очереди/)).toBeTruthy();
-  });
-  it('shows a definitive missing-updater error without waiting for an operation',async()=>{
-    const start=vi.fn(async()=>({error:'updater-unavailable'}));
-    const slot=render([],{'update.start':start,'update.status':()=>null});
-    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
-    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
-    expect((await panel.findByRole('alert')).textContent).toBe('Обновление не запущено. Скрипты обновления недоступны на сервере.');
-    expect(panel.getByRole('button',{name:'Обновить Pooler'}).hasAttribute('disabled')).toBe(false);
-  });
-
-  it('stops checking a lost start reply when status still shows only the previous operation',async()=>{
-    const previous={operationId:'11111111-1111-4111-8111-111111111111',hostId:'host-one',terminalId:'terminal-one',startedAt:1,state:'succeeded'};
-    const start=vi.fn(async()=>{throw new Error('Connection lost');});
-    const slot=render([],{'update.start':start,'update.status':()=>previous});
-    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
-    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
-    await panel.findByText('Сервер не подтвердил запуск обновления. Можно повторить попытку.');
-    expect(panel.getByRole('button',{name:'Обновить Pooler'}).hasAttribute('disabled')).toBe(false);
-  });
-
-  it('follows a newly observed running operation after a lost start reply',async()=>{
-    const operation={operationId:'22222222-2222-4222-8222-222222222222',hostId:'host-one',terminalId:'terminal-two',startedAt:2,state:'running'};
-    const start=vi.fn(async()=>{throw new Error('Connection lost');});
-    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?operation:null});
-    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
-    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
-    await panel.findByText('Подготовка и обновление выполняются. Работа возобновится автоматически.');
-    expect(panel.queryByRole('alert')).toBeNull();
-    expect(panel.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
-    expect(start).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps an unknown launch locked and clears the lost-reply alert',async()=>{
-    const operation={operationId:'22222222-2222-4222-8222-222222222222',hostId:'host-one',terminalId:null,startedAt:2,state:'unknown'};
-    const start=vi.fn(async()=>{throw new Error('Connection lost');});
-    const slot=render([],{'update.start':start,'update.status':()=>start.mock.calls.length?operation:null});
-    fireEvent.click(await slot.findByRole('button',{name:'Обновить Pooler'}));
-    const panel=within(slot.getByRole('region',{name:'Обновление Pooler'}));
-    await panel.findByText(/Не запускайте обновление повторно; проверьте терминал «Pool update»/);
-    expect(panel.queryByRole('alert')).toBeNull();
-    expect(panel.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
-  });
-
-  it("explains when the installed Pooler release is already current", async () => {
-    const operation = {
-      operationId: "11111111-1111-4111-8111-111111111111",
-      hostId: "host-one", terminalId: "terminal-one", startedAt: 1,
-      state: "succeeded", alreadyCurrent: true,
-    };
-    const start = vi.fn(async () => operation);
-    const slot = render([], {"update.start": start, "update.status": () => start.mock.calls.length ? operation : null});
-    fireEvent.click(await slot.findByRole("button", {name: "Обновить Pooler"}));
-    expect((await slot.findByText("Уже установлена последняя версия.")).getAttribute("role")).toBe("status");
-  });
-
-  it('recovers update progress after reopening the interface',async()=>{
-    const slot=render([],{"update.status":()=>({operationId:'11111111-1111-4111-8111-111111111111',hostId:'host-one',terminalId:'terminal-one',startedAt:1,state:'running'})});
-    await slot.findByText('Подготовка и обновление выполняются. Работа возобновится автоматически.');
-    expect(slot.getByRole('button',{name:'Проверяю обновление…'}).hasAttribute('disabled')).toBe(true);
-  });
-  it('shows status errors and disables starting until the server confirms the update state',async()=>{
-    const start=vi.fn(async()=>null);
-    const read=vi.fn(async()=>{throw new Error('Connection unavailable');});
-    const slot=render([],{"update.status":read,"update.start":start});
-    const message=await slot.findByText('Не удалось проверить состояние обновления. Запуск пока недоступен.');
-    expect(message.getAttribute('role')).toBe('alert');
-    expect(slot.getByRole('button',{name:'Обновить Pooler'}).hasAttribute('disabled')).toBe(true);
-    expect(start).not.toHaveBeenCalled();
   });
 
   it('opens the native card and saves the existing all-projects control',async()=>{
@@ -886,7 +722,7 @@ describe("Account Pool settings", () => {
     expect(slot.getByRole("combobox", { name: "Выходной профиль" }).hasAttribute("disabled")).toBe(false);
     expect(slot.rpcCalls).toContainEqual({ method: "egress.status", input: null });
     expect(slot.rpcCalls.some(({ method }) =>
-      ["management.call", "egress.bind", "egress.proxy"].includes(method)
+      ["egress.bind", "egress.proxy"].includes(method)
     )).toBe(false);
   });
 
@@ -900,6 +736,40 @@ describe("Account Pool settings", () => {
     fireEvent.click(slot.getByText(/Доступ и маршрут/, {selector: "summary"}));
     await slot.findByRole("option", {name: "full-node-name", selected: true});
     expect(slot.queryByRole("option", {name: "Тестовый выход"})).toBeNull();
+  });
+
+  it("explains an unavailable exit once, with a readable exit and machine name", async () => {
+    const stored = "Assigned account egress unavailable; no fallback or replay.";
+    const selected = account({ status: "error", eligible: false, error: stored });
+    const snapshot = egressSnapshot(selected.id);
+    const [exit] = snapshot.profiles;
+    const prepared = { ...exit!, label: "Managed exit north-1", hostIds: ["host-one"] };
+    const slot = render([selected], {
+      "egress.status": () => ({ ...snapshot, profiles: [prepared, { ...prepared, id: "other-exit", version: 1 }] }),
+      // A check of the account fails for the same reason that is already on the card.
+      "account.refreshUsage": () => { throw Error(stored); },
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    await slot.findByRole("option", { name: "Управляемый выход north-1", selected: true });
+    expect(slot.getByRole("option", { name: "Управляемый выход north-1 · 2" })).toBeTruthy();
+    expect(slot.getByText(/^Поддерживаемые машины: bee\. При отказе запрос завершается\./)).toBeTruthy();
+    const card = within(slot.getByRole("region", { name: "person@example.com" }));
+    fireEvent.click(card.getByRole("button", { name: "Обновить квоты" }));
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "account.refreshUsage", input: { accountId: selected.id } }));
+    await waitFor(() => expect(card.getByRole("button", { name: "Обновить квоты" }).hasAttribute("disabled")).toBe(false));
+    const reason = "Назначенный выход аккаунта недоступен. Запрос не отправлен другим маршрутом и не повторён. Проверьте выходной профиль в разделе «Доступ и маршрут».";
+    expect(card.getAllByRole("alert").filter(alert => alert.textContent === reason)).toHaveLength(1);
+    expect(card.queryByText(/Assigned|Managed|host-one/)).toBeNull();
+    // The names are for reading only: choosing an exit still sends its own reference.
+    fireEvent.change(slot.getByRole("combobox", { name: "Выходной профиль" }), { target: { value: "other-exit" } });
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({ method: "egress.bind", input: { accountId: selected.id, ref: { id: "other-exit", version: 1 } } }));
+  });
+
+  it("keeps the text of an unknown account error off the page", async () => {
+    const slot = render([account({ status: "error", eligible: false, error: "Upstream refused org-fixture-1 with HTTP 403." })]);
+    fireEvent.click(await slot.findByRole("button", { name: "Открыть карточку: person@example.com" }));
+    expect(await slot.findByText(/^Последний запрос аккаунта завершился ошибкой \(HTTP 403\)\./)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("org-fixture-1");
   });
 
   it("lists each exit once and keeps the assigned version until the user applies a change", async () => {
@@ -925,7 +795,9 @@ describe("Account Pool settings", () => {
     expect(within(profile).getAllByRole("option").map(option => option.textContent)).toEqual([
       "Текущий маршрут Pooler", "Основной выход", "Другой выход",
     ]);
-    expect(slot.getByText(/Поддерживаемые хосты: previous-host/)).toBeTruthy();
+    // The machine is not among the pool's clients, so it has no name to show.
+    expect(slot.getByText(/^Поддерживаемые машины: 1 без известного имени\. /)).toBeTruthy();
+    expect(slot.container.textContent).not.toContain("previous-host");
     expect(slot.rpcCalls.some(({ method }) => method === "egress.bind")).toBe(false);
 
     fireEvent.click(slot.getByRole("button", { name: "Применить актуальную конфигурацию" }));
@@ -2477,6 +2349,37 @@ describe("thread subscription indicator", () => {
     const button = await ui.findByRole("button", { name: "Подписка треда: Пул: ещё нет данных" });
     expect(button.textContent).toBe("Пул: ещё нет данных");
     expect(button.className).toContain("max-w-36");
+  });
+  it.each([
+    ["active", undefined, "активен"], ["queued", "account-capacity", "ждёт места"], ["queued", "guard-unavailable", "ждёт проверки VPN"],
+    ["uncertain", undefined, "стоп не подтверждён"], ["ended", undefined, "сеанс завершён"],
+  ] as const)("names the Antigravity account of a thread in phase %s %s", async (phase, waitReason, state) => {
+    const observedAt = Date.now();
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: false }, {
+      rpc: {
+        "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase, ...(waitReason ? { waitReason } : {}), since: observedAt, account: {
+          label: "Example Google", role: "reserve", used: 3, capacity: 8, reservedSlots: 1,
+          quota: { observedAt, rows: [{ group: "Example models", window: "weekly", remainingPercent: 40, resetAt: observedAt + 3_600_000 }] },
+          quotaStatus: { observedAt, stale: false, error: null },
+        } } }),
+        "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [] }),
+      },
+    });
+    const button = await ui.findByRole("button", { name: `Подписка треда: Example Google · ${state}` });
+    expect(button.textContent).toBe(`Example Google · ${state}`);
+    fireEvent.click(button);
+    expect(await ui.findByText("Роль в этом проекте: резервный")).toBeTruthy();
+    expect(ui.getByText("Занято мест: 3 из 8 · приоритетным тредам: 1")).toBeTruthy();
+    expect(ui.getByText("7 дней · Example models")).toBeTruthy();
+    expect(ui.queryByRole("region", { name: "Выбор аккаунта" })).toBeNull();
+  });
+  it("shows a removed Antigravity account without account details", async () => {
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {
+      rpc: { "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: 1800000000000, account: null } }) },
+    });
+    fireEvent.click(await ui.findByRole("button", { name: "Подписка треда: Удалённый аккаунт · сеанс завершён" }));
+    expect(await ui.findByText(/Последний аккаунт этого треда/)).toBeTruthy();
+    expect(ui.queryByText(/Занято мест/)).toBeNull();
   });
   it("renders a compact icon-only header button on narrow viewports without losing accessible label", async () => {
     const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thr-test", projectId: "project", isCompactViewport: true }, {

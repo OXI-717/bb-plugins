@@ -2,18 +2,18 @@ import { modelRulesSchema } from "./model-rules.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
-import type {PoolUpdate} from './pool-update.js';
-import {updateCancelSchema, updateInputSchema, updateStartSchema, updateStatusSchema} from './pool-update-wire.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
-import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, type NativeAccounts} from "./native-accounts.js";
+import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeThreadAccountSchema, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
 import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
   nativeLeaseDetailSchema,nativePriorityReserveInputSchema,nativePriorityReserveSchema,nativePriorityReserveUpdateInputSchema,
-  nativePriorityReserveUpdateResultSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
+  nativePriorityReserveUpdateResultSchema,nativePriorityThreadsSchema,nativeReleaseUncertainInputSchema,nativeReleaseUncertainResultSchema,
   type NativeCallersUpdateInput,type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,
-  type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,
+  type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,type NativePriorityThreads,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
+import {nativeAddAccountInputSchema,nativeAddAccountResultSchema,nativeEgressInputSchema,nativeEgressViewSchema,nativeSetEgressInputSchema,
+  nativeSetEgressResultSchema,type NativeAddAccountResult,type NativeEgressRef,type NativeEgressView,type NativeSetEgressResult} from './native-egress-wire.js';
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -40,7 +40,6 @@ import {
   loginCompleteInputSchema,
   loginStartSchema,
   providerSchema,
-  providerReadinessSchema,
   routedThreadStatusListSchema,
   statusSchema,
   nativeCheckStoppedInputSchema, nativeCheckStoppedDetailSchema, type NativeCheckStoppedResult,
@@ -49,7 +48,6 @@ import {
   type AccountPoolConfigController,
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
-import type {Telemetry} from './telemetry-cli.js';
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
@@ -60,6 +58,9 @@ export const threadAccountStatusSchema = z.object({
   state: z.enum(["observed", "unobserved", "bypassed", "unsupported"]),
   account: accountSummarySchema.nullable(),
   lastUsedAt: z.number().nullable(),
+  // Managed Antigravity: the account comes from the thread's lease, because the
+  // official client sends the requests. The state stays "unobserved" for older readers.
+  native: nativeThreadAccountSchema.optional(),
 });
 export type ThreadAccountStatus = z.infer<typeof threadAccountStatusSchema>;
 
@@ -98,9 +99,6 @@ export const accountPoolRpcContract = defineRpcContract({
   "remoteSubscription.refresh": { input: z.null(), output: remoteSubscriptionStatusSchema },
   "remoteSubscription.clear": { input: z.null(), output: remoteSubscriptionStatusSchema },
   "maintenance.status": {input:z.null(), output:maintenanceStatusSchema},
-  "update.status": {input:z.null(), output:updateStatusSchema},
-  "update.cancel": {input:z.object({operationId:z.uuid()}).strict(),output:updateCancelSchema},
-  "update.start": {input:updateInputSchema, output:updateStartSchema},
   "native.setProjects": {input:z.object({accountId:z.string().min(1).max(80),projects:nativeProjectsSchema,expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "native.probe": {input:nativeProbeInputSchema,output:nativeProbeResultSchema},
   "native.updateAccount": {input:nativeAccountUpdateSchema,output:z.null()},
@@ -112,7 +110,11 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.executorCallers": {input: nativeExecutorCallersInputSchema, output: nativeExecutorCallersSchema.nullable()},
   "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
   "native.priorityReserve": {input: nativePriorityReserveInputSchema, output: nativePriorityReserveSchema.nullable()},
+  "native.priorityThreads": {input: nativePriorityReserveInputSchema, output: nativePriorityThreadsSchema.nullable()},
   "native.updatePriorityReserve": {input: nativePriorityReserveUpdateInputSchema, output: nativePriorityReserveUpdateResultSchema},
+  "native.addAccount": {input: nativeAddAccountInputSchema, output: nativeAddAccountResultSchema},
+  "native.egress": {input: nativeEgressInputSchema, output: nativeEgressViewSchema.nullable()},
+  "native.setEgress": {input: nativeSetEgressInputSchema, output: nativeSetEgressResultSchema},
   "native.prefer": {input:z.object({executorId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),output:z.null()},
   "egress.proxy":{input:accountProxyInputSchema,output:z.null()},
   "egress.registerProxy":{input:registerProxyInputSchema,output:z.object({id:z.string(),version:z.number().int().positive()}).strict()},
@@ -122,14 +124,6 @@ export const accountPoolRpcContract = defineRpcContract({
   "egress.retire":{input:z.object({id:z.string(),version:z.number().int().positive(),retired:z.boolean()}).strict(),output:z.null()},
   "egress.scopeAccept":{input:httpScopeAcceptInputSchema,output:z.object({acceptanceId:z.string().uuid(),active:z.boolean()}).strict()},
   "egress.scopeRevoke":{input:httpScopeRevokeInputSchema,output:z.null()},
-  "readiness.get": {input: z.object({projectId:z.string().min(1).max(200).nullable()}).strict(), output:z.array(providerReadinessSchema.extend({
-    scope:z.enum(['project','all']),accountIds:z.array(z.string()),
-  })).length(providerSchema.options.length)},
-  "status.readOnly": {input:z.object({projectId:z.string().min(1).max(200).nullable()}).strict(),
-    output:z.object({scope:z.enum(['project','all']),projectId:z.string().nullable(),schemaVersion:z.literal(1),
-      sampledAt:z.number(),httpInFlight:z.number().optional(),accounts:z.array(z.unknown()),native:z.object({
-        managed:z.boolean(),admission:z.string(),quotaAlerts:z.array(z.unknown()),accounts:z.array(z.unknown()),
-      }).strict()}).strict()},
   "browser.open": { input: browserOpenInputSchema, output: z.object({ opened: z.literal(true) }).strict() },
   "thread.accountChoices": {input:z.object({threadId:z.string().min(1)}).strict(),output:threadAccountChoicesSchema},
   "thread.switchAccount": {input:z.object({threadId:z.string().min(1),accountId:z.string().uuid().nullable()}).strict(),output:localChoicesSchema},
@@ -285,7 +279,11 @@ export interface NativeOwnerActions {
   executorCallers(accountId:string,executorId:string):Promise<NativeExecutorCallers|null>;
   updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
   priorityReserve(accountId:string):Promise<NativePriorityReserve|null>;
+  priorityThreads(accountId:string):Promise<NativePriorityThreads|null>;
   updatePriorityReserve(input:NativePriorityReserveUpdateInput):Promise<NativePriorityReserveUpdateResult>;
+  addAccount(label:string):Promise<NativeAddAccountResult>;
+  egress(accountId:string):Promise<NativeEgressView|null>;
+  setEgress(input:{accountId:string;ref:NativeEgressRef|null}):Promise<NativeSetEgressResult>;
 }
 
 export function createRpcHandlers(
@@ -304,13 +302,11 @@ export function createRpcHandlers(
   nativeSetProjects: (accountId:string,projects:import('./contracts.js').AccountProjects,revision:string)=>Promise<null> = async()=>{throw Error('Native project settings unavailable');},
   nativePrefer:(executorId:string,revision:string)=>Promise<null> = async()=>{throw Error('Native account selection unavailable');},
   maintenance?: Pick<PoolMaintenance,'status'>,
-  update?: Pick<PoolUpdate,'status'|'start'|'cancel'>,
   nativeUpdateAccount:(input:NativeAccountUpdate)=>Promise<null> = async()=>{throw Error('Native settings unavailable');},
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
   selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>},
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
   nativeOwner?: NativeOwnerActions,
-  telemetry?:Telemetry,
   remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
   codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
   subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
@@ -327,9 +323,6 @@ export function createRpcHandlers(
     "remoteSubscription.refresh": () => external().refresh(),
     "remoteSubscription.clear": () => external().clear(),
     "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
-    "update.status":()=>update?.status()??null,
-    "update.cancel":({operationId})=>{if(!update)throw Error('Updater unavailable');return update.cancel(operationId);},
-    "update.start":input=>{if(!update)throw Error('Updater unavailable');return update.start(input);},
     "native.accounts": () => nativeAccounts(),
     "native.checkStopped": ({leaseId}) => checkNativeStopped(leaseId),
     "native.leaseDetail": ({leaseId}) => owner().leaseDetail(leaseId),
@@ -337,7 +330,11 @@ export function createRpcHandlers(
     "native.executorCallers": ({accountId,executorId}) => owner().executorCallers(accountId,executorId),
     "native.updateCallers": input => owner().updateCallers(input),
     "native.priorityReserve": ({accountId}) => owner().priorityReserve(accountId),
+    "native.priorityThreads": ({accountId}) => owner().priorityThreads(accountId),
     "native.updatePriorityReserve": input => owner().updatePriorityReserve(input),
+    "native.addAccount": ({label}) => owner().addAccount(label),
+    "native.egress": ({accountId}) => owner().egress(accountId),
+    "native.setEgress": input => owner().setEgress(input),
     "native.probe": input=>nativeProbe(input),
     "native.updateAccount": input => nativeUpdateAccount(input),
     "native.prefer": ({executorId,expectedRevision}) => nativePrefer(executorId,expectedRevision),
@@ -353,14 +350,6 @@ export function createRpcHandlers(
     "egress.scopeAccept":async input=>{if(!egress)throw Error('Egress unavailable');return egress.acceptScope(input);},
     "egress.scopeRevoke":async input=>{if(!egress)throw Error('Egress unavailable');await egress.revokeScope(input);return null;},
     "egress.bind":async({accountId,ref})=>{if(!egress)throw Error("Egress unavailable");await egress.bind(accountId,ref);return null;},
-    "readiness.get": ({projectId}) => {
-      if(!telemetry)throw Error('Telemetry unavailable');
-      return telemetry.readiness(projectId);
-    },
-    "status.readOnly": async ({projectId}) => {
-      if(!telemetry)throw Error('Telemetry unavailable');
-      return {...await telemetry.snapshot(projectId),schemaVersion:1 as const,scope:projectId===null?'all' as const:'project' as const,projectId};
-    },
     "browser.open": input => openBrowser(input),
     "projects.list": () => projectsList(),
     "account.setModelRules": async ({ accountId, modelRules, expectedModelRules }) => ({ account: await operations.setModelRules(accountId, modelRules, expectedModelRules) }),

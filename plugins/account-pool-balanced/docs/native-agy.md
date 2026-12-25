@@ -45,6 +45,35 @@ The optional `projects` field uses the existing account projects contract and ta
 precedence over that legacy list. Caller/host, catalog-only and automation permissions,
 network checks, prepared runtime bindings and host workspace limits still apply.
 
+**Add account** in the Google section registers a subscription on the pool server
+machine from its name alone. The account starts disabled, without automation and
+open to all projects. The host launcher still needs its own private profile, and
+sign-in stays with the official client.
+
+### Exit of a Google account
+
+The account card offers the same exit profiles as Claude and Codex accounts. For
+the chosen profile Pooler opens a local CONNECT address on the server machine,
+one stable port per account, and shows it in the card. Point the launcher of that
+account at this address. Pooler holds the credentials of the exit and passes the
+client's own TLS through unread.
+
+- Google sign-in and model hosts leave only through the chosen exit. If it fails,
+  the connection fails. There is no direct or second route.
+- An unlisted Google host is refused, because it may carry the account too.
+- Other sites, which tools may open, use the optional local gateway set with
+  `bb pool native work-gateway <http://127.0.0.1:port>`. Without it they are refused.
+- The exit cannot change while the account has active, queued or uncertain
+  sessions, and no session starts while it changes. A change closes the remaining tunnels.
+- A port belongs to its account until the account leaves the registry. Removing the
+  account closes the address and gives the port back.
+- A plugin update frees the port for the new version, and open tunnels finish.
+- **Not selected** closes the address. Pooler then does not control the exit, and
+  the launcher's own setting applies.
+
+Any process on the server machine can reach the local address, like other loopback
+gateways. The choice works only for accounts that run on the pool server machine.
+
 Use the SAME subscription identifier for executors sharing one real Google
 account; do not infer identity from a path or copy a native profile. Multiple
 accounts on one host require an explicit preferred executor. Choose **Use** on
@@ -86,6 +115,34 @@ heartbeat, without changing its policy. A VPN-only native executor without the
 Guard host decision is refused. No server VPN evidence is substituted for a
 remote machine's egress.
 
+### Removing an account
+
+First switch off every executor of the account and let its sessions end. Then:
+
+```sh
+bb pool native remove subscription-one --confirmed
+```
+
+The command removes all executors of the account and every stored setting that
+names it or them: host preferences, role, priority and label, the number of
+sessions, the priority reserve, the exit with its local address, the saved quota
+with its alerts, and the notes that threads last used this account. Lease events
+and audit trails stay as history. Other accounts keep their settings and are
+chosen as before; if the removed account had the only stored role or priority,
+one remaining account gets its default written down to keep that choice.
+
+A refusal changes nothing and exits with 1:
+
+- `native-account-not-found`: no executor uses this account;
+- `native-account-enabled`: at least one of its executors is still enabled;
+- `native-executor-busy`: a session is active, queued or not confirmed as stopped.
+
+The reply lists the removed `executorIds`. `"quota":"pending"` means that the
+account is gone but its quota data could not be cleared yet; Pooler repeats that
+at the next start. The command does not touch the host: the launcher, its private
+profile and the Google sign-in stay there until you remove them, and so do pool
+clients issued for that launcher.
+
 ## Lease protocol
 
 POST `/native/agy` uses the existing project/purpose bearer. Every request has
@@ -97,6 +154,10 @@ transaction. Once dispatched, an acquire or release runs to completion.
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000.
+  A catalog acquire without `catalogProcess` always returns queued, even when the
+  slot is free: the first `poll` activates it. If the acquire reply is lost, the
+  client never learns the lease, starts nothing, and the slot frees itself within
+  30 seconds. A client that polls after that gets `403 native-lease-denied`.
 - `poll` repeats authorization and host network checks for the supplied `leaseId`.
   A current, active task lease has 8 seconds from HTTP entry, including
   authentication, decoding, enrollment, Guard and the serialized lease update.
@@ -147,7 +208,15 @@ changed admission still stops the wrapper without switching accounts.
 Before downgrading to a release without this setting, drain the affected
 accounts and reset their slot counts to 1. This removes the persisted override.
 
-Expiry or a plugin restart quarantines active leases. Queued leases expire
+Expiry quarantines an active lease. So does a plugin restart, but there the next
+`poll` of the same owner within the lease term makes the lease active again, after
+the usual checks. Until then it holds its slot and blocks new admission for the
+account like any unconfirmed stop. A repeated `acquire` returns such a lease as
+queued without renewing it, and `release` with `completed=true` is accepted as for
+an active lease. Diagnostic leases and leases with an unfinished unlock stay
+quarantined. A check that the stop of a version cuts off gets
+`502 POOL_SHUTTING_DOWN` and can be repeated. See
+[Updating Pooler](updating.md#what-happens-to-antigravity-sessions). Queued leases expire
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
 `bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
@@ -291,8 +360,17 @@ catalog slot is outside the reserve.
 An account keeps 0 to 23 slots for at most 32 threads, always leaves at least one
 slot to ordinary tasks, and needs a listed thread for a reserve above zero. Because
 a thread gets one session, slots beyond the number of listed threads stay idle; the
-settings page points that out. Open **Приоритетные треды** in the account settings,
-or use the CLI as an operator:
+settings page points that out.
+
+Open **Приоритетные треды** in the account settings to pick the threads by title.
+The form offers every visible thread that is not archived, with its project, machine
+and creation time. **Выбрать всех дирижёров** picks the threads that the OXI Session
+Tree plugin marks as conductors. Pooler never infers this role: without an answer from
+that plugin the button stays disabled. The form also names the threads that cannot take
+a session here, because of their provider, project or machine, and keeps a chosen
+thread that BB archived, hid or deleted until the owner clears it.
+
+The CLI takes thread identifiers:
 
 ```sh
 bb pool native reserve subscription-one
@@ -328,8 +406,8 @@ and a bounded view of its own lease phases, ages, task capacity and counts.
 The task capacity is the whole account, including slots kept for priority threads.
 An expired active lease is projected as uncertain and expired waiters are
 omitted, without persisting a sweep. A missing binding fails closed.
-Operators can request the complete previous lease summary through
-`management execute` with a read grant. The settings UI uses `native.accounts`.
+The complete inventory is available through `bb pool native status --json`.
+The settings UI uses `native.accounts`.
 See [management access](management-access.md).
 
 ## Readiness and acceptance limits

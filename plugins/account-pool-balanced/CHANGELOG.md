@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.160
+
+- Running Antigravity sessions survive an update or a restart of Pooler. The next confirmation from the same owner makes a session active again, after the usual checks. This already holds for the update to this version. A request that falls into the pause itself is answered by BB, and the session goes on only if the launcher repeats it. See [Updating Pooler](docs/updating.md#what-happens-to-antigravity-sessions) (#547).
+
+## 0.4.159
+
+- Google (Antigravity) accounts: choose the exit node in the account settings and add accounts with a button, like the other providers. An exit can be changed only while the account has no sessions, and there is no direct or second route if it fails. Accounts keep their current launch settings until someone picks an exit. See [Antigravity](docs/native-agy.md) (#539).
+- A lost reply no longer blocks the Antigravity model list and quota. A catalog session starts only when the launcher confirms it; an unconfirmed one lapses within 30 seconds. A session that is already stuck still needs one manual release (#545).
+- `bb pool native remove <account-id> --confirmed` removes a switched-off Antigravity account together with its executors, preferences, routing, session numbers, priority reserve, exit, saved quota and the notes about which threads used it last. It refuses and changes nothing when the account is unknown, has an enabled executor or holds a lease. History stays, and other accounts keep their settings. See [Removing an account](docs/native-agy.md#removing-an-account). (#544)
+
+## 0.4.158
+
+- Updates are short again on servers with many threads. Pooler kept one key file per thread, and BB copies every file while the plugin is down: 6,700 files took half a minute. All thread keys now live in at most 16 files. The update to this version still copies the old files; later ones do not. After the old files are gone, returning by hand to a version before 0.4.158 makes running sessions lose their pool key until they restart. See [Updating Pooler](docs/updating.md) (#542).
+- Codex model lists arrive more reliably when the BB server is busy. A list is compressed in two steps instead of one per 16 KiB, and a reader that accepts plain JSON gets it when little time is left. Lists that BB refreshes on its own use at most half of an account's places, so waiting sessions go first. A list request that takes a second or longer can add a debug line with the time of each step (#524).
+- A reader that refuses plain JSON never gets it with HTTP 200. If gzip is impossible for it, the answer is 406 or 503 with `POOL_CATALOG_ENCODING` (#524).
+- Priority threads of an Antigravity account are chosen by title, with the project, machine and creation time. One button adds all conductors marked in OXI Session Tree. A chosen thread that BB archived, hid or deleted stays until you clear it (#515).
+- The account card explains errors in Russian and shows machines and prepared exits by name (#515).
+- The old installer, its scripts and its RPC methods are gone. Update Pooler with `bb plugin update account-pool-balanced`. `bb pool diagnostics --json` no longer has the `update` field. The deprecated `bb pool management` commands stay (#537).
+- The header of a managed Antigravity thread shows its pool account, also while it waits for a session. The dialog adds the role in the project, used slots and stored quotas. Opening it starts no quota collection, and there is no manual account choice for these threads (#543).
+
+## 0.4.157
+
+- The Antigravity section of the settings opens again when an account has no quota data yet. In 0.4.156 and earlier, one such account made BB reject the whole list with "is not a JSON value (undefined)".
+
+## 0.4.156
+
+- Updating Pooler no longer needs a pause of the sessions. The old version stops at once, responses in progress arrive in full, and requests without a response get a 503 that Claude Code and Codex repeat. The update to this version still follows the old rules, later updates use the new ones. See [Updating Pooler](docs/updating.md).
+- A login refresh that is running during an update is saved before the new version starts.
+- The settings page shows the version and points to the ordinary BB update. The buttons that waited for or stopped every session are gone.
+- `bb pool` commands work directly, without an operator key or a temporary permit. `bb pool management unlock|execute|lock` still answers, so existing monitors keep working, but it is deprecated and no longer checks a key. Other installed plugins keep the same short list of allowed reads (#535).
+
 ## 0.4.155
 
 - Codex sessions that use another pool through this server no longer lose access five minutes after launch. Session access now lasts until 24 hours without a request or a new launch. Model list access still lasts five minutes and never allows inference. Permission is checked again on every request, and a session that loses it stays revoked (#529).

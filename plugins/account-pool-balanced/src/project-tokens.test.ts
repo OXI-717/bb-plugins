@@ -52,7 +52,7 @@ it('keeps new thread metadata outside files read by the legacy strict loader',as
  const dir=await mkdtemp(path.join(tmpdir(),'pool-thread-legacy-'));
  try{
   const store=new HubTokenStore(dir);await store.forThread('host-one',null,'thread-one');
-  const names=await readdir(dir);expect(names.filter(name=>name.startsWith('hub-thread-token-'))).toHaveLength(1);
+  const names=await readdir(dir);expect(names.filter(name=>name.startsWith('thread-tokens-'))).toHaveLength(1);
   for(const name of names.filter(name=>name.startsWith('hub-token-'))){expect(JSON.parse(await readFile(path.join(dir,name),'utf8'))).not.toHaveProperty('threadId');}
  }finally{await rm(dir,{recursive:true,force:true});}
 });

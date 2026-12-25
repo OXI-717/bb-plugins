@@ -7,7 +7,7 @@ table is available only through manual dispatch in GitHub Actions.
 
 | Plugin | Job | Platforms | Change triggers and additional coverage |
 |---|---|---|---|
-| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. `upgrade-script` rehearses upgrade and restore and tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate manual workflow checks it on Mac. |
+| `account-pool-balanced` | `check` | Linux, plus Mac for platform-sensitive changes | Pool files select the package suite. The hygiene job also tests the Claude host diagnostics. `cursor-gateway` checks the Python launcher on Linux in CI. A separate manual workflow checks it on Mac. |
 | `automation-catalog` | `check` | Linux and Mac | Catalog files select the package suite and Python collector tests. |
 | `vpn-guard` | `check` | Linux and Mac | Guard files select the package suite. Shared VPN evidence selects the full matrix. |
 | `oxi-projects` | `check` | Linux and Mac | Projects files select Node tests in `test/` and the separate Vitest UI and integration suite. Vitest excludes `test/`. Visual acceptance is separate. |
@@ -19,6 +19,34 @@ table is available only through manual dispatch in GitHub Actions.
 | `oxi-op` | `oxi-op` | Linux and Mac | OP files and the Pool modules loaded by its native-task fixture select the package suite. |
 | `oxi-thread-list` | `session-tree` | Linux | Runs for Session Tree changes and full plans. Otherwise its job reports an unchanged plugin. No hosted Mac job or Session Tree job in Extended compatibility. |
 | `oxi-provider-icons` | `provider-icons` | Linux | Provider Icons files select the package suite. No hosted Mac job. |
+
+Pool has separate Linux jobs. `pool-build` checks types and the build.
+`pool-tests` divides the package suite into four parallel shards.
+[`test-shards.ts`](../plugins/account-pool-balanced/test-shards.ts) divides the
+slowest files by test and Vitest divides the others by file. `pool-check` has
+the protected name `check (ubuntu-latest, account-pool-balanced)`. It always
+runs and compares both results with the selection.
+
+## What runs when
+
+| Moment | Checks |
+|---|---|
+| Pull request | Checks selected by the changed files. |
+| Release pull request that changes only versions and changelogs | The same selection without the Pooler tests, because the code has not changed. |
+| Merge to `main` | Only the permanent jobs, if the pull request passed `CI` with exactly the same files. |
+| Release tag | Only the permanent jobs, if every commit since the previous release of the plugin has such a run. |
+| Pull request title or description edit | Only the text check in [`pr-text.yml`](../.github/workflows/pr-text.yml). |
+| Every night | The compatibility suite for all packages and all previews in Chromium and WebKit, in [`nightly.yml`](../.github/workflows/nightly.yml). |
+
+[`ci_reuse.py`](../scripts/ci_reuse.py) asks the GitHub API for the earlier
+runs. It compares the file tree of the merged commit with the tested head. A
+successful run of `main` for the commit counts too. A missing answer, a
+different tree, more than 40 commits or a commit without a run selects the
+checks from the table below. Pull requests and manual runs never reuse a result.
+
+A pull request gets a new `CI` run when its commits change. A base branch
+change fails the text check, also after later text edits, until a new commit or
+a reopen starts `CI` for the new range.
 
 `plan`, `public-hygiene`, `secrets`, `session-tree` and `release-gate` always
 run in CI. Linux and Mac `check` contexts for Pool and Catalog always exist
@@ -55,8 +83,9 @@ CodeQL and `release-gate`).
 When UI/preview/UI-contract files do change, a pull request runs Chromium for
 the affected previews, and a verified release tag runs both Chromium and WebKit
 for those affected previews. Every push to `main`, any release tag without a
-verified baseline, and any manual `CI` dispatch always runs all registered
-previews in Chromium and WebKit. CI calls only the browser matrix in Extended
+verified baseline, and any manual `CI` dispatch runs all registered
+previews in Chromium and WebKit. Pushes that reuse earlier runs skip the
+browser checks, and the nightly run covers both browsers. CI calls only the browser matrix in Extended
 compatibility; the legacy jobs do not run on this call. The release gate
 requires success for every selected browser check. The separate Provider Icons
 tap test is unchanged.
@@ -68,12 +97,12 @@ See the [preview runner](../scripts/ui-smoke/README.md) for local reproduction.
 | Event | Range and scope |
 |---|---|
 | Pull request | Compare the tested head with its merge base. Select affected plugin and auxiliary jobs. |
-| Push to `main` | Select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
-| Plugin release tag | Compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
+| Push to `main` | Reuse the pull request run when possible. Otherwise select affected checks from the push's before-to-head range when it has a verified linear baseline. Missing or divergent baselines run all checks. |
+| Plugin release tag | Reuse earlier runs when possible. Otherwise compare against the highest lower reachable version of the same plugin. Select affected jobs and apply the metadata rules below. |
 | Manual `CI` | Always run all CI jobs (including Chromium and WebKit browser checks, Cursor and Session Tree on Linux); partial dispatch is disallowed on protected contexts. |
-| `macOS compatibility (manual)` | Run all Mac package, upgrade and OP checks by default. Deselect `full` to compare the chosen commit with its first parent. |
+| `macOS compatibility (manual)` | Run all Mac package, host diagnostics and OP checks by default. Deselect `full` to compare the chosen commit with its first parent. |
 | `Cursor gateway on macOS` | Run the Mac gateway suite on manual request only. |
-| `Extended compatibility` | Run the Linux matrix, upgrade rehearsal, Cursor, Auto Archive, OP, hygiene and secrets on manual request and pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
+| `Extended compatibility` | Run the Linux matrix, Cursor, Auto Archive, OP, hygiene and secrets every night, on manual request and on pushes to `release/account-pool-0.4.x`. The main push does not also trigger this workflow. |
 
 Renames count as deletion and creation. Workflow, planner, shared and unknown
 repository paths select full coverage. Markdown outside `.github/` generally
@@ -83,11 +112,7 @@ full plan. Invalid PR ranges fail planning and therefore the release gate.
 For Pool, a partial manual Mac run skips UI/CSS and an explicit list of
 portable modules, including the HTTP hub and its synthetic server suite.
 Browser, host, native, launcher, dependency and unclassified backend changes
-select Mac coverage in that mode. The upgrade rehearsal covers the upgrade scripts, Pool
-backend and package changes, the update panel, and Pool releases. UI and CSS
-changes elsewhere use the package suite. The rehearsal exercises the updater
-against synthetic commands and a synthetic state database. The Cursor wrapper
-selects the package and gateway suites.
+select Mac coverage in that mode. The Cursor wrapper selects the package and gateway suites.
 
 ## Cursor and release metadata
 
@@ -96,7 +121,7 @@ from `scripts/test_cursor_route.py`. The suite uses Python's standard library,
 a synthetic `cursor-agent` and a localhost HTTP server. It needs no Cursor
 account, BB process or live provider. Run it for the wrapper, its harness and
 other Python files in Pool’s scripts directory that could be shared helpers.
-The known Claude host diagnostics and upgrade tooling have their own checks.
+The known Claude host diagnostics have their own check.
 Run the Pool package suite for TypeScript changes, including the Cursor HTTP
 contract in both BB and standalone mode. Unknown paths, shared code and changes
 to the planner or workflows retain the gateway suite. The standalone AGY
@@ -117,8 +142,7 @@ unknown layouts retain full coverage.
 
 A release changing only coherent metadata for one or more known plugins and
 their optional changelogs selects those plugins and their associated checks.
-For example, a Pool, Guard and Session Tree release runs their Linux suites
-and the Pool upgrade rehearsal. Mixed release and code changes keep the conservative fallback,
+For example, a Pool, Guard and Session Tree release runs their Linux suites. Mixed release and code changes keep the conservative fallback,
 except for the existing path selection for Pool-only changes.
 
 The stable `release-gate` requires every selected job to succeed, including

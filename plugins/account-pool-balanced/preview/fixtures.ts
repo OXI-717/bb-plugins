@@ -1,6 +1,7 @@
 // Build-time only: validate each wire response before it enters the browser bundle.
 import { accountPoolRpcContract as rpc } from "../src/rpc.js";
 import { providerSchema } from "../src/contracts.js";
+import type { NativePriorityThread } from "../src/native-management-wire.js";
 import { nativeQuotaMaxAgeMs } from "../src/native-quota-wire.js";
 import { codexResetSource } from "../src/codex-reset-wire.js";
 
@@ -41,11 +42,30 @@ function nativeAccount(name: string) {
   };
 }
 
-// The longest identifier the server accepts must wrap on a phone.
-const longThread = `thread-${"a".repeat(73)}`;
-const listed = Array.from({length: 5}, (_, i) => `thread-example-${i + 1}`);
+const thread = (id: string, title: string, more: Partial<NativePriorityThread> = {}): NativePriorityThread => ({
+  id: `thread-${id}`, title, project: "Витрина", machine: "example-server", createdAt: now - 24 * hour, state: "listed", blocked: null, ...more,
+});
+const saved = [
+  thread("saved-1", "Приёмка выпуска"), thread("saved-2", "Разбор обращений"), thread("saved-3", "Проверка счетов", {project: "Биллинг"}),
+  // A title without a space must wrap on a phone.
+  thread("saved-4", `Сверка-${"журналов-".repeat(10)}`),
+  thread("saved-5", "План прошлого месяца", {state: "archived"}),
+];
+// Two threads share a title and differ by the project.
+const conductors = [thread("conductor-1", "Дирижёр"), thread("conductor-2", "Дирижёр", {project: "Биллинг"})];
+const others = [
+  thread("other-1", "Заметки о тарифах", {blocked: "provider"}), thread("other-2", "Обновление справки", {project: "Архив", blocked: "project"}),
+];
+const chosen = saved.map(({id}) => id), marked = conductors.map(({id}) => id);
 const reserve = (reservedSlots: number, priorityThreadIds: string[]) => ({
   accountId: "example", maxConcurrentSessions: 24, reservedSlots, priorityThreadIds, revision: "b".repeat(64),
+});
+
+// Names written by a provisioning script. The first machine has a name, the second does not.
+const exit = (id: string, node: string) => ({
+  id, version: 1, label: `Managed exit ${node}`, node, hostIds: ["host_example1", "host_example2"], transport: "ssh-connect",
+  endpoint: "http://127.0.0.1:19081", dns: "remote", ipv4: true, ipv6: false, failure: "closed",
+  expectedExit: ["192.0.2.1"], assurance: "proxy-enforced",
 });
 
 const subscribed = {
@@ -59,12 +79,15 @@ const rejected = {
 };
 
 export function fixture(name: string) {
-  const native = ["fresh", "stale", "never", "quota-error", "priority-threads"].includes(name);
+  const native = ["fresh", "stale", "never", "quota-error", "priority-threads", "google-exit"].includes(name);
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
-    : name === "status-fail" ? [httpAccount(0, false)] : [];
+    : name === "status-fail" ? [httpAccount(0, false)]
+    : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
+      error: "Assigned account egress unavailable; no fallback or replay."}] : [];
   return {
     "status.get": rpc["status.get"].output.parse({
-      accounts, accepting: true, route: "/preview", hosts: [], enabledAccountCount: accounts.length,
+      accounts, accepting: true, route: "/preview", enabledAccountCount: accounts.length,
+      hosts: [{hostId: "host_example1", hostName: "example-server", mintedAt: now - hour, lastUsedAt: now}],
       inFlight: 0,
       activeAccounts: Object.fromEntries(providerSchema.options.map(id => [id, null])),
       routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
@@ -74,15 +97,27 @@ export function fixture(name: string) {
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: native ? [nativeAccount(name)] : [],
       // Account settings open only with a version to save against.
-      ...(name === "priority-threads" ? {selectionRevision: "c".repeat(64)} : {}),
+      ...(name === "priority-threads" || name === "google-exit" ? {selectionRevision: "c".repeat(64)} : {}),
     }),
     "projects.list": rpc["projects.list"].output.parse([]),
-    "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, listed)),
+    "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
+    "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
-      state: "saved", reserve: reserve(6, [...listed, longThread]), added: [longThread], removed: [],
+      state: "saved", reserve: reserve(6, [...chosen, ...marked]), added: marked, removed: [],
+    }),
+    "native.addAccount": rpc["native.addAccount"].output.parse({state: "added", accountId: "example"}),
+    "native.egress": rpc["native.egress"].output.parse({supported: true, ref: null, port: null, listening: false, lastConnectedAt: null}),
+    "native.setEgress": rpc["native.setEgress"].output.parse({state: "saved", egress: {
+      supported: true, ref: {id: "example-exit", version: 2}, port: 18460, listening: true, lastConnectedAt: null}}),
+    "egress.status": rpc["egress.status"].output.parse(name === "google-exit" ? {schema: 1, bindings: {}, pins: {}, unassigned: {},
+      profiles: [1, 2].map(version => ({id: "example-exit", version, label: "Example exit", node: "example-exit", hostIds: ["example-host"],
+        transport: "ssh-connect", endpoint: "http://127.0.0.1:19081", dns: "remote", ipv4: true, ipv6: false, failure: "closed",
+        expectedExit: ["192.0.2.1"], assurance: "proxy-enforced"})),
+      displayNames: {"example-exit:2": `example-exit-${"a".repeat(60)}`}} : {
+      schema: 1, profiles: [exit("exit-one", "north"), exit("exit-two", "south")],
+      bindings: Object.fromEntries(accounts.map(({id}) => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
-    "update.status": rpc["update.status"].output.parse(null),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
   };
 }

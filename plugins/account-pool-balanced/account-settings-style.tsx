@@ -24,6 +24,11 @@ export const accountSettingsCss = `
 .pool-settings-toggle input:checked { background:var(--foreground,#333); border-color:var(--foreground,#333); }
 .pool-settings-toggle input:checked:after { content:''; position:absolute; left:4px; top:1px; width:5px; height:9px; border:solid var(--background,white); border-width:0 2px 2px 0; transform:rotate(45deg); }
 .pool-settings-toggle input:focus-visible { outline:2px solid var(--ring,#888); outline-offset:2px; }
+.pool-settings-picks { max-height:320px; overflow-y:auto; margin:0; padding:0; list-style:none; border:1px solid var(--border,#ddd); border-radius:6px; }
+.pool-settings-picks li + li { border-top:1px solid var(--border,#ddd); }
+.pool-settings-picks .pool-settings-toggle { align-items:flex-start; padding:6px 10px; }
+.pool-settings-picks .pool-settings-toggle input { margin-top:2px; }
+.pool-settings-toggle input:disabled { opacity:.5; }
 .pool-settings-status { min-height:18px; font-size:12px; line-height:18px; color:var(--muted-foreground,#666); margin:0; }
 .pool-settings-error { font-size:12px; line-height:18px; color:var(--destructive-text,#b42318); }
 .pool-settings-schedule { display:grid; gap:12px; padding:12px 0; border-top:1px solid var(--border,#ddd); border-bottom:1px solid var(--border,#ddd); }

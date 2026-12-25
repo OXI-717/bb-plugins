@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release
+from ci_reuse import range_tested
+from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release, version_only
 
 PLUGINS = ['account-pool-balanced', 'automation-catalog', 'vpn-guard', 'oxi-projects',
            'model-connections', 'federation-pilot', 'pool-maintenance', 'oxi-browser']
@@ -27,15 +28,6 @@ CURSOR_UNRELATED_PYTHON = {
     POOL + 'scripts/claude-host-doctor.py',
     POOL + 'scripts/test_claude_host_doctor.py',
 }
-UPGRADE_INPUTS = {'scripts/upgrade-pool.sh', 'scripts/upgrade-protection.sh',
-                  'scripts/upgrade_pool.py', 'scripts/upgrade_pool_sandbox.py',
-                  'scripts/pool_session_pause.py', 'scripts/pool_candidate_preflight.py',
-                  'scripts/test_pool_candidate_preflight.py'} | {
-    POOL + 'scripts/' + name for name in (
-        'upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py', 'pool_session_pause.py',
-        'pool_candidate_preflight.py',
-    )
-}
 TAG_VERSION = re.compile(r'([a-z0-9-]+)/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 KNOWN_PLUGINS = set(PLUGINS) | {'oxi-op', 'auto-archive', 'oxi-thread-list', 'oxi-provider-icons'}
 SMOKE_PLUGINS = sorted(p.parent.parent.name for p in
@@ -49,7 +41,7 @@ POOL_UI = {'reset-credit-status.ts', 'src/account-policy.ts', 'src/balancer.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
            'src/native-management-wire.ts', 'src/native-probe-wire.ts',
-           'src/codex-reset-wire.ts', 'src/subscription-wire.ts', 'src/pool-update-wire.ts',
+           'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
            'src/agy-wire.ts'}
 CATALOG_UI = {'src/catalog-types.ts', 'src/audit-types.ts'}
 
@@ -88,8 +80,6 @@ def cursor_required(paths, version_paths=()):
             continue
         if path == CURSOR_TEST:
             return True
-        if path in UPGRADE_INPUTS or re.fullmatch(r'scripts/test_upgrade_[^/]+\.py', path):
-            continue
         if (path.startswith(POOL + 'scripts/') and path.endswith('.py')
                 and path not in CURSOR_UNRELATED_PYTHON):
             return True
@@ -124,8 +114,6 @@ def plan(paths, full=False, version_paths=()):
     cursor = full or cursor_required(paths, version_paths)
     selected = set()
     mac = set()
-    upgrade = False
-    upgrade_mac = False
     op = archive = session_tree = provider_icons = False
     for path in paths:
         if path == CURSOR_TEST or path.startswith('scripts/ui-smoke/'):
@@ -143,9 +131,6 @@ def plan(paths, full=False, version_paths=()):
             if plugin != 'account-pool-balanced' or mac_required(path):
                 mac.add(plugin)
             if plugin == 'account-pool-balanced':
-                if path != CURSOR_WRAPPER and (not path.endswith(('.css', '.tsx')) or path == POOL + 'pool-update-panel.tsx'):
-                    upgrade = True
-                    upgrade_mac |= mac_required(path)
                 op |= path in {POOL + 'src/' + name + '.ts' for name in OP_POOL_MODULES}
         elif path.startswith('plugins/oxi-op/'):
             op = True
@@ -160,17 +145,20 @@ def plan(paths, full=False, version_paths=()):
             full = True
     if full:
         selected, mac = set(PLUGINS), set(PLUGINS)
-        upgrade = upgrade_mac = op = archive = session_tree = provider_icons = True
+        op = archive = session_tree = provider_icons = True
+    pool = 'account-pool-balanced' in selected
+    # Pool has its own Linux jobs, which include its protected context.
     # Only Linux runs in CI. Keep the two legacy Mac context names as
     # inactive rows until branch protection no longer requires them.
     matrix = [{'os': 'ubuntu-latest', 'plugin': plugin, 'run': plugin in selected}
-              for plugin in PLUGINS if plugin in selected or plugin in REQUIRED_CHECK_PLUGINS]
+              for plugin in PLUGINS if plugin != 'account-pool-balanced'
+              and (plugin in selected or plugin in REQUIRED_CHECK_PLUGINS)]
     matrix.extend({'os': 'macos-latest', 'plugin': plugin, 'run': False}
                   for plugin in PLUGINS if plugin in REQUIRED_CHECK_PLUGINS)
     mac_matrix = [{'os': 'macos-latest', 'plugin': plugin} for plugin in PLUGINS if plugin in mac]
-    return {'matrix': {'include': matrix}, 'check': bool(matrix),
+    return {'matrix': {'include': matrix}, 'check': bool(matrix), 'pool': pool, 'pool_tests': pool,
             'mac_matrix': {'include': mac_matrix}, 'mac_check': bool(mac_matrix),
-            'upgrade': upgrade, 'upgrade_mac': upgrade_mac, 'op': op, 'op_mac': op,
+            'op': op, 'op_mac': op,
             'archive': archive, 'cursor': cursor, 'session_tree': session_tree,
             'provider_icons': provider_icons, 'ui_smoke': smoke_plugins(paths, version_paths)}
 
@@ -227,6 +215,12 @@ def full_plan_with_ui():
 
 
 def event_plan(event, ref, head, pr_base, push_before, dispatch_full=True):
+    if event == 'push':
+        # A merge keeps the content that its pull request has tested. A tag
+        # needs that proof for every commit since the previous release.
+        base = push_before if ref == 'refs/heads/main' else tag_baseline(ref, head)
+        if range_tested(base, head):
+            return plan([])
     result = range_plan(event, ref, head, pr_base, push_before, dispatch_full)
     if event == 'push' and ref == 'refs/heads/main':
         result['ui_smoke'] = SMOKE_PLUGINS
@@ -263,6 +257,8 @@ def range_plan(event, ref, head, pr_base, push_before, dispatch_full):
     result = plan(paths, full=full, version_paths=versions)
     # Cursor only depends on the gateway inputs and unverified metadata.
     result['cursor'] = cursor_required(paths, versions)
+    # The same code has passed on main. Its types and build are still checked.
+    result['pool_tests'] = result['pool'] and not version_only(paths, versions)
     return result
 
 

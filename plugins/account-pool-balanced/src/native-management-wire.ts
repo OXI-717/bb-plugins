@@ -116,6 +116,26 @@ export const nativePriorityReserveSchema=z.object({
   revision,
 }).strict();
 export type NativePriorityReserve=z.infer<typeof nativePriorityReserveSchema>;
+/** One thread as the owner recognises it. An unknown name stays null: an identifier never takes its place. */
+export const nativePriorityThreadSchema=z.object({
+  id,
+  title:z.string().min(1).nullable(),
+  project:z.string().min(1).nullable(),
+  machine:z.string().min(1).nullable(),
+  createdAt:z.number().nullable(),
+  /** `listed` threads can be chosen. The others are here only because the reserve names them. */
+  state:z.enum(['listed','archived','hidden','not-found','unknown']),
+  /** Why the thread takes no session of this account as things are now. */
+  blocked:z.enum(['provider','project','machine']).nullable(),
+}).strict();
+export type NativePriorityThread=z.infer<typeof nativePriorityThreadSchema>;
+export const nativePriorityThreadsSchema=z.object({
+  /** The latest first, then chosen threads that BB no longer lists. */
+  threads:z.array(nativePriorityThreadSchema),
+  /** Listed threads marked as conductors; null when the marks cannot be read. */
+  conductors:z.array(id).nullable(),
+}).strict();
+export type NativePriorityThreads=z.infer<typeof nativePriorityThreadsSchema>;
 export const nativePriorityReserveUpdateInputSchema=z.object({accountId:id,expectedRevision:revision,...reserveFields}).strict().refine(usable,UNUSABLE);
 export type NativePriorityReserveUpdateInput=z.infer<typeof nativePriorityReserveUpdateInputSchema>;
 export const nativePriorityReserveRefusalSchema=z.enum(['account-not-found','reserve-changed','reserve-exceeds-capacity','unchanged']);
@@ -127,7 +147,7 @@ export const nativePriorityReserveUpdateResultSchema=z.discriminatedUnion('state
 export type NativePriorityReserveUpdateResult=z.infer<typeof nativePriorityReserveUpdateResultSchema>;
 
 /** Successful owner actions. `origin` names the entry point the server can
- * actually verify: a BB client call, or the pool CLI behind an operator grant.
+ * actually verify: a BB client call or the pool CLI.
  * It does not tell a settings page from any other program that talks to the BB
  * server as a client. */
 export const nativeManagementAuditSchema=z.discriminatedUnion('action',[

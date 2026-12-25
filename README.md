@@ -34,7 +34,7 @@ bb marketplace refresh oxi-public
 bb plugin update <plugin-id>
 ```
 
-> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). For safe pool upgrades on a BB host, see [scripts/UPGRADE-POOL.md](scripts/UPGRADE-POOL.md).
+> **Note for Account Pool:** Do not enable BB's bundled `account-pool` alongside `account-pool-balanced` (both register `bb pool` and provider routes). The update command above also works for a pool under load, see [Updating Pooler](plugins/account-pool-balanced/docs/updating.md).
 
 ---
 
@@ -47,7 +47,7 @@ bb plugin update <plugin-id>
 - **[OXI Model Connections](plugins/model-connections/README.md)** (`model-connections`) — Searchable chooser grouping local provider logins and Account Pool routes with per-machine visibility controls.
 - **[OXI Account Pool](plugins/account-pool-balanced/README.md)** (`account-pool-balanced`) — Quota-aware balancing, primary/reserve accounts, per-account caps, schedules, and external client proxy for Claude, Codex, Antigravity, Cursor, Devin Local CLI, Kimi, Z.AI, OpenCode Go, and Grok.
 - **[OXI VPN Guard](plugins/vpn-guard/README.md)** (`vpn-guard`) — Observe-first VPN admission control that pauses/stops protected turns and fails closed on Account Pool traffic when VPN is unavailable.
-- **[OXI Pool Maintenance](plugins/pool-maintenance/README.md)** (`pool-maintenance`, *optional*) — Bounded exclusive maintenance leases that hold BB dispatches in the native queue during pool upgrades.
+- **[OXI Pool Maintenance](plugins/pool-maintenance/README.md)** (`pool-maintenance`, *optional*) — Bounded exclusive maintenance leases that hold BB dispatches in the native queue during pool maintenance.
 - **[OXI Provider Icons](plugins/oxi-provider-icons/README.md)** (`oxi-provider-icons`, *optional*) — Theme-aware local vector icons for custom OXI provider IDs in BB's model picker and usage header.
 
 ```sh

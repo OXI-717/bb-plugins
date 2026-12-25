@@ -42,6 +42,7 @@ import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
 import type { ExternalClients } from "./external-clients.js";
+import type {NativeEgress} from './native-egress.js';
 import type {NativeSessions} from './native-sessions.js';
 
 interface ParsedFlags {
@@ -68,7 +69,6 @@ const HELP = [
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
   "  bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]  Unsafe: exposes the key in process arguments.",
   "  bb pool account list [--json]",
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
@@ -82,15 +82,19 @@ const HELP = [
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
   "  bb pool status --read-only [--project <id>] --json",
+  "  bb pool status --read-only --monitor --json",
+  "  bb pool status --read-only --all-projects --json",
   "  bb pool readiness --read-only [--project <id>] --json",
   "  bb pool readiness [--project <id>] [--json]",
   '  bb pool native status --json',
   '  bb pool native leases --json',
   '  bb pool native preflight <target-json>',
   '  bb pool native configure <executor-json>',
+  '  bb pool native remove <account-id> --confirmed',
   '  bb pool native prefer <executor-id>',
   '  bb pool native mode <managed|off>',
   '  bb pool native reserve <account-id> [JSON|off]',
+  '  bb pool native work-gateway <http://127.0.0.1:port|off>',
   '  bb pool native check-stopped <lease-id>',
   '  bb pool native attest-stopped <lease-id> --confirmed',
   "  bb pool stream-probe --thread <id> [--interrupt-request <uuid> --confirm] [--json]",
@@ -421,8 +425,8 @@ export function registerPoolCli(
   streamProbe?:(threadId:string,requestId?:string)=>{streams:CursorStream[];interrupted?:boolean},
   maintenance?: Pick<PoolMaintenance,'status'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {warmStatus?:(owner:string)=>Promise<object>;interrupt:(owner:string)=>Promise<ReturnType<PoolMaintenance['status']>>},
   nativePreflight?:(input:import('./native-probe-wire.js').NativeProbeInput)=>Promise<object>,
-  updateStatus?:()=>Promise<import("zod").z.infer<typeof import("./pool-update.js").updateStatusSchema>>,
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
+  nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
 ): void {
   bb.cli.register({
     name: "pool",
@@ -435,7 +439,7 @@ export function registerPoolCli(
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]\nUnsafe compatibility form: bb pool account add --provider claude --api-key <key> [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -593,6 +597,7 @@ export function registerPoolCli(
           // executor configuration, credentials or stored event history.
           else if(argv[1]==='leases'&&argv.length===3&&argv[2]==='--json')result=await nativeSessions.accounts();
           else if(argv[1]==='configure'&&argv.length===3)result=await nativeSessions.configure(JSON.parse(argv[2]!));
+          else if(argv[1]==='remove'&&argv.length===4&&argv[3]==='--confirmed')result=await nativeSessions.removeAccount(argv[2]!);
           else if(argv[1]==='prefer'&&argv.length===3){await nativeSessions.prefer(argv[2]!, (await nativeSessions.accounts()).selectionRevision);result={executorId:argv[2]!};}
           else if(argv[1]==='mode'&&argv.length===3&&['managed','off'].includes(argv[2]!))result=await nativeSessions.setManaged(argv[2]==='managed');
           else if(argv[1]==='reserve'&&(argv.length===3||argv.length===4)){
@@ -606,6 +611,8 @@ export function registerPoolCli(
               return {exitCode:saved.state==='saved'?0:2,stdout:json(saved)};
             }
           }
+          else if(argv[1]==='work-gateway'&&argv.length===3&&nativeEgress)
+            result=await nativeEgress.setWorkGateway(argv[2]==='off'?null:argv[2]!);
           else if(argv[1]==='check-stopped'&&argv.length===3&&checkNativeStopped){
             const {leaseId}=nativeCheckStoppedInputSchema.parse({leaseId:argv[2]});
             const checked=await checkNativeStopped(leaseId);
@@ -729,7 +736,7 @@ export function registerPoolCli(
             Number(apiKey !== undefined);
           if (sourceCount !== 1)
             throw new Error(
-              "Choose exactly one of --draft, --login, --import, --api-key-stdin, or --api-key <key>.",
+              "Choose exactly one of --draft, --login, --import, or --api-key-stdin.",
             );
           if (flags.values.get("provider") === "agy") {
             throw new Error("Use Antigravity login in the Pooler UI; local login/import and API keys are not supported.");
@@ -1007,8 +1014,7 @@ export function registerPoolCli(
                 meanQueueWaitMs:prior?.meanQueueWaitMs!=null&&after.meanQueueWaitMs!=null?after.meanQueueWaitMs-prior.meanQueueWaitMs:null};
             }),
           }:undefined;
-          const update=await updateStatus?.();
-          return {exitCode:0,stdout:json({...report,comparison,update:update?{operationId:update.operationId,startedAt:update.startedAt,state:update.state}:null})};
+          return {exitCode:0,stdout:json({...report,comparison})};
         }
         if (argv[0] === "observations") {
           parseFlags(argv.slice(1), ['json'], []);

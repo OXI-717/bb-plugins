@@ -28,11 +28,11 @@ const leaseText = (leases: NativeExecutorCallers['leases']) =>
   `активных ${leases.active}, в очереди ${leases.queued}, без подтверждения остановки ${leases.uncertain}`;
 
 /** Why a new entry cannot be added, or null when it can. */
-export function callerEntryError(value: string, list: readonly string[], limit = NATIVE_MAX_CALLERS): string | null {
+function callerEntryError(value: string, list: readonly string[]): string | null {
   if (!value) return 'Введите идентификатор.';
   if (!NATIVE_CALLER_ID_PATTERN.test(value)) return 'Допустимы латинские буквы, цифры, дефис и подчёркивание, не больше 80 знаков.';
   if (list.includes(value)) return 'Такая запись уже есть в этом списке.';
-  if (list.length >= limit) return `В списке не может быть больше ${limit} записей.`;
+  if (list.length >= NATIVE_MAX_CALLERS) return `В списке не может быть больше ${NATIVE_MAX_CALLERS} записей.`;
   return null;
 }
 

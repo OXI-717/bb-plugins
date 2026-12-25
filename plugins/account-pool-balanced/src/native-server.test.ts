@@ -5,7 +5,17 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {it,expect,vi} from 'vitest';
 import {nativeAccountsSchema} from './native-accounts.js';
-import {createAccountPoolPlugin,nativeTestHosts} from './management-test-fixture.js';
+import {createAccountPoolPlugin} from './server.js';
+
+function nativeTestHosts(...ids:string[]) {
+  return {
+    list:async()=>ids.map(id=>makeHostResponse({id})),
+    get:async({hostId}:{hostId:string})=>{
+      if(!ids.includes(hostId))throw Error('Host not enrolled');
+      return makeHostResponse({id:hostId});
+    },
+  };
+}
 
 it('authenticates prepared runtime grants against the server profile registry before a native task',async()=>{
   const host=createFakePluginHost({pluginId:'account-pool',sdk:{hosts:nativeTestHosts('host-one')}});
@@ -614,7 +624,27 @@ it('rechecks admission after host verification for acquire, queued poll and unlo
   } finally {resume();await f.host.harness.lifecycle.dispose();}
 });
 
-it('reload quarantines active leases and refuses to seal a persisted drain',async()=>{
+it('asks the launcher to repeat a heartbeat that the stop of the plugin cut off',async()=>{
+  let fail=()=>{},hold=false;
+  const f=await upgradeFixture(Date.now,async()=>{if(hold)await new Promise((_,reject)=>{fail=()=>reject(Error('gone'));});});
+  const {leaseId}=await (await f.post(f.acquire())).json();
+  // The first step of the stop is still running when the check fails.
+  let finish!:()=>void;
+  const listed=vi.fn(()=>new Promise<never>((_,reject)=>{finish=()=>reject(Error('stopped'));}));
+  f.host.harness.sdk.stub('plugins.list',listed);
+  hold=true;
+  const poll=f.post({action:'poll',leaseId});
+  const disposed=f.host.harness.lifecycle.dispose();
+  await vi.waitFor(()=>expect(listed).toHaveBeenCalled());
+  fail();
+  const response=await poll;
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({error:'POOL_SHUTTING_DOWN'});
+  finish();
+  await disposed;
+});
+
+it('reload keeps an active lease for its owner and refuses to seal a persisted drain',async()=>{
   const f=await upgradeFixture();
   let host=f.host;
   try {
@@ -630,9 +660,14 @@ it('reload quarantines active leases and refuses to seal a persisted drain',asyn
     const poll=await host.harness.behavior.fetchHttp('POST','/native/agy',{
       headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'poll',leaseId}),
     });
-    expect(poll.status).toBe(503);
-    expect(await poll.json()).toEqual({error:'POOL_MAINTENANCE'});
-    expect((await cli('native','attest-stopped',leaseId,'--confirmed')).exitCode).toBe(0);
+    // A drain admits the heartbeat of a running session, before the reload and after it.
+    expect(poll.status).toBe(200);
+    expect(await poll.json()).toMatchObject({leaseId,state:'active'});
+    expect((await cli('native','attest-stopped',leaseId,'--confirmed')).exitCode).toBe(1);
+    expect((await cli('maintenance','seal-upgrade','--owner',upgradeOwner,'--json')).exitCode).toBe(1);
+    expect((await host.harness.behavior.fetchHttp('POST','/native/agy',{
+      headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'release',leaseId,completed:true}),
+    })).status).toBe(200);
     expect((await cli('maintenance','seal-upgrade','--owner',upgradeOwner,'--json')).exitCode).toBe(0);
   } finally {await host.harness.lifecycle.dispose();}
 });
@@ -715,13 +750,16 @@ it('serves bounded queue diagnostics and generated correlations on the ordinary 
     expect(waiting).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:1,capacity:1,uncertain:0,diagnostic:0}});
     expect(JSON.stringify(waiting.wait)).not.toMatch(/thread-one|leaseId|sessionId|host/);
     // The ordinary read-only CLI lease view surfaces bounded lease phases and ages.
-    const status=await host.harness.behavior.runCli(['native','leases','--json']);
+    const context={threadId:'thread-one',projectId:'project-one'};
+    host.harness.sdk.stub('threads.get',async()=>({id:context.threadId,projectId:context.projectId}) as never);
+    const status=await host.harness.behavior.runCli(['native','leases','--json'],context);
     expect(status.exitCode).toBe(0);
-    const parsed=nativeAccountsSchema.parse(JSON.parse(status.stdout!));
-    expect(parsed.accounts[0]).toMatchObject({accountId:'subscription-one',active:1,queued:1,uncertain:0});
-    expect(parsed.accounts[0]!.leases).toHaveLength(2);
-    expect(parsed.accounts[0]!.leases!.every(lease=>['active','queued'].includes(lease.phase)&&lease.hostId==='host-one')).toBe(true);
-    expect(parsed.accounts[0]!.leases!.map(lease=>lease.kind)).toEqual(['task','task']);
+    expect(JSON.parse(status.stdout)).toMatchObject({scope:'project',projectId:context.projectId,
+      accounts:[{accountId:'subscription-one',active:1,queued:1,uncertain:0,leases:[
+        {phase:'active',kind:'task',hostId:'host-one'},
+        {phase:'queued',kind:'task',hostId:'host-one'},
+      ]}],
+    });
   }finally{await host.harness.lifecycle.dispose();}
 });
 
@@ -781,6 +819,32 @@ it('collects quota on its background service, publishes read-only windows and co
     await service?.done;
     await lifecycle.dispose();
   }
+});
+
+it('lists an account without quota data in a native.accounts result that BB accepts as JSON',async()=>{
+  const host=createFakePluginHost({
+    pluginId:'account-pool',
+    sdk:{hosts:nativeTestHosts('host-one')},
+    experimental_callHostRpc:async()=>{throw Error('quota unavailable');},
+  });
+  const {behavior,lifecycle}=host.harness;
+  const undefinedPaths=(value:unknown,at='$result'):string[]=>value===undefined?[at]:
+    value!==null&&typeof value==='object'?Object.entries(value).flatMap(([key,child])=>undefinedPaths(child,at+'.'+key)):[];
+  try{
+    await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
+    // Only an executor with a catalog caller is a quota target.
+    const executor={id:'native-one',accountId:'subscription-one',hostId:'host-one',callerIds:['host-one'],
+      catalogCallerIds:['catalog-client'],projectIds:['project-one'],enabled:true};
+    expect((await behavior.runCli(['native','configure',JSON.stringify(executor)])).exitCode).toBe(0);
+    expect((await behavior.runCli(['native','mode','managed'])).exitCode).toBe(0);
+    // Like BB, the SDK test host rejects the whole result when any value is undefined.
+    const result=await behavior.callRpc('native.accounts',null) as {accounts:object[]};
+    // Checked here as well, in case a later test host lets undefined through.
+    expect(undefinedPaths(result)).toEqual([]);
+    expect(result.accounts).toHaveLength(1);
+    expect(result.accounts[0]).toMatchObject({accountId:'subscription-one',quotaStatus:{observedAt:null,stale:true}});
+    expect(result.accounts[0]).not.toHaveProperty('quota');
+  }finally{await lifecycle.dispose();}
 });
 
 it('retains quota reports for a valid inventory larger than a plugin KV value',async()=>{

@@ -379,6 +379,17 @@ export class AccountEgress {
     if(pinned!==undefined)return pinned===accountId;
     return true;
   }
+  /** For the exit of an official client: any current profile of this host may be assigned. */
+  assignableOn(ref:ProfileRef,hostId:string):boolean{
+    return !this.retiredVersions().has(refKey(ref))&&this.state.profiles.some(p=>refKey(p)===refKey(ref)&&p.hostIds.includes(hostId));
+  }
+  /** Proxy address of a profile with its credentials. It stays inside the server process. */
+  async proxyTarget(ref:ProfileRef):Promise<URL>{
+    const profile=this.state.profiles.find(p=>refKey(p)===refKey(ref));
+    if(!profile)throw new EgressUnavailable('profile_missing',{phase:'native'});
+    if(!profile.hostIds.includes(await this.hostId()))throw new EgressUnavailable('host_mismatch',{phase:'native'});
+    return profile.transport==='http-connect'?this.readProxy(profile):new URL(profile.endpoint);
+  }
   validateNativeProfile(ref:{id:string;version:number},hostId:string):void{
     const profile=this.state.profiles.find(p=>p.id===ref.id&&p.version===ref.version);
     if(!profile||profile.transport!=='ssh-connect')throw new EgressUnavailable('profile_missing',{phase:'native'});
@@ -768,7 +779,9 @@ export class AccountEgress {
     if(!profile||profile.transport!=='http-connect')throw new EgressUnavailable('profile_missing',{phase:'acquire'});
     return (await this.readProxy(profile)).href;
   }
+  /** Refuses new requests. Open responses finish, so do not wait for this during a stop. */
   async close() {
-    await Promise.all([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.destroy()));
+    // A connection that failed earlier is destroyed already, and closing it again rejects.
+    await Promise.allSettled([...this.agents.values()].map(a => a.dispatcher).concat([...this.freshAgents]).map(a => a.close()));
   }
 }

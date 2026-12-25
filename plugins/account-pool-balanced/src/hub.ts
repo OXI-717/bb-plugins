@@ -1,5 +1,5 @@
-import { CatalogTrace, gatewayLabel, type CatalogDiagnostic } from './catalog-diagnostics.js';
-import { acceptsCatalogGzip, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
+import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
+import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, type CatalogRead } from './codex-models.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -22,7 +22,7 @@ import { codexBudgetQuota, CODEX_BUDGET_MAX_AGE_MS } from './codex-budget.js';
 import type { CodexResetSignals } from "./codex-reset-signals.js";
 import type { CodexResetSignal, CodexResetStatus } from "./codex-reset-wire.js";
 import type { GuardLink } from './guard-network.js';
-import { NetworkFlights } from "./network-flights.js";
+import { NetworkFlights, type processOpenResponses, type StopRule } from "./network-flights.js";
 import { observeUpstreamFetch } from "./transport-diagnostics.js";
 import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueForRefresh } from "./provider-adapter.js";
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
@@ -151,6 +151,7 @@ interface HubOptions {
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
   nativeAgyManaged?:()=>boolean;
   onCatalog?: (event: CatalogDiagnostic) => void;
+  onCatalogTiming?: (read: CatalogTimeline) => void;
   onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
@@ -172,7 +173,10 @@ interface HubOptions {
   fetch: typeof fetch;
   fetchIpv4?:typeof fetch;
   now: () => number;
-  drainTimeoutMs: number;
+  /** How long a stop waits for a login refresh. */
+  refreshStopMs: number;
+  /** Open responses of all plugin versions in this process. */
+  openResponses?: ReturnType<typeof processOpenResponses>;
   onAccountsChanged: () => void;
   onEgressUnavailable?: (event: EgressEvent) => void;
   onUpstreamError: (provider: PoolProvider, error: unknown, context: { elapsedMs: number; transport: "ipv4" | "default"; stage: "fetch_headers" | "response_body" | "egress_connect" | "egress_headers"; egressAttempt?: 1 | 2; requestId?: string; bytesRead?: number; guardReason?: "timeout" | "invalid_decision" | "rpc_failed"; operation: "model" | "auxiliary" }) => void;
@@ -291,7 +295,8 @@ export class AccountPoolHub {
   private readonly usageRefreshes = new Map<string, Promise<void>>();
   private readonly lastUsageRefreshAt = new Map<string, number>();
   private readonly quotaCollection = new Map<string, "error" | "no-data">();
-  private readonly drainWaiters = new Set<() => void>();
+  /** Ends login refreshes that take longer than a stop may wait. */
+  private refreshStop = new AbortController();
 
   private readonly vpn;
   private readonly networkFlights:NetworkFlights;
@@ -312,21 +317,22 @@ export class AccountPoolHub {
     // interval then bounds the sustained start rate.
     this.claudeStarts = new AccountStartPacing(() => options.getSettings().claudeRequestStartIntervalMs, options.now,
       () => options.getSettings().maxConcurrentRequestsPerAccount);
-    this.catalogAdmission = new AccountAdmission(() => CATALOG_READERS, options.now, CATALOG_TIMEOUT_MS, 0, 0);
-    this.catalogFills = new AccountAdmission(() => CATALOG_FILLS, options.now, CATALOG_TIMEOUT_MS, 20, 64);
+    // Machine lists that BB refreshes on its own get at most half of either limit.
+    this.catalogAdmission = new AccountAdmission(() => CATALOG_READERS, options.now, CATALOG_TIMEOUT_MS, 0, 0, CATALOG_READERS / 2);
+    this.catalogFills = new AccountAdmission(() => CATALOG_FILLS, options.now, CATALOG_TIMEOUT_MS, 20, 64, CATALOG_FILLS / 2);
     this.catalogs = new CodexModels(options.now);
     this.admission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.cursorControlAdmission = new AccountAdmission(id => this.accountLimit(id), options.now);
     this.vpn = createVpnPolicy(options.getSettings, options.now, options.vpnPayload,options.guardCheck);
     this.networkFlights = new NetworkFlights(options.fetch, () => this.stopped.signal,
-      provider => this.assertNetworkAllowed(provider), (provider, drainable) => {
+      provider => this.assertNetworkAllowed(provider), (provider, model) => {
         const ipv4 = this.requiresIpv4(provider);
         return observeUpstreamFetch(ipv4 ? options.fetchIpv4! : options.fetch,
           (error, elapsedMs) => options.onUpstreamError(provider, error, {
             elapsedMs, transport: ipv4 ? "ipv4" : "default", stage: "fetch_headers",
-            operation: drainable ? "model" : "auxiliary",
+            operation: model ? "model" : "auxiliary",
           }));
-      },options.maintenance,options.now,provider=>this.vpn.assertWithoutGuard(provider));
+      },options.maintenance,options.now,provider=>this.vpn.assertWithoutGuard(provider),options.openResponses);
   }
 
   /**
@@ -435,14 +441,14 @@ export class AccountPoolHub {
     catch { /* Diagnostics cannot change the refusal. */ }
   }
 
-  private accountFetch(account: Account, route: AccountRoute, beforeSend?: (send: () => Promise<Response>) => Promise<Response>): typeof fetch {
+  private accountFetch(account: Account, route: AccountRoute, beforeSend?: (send: () => Promise<Response>) => Promise<Response>, onStop: StopRule = 'at-once'): typeof fetch {
     const admit = route.assigned ? undefined : beforeSend;
     const observe = (send: () => Promise<Response>) =>
       this.catalogs.observe(account.id, admit ? admit(send) : send());
     return (input, init) => {
       const transport = route.fetch(this.requiresIpv4(account.provider), beforeSend);
       if (account.provider === "devin" && route.assigned && !transport) throw new EgressUnavailable('transport_missing', { phase: 'dispatch' });
-      return this.networkFlights.fetch(account.provider, input, init, false,
+      return this.networkFlights.fetch(account.provider, input, init, onStop,
         account.provider === 'codex' ? observe : admit, undefined, transport);
     };
   }
@@ -455,7 +461,12 @@ export class AccountPoolHub {
   }
 
   outboundFetch(provider: PoolProvider, accountFetch?:typeof fetch): typeof fetch {
-    return (input,init)=>this.networkFlights.fetch(provider,input,init,false,undefined,undefined,accountFetch);
+    return (input,init)=>this.networkFlights.fetch(provider,input,init,'at-once',undefined,undefined,accountFetch);
+  }
+
+  /** For model requests to an external pool: a response that has started survives a plugin update. */
+  relayFetch(provider: PoolProvider): typeof fetch {
+    return (input,init)=>this.networkFlights.fetch(provider,input,init,'before-response');
   }
 
   admissionLimitsChanged(): void { this.admission.limitsChanged(); this.cursorControlAdmission.limitsChanged(); this.catalogAdmission.limitsChanged(); }
@@ -474,6 +485,8 @@ export class AccountPoolHub {
     this.pacingByAccount.clear();
     this.claudeStarts.clear();
     this.stopped = new AbortController();
+    this.refreshStop = new AbortController();
+    this.networkFlights.start();
     this.accepting = true;
     this.stopping = null;
     const stop = () => { void this.stop(); };
@@ -556,7 +569,11 @@ export class AccountPoolHub {
     } finally {
       clearTimeout(timer);
       stopWatching();
-      try { this.options.onCatalog?.(trace.finish(status)); } catch { /* Diagnostics are optional. */ }
+      try {
+        const event = trace.finish(status);
+        try { this.options.onCatalog?.(event); }
+        finally { this.options.onCatalogTiming?.(trace.timeline(status)); }
+      } catch { /* Diagnostics are optional. */ }
     }
   }
 
@@ -589,7 +606,7 @@ export class AccountPoolHub {
       return this.errorResponse(adapter, request,
         503,
         "Account Pooler is not accepting requests.",
-        {"x-bb-pool-error":"POOL_SHUTTING_DOWN"},
+        {"x-bb-pool-error":"POOL_SHUTTING_DOWN","retry-after":"1"},
       );
     const client = this.admitClient(adapter, request, token);
     if (client instanceof Response) return client;
@@ -877,31 +894,29 @@ export class AccountPoolHub {
   }
 
   stop(): Promise<void> {
-    this.stopping ??= this.drainAndStop();
+    this.stopping ??= this.handOver();
     return this.stopping;
   }
 
-  private async drainAndStop(): Promise<void> {
+  /**
+   * BB starts the next version only after this one has stopped, so stop at once: requests without
+   * a response get a 503 that clients repeat, and open responses finish on their own.
+   */
+  private async handOver(): Promise<void> {
     if (this.recoveryWake !== null) { clearTimeout(this.recoveryWake); this.recoveryWake = null; }
     this.accepting = false;
     this.stopped.abort(new Error("Account Pooler stopped accepting requests."));
-    if (this.inFlightCount() === 0) return;
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-    await Promise.race([
-      new Promise<void>((resolve) => this.drainWaiters.add(resolve)),
-      new Promise<void>((resolve) => {
-        timeout = setTimeout(resolve, this.options.drainTimeoutMs);
-      }),
-    ]);
-    if (timeout !== null) clearTimeout(timeout);
-    if (this.inFlightCount() === 0) return;
-    for (const controller of this.activeControllers) {
-      controller.abort(
-        new Error(
-          "Account Pooler stopped before the upstream response completed.",
-        ),
-      );
-    }
+    this.networkFlights.stop();
+    // A provider may already have replaced the token. Its answer has to reach the disk first.
+    const refreshes = [...this.refreshes.values()].map(flight => flight.result);
+    if (refreshes.length === 0) return;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    // A refresh can also be waiting for the Guard, which this signal does not interrupt.
+    const deadline = new Promise<void>(resolve => {
+      timeout = setTimeout(() => { this.refreshStop.abort(new Error("Account Pooler stopped.")); resolve(); }, this.options.refreshStopMs);
+    });
+    await Promise.race([Promise.allSettled(refreshes), deadline]);
+    clearTimeout(timeout);
   }
 
   private drainExhausted(account: Account): boolean {
@@ -1063,6 +1078,7 @@ export class AccountPoolHub {
   interruptForMaintenance(owner: string): void {
     if (this.options.maintenance?.status().lease?.owner !== owner) throw Error('Maintenance pause is not owned');
     for (const controller of this.activeControllers) controller.abort(new PoolMaintenanceError());
+    this.networkFlights.interruptInherited(new PoolMaintenanceError());
   }
 
   private async forward(
@@ -1083,10 +1099,13 @@ export class AccountPoolHub {
   ): Promise<Response> {
     const catalog = catalogTrace !== undefined;
     catalogTrace?.mark('routing');
-    // BB supplies no project for initial machine discovery. Only an internal
-    // machine token and an explicit binding can delegate this exact metadata GET.
-    const discovery = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
-      this.options.isMachineToken?.(credential ?? null) &&
+    // BB reads the list it keeps per machine with the internal machine token: no session or
+    // project. The stored binding decides this, never a header. Nobody waits for most of these
+    // reads: BB answers from its saved list and refreshes it afterwards.
+    const background = catalog && projectId === null && threadId === null && !purpose && !accountScope &&
+      this.options.isMachineToken?.(credential ?? null) === true;
+    // Only an explicit binding can delegate this exact metadata GET to a project.
+    const discovery = background &&
       /^\?client_version=[a-zA-Z0-9._-]{1,64}$/.test(new URL(request.url).search)
       ? this.options.getSettings().codexHostCatalogs?.find(row => row.hostId === hostId)
       : undefined;
@@ -1492,7 +1511,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -1513,7 +1532,11 @@ export class AccountPoolHub {
               replayWindow > 0 ? { deadline: Math.min(deliveryDeadline, attemptStartedMonotonic + peekDuration(replayWindow)) } :
                 replayTarget !== null ? { deadline: performance.now() } : undefined,
             );
-            upstream = deliveryTimer === undefined ? await opening : await abortable(opening, signal);
+            upstream = deliveryTimer === undefined ? await opening : await abortable(opening, signal).catch(error => {
+              // A stop does not end the attempt itself, and nobody will read its response.
+              if (this.stopped.signal.aborted) void opening.then(late => this.discardUpstream(late, false)).catch(() => undefined);
+              throw error;
+            });
           } catch (error) {
             if (pacing !== null) {
               this.releasePacing(selected.account.id, pacing);
@@ -1567,7 +1590,10 @@ export class AccountPoolHub {
           if (catalog && response.status !== 401) {
             const outgoing = this.clientResponse(upstream, false);
             if (catalogTrace.gzip && response.status === 200) outgoing.headers.set('content-encoding', 'gzip');
-            return result(outgoing);
+            // Only CodexModels sets this. It copies no such header from upstream.
+            if (!outgoing.headers.has('x-bb-pool-error')) return result(outgoing);
+            return result(this.errorResponse(adapter, request, response.status,
+              'The model catalog is not available in a content coding this request accepts.', outgoing.headers));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1815,7 +1841,7 @@ export class AccountPoolHub {
         request.signal.aborted
           ? "Account Pooler request was canceled."
           : "Account Pooler stopped accepting requests.",
-        {"x-bb-pool-error":request.signal.aborted?"POOL_REQUEST_CANCELED":"POOL_SHUTTING_DOWN"},
+        request.signal.aborted?{"x-bb-pool-error":"POOL_REQUEST_CANCELED"}:{"x-bb-pool-error":"POOL_SHUTTING_DOWN","retry-after":"1"},
       ));
     } finally {
       clearTimeout(deliveryTimer);
@@ -2512,8 +2538,10 @@ export class AccountPoolHub {
                 accounts: this.options.accounts,
                 quotas: this.options.quotas,
                 fetch: async (input, init) => {
+                  // Do not spend the refresh token during a stop: the next version can do it in peace.
+                  if (!refreshStarted) this.stopped.signal.throwIfAborted();
                   refreshStarted = true;
-                  const response = await this.accountFetch(account, route, beforeSend)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) });
+                  const response = await this.accountFetch(account, route, beforeSend, 'never')(input, { ...init, signal: AbortSignal.any([this.refreshStop.signal, ...(init?.signal ? [init.signal] : [])]) });
                   refreshStatus = response.status;
                   return response;
                 },
@@ -2585,11 +2613,11 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
-    const {catalog, catalogTrace} = admission;
+    const {catalog, background, catalogTrace} = admission;
     const admissionSignal = signal;
     const deadline = admission.deadline;
     const cooldown = () => {
@@ -2625,7 +2653,7 @@ export class AccountPoolHub {
     this.options.maintenance?.assertAllowed();
     // acquire() enters the lane synchronously: from here the lane itself carries the load.
     catalogTrace?.mark('queue');
-    const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline);
+    const entering = gate.acquire(account.id, admissionSignal, cooldown, deadline, background);
     admission.onQueued?.();
     const slotRelease = await entering;
     catalogTrace?.mark('guard');
@@ -2651,6 +2679,11 @@ export class AccountPoolHub {
       this.activeControllers.delete(controller);
       this.decrement(account.id);
       releaseClient?.();
+      try { settle(outcome); }
+      // This response has outlived the plugin version that opened it, and the database is closed.
+      catch (error) { if (!this.stopped.signal.aborted) throw error; }
+    };
+    const settle = (outcome: "complete"|"error"|"canceled") => {
       if (upstreamStarted && !auxiliary) {
         const running = (this.dispatchedByAccount.get(account.id) ?? 1) - 1;
         if (running <= 0) this.dispatchedByAccount.delete(account.id); else this.dispatchedByAccount.set(account.id, running);
@@ -2692,6 +2725,7 @@ export class AccountPoolHub {
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=async()=>{
         const waited=catalogTrace?.guard(phase==='after-headers'?'response':'dispatch');
+        if(phase==='after-headers')catalogTrace?.step('guard');
         const current=this.assertNetworkAllowed(account.provider,result=>{
           waited?.observe(result);
           this.observe(trace,{event:'guard-check',attempt,accountId:account.id,durationMs:result.durationMs,guardOutcome:result.outcome,guardPhase:phase});
@@ -2780,9 +2814,10 @@ export class AccountPoolHub {
                 if (!catalogTrace) throw new ClientPolicyDenied();
                 catalogTrace.remainingMs = Math.max(0, deadline - this.options.now());
                 const read = this.catalogs.read(account.id, key, lifetime, transport, catalogTrace,
-                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal), acceptsCatalogGzip(request.headers), () => {
+                  () => abortable(this.catalogs.observe(account.id, send()), transport.signal),
+                  {gzip: acceptsCatalogGzip(request.headers), plain: acceptsPlainCatalog(request.headers), background}, () => {
                     // The download owns the slot from here on.
-                    const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id);
+                    const slot = fillSlot ?? this.catalogFills.tryAcquire(account.id, background);
                     fillSlot = null;
                     return slot;
                   });
@@ -2800,7 +2835,7 @@ export class AccountPoolHub {
               // Every access check above, Guard included, runs again after this wait.
               queuedForFill = true;
               catalogTrace?.mark('queue');
-              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline);
+              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline, background);
               catalogTrace?.mark('guard');
             }
           }
@@ -2852,7 +2887,7 @@ export class AccountPoolHub {
             ? {}
             : { body: upstreamBody }),
           signal: transport?.signal ?? controller.signal,
-        },true, admitOnRoute?undefined:admit,flightCheck,routeFetch,(error,bytesRead)=>{
+        },'before-response', admitOnRoute?undefined:admit,flightCheck,routeFetch,(error,bytesRead)=>{
           this.options.onUpstreamError(account.provider,error,{
             elapsedMs:Math.max(0,this.options.now()-openedAt),transport:this.requiresIpv4(account.provider)?"ipv4":"default",
             stage:"response_body",operation:"model",requestId:trace.requestId,bytesRead,
@@ -2869,8 +2904,10 @@ export class AccountPoolHub {
         let delivered = false;
         try {
           const response = await abortable(opening, lifetime);
+          catalogTrace?.step('policy');
           await abortable(admit(() => Promise.resolve(response), true), lifetime);
           lifetime.throwIfAborted();
+          catalogTrace?.step('handover');
           delivered = true;
           return response;
         } finally {
@@ -3164,9 +3201,6 @@ export class AccountPoolHub {
     const next = Math.max(0, (this.inFlightByAccount.get(accountId) ?? 1) - 1);
     if (next === 0) this.inFlightByAccount.delete(accountId);
     else this.inFlightByAccount.set(accountId, next);
-    if (this.inFlightCount() !== 0) return;
-    for (const resolve of this.drainWaiters) resolve();
-    this.drainWaiters.clear();
   }
 
   inFlightCount(): number {
@@ -3214,11 +3248,13 @@ export function createHub(options: {
   cursorUsageUrl?: string;
   usageUrl?: string;
   profileUrl?: string;
-  drainTimeoutMs?: number;
+  refreshStopMs?: number;
+  openResponses?: ReturnType<typeof processOpenResponses>;
   maxAffinityBindings?: number;
   onAccountsChanged?: () => void;
   onUpstreamError?: HubOptions["onUpstreamError"];
   onCatalog?: HubOptions["onCatalog"];
+  onCatalogTiming?: HubOptions["onCatalogTiming"];
   onEgressUnavailable?: HubOptions["onEgressUnavailable"];
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
@@ -3313,6 +3349,7 @@ export function createHub(options: {
     quotas: options.quotas,
     journal:options.journal,
     onCatalog: options.onCatalog,
+    onCatalogTiming: options.onCatalogTiming,
     onEgressUnavailable: options.onEgressUnavailable,
     onCursorQuota: options.onCursorQuota,
     affinity: options.affinity,
@@ -3329,7 +3366,8 @@ export function createHub(options: {
     quotaRouteMatches:options.quotaRouteMatches,
     fetch: options.fetch ?? fetch,fetchIpv4:options.fetchIpv4,accountRoute:options.accountRoute,manualRouteAccount:options.manualRouteAccount,allowsReserve:options.allowsReserve,pinnedRouteAccount:options.pinnedRouteAccount,routeCompatible:options.routeCompatible,
     now: options.now ?? Date.now,
-    drainTimeoutMs: options.drainTimeoutMs ?? 3_000,
+    refreshStopMs: options.refreshStopMs ?? 3_000,
+    openResponses: options.openResponses,
     onAccountsChanged: options.onAccountsChanged ?? (() => {}),
     onUpstreamError: options.onUpstreamError ?? (() => {}),
   });

@@ -62,6 +62,14 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
     generation = new AbortController();
   }
 
+  const closed = new AbortController();
+  /** For a plugin stop: revoke every handle but let the open responses finish. */
+  function close() {
+    handles.clear();
+    byScope.clear();
+    closed.abort();
+  }
+
   function remove(key: string, lease: Lease) {
     handles.delete(key);
     byScope.delete(lease.scope);
@@ -191,7 +199,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   }
 
   return {
-    env, ready, invalidate,
+    env, ready, invalidate, close,
     admitting: () => admitting,
     catalogVersion: () => version,
     async relay(req: Request, route: RelayRoute) {
@@ -203,7 +211,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (maintenance.nativeAdmission !== "open") {
         // Only authenticated requests may occupy an upgrade waiter. A parked
         // request must never inherit the next credential on rotation.
-        const signal = AbortSignal.any([req.signal, generation.signal, maintenance.signal]);
+        const signal = AbortSignal.any([req.signal, generation.signal, closed.signal, maintenance.signal]);
         try {
           for (let held = maintenance.waitForUpgrade(signal); held; held = maintenance.waitForUpgrade(signal)) {
             await held;

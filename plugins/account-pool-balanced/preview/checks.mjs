@@ -64,6 +64,18 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'exit-unavailable') {
+    await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const card = claude.getByRole('region', {name: 'snapshot@example.com'});
+    await visible(card.getByRole('alert').filter({hasText: expect}));
+    await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
+    const exits = card.getByLabel('Выходной профиль');
+    await visible(card.getByText(/^Поддерживаемые машины: example-server, 1 без известного имени\./));
+    check((await exits.locator('option').allInnerTexts()).slice(1).join() === 'Управляемый выход north,Управляемый выход south', 'exits not told apart');
+    check(!/Assigned account|Managed exit|host_example/.test(await card.innerText()), 'internal text on the card');
+    await exits.scrollIntoViewIfNeeded();
+    return;
+  }
   if (name === 'status-fail') {
     const row = claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true});
     await visible(remaining(row));
@@ -81,6 +93,21 @@ export async function checks(page, {name, expect}, check) {
 
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
+  if (name === 'google-exit') {
+    await page.locator('#pool-provider-agy').getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Имя аккаунта Google').fill('native@example.com');
+    await dialog.getByRole('button', {name: 'Добавить', exact: true}).click();
+    const form = page.getByRole('region', {name: 'Выходной узел'});
+    const picker = form.getByLabel('Выходной профиль Google');
+    await visible(picker);
+    check(await dialog.count() === 0, 'the dialog stays open after adding');
+    check(await picker.locator('option').count() === 2, 'an older version of the exit is offered');
+    await picker.selectOption('example-exit');
+    await visible(form.getByText(expect));
+    await form.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'priority-threads') {
     const summary = await row.innerText();
     check(summary.includes('19 / 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');
@@ -90,19 +117,30 @@ export async function checks(page, {name, expect}, check) {
     const slots = form.getByLabel('Сколько сеансов держать свободными');
     await visible(slots);
     check(await slots.inputValue() === '5' && await slots.locator('option').count() === 24, 'wrong numbers offered');
-    const idle = form.getByText(/^Сеансов больше, чем тредов в списке/);
-    check(await idle.count() === 0, 'five threads for five sessions reported as idle');
-    await slots.selectOption('6');
+    const chosen = form.getByRole('checkbox', {checked: true});
+    await visible(chosen.first());
+    check(await chosen.count() === 5 && await form.getByRole('checkbox').count() === 9, 'wrong threads offered');
+    check((await form.innerText()).includes('в архиве BB'), 'a chosen thread hides that BB archived it');
+    check(await form.getByRole('searchbox', {name: 'Найти тред'}).evaluate(input => {
+      const style = getComputedStyle(input), hint = document.createElement('canvas').getContext('2d');
+      hint.font = `${style.fontSize} ${style.fontFamily}`;
+      return hint.measureText(input.placeholder).width <= input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }), 'the search hint is cut off');
+    const idle = form.getByText(/^Сеансов больше, чем выбранных тредов/);
     await visible(idle);
-    await form.getByLabel('Новый приоритетный тред').fill('thread-' + 'a'.repeat(73));
-    await form.getByRole('button', {name: 'Добавить', exact: true}).click();
+    check((await idle.innerText()).includes('(4)'), 'the archived thread counted as taking a session');
+    await slots.selectOption('6');
+    await form.getByRole('button', {name: 'Выбрать всех дирижёров', exact: true}).click();
+    await visible(form.getByText('Выбрано тредов: 7 из 32', {exact: true}));
     await visible(form.getByText('Остальным доступно не больше 18 из 24.', {exact: true}));
-    check(await idle.count() === 0, 'a sixth thread did not fill the sixth session');
-    await visible(form.getByText('Держать свободными: было 5, станет 6', {exact: true}));
+    check(await idle.count() === 0, 'two more threads did not fill the free sessions');
+    const changes = form.getByRole('status', {name: 'Несохранённые изменения'});
+    check(/было 5, станет 6[^]*Дирижёр \(Витрина[^]*; Дирижёр \(Биллинг/.test(await changes.innerText()), 'changes do not tell threads with one title apart');
     await form.getByRole('button', {name: 'Сохранить', exact: true}).click();
     await visible(form.getByRole('status').filter({hasText: expect}));
-    check(await form.getByRole('listitem').count() === 6 && await slots.inputValue() === '6', 'saved settings not shown');
+    check(await chosen.count() === 7 && await slots.inputValue() === '6', 'saved settings not shown');
     await visible(page.getByText('Держим свободными: 6 из 24', {exact: true}));
+    check(!/thread-(saved|conductor|other)/.test(await form.innerHTML()), 'thread identifiers on the page');
     // The whole form on a desktop screenshot, its result on a phone.
     await form.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
     return;

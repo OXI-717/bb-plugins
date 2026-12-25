@@ -164,7 +164,8 @@ describe('storage of a capacity above 16 and of the reserve',()=>{
     // Only a change of these settings costs the extra write.
     writes.length=0;
     await target.start('thread-ordinary');
-    expect(writes).toEqual([STATE_KEY]);
+    // The thread's last account is a display record of its own, after the lease.
+    expect(writes).toEqual([STATE_KEY,'native-agy-thread-accounts-v1']);
     writes.length=0;
     await target.restart();
     expect(writes).toEqual([STATE_KEY]);
@@ -315,7 +316,7 @@ describe('admission with a reserve',()=>{
     };
     await target.start('thread-ordinary-1');
     const running=await catalog('thread-ordinary-1');
-    expect(running.state).toBe('active');
+    expect((await running.poll()).state).toBe('active');
     // A listed thread that asks for the catalog waits for the single catalog slot like anyone else.
     const earlier=await catalog('thread-ordinary-2'),listed=await catalog('thread-priority-1');
     expect(listed).toMatchObject({state:'queued',wait:waits('account-capacity',1,1)});

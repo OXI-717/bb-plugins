@@ -5,15 +5,15 @@ import type {z} from 'zod';
 import type {egressDisplayStateSchema} from './src/account-egress.js';
 import type {PoolProvider} from './src/contracts.js';
 import type {accountPoolRpcContract} from './src/rpc.js';
-type Snapshot=z.output<typeof egressDisplayStateSchema>;
+import {exitNames,machineNames} from './account-labels';
 
-export function EgressControl({accountId,provider,state,pending,error,save}:{
- accountId:string;provider:PoolProvider;state:Snapshot|null;pending:boolean;error:string;
- save:(ref:{id:string;version:number}|null)=>void;
-}){
- const ref=state?.bindings[accountId];
- const supported=provider==='claude'||provider==='codex';
- const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
+export type EgressSnapshot=z.output<typeof egressDisplayStateSchema>;
+type Snapshot=z.output<typeof egressDisplayStateSchema>;
+type Hosts=Parameters<typeof machineNames>[1];
+
+type Ref={id:string;version:number}|null|undefined;
+/** The newest version of every profile a person may choose, plus the assigned one. */
+export function selectableProfiles(state:Snapshot|null,ref:Ref){
  const latestProfiles = new Map<string, Snapshot['profiles'][number]>();
  for (const profile of state?.profiles ?? []) {
    // Match saveProxy's generated identity, not just the prefix or hostname.
@@ -25,11 +25,24 @@ export function EgressControl({accountId,provider,state,pending,error,save}:{
    if (!latest || profile.version > latest.version) latestProfiles.set(profile.id, profile);
  }
  // A retired latest version hides its ID, except where one of its versions is still assigned.
+ const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
  for (const [id, latest] of latestProfiles) {
    if (!state?.retired?.includes(`${id}:${latest.version}`)) continue;
    if (selected?.id === id) latestProfiles.set(id, selected); else latestProfiles.delete(id);
  }
+ return latestProfiles;
+}
+
+export function EgressControl({accountId,provider,state,pending,error,save,hosts=[]}:{
+ accountId:string;provider:PoolProvider;state:Snapshot|null;pending:boolean;error:string;hosts?:Hosts;
+ save:(ref:{id:string;version:number}|null)=>void;
+}){
+ const ref=state?.bindings[accountId];
+ const supported=provider==='claude'||provider==='codex';
+ const selected=state?.profiles.find(p=>p.id===ref?.id&&p.version===ref?.version);
+ const latestProfiles = selectableProfiles(state, ref);
  const latestSelected = ref && latestProfiles.get(ref.id);
+ const names = exitNames(state?.profiles ?? [], state?.displayNames);
  return <section className="pool-settings-section">
    <label className="pool-settings-field"><span>Выходной профиль</span>
      <select className="pool-settings-control pool-settings-wide" aria-label="Выходной профиль" disabled={!state||pending||!supported}
@@ -45,7 +58,7 @@ export function EgressControl({accountId,provider,state,pending,error,save}:{
        <option value="">Текущий маршрут Pooler</option>
        {Array.from(latestProfiles.values(), profile=>
          <option key={profile.id} value={profile.id}>
-           {state?.displayNames?.[`${profile.id}:${profile.version}`] ?? profile.label}
+           {names.get(`${profile.id}:${profile.version}`)}
          </option>
        )}
      </select>
@@ -55,7 +68,7 @@ export function EgressControl({accountId,provider,state,pending,error,save}:{
      <Button size="sm" type="button" disabled={pending}
        onClick={()=>save({id:latestSelected.id,version:latestSelected.version})}>Применить актуальную конфигурацию</Button>}
    {selected?.transport==='http-connect'&&<p className="pool-settings-help">Прокси: {selected.endpoint}</p>}
-   {selected&&<p className="pool-settings-help">Поддерживаемые хосты: {selected.hostIds.join(', ')}. При отказе запрос завершается. Фактический адрес и ответ провайдера не проверены.</p>}
+   {selected&&<p className="pool-settings-help">Поддерживаемые машины: {machineNames(selected.hostIds,hosts)}. При отказе запрос завершается. Фактический адрес и ответ провайдера не проверены.</p>}
    {error&&<p role="alert">{error}</p>}
  </section>;
 }
@@ -70,11 +83,11 @@ export function ProxyControl({pending,save}:{pending:boolean;save:(url:string)=>
    <Button size="sm" type="submit" disabled={pending||!url.trim()}>Сохранить прокси</Button>
  </form>;
 }
-export function AccountEgressForm({accountId,provider}:{accountId:string;provider:PoolProvider}){
+export function AccountEgressForm({accountId,provider,hosts}:{accountId:string;provider:PoolProvider;hosts:Hosts}){
  const rpc=useRpc<typeof accountPoolRpcContract>();
  const [state,setState]=useState<Snapshot|null>(null),[pending,setPending]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;rpc.call('egress.status',null).then(value=>{if(active)setState(value);}).catch(()=>{if(active)setError('Не удалось получить профили выхода.');});return()=>{active=false;};},[accountId]);
- return <><EgressControl accountId={accountId} provider={provider} state={state} pending={pending} error={error}
+ return <><EgressControl accountId={accountId} provider={provider} state={state} pending={pending} error={error} hosts={hosts}
    save={async ref=>{setPending(true);setError('');try{await rpc.call('egress.bind',{accountId,ref});setState(await rpc.call('egress.status',null));}catch{setError('Не удалось сохранить профиль выхода.');}finally{setPending(false);}}}/>
    {(provider==='claude'||provider==='codex')&&<ProxyControl key={accountId} pending={pending||state===null} save={async url=>{
      setPending(true);setError('');try{await rpc.call('egress.proxy',{accountId,url});setState(await rpc.call('egress.status',null));}

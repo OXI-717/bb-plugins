@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AccountEgress } from './account-egress.js';
 import type { AccountSummary } from './contracts.js';
 import { EgressDecisions } from './egress-decisions.js';
-import { createAccountPoolPlugin } from './management-test-fixture.js';
+import { createAccountPoolPlugin } from './server.js';
 import { vpnProof } from './vpn-test-fixture.js';
 
 const DAY = 86_400_000;

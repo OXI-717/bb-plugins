@@ -267,8 +267,6 @@ describe('external task leases',()=>{
     const {sessions,at,restart}=await fixture();
     const {leaseId,sessionId}=await admitted(sessions);
     const restarted=await restart();
-    // The restart quarantines the lease; the launcher is told to stop its unit.
-    expect(await (await post(restarted,{action:'poll',leaseId})).json()).toEqual({error:'native-stop-unconfirmed'});
     const verify=verdict({verdict:'kept',reason:'unit-active'});
     restarted.verifyExternalTask=verify;
     expect(await restarted.checkStopped(leaseId,local)).toEqual({state:'kept',reason:'lease-not-expired'});
@@ -539,7 +537,7 @@ describe('external launcher contract',()=>{
     // 4. Pooler restarts and the machine reboots while a task is running.
     const running=await start(3004,unit('4'),randomUUID());
     pool=await boot();
-    expect((await call({action:'poll',leaseId:running})).text).toBe('{"error":"native-stop-unconfirmed"}');
+    expect(JSON.parse((await call({action:'poll',leaseId:running})).text)).toMatchObject({leaseId:running,state:'active'});
     now+=NATIVE_LEASE_MS;
     expect(await pool.sessions.checkStopped(running,local)).toEqual({state:'kept',reason:'controller-alive'});
     host.boot='7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';

@@ -13,8 +13,10 @@ def active_rows(result):
 
 
 def linux_rows(result):
-    return [{k: row[k] for k in ('os', 'plugin')}
-            for row in result['matrix']['include'] if row['run']]
+    """List the packages CI runs. Pool has its own jobs outside the matrix."""
+    pool = [{'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'}] if result['pool'] else []
+    return pool + [{k: row[k] for k in ('os', 'plugin')}
+                   for row in result['matrix']['include'] if row['run']]
 
 
 class PlanTests(unittest.TestCase):
@@ -28,7 +30,7 @@ class PlanTests(unittest.TestCase):
                      'src/weekly-budget.ts', 'src/native-quota-wire.ts',
                      'src/contracts.ts', 'src/rpc.ts', 'src/realtime.ts',
                      'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
-                     'src/pool-update-wire.ts', 'src/agy-wire.ts',
+                     'src/agy-wire.ts',
                      'src/native-management-wire.ts', 'src/native-probe-wire.ts',
                      'package.json', 'tsconfig.json'):
             with self.subTest(path=path):
@@ -36,7 +38,7 @@ class PlanTests(unittest.TestCase):
         for path in ('app.test.tsx', 'ui/example.test.ts', 'src/hub.ts', 'src/server.ts',
                      'src/codex-relay.ts', 'src/codex-responses-sse.ts', 'src/proxy-secrets.ts',
                      'src/account-egress.ts', 'src/browser-profiles.ts', 'src/browser-host.ts',
-                     'scripts/upgrade_pool.py', 'README.md', 'CHANGELOG.md'):
+                     'README.md', 'CHANGELOG.md'):
             with self.subTest(path=path):
                 self.assertEqual(plan([POOL + path])['ui_smoke'], [])
         # Coherent version-only release metadata must not trigger browser smoke.
@@ -75,7 +77,7 @@ class PlanTests(unittest.TestCase):
         runner = plan(['scripts/ui-smoke/run.mjs'])
         self.assertIn('vpn-guard', runner['ui_smoke'])
         self.assertFalse(active_rows(runner))
-        self.assertFalse(runner['cursor'] or runner['upgrade'] or runner['provider_icons'])
+        self.assertFalse(runner['cursor'] or runner['provider_icons'])
         self.assertIn('vpn-guard', plan(['.github/workflows/ci-extended.yml'])['ui_smoke'])
 
     def test_runtime_ui_imports_are_covered_by_smoke_selector(self):
@@ -108,7 +110,7 @@ class PlanTests(unittest.TestCase):
             pdir = root / 'plugins' / plugin
             # Browser bundle entrypoints (TSX UI modules and browser preview shims):
             # traverse their full transitive runtime dependency graph.
-            queue = [f.resolve() for f in pdir.rglob('*') if f.is_file() and (
+            queue = [f.resolve() for f in pdir.rglob('*') if 'node_modules' not in f.parts and f.is_file() and (
                 (f.suffix == '.tsx' and not f.name.endswith('.test.tsx'))
                 or (f.relative_to(pdir).as_posix() == 'preview/sdk.ts')
             )]
@@ -154,14 +156,12 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(event_plan('push', 'refs/heads/main', 'HEAD', '', '0' * 40)['ui_smoke'], SMOKE_PLUGINS)
             self.assertEqual(event_plan('push', 'refs/tags/account-pool-balanced/v0.0.2', 'HEAD', '', '')['ui_smoke'], SMOKE_PLUGINS)
 
-    def test_cursor_suite_is_independent_of_upgrade_rehearsal(self):
+    def test_cursor_suite_follows_its_wrapper_and_harness(self):
         self.assertFalse(plan(['plugins/account-pool-balanced/app.tsx']).get('cursor'))
         for path in ('scripts/test_cursor_route.py',
                      'plugins/account-pool-balanced/scripts/cursor-route.py'):
             with self.subTest(path=path):
-                result = plan([path])
-                self.assertTrue(result.get('cursor'))
-                self.assertFalse(result['upgrade'])
+                self.assertTrue(plan([path]).get('cursor'))
 
     def test_cursor_input_contract(self):
         root = Path(__file__).resolve().parent.parent
@@ -204,7 +204,6 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(result['cursor'])
         self.assertFalse(result['session_tree'])
         self.assertTrue(result['op'])  # The native-task fixture imports contracts.ts.
-        self.assertTrue(result['upgrade'])
         self.assertEqual(len(active_rows(result)), 2)
 
     def test_session_tree_depends_on_its_plugin_or_unknown_shared_inputs(self):
@@ -218,35 +217,16 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan([], full=True)['session_tree'])
 
     def test_cursor_does_not_follow_independent_jobs(self):
-        for path in ['scripts/upgrade_pool.py', 'plugins/automation-catalog/app.tsx',
+        for path in ['plugins/automation-catalog/app.tsx',
                      'plugins/oxi-op/server.ts', 'plugins/oxi-thread-list/app.tsx',
                      POOL + 'scripts/claude-host-doctor.py', POOL + 'scripts/test_claude_host_doctor.py']:
             with self.subTest(path=path):
                 self.assertFalse(plan([path])['cursor'])
 
-    def test_cosmetic_pool_change_keeps_package_check_without_upgrade_rehearsal(self):
+    def test_cosmetic_pool_change_keeps_package_check(self):
         p = plan(['plugins/account-pool-balanced/app.tsx'])
         self.assertEqual(active_rows(p), [{'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'}])
-        self.assertFalse(p['upgrade'])
-        self.assertFalse(p['upgrade_mac'])
         self.assertFalse(p['op'])
-
-    def test_upgrade_rehearsal_keeps_installer_backend_and_release_inputs(self):
-        for path in (POOL + 'pool-update-panel.tsx', POOL + 'package.json',
-                     POOL + 'src/cli.ts', 'scripts/upgrade_pool.py'):
-            with self.subTest(path=path):
-                self.assertTrue(plan([path])['upgrade'])
-        release = plan([POOL + 'package.json'], version_paths={POOL + 'package.json'})
-        self.assertTrue(release['upgrade'])
-
-    def test_packaged_updater_runs_upgrade_rehearsal_without_cursor(self):
-        for name in ('upgrade-pool.sh', 'upgrade_pool.py', 'upgrade_pool_sandbox.py',
-                     'pool_session_pause.py', 'pool_candidate_preflight.py'):
-            with self.subTest(name=name):
-                result = plan([POOL + 'scripts/' + name])
-                self.assertTrue(result['upgrade'])
-                self.assertTrue(result['upgrade_mac'])
-                self.assertFalse(result['cursor'])
 
     def test_pool_settings_regression_tests_run_on_macos(self):
         p = plan(['plugins/account-pool-balanced/app.test.tsx'])
@@ -260,22 +240,19 @@ class PlanTests(unittest.TestCase):
             with self.subTest(name=name):
                 p = plan(['plugins/account-pool-balanced/src/' + name])
                 self.assertEqual(len(active_rows(p)), 2)
-                self.assertTrue(p['upgrade_mac'])
 
     def test_portable_routing_and_its_tests_keep_critical_linux(self):
         for name in ['balancer.ts', 'balancer.test.ts']:
             p = plan(['plugins/account-pool-balanced/src/' + name])
             self.assertEqual(len(active_rows(p)), 1)
 
-    def test_portable_pool_server_change_runs_linux_rehearsal_and_keeps_mac_context(self):
+    def test_portable_pool_server_change_runs_linux_and_keeps_mac_context(self):
         result = plan([POOL + 'src/hub.ts', POOL + 'src/server.test.ts'])
         self.assertEqual(active_rows(result), [
             {'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'},
         ])
         self.assertIn({'os': 'macos-latest', 'plugin': 'account-pool-balanced', 'run': False},
                       result['matrix']['include'])
-        self.assertTrue(result['upgrade'])
-        self.assertFalse(result['upgrade_mac'])
         self.assertFalse(result['cursor'])
 
     def test_op_pool_dependencies_require_cross_plugin_integration(self):
@@ -290,18 +267,16 @@ class PlanTests(unittest.TestCase):
                 p = plan(['plugins/account-pool-balanced/src/' + module + '.ts'])
                 self.assertTrue(p['op'], 'Pooler dependency must run OP integration tests')
                 self.assertEqual(len(active_rows(p)), 1 if module == 'project-policy' else 2)
-                self.assertEqual(p['upgrade_mac'], module != 'project-policy')
         self.assertFalse(plan(['plugins/account-pool-balanced/src/balancer.ts'])['op'])
 
     def test_unknown_shared_and_workflow_changes_fail_closed(self):
         for path in ['new-file', 'shared/vpn-evidence.ts', '.github/workflows/ci.yml',
-                     'scripts/upgrade_pool.py', 'plugins/new-plugin/file.ts']:
+                     'scripts/new_helper.py', 'plugins/new-plugin/file.ts']:
             with self.subTest(path=path):
                 p = plan([path])
                 self.assertEqual(len(active_rows(p)), len(PLUGINS) * 2)
-                self.assertTrue(p['upgrade_mac'])
                 self.assertTrue(p['op'])
-                self.assertEqual(p['cursor'], path != 'scripts/upgrade_pool.py')
+                self.assertTrue(p['cursor'])
 
     def test_deleted_old_path_and_renamed_new_path_are_both_considered(self):
         p = plan(['plugins/account-pool-balanced/src/host.ts', 'docs/moved.md'])
@@ -326,10 +301,11 @@ class RequiredContextTests(unittest.TestCase):
                 result = plan(paths)
                 rows = result['matrix']['include']
                 self.assertTrue(result['check'])
-                self.assertEqual({(r['os'], r['plugin']) for r in rows}, required)
+                self.assertEqual({(r['os'], r['plugin']) for r in rows},
+                                 required - {('ubuntu-latest', 'account-pool-balanced')})
                 self.assertEqual({(r['os'], r['plugin']) for r in active_rows(result)}, active)
                 self.assertTrue(all(r['os'] == 'ubuntu-latest' for r in linux_rows(result)))
-                self.assertEqual(len(rows), 4)
+                self.assertEqual(len(rows), 3)
 
     def test_only_linux_runs_in_protected_matrix(self):
         full = plan([], full=True)
@@ -339,26 +315,25 @@ class RequiredContextTests(unittest.TestCase):
             for p in ('account-pool-balanced', 'automation-catalog')])
         self.assertEqual(full['mac_matrix']['include'],
                          [{'os': 'macos-latest', 'plugin': p} for p in PLUGINS])
-        self.assertTrue(full['upgrade_mac'] and full['op_mac'])
+        self.assertTrue(full['mac_check'] and full['op_mac'])
 
     def test_partial_mac_dispatch_selects_only_affected_suites(self):
-        for path, plugins, upgrade, op in [
-            ('README.md', [], False, False),
-            ('plugins/vpn-guard/host.ts', ['vpn-guard'], False, False),
-            (POOL + 'src/hub.ts', [], False, False),
-            (POOL + 'src/native-sessions.ts', ['account-pool-balanced'], True, True),
-            ('plugins/oxi-op/server.ts', [], False, True),
+        for path, plugins, op in [
+            ('README.md', [], False),
+            ('plugins/vpn-guard/host.ts', ['vpn-guard'], False),
+            (POOL + 'src/hub.ts', [], False),
+            (POOL + 'src/native-sessions.ts', ['account-pool-balanced'], True),
+            ('plugins/oxi-op/server.ts', [], True),
         ]:
             with self.subTest(path=path):
                 result = plan([path])
                 self.assertEqual([r['plugin'] for r in result['mac_matrix']['include']], plugins)
                 self.assertEqual(result['mac_check'], bool(plugins))
-                self.assertEqual(result['upgrade_mac'], upgrade)
                 self.assertEqual(result['op_mac'], op)
 
     def test_workflow_names_and_step_gates(self):
         workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('\n  check:\n')[1].split('\n  session-tree:')[0]
+        job = workflow.split('\n  check:\n')[1].split('\n  pool-build:')[0]
         self.assertIn('name: check (${{ matrix.os }}, ${{ matrix.plugin }})', job)
         self.assertIn("runs-on: ${{ matrix.run && matrix.os || 'ubuntu-latest' }}", job)
         self.assertNotIn('    if:', job.split('    strategy:')[0])
@@ -366,14 +341,43 @@ class RequiredContextTests(unittest.TestCase):
         for step in job.split('      - ')[1:]:
             self.assertIn('if: matrix.run', step)
 
+    def test_pool_context_reports_its_selected_jobs(self):
+        import subprocess
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  pool-check:\n')[1].split('\n  session-tree:')[0]
+        self.assertIn('    name: check (ubuntu-latest, account-pool-balanced)\n    if: always()\n'
+                      '    needs: [plan, pool-build, pool-tests]\n', job)
+        script = job.split('        run: |\n')[1]
+
+        def accepts(plan_result, build, tests):
+            return subprocess.run(['bash', '-ec', script], capture_output=True, timeout=10, env={
+                **os.environ, 'PLAN': plan_result, 'BUILD': build, 'TESTS': tests}).returncode == 0
+
+        self.assertTrue(accepts('success', 'true/success', 'true/success'))
+        self.assertTrue(accepts('success', 'true/success', 'false/skipped'))
+        self.assertTrue(accepts('success', 'false/skipped', 'false/skipped'))
+        for values in [('failure', '/skipped', '/skipped'), ('success', '/skipped', 'true/success'),
+                       ('success', 'true/skipped', 'true/success'), ('success', 'true/success', 'true/failure'),
+                       ('success', 'true/success', 'true/cancelled'), ('success', 'true/success', 'true/skipped')]:
+            with self.subTest(values=values):
+                self.assertFalse(accepts(*values))
+
+    def test_pool_shards_cover_the_whole_suite(self):
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  pool-tests:\n')[1].split('\n\n')[0]
+        shards = json.loads(re.search(r'shard: (\[.*\])', job)[1])
+        count = int(re.search(r'POOL_TEST_SHARD: \$\{\{ matrix.shard \}\}/(\d+)\n', job)[1])
+        self.assertEqual(shards, list(range(1, count + 1)))
+        self.assertIn('run: npm test -- --shard="$POOL_TEST_SHARD"', job)
+
 
 class ReleaseGateTests(unittest.TestCase):
     def test_linux_jobs_block_independently_of_mac(self):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in [
-            'plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script',
-            'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
-        outputs = dict(check='true', upgrade='true', op='true', archive='false',
+            'plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'pool-check', 'pool-build',
+            'pool-tests', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
+        outputs = dict(check='true', pool='true', pool_tests='true', op='true', archive='false',
                        cursor='false', provider_icons='false', ui_smoke='[]')
         needs['plan']['outputs'] = outputs
         validate(needs)
@@ -391,7 +395,7 @@ class ReleaseGateTests(unittest.TestCase):
         for result in ('cancelled', 'failure'):
             with self.assertRaises(ValueError):
                 validate({**needs, 'ui-smoke': {'result': result}})
-        for name in ('check', 'upgrade-script', 'oxi-op'):
+        for name in ('check', 'pool-check', 'pool-build', 'pool-tests', 'oxi-op'):
             for bad in ('skipped', 'failure', 'cancelled'):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
                     validate({**needs, name: {'result': bad}})
@@ -404,13 +408,14 @@ class ReleaseGateTests(unittest.TestCase):
     def test_selected_skips_fail_and_unselected_skips_pass(self):
         from ci_release_gate import validate
         needs = {name: {'result': 'success'} for name in ['plan', 'public-hygiene', 'secrets', 'session-tree',
-                 'check', 'upgrade-script', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
-        needs['plan']['outputs'] = dict(check='true', upgrade='true', archive='false', op='false', cursor='true',
+                 'check', 'pool-check', 'pool-build', 'pool-tests', 'auto-archive', 'oxi-op', 'cursor-gateway', 'provider-icons', 'ui-smoke']}
+        needs['plan']['outputs'] = dict(check='true', pool='true', pool_tests='false', archive='false', op='false', cursor='true',
                                         provider_icons='true', ui_smoke='["vpn-guard"]')
         needs['auto-archive']['result'] = 'skipped'
         needs['oxi-op']['result'] = 'skipped'
+        needs['pool-tests']['result'] = 'skipped'
         validate(needs)
-        for name in ['plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'upgrade-script', 'cursor-gateway', 'provider-icons', 'ui-smoke']:
+        for name in ['plan', 'public-hygiene', 'secrets', 'session-tree', 'check', 'cursor-gateway', 'provider-icons', 'ui-smoke']:
             with self.subTest(name=name):
                 original = needs[name]['result']
                 for bad in ['skipped', 'cancelled', 'failure']:
@@ -453,7 +458,7 @@ class WorkflowContractTests(unittest.TestCase):
         path = Path(__file__).resolve().parent.parent / '.github/workflows/ci-extended.yml'
         extended = path.read_text()
         self.assertNotIn('macos-latest', extended)
-        for name in ('check', 'upgrade-script', 'cursor-gateway', 'oxi-op'):
+        for name in ('check', 'cursor-gateway', 'oxi-op'):
             with self.subTest(job=name):
                 job = extended.split(f'\n  {name}:\n')[1].split('\n\n')[0]
                 self.assertIn('        os: [ubuntu-latest]\n', job)
@@ -462,7 +467,7 @@ class WorkflowContractTests(unittest.TestCase):
         workflows = Path(__file__).resolve().parent.parent / '.github/workflows'
         critical = (workflows / 'ci.yml').read_text()
         self.assertNotIn('macos-latest', critical)
-        for name in ('upgrade-script', 'oxi-op'):
+        for name in ('oxi-op',):
             job = critical.split(f'\n  {name}:\n')[1].split('\n\n')[0]
             self.assertIn('runs-on: ubuntu-latest', job)
         post = (workflows / 'macos-post-merge.yml').read_text()
@@ -473,9 +478,9 @@ class WorkflowContractTests(unittest.TestCase):
         for line in ('workflow_dispatch:', 'default: true',
                      'inputs.full', 'fetch-depth: 0', 'python3 scripts/ci_plan.py',
                      'needs.select.outputs.mac_matrix', 'needs.select.outputs.mac_check',
-                     'needs.select.outputs.upgrade_mac', 'needs.select.outputs.op_mac',
+                     'needs.select.outputs.op_mac',
                      'run: npm test', 'npx vitest run', 'test_catalog*.py',
-                     'scripts/upgrade-pool.sh --sandbox', 'test_claude_host_doctor.py',
+                     'test_claude_host_doctor.py',
                      'bb-app@0.48.1', 'OXI_TEST_REMOTE_EXECUTION'):
             self.assertIn(line, post)
         self.assertEqual(post.count('runs-on: macos-latest'), 3)
@@ -493,7 +498,7 @@ class WorkflowContractTests(unittest.TestCase):
                     for line in step.splitlines() if 'run: ' in line or 'working-directory:' in line
                     or (line.startswith('          ') and 'persist-credentials:' not in line)]
 
-        for linux, mac in [('check', 'mac-packages'), ('upgrade-script', 'mac-upgrade-script'),
+        for linux, mac in [('check', 'mac-packages'),
                            ('oxi-op', 'mac-oxi-op')]:
             with self.subTest(job=linux):
                 self.assertEqual(commands(critical, linux), commands(post, mac))
@@ -502,7 +507,7 @@ class WorkflowContractTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         critical = (root / '.github/workflows/ci.yml').read_text()
         extended = (root / '.github/workflows/ci-extended.yml').read_text()
-        self.assertIn('run: npm test', critical)
+        self.assertIn('run: npm test\n', critical)
         self.assertNotIn('testNamePattern', critical)
         self.assertIn('run: npm test', extended)
         self.assertNotIn('  pull_request:', extended)
@@ -519,6 +524,52 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('steps.select.outputs.cursor', critical)
         self.assertIn('release-gate:\n    if: always()', critical)
         self.assertIn('session-tree, cursor-gateway, provider-icons, ui-smoke]', critical)
+
+    def test_slow_passes_run_at_night_and_not_on_pull_requests(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        nightly = (workflows / 'nightly.yml').read_text()
+        self.assertIn('  schedule:\n', nightly)
+        self.assertEqual(nightly.count('uses: ./.github/workflows/ci-extended.yml'), 2)
+        self.assertIn('ui_plugins: ${{ needs.plan.outputs.ui_smoke }}', nightly)
+        extended = (workflows / 'ci-extended.yml').read_text()
+        # Two calls from one workflow must not cancel each other.
+        self.assertIn("${{ inputs.ui_plugins && 'browser' || 'packages' }}\n", extended)
+        for path in ('nightly.yml', 'stand.yml'):
+            with self.subTest(path=path):
+                self.assertNotIn('pull_request', (workflows / path).read_text())
+
+    def test_text_edits_recheck_the_text_without_new_test_runs(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        critical = (workflows / 'ci.yml').read_text()
+        self.assertIn('    types: [opened, synchronize, reopened]\n', critical)
+        text = (workflows / 'pr-text.yml').read_text()
+        self.assertIn('    types: [edited]\n', text)
+        self.assertIn('\n  public-hygiene:\n', text)
+        command = 'python3 scripts/check_hygiene.py --pr-metadata "$GITHUB_EVENT_PATH"'
+        self.assertIn(command, text)
+        self.assertIn(command, critical)
+
+    def test_text_check_requires_ci_after_a_base_change(self):
+        import subprocess
+        import tempfile
+        text = (Path(__file__).resolve().parents[1] / '.github/workflows/pr-text.yml').read_text()
+        script = text.split('        run: |\n')[1].split('      - uses:')[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / 'gh'
+            stub.write_text('#!/bin/bash\n[[ "$*" == */events* ]] && printf "$CHANGED" || printf "$STARTED"\n')
+            stub.chmod(0o755)
+            for changed, started, accepted in [
+                ('', '', True),
+                ('2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', False),
+                ('2026-01-02T00:00:00Z', '', False),
+                ('2026-01-01T00:00:00Z\\n2026-01-03T00:00:00Z', '2026-01-02T00:00:00Z', False),
+                ('2026-01-02T00:00:00Z', '2026-01-02T00:00:01Z', True),
+            ]:
+                with self.subTest(changed=changed, started=started):
+                    result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], capture_output=True, timeout=10,
+                                            env={'PATH': tmp + ':' + os.environ['PATH'], 'CHANGED': changed, 'STARTED': started,
+                                                 'REPO': 'o/r', 'NUMBER': '1', 'HEAD': 'h'})
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
     def test_browser_call_does_not_duplicate_the_extended_suite(self):
         workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
@@ -583,7 +634,7 @@ class WorkflowContractTests(unittest.TestCase):
             with self.subTest(workflow=workflow_path):
                 self.assertEqual(workflow.count('node scripts/check-manifests.mjs'), 1)
                 self.assertEqual(workflow.count('node scripts/check-vpn-contract.mjs'), 1)
-                matrix = re.split(r'\n  (?:session-tree|upgrade-script):', workflow.split('\n  check:\n')[1], maxsplit=1)[0]
+                matrix = re.split(r'\n  (?:pool-build|cursor-gateway):', workflow.split('\n  check:\n')[1], maxsplit=1)[0]
                 self.assertEqual(matrix.count('run: npx vitest run'), 1)
                 self.assertEqual(matrix.count('run: npm test'), 1)
                 hygiene = workflow.split('\n  public-hygiene:\n')[1].split('\n  check:')[0]
@@ -610,7 +661,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_session_tree_keeps_its_context_and_gates_expensive_steps(self):
         root = Path(__file__).resolve().parent.parent
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('\n  session-tree:\n')[1].split('\n  upgrade-script:')[0]
+        job = workflow.split('\n  session-tree:\n')[1].split('\n  cursor-gateway:')[0]
         before_steps, steps = job.split('    steps:\n')
         self.assertIn('needs: plan', before_steps)
         self.assertNotIn('    if:', before_steps)
@@ -683,16 +734,15 @@ class CliTests(unittest.TestCase):
 
             result = event('pull_request')
             self.assertEqual(result['ui_smoke'], [])
-            self.assertTrue(result['upgrade_mac'])
             self.assertFalse(result['cursor'])
             self.assertEqual(len(active_rows(result)), 2)
-            self.assertEqual(len(result['matrix']['include']), 4)
+            self.assertEqual(len(result['matrix']['include']), 3)
             git('tag', 'account-pool-balanced/v0.0.1', base)
             git('tag', 'account-pool-balanced/v0.0.2')
             result = event('push', 'refs/tags/account-pool-balanced/v0.0.2')
             self.assertEqual(result['ui_smoke'], [])
             self.assertEqual(len(active_rows(result)), 2)
-            self.assertEqual(len(result['matrix']['include']), 4)
+            self.assertEqual(len(result['matrix']['include']), 3)
 
             main = 'refs/heads/main'
             main_push = event('push', main, base)
@@ -721,8 +771,6 @@ class CliTests(unittest.TestCase):
                 {'os': 'ubuntu-latest', 'plugin': 'account-pool-balanced'},
             ])
             self.assertEqual(result['ui_smoke'], SMOKE_PLUGINS)
-            self.assertTrue(result['upgrade'])
-            self.assertFalse(result['upgrade_mac'])
             self.assertFalse(result['cursor'])
             git('tag', 'account-pool-balanced/v0.0.3')
             tag_result = event('push', 'refs/tags/account-pool-balanced/v0.0.3')
@@ -797,7 +845,6 @@ class TriggerOverlapTests(unittest.TestCase):
         # Manual and fallback plans retain all required platform/plugin checks.
         full = plan([], full=True)
         self.assertEqual(len(active_rows(full)), len(PLUGINS) * 2)
-        self.assertTrue(full['upgrade_mac'])
         self.assertTrue(full['op'])
         self.assertTrue(full['archive'])
 

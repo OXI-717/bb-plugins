@@ -6,7 +6,6 @@ import { createFakePluginHost, makeHostResponse } from '@get-bb/plugin-sdk/testi
 import ts from 'typescript';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAccountPoolPlugin } from './server.js';
-import { createAccountPoolPlugin as createManagedTestPool } from './management-test-fixture.js';
 import { AccountStore, QuotaStore } from './store.js';
 import { codexResetSignalSchema, CODEX_RESET_POLL_MS } from './codex-reset-wire.js';
 
@@ -80,7 +79,7 @@ it('exposes local reset readiness only to the admitted project, without triggeri
       primary_window: { used_percent: spend, limit_window_seconds: windowLength, reset_at: (start + 86_400_000) / 1000 } } });
   });
   await host.bb.storage.kv.set('config', { vpnOnlyProviders: [], vpnPolicyVersion: 2 });
-  await createManagedTestPool({ codexResetFetch: publicFetch, fetch: upstream, fetchIpv4: upstream,
+  await createAccountPoolPlugin({ codexResetFetch: publicFetch, fetch: upstream, fetchIpv4: upstream,
     codexUsageUrl: usageUrl, now: () => clock })(host.bb);
   const { callRpc, runService, runCli, fetchHttp } = host.harness.behavior;
   const hub = runService('hub');
@@ -160,7 +159,7 @@ it('exposes local reset readiness only to the admitted project, without triggeri
   expect(publicFetch).toHaveBeenCalledTimes(3);
 }, 20_000);
 
-it('keeps owner RPCs available while CLI and delegated management remain guarded', async () => {
+it('runs pool reads and writes, and has no installer methods', async () => {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), 'management-server-'));
   cleanups.push(() => fs.rm(dataDir, { recursive: true, force: true }));
   const upstream = vi.fn(async () => { throw Error('Unexpected upstream request'); });
@@ -176,58 +175,83 @@ it('keeps owner RPCs available while CLI and delegated management remain guarded
   await createAccountPoolPlugin({ fetch: upstream })(host.bb);
   const call = host.harness.behavior.callRpc;
   for (const method of ['account.list', 'status.get', 'config.get', 'egress.status', 'native.accounts']) await expect(call(method, null)).resolves.toBeDefined();
-  expect((await host.harness.behavior.runCli(['egress', 'status', '--json'])).exitCode).toBe(1);
-  expect(JSON.parse((await host.harness.behavior.runCli(['status', '--json'])).stdout)).toEqual({ management: 'locked' });
+  const run = host.harness.behavior.runCli;
+  expect((await run(['egress', 'status', '--json'])).exitCode).toBe(0);
+  expect(JSON.parse((await run(['status', '--json'])).stdout)).toMatchObject({ accounts: [] });
+  expect(JSON.parse((await run(['native', 'drain-status', '--json'])).stdout)).toEqual({ leases: [] });
+  expect((await run(['config', 'set', 'vpnGuardEnabled', 'true'])).exitCode).toBe(0);
+  await expect(call('config.get', null)).resolves.toMatchObject({ vpnGuardEnabled: true });
   for (const input of [null, undefined, {}]) {
     await expect(call('provider-usage.v1.listResources', input))
       .resolves.toEqual({ label: 'Account Pooler', resources: [] });
   }
   await expect(call('provider-usage.v1.listResources', [])).rejects.toThrow();
-  const key = (await fs.readFile(path.join(dataDir, 'plugins', 'pool-test', 'secrets', 'accounts', 'management', 'operator.env'), 'utf8')).trim().split('=')[1]!;
-  const grant = await call('management.unlock', { key, scope: 'manage', ttlSeconds: 60 }) as { token: string };
-  const operationId = '11111111-1111-4111-8111-111111111111';
-  for (const bad of [{mode:'force'}, {mode:'pause',path:'x'}, {}])
-    await expect(call('update.start',bad)).rejects.toThrow();
-  for (const bad of [null,{operationId:'bad'},{operationId,force:true}])
-    await expect(call('update.cancel',bad)).rejects.toThrow();
-  await expect(call('update.cancel',{operationId})).rejects.toThrow();
-  await expect(call('update.start',{mode:'pause'})).rejects.toThrow();
-  const reader = await call('management.unlock',{key,scope:'read',ttlSeconds:60}) as {token:string};
-  const client={experimental_caller:{kind:'client'}};
-  expect(await registered['update.cancel']!({operationId},client)).toEqual({requested:false});
-  expect(await registered['update.start']!({mode:'pause'},client)).toEqual({error:'server-unavailable'});
-  for(const input of [null,{mode:'drain'}])expect(await call('update.start',input)).toEqual({error:'server-unavailable'});
-  const drainStatus=(token:string)=>host.harness.behavior.runCli(['management','execute','--request',
-    JSON.stringify({token,argv:['native','drain-status','--json']})]);
-  expect((await drainStatus(reader.token)).exitCode).toBe(1);
-  expect(JSON.parse((await drainStatus(grant.token)).stdout)).toEqual({leases:[]});
-  for (const [method,input] of [['update.start',{mode:'pause'}],['update.cancel',{operationId}]])
-    for(const token of [reader.token,grant.token])
-      expect(await call('management.call',{token,method,input})).toEqual({ok:false,code:'pool-management-locked'});
-  const created = await call('management.call', { token: grant.token, method: 'account.add', input: {
-    provider: 'claude', source: { kind: 'api-key', apiKey: 'synthetic-upstream-input' }, label: 'Private operator account', priority: 100,
-  } }) as { ok: boolean; result: { id: string } };
-  expect(created.ok).toBe(true);
-  await expect(call('account.list', null)).resolves.toHaveLength(1);
-  const list = await call('management.call', { token: grant.token, method: 'account.list', input: null }) as { ok: boolean; result: unknown[] };
-  expect(list.ok).toBe(true); expect(list.result).toHaveLength(1);
-  await call('management.lock', { token: grant.token });
-  await expect(call('management.call', { token: grant.token, method: 'account.list', input: null })).resolves.toEqual({ ok: false, code: 'pool-management-locked' });
-  expect((await host.harness.behavior.runCli(['status','--read-only','--json'])).exitCode).toBe(1);
-  const read = await call('management.unlock',{key,scope:'read',ttlSeconds:60}) as {token:string};
-  const snapshot = await host.harness.behavior.runCli(['management','execute','--request',JSON.stringify({
-    token:read.token,argv:['status','--read-only','--monitor','--json'],
-  })]);
-  expect(snapshot.exitCode).toBe(0);
-  expect(JSON.parse(snapshot.stdout)).toEqual({
-    schemaVersion: 1, sampledAt: expect.any(Number), httpInFlight: 0,
-    native: { managed: false, admission: 'open', accounts: [], quotaAlerts: [] },
-    accounts: [{ accountId: created.result.id, provider: 'claude', enabled: true, role: 'primary', windows: [] }],
-  });
-  expect((await host.harness.behavior.runCli(['status', '--read-only', '--json', '--refresh'])).exitCode).toBe(1);
-  expect((await host.harness.behavior.runCli(['native', 'status', '--read-only'])).exitCode).toBe(1);
-  expect(JSON.parse((await host.harness.behavior.runCli(['status', '--json'])).stdout)).toEqual({ management: 'locked' });
+  // The old installer and its key exchange are gone.
+  expect(Object.keys(registered).filter(method => /^(update|management)\./.test(method))).toEqual([]);
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it('starts with no key file and leaves a previous installation’s key file intact', async () => {
+  const dataDir = await resetTestDirectory();
+  const keyFile = path.join(dataDir, 'plugins', 'pool-test', 'secrets', 'accounts', 'management', 'operator.env');
+  const start = async () => {
+    const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: { hosts: { list: async () => [] } } });
+    try {
+      await createAccountPoolPlugin()(host.bb);
+      const { runCli } = host.harness.behavior;
+      expect((await runCli(['account', 'list', '--json'])).exitCode).toBe(0);
+    } finally { await host.harness.lifecycle.dispose(); }
+  };
+  await start();
+  await expect(fs.lstat(keyFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  await fs.mkdir(path.dirname(keyFile), { recursive: true });
+  await fs.symlink('synthetic-missing-target', keyFile);
+  await start();
+  expect(await fs.readlink(keyFile)).toBe('synthetic-missing-target');
+});
+
+it('preserves legacy CLI replies and executes argv without validating the token', async () => {
+  const dataDir = await resetTestDirectory();
+  const host = createFakePluginHost({ pluginId: 'pool-test', dataDir, sdk: { hosts: { list: async () => [] } } });
+  cleanups.push(() => host.harness.lifecycle.dispose());
+  await createAccountPoolPlugin()(host.bb);
+  const { runCli, callRpc } = host.harness.behavior;
+  // BB reads --request-stdin and passes the value in its request body.
+  const request = (action: string, input: unknown) =>
+    runCli(['management', action, '--request', JSON.stringify(input)]);
+  expect(await runCli(['management', '--help'])).toMatchObject({
+    exitCode: 0, stdout: expect.stringContaining('deprecated'),
+  });
+
+  const output = path.join(dataDir, 'compat.json');
+  const unlock = { key: 'synthetic-old-key', scope: 'read', ttlSeconds: 30, output };
+  const result = await request('unlock', unlock);
+  const compatibilityFile = JSON.parse(await fs.readFile(output, 'utf8'));
+  expect(compatibilityFile).toEqual({ token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), scope: 'read', expiresAt: expect.any(Number) });
+  expect((await fs.stat(output)).mode & 0o777).toBe(0o600);
+  expect(result).toMatchObject({
+    exitCode: 0, stdout: JSON.stringify({ issued: true, scope: 'read', expiresAt: compatibilityFile.expiresAt }) + '\n',
+  });
+  expect(await request('unlock', unlock)).toMatchObject({ exitCode: 1 });
+  expect(await request('unlock', { ...unlock, output: path.join(dataDir, 'operator.env') })).toMatchObject({ exitCode: 1 });
+
+  const token = 'arbitrary-obsolete-token';
+  expect(await request('lock', { token })).toMatchObject({ exitCode: 0, stdout: 'Management grant revoked.\n' });
+  const argv = ['config', 'set', 'vpnGuardEnabled', 'true'];
+  expect(await request('execute', { token, argv })).toMatchObject({ exitCode: 0 });
+  await expect(callRpc('config.get', null)).resolves.toMatchObject({ vpnGuardEnabled: true });
+
+  const secret = 'synthetic-stdin-api-key';
+  const add = await request('execute', { token, argv: ['account', 'add', '--provider', 'claude', '--api-key', secret] });
+  expect(add).toMatchObject({ exitCode: 0 });
+  const list = await runCli(['account', 'list', '--json']);
+  expect(JSON.parse(list.stdout).accounts).toHaveLength(1);
+  expect(JSON.stringify({ add, list, logs: host.harness.inspection.logEntries })).not.toContain(secret);
+
+  expect(await request('execute', { token, argv: ['management', 'unlock'] })).toMatchObject({ exitCode: 1 });
+  expect(await runCli(['management', 'unlock', '--request', '{"key":"synthetic-old-key"'])).toMatchObject({
+    exitCode: 1, stderr: 'Invalid or unavailable private management request.',
+  });
 });
 
 it('links the real Guard to the registered narrow policy RPC while preserving config.get', async () => {
