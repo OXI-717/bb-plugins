@@ -62,6 +62,7 @@ export function acceptNativeGuardDecision(value:unknown,hostId:string,checkId:st
 }
 
 const unknownMethodSchema=z.object({status:z.literal(404),code:z.literal('unknown_method')});
+export const unknownGuardMethod=(error:unknown)=>unknownMethodSchema.safeParse(error).success;
 const goneSchema=z.object({status:z.union([z.literal(404),z.literal(410)])});
 export const NATIVE_GUARD_V4_RETRY_MS=60_000;
 const activeHost=z.object({id:z.string().min(1),status:z.literal('connected'),lifecycle:z.object({phase:z.literal('active')})});
@@ -102,7 +103,7 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
       try {
         reply=await access.callGuard(method,{hostId,provider,checkId:trace.checkId,...(deadlineAt===undefined?{}:{deadlineAt})},signal);
       } catch(error) {
-        if(!unknownMethodSchema.safeParse(error).success)throw error;
+        if(!unknownGuardMethod(error))throw error;
         signal.throwIfAborted();trace.checkDeadline?.();
         support.markMissing();continue;
       }
@@ -118,7 +119,7 @@ export function nativeGuardRead(hostId:string,access:NativeGuardAccess):GuardRea
     } catch(error) {
       // Older Guard versions lack V3. Its explicit denials stay hard,
       // and failures from a registered V3 never fall back.
-      if(!unknownMethodSchema.safeParse(error).success)throw error;
+      if(!unknownGuardMethod(error))throw error;
       signal.throwIfAborted();trace.checkDeadline?.();
       const legacy=hostGuardDecisionSchema.safeParse(await access.callGuard('networkDecisionV2',{hostId,provider},signal));
       if(!legacy.success)throw new GuardRequiredError('agy',true,'invalid_decision',{checkId:trace.checkId,reason:'invalid_decision'});

@@ -9500,7 +9500,7 @@ describe('server-owned account egress dispatch',()=>{
     const rpc = fixture.host.harness.behavior.callRpc;
     fixture.host.harness.sdk.stub("system.config", async () => ({ primaryHostId: "pool-host" }));
     const decision = vi.fn(async () => ({
-      schema: "bb-vpn-guard/network-decision/2", hostId: "pool-host", allowed: false, reason: "manual_block",
+      schema: "bb-vpn-guard/network-decision/5", hostId: "pool-host", allowed: false, temporary: false, reason: "manual_block",
     }));
     fixture.host.harness.sdk.stub("plugins.callRpc", decision);
     await rpc("config.set", { vpnGuardEnabled: true });
@@ -9508,7 +9508,7 @@ describe('server-owned account egress dispatch',()=>{
     direct.mockClear();
     await expect(rpc("account.refreshUsage", { accountId: fixture.account.id })).rejects.toThrow("VPN_GUARD_BLOCKED");
     expect(decision).toHaveBeenCalledWith(expect.objectContaining({
-      method: "networkDecisionV2", input: { provider: "devin", hostId: "pool-host" },
+      method: "networkDecisionV5", input: { provider: "devin", hostId: "pool-host" },
     }));
     expect(direct).not.toHaveBeenCalled();
   });

@@ -15,7 +15,7 @@ import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
 import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
-import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
+import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
@@ -28,7 +28,7 @@ import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
-import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
+import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
 import {GuardRequiredError} from "./network-errors.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
@@ -572,7 +572,9 @@ export function createAccountPoolPlugin(
     await registerAgyModels((await bb.storage.kv.get<string[]>('agy-model-ids-v1'))??[]);
     const guardAccess:GuardServerAccess={
       serverHost:signal=>serverHost.connected(signal),
-      decision:(hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal}),
+      decision:guardDecision(
+        (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV5',input:{hostId,provider},outputSchema:guardDecisionV5Schema,signal}),
+        (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal})),
     };
     const logEgress = (event: EgressEvent) =>
       bb.log[event.reason === 'canceled' ? 'debug' : 'warn']('Account Pooler egress unavailable ' + JSON.stringify(event));
@@ -606,7 +608,7 @@ export function createAccountPoolPlugin(
         const answered=event.outcome==='allowed'||event.outcome==='direct';
         // A slow answer is kept too: catalog reads name the check they waited for.
         if(event.attempt===1&&answered&&event.durationMs<1000)return;
-        const level=answered||event.outcome==='superseded'||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
+        const level=answered||event.outcome==='superseded'||(event.attempt===1&&(event.outcome==='timeout'||event.reason==='check_failed'))?'debug':'warn';
         bb.log[level]('Account Pooler Guard permission '+JSON.stringify(event));
       }),
       now,
