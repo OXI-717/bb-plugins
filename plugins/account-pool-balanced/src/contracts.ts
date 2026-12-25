@@ -537,6 +537,15 @@ export type QuotaCheck = {
   quotaFailedSince?: number;
 };
 
+const codexDayFigures = {
+  responses: z.number().int().nonnegative(),
+  /** Answers that reported their tokens. */
+  withUsage: z.number().int().nonnegative(),
+  /** Null: not measured, which is not zero. */
+  cachedShare: z.number().min(0).max(1).nullable(),
+  averageInputTokens: z.number().int().nonnegative().nullable(),
+};
+
 export const accountSummarySchema = accountSchema.extend({
   lastUsedHostName: z.string().min(1).nullable(),
   quotaCollection: z.enum(["error", "no-data"]).optional(),
@@ -568,6 +577,13 @@ export const accountSummarySchema = accountSchema.extend({
     withReserve: z.number().int().nonnegative(),
     /** An operator keeps the thresholds in force for these. */
     limited: z.number().int().nonnegative(),
+  }).strict().optional(),
+  /** Codex only: how the last 24 hours used the prompt cache. */
+  codexDay: z.object({
+    total: z.object(codexDayFigures).strict(),
+    bb: z.object(codexDayFigures).strict().nullable(),
+    keys: z.array(z.object({ name: z.string().min(1), ...codexDayFigures }).strict()),
+    moreKeys: z.number().int().nonnegative(),
   }).strict().optional(),
 });
 

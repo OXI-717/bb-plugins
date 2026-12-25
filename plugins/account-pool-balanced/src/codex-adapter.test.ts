@@ -330,14 +330,14 @@ describe("codex header quotas", () => {
 });
 
 describe("requestHeaders", () => {
-  it("forwards Codex routing and lite-mode headers but drops downstream auth", () => {
+  it("forwards every Codex header and drops downstream auth", () => {
     const headers = adapter.requestHeaders(
       new Headers({
         authorization: "Bearer downstream",
         "x-bb-account-pool-token": "machine-token",
         "x-codex-turn-state": "sticky",
         "x-openai-internal-codex-responses-lite": "true",
-        "x-openai-internal-other": "dropped",
+        "x-openai-internal-other": "kept",
         "openai-beta": "responses=experimental",
         "content-type": "application/json",
       }),
@@ -373,6 +373,7 @@ describe("requestHeaders", () => {
       "openai-beta": "responses=experimental",
       "x-codex-turn-state": "sticky",
       "x-openai-internal-codex-responses-lite": "true",
+      "x-openai-internal-other": "kept",
     });
   });
 });

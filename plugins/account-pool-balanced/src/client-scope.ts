@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AccountEgress, AccountRoute } from "./account-egress.js";
 import type { AccountStore } from "./store.js";
@@ -14,6 +15,9 @@ export const clientAccountScopeSchema = z.discriminatedUnion("schema", [z.object
 }).strict()]);
 export type ClientAccountScope = z.infer<typeof clientAccountScopeSchema>;
 /** Whether this host stands for a client that the operator issued a key to, not for a machine of BB. */
+/** How the request records name a machine or an issued key: from its id, never from a token. */
+export const clientHash = (hostId: string): string => createHash("sha256").update(hostId).digest("hex").slice(0, 24);
+
 export const isExternalClient = (hostId: string): boolean => hostId.startsWith("external_");
 export function inClientScope(id:string, scope?:ClientAccountScope):boolean {
   return scope === undefined || scope.accountIds.includes(id);

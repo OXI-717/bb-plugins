@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { frameJson } from './codex-frame-json.js';
+import { codexTokens, type CodexTokens } from './codex-usage.js';
 
 const MiB = 1024 * 1024;
 const MIME_PREFIX_BYTES = MiB;
@@ -108,12 +109,14 @@ type Options = {
   inferEventStream?: boolean;
   maxWaitMs?: number; requestBytes?: number; signal?: AbortSignal;
   onJsonCompleted?: () => void;
+  /** The token counts of the finished answer, at most once. */
+  onUsage?: (tokens: CodexTokens) => void;
   onOverload?: (code: CodexSseOverload) => void;
   onFailure?: (early:boolean, type?:CodexSseOverload) => void;
   onEvent?: (event: 'output' | 'error' | 'response.failed' | 'response.completed') => void;
 };
 type Kind = 'metadata' | 'output' | 'stop' | 'done' | 'comment' | 'response.completed' | 'response.failed' | 'error';
-type Frame = { kind: Kind; opening?: boolean; sequence?:number; responseId?:string; generated?:boolean; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean };
+type Frame = { kind: Kind; opening?: boolean; sequence?:number; responseId?:string; generated?:boolean; code?: CodexSseOverload; errorType?:CodexSseOverload; unsafe?: boolean; tokens?:CodexTokens|null };
 const stop: Frame = {kind:'stop'};
 const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 
@@ -123,7 +126,8 @@ function classify(event: string | undefined, data: Uint8Array): Frame {
   const generated=hasOutput(value);
   const parsed=classifyEnvelope(event,value);
   const id=record(value?.response)?value.response.id:value?.response_id;
-  return {...parsed, generated, sequence:value?.sequence_number as number|undefined,
+  const finished=typeof value?.type==='string' && /^response\.(?:completed|incomplete|failed)$/.test(value.type);
+  return {...parsed, tokens:finished && record(value.response) ? codexTokens(value.response.usage) : null, generated, sequence:value?.sequence_number as number|undefined,
     responseId:typeof id==='string'?id:undefined,
     unsafe:parsed.unsafe || generated || id!==undefined && typeof id!=='string'};
 }
@@ -213,7 +217,12 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   let eventStream: boolean | undefined;
   let state: 'PRE_OUTPUT' | 'RETRY_ALLOWED' | 'COMMITTED' | 'CANCELED' = 'PRE_OUTPUT';
   let reason: StopReason | undefined, overload: CodexSseOverload | null = null;
-  let observed = false, output = false, reported=false;
+  let observed = false, output = false, reported=false, counted=false;
+  function count(tokens?:CodexTokens|null) {
+    if (!tokens || counted) return;
+    counted=true;
+    try { options.onUsage?.(tokens); } catch { /* telemetry only */ }
+  }
   let lastSequence=-1, prefixId:string|undefined;
   let observedType:CodexSseOverload|undefined;
   function reportFailure() {
@@ -227,7 +236,8 @@ export async function inspectCodexSse(response: Response, options: Options = {})
     reason ??= why;
     overload = null;
   }
-  function handle({kind,code,unsafe,errorType,generated,sequence,responseId}: Frame) {
+  function handle({kind,code,unsafe,errorType,generated,sequence,responseId,tokens}: Frame) {
+    count(tokens);
     if (kind === 'comment' || kind === 'done' && state === 'RETRY_ALLOWED') return;
     if ((kind === 'output' || generated) && !output) { output=true; options.onEvent?.('output'); }
     if (kind === 'error' || kind === 'response.failed' || kind === 'response.completed') options.onEvent?.(kind);
@@ -398,6 +408,7 @@ export async function inspectCodexSse(response: Response, options: Options = {})
           if (format==='json' && !options.signal?.aborted) {
             try {
               const value=frameJson(buffer.subarray(0,size)) as Record<string,unknown>;
+              count(codexTokens(value.usage));
               if (value.status==='completed' && value.error==null && value.type===undefined &&
                   (value.object===undefined || value.object==='response')) options.onJsonCompleted?.();
             } catch { /* Invalid JSON passes through without success credit. */ }

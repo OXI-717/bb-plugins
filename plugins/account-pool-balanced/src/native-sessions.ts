@@ -342,6 +342,8 @@ export class NativeSessions {
   onAccountRemoved:(accountId:string)=>Promise<void>=async()=>{};
   /** Set before initialize(). Accounts run with at most 16 sessions and no reserve until the owner sets them again. */
   onSlotsUnreadable:()=>void=()=>{};
+  /** A chat asked to start on an account that is no longer its own, so BB repeats an old launch. */
+  onStaleLaunch:(threadId:string)=>void=()=>{};
   /** Bounded metadata of a successful owner action. No credential is ever part of it. */
   onManagementAudit:(entry:NativeManagementAudit)=>void=()=>{};
   /** The action is stored and reported; only its copy in the trail is waiting for the next write. */
@@ -1829,11 +1831,19 @@ export class NativeSessions {
     });
   }
 
+  private async noteStaleLaunch(caller:NativeCaller,input:{kind:string;executorId:string},error:unknown){
+    const {threadId}=caller;
+    if(threadId===undefined||input.kind!=='task'||!(error instanceof NativeSessionError)||
+      !['native-chat-account-moved','native-executor-denied'].includes(error.code))return;
+    const current=await this.executorFor(caller).catch(()=>null);
+    if(current!==null&&current!==input.executorId)this.onStaleLaunch(threadId);
+  }
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
     http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean;quotaReading?:string}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget,http?.quotaReading);
+    if(input.action==='acquire')return run().catch(error=>{void this.noteStaleLaunch(caller,input,error);throw error;});
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
     this.stoppable.set(lease.id,http?.stopsIfIdle===true);

@@ -42,6 +42,7 @@ import { describeTransportError } from "./transport-diagnostics.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { NativePollLog } from "./native-poll-log.js";
 import { registerNetworkRetry } from "./network-retry.js";
+import { registerNativeThreadRelease } from "./native-thread-release.js";
 import { RELAY_PREFIX, RELAY_ROUTES } from "./codex-relay.js";
 import { remoteCodexClient, remotePinFromEnv } from "./remote-codex.js";
 import { remoteSubscriptionClient, type RemoteSubscriptionClient } from "./remote-subscription.js";
@@ -338,6 +339,8 @@ export function createAccountPoolPlugin(
       if(admission==='open'||(admission==='draining'&&activePoll?.()))return;
       throw new NativeSessionError(503,'POOL_MAINTENANCE');
     };
+    const threadRelease=registerNativeThreadRelease(bb);
+    nativeSessions.onStaleLaunch=threadId=>{void threadRelease.request(threadId);};
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
@@ -785,7 +788,7 @@ export function createAccountPoolPlugin(
       if (remote && provider === "codex") return false;
       return !!provider && !await routing.isBypassed(threadId) &&
         await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
-    },now, Math.random, externalCodex);
+    },now, Math.random, externalCodex, threadRelease.settled);
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -964,6 +967,7 @@ export function createAccountPoolPlugin(
         const scope=await nativeScope(threadId);
         if(!scope)throw Error('Тред не использует аккаунты Antigravity пула');
         await nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        if(accountId!==expectedAccountId)await threadRelease.request(threadId);
         return nativeSessions.threadChoices(scope);
       },
       async choices(threadId:string){

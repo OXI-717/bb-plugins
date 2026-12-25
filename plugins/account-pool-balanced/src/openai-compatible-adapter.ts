@@ -1,3 +1,4 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import { apiKeyFailure } from "./api-key-errors.js";
 import type {
@@ -7,7 +8,6 @@ import type {
 } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import {
-  filterRequestHeaders,
   mountedPathSuffix,
   mountedUpstreamUrl,
 } from "./provider-adapter.js";
@@ -20,12 +20,6 @@ export const OPENCODE_GO_MOUNT_PREFIX = "opencode-go/";
 export const WIRE_PROTOCOL_REFUSAL_CODE = "unsupported_wire_protocol";
 
 const USAGE_REQUEST_TIMEOUT_MS = 10_000;
-const ALLOWED_REQUEST_HEADERS = new Set([
-  "accept",
-  "content-type",
-  "user-agent",
-]);
-const ALLOWED_REQUEST_HEADER_PREFIXES = ["x-stainless-"];
 
 export const OPENCODE_GO_FREE_MODELS = new Set([
   "beam-free",
@@ -102,7 +96,6 @@ export interface OpenAiCompatibleAdapterOptions {
   mountPrefix: string;
   upstreamBaseUrl: (settings: AccountPoolConfig) => string;
   usagesUrl: string;
-  allowedHeaderPrefixes?: readonly string[];
   normalizeUpstreamPathSuffix?: (
     upstreamPath: string,
     body: Uint8Array,
@@ -171,10 +164,7 @@ export function createOpenAiCompatibleAdapter(
         }
       : undefined,
     requestHeaders(inbound, _account, secret) {
-      const headers = filterRequestHeaders(inbound, ALLOWED_REQUEST_HEADERS, [
-        ...ALLOWED_REQUEST_HEADER_PREFIXES,
-        ...(options.allowedHeaderPrefixes ?? []),
-      ]);
+      const headers = forwardRequestHeaders(inbound);
       if (secret.kind !== "api-key") {
         throw new Error(
           `${options.upstreamName} accounts require an API key secret.`,

@@ -1,4 +1,5 @@
 import { codexBudgetQuota } from "./codex-budget.js";
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import { z } from "zod";
 import { parseCodexRequestBody } from "./request-body.js";
@@ -17,7 +18,6 @@ import {
 import type { ProviderAdapter } from "./provider-adapter.js";
 import {
   fetchOAuthRefresh,
-  filterRequestHeaders,
   mountedUpstreamUrl,
   oauthSecretDueForRefresh,
 } from "./provider-adapter.js";
@@ -30,20 +30,6 @@ export const DEFAULT_CODEX_USAGE_URL =
   "https://chatgpt.com/backend-api/wham/usage";
 const USAGE_REQUEST_TIMEOUT_MS = 15_000;
 const RESET_DETAILS_TIMEOUT_MS = 3_000;
-const ALLOWED_REQUEST_HEADERS = new Set([
-  "accept",
-  "content-encoding",
-  "content-type",
-  "openai-beta",
-  "originator",
-  "session-id",
-  "session_id",
-  "thread-id",
-  "user-agent",
-  "x-openai-internal-codex-responses-lite",
-]);
-const ALLOWED_REQUEST_HEADER_PREFIXES = ["x-codex-", "x-stainless-"];
-
 const refreshResponseSchema = z
   .object({
     access_token: z.string().min(1),
@@ -384,6 +370,7 @@ export function createCodexAdapter(options: {
         family: parsed.family,
         affinityId: parsed.affinityId,
         parentAffinityId: parsed.parentAffinityId,
+        codex: parsed.codex,
         forAccount: () => body,
       };
     },
@@ -395,11 +382,7 @@ export function createCodexAdapter(options: {
           "Codex accounts require OAuth credentials and a ChatGPT account id.",
         );
       }
-      const headers = filterRequestHeaders(
-        inbound,
-        ALLOWED_REQUEST_HEADERS,
-        ALLOWED_REQUEST_HEADER_PREFIXES,
-      );
+      const headers = forwardRequestHeaders(inbound);
       headers.set("authorization", `Bearer ${secret.accessToken}`);
       headers.set("chatgpt-account-id", account.codexAccountId);
       return headers;

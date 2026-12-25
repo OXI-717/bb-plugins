@@ -26,13 +26,14 @@ it.each(routes)('isolates %s credentials across the machine proxy', async (route
   const server = createServer((req, res) => {
     const headers: typeof req.headers = { ...req.headers, authorization: 'Bearer machine' };
     captured.push([req.url, headers['x-bb-account-pool-token'] === token,
-      req.headers.authorization, req.headers['x-api-key'], req.headers.cookie]);
+      req.headers.authorization, req.headers['x-api-key'], req.headers.cookie, req.headers['x-future-provider-header'], req.headers['x-copy'],
+      Object.keys(req.headers).some(name => name.startsWith('x-bb-') && name !== 'x-bb-account-pool-token')]);
     req.resume();
     if (captured.length === 2) {
       res.writeHead(307, {location: '/forbidden'}).end();
       return;
     }
-    res.writeHead(200, {'content-type': 'text/event-stream'});
+    res.writeHead(200, {'content-type': 'text/event-stream', 'x-future-provider-header': 'back', 'set-cookie': 'private', 'x-bb-pool-request-id': 'fixture'});
     res.write('data: ok\n\n');
     setTimeout(() => res.end('data: end\n\n'), 20);
   });
@@ -58,7 +59,7 @@ const assert = require('node:assert/strict');
   } else assert(require('node:fs').existsSync(stored));
   assert(!JSON.stringify([process.env,process.argv]).includes('P'.repeat(43)));
   const headers = ${suffix === 'messages' ? '{"x-api-key":key}' : '{authorization:"Bearer "+key}'};
-  const send = (path, h) => fetch(url + path, {method:'POST',headers:h,body:'{}',redirect:'manual'});
+  const send = (path, h) => fetch(url + path, {method:'POST',headers:{...h,'x-future-provider-header':'there','x-copy':key,'x-bb-other':'forged'},body:'{}',redirect:'manual'});
   assert.equal((await send('/${suffix}', {})).status,401);
   assert.equal((await send('/${suffix}', {authorization:'Bearer forged'})).status,401);
   assert.equal((await send('/${suffix}', {authorization:'Bearer '+key,'x-api-key':'stale'})).status,401);
@@ -67,6 +68,7 @@ const assert = require('node:assert/strict');
   assert.equal((await send('/not-permitted',headers)).status,404);
   const result = await send('/${suffix}', {...headers,cookie:'private'});
   assert.equal(result.status,200);
+  assert.deepEqual(['x-future-provider-header','set-cookie','x-bb-pool-request-id'].map(name => result.headers.get(name)),['back',null,'fixture']);
   assert.equal(await result.text(),'data: ok\\n\\ndata: end\\n\\n');
   assert.equal((await send('/${suffix}',headers)).status,502);
 })().catch(() => process.exit(9));
@@ -80,7 +82,7 @@ const assert = require('node:assert/strict');
     const [exit] = await once(child, 'close');
     expect(logs.includes(token)).toBe(false);
     expect(exit).toBe(0);
-    const expected = [base + '/' + suffix, true, undefined, undefined, undefined];
+    const expected = [base + '/' + suffix, true, undefined, undefined, undefined, 'there', undefined, false];
     expect(captured).toEqual([expected, expected]);
   } finally {
     server.closeAllConnections();
