@@ -182,6 +182,17 @@ transaction. Once dispatched, an acquire or release runs to completion.
 - `release`: leaseId and exactly one of stopped=true or completed=true.
   Completion acknowledges an ACP response; stopped acknowledges process cleanup.
 
+Polls of one machine share a Guard check only while that check lasts about as
+long as the poll may wait. A poll that comes near the end of a slow check gets its
+own check. At most two checks run at a time per machine and kind of request. At
+that limit a poll waits for the check that lasts longest and, if it times out, asks
+again within its own 8 seconds. If a new check cannot fit any more, the poll gets
+the retryable `503 native-guard-unavailable` with `timeout`. Temporary refusals of
+one group leave 25 ms apart, so the retries do not come back together. A refusal by
+Guard, a stale confirmation, or a missing or different machine still refuses every
+poll of all running checks at once, and a late permission never admits a poll by
+itself.
+
 Guard uses the remaining absolute RPC deadline for active polls, capped at
 7.5 seconds for both direct and VPN-required hosts. Older implementations
 may use a shorter budget. Pooler falls back to an older RPC only after an exact
