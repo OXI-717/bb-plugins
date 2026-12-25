@@ -3,7 +3,7 @@ import type { NativeAccounts } from "./src/native-accounts.js";
 import type { PoolThresholdConfig } from "./src/account-policy.js";
 import { policyThresholds } from "./src/account-policy.js";
 import { blockingResetAt } from "./src/quota.js";
-import { nativeQuotaMaxAgeMs } from "./src/native-quota-wire.js";
+import type { PoolAccount } from "./native-account-view";
 
 type LeaseCounts = Pick<NativeAccounts["accounts"][number], "active" | "queued" | "uncertain">;
 
@@ -81,89 +81,19 @@ function minNullable(values: Array<number | null>): number | null {
   return valid.length > 0 ? Math.min(...valid) : null;
 }
 
+const oldReading = (account: PoolAccount) => !!account.quotaStale && (account.quotaStale.fiveHour || account.quotaStale.weekly);
+
 export function summarizeProviderKpis(input: {
   provider: PoolProvider;
-  accounts: readonly AccountSummary[];
-  nativeRows: readonly NativeAccounts["accounts"][number][];
-  managedAgy: boolean;
-  nativeError: string | null;
+  accounts: readonly PoolAccount[];
+  /** The accounts could not be read, so nothing is known about their capacity. */
+  loadError: string | null;
   routingEnabled: boolean;
   blocked?: boolean;
   threshold: PoolThresholdConfig;
   now?: number;
 }): ProviderKpiSummary {
   const now = input.now ?? Date.now();
-  if (input.managedAgy) {
-    const rows = input.nativeRows;
-    const enabledRows = rows.filter(r => r.executors.some(e => e.enabled));
-    const enabled = enabledRows.length;
-    const stale = (r: typeof rows[number]) => r.quotaStatus?.stale || (r.quota && (
-      r.quota.observedAt > now || r.quota.observedAt + nativeQuotaMaxAgeMs <= now ||
-      r.quota.rows.some(item => item.resetAt <= now)));
-    const unavailable = new Set(enabledRows.filter(r => r.quotaStatus?.error || stale(r)));
-    const exhausted = new Set(enabledRows.filter(r => {
-      if (unavailable.has(r) || !r.quota?.rows.length) return false;
-      const groups = new Set(r.quota.rows.map(item => item.group));
-      for (const item of r.quota.rows) {
-        if (item.remainingPercent === 0) groups.delete(item.group);
-      }
-      return groups.size === 0;
-    }));
-    const ready = input.blocked || input.nativeError !== null ? 0 : enabledRows.filter(r =>
-      r.uncertain === 0 && !unavailable.has(r) && !exhausted.has(r) &&
-      !r.leases?.some(l => l.phase === "queued" && l.waitReason === "guard-unavailable"),
-    ).length;
-    // A native session can stay warm across turns. Neither the lease phase
-    // nor its age tells us whether a request is running.
-    const leases = rows.reduce<LeaseCounts>((sum, r) => ({
-      active: sum.active + r.active, queued: sum.queued + r.queued, uncertain: sum.uncertain + r.uncertain,
-    }), { active: 0, queued: 0, uncertain: 0 });
-    const fiveHours: Array<number | null> = [];
-    const weeklies: Array<number | null> = [];
-    for (const row of enabledRows) {
-      if (unavailable.has(row)) continue;
-      const q = row.quota?.rows ?? [];
-      const fh = q.filter((item) => item.window === "fiveHour" && item.resetAt > now);
-      const wk = q.filter((item) => item.window === "weekly" && item.resetAt > now);
-      if (fh.length > 0) {
-        fiveHours.push(Math.round(Math.max(...fh.map((item) => 100 - item.remainingPercent))));
-      }
-      if (wk.length > 0) {
-        weeklies.push(Math.round(Math.max(...wk.map((item) => 100 - item.remainingPercent))));
-      }
-    }
-    const bestFiveHourPct = minNullable(fiveHours);
-    const bestWeeklyPct = minNullable(weeklies);
-    const peakUsedPct =
-      bestFiveHourPct === null && bestWeeklyPct === null
-        ? null
-        : Math.max(bestFiveHourPct ?? 0, bestWeeklyPct ?? 0);
-    let tone: ProviderHealthTone = "idle";
-    if (!input.routingEnabled) tone = "idle";
-    else if (input.nativeError !== null) tone = "err";
-    else if (rows.length === 0 || enabled === 0) tone = "idle";
-    else if (ready === 0) tone = "err";
-    else if (ready < enabled || (peakUsedPct !== null && peakUsedPct >= 75)) tone = "warn";
-    else tone = "ok";
-    return {
-      tone,
-      total: rows.length,
-      enabled,
-      ready,
-      exhausted: exhausted.size,
-      errored: input.nativeError !== null ? 1 : unavailable.size,
-      inFlight: 0,
-      queued: 0,
-      ...(input.nativeError === null ? { leases } : {}),
-      bestFiveHourPct,
-      bestWeeklyPct,
-      peakUsedPct,
-      soonestResetAt: null,
-      hasQuotaData: bestFiveHourPct !== null || bestWeeklyPct !== null,
-      routingEnabled: input.routingEnabled,
-    };
-  }
-
   const accounts = input.accounts;
   const enabledAccounts = accounts.filter((a) => a.enabled);
   const readyAccounts = enabledAccounts.filter(
@@ -171,15 +101,20 @@ export function summarizeProviderKpis(input: {
       a.error === null && (a.heldUntil === null || a.heldUntil <= now),
   );
   const exhaustedAccounts = enabledAccounts.filter((a) => a.status === "exhausted" || a.capReached);
-  const erroredAccounts = enabledAccounts.filter((a) => a.status === "error" || a.error !== null || a.quotaCollection === "error");
-  const inFlight = accounts.reduce((sum, a) => sum + a.inFlight, 0);
-  const queued = accounts.reduce((sum, a) => sum + a.queuedRequests, 0);
+  const erroredAccounts = enabledAccounts.filter((a) => a.status === "error" || a.error !== null || a.quotaCollection === "error" || a.native?.quotaStatus?.error || oldReading(a));
+  // A Google session stays open between requests, so it is never counted as one.
+  const inFlight = accounts.reduce((sum, a) => sum + (a.native ? 0 : a.inFlight), 0);
+  const queued = accounts.reduce((sum, a) => sum + (a.native ? 0 : a.queuedRequests), 0);
+  const native = accounts.flatMap(a => a.native ?? []);
+  const leases = native.length === 0 ? undefined : native.reduce<LeaseCounts>((sum, a) => ({
+    active: sum.active + a.active, queued: sum.queued + a.queued, uncertain: sum.uncertain + a.uncertain,
+  }), { active: 0, queued: 0, uncertain: 0 });
 
   const inherited = enabledAccounts.flatMap(a => a.weeklySpending?.inherited ? [a.weeklySpending] : []);
   const ceilings = inherited.map(w => w.ceiling);
   const nextStep = minNullable(inherited.map(w =>
     w.mode === "scheduled" && w.nextChangeAt !== w.resetAt && (w.nextChangeAt ?? 0) > now ? w.nextChangeAt : null));
-  const sample = readyAccounts.length > 0 ? readyAccounts : enabledAccounts;
+  const sample = (readyAccounts.length > 0 ? readyAccounts : enabledAccounts).filter(a => !oldReading(a));
   const bestFiveHourPct = minNullable(sample.map((a) => accountFiveHourPct(a, now)));
   const bestWeeklyPct = minNullable(sample.map((a) => accountWeeklyPct(a, now)));
   const peakUsedPct =
@@ -191,6 +126,10 @@ export function summarizeProviderKpis(input: {
   if (readyAccounts.length === 0 && enabledAccounts.length > 0) {
     const resets: number[] = [];
     for (const a of enabledAccounts) {
+      if (a.native) {
+        if (a.native.admission?.opensAt) resets.push(a.native.admission.opensAt);
+        continue;
+      }
       const r = blockingResetAt(a, null, policyThresholds(a, input.threshold, a, now), now);
       if (r !== null && r > now) resets.push(r);
       if (a.heldUntil !== null && a.heldUntil > now) resets.push(a.heldUntil);
@@ -199,7 +138,9 @@ export function summarizeProviderKpis(input: {
   }
 
   let tone: ProviderHealthTone = "idle";
-  if (!input.routingEnabled || accounts.length === 0 || enabledAccounts.length === 0) {
+  if (input.routingEnabled && input.loadError !== null) {
+    tone = "err";
+  } else if (!input.routingEnabled || accounts.length === 0 || enabledAccounts.length === 0) {
     tone = "idle";
   } else if (readyAccounts.length === 0) {
     tone = "err";
@@ -220,7 +161,8 @@ export function summarizeProviderKpis(input: {
     enabled: enabledAccounts.length,
     ready: readyAccounts.length,
     exhausted: exhaustedAccounts.length,
-    errored: erroredAccounts.length,
+    errored: input.loadError !== null ? 1 : erroredAccounts.length,
+    ...(leases ? { leases } : {}),
     inFlight,
     queued,
     bestFiveHourPct,
@@ -288,34 +230,21 @@ export function summarizePoolOverview(
   };
 }
 
-const labels = {
-  ru: {
-    title: "Обзор пула", ready: "Готово аккаунтов", enabled: "вкл.", providers: "Активных провайдеров",
-    of: "из", configured: "настр.", http: "HTTP-запросы", queue: "в оч.", attention: "Внимание",
-    go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
-    loading: "загрузка", failed: "Статус пула недоступен",
-    stale: "Данные устарели · показан последний снимок в карточках",
-    offline: "Хаб не принимает запросы", partial: "Неполные данные",
-    nativeError: "Antigravity · данные недоступны", nativeLoading: "Antigravity · загрузка",
-    leases: "Аренды Antigravity", active: "активных", queued: "в очереди", uncertain: "неопределённых",
-    warm: "Активная аренда может сохраняться между запросами. Занятость сеанса неизвестна.",
-  },
-  en: {
-    title: "Pool overview", ready: "Ready accounts", enabled: "enabled", providers: "Active providers",
-    of: "of", configured: "configured", http: "HTTP requests", queue: "queued", attention: "Attention",
-    go: "go to provider", healthy: "all clear", inactive: "No active routes",
-    loading: "loading", failed: "Pool status unavailable",
-    stale: "Stale data · account cards show the last snapshot",
-    offline: "Hub is not accepting requests", partial: "Incomplete data",
-    nativeError: "Antigravity · data unavailable", nativeLoading: "Antigravity · loading",
-    leases: "Antigravity leases", active: "active", queued: "queued", uncertain: "uncertain",
-    warm: "An active lease may stay warm between requests. Session activity is unknown.",
-  },
+// The page is Russian whatever language BB declares for its document.
+const t = {
+  title: "Обзор пула", ready: "Готово аккаунтов", enabled: "включено", providers: "Провайдеров в работе",
+  of: "из", configured: "подключённых", http: "Запросы сейчас", queue: "в очереди", attention: "Внимание",
+  go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
+  loading: "загрузка", failed: "Статус пула недоступен",
+  stale: "Данные устарели · показан последний снимок в карточках",
+  offline: "Pooler не принимает запросы", partial: "Неполные данные",
+  nativeError: "Antigravity · данные недоступны", nativeLoading: "Antigravity · загрузка",
+  leases: "Сеансы Antigravity", active: "открыто", queued: "в очереди", uncertain: "зависло",
+  warm: "Открытый сеанс занимает место и между запросами.",
 };
 
 export function PoolOverviewStrip({
   overview, weekly, loading, failure, offline, nativeState, onFocusAttention, onFocusNative,
-  locale = "ru",
 }: {
   overview: PoolOverviewKpis;
   weekly?: readonly string[];
@@ -325,9 +254,7 @@ export function PoolOverviewStrip({
   nativeState?: "loading" | "failed";
   onFocusAttention?: (title: string) => void;
   onFocusNative?: () => void;
-  locale?: keyof typeof labels;
 }) {
-  const t = labels[locale];
   const { leases, attentionProviders: attention } = overview;
   const summary = nativeState || offline || leases?.uncertain ? t.partial :
     overview.readyProviders > 0 ? t.healthy : t.inactive;

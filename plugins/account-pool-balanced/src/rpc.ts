@@ -3,7 +3,7 @@ import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from 
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
 import { accountProxyInputSchema, egressProfileSchema, egressDisplayStateSchema, registerProxyInputSchema, type AccountEgress } from "./account-egress.js";
-import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeThreadAccountSchema, type NativeAccounts} from "./native-accounts.js";
+import {nativeProbeInputSchema,nativeProbeResultSchema,nativeAccountUpdateSchema, type NativeAccountUpdate, nativeProjectsSchema, nativeAccountsSchema, nativeThreadAccountSchema, nativeThreadChoicesSchema, nativeMoveThreadInputSchema, type NativeMoveThreadInput, type NativeThreadChoices, type NativeAccounts} from "./native-accounts.js";
 import { httpScopeAcceptInputSchema, httpScopeRevokeInputSchema } from './http-scope-acceptance.js';
 import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExecutorCallersInputSchema,nativeExecutorCallersSchema,
   nativeLeaseDetailSchema,nativePriorityReserveInputSchema,nativePriorityReserveSchema,nativePriorityReserveUpdateInputSchema,
@@ -73,6 +73,8 @@ const localChoicesSchema=z.object({
 });
 export const threadAccountChoicesSchema=z.union([localChoicesSchema,z.object({
  available:z.literal(false),currentAccountId:z.null(),mode:z.literal('auto'),pinned:z.literal(false),accounts:z.tuple([]),
+ // Managed Antigravity: another kind of account and of choice, see native.moveThread.
+ native:nativeThreadChoicesSchema.optional(),
 })]);
 export type ThreadAccountChoices=z.infer<typeof threadAccountChoicesSchema>;
 const browserOpenInputSchema = z.object({
@@ -127,6 +129,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "browser.open": { input: browserOpenInputSchema, output: z.object({ opened: z.literal(true) }).strict() },
   "thread.accountChoices": {input:z.object({threadId:z.string().min(1)}).strict(),output:threadAccountChoicesSchema},
   "thread.switchAccount": {input:z.object({threadId:z.string().min(1),accountId:z.string().uuid().nullable()}).strict(),output:localChoicesSchema},
+  "native.moveThread": {input:nativeMoveThreadInputSchema,output:nativeThreadChoicesSchema},
   "thread.account": { input: z.object({ threadId: z.string().min(1) }).strict(), output: threadAccountStatusSchema },
   "account.add": {
     input: accountAddInputSchema,
@@ -304,7 +307,7 @@ export function createRpcHandlers(
   maintenance?: Pick<PoolMaintenance,'status'>,
   nativeUpdateAccount:(input:NativeAccountUpdate)=>Promise<null> = async()=>{throw Error('Native settings unavailable');},
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
-  selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>},
+  selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>;move:(input:NativeMoveThreadInput)=>Promise<NativeThreadChoices>},
   checkNativeStopped: (id:string)=>Promise<NativeCheckStoppedResult> = async()=>{throw Error("Native process check unavailable");},
   nativeOwner?: NativeOwnerActions,
   remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
@@ -356,6 +359,7 @@ export function createRpcHandlers(
     "account.setProjects": async ({ accountId, projects, expectedProjects }) => ({ account: await operations.setProjects(accountId, projects, expectedProjects) }),
     "thread.account": ({ threadId }) => threadAccount(threadId),
     "thread.accountChoices": ({threadId})=>{if(!selection)throw Error("Выбор аккаунта недоступен");return selection.choices(threadId);},
+    "native.moveThread": input=>{if(!selection)throw Error("Выбор аккаунта недоступен");return selection.move(input);},
     "thread.switchAccount": ({threadId,accountId})=>{if(!selection)throw Error("Выбор аккаунта недоступен");return selection.switch(threadId,accountId);},
     "account.add": (input) => operations.add(input),
     "account.list": () => operations.list(),

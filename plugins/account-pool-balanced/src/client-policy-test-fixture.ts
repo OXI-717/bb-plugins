@@ -126,7 +126,9 @@ export async function poolFixture() {
     limit: async (change: Partial<ClientLimits>, name = "team") => live.clients.limitsPolicy(name, { expected: await limits(name), limits: change }),
     rebind: async (...allowed: Account[]) => live.clients.scopePolicy("team",
       { expected: await live.clients.scopePolicy("team"), accountScope: proxyScope(...allowed.map(account => account.id)) }),
-    passThresholds: async () => live.clients.quotaPolicy("team", { expected: await live.clients.quotaPolicy("team"), enabled: true }),
+    /** The operator's decision whether the key may pass the pool's own thresholds. */
+    decide: async (enabled: boolean) => live.clients.quotaPolicy("team", { expected: await live.clients.quotaPolicy("team"), enabled }),
+    status: async (account: Account) => (await live.hub.status()).accounts.find(row => row.id === account.id)!,
     /** A complete usage answer, as the regular quota check saves it. */
     quota: (account: Account, usedFiveHours: number, usedWeek = 0) => {
       const window = (used_percent: number, limit_window_seconds: number) => ({ used_percent, limit_window_seconds, reset_after_seconds: 3_600 });

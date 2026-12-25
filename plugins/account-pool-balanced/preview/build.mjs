@@ -1,9 +1,12 @@
 import {build} from 'esbuild';
 import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
-import {fixture} from './fixtures.ts';
+import {PREVIEW_NOW, fixture} from './fixtures.ts';
+import {googleServer} from './google-server.ts';
 
 const spec = JSON.parse(await readFile('preview/smoke.json', 'utf8'));
 const responses = Object.fromEntries(spec.scenarios.map(({name}) => [name, fixture(name)]));
+// These accounts come from the server classes, not from a written reply.
+responses.server['native.accounts'] = await (await googleServer(() => PREVIEW_NOW)).accounts();
 const dir = 'preview/dist';
 await mkdir(dir, {recursive: true});
 await copyFile('dist/app.css', dir + '/plugin.css');

@@ -71,7 +71,7 @@ export function catalogKey(parts: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-interface Snapshot {
+export interface Snapshot {
   status: number;
   etag?: string | null;
   body: Uint8Array<ArrayBuffer> | null;
@@ -79,6 +79,8 @@ interface Snapshot {
   retryAfter: string | null;
   ttl: number;
   bypass?: CatalogTrace['bypassReason'];
+  /** A complete catalog that does not depend on unknown request properties. */
+  memorable?: boolean;
   /** Gzip may replace these bytes. */
   compressible?: boolean;
   /** The shared compression one reader started (null: it failed), and its finished result. */
@@ -227,6 +229,7 @@ async function snapshot(response: Response, signal: AbortSignal, trace: CatalogT
   // Codex compares the full tag to X-Models-Etag. Keep identity bytes for strong
   // tags instead of weakening the validator or reusing it for different bytes.
   return {status: 200, body, json: true, etag, ...freshness(response.headers), retryAfter: null,
+    memorable: !response.headers.get('vary')?.includes('*'),
     compressible: transformable && (etag === null || etag.startsWith('W/'))};
 }
 
@@ -247,7 +250,7 @@ interface Entry {
 }
 
 /** The result when it is ready in time, otherwise undefined. The work itself goes on. */
-async function inTime<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T | undefined> {
+export async function inTime<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T | undefined> {
   let stop!: () => void;
   const late = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
   const timer = setTimeout(stop, ms);
@@ -274,6 +277,8 @@ const PLAIN_READER: CatalogReader = {gzip: false, plain: true, background: false
 export interface CatalogRead {
   response: Promise<Response>;
   accept(key: string): boolean;
+  /** The catalog behind the response, once that is ready. */
+  result(): {value: Snapshot; sentAt: number} | undefined;
   close(): void;
 }
 
@@ -402,6 +407,46 @@ export class CodexModels {
     return this.attach(entry, !existing, paused, reuse, key, signal, trace, reader);
   }
 
+  /** The response of one reader. The snapshot is shared; the encoding is this reader's choice. */
+  async render(value: Snapshot, reader: CatalogReader, signal: AbortSignal, trace: CatalogTrace,
+               closed: () => boolean = () => signal.aborted): Promise<Response> {
+    // This request may have prepared a catalog of another account before.
+    trace.gzip = false;
+    trace.compression = undefined;
+    const headers = new Headers({'cache-control': 'no-store'});
+    if (value.json) headers.set('content-type', 'application/json');
+    if (value.status === 200 && value.etag) headers.set('etag', value.etag);
+    if (value.retryAfter) headers.set('retry-after', value.retryAfter);
+    let {status, body} = value;
+    if (body) {
+      const strict = reader.plain === false;
+      const compressible = value.compressible && (strict || body.length >= MIN_GZIP_BYTES);
+      if (compressible || strict) headers.set('vary', 'Accept-Encoding');
+      let compressed: Uint8Array<ArrayBuffer> | null = null;
+      if (!closed() && reader.gzip && compressible) {
+        // Share the asynchronous compression, never the reader's encoding choice.
+        trace.step('gzip');
+        compressed = await this.gzipBody(value, body, reader, signal, trace);
+        trace.step('prepare');
+      }
+      if (compressed && (strict || compressed.length < body.length)) {
+        trace.gzip = true;
+        trace.compression = 'used';
+        body = compressed;
+      } else if (strict) {
+        // The same checks follow as for a catalog. Only this reader goes without it.
+        body = null;
+        status = reader.gzip && compressible ? 503 : 406;
+        headers.delete('content-type');
+        headers.delete('etag');
+        headers.set('x-bb-pool-error', 'POOL_CATALOG_ENCODING');
+        if (status === 503) headers.set('retry-after', '1');
+      }
+    }
+    trace.sentBytes = body?.byteLength;
+    return new Response(body, {status, headers});
+  }
+
   private attach(entry: Entry, created: boolean, paused: boolean, reuse: boolean, key: string, signal: AbortSignal,
                  trace: CatalogTrace, reader: CatalogReader): CatalogRead {
     const remove = () => { if (this.entries.get(key) === entry) this.entries.delete(key); };
@@ -449,49 +494,17 @@ export class CodexModels {
     };
     signal.addEventListener('abort', close, {once: true});
     let denial = false;
+    let settled: Snapshot | undefined;
     const response = entry.result.then(async value => {
+      settled = value;
       trace.mark('delivery');
       trace.failure = value.failure;
-      // This request may have prepared a catalog of another account before.
-      trace.gzip = false;
-      trace.compression = undefined;
       if (entry.expires === null && !value.failure) {
         trace.cache = 'bypass';
         trace.bypassReason = value.bypass ?? 'expired';
       }
       denial = authDenied(value.status);
-      const headers = new Headers({'cache-control': 'no-store'});
-      if (value.json) headers.set('content-type', 'application/json');
-      if (value.status === 200 && value.etag) headers.set('etag', value.etag);
-      if (value.retryAfter) headers.set('retry-after', value.retryAfter);
-      let {status, body} = value;
-      if (body) {
-        const strict = reader.plain === false;
-        const compressible = value.compressible && (strict || body.length >= MIN_GZIP_BYTES);
-        if (compressible || strict) headers.set('vary', 'Accept-Encoding');
-        let compressed: Uint8Array<ArrayBuffer> | null = null;
-        if (!closed && reader.gzip && compressible) {
-          // Share the asynchronous compression, never the reader's encoding choice.
-          trace.step('gzip');
-          compressed = await this.gzipBody(value, body, reader, signal, trace);
-          trace.step('prepare');
-        }
-        if (compressed && (strict || compressed.length < body.length)) {
-          trace.gzip = true;
-          trace.compression = 'used';
-          body = compressed;
-        } else if (strict) {
-          // The same checks follow as for a catalog. Only this reader goes without it.
-          body = null;
-          status = reader.gzip && compressible ? 503 : 406;
-          headers.delete('content-type');
-          headers.delete('etag');
-          headers.set('x-bb-pool-error', 'POOL_CATALOG_ENCODING');
-          if (status === 503) headers.set('retry-after', '1');
-        }
-      }
-      trace.sentBytes = body?.byteLength;
-      return new Response(body, {status, headers});
+      return this.render(value, reader, signal, trace, () => closed);
     });
     return {
       response,
@@ -514,6 +527,7 @@ export class CodexModels {
         }
         return true;
       },
+      result: () => settled && {value: settled, sentAt: entry.sentAt},
       close,
     };
   }

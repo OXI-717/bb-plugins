@@ -66,8 +66,9 @@ A timed-out state-file result is discarded before the next read. At most 16 unde
 
 A Guard permission read that times out after four seconds is retried once with
 fresh server-host binding and a new abort signal, before any provider request.
-The total permission-read budget is eight seconds. An explicit denial, invalid
-decision or RPC failure is never retried. A second timeout still denies traffic;
+The total permission-read budget is eight seconds. A Guard answer that its own
+check of a direct machine ran out of time or failed is retried in the same way.
+An explicit denial, invalid decision or RPC failure is never retried. A second timeout still denies traffic;
 no previous permission is cached and no provider operation is replayed.
 
 The first check resolves the primary host before asking Guard. Subsequent checks
@@ -120,3 +121,22 @@ A Guard read that gets no answer (a timeout after both attempts, or a failed cal
 - **An explicit refusal** (manual block, VPN unavailable, restore required) and an invalid decision cancel running responses at the next check, with no allowance, and discard the remembered answer: a later unanswered read is then not tolerated.
 
 Before this change one slow control call on a busy server cancelled healthy responses. The allowance narrows the fail-closed guarantee for running responses by at most 30 seconds of Guard silence; it never applies to a decision the Guard actually returned. A heartbeat remains not a packet-level firewall.
+
+## A direct machine that Guard could not check in time
+
+A machine in direct mode needs no VPN. Guard only confirms that BB still lists it as connected. Earlier every failure of that check came back as `vpn_unavailable`, a refusal, so one stall of the BB server ended all open responses of the provider. With a Guard that offers `networkDecisionV5`, Pooler keeps these cases apart:
+
+| Guard's check of a direct machine | Log: `outcome`, `reason` | Repeated at once | Open responses | New requests |
+|---|---|---|---|---|
+| ran out of time | `timeout`, `timeout` | once | go on within the allowance | wait for the repeat, then get a temporary `503` |
+| its catalog read failed | `rpc_failed`, `check_failed` | once | go on within the allowance | wait for the repeat, then get a temporary `503` |
+| the machine is not connected | `rpc_failed`, `host_unavailable` | no | go on within the allowance | get a temporary `503` |
+| manual block, native plugin restore pending, machine missing from the catalog | `blocked` and the reason | no | end at once | refused |
+
+A `timeout` without a reason means that Pooler's own four seconds ended before Guard answered.
+
+**The allowance is the same 30 seconds as above.** It starts when the first check ends without a confirmation, and one successful check resets it. It is applied when a check ends, and a check with its repeat takes up to eight seconds, so a response of a single provider can go on for about 48 seconds after the last confirmation. Checks of several providers with open responses run one after another, which can add to that. New requests have no allowance: nothing is sent without a fresh confirmation.
+
+For a machine that requires VPN nothing changes. Guard never marks its refusals as temporary, whatever caused them.
+
+Either plugin can be updated first. Pooler asks an older Guard for `networkDecisionV2`, treats every refusal as before, and looks for the new method again after a minute. An older Pooler keeps using `networkDecisionV2`, whose answers are unchanged. Only the pair of new versions keeps responses open.

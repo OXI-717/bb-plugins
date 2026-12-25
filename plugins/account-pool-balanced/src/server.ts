@@ -5,6 +5,7 @@ import { CodexResetMonitor } from "./codex-reset-monitor.js";
 import { CodexResetSignals } from "./codex-reset-signals.js";
 import {startLoopDelay} from './loop-delay.js';
 import {startCatalogTiming} from './catalog-timing.js';
+import type {NativeMoveThreadInput} from './native-accounts.js';
 import {ThreadAccountSelection} from './thread-account-selection.js';
 import {admittedByRules,projectTier} from './project-policy.js';
 import {blockingResetAt} from './quota.js';
@@ -14,7 +15,7 @@ import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
 import {managementCli,registerManagementRpc} from './management-boundary.js';
 import {PoolMaintenance} from './maintenance.js';
-import {serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
+import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
@@ -27,10 +28,10 @@ import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
-import {createGuardNetworkCheck,hostGuardDecisionSchema} from "./guard-network.js";
+import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
-import {GuardRequiredError} from "./network-errors.js";
-import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
+import {NativeDirectHosts,NATIVE_DIRECT_CHECK_MS} from './native-direct-hosts.js';
 import {sharedFlight} from "./shared-flight.js";
 import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
@@ -48,6 +49,7 @@ import {
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerPoolCli } from "./cli.js";
+import { CatalogMemory } from "./catalog-memory.js";
 import { ExternalClients, combinedTokens } from "./external-clients.js";
 import { isLimitedClient } from "./client-limits.js";
 import { assertClientScopeRoutable } from "./client-scope.js";
@@ -237,19 +239,23 @@ export function createAccountPoolPlugin(
       getHost,
       callGuard:async(method,input,signal)=>method==='networkDecisionV4'||method==='networkDecisionV4Poll'
         ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionV4Schema,signal})
+        : method==='networkDecisionV5'
+          ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:guardDecisionV5Schema,signal})
         : method==='networkDecisionV3'
           ? bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:nativeGuardDecisionSchema,signal})
           : bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method,input,outputSchema:hostGuardDecisionSchema,signal}),
-      v4:rpcAvailability(),poll:rpcAvailability(),
+      v4:rpcAvailability(),poll:rpcAvailability(),v5:rpcAvailability(),
     };
     const nativePollLog=new NativePollLog((level,line)=>bb.log[level](line));
     bb.onDispose(()=>nativePollLog.close());
-    const nativeGuardCheckFor=(hostId:string,active:boolean,generation:number)=>{
+    const nativeGuardCheckFor=(hostId:string,active:boolean|'direct',generation:number)=>{
       const key=JSON.stringify([hostId,active,generation]);
       let check=nativeGuardChecks.get(key);
       if(!check){
         if(nativeGuardChecks.size>=64)nativeGuardChecks.clear();
-        check=createGuardNetworkCheck(nativeGuardRead(hostId,nativeGuardAccess),active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
+        const read=active==='direct'?nativeDirectGuardRead:nativeGuardRead;
+        check=createGuardNetworkCheck(read(hostId,nativeGuardAccess),active==='direct'?NATIVE_DIRECT_CHECK_MS:active?NATIVE_POLL_MS-250:NATIVE_REQUEST_MS,event=>{
+          nativeDirectHosts.observe(hostId,generation,event);
           // Successful checks stay quiet unless slow or changed; stage timings explain the delay.
           nativePollLog.guard(hostId,event);
         },active?'active-poll':'native');
@@ -257,6 +263,10 @@ export function createAccountPoolPlugin(
       }
       return check;
     };
+    // A late Guard must not end sessions that already run on a direct machine.
+    const nativeDirectHosts=new NativeDirectHosts((hostId,generation)=>waiter=>nativeGuardCheckFor(hostId,'direct',generation)('agy',waiter),
+      ()=>nativeGuardAccess.v5.available(),lifetime.signal,
+      event=>bb.log.warn('Account Pooler renews Antigravity sessions of a direct machine without a new Guard answer '+JSON.stringify(event)));
     const notifyNative = () => {
       try {
         bb.realtime.publish(ACCOUNT_POOL_NATIVE_CHANGED, {});
@@ -280,11 +290,19 @@ export function createAccountPoolPlugin(
         else if(!lookup)throw new NativeSessionError(503,'native-host-unavailable');
         else if(!confirmsNativeHost(lookup.value,hostId))throw new NativeSessionError(403,'native-host-not-enrolled');
       }
-      if(currentSettings.vpnGuardEnabled)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+      let direct:(()=>void)|undefined;
+      if(currentSettings.vpnGuardEnabled){
+        if(budget?.renews)direct=await nativeDirectHosts.renew(hostId,generation,budget);
+        if(!direct)await nativeGuardCheckFor(hostId,budget?.active===true,generation)('agy',budget);
+      }
       budget?.check();
       if(caller.threadId&&await routing.isBypassed(caller.threadId))throw new NativeSessionError(403,'native-thread-bypassed');
       if(!(await routing.isProviderEnabled('agy')))throw new NativeSessionError(403,'native-routing-disabled');
-      const recheck=()=>{if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');};
+      const recheck=()=>{
+        if(generation!==nativePolicyGeneration)throw new NativeSessionError(503,'native-network-policy-changed');
+        // Guard can refuse the machine while the renewal waits for its turn.
+        direct?.();
+      };
       recheck();
       if(budget)budget.recheckPolicy=recheck;
     },executor=>{if(executor.execution){try{egress.validateNativeProfile(executor.execution.profile,executor.hostId);}
@@ -298,6 +316,15 @@ export function createAccountPoolPlugin(
       throw new NativeSessionError(503,'POOL_MAINTENANCE');
     };
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
+    nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
+    nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to make room '+JSON.stringify(entry));
+    nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
+      const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
+      const own=thread.id===threadId&&thread.projectId===projectId&&thread.providerId==='acp-agy'&&
+        'environment' in thread&&thread.environment?.hostId===hostId;
+      // Only a settled thread with nothing queued has finished its turn; an error or any other state proves nothing.
+      return {finished:own&&thread.status==='idle'&&thread.queuedMessageCount===0,since:thread.updatedAt};
+    };
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
     const verifyNativeStopped=async(hostId:string,binding:NativeTaskProcess)=>
@@ -412,7 +439,8 @@ export function createAccountPoolPlugin(
       await dropRemovedExits();
       await dropRemovedQuota();
     };
-    nativeSessions.setQuotaPressure(accountId=>nativeQuota.pressured(accountId));
+    nativeSessions.setQuotaSource(accountId=>nativeQuota.latest(accountId),at=>({
+      restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}));
     bb.onDispose(()=>nativeQuota.close());
     bb.background.service('native-quota',{
       start:signal=>nativeQuota.run(
@@ -561,7 +589,9 @@ export function createAccountPoolPlugin(
     await registerAgyModels((await bb.storage.kv.get<string[]>('agy-model-ids-v1'))??[]);
     const guardAccess:GuardServerAccess={
       serverHost:signal=>serverHost.connected(signal),
-      decision:(hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal}),
+      decision:guardDecision(
+        (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV5',input:{hostId,provider},outputSchema:guardDecisionV5Schema,signal}),
+        (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal})),
     };
     const logEgress = (event: EgressEvent) =>
       bb.log[event.reason === 'canceled' ? 'debug' : 'warn']('Account Pooler egress unavailable ' + JSON.stringify(event));
@@ -585,6 +615,7 @@ export function createAccountPoolPlugin(
       affinity: new PoolAffinityStore(db),
       hubTokens: combinedTokens(hubTokens, externalClients.tokens),
       clientUsage,
+      catalogMemory: new CatalogMemory(now),
       onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
       isMachineToken: token => hubTokens.validatesCredential(token),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
@@ -595,7 +626,7 @@ export function createAccountPoolPlugin(
         const answered=event.outcome==='allowed'||event.outcome==='direct';
         // A slow answer is kept too: catalog reads name the check they waited for.
         if(event.attempt===1&&answered&&event.durationMs<1000)return;
-        const level=answered||event.outcome==='superseded'||(event.attempt===1&&event.outcome==='timeout')?'debug':'warn';
+        const level=answered||event.outcome==='superseded'||(event.attempt===1&&(event.outcome==='timeout'||event.reason==='check_failed'))?'debug':'warn';
         bb.log[level]('Account Pooler Guard permission '+JSON.stringify(event));
       }),
       now,
@@ -869,13 +900,29 @@ export function createAccountPoolPlugin(
             selectable:a.enabled&&!q.error,assigned:routes.bindings[a.id]!==undefined || pinned===a.id};
         })};
     };
-    const unavailable=():ThreadAccountChoices=>({
+    const unavailable=():Extract<ThreadAccountChoices,{available:false}>=>({
       available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],
     });
+    const nativeScope=async(threadId:string)=>{
+      const thread=await bb.sdk.threads.get({threadId,include:'environment'});
+      const hostId='environment' in thread?thread.environment?.hostId:undefined;
+      if(thread.providerId!=='acp-agy'||!hostId||!nativeSessions.managed()||await routing.isBypassed(threadId)||
+        !await operations.isRoutingEnabled('agy'))return null;
+      return {hostId,projectId:thread.projectId,threadId};
+    };
     const selection={
+      async move({threadId,accountId,expectedAccountId}:NativeMoveThreadInput){
+        const scope=await nativeScope(threadId);
+        if(!scope)throw Error('Тред не использует аккаунты Antigravity пула');
+        await nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        return nativeSessions.threadChoices(scope);
+      },
       async choices(threadId:string){
         const context=await selectionContext(threadId);
-        if(!context)return unavailable();
+        if(!context){
+          const scope=await nativeScope(threadId);
+          return {...unavailable(),...(scope?{native:await nativeSessions.threadChoices(scope)}:{})};
+        }
         const result=await localChoices(context);
         return (await selectionContext(threadId))?.key===context.key ? result : unavailable();
       },

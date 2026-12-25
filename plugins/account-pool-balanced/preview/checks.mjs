@@ -64,6 +64,16 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'team-keys') {
+    await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
+    const note = claude.getByRole('note', {name: expect});
+    await visible(note);
+    const text = await note.innerText();
+    check(text.includes('Ключи команды (3) продолжают работать') && text.includes('Со своим пределом остатка: 1.') &&
+      text.includes('Порог действует и на ключи команды (1)'), 'the card does not explain the team keys');
+    await note.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'exit-unavailable') {
     await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
     const card = claude.getByRole('region', {name: 'snapshot@example.com'});
@@ -85,23 +95,75 @@ export async function checks(page, {name, expect}, check) {
     check(await page.getByText('Ошибка обновления статуса', {exact: true}).isVisible(),
       'expected refresh failure not reported');
     check(await remaining(row).isVisible(), 'cached card disappeared');
-    check(!/всё в норме|Готово аккаунтов|HTTP-запросы/.test(await overview.innerText()),
+    check(!/всё в норме|Готово аккаунтов|Запросы сейчас/.test(await overview.innerText()),
       'cached status presented as current');
-    check(!/Обновлено/.test(await row.innerText()), 'cached quota presented as fresh');
     return;
   }
 
+  const agy = page.locator('#pool-provider-agy');
+  if (name === 'admissions' || name === 'server') {
+    const rows = agy.getByRole('button', {name: /^Открыть [a-z-]+@example\.com$/});
+    await visible(rows.nth(expect.length - 1));
+    const texts = await rows.allInnerTexts();
+    check(texts.length === expect.length && expect.every((state, index) => texts[index].includes(state)), 'wrong state of an account');
+    if (name === 'server') check(texts.filter(text => /5Ч[^]*Осталось \d+%[^]*7Д[^]*Осталось \d+%/.test(text)).length === 5, 'scales without the numbers of the server');
+    check(!/исполнител|аренд|executor|native/i.test(texts.join()), 'internal words in a row');
+    await rows.first().scrollIntoViewIfNeeded();
+    return;
+  }
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
+  if (name === 'providers') {
+    // The same scales, labels and controls for every provider.
+    const labels = [];
+    for (const [id, email] of [['claude', 'claude'], ['codex', 'codex'], ['agy', 'native']]) {
+      const section = page.locator(`#pool-provider-${id}`);
+      const item = section.getByRole('button', {name: `Открыть ${email}@example.com`, exact: true});
+      const text = await item.innerText();
+      check(/5Ч[^]*21%[^]*Осталось 79%[^]*7Д[^]*63%[^]*Осталось 37%/.test(text), `other scales for ${id}`);
+      labels.push((await section.getByRole('button', {name: 'Добавить аккаунт', exact: true}).count()) === 1);
+    }
+    check(labels.every(Boolean), 'another way to add an account');
+    check((await agy.innerText()).includes(expect), 'no reason or time for the second account');
+    check(/Текущий[^]*последний запуск 5 мин назад/.test(await row.innerText()), 'no current account or its last start');
+    // One plain link ends the page; it is reachable by keyboard and stays on the screen.
+    const star = page.getByRole('link', {name: '★ Поставить звезду на GitHub', exact: true});
+    check(await star.count() === 1, 'not one repository link');
+    await star.focus();
+    check(await star.evaluate(link => {
+      const box = link.getBoundingClientRect(), page = link.closest('.pool-overview-root');
+      return document.activeElement === link && link.tabIndex === 0 && box.left >= 0 && box.right <= innerWidth
+        && page.lastElementChild.getBoundingClientRect().bottom <= box.bottom + 1;
+    }), 'the repository link is not the last reachable part of the page');
+    await agy.evaluate(element => element.scrollIntoView({block: 'end', behavior: 'instant'}));
+    return;
+  }
+  if (name === 'google-card') {
+    await row.click();
+    const card = agy.getByRole('region', {name: 'native@example.com'});
+    await visible(card.getByText(expect, {exact: true}));
+    check((await card.locator('details > summary').allInnerTexts()).map(text => text.split(/\s{2,}|\n/)[0].trim()).join('|')
+      .startsWith('Доступ и маршрут'), 'another order of blocks');
+    await card.locator('summary').filter({hasText: 'Дополнительно'}).click();
+    await visible(card.getByLabel('Одновременных сеансов'));
+    for (const part of ['Выходной узел', 'Одновременные сеансы', 'Машины аккаунта', 'Проверка доступа'])
+      check(await card.getByRole('region', {name: part}).isVisible(), `missing ${part}`);
+    await card.evaluate(element => element.scrollIntoView({block: 'start', behavior: 'instant'}));
+    return;
+  }
   if (name === 'google-exit') {
-    await page.locator('#pool-provider-agy').getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
+    await agy.getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
+    await page.getByRole('menuitem', {name: /^Добавить без входа/}).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Имя аккаунта Google').fill('native@example.com');
-    await dialog.getByRole('button', {name: 'Добавить', exact: true}).click();
+    await dialog.getByLabel('Имя нового аккаунта').fill('native@example.com');
+    await dialog.getByRole('button', {name: 'Создать и настроить', exact: true}).click();
     const form = page.getByRole('region', {name: 'Выходной узел'});
     const picker = form.getByLabel('Выходной профиль Google');
     await visible(picker);
     check(await dialog.count() === 0, 'the dialog stays open after adding');
+    // On a phone the closed menu stays in the page below the screen, for every provider.
+    await page.locator('[data-persistent-drawer-content][data-state=closed]').evaluateAll(all =>
+      all.forEach(element => { element.style.visibility = 'hidden'; }));
     check(await picker.locator('option').count() === 2, 'an older version of the exit is offered');
     await picker.selectOption('example-exit');
     await visible(form.getByText(expect));
@@ -110,8 +172,9 @@ export async function checks(page, {name, expect}, check) {
   }
   if (name === 'priority-threads') {
     const summary = await row.innerText();
-    check(summary.includes('19 / 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');
+    check(summary.includes('Сеансы 19 из 24') && summary.includes('Приоритетным тредам: 5'), 'row does not explain the free sessions');
     await row.click();
+    await agy.locator('summary').filter({hasText: 'Дополнительно'}).click();
     await page.getByRole('button', {name: 'Приоритетные треды', exact: true}).click();
     const form = page.getByRole('region', {name: 'Приоритетные треды'});
     const slots = form.getByLabel('Сколько сеансов держать свободными');
@@ -151,17 +214,9 @@ export async function checks(page, {name, expect}, check) {
   const fresh = name === 'fresh';
   check((await overview.innerText()).includes('всё в норме') === fresh, 'incorrect overview health');
   if (name === 'never') {
-    check(!/%|Обновлено|Устаревший снимок/.test(text) && await row.locator('time').count() === 0,
-      'invented quota or timestamp');
+    check(!/%|Замер/.test(text), 'invented quota or timestamp');
     return;
   }
   check(await remaining(row).isVisible() && text.includes('Осталось 37%'), 'missing quota windows');
-  check(text.includes('Обновлено') === fresh && text.includes('Устаревший снимок') === !fresh,
-    'misleading snapshot freshness');
-  check(text.includes('Не удалось получить свежие квоты') === (name === 'quota-error'),
-    'incorrect collection error');
-  const observed = name === 'stale' ? '11:54' : '11:59';
-  const timestamp = row.locator('time[datetime="2026-01-01T' + observed + ':00.000Z"]');
-  check(await timestamp.isVisible() && (await timestamp.innerText()).includes(
-    (name === 'stale' ? '14:54' : '14:59') + ' МСК'), 'missing or incorrect observation time');
+  check((text.match(/устарело/gi) ?? []).length === (fresh ? 0 : 2), 'misleading snapshot freshness');
 }
