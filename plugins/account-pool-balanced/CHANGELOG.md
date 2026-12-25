@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.171
+
+Two things behave differently after the update:
+
+- **A reserve Antigravity account without a ceiling of its own follows the common reserve rules.** Before, new chats could use up the whole week of such an account. Now they stop at the common reserve ceiling, which grows from 15% at the start of the week to 98% at the reset, and the account joins the primary ones in the last hours before the weekly reset (24 by default). A ceiling set for the account stays in force and goes first. Chats that have begun and priority threads are not held by the common ceiling (#586).
+- **A chat on an Antigravity account that was switched off finishes its answer and then closes.** The same happens when its project is removed from the account or automation is withdrawn. Before, none of this could be changed while the account had a session. The history stays with the account, and the chat goes on once the account serves it again. Pooler cannot ask an old launcher or an external program without a BB thread to stop: such a session stays open until it is closed there. The card of the account says how many are left and how many of them have to be closed by hand (#604).
+
+Also new:
+
+- Antigravity accounts have the same rows, menus, cards and settings as every other provider, in the same places and words: weekly rule with steps, manual ceiling, personal limits and schedule, use until exhaustion, hours of reserve use, email, exit and proxy. The `account.*` calls and the `bb pool` account commands accept them too. What only one provider has is in one block of the card, "Особенности …". Saved settings are not rewritten. The number of requests, model rules and the account browser stay unavailable for Antigravity, and the page says why (#586, #591).
+- "Обновить квоты" is in the same place for every provider, now also for Antigravity: first under "Аккаунт и действия" and in the menu of the row. It shows that it waits, then the result: new numbers or the reason why there are none (#591).
+- A new Antigravity account is added from the same menu and dialog as the others. Grok accounts can be prepared before sign-in and signed in again from the page (#591).
+- The thread header names a refusal by the personal schedule of an Antigravity account and says when it opens (#591).
+- The subscription in the thread header turns into an icon when the header is narrow, also in a wide window with an open side panel, so it no longer covers the thread menu (#591).
+- The owner journal also records who changed the permission for automation of an Antigravity account. 0.4.170 does not know this entry: after a rollback its journal starts from empty (#586).
+
 ## 0.4.170
 
 - The quota of an Antigravity account is read on the machine of the Pooler server even when that executor is switched off. It still gets no chats and no model list, and its settings are not written. A switched off executor needs a launcher that marks the reading; with an older one the card asks to update it. When a quota cannot be read, the card now names the reason. See [Antigravity](docs/native-agy.md#quota-and-the-choice-of-an-account) (#597).

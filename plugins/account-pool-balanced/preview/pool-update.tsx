@@ -8,7 +8,7 @@ const content=<main data-bb-plugin="account-pool-balanced" className="space-y-6"
   <PoolUpdatePanel/>
   <PoolSelectedAccounts accounts={[
     {provider:'Codex',account:'long-account-address@example.com'},
-    {provider:'Antigravity',account:'Выбирается для сеанса'},
+    {provider:'Antigravity',account:'antigravity@example.com'},
     {provider:'Claude',account:'Не выбран'},
   ]}/>
   <PoolTechnicalDetails>
