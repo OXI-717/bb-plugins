@@ -159,6 +159,67 @@ it("child turn events protect root even with old attention timestamp", async () 
     (await runOperation(h.bb, config, { now, dryRun: true })).actions,
   ).toEqual([]);
 });
+it("distinguishes path_not_found from unreadable or offline environment status", async () => {
+  const h = host();
+  h.status.mockResolvedValue({
+    outcome: "unavailable",
+    failure: {
+      code: "path_not_found",
+      message: "Directory does not exist",
+      workspacePath: "/synthetic/worktrees/gone",
+    },
+  } as never);
+  const snapshots = await collect(h.bb, config, now);
+  expect(snapshots[0].workspace).toBe("missing");
+  expect(
+    (await runOperation(h.bb, config, { now, dryRun: true })).actions.map((a) => a.rootId),
+  ).toEqual(["root"]);
+
+  // Other protections still apply even when the working directory is missing.
+  const pinnedHost = host({ pinnedAt: 1 });
+  pinnedHost.status.mockResolvedValue({
+    outcome: "unavailable",
+    failure: {
+      code: "path_not_found",
+      message: "Directory does not exist",
+      workspacePath: "/synthetic/worktrees/gone",
+    },
+  } as never);
+  expect(
+    (await runOperation(pinnedHost.bb, config, { now, dryRun: true })).actions,
+  ).toEqual([]);
+
+  // Every non-path_not_found unavailability code and host failure remains unknown and protects.
+  for (const code of [
+    "unknown",
+    "permission_denied",
+    "not_git_repo",
+    "unknown_environment",
+    "workspace_type_mismatch",
+  ] as const) {
+    h.status.mockResolvedValue({
+      outcome: "unavailable",
+      failure: {
+        code,
+        message: "check failed",
+        workspacePath: "/synthetic/worktrees/check",
+      },
+    } as never);
+    const snap = await collect(h.bb, config, now);
+    expect(snap[0].workspace).toBe("unknown");
+    expect(
+      (await runOperation(h.bb, config, { now, dryRun: true })).actions,
+    ).toEqual([]);
+  }
+
+  // Unreachable host (rejected RPC) remains unknown and protects.
+  h.status.mockRejectedValue(new Error("host offline"));
+  expect((await collect(h.bb, config, now))[0].workspace).toBe("unknown");
+  expect(
+    (await runOperation(h.bb, config, { now, dryRun: true })).actions,
+  ).toEqual([]);
+});
+
 it("dirty and unavailable environment status protect the whole tree", async () => {
   const h = host();
   h.status.mockResolvedValue({
@@ -295,7 +356,7 @@ it("prune archives a quiet sibling while retaining a recent ancestor", async () 
 
 it("omits unbounded internal prune ancestry from diagnostics", () => {
   const report = {
-    config: { childMinDepth: 3, childInactivityDays: 1 },
+    config: { childMinDepth: 3, childInactivityHours: 6 },
     actions: [],
     detachIds: [],
     blocked: [],
@@ -382,11 +443,11 @@ it("permanent metadata protects ancestors and failed metadata reads never archiv
 it("previews and archives a deep quiet branch under a recent root", async () => {
   const h = host({ latestAttentionAt: now }, [
     { parentThreadId: "root", latestAttentionAt: now },
-    { parentThreadId: "child0", latestAttentionAt: now - 2 * DAY },
+    { parentThreadId: "child0", latestAttentionAt: now - 6 * 3_600_000 },
     { id: "independent" },
   ]);
   const preview = summarize(await runOperation(h.bb, config, { now, dryRun: true }));
-  expect(preview.config).toEqual({ childMinDepth: 3, childInactivityDays: 1 });
+  expect(preview.config).toEqual({ childMinDepth: 3, childInactivityHours: 6 });
   expect(preview.plannedBranches).toEqual({ root: 1, child: 1 });
   expect(preview.candidates).toContainEqual({ id: "child1", title: "child1", scope: "child" });
   expect(h.archive).not.toHaveBeenCalled();

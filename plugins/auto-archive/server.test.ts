@@ -37,7 +37,8 @@ it("starts observation-only and preserves install timestamp across reloads", asy
   await plugin(bb);
   expect(definitions.dryRun.default).toBe(true);
   expect(definitions.childMinDepth.default).toBe("3");
-  expect(definitions.childInactivityDays.default).toBe("1");
+  expect(definitions.childInactivityHours.default).toBe("");
+  expect(definitions.childInactivityDays.default).toBe("");
   expect(definitions.inactivityDays.default).toBe("14");
   expect(definitions.detachActiveDescendants.default).toBe(false);
   expect(definitions.keepThreadIds.default).toBe("[]");
@@ -89,13 +90,27 @@ it("status returns fresh exclusion counts and preserves existing settings and in
       deletedAt: null,
     },
   ]);
+  const events = vi.fn(async () => []);
+  const envStatus = vi.fn(async () => ({
+    outcome: "available",
+    workspace: { workingTree: { hasUncommittedChanges: false } },
+  }));
   const register = vi.fn();
   const bb = {
     settings: { define: () => ({ get: async () => saved }) },
     storage: { kv: { get: async (key: string) => data.get(key), set } },
     background: { service: vi.fn() },
     cli: { register },
-    sdk: { threads: { list, archive, update, experimental_listPluginMetadata: async () => ({threads: []}) } },
+    sdk: {
+      threads: {
+        list,
+        archive,
+        update,
+        events: { list: events },
+        experimental_listPluginMetadata: async () => ({ threads: [] }),
+      },
+      environments: { status: envStatus },
+    },
   } as unknown as BbPluginApi;
   await plugin(bb);
   const command = register.mock.calls[0][0];
@@ -103,7 +118,11 @@ it("status returns fresh exclusion counts and preserves existing settings and in
     signal: new AbortController().signal,
   });
   const status = JSON.parse(result.stdout);
-  expect(status.plannedBranches).toEqual({ root: 0, child: 0 });
+  expect(status.plannedBranches).toBeNull();
+  expect(status.plannedBranchesAt).toBeNull();
+  expect(status.plannedBranchesNote).toMatch(/no completed sweep/i);
+  expect(events).not.toHaveBeenCalled();
+  expect(envStatus).not.toHaveBeenCalled();
   expect(status.exclusions).toEqual({
     scanned: 2,
     reasons: { pinned: 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
@@ -113,7 +132,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
     ...saved,
     inactivityDays: 14,
     childMinDepth: 3,
-    childInactivityDays: 1,
+    childInactivityHours: 6,
     keepThreadIds: ["thr_kept"],
     sinceInstallAt: 123,
     unarchiveGraceMultiplier: 2,
@@ -135,6 +154,169 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   expect(set).not.toHaveBeenCalled();
   expect(archive).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
+});
+
+it("status reads plannedBranches and timestamp from last-sweep without probing 200 threads or environments", async () => {
+  const liveRows = Array.from({ length: 200 }, (_, i) => ({
+    id: `thr_live_${i}`,
+    title: i < 3 ? `📌 pinned ${i}` : `thread ${i}`,
+    titleFallback: null,
+    parentThreadId: null,
+    lifecycleOwnerThreadId: null,
+    sourceThreadId: null,
+    visibility: "visible",
+    latestAttentionAt: 1_000,
+    status: "idle",
+    pinnedAt: i < 2 ? 10 : null,
+    archivedAt: null,
+    deletedAt: null,
+    environmentId: `env_${i}`,
+    environmentIsWorktree: true,
+    queuedWork: "none",
+    hasPendingInteraction: false,
+    activity: {},
+  }));
+  const archivedRows = Array.from({ length: 200 }, (_, i) => ({
+    ...liveRows[0],
+    id: `thr_arch_${i}`,
+    pinnedAt: null,
+    title: `archived ${i}`,
+    archivedAt: 500,
+    environmentId: `env_arch_${i}`,
+  }));
+  const allRows = [...liveRows, ...archivedRows];
+  const lastAt = 1_700_000_123_000;
+  const data = new Map<string, unknown>([
+    ["installed-at", 123],
+    ["permanent-migration-v1", true],
+    ["last-sweep", { at: lastAt, plannedBranches: { root: 4, child: 17 } }],
+  ]);
+  const list = vi.fn(async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
+    allRows
+      .filter((r) => archived === undefined || archived === (r.archivedAt !== null))
+      .slice(offset, offset + limit),
+  );
+  const metaList = vi.fn(async () => ({
+    threads: [{ threadId: "thr_live_10", metadata: { permanent: true } }],
+  }));
+  const events = vi.fn(async () => []);
+  const envStatus = vi.fn(async () => ({
+    outcome: "available",
+    workspace: { workingTree: { hasUncommittedChanges: false } },
+  }));
+  const register = vi.fn();
+  const bb = {
+    settings: {
+      define: (defs: Record<string, { default: unknown }>) => ({
+        get: async () => Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])),
+      }),
+    },
+    storage: { kv: { get: async (key: string) => data.get(key), set: vi.fn(async () => {}) } },
+    background: { service: vi.fn() },
+    cli: { register },
+    sdk: {
+      threads: {
+        list,
+        events: { list: events },
+        experimental_listPluginMetadata: metaList,
+      },
+      environments: { status: envStatus },
+    },
+  } as unknown as BbPluginApi;
+  await plugin(bb);
+  const result = await register.mock.calls[0][0].run(["status"], {
+    signal: new AbortController().signal,
+  });
+  const parsed = JSON.parse(result.stdout);
+  expect(parsed.plannedBranches).toEqual({ root: 4, child: 17 });
+  expect(parsed.plannedBranchesAt).toBe(lastAt);
+  expect(parsed.plannedBranchesNote).toBeUndefined();
+  expect(parsed.exclusions).toEqual({
+    scanned: 200,
+    reasons: { pinned: 2, pinPrefix: 3, permanent: 1, keepThreadIds: 0 },
+    overlapping: true,
+  });
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledWith(expect.objectContaining({ archived: false }));
+  expect(metaList).toHaveBeenCalledTimes(1);
+  expect(events).not.toHaveBeenCalled();
+  expect(envStatus).not.toHaveBeenCalled();
+});
+
+it("resolves childInactivityHours with legacy childInactivityDays compatibility and fail-closed validation", async () => {
+  const HOUR = 3_600_000;
+  const now = 100 * 86_400_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  try {
+    const runWithSettings = async (override: Record<string, unknown>, childQuietHours: number) => {
+      const rows = [
+        {
+          id: "root", title: "root", titleFallback: null, parentThreadId: null,
+          lifecycleOwnerThreadId: null, sourceThreadId: null, visibility: "visible",
+          archivedAt: null, deletedAt: null, pinnedAt: null, latestAttentionAt: now,
+          status: "idle", queuedWork: "none", hasPendingInteraction: false, activity: {},
+        },
+        {
+          id: "branch", title: "branch", titleFallback: null, parentThreadId: "root",
+          lifecycleOwnerThreadId: null, sourceThreadId: null, visibility: "visible",
+          archivedAt: null, deletedAt: null, pinnedAt: null, latestAttentionAt: now,
+          status: "idle", queuedWork: "none", hasPendingInteraction: false, activity: {},
+        },
+        {
+          id: "leaf", title: "leaf", titleFallback: null, parentThreadId: "branch",
+          lifecycleOwnerThreadId: null, sourceThreadId: null, visibility: "visible",
+          archivedAt: null, deletedAt: null, pinnedAt: null,
+          latestAttentionAt: now - childQuietHours * HOUR,
+          status: "idle", queuedWork: "none", hasPendingInteraction: false, activity: {},
+        },
+      ];
+      const { bb, run } = makeHost({
+        rows: rows as never,
+        settings: override,
+        threads: {
+          list: async () => rows,
+          events: { list: async () => [] },
+        },
+      });
+      await plugin(bb);
+      const res = await run(["run", "--dry-run"], new AbortController().signal);
+      return JSON.parse(res.stdout);
+    };
+
+    // Neither set -> default 6 hours.
+    expect((await runWithSettings({}, 6)).plannedBranches.child).toBe(1);
+    expect((await runWithSettings({}, 5.9)).plannedBranches.child).toBe(0);
+
+    // Owner explicitly changed legacy childInactivityDays=2 -> stays 48h (does not silently drop to 6h).
+    const legacy2 = await runWithSettings({ childInactivityDays: "2" }, 24);
+    expect(legacy2.config).toMatchObject({ childInactivityHours: 48, childInactivityDays: 2 });
+    expect(legacy2.plannedBranches.child).toBe(0);
+    expect((await runWithSettings({ childInactivityDays: "2" }, 48)).plannedBranches.child).toBe(1);
+
+    // Owner explicitly set legacy childInactivityDays=1 -> stays 24h.
+    expect((await runWithSettings({ childInactivityDays: "1" }, 12)).plannedBranches.child).toBe(0);
+    expect((await runWithSettings({ childInactivityDays: "1" }, 24)).plannedBranches.child).toBe(1);
+
+    // Explicit childInactivityHours wins over legacy childInactivityDays (even when set to "6").
+    const override6 = await runWithSettings({ childInactivityHours: "6", childInactivityDays: "2" }, 6);
+    expect(override6.config).toMatchObject({ childInactivityHours: 6, childInactivityDays: 2 });
+    expect(override6.plannedBranches.child).toBe(1);
+
+    // Invalid values fail closed even when the other setting is valid.
+    for (const bad of [
+      { childInactivityHours: "0" },
+      { childInactivityHours: "-3" },
+      { childInactivityHours: "abc" },
+      { childInactivityHours: "876001" },
+      { childInactivityHours: "6", childInactivityDays: "0" },
+      { childInactivityDays: "nope" },
+    ]) {
+      await expect(runWithSettings(bad, 24)).rejects.toThrow();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("records thread.unarchived events and exposes retention --dry-run CLI command", async () => {
@@ -203,21 +385,29 @@ it("records thread.unarchived events and exposes retention --dry-run CLI command
   expect(parsed.exportDelete.deletedCount).toBe(0);
 });
 
-it("runs root sweeps hourly, adds children once per UTC day across reloads, and always previews both scopes on demand", async () => {
+it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour reload, and keeps root threshold at 14 days", async () => {
+  const HOUR = 3_600_000;
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-20T22:30:00Z"));
   const data = new Map<string, unknown>([["installed-at", 1], ["permanent-migration-v1", true]]);
-  const row = (id: string, parentThreadId: string | null, days: number) => ({
+  const row = (id: string, parentThreadId: string | null, hoursAgo: number) => ({
     id, parentThreadId, lifecycleOwnerThreadId: null, sourceThreadId: null,
     title: id, archivedAt: null, deletedAt: null, visibility: "visible", pinnedAt: null,
-    latestAttentionAt: Date.now() - days * 86_400_000, status: "idle",
+    latestAttentionAt: Date.now() - hoursAgo * HOUR, status: "idle",
     queuedWork: "none", hasPendingInteraction: false, activity: {},
   });
-  const rows = [row("root", null, 0), row("branch", "root", 0), row("leaf", "branch", 2),
-    row("independent", null, 20), row("permanent", null, 20)];
+  const rows = [
+    row("root", null, 0),
+    row("branch", "root", 0),
+    row("leaf", "branch", 6),
+    row("young-root", null, 12),
+    row("independent", null, 20 * 24),
+    row("permanent", null, 20 * 24),
+  ];
   const service = vi.fn();
   const register = vi.fn();
   const error = vi.fn();
+  const eventsList = vi.fn(async () => []);
   const bb = {
     settings: { define: (defs: Record<string, { default: unknown }>) => ({
       get: async () => Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])),
@@ -225,7 +415,7 @@ it("runs root sweeps hourly, adds children once per UTC day across reloads, and 
     sdk: { threads: {
       list: async ({ archived, limit, offset }: { archived: boolean; limit: number; offset: number }) =>
         archived ? [] : rows.slice(offset, offset + limit),
-      events: { list: async () => [] },
+      events: { list: eventsList },
       experimental_listPluginMetadata: async () => ({ threads: [{ threadId: "permanent", metadata: { permanent: true } }] }),
     } },
     storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => data.set(k, v) } },
@@ -237,28 +427,49 @@ it("runs root sweeps hourly, adds children once per UTC day across reloads, and 
     await plugin(bb);
     running = service.mock.calls[0][1].start(controller.signal);
     await vi.advanceTimersByTimeAsync(0);
+    // 22:30Z: first hourly pass includes children (leaf at 6h), ignores young-root at 12h.
     expect(data.get("last-sweep")).toMatchObject({ plannedBranches: { root: 1, child: 1 } });
+    expect(data.get("last-child-sweep-hour")).toBe("2026-01-20T22");
     controller.abort();
     await running;
+
+    // Reload within the same UTC hour (22:45Z): must NOT run an extra child sweep.
+    vi.setSystemTime(new Date("2026-01-20T22:45:00Z"));
     await plugin(bb);
     controller = new AbortController();
     running = service.mock.calls[1][1].start(controller.signal);
-    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 1, child: 0 } });
-    for (const args of [["run", "--dry-run"], ["status"]]) {
-      const result = await register.mock.calls[1][0].run(args, { signal: controller.signal });
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        plannedBranches: { root: 1, child: 1 }, exclusions: { reasons: { permanent: 1 } },
-      });
-    }
+
+    // Advance 15m to 23:00Z (next UTC hour): child sweep runs again!
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    const at23 = Date.now();
+    expect(data.get("last-sweep")).toMatchObject({ at: at23, plannedBranches: { root: 1, child: 1 } });
+    expect(data.get("last-child-sweep-hour")).toBe("2026-01-20T23");
+
+    // status reads plannedBranches and its timestamp from last-sweep without probing events.
+    eventsList.mockClear();
+    const statusOut = JSON.parse(
+      (await register.mock.calls[1][0].run(["status"], { signal: controller.signal })).stdout,
+    );
+    expect(statusOut).toMatchObject({
+      plannedBranches: { root: 1, child: 1 },
+      plannedBranchesAt: at23,
+      exclusions: { reasons: { permanent: 1 } },
+    });
+    expect(eventsList).not.toHaveBeenCalled();
+
+    // Advance 60m to 00:00Z (next hour across midnight): child sweep runs again.
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(data.get("last-sweep")).toMatchObject({ at: Date.now(), plannedBranches: { root: 1, child: 1 } });
-    const extra = Array.from({ length: 105 }, (_, i) => row("leaf-" + i, "branch", 2));
+    expect(data.get("last-child-sweep-hour")).toBe("2026-01-21T00");
+
+    const extra = Array.from({ length: 105 }, (_, i) => row("leaf-" + i, "branch", 7));
     rows.push(...extra);
     const command = register.mock.calls[1][0];
     const context = { signal: controller.signal };
     const listed = JSON.parse((await command.run(["run", "--dry-run", "--list-ids"], context)).stdout);
-    expect(listed.config).toMatchObject({ childMinDepth: 3, childInactivityDays: 1 });
+    expect(listed.config).toMatchObject({ childMinDepth: 3, childInactivityHours: 6 });
     expect(listed.plannedBranchIds.root).toEqual(["independent"]);
     expect(listed.plannedBranchIds.child.sort()).toEqual(["leaf", ...extra.map(r => r.id)].sort());
     expect(listed.truncated).toBe(true);
@@ -271,6 +482,39 @@ it("runs root sweeps hourly, adds children once per UTC day across reloads, and 
     await running;
     vi.useRealTimers();
   }
+});
+
+it("refuses to run two sweep or retention passes concurrently", async () => {
+  let releaseList!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  let started!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let firstCall = true;
+  const { bb, run } = makeHost({
+    threads: {
+      list: async () => {
+        if (firstCall) {
+          firstCall = false;
+          started();
+          await gate;
+        }
+        return [];
+      },
+      events: { list: async () => [] },
+    },
+  });
+  await plugin(bb);
+  const first = run(["run", "--dry-run"], new AbortController().signal);
+  await inFlight;
+  await expect(run(["run", "--dry-run"], new AbortController().signal)).rejects.toThrow("already running");
+  await expect(run(["retention", "--dry-run"], new AbortController().signal)).rejects.toThrow("already running");
+  releaseList();
+  expect((await first).exitCode).toBe(0);
+  expect((await run(["run", "--dry-run"], new AbortController().signal)).exitCode).toBe(0);
 });
 
 it("manages permanent metadata through the registered CLI without changing other protections", async () => {
