@@ -67,6 +67,7 @@ it('does not replace a confirmed Guard prohibition with an enrollment RPC failur
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({error:'native-guard-blocked'});
     expect(response.headers.has('x-bb-native-guard-failure')).toBe(false);
+    expect(response.headers.get('x-bb-native-guard-reason')).toBe('manual_block');
     expect(f.catalog).not.toHaveBeenCalled();
     expect(f.point).not.toHaveBeenCalled();
   } finally {await f.host.harness.lifecycle.dispose();}
@@ -94,6 +95,26 @@ it.each([[504,'timeout'],[429,'rpc_failed'],[503,'rpc_failed']])('reports local 
     expect(response.headers.get('x-bb-native-guard-failure')).toBe(failure);
     expect(f.calls).toEqual(['networkDecisionV4Poll']);
     expect(f.point).not.toHaveBeenCalled();
+  }finally{await f.host.harness.lifecycle.dispose();}
+});
+
+it('names a dropped VPN in the refusal, and only there',async()=>{
+  let reason='probe_failed';
+  const f=await fixture(async request=>v4(request,reason==='probe_stale'?{allowed:false,temporary:true,reason}:{allowed:false,reason}));
+  try{
+    const dropped=await f.poll();
+    expect(dropped.status).toBe(403);
+    expect(await dropped.json()).toEqual({error:'native-guard-blocked'});
+    expect(dropped.headers.get('x-bb-native-guard-reason')).toBe('probe_failed');
+    reason='probe_stale';
+    const unconfirmed=await f.poll();
+    expect(unconfirmed.status).toBe(503);
+    expect(unconfirmed.headers.has('x-bb-native-guard-reason')).toBe(false);
+    // An account that is off never gets as far as Guard.
+    const denied=await f.post({action:'acquire',executorId:'missing-executor',sessionId:'5f0d1f2c-6c0b-4c55-9d0e-0a5f3b9f7c11'});
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({error:'native-executor-denied'});
+    expect(denied.headers.has('x-bb-native-guard-reason')).toBe(false);
   }finally{await f.host.harness.lifecycle.dispose();}
 });
 
