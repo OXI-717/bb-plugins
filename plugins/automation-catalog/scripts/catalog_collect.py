@@ -450,7 +450,8 @@ def main():
             from catalog_systemd import collect
             selection = json.loads(args.selection.read_text())
             snapshot['source']['taskIds'] = list(selection)
-            snapshot['tasks'], snapshot['runs'] = collect(args.host or socket.gethostname(), selection, command, task_base)
+            snapshot['tasks'], snapshot['runs'] = collect(args.host or socket.gethostname(), selection, command, task_base,
+                                                           args.state_dir / 'systemd-journal.json' if args.publish else None)
         elif args.kind == 'bb':
             snapshot['tasks'], snapshot['runs'] = bb_collect(args.bb_server, args.host)
         elif args.kind == 'registry':
