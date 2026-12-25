@@ -262,17 +262,18 @@ export default async function plugin(bb: BbPluginApi) {
     json: { type: "boolean" as const, description: "Return JSON" },
   };
   /**
-   * Runs a command that changes nothing. Its caller may give up waiting, for
-   * example because of a timeout of its own. That is not a plugin failure.
+   * Runs a command that changes no thread or file. Its caller may give up
+   * waiting, for example because of a timeout of its own. That is not a plugin
+   * failure.
    */
   const readOnly = async (
     name: string,
     signal: AbortSignal | undefined,
-    read: () => Promise<string>,
+    read: () => Promise<{ exitCode: number; stdout: string }>,
   ) => {
     const startedAt = performance.now();
     try {
-      return { exitCode: 0, stdout: await read() };
+      return await read();
     } catch (error) {
       if (!signal?.aborted) throw error;
       const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -280,6 +281,17 @@ export default async function plugin(bb: BbPluginApi) {
       return { exitCode: 130, stderr: "Cancelled because the caller disconnected." };
     }
   };
+  /**
+   * Only the flag makes a command read-only here. Without it the caller has
+   * asked for real actions, so an interruption stays an error even while the
+   * dryRun setting turns the command into a preview.
+   */
+  const previewOrAct = (
+    name: string,
+    dryRun: boolean | undefined,
+    signal: AbortSignal | undefined,
+    operate: () => Promise<{ exitCode: number; stdout: string }>,
+  ) => (dryRun ? readOnly(`${name} --dry-run`, signal, operate) : operate());
   const permanentCommand = (permanent: boolean) => cliCommand({
     summary: permanent ? "Mark threads as permanent" : "Clear permanent thread protection",
     options: { json: options.json },
@@ -323,7 +335,8 @@ export default async function plugin(bb: BbPluginApi) {
           options: { json: options.json },
           run: (_input, ctx) => readOnly("permanent list", ctx.signal, async () => {
             const { rows, permanent } = await liveThreadProtection(bb, ctx.signal);
-            return JSON.stringify([...rows.keys()].filter(id => permanent.has(id)).sort());
+            const ids = [...rows.keys()].filter(id => permanent.has(id)).sort();
+            return { exitCode: 0, stdout: JSON.stringify(ids) };
           }),
         }),
         run: cliCommand({
@@ -338,12 +351,15 @@ export default async function plugin(bb: BbPluginApi) {
           async run(input, ctx) {
             if (input.options["list-ids"] && !input.options["dry-run"])
               throw new Error("--list-ids requires --dry-run");
-            const result = await execute({
-              listIds: input.options["list-ids"],
-              dryRun: input.options["dry-run"],
-              signal: ctx.signal,
+            const dryRun = input.options["dry-run"];
+            return previewOrAct("run", dryRun, ctx.signal, async () => {
+              const result = await execute({
+                listIds: input.options["list-ids"],
+                dryRun,
+                signal: ctx.signal,
+              });
+              return { exitCode: 0, stdout: JSON.stringify(result, null, 2) };
             });
-            return { exitCode: 0, stdout: JSON.stringify(result, null, 2) };
           },
         }),
         prune: cliCommand({
@@ -358,15 +374,18 @@ export default async function plugin(bb: BbPluginApi) {
           ],
           options,
           async run(input, ctx) {
-            const result = await execute({
-              targetId: input.positionals["thread-id"],
-              dryRun: input.options["dry-run"],
-              signal: ctx.signal,
+            const dryRun = input.options["dry-run"];
+            return previewOrAct("prune", dryRun, ctx.signal, async () => {
+              const result = await execute({
+                targetId: input.positionals["thread-id"],
+                dryRun,
+                signal: ctx.signal,
+              });
+              return {
+                exitCode: result.blocked.length && !result.actions.length ? 1 : 0,
+                stdout: JSON.stringify(result, null, 2),
+              };
             });
-            return {
-              exitCode: result.blocked.length && !result.actions.length ? 1 : 0,
-              stdout: JSON.stringify(result, null, 2),
-            };
           },
         }),
         retention: cliCommand({
@@ -385,15 +404,14 @@ export default async function plugin(bb: BbPluginApi) {
               typeof rawLimit === "string" && rawLimit.length > 0
                 ? parseMaxPerRun(rawLimit)
                 : undefined;
-            const result = await executeRetention({
-              dryRun: input.options["dry-run"],
-              limit,
-              signal: ctx.signal,
+            const dryRun = input.options["dry-run"];
+            return previewOrAct("retention", dryRun, ctx.signal, async () => {
+              const result = await executeRetention({ dryRun, limit, signal: ctx.signal });
+              return {
+                exitCode: result.errors.length > 0 ? 1 : 0,
+                stdout: JSON.stringify(result, null, 2),
+              };
             });
-            return {
-              exitCode: result.errors.length > 0 ? 1 : 0,
-              stdout: JSON.stringify(result, null, 2),
-            };
           },
         }),
         status: cliCommand({
@@ -402,17 +420,14 @@ export default async function plugin(bb: BbPluginApi) {
           run: (_input, ctx) => readOnly("status", ctx.signal, async () => {
             const config = await resolve();
             const preview = summarize(await runOperation(bb, config, { dryRun: true, signal: ctx.signal }));
-            return JSON.stringify(
-              {
-                config,
-                exclusions: preview.exclusions,
-                plannedBranches: preview.plannedBranches,
-                last: await bb.storage.kv.get("last-sweep"),
-                lastRetention: await bb.storage.kv.get("last-retention"),
-              },
-              null,
-              2,
-            );
+            const report = {
+              config,
+              exclusions: preview.exclusions,
+              plannedBranches: preview.plannedBranches,
+              last: await bb.storage.kv.get("last-sweep"),
+              lastRetention: await bb.storage.kv.get("last-retention"),
+            };
+            return { exitCode: 0, stdout: JSON.stringify(report, null, 2) };
           }),
         }),
       },

@@ -477,20 +477,62 @@ it("logs why a request of the background pass failed", async () => {
   expect(log.error.mock.calls).toEqual([["TypeError: fetch failed (ECONNRESET)"]]);
 });
 
-it.each(["permanent list", "status"])("does not fail when the caller of %s disconnects", async (command) => {
-  const args = command.split(" ");
+/** Hangs up while the first thread list is read, like a caller with a timeout of its own. */
+function hangUpDuringList() {
   const caller = new AbortController();
   const list = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
     caller.abort(new Error("Client connection prematurely closed."));
     signal?.throwIfAborted();
-    return [];
+    return [] as ReturnType<typeof oldThread>[];
   });
-  const { bb, log, run } = makeHost({ threads: { list } });
+  return { caller, list };
+}
+
+it.each([
+  ["permanent list", "permanent list"],
+  ["status", "status"],
+  ["run --dry-run", "run --dry-run"],
+  ["prune thr_example --dry-run", "prune --dry-run"],
+  ["retention --dry-run", "retention --dry-run"],
+])("does not fail when the caller of %s disconnects", async (command, name) => {
+  const args = command.split(" ");
+  const { caller, list } = hangUpDuringList();
+  // The flag alone makes it a preview, also where real actions are enabled.
+  const { bb, log, run } = makeHost({ settings: { dryRun: false }, threads: { list } });
   await plugin(bb);
   expect(await run(args, caller.signal)).toMatchObject({ exitCode: 130 });
   expect(log.info.mock.calls).toEqual([
-    [expect.stringMatching(new RegExp(`^${command}: caller disconnected after \\d+\\.\\ds$`))],
+    [expect.stringMatching(new RegExp(`^${name}: caller disconnected after \\d+\\.\\ds$`))],
   ]);
+  // Not "already running": the interrupted command has released the plugin.
   list.mockRejectedValue(new Error("not available"));
   await expect(run(args, new AbortController().signal)).rejects.toThrow("not available");
+  expect(log.info).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["run", false],
+  ["prune thr_example", false],
+  ["retention", false],
+  // The dryRun setting does not count: the caller has asked for real actions.
+  ["run", true],
+  ["prune thr_example", true],
+  ["retention", true],
+])("still fails when the caller of %s without --dry-run disconnects (dryRun setting: %s)", async (command, dryRun) => {
+  const args = command.split(" ");
+  const { caller, list } = hangUpDuringList();
+  const { bb, log, run } = makeHost({ settings: { dryRun }, threads: { list } });
+  await plugin(bb);
+  await expect(run(args, caller.signal)).rejects.toThrow("Client connection prematurely closed.");
+  expect(log.info).not.toHaveBeenCalled();
+  list.mockRejectedValue(new Error("not available"));
+  await expect(run(args, new AbortController().signal)).rejects.toThrow("not available");
+});
+
+it("keeps the exit code and the JSON report of a prune preview", async () => {
+  const { bb, run } = makeHost();
+  await plugin(bb);
+  const result = await run(["prune", "thr_missing", "--dry-run"], new AbortController().signal);
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({ dryRun: true, blockedCount: 1, candidateCount: 0 });
 });
