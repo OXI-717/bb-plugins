@@ -124,9 +124,27 @@ describe('the common commands',()=>{
 
   it('answer the call that adds such an account, not only store it',async()=>{
     const target=await pool();
+    await target.client('account.setPriority',{accountId:ID,priority:7});
     const added=await target.client('account.add',{provider:'agy',source:{kind:'draft',email:'new@example.com'},label:null,priority:50}) as Account;
     expect(added).toMatchObject({provider:'agy',email:'new@example.com',enabled:false,priority:50});
     expect(await target.summary(added.id)).toMatchObject({priority:50});
+  });
+
+  it('refuse a priority the saved registry cannot hold, so the next start still reads it',async()=>{
+    const target=await pool(),{kv}=target.host.bb.storage,range=/-10000 до 10000/;
+    await target.client('account.setPriority',{accountId:ID,priority:-10000});
+    const saved=await kv.get('native-agy-sessions-v1');
+    for(const priority of [10001,-10001]){
+      await expect(target.client('account.setPriority',{accountId:ID,priority})).rejects.toThrow(range);
+      expect(await target.cli('account','priority',ID,String(priority))).toMatchObject({exitCode:1,text:expect.stringMatching(range)});
+      await expect(target.client('account.add',{provider:'agy',source:{kind:'draft',email:'new@example.com'},label:null,priority})).rejects.toThrow(range);
+    }
+    expect(await target.client('account.setPriority',{accountId:OTHER,priority:10000})).toMatchObject({account:{priority:10000}});
+    const state=await kv.get('native-agy-sessions-v1');
+    expect(state).toMatchObject({accountRouting:{[ID]:{priority:-10000},[OTHER]:{priority:10000}}});
+    expect((state as {executors:unknown[]}).executors).toEqual((saved as {executors:unknown[]}).executors);
+    const next=await pool([],{state});
+    expect([(await next.summary()).priority,(await next.summary(OTHER)).priority]).toEqual([-10000,10000]);
   });
 
   it('bind and unbind the exit',async()=>{
