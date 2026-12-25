@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
-import { returnedHeaders, sharedReadHeaders } from './forward-headers.js';
+import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -1309,7 +1309,7 @@ export class AccountPoolHub {
     );
     const candidateIds = new Set(accounts.map((account) => account.id));
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
-    const external = isExternalClient(hostId);
+    const audience: Audience = isExternalClient(hostId) ? "key" : "bb";
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
@@ -1756,7 +1756,7 @@ export class AccountPoolHub {
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
           if (catalog && response.status !== 401) {
-            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, external, true), catalogTrace));
+            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, audience, true), catalogTrace));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1781,7 +1781,7 @@ export class AccountPoolHub {
             // Require enough time for backoff and another admission before committing to replay.
             if (signal.aborted || performance.now() + backoffMs + 1_000 >= deliveryDeadline) {
               retry.reason = signal.aborted ? 'canceled' : 'deadline';
-              return result(this.clientResponse(upstream, true, external));
+              return result(this.clientResponse(upstream, true, audience));
             }
             const reserve = threadReplay && attempt===1 ? reserveFor(selected.account.id) : undefined;
             retry.reason = 'retry_scheduled';
@@ -1807,8 +1807,8 @@ export class AccountPoolHub {
             this.observe(trace,{event:'hold',attempt,accountId:selected.account.id,status:429,holdSource:'upstream429',
               heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:adapter.isQuotaRejection(response.headers)});
           }
-          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true, external));
-          if (overload !== null) return result(this.clientResponse(upstream, true, external));
+          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true, audience));
+          if (overload !== null) return result(this.clientResponse(upstream, true, audience));
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
@@ -1821,7 +1821,7 @@ export class AccountPoolHub {
             if (adapter.provider === "codex" && response.status === 401 && authRetried) {
               await this.markAuthError(selected.account, secret, "OpenAI returned HTTP 401 after OAuth refresh.", signal);
             }
-            return result(this.clientResponse(upstream, adapter.provider !== 'cursor', external));
+            return result(this.clientResponse(upstream, adapter.provider !== 'cursor', audience));
           }
           if (response.status === 429) {
             if (adapter.isQuotaRejection(response.headers)) {
@@ -1941,7 +1941,7 @@ export class AccountPoolHub {
             if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'accepted'});
             if (!upstream.inspectedCodexResponses) this.options.quotas.recordSuccessfulRequest(selected.account.id);
           }
-          return result(this.clientResponse(upstream, adapter.provider !== 'cursor', external));
+          return result(this.clientResponse(upstream, adapter.provider !== 'cursor', audience));
         }
         // OAuth recovery may retry only the selected account on its assigned route.
         if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
@@ -3147,8 +3147,8 @@ export class AccountPoolHub {
     }
   }
 
-  private clientResponse(upstream: UpstreamResult, allowSseError: boolean, external: boolean, own = false): Response {
-    const headers = returnedHeaders(upstream.response.headers, { external, own });
+  private clientResponse(upstream: UpstreamResult, allowSseError: boolean, audience: Audience, own = false): Response {
+    const headers = returnedHeaders(upstream.response.headers, audience, { own });
     // Repair only the outgoing header. Stream error handling and observations
     // must continue to use the original upstream MIME.
     if (upstream.inferredEventStream) headers.set('content-type','text/event-stream');

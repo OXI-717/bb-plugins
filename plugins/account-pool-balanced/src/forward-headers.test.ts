@@ -150,27 +150,29 @@ it("sends no condition and no trace of one caller with a read of the model list 
 describe("the way back", () => {
   const kept = { "content-type": "application/json", "openai-model": "fixture", "openai-processing-ms": "5", "retry-after": "7", "x-codex-turn-state": "fixture",
     "x-future-provider-header": "fixture", "x-models-etag": "fixture", "x-reasoning-included": "true", "x-request-id": "fixture", "cf-ray": "fixture" };
-  const account = { "chatgpt-account-id": "account", "openai-organization": "account", "anthropic-organization-id": "account",
+  const names = { "chatgpt-account-id": "account", "openai-organization": "account", "anthropic-organization-id": "account" };
+  const quotas = {
     "x-codex-primary-used-percent": "10", "x-codex-secondary-reset-at": "10", "x-codex-other-primary-window-minutes": "10", "x-codex-credits-balance": "10",
     "x-codex-plan-type": "account", "x-codex-active-limit": "account", "x-codex-monthly-used-percent": "10", "anthropic-ratelimit-unified-5h-utilization": "0.1",
     "anthropic-priority-input-tokens-remaining": "10", "x-ratelimit-remaining-tokens": "10", ratelimit: "10" };
   const stopped = { connection: "x-named", "x-named": "leak", "keep-alive": "leak", "content-encoding": "gzip", "content-length": "1", "set-cookie": "leak",
     "transfer-encoding": "chunked", "alt-svc": "leak", "x-bb-pool-error": "leak", "x-bb-pool-request-id": "leak", "strict-transport-security": "leak" };
 
-  it("keeps unknown headers and hides the account from an issued key only", () => {
-    const upstream = new Headers({ ...kept, ...account, ...stopped });
-    expect(Object.fromEntries(returnedHeaders(upstream, { external: true }))).toEqual(kept);
-    expect(Object.fromEntries(returnedHeaders(upstream, { external: false }))).toEqual({ ...kept, ...account });
+  it("keeps unknown headers, tells an issued key the quotas but not the account, and the relay neither", () => {
+    const upstream = new Headers({ ...kept, ...names, ...quotas, ...stopped });
+    expect(Object.fromEntries(returnedHeaders(upstream, "bb"))).toEqual({ ...kept, ...names, ...quotas });
+    expect(Object.fromEntries(returnedHeaders(upstream, "key"))).toEqual({ ...kept, ...quotas });
+    expect(Object.fromEntries(returnedHeaders(upstream, "relay"))).toEqual(kept);
   });
 
   it("does so in the hub and in the relay, also with a refusal", async () => {
     const p = await paths();
-    const all = { ...kept, ...account, "set-cookie": "leak", "x-bb-pool-error": "leak" };
+    const all = { ...kept, ...names, ...quotas, "set-cookie": "leak", "x-bb-pool-error": "leak" };
     const received = (response: Response) => { const { "cache-control": _own, ...rest } = Object.fromEntries(response.headers); return rest; };
     p.f.answer.mockImplementation(async () => Response.json({ id: "fixture-response" }, { headers: all }));
-    expect(received(await p.direct(new Headers(codex)))).toEqual(kept);
+    expect(received(await p.direct(new Headers(codex)))).toEqual({ ...kept, ...quotas });
     expect(received(await p.through(new Headers(codex)))).toEqual(kept);
-    expect(received(await p.f.post(p.f.owner))).toEqual({ ...kept, ...account });
+    expect(received(await p.f.post(p.f.owner))).toEqual({ ...kept, ...names, ...quotas });
     p.f.answer.mockImplementation(async () => Response.json({ error: { message: "account text" } }, { status: 400, headers: all }));
     const refused = await p.through(new Headers(codex));
     expect(refused.status).toBe(400);

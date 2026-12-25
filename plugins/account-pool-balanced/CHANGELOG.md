@@ -4,9 +4,10 @@
 
 **Providers now get every header of a request, also the ones that Pooler does not know.** Before, each provider had a list of allowed names, and the relay to an external Codex pool had an even shorter one. It lost six headers that Codex sends, among them the one that says how to read the body. Now one short list for all providers says what stops: the connection, keys and cookies, names of accounts, addresses and marks of proxies, and `x-bb-*`. See [provider headers](docs/provider-headers.md).
 
-- This applies to Claude, Codex, Kimi, Z.ai, OpenCode Go, NeuralDeep, Cursor, Devin and Grok, to the Codex relay and to the launchers `acp-pool.mjs` and `devin-pool.mjs`. The launchers have to be copied again where they are installed as separate files.
+- This applies to Claude, Codex, Kimi, Z.ai, OpenCode Go, NeuralDeep, Cursor, Devin and Grok, to the Codex relay and to the launchers `acp-pool.mjs` and `devin-pool.mjs`.
 - Answers keep their headers in the relay too, for example `retry-after` and the request ID of the provider. Cookies of the account no longer reach the caller.
-- **An issued key no longer sees the quotas and the organization of the account** (`x-codex-primary-*`, `anthropic-ratelimit-*` and similar). BB on its own machines still gets them.
+- An issued key no longer sees the organization of the account. It still gets the quota headers, so Claude Code keeps warning about a limit.
+- **After the update copy `acp-pool.mjs` and `devin-pool.mjs` again** where they are installed as separate files. An old copy keeps losing headers.
 
 ## 0.4.171
 

@@ -217,11 +217,11 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
         }
         return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, response.ok ? "refused" : probeFailure(response.status),
           // The text of a refusal may name the account. Its headers say when to come back.
-          response.ok ? undefined : returnedHeaders(response.headers, { external: true }));
+          response.ok ? undefined : returnedHeaders(response.headers, "relay"));
       }
       // A probe also reads the catalog before it counts as a success.
       if (req) confirm(pool);
-      const outgoing = returnedHeaders(response.headers, { external: true });
+      const outgoing = returnedHeaders(response.headers, "relay");
       outgoing.set("cache-control", "no-store");
       return { response: new Response(response.body, { status: response.status, headers: outgoing }), failure: null };
     } catch (error) {

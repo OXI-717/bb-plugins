@@ -32,7 +32,11 @@ A read of the Codex model list serves several callers. It carries no conditions 
 | `set-cookie` | It is the session of the account. |
 | `alt-svc`, `strict-transport-security` | They are about the provider's own address. |
 | `x-bb-*` | Only this Pooler speaks in its own name. |
-| Quotas and names of the account: `x-codex-primary-*`, `x-codex-credits-*`, `anthropic-ratelimit-*`, `x-ratelimit-*` and similar, `openai-organization` | Only for issued keys and in the relay. BB on its own machines still gets them. `retry-after` always passes. |
+| `anthropic-organization-id`, `openai-organization`, `openai-project`, `chatgpt-account-id` | They name the account. Only BB on its own machines gets them, not an issued key and not the relay. |
+| Quotas in the relay to an external Codex pool: `x-codex-primary-*`, `x-codex-credits-*`, `x-ratelimit-*` and similar | They belong to an account of another pool. The relay did not pass them before either. |
+
+An issued key gets the quota headers (`x-codex-primary-*`, `anthropic-ratelimit-*` and similar) as before, because
+clients warn about a limit with them. `retry-after` always passes.
 
 ## Exceptions
 

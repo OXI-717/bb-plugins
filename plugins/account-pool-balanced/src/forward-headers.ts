@@ -43,8 +43,10 @@ const RESPONSE_DROPPED: ReadonlySet<string> = new Set([
 /** Only this Pooler speaks in its own name. Its marks are added after this. */
 const RESPONSE_DROPPED_PREFIXES = ["x-bb-"];
 
-/** Who the account is and how much it has left. BB on its own machines needs this, an issued key must not see it. */
+/** Who the account is. BB on its own machines may know, the holder of an issued key and the user of somebody else's pool must not. */
 const ACCOUNT_NAMES: ReadonlySet<string> = new Set(["chatgpt-account-id", "openai-organization", "openai-project", "anthropic-organization-id"]);
+/** How much the account has left. Clients warn their users with this, so an issued key gets it too. The relay
+ * has never passed it: BB would take the quotas of an account in another pool for those of its own. */
 const ACCOUNT_QUOTA = new RegExp([
   "rate-?limit", "quota",
   "^x-codex-(?:.+-)?(?:primary|secondary|credits|plan|promo)-", "^x-codex-.*(?:limit|used-percent|window-minutes|reset-at|reset-after-seconds)",
@@ -80,9 +82,13 @@ const ONE_READER = /^(?:if-.+|range|cache-control|pragma|x-request-id|x-client-r
 /** One read of the model list serves many callers, so it carries no condition and no trace of one of them. */
 export const sharedReadHeaders = (headers: Headers): Headers => without(headers, name => ONE_READER.test(name));
 
-/** `external`: the answer goes to an issued key or comes from somebody else's pool. `own`: Pooler itself wrote it. */
-export function returnedHeaders(upstream: Headers, { external, own = false }: { external: boolean; own?: boolean }): Headers {
+/** `bb`: a machine of this BB. `key`: the holder of an issued key. `relay`: BB, with an answer from somebody else's pool. */
+export type Audience = "bb" | "key" | "relay";
+
+/** `own`: Pooler itself wrote the answer. */
+export function returnedHeaders(upstream: Headers, audience: Audience, { own = false } = {}): Headers {
   const connection = named(upstream);
   return without(upstream, name => RESPONSE_DROPPED.has(name) || connection.has(name) ||
-    !own && RESPONSE_DROPPED_PREFIXES.some(prefix => name.startsWith(prefix)) || external && (ACCOUNT_NAMES.has(name) || ACCOUNT_QUOTA.test(name)));
+    !own && RESPONSE_DROPPED_PREFIXES.some(prefix => name.startsWith(prefix)) ||
+    audience !== "bb" && ACCOUNT_NAMES.has(name) || audience === "relay" && ACCOUNT_QUOTA.test(name));
 }
