@@ -1010,14 +1010,40 @@ describe("Account Pool plugin", () => {
       expect((await status()).accounts.find(a => a.id === resourceId), failure).toMatchObject({
         eligible: false, quotaCollection: "error", observedAt: null, limitWindows: [],
         weeklySpending: { utilization: null, resetAt: null },
+        quotaFailure: { malformed: { reason: "invalid-response", detail: "format" }, HTTP: { reason: "http", httpStatus: 500 } }[failure]
+          ?? { reason: "vpn-required" },
       });
       expect((await read()).accounts.find((a: { accountId: string }) => a.accountId === resourceId).windows).toEqual([]);
       connected = true;
       expect(await usage(false)).toMatchObject({ observedAt: null, usage: { status: "error" } });
       payload = wire;
       httpStatus = 200;
-      if (failure !== "manual Guard") await usage();
+      if (failure !== "manual Guard") {
+        await usage();
+        expect((await status()).accounts.find(a => a.id === resourceId)).not.toHaveProperty("quotaFailure");
+      }
     }
+    const checks = () => fixture.host.harness.inspection.logEntries
+      .filter(entry => entry.message.startsWith("Account Pooler quota check failed")).length;
+    expect(checks()).toBe(2);
+    // The monitor reads why the quota is missing and since when. A new reason does not restart the time.
+    const check = async () => {
+      const { quotaCollection, quotaFailure, quotaFailedSince } = (await read()).accounts.find((a: { accountId: string }) => a.accountId === resourceId);
+      return { quotaCollection, quotaFailure, quotaFailedSince };
+    };
+    await usage();
+    expect(await check()).toEqual({});
+    const failedSince = now;
+    for (const [count, status] of [[3, 500], [3, 500], [4, 400]] as const) {
+      httpStatus = status;
+      await expect(usage()).rejects.toThrow("HTTP " + status);
+      expect(checks(), "a repeated reason is logged once").toBe(count);
+      expect(await check()).toEqual({ quotaCollection: "error", quotaFailure: { reason: "http", httpStatus: status }, quotaFailedSince: failedSince });
+      now += 60_000;
+    }
+    httpStatus = 200;
+    await usage();
+    expect(await check()).toEqual({});
     now += 604_800_000;
     expect((await status()).accounts.find(a => a.id === resourceId)?.eligible).toBe(true);
   });

@@ -1,5 +1,6 @@
 import type {AutomationRefusal} from './automation-contract.js';
-export type Language = 'ru' | 'en';
+import type {UiLanguage} from './ui-language.js';
+export type Language = UiLanguage;
 export const copy = {
   ru: {
     blockHost:'Заблокировать',unblockHost:'Снять блок',hostBlocked:'Ручной блок этой машины',hostNotBlocked:'Ручного блока нет',globalBlocked:'Общий ручной блок',hostBlockHelp:'Блокировка у машины действует только на её защищённые сессии. Другие машины продолжают работать. Подключение VPN не снимает ручной блок.',
@@ -24,7 +25,7 @@ export const copy = {
     restoreHelp:'Плагины, отключённые до Guard, не включаются. Повторное ручное отключение уже приостановленного плагина BB не различает.',
     restore:'Восстановить',ack:'Подтвердить',limits:'Границы защиты',
     limitText:'«Отправить сейчас» обходит очередь. Уже выполняющиеся скрипты, сетевые запросы и bridge-процессы не гарантированно останавливаются. Это управление BB, а не сетевой firewall. Обнаружение потери VPN занимает до 5 секунд плюс время проверки машины и остановки.',
-    starOnGitHub:'★ Поставить звезду на GitHub',errorDetails:'Технические подробности',error:'Не удалось выполнить действие',loading:'Загрузка',mode:'Режим',
+    starOnGitHub:'Звезда на GitHub',errorDetails:'Технические подробности',error:'Не удалось выполнить действие',loading:'Загрузка',mode:'Режим',
   },
   en: {
     blockHost:'Block',unblockHost:'Unblock',hostBlocked:'This machine is manually blocked',hostNotBlocked:'No manual block',globalBlocked:'Global manual block',hostBlockHelp:'A machine block affects only its protected sessions. Other machines keep working. VPN recovery does not release a manual block.',
@@ -49,7 +50,7 @@ export const copy = {
     restoreHelp:'Plugins disabled before Guard are not enabled. BB cannot detect a redundant manual disable while a plugin is already paused by Guard.',
     restore:'Restore',ack:'Confirm',limits:'Protection limits',
     limitText:'Send-now bypasses admission. Running scripts, network requests and bridge processes are not guaranteed stopped. This controls BB, not a network firewall. VPN-loss detection takes up to 5 seconds plus host-check and stop latency.',
-    starOnGitHub:'★ Star on GitHub',errorDetails:'Technical details',error:'Action failed',loading:'Loading',mode:'Mode',
+    starOnGitHub:'Star on GitHub',errorDetails:'Technical details',error:'Action failed',loading:'Loading',mode:'Mode',
   },
 } as const;
 

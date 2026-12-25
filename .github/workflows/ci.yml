@@ -84,6 +84,7 @@ jobs:
         run: |
           node scripts/check-manifests.mjs
           node scripts/check-vpn-contract.mjs
+          node scripts/check-ui-language.mjs
           node --test scripts/check-manifests.test.mjs
       - name: Check that nothing stars the repository or asks agents to
         run: |

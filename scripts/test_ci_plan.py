@@ -664,12 +664,14 @@ class WorkflowContractTests(unittest.TestCase):
             with self.subTest(workflow=workflow_path):
                 self.assertEqual(workflow.count('node scripts/check-manifests.mjs'), 1)
                 self.assertEqual(workflow.count('node scripts/check-vpn-contract.mjs'), 1)
+                self.assertEqual(workflow.count('node scripts/check-ui-language.mjs'), 1)
                 matrix = re.split(r'\n  (?:pool-build|cursor-gateway):', workflow.split('\n  check:\n')[1], maxsplit=1)[0]
                 self.assertEqual(matrix.count('run: npx vitest run'), 1)
                 self.assertEqual(matrix.count('run: npm test'), 1)
                 hygiene = workflow.split('\n  public-hygiene:\n')[1].split('\n  check:')[0]
                 self.assertIn('node scripts/check-manifests.mjs', hygiene)
                 self.assertIn('node scripts/check-vpn-contract.mjs', hygiene)
+                self.assertIn('node scripts/check-ui-language.mjs', hygiene)
                 projects = json.loads((root / 'plugins/oxi-projects/package.json').read_text())
                 self.assertIn('test/*.test.ts', projects['scripts']['test'])
                 self.assertIn("'test/**'", (root / 'plugins/oxi-projects/vitest.config.ts').read_text())

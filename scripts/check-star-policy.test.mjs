@@ -57,7 +57,7 @@ test('the command reports a failure with its exit code', () => {
 
 test('an app may have no link or one correct link', () => {
   assert.equal(accepts(), 0);
-  for (const text of ['★ Star on GitHub', '★ Поставить звезду на GitHub']) {
+  for (const text of ['★ Star on GitHub', '★ Поставить звезду на GitHub', 'Star on GitHub', 'Звезда на GitHub', '<span>Звезда на GitHub</span>']) {
     assert.equal(accepts({ 'plugins/demo/app.tsx': app(link(text)) }), 1);
   }
   // Every plugin has its own link, and other links to the repository are free.

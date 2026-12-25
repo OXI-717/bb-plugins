@@ -772,7 +772,7 @@ function AccountRow({
             {refreshing ? <span>обновляю квоты…</span> : null}
           </>
         }
-        metrics={collection !== null ? <QuotaEmpty state={collection} />
+        metrics={collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
           : slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />)}
         actions={
           <DropdownMenu>
@@ -1811,8 +1811,10 @@ function AccountPoolSettings() {
     <div className="w-full space-y-6 pool-overview-root">
       <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground">
         {accounts.length > 0 && <a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"
-          className={pageTopLink}>
-          ★ Поставить звезду на GitHub
+          className={cn(pageTopLink, "gap-1.5 text-muted-foreground focus-visible:ring-offset-2 focus-visible:ring-offset-background")}>
+          <Icon name="GithubLogo" className="size-4 shrink-0" aria-hidden="true" />
+          <span className="underline underline-offset-2">Звезда на GitHub</span>
+          <Icon name="ArrowUpRight" className="size-3 shrink-0" aria-hidden="true" />
         </a>}
         <button type="button" className={pageTopLink} onClick={() => {
           routingSection.current?.focus({ preventScroll: true });
@@ -2842,7 +2844,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
   const collection = quotaCollectionState(account, slots);
   const rows = account.native?.quota?.rows ?? [];
   const groups = new Set(rows.map(row => row.group)).size;
-  return collection !== null ? <QuotaEmpty state={collection} /> : scoped ? (
+  return collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} /> : scoped ? (
           <div className="flex flex-wrap gap-2">
             {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
           </div>
@@ -3498,7 +3500,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
 }
 
 export default definePluginApp((app) => {
-  app.slots.experimental_threadHeaderAction({ id: "pool-account", title: "Подписка треда", component: ThreadAccountIndicator });
+  app.slots.experimental_threadHeaderAction({ id: "pool-account", title: "Thread account", component: ThreadAccountIndicator });
   app.slots.settingsSection({
     id: "accounts",
     component: AccountPoolSettings,
