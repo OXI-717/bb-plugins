@@ -1,0 +1,42 @@
+# Headers between a caller and a provider
+
+Since 0.4.172 Pooler passes every header of a request to the provider, also the ones it does not
+know. Before, each provider had a list of allowed names, and a new header was lost until the next
+release. What does not pass is in one list for all providers and for the Codex relay to an external
+pool: [`src/forward-headers.ts`](../src/forward-headers.ts).
+
+## What stops on the way to a provider
+
+| Headers | Why |
+| --- | --- |
+| `host`, `connection` and everything it names, `keep-alive`, `proxy-connection`, `transfer-encoding`, `te`, `trailer`, `upgrade`, `expect`, `content-length`, `http2-settings` | They describe the connection to Pooler. Pooler opens its own. |
+| `accept-encoding` | The transport offers the codings that it can unpack. Another one would reach the caller packed, without the header that says so. |
+| `authorization`, `proxy-authorization`, `cookie`, `x-api-key`, `api-key`, `x-goog-api-key`, `x-xai-token-auth` | The caller has a key for Pooler only. Pooler sets the access of the account. |
+| `chatgpt-account-id`, `openai-organization`, `openai-project`, `anthropic-organization-id`, `x-goog-user-project` | They name an account at the provider, and Pooler chooses the account. |
+| `forwarded`, `via`, `x-forwarded-*`, `x-real-ip`, `true-client-ip`, `cf-*`, `cdn-loop`, `tailscale-*` and the names that other proxies use for the address of a caller | They come from proxies and tunnels in front of Pooler. The provider would see the addresses of different people on one account. |
+| `x-bb-*` | Between BB, Pooler and their launchers. |
+| `x-request-id` of exactly 32 lowercase hexadecimal characters | The label of a gateway in front of Pooler. Other values are the caller's own and pass. |
+| Any header that contains the key of the caller | A copy of the key under a name that Pooler does not know. |
+
+`content-encoding` passes, because the body does too. When Pooler changes the body (Claude, Kimi,
+Devin), a checksum of the original body (`content-md5`, `digest` and its variants) does not pass.
+
+A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,
+`cache-control`) and no identifiers of one request (`x-client-request-id`, `traceparent` and similar).
+
+## What stops on the way back
+
+| Headers | Why |
+| --- | --- |
+| Those of the connection, `content-encoding` | The transport has already unpacked the body. |
+| `set-cookie` | It is the session of the account. |
+| `alt-svc`, `strict-transport-security` | They are about the provider's own address. |
+| `x-bb-*` | Only this Pooler speaks in its own name. |
+| Quotas and names of the account: `x-codex-primary-*`, `x-codex-credits-*`, `anthropic-ratelimit-*`, `x-ratelimit-*` and similar, `openai-organization` | Only for issued keys and in the relay. BB on its own machines still gets them. `retry-after` always passes. |
+
+## Exceptions
+
+- **Antigravity.** Pooler writes the request anew in another protocol for another endpoint. The headers
+  of the caller describe a request that is not sent, so the new one has only its own.
+- **The Codex model list.** Several callers get one stored answer, so it has only the headers that are
+  true for all of them.

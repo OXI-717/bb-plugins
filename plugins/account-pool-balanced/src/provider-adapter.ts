@@ -235,24 +235,6 @@ export async function fetchOAuthRefresh(
   }
 }
 
-export function filterRequestHeaders(
-  inbound: Headers,
-  allowed: ReadonlySet<string>,
-  prefixes: readonly string[],
-): Headers {
-  const headers = new Headers();
-  for (const [name, value] of inbound) {
-    const normalized = name.toLowerCase();
-    if (
-      allowed.has(normalized) ||
-      prefixes.some((prefix) => normalized.startsWith(prefix))
-    ) {
-      headers.append(name, value);
-    }
-  }
-  return headers;
-}
-
 export function mountedPathSuffix(
   request: Request,
   stripPrefix = "",

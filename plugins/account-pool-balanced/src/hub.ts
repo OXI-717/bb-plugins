@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
+import { returnedHeaders, sharedReadHeaders } from './forward-headers.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
@@ -133,18 +134,6 @@ const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 4_200;
 /** This pool could not look now. It says nothing about what the credential may use. */
 const TRANSIENT_CATALOG_ERRORS: ReadonlySet<string | null> = new Set(["POOL_QUEUE_TIMEOUT", "POOL_QUEUE_FULL",
   "POOL_CATALOG_EXPIRED", "POOL_SHUTTING_DOWN", "POOL_MAINTENANCE", "VPN_GUARD_UNAVAILABLE"]);
-const DROPPED_RESPONSE_HEADERS = new Set([
-  "content-encoding",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-]);
 
 /** Providers whose accounts can have an assigned exit, which an account-scoped client requires. */
 const scopedProvider = (provider: PoolProvider): boolean => provider === "codex" || provider === "claude";
@@ -684,7 +673,7 @@ export class AccountPoolHub {
       // A conversation has its own account and exit. Only the ordinary way may look them up.
       if (affinityId !== null) return null;
       const kindFor = (account: Account) => catalogKind(adapter.upstreamUrl(request, this.options.getSettings()), request.headers,
-        adapter.requestHeaders(request.headers, account, KIND_SECRET));
+        sharedReadHeaders(adapter.requestHeaders(request.headers, account, KIND_SECRET)));
       const tokens = this.options.hubTokens;
       const issuance = tokens.catalogRevision?.(credential);
       const quotaException = () => accountScope !== undefined && tokens.allowsQuotaException?.(credential, accountScope) === true;
@@ -1320,6 +1309,7 @@ export class AccountPoolHub {
     );
     const candidateIds = new Set(accounts.map((account) => account.id));
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
+    const external = isExternalClient(hostId);
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
@@ -1766,7 +1756,7 @@ export class AccountPoolHub {
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
           if (catalog && response.status !== 401) {
-            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false), catalogTrace));
+            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, external, true), catalogTrace));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1791,7 +1781,7 @@ export class AccountPoolHub {
             // Require enough time for backoff and another admission before committing to replay.
             if (signal.aborted || performance.now() + backoffMs + 1_000 >= deliveryDeadline) {
               retry.reason = signal.aborted ? 'canceled' : 'deadline';
-              return result(this.clientResponse(upstream, true));
+              return result(this.clientResponse(upstream, true, external));
             }
             const reserve = threadReplay && attempt===1 ? reserveFor(selected.account.id) : undefined;
             retry.reason = 'retry_scheduled';
@@ -1817,8 +1807,8 @@ export class AccountPoolHub {
             this.observe(trace,{event:'hold',attempt,accountId:selected.account.id,status:429,holdSource:'upstream429',
               heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:adapter.isQuotaRejection(response.headers)});
           }
-          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true));
-          if (overload !== null) return result(this.clientResponse(upstream, true));
+          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true, external));
+          if (overload !== null) return result(this.clientResponse(upstream, true, external));
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
@@ -1831,7 +1821,7 @@ export class AccountPoolHub {
             if (adapter.provider === "codex" && response.status === 401 && authRetried) {
               await this.markAuthError(selected.account, secret, "OpenAI returned HTTP 401 after OAuth refresh.", signal);
             }
-            return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
+            return result(this.clientResponse(upstream, adapter.provider !== 'cursor', external));
           }
           if (response.status === 429) {
             if (adapter.isQuotaRejection(response.headers)) {
@@ -1951,7 +1941,7 @@ export class AccountPoolHub {
             if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'accepted'});
             if (!upstream.inspectedCodexResponses) this.options.quotas.recordSuccessfulRequest(selected.account.id);
           }
-          return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
+          return result(this.clientResponse(upstream, adapter.provider !== 'cursor', external));
         }
         // OAuth recovery may retry only the selected account on its assigned route.
         if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
@@ -2911,7 +2901,8 @@ export class AccountPoolHub {
         account,
         secret,
       );
-      const headers = adapter.requestHeaders(request.headers, account, secret);
+      const allHeaders = adapter.requestHeaders(request.headers, account, secret);
+      const headers = catalog ? sharedReadHeaders(allHeaders) : allHeaders;
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=async()=>{
@@ -3156,16 +3147,11 @@ export class AccountPoolHub {
     }
   }
 
-  private clientResponse(upstream: UpstreamResult, allowSseError: boolean): Response {
-    const headers = new Headers();
-    for (const [name, value] of upstream.response.headers) {
-      if (!DROPPED_RESPONSE_HEADERS.has(name.toLowerCase()))
-        headers.append(name, value);
-    }
+  private clientResponse(upstream: UpstreamResult, allowSseError: boolean, external: boolean, own = false): Response {
+    const headers = returnedHeaders(upstream.response.headers, { external, own });
     // Repair only the outgoing header. Stream error handling and observations
     // must continue to use the original upstream MIME.
     if (upstream.inferredEventStream) headers.set('content-type','text/event-stream');
-    headers.delete("x-bb-pool-request-id");
     if (upstream.poolRequestId) headers.set("x-bb-pool-request-id", upstream.poolRequestId);
     if (upstream.response.body === null) {
       upstream.release();
@@ -3524,7 +3510,6 @@ export function createHub(options: {
         freeUpstreamBody: isOpenCodeGoFreeModelBody,
         usagesUrl:
           options.opencodeGoUsagesUrl ?? DEFAULT_OPENCODE_GO_USAGES_URL,
-        allowedHeaderPrefixes: ["x-opencode-", "anthropic-"],
         normalizeUpstreamPathSuffix: opencodeGoUpstreamPathSuffix,
         // Anthropic clients authenticate with x-api-key, not Bearer.
         inboundToken: (headers) => headers.get("x-api-key"),

@@ -1,8 +1,8 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import type { Account, AccountQuota, AccountSecret, PoolProvider } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import {
-  filterRequestHeaders,
   mountedUpstreamUrl,
   oauthSecretDueForRefresh,
   OAuthRefreshRejectedError,
@@ -13,7 +13,6 @@ import { refreshGrokAccess, GROK_CHAT_PROXY_BASE_URL } from "./grok-oauth.js";
 
 export const GROK_MOUNT_PREFIX = "grok/";
 const GROK_UPSTREAM_MOUNT_PREFIX = `${GROK_MOUNT_PREFIX}v1/`;
-const GROK_REQUEST_HEADERS = new Set(["x-grok-model-override", "x-grok-client-identifier", "x-grok-client-name", "x-grok-client-version"]);
 
 export function createGrokAdapter(): ProviderAdapter {
   return {
@@ -39,13 +38,7 @@ export function createGrokAdapter(): ProviderAdapter {
       return mountedUpstreamUrl(request, baseUrl, GROK_UPSTREAM_MOUNT_PREFIX);
     },
     requestHeaders(inbound, _account, secret) {
-      const headers = filterRequestHeaders(inbound, new Set(["accept", "content-type", "user-agent"]), [
-        "x-stainless-",
-      ]);
-      for (const name of GROK_REQUEST_HEADERS) {
-        const value = inbound.get(name);
-        if (value !== null) headers.set(name, value);
-      }
+      const headers = forwardRequestHeaders(inbound);
       if (secret.kind === "oauth") {
         headers.set("authorization", `Bearer ${secret.accessToken}`);
         headers.set("x-xai-token-auth", "xai-grok-cli");

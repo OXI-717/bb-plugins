@@ -121,6 +121,7 @@ export async function poolFixture() {
     clientFiles: path.join(dir, "clients"),
     owner: await live.hosts.forProject("fixture-host", "project"),
     get clients() { return live.clients; },
+    get hub() { return live.hub; },
     client: (name: string, ...allowed: Account[]) => live.clients.tokens.forIssuedClient(`external_${name}`, "project", undefined,
       allowed.length ? proxyScope(...allowed.map(account => account.id)) : undefined),
     limit: async (change: Partial<ClientLimits>, name = "team") => live.clients.limitsPolicy(name, { expected: await limits(name), limits: change }),
