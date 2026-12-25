@@ -30,6 +30,8 @@ export type PoolAccount = AccountSummary & {
   exitScope?: "account";
   /** The provider does not tell the address, so the owner writes it. */
   manualEmail?: boolean;
+  /** Chats still open on an account that is closed to them, and how many of these do not stop on their own. */
+  closedChats?: { open: number; lasting: number };
   /** Sessions whose end nobody confirmed. */
   stuckSessions?: number;
   /** The account was prepared here and has never worked. */
@@ -77,6 +79,14 @@ export function nativeSummary(native: NativeAccount): PoolAccount {
     stuckSessions: native.uncertain, manualEmail: true, exitScope: "account",
     awaitsSignIn: !summary.enabled && observedAt === null,
   };
+}
+
+const single = (count: number) => count % 10 === 1 && count % 100 !== 11;
+/** What becomes of the chats that the owner has closed the account to. */
+export function closedChatsText({ open, lasting }: NonNullable<PoolAccount["closedChats"]>) {
+  if (lasting === 0) return `Ещё открыто чатов: ${open}. ${single(open) ? "Остановится" : "Остановятся"} после ответа.`;
+  const rest = single(lasting) ? "сам не остановится, закройте его вручную" : "сами не остановятся, закройте их вручную";
+  return `Ещё открыто чатов: ${open}, ${lasting < open ? `из них ${lasting} ` : ""}${rest}.`;
 }
 
 /** Hours and minutes; the date only when it is not today. */

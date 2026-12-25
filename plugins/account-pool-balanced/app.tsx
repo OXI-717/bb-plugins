@@ -2,7 +2,7 @@ import {AccountDraftForm} from './account-draft-form';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {AccountSpecifics, type AccountSpecific} from './account-specifics';
 import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
-import {knownUpdateError, nativeSummary, nativeThreadView, type NativePatch, type PoolAccount} from './native-account-view';
+import {closedChatsText, knownUpdateError, nativeSummary, nativeThreadView, type NativePatch, type PoolAccount} from './native-account-view';
 import {NativeThreadMove} from './native-thread-move';
 import type {NativeThreadChoices} from './src/native-accounts.js';
 import { resetCreditStatus, resetCreditSummary, type ResetBadge } from "./reset-credit-status";
@@ -2958,6 +2958,7 @@ function AccountCard({
         {current && <SettingsBadge>Текущий</SettingsBadge>}
         {lent && <SettingsBadge>Временно все проекты</SettingsBadge>}
       </div>
+      {account.closedChats && <p role="status" className={cn("text-sm", account.closedChats.lasting > 0 ? "text-warning-text" : "text-muted-foreground")}>{closedChatsText(account.closedChats)}</p>}
       <TeamKeysNotice account={account} threshold={threshold} locale={pageLocale()} />
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />

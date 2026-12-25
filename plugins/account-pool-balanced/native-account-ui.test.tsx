@@ -96,6 +96,21 @@ describe("a Google account in the common list", () => {
     expect(section().getByRole("alert").textContent).toMatch(advice);
   });
 
+  it.each([
+    [undefined, null],
+    [{ open: 3, lasting: 0 }, "Ещё открыто чатов: 3. Остановятся после ответа."],
+    [{ open: 1, lasting: 0 }, "Ещё открыто чатов: 1. Остановится после ответа."],
+    [{ open: 3, lasting: 1 }, "Ещё открыто чатов: 3, из них 1 сам не остановится, закройте его вручную."],
+    [{ open: 2, lasting: 2 }, "Ещё открыто чатов: 2, сами не остановятся, закройте их вручную."],
+  ])("tells about the chats left on an account that is switched off: %o", async (closedChats, text) => {
+    const account = googleAccount({ executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] });
+    if (closedChats) Object.assign(account.summary!, { closedChats });
+    const { row, section } = open([account]);
+    fireEvent.click(await row());
+    const card = within(section().getByRole("region", { name: "native@example.com" }));
+    expect(card.queryByText(/^Ещё открыто чатов/)?.textContent ?? null).toBe(text);
+  });
+
   it("marks the account that got the newest session and says when it was used", async () => {
     const { row, slot } = open([
       googleAccount(googleSessions(180)),
