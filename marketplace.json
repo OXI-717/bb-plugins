@@ -24,7 +24,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/account-pool-balanced",
-          "range": "^0.4.167",
+          "range": "^0.4.168",
           "tagPrefix": "account-pool-balanced/"
         }
       }
@@ -123,7 +123,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/model-connections",
-          "range": "^0.1.4",
+          "range": "^0.1.5",
           "tagPrefix": "model-connections/"
         }
       }

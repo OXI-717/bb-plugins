@@ -63,10 +63,10 @@ const HELP = [
   "  bb pool egress <retire|restore> <profile-id> <version>",
   "  bb pool account add --provider claude --import [--label <text>] [--priority <n>]",
   "  bb pool account add --provider codex --import [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]",
+  "  bb pool account add --provider <claude|codex|grok> --draft --email <email> [--label <name>]",
   "  bb pool account add --provider claude --login",
   "  bb pool account add --provider codex --login [--account-id <id>]",
-  "  bb pool account add --provider grok --login",
+  "  bb pool account add --provider grok --login [--account-id <id>]",
   "  bb pool account login-poll --session <id> [--provider codex|grok]",
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
@@ -433,7 +433,7 @@ export function registerPoolCli(
   bb.cli.register({
     name: "pool",
     summary:
-      "Manage Claude, Codex, and Grok accounts and inspect the Account Pooler hub",
+      "Manage provider accounts, quotas and routing in the Account Pooler hub",
     commands: [
       {name:"egress",summary:"Manage server-owned account egress profiles",usage:"bb pool egress <status|configure|bind|unbind|retire|restore|timezone>"},
       {
@@ -441,7 +441,7 @@ export function registerPoolCli(
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider codex --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider <codex|grok> --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex|grok> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -749,8 +749,8 @@ export function registerPoolCli(
           const loginRequested = flags.booleans.has("login");
           const apiKey = flags.values.get("api-key");
           const accountId = flags.values.get("account-id");
-          if (accountId !== undefined && (!loginRequested || flags.values.get("provider") !== "codex")) {
-            throw new Error("--account-id requires --provider codex --login.");
+          if (accountId !== undefined && (!loginRequested || !["codex", "grok"].includes(flags.values.get("provider") ?? ""))) {
+            throw new Error("--account-id requires --login with --provider codex or grok.");
           }
           const sourceCount =
             Number(draft) + Number(imported) +
@@ -776,7 +776,7 @@ export function registerPoolCli(
             }
             if (provider === "grok") {
               if (grokLogin === undefined) throw new Error("Grok sign-in is unavailable. Reload the Account Pool plugin and retry.");
-              const started = await grokLogin.start();
+              const started = await grokLogin.start(accountId === undefined ? undefined : accountIdInputSchema.parse({ id: accountId }).id);
               return {
                 exitCode: 0,
                 stdout: `${[
