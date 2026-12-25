@@ -1,4 +1,5 @@
 import {AccountDraftForm} from './account-draft-form';
+import {useCompactHeader} from './narrow-header';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {AccountSpecifics, type AccountSpecific} from './account-specifics';
 import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
@@ -3306,6 +3307,7 @@ export function ThreadAccountIndicator({ threadId, isCompactViewport }: { thread
 
 function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threadId: string; isCompactViewport: boolean }) {
   const rpc = useRpc<typeof accountPoolRpcContract>();
+  const [compact, buttonRef] = useCompactHeader(isCompactViewport);
   const [status, setStatus] = useState<ThreadAccountStatus | null>(null);
   const [choices,setChoices]=useState<import('./src/rpc.js').ThreadAccountChoices|null>(null);
   const [selectionError,setSelectionError]=useState<string|null>(null);
@@ -3416,9 +3418,10 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   return <>
     <button
       type="button"
-      data-compact={isCompactViewport ? "true" : undefined}
+      ref={buttonRef}
+      data-compact={compact ? "true" : undefined}
       className={
-        isCompactViewport
+        compact
           ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
           : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
       }
@@ -3426,7 +3429,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       aria-label={`Подписка треда: ${label}`}
       onClick={() => setOpen(true)}
     >
-      {isCompactViewport ? (
+      {compact ? (
         <svg
           width="14"
           height="14"
