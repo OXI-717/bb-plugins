@@ -311,7 +311,7 @@ The default interval is 210 seconds. Use `bb pool config set nativeQuotaRefreshS
 to select an interval from 180 to 240 seconds.
 During maintenance, Pooler skips new collection requests.
 
-The native settings card and `bb pool status --read-only --json` retain the
+The account row and card and `bb pool status --read-only --json` retain the
 last accepted value and its observation and reset times. Check `quotaStatus`
 and each window's `stale` flag before using it. After five minutes or the
 window's reset, the last reading is historical. A failed refresh records a
@@ -348,13 +348,13 @@ is left untouched and no machine is asked for the isolated Grok directory.
 
 # Recovering a native lease
 
-Use **Check process and release** in Pooler settings, or run
+Use **Проверить процесс и освободить** under **Дополнительно** in the account card, or run
 `bb pool native check-stopped <lease-id>`. Pooler checks the exact expired
 lease on its assigned host. A live process, missing identity, or unavailable
 host leaves the lease in place. The CLI returns JSON and exit code 2 when
 the lease is kept.
 
-The settings page also offers **Release without stop confirmation** for one
+The same place offers **Освободить без подтверждения…** for one
 uncertain lease. The dialog shows the account, lease ID, executor and host,
 caller, age and reason for keeping the lease. It warns that another session
 could start while the first is still running. **Releasing a lease does not
@@ -376,12 +376,12 @@ If none of these protections apply, confirmation frees only the selected lease.
 
 ## Executor access and client trust
 
-Open **Who can start work** on an executor to edit its task and model catalog
+Open **Дополнительно**, then **Кто может запускать** in the account card to edit its task and model catalog
 caller lists. Review additions and removals before saving. The server checks
 the executor revision and refuses changes while it has active, queued or
 uncertain leases. See [native account settings](NATIVE-ACCOUNT-SETTINGS.md).
 
-Open **Priority threads** on an account to keep some of its sessions free for
+Open **Приоритетные треды** in the same place to keep some of its sessions free for
 BB threads chosen by title, or for all conductors. Ordinary threads, workers and
 autopilot never take them. The change applies at once and stops no session. See
 [priority threads](docs/native-agy.md#priority-threads).

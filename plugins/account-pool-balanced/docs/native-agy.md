@@ -52,7 +52,7 @@ sign-in stays with the official client.
 
 ### Exit of a Google account
 
-The account card offers the same exit profiles as Claude and Codex accounts. For
+**Дополнительно** in the account card offers the same exit profiles as Claude and Codex accounts. For
 the chosen profile Pooler opens a local CONNECT address on the server machine,
 one stable port per account, and shows it in the card. Point the launcher of that
 account at this address. Pooler holds the credentials of the exit and passes the
@@ -76,8 +76,8 @@ gateways. The choice works only for accounts that run on the pool server machine
 
 Use the SAME subscription identifier for executors sharing one real Google
 account; do not infer identity from a path or copy a native profile. Multiple
-accounts on one host require an explicit preferred executor. Choose **Use** on
-the account card or run `bb pool native prefer <executor-id>`. The choice is
+accounts on one host need different priorities in their cards, or an explicit
+preferred executor set with `bb pool native prefer <executor-id>`. The choice is
 stored separately from admitted process bindings, so existing sessions keep
 their account and queued work is not rebound. A stale UI revision refuses;
 unknown/disabled executors cannot be selected. With no explicit preference,
@@ -220,7 +220,7 @@ quarantined. A check that the stop of a version cuts off gets
 normally. A caller may confirm its own process cleanup with `stopped=true`.
 If the wrapper has died, an operator can establish actual cleanup and then use
 `bb pool native attest-stopped <lease-id> --confirmed`. The owner can release
-the same single lease from the settings page; the conditions and the trust
+the same single lease in **Дополнительно** of the account card; the conditions and the trust
 behind that button are in the [README](../README.md#recovering-a-native-lease).
 
 For local macOS tasks, the trusted scoped launcher creates an inert process
@@ -362,7 +362,7 @@ slot to ordinary tasks, and needs a listed thread for a reserve above zero. Beca
 a thread gets one session, slots beyond the number of listed threads stay idle; the
 settings page points that out.
 
-Open **Приоритетные треды** in the account settings to pick the threads by title.
+Open **Дополнительно**, then **Приоритетные треды** in the account card to pick the threads by title.
 The form offers every visible thread that is not archived, with its project, machine
 and creation time. **Выбрать всех дирижёров** picks the threads that the OXI Session
 Tree plugin marks as conductors. Pooler never infers this role: without an answer from
@@ -428,11 +428,13 @@ checks do not establish those live results.
 
 ## Accounts settings
 
-The Antigravity section displays registered official-client subscriptions directly
-from the native registry. Executors with the same `accountId` share one card;
-no proxy OAuth account or duplicate Google login is created. The card lists
-executor enablement, automation permissions, and active, queued or uncertain
-leases. It refreshes every 15 seconds and reports registry read failures.
+Google accounts from the native registry use the same rows, quota scales, cards and
+menus as Claude and Codex accounts. Executors with the same `accountId` share one card;
+no proxy OAuth account or duplicate Google login is created. The row shows the admission
+state, both quota windows and the time of the reading. A reading that is old or failed is
+marked as stale. **Дополнительно** in the card holds what only these accounts have: exit,
+session count, priority threads, stuck places, machines, callers and the access check.
+The section refreshes every 15 seconds and reports registry read failures.
 
 Registration is configuration evidence only. The card does not claim that a
 client is signed in or that a numeric quota is available. In managed mode,

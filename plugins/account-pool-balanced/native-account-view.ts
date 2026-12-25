@@ -1,0 +1,144 @@
+import { EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
+import type { NativeAccounts, NativeAccountUpdate, NativeThreadAccount } from "./src/native-accounts.js";
+import type { NativeAccountAdmission } from "./src/native-quota-wire.js";
+
+export type NativeAccount = NativeAccounts["accounts"][number];
+
+/** One account as the settings page and the thread header draw it. A Google account
+ * is shown through the same fields as the others; `native` keeps what only it has. */
+export type PoolAccount = AccountSummary & {
+  native?: NativeAccount;
+  /** Which scales come from an old reading and must not look current. */
+  quotaStale?: { fiveHour: boolean; weekly: boolean };
+};
+
+const TIME_ZONE = "Europe/Moscow";
+export const NATIVE_NAME = "Аккаунт Google";
+
+export function nativePriority(account: NativeAccount) {
+  return account.priority ?? (account.executors.some(executor => executor.preferred) ? 0 : 10);
+}
+
+export function nativeSummary(native: NativeAccount): PoolAccount {
+  const { fiveHour = null, weekly = null } = native.quotaWindows ?? {};
+  // A failed reading leaves the previous one on the page, whatever its age.
+  const failed = native.quotaStatus?.error != null;
+  const enabled = native.executors.some(executor => executor.enabled);
+  const state = native.admission?.state;
+  return {
+    id: native.accountId, provider: "agy", kind: "oauth", label: native.label ?? NATIVE_NAME, email: native.label ?? NATIVE_NAME,
+    accountUuid: null, subscriptionType: "Google", rateLimitTier: null, createdAt: 0,
+    lastUsedAt: null, lastUsedHostId: null, lastUsedHostName: null,
+    enabled, autopilotAllowed: enabled && native.executors.every(executor => !executor.enabled || executor.autopilotAllowed),
+    priority: nativePriority(native), role: native.role ?? "primary", projects: native.projects,
+    cap: native.cap ?? null, capLimit: weekly?.limit ?? null, capReached: state === "reserve-only", drainOpensAt: null,
+    fiveHourUtilization: fiveHour?.utilization ?? null, fiveHourResetAt: fiveHour?.resetAt ?? null, fiveHourStatus: null,
+    sevenDayUtilization: weekly?.utilization ?? null, sevenDayResetAt: weekly?.resetAt ?? null, sevenDayStatus: null,
+    representativeClaim: null, familyWeekly: EMPTY_FAMILY_WEEKLY, limitWindows: [],
+    observedAt: weekly?.observedAt ?? fiveHour?.observedAt ?? null, heldUntil: null, error: null,
+    ...(failed && !fiveHour && !weekly ? { quotaCollection: "error" as const } : {}),
+    successfulRequests: 0, resetCredits: null,
+    inFlight: nativeSessions(native), queuedRequests: native.queued, concurrencyLimit: native.maxConcurrentSessions ?? 1,
+    status: !enabled ? "disabled" : state === "exhausted" ? "exhausted" : "ready",
+    eligible: enabled && state === "open" && native.uncertain === 0 &&
+      !native.leases?.some(lease => lease.phase === "queued" && lease.waitReason === "guard-unavailable"),
+    native, quotaStale: { fiveHour: !!fiveHour && (failed || fiveHour.stale), weekly: !!weekly && (failed || weekly.stale) },
+  };
+}
+
+/** Hours and minutes; the date only when it is not today. */
+function clock(at: number, now: number) {
+  const format = (value: number, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("ru-RU", { timeZone: TIME_ZONE, ...options }).format(value);
+  const day = { day: "2-digit", month: "2-digit" } as const;
+  const time = format(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return format(at, day) === format(now, day) ? time : `${format(at, day)} ${time}`;
+}
+
+/** What the server decided about new sessions, in one phrase. Nothing is computed here. */
+export function admissionText({ state, opensAt }: NativeAccountAdmission, now = Date.now()) {
+  const from = opensAt === null ? null : clock(opensAt, now);
+  switch (state) {
+    case "open": return "В работе";
+    case "reserve-only": return `Остаток для приоритетных тредов${from ? `, обычные с ${from}` : ""}`;
+    case "exhausted": return `Исчерпан${from ? `, новые сеансы с ${from}` : ""}`;
+    case "quota-unknown": return "Остаток неизвестен, выбирается последним";
+    case "slots-full": return `Все места заняты${from ? `, свободно с ${from}` : ""}`;
+  }
+}
+const DOTS: Record<NativeAccountAdmission["state"], string> = {
+  "open": "bg-success", "reserve-only": "bg-warning", "exhausted": "bg-destructive", "quota-unknown": "bg-warning", "slots-full": "bg-warning",
+};
+export function nativeStatus(native: NativeAccount) {
+  if (!native.executors.some(executor => executor.enabled)) return { label: "Выключен", dot: "bg-muted-foreground" };
+  if (!native.admission) return { label: "Состояние неизвестно", dot: "bg-muted-foreground" };
+  return { label: admissionText(native.admission), dot: DOTS[native.admission.state] };
+}
+
+const QUOTA_ERROR = {
+  "collection-failed": "не удалось получить свежие квоты",
+  "invalid-report": "получен некорректный замер",
+  "storage-unavailable": "хранилище квот недоступно",
+} as const;
+/** When the scales were read. An old reading says so before its time. */
+export function readingText({ quotaWindows, quotaStatus }: Pick<NativeAccount, "quotaWindows" | "quotaStatus">, now = Date.now()) {
+  const problem = quotaStatus?.error ? QUOTA_ERROR[quotaStatus.error] : null;
+  const read = [quotaWindows?.fiveHour, quotaWindows?.weekly].filter(window => window != null);
+  if (read.length === 0) return problem ? `Замера нет: ${problem}` : "Ждём первый замер квоты";
+  const old = problem !== null || read.some(window => window.stale);
+  return `${old ? "Замер устарел" : "Замер"} · ${clock(Math.min(...read.map(window => window.observedAt)), now)}${problem ? ` · ${problem}` : ""}`;
+}
+/** The share each window may use now, or null while the account has no limit. */
+export function limitsText({ quotaWindows }: Pick<NativeAccount, "quotaWindows">) {
+  const parts = ([["5 ч", quotaWindows?.fiveHour], ["7 д", quotaWindows?.weekly]] as const)
+    .flatMap(([name, window]) => window?.limit == null ? [] : [`${name} до ${Math.round(window.limit * 100)}%`]);
+  return parts.length ? parts.join(", ") : null;
+}
+
+/** Sessions that hold a place. Reading the list of models does not take one. */
+function nativeSessions(native: NativeAccount) {
+  return native.leases?.filter(lease => lease.phase === "active" && lease.kind !== "catalog").length ?? native.active;
+}
+
+export type NativePatch = Omit<NativeAccountUpdate, "expectedRevision">;
+export function nativeUpdateError(cause: unknown) {
+  const text = cause instanceof Error ? cause.message : "";
+  if (text.includes("native-reserve-exceeds-capacity")) return "Предел должен быть больше числа сеансов, которые держим для приоритетных тредов. Сначала уменьшите это число.";
+  if (text.includes("native-executor-busy")) return "Изменить проекты, машины или снизить предел сеансов можно, когда аккаунт освободится.";
+  if (text.includes("native-selection-changed")) return "Настройки изменились в другой сессии. Обновите данные и повторите.";
+  return "Не удалось сохранить настройки. Обновите данные и повторите.";
+}
+
+/** The account of one thread: its name, the state of the session and why it waits. */
+export function nativeThreadView({ phase, waitReason, since, account, refused, pinned }: NativeThreadAccount) {
+  const name = account ? account.label ?? NATIVE_NAME
+    // A thread refused before its first session never had an account.
+    : refused && refused.reason !== "account-unavailable" ? "Antigravity" : "Удалённый аккаунт";
+  const at = new Date(since).toLocaleString("ru-RU");
+  const view = (state: string, details: string) => ({
+    name, state, account,
+    details: pinned && !refused ? `${details} Чат продолжается на этом аккаунте: здесь его история.` : details,
+    admission: account?.admission ? admissionText(account.admission) : null,
+    summary: account && nativeSummary({
+      accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
+      active: account.used, queued: 0, uncertain: 0,
+      quota: account.quota, quotaStatus: account.quotaStatus, quotaWindows: account.quotaWindows,
+    }),
+  });
+  if (refused) {
+    const from = refused.opensAt === null ? "" : ` Новый сеанс с ${clock(refused.opensAt, Date.now())}.`;
+    const last = `Запуск ${new Date(refused.at).toLocaleString("ru-RU")} не начался:`;
+    if (refused.reason === "account-unavailable")
+      return view("аккаунт недоступен", `${last} история этого чата на аккаунте, который выключен или закрыт для треда. Включите его или начните новый чат.${from}`);
+    if (refused.reason === "exhausted") return view("лимит исчерпан", `${last} квота исчерпана.${from}`);
+    return view("ждёт остатка", `${last} остаток оставлен приоритетным тредам.${from}`);
+  }
+  if (phase === "active") return view("активен", `Сеанс Antigravity открыт ${at} и занимает место аккаунта.`);
+  if (phase === "uncertain") return view("стоп не подтверждён", "Остановка сеанса не подтверждена. Место аккаунта занято до проверки.");
+  if (phase === "ended") return view("сеанс завершён", `Последний аккаунт этого треда, сеанс открыт ${at}.${pinned ? "" : " Для следующего сеанса аккаунт выберут правила пула."}`);
+  if (waitReason === "guard-unavailable") return view("ждёт проверки VPN", `Тред ждёт с ${at}: VPN Guard ещё не разрешил запуск.`);
+  const reason = waitReason === "uncertain" ? "остановка другого сеанса аккаунта не подтверждена"
+    : waitReason === "diagnostic" ? "идёт проверка аккаунта"
+      : waitReason === "account-capacity" ? "все доступные треду места заняты" : "впереди другие треды";
+  return view("ждёт места", `Тред ждёт с ${at}: ${reason}.`);
+}

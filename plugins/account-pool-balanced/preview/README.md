@@ -12,7 +12,9 @@ node scripts/ui-smoke/run.mjs account-pool-balanced
 ```
 
 The preview validates synthetic replies against the RPC output schemas at
-build time. It covers native quota age, missing data and collection failure.
+build time. The providers case puts Claude, Codex and Google accounts side by side.
+The admissions case shows the five admission states of a Google account, including a
+stale reading, and the card case opens its card with every block.
 The priority threads case opens the account settings, changes how many sessions
 stay free, picks all conductors by one button and saves. Its threads include two
 with one title, a long title and a chosen one that BB archived. The unavailable
