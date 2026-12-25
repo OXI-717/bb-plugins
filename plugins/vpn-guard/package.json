@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-vpn-guard",
-  "version": "0.1.47",
+  "version": "0.1.48",
   "type": "module",
   "engines": {
     "bb": ">=0.46",
@@ -10,7 +10,7 @@
     "name": "OXI VPN Guard",
     "description": "Hold protected agent requests when the VPN is unavailable or a manual block is active.",
     "branding": {
-      "icon": "Shield"
+      "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
     "host": "./host.ts",
@@ -55,7 +55,6 @@
   },
   "keywords": [
     "vpn",
-    "security",
     "admission-control",
     "guard",
     "privacy",
@@ -65,10 +64,6 @@
     "category": "security",
     "secondaryCategories": [
       "agents-and-providers"
-    ],
-    "screenshots": [
-      "./screenshots/overview-light.png",
-      "./screenshots/overview-dark.png"
     ]
   }
 }

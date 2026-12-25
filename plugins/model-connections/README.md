@@ -36,6 +36,15 @@ Native provider artwork is shown when available, with compact letter/symbol fall
 - Thread creation uses a bounded persistent journal so an uncertain spawn is never resent automatically, even across plugin reloads.
 - The chooser reads only a read-only subset of OXI Account Pool's `status.get` and `thread.account` RPCs. It never receives API keys, tokens, or account emails. If Account Pool is unavailable, known pooled routes stay unavailable rather than being relabeled as local.
 
+## Works well with
+
+The chooser works on its own for local providers. Install any of these with `bb plugin install <id>@oxi-public`. The [plugin stacks](../../README.md#3-curated-plugin-stacks) show complete sets.
+
+- [OXI Account Pool](../account-pool-balanced/README.md) (`account-pool-balanced`): fills the Pooler group with quota-balanced routes for several accounts. Disable BB's built-in `account-pool` first.
+- [OXI VPN Guard](../vpn-guard/README.md) (`vpn-guard`): VPN admission control for protected routes.
+- [OXI Pool Maintenance](../pool-maintenance/README.md) (`pool-maintenance`, optional): holds turns during pool upgrades.
+- [OXI Provider Icons](../oxi-provider-icons/README.md) (`oxi-provider-icons`, optional): local theme-aware marks in the model picker and usage header.
+
 ## CLI and RPC
 
 ```sh

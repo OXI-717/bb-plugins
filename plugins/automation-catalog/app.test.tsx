@@ -420,7 +420,7 @@ describe("retained one-off observations", () => {
 });
 
 describe("repository link", () => {
-  const name = "★ Поставить звезду на GitHub";
+  const name = "Звезда на GitHub";
   const base = {
     catalog_parent_status: () => ({ status: "ok" }),
     catalog_display_names: () => ({ hosts: [], projects: [] }),
@@ -437,7 +437,7 @@ describe("repository link", () => {
     ["loading", { catalog_list: () => new Promise(() => {}) }, "Загрузка автоматизаций…"],
     ["error", { catalog_list: () => { throw new Error("offline"); } }, /Не удалось обновить каталог/],
     ["empty", { catalog_list: () => ({ tasks: [], sources: [] }) }, /Нет подключённых автоматизаций/],
-  ] as const)("shows one plain link beside the title: %s", async (_state, rpc, text) => {
+  ] as const)("ends the explanation under the header with one quiet link: %s", async (_state, rpc, text) => {
     const slot = await open(rpc);
     await slot.findByText(text);
     const links = slot.getAllByRole("link", { name });
@@ -446,8 +446,14 @@ describe("repository link", () => {
     expect(link.getAttribute("href")).toBe("https://github.com/OXI-717/bb-plugins");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(link.parentElement!.querySelector("h1")?.textContent).toBe("Автоматизации");
-    expect(link.parentElement!.querySelector("button")).toBeNull();
+    expect(link.textContent).toBe(name);
+    expect(link.querySelectorAll("[aria-hidden=true]")).toHaveLength(2);
+    expect(link.closest("header")).toBeNull();
+    expect(link.parentElement!.tagName).toBe("P");
+    expect(link.parentElement!.textContent).toMatch(/^Текущие задачи\. .+\. Звезда на GitHub$/);
+    expect(link.parentElement!.lastElementChild).toBe(link);
+    const create = slot.getByRole("button", { name: "Создать автоматизацию" });
+    expect(create.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("stays out of the audit log, task card and creation form", async () => {
