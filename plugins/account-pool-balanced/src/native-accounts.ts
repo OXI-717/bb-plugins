@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
-import {nativeQuotaStatusSchema,nativeQuotaViewSchema} from './native-quota-wire.js';
+import {nativeAccountAdmissionSchema,nativeAccountCapSchema,nativeQuotaStatusSchema,nativeQuotaViewSchema,nativeQuotaWindowsSchema} from './native-quota-wire.js';
 import { z } from "zod";
 
 export const nativeProjectsSchema = accountProjectsSchema.refine(value => value.rules.length <= 32 && value.rules.every(rule => /^[A-Za-z0-9_-]{1,80}$/.test(rule.projectId)), 'Native project lists allow at most 32 project IDs');
@@ -19,6 +19,8 @@ export const nativeAccountUpdateSchema = z.object({
   role: nativeAccountRoutingSchema.shape.role.optional(),
   priority: nativeAccountRoutingSchema.shape.priority.optional(),
   maxConcurrentSessions: nativeConcurrencySchema,
+  /** Null removes the cap; an absent field leaves it as it is. */
+  cap: nativeAccountCapSchema.optional(),
   projects: nativeProjectsSchema.optional(),
   executor: z.object({id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), enabled: z.boolean().optional(), autopilotAllowed: z.boolean().optional()}).strict().optional(),
 }).strict();
@@ -49,6 +51,10 @@ export const nativeAccountsSchema = z.object({
     accountId: z.string(),
     quota: nativeQuotaViewSchema.optional(),
     quotaStatus: nativeQuotaStatusSchema.optional(),
+    /** The server always sends these three; an earlier version does not. */
+    quotaWindows: nativeQuotaWindowsSchema.optional(),
+    cap: nativeAccountCapSchema.optional(),
+    admission: nativeAccountAdmissionSchema.optional(),
     label:z.string().optional(),
     role: nativeAccountRoutingSchema.shape.role.optional(),
     priority: nativeAccountRoutingSchema.shape.priority.optional(),
@@ -77,6 +83,16 @@ export const nativeThreadAccountSchema = z.object({
   waitReason: nativeWaitReasonSchema.optional(),
   /** When the session was requested; for an ended one, when it got its slot. */
   since: z.number().int().nonnegative(),
+  /** Why the last start of this thread was refused; absent once a session is admitted.
+   * A thread that never had a session is `ended` with this field. */
+  refused: z.object({
+    /** `account-unavailable`: the history of this chat is on an account that is switched off or closed to it. */
+    reason: z.enum(['reserve-only', 'exhausted', 'account-unavailable']),
+    opensAt: nativeAccountAdmissionSchema.shape.opensAt,
+    at: z.number().int().nonnegative(),
+  }).strict().optional(),
+  /** The chat has begun, and its history is on this account: it does not move to another one. */
+  pinned: z.boolean().optional(),
   /** Null when the last account is no longer configured. */
   account: z.object({
     label: z.string().optional(),
@@ -87,6 +103,9 @@ export const nativeThreadAccountSchema = z.object({
     reservedSlots: z.number().int().positive().optional(),
     quota: nativeQuotaViewSchema.optional(),
     quotaStatus: nativeQuotaStatusSchema.optional(),
+    quotaWindows: nativeQuotaWindowsSchema.optional(),
+    /** As for an ordinary session. A priority thread may still start while it says `reserve-only`. */
+    admission: nativeAccountAdmissionSchema.optional(),
   }).strict().nullable(),
 }).strict();
 export type NativeThreadAccount = z.infer<typeof nativeThreadAccountSchema>;
