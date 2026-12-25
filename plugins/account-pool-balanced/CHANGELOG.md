@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.161
+
+- One slow VPN Guard check no longer refuses a whole group of Antigravity sessions. A confirmation that arrives near the end of a slow check gets its own check, with at most two at a time per machine and kind of request. If a new check cannot finish in time, the launcher gets a temporary refusal that it repeats, and refusals of one group are spread out. A prohibition by Guard, a stale confirmation or a changed machine still refuses all waiting requests at once. See [Antigravity](docs/native-agy.md) (#548).
+
 ## 0.4.160
 
 - Running Antigravity sessions survive an update or a restart of Pooler. The next confirmation from the same owner makes a session active again, after the usual checks. This already holds for the update to this version. A request that falls into the pause itself is answered by BB, and the session goes on only if the launcher repeats it. See [Updating Pooler](docs/updating.md#what-happens-to-antigravity-sessions) (#547).

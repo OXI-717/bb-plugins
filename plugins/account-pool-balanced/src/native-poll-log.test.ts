@@ -110,3 +110,12 @@ it('separates hosts, bounds their number and flushes the last window on close',(
   f.log.close();
   expect(f.lines).toHaveLength(1);
 });
+
+it('does not take a check settled by another one for a changed decision',()=>{
+  const f=fixture();
+  f.guard({});
+  f.guard({outcome:'superseded',reason:undefined});
+  f.guard({});
+  expect(f.lines.filter(line=>line.text.includes('previousDecision'))).toEqual([]);
+  f.log.close();
+});
