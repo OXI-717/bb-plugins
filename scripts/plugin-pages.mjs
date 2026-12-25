@@ -21,7 +21,7 @@ const SLOT_CALL = /\bslots(?:\s+as\s+\w+\s*\))?\s*\??\.\s*\w+\s*(?:\?\.\s*)?\(\s
 
 /** Blanks comments and the text of strings. Every other character keeps its place. */
 function mask(source) {
-  const out = [...source];
+  const out = source.split('');
   const blank = (from, to) => { for (let i = from; i < to; i++) if (out[i] !== '\n') out[i] = ' '; };
   const templates = [];
   let depth = 0;

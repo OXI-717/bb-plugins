@@ -188,6 +188,8 @@ test('the title of a registration is English', () => {
   rejects(app("const text = 'Продолжить';\nexport const action = { id: 'go', title: text, item: () => null };"), russian);
   rejects(app("export const action = { id: 'go', 'title': 'Продолжить', run() {} };"), russian);
   rejects(app("const p = <p>BB's list</p>;\nslots.tab({ title: compact ? 'Tab' : 'Вкладка', component: Tab });"), russian);
+  // Characters outside the basic plane must not shift the places of later text.
+  rejects(app(`const marks = '${'📌'.repeat(40)}';\nslots.tab({ id: 'demo', title: 'Вкладка', component: Tab });`), russian);
   rejects({ 'names.ts': 'export const actionTitle = "Продолжить";\n' }, russian);
   rejects(app('slots.tab({ title: makeTitle(), component: Tab });'), /cannot read this title/);
 });
