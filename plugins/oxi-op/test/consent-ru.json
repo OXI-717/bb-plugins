@@ -1,0 +1,606 @@
+{
+ "store password": {
+  "title": "Сохранить пароль: Сервер demo-7",
+  "payload": {
+   "mode": "store",
+   "title": "Сервер demo-7",
+   "username": "root",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "purpose": "Создать запись и проверить сохранённый пароль",
+   "secrets": [
+    {
+     "field": "password",
+     "item": "Сервер demo-7"
+    }
+   ]
+  }
+ },
+ "store fields": {
+  "title": "Сохранить запись: Ключ demo-7",
+  "payload": {
+   "mode": "store",
+   "title": "Ключ demo-7",
+   "category": "API_CREDENTIAL",
+   "fields": [
+    {
+     "id": "credential"
+    },
+    {
+     "id": "second",
+     "section": "custom"
+    }
+   ],
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "purpose": "Создать запись и проверить все поля",
+   "secrets": []
+  }
+ },
+ "store agent key": {
+  "title": "Сохранить пароль: Ключ demo-7",
+  "payload": {
+   "mode": "store",
+   "title": "Ключ demo-7",
+   "username": "",
+   "profile": "intake",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Проект Ёж — приём ключей",
+   "hostId": "linux-server",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Machine Linux",
+   "vaultId": "automationaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Проект Ёж — Automation",
+   "purpose": "Создать запись и проверить сохранённый пароль",
+   "secrets": [
+    {
+     "field": "password",
+     "item": "Ключ demo-7"
+    }
+   ]
+  }
+ },
+ "nameless places": {
+  "title": "Сохранить пароль: Ключ demo-7",
+  "payload": {
+   "mode": "store",
+   "title": "Ключ demo-7",
+   "username": "",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "owner-max",
+   "projectName": "Название проекта недоступно",
+   "threadName": "Сессия без названия",
+   "hostLabel": "Название машины недоступно",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "purpose": "Создать запись и проверить сохранённый пароль",
+   "secrets": [
+    {
+     "field": "password",
+     "item": "Ключ demo-7"
+    }
+   ]
+  }
+ },
+ "unavailable places": {
+  "title": "Сохранить пароль: Ключ demo-7",
+  "payload": {
+   "mode": "store",
+   "title": "Ключ demo-7",
+   "username": "",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "owner-max",
+   "projectName": "Название проекта недоступно",
+   "threadName": "Название сессии недоступно",
+   "hostLabel": "Название машины недоступно",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "purpose": "Создать запись и проверить сохранённый пароль",
+   "secrets": [
+    {
+     "field": "password",
+     "item": "Ключ demo-7"
+    }
+   ]
+  }
+ },
+ "configured operation": {
+  "title": "Использовать секрет: Проверить сервер demo-7",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверить сервер demo-7",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "purpose": "Настроить сервер demo-7\nАвторизация 1Password: Ноутбук Макс. Значение передаётся только настроенной команде на указанной машине.",
+   "secrets": [
+    {
+     "variable": "EXAMPLE_PASSWORD",
+     "reference": "op://example/server/password",
+     "item": "Запись demo-7",
+     "field": "Пароль root"
+    }
+   ]
+  }
+ },
+ "operation without labels": {
+  "title": "Использовать секрет: example-operation",
+  "payload": {
+   "mode": "approve",
+   "title": "example-operation",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "linux-server",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Machine Linux",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "purpose": "example-operation\nАвторизация 1Password: Ноутбук Макс. Значение передаётся только настроенной команде на указанной машине.",
+   "secrets": [
+    {
+     "variable": "EXAMPLE_PASSWORD",
+     "reference": "op://example/server/password",
+     "item": "Название записи не настроено",
+     "field": "password"
+    }
+   ]
+  }
+ },
+ "connect": {
+  "title": "Подключить хранилище: Проект Два",
+  "payload": {
+   "mode": "approve",
+   "title": "Подключить проект Проект Два",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Проект Два — защищённое хранилище",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "new-project-vault",
+   "vaultLabel": "Проект Два",
+   "purpose": "Создать отдельный сейф «Проект Два» и сохранить привязку проекта в Oxi Op. Существующий одноимённый сейф используется только при точном совпадении метки этого BB-проекта. Пароли не читаются, автоматический доступ не выдаётся.",
+   "secrets": []
+  }
+ },
+ "connect many": {
+  "title": "Подключить хранилища проектов",
+  "payload": {
+   "mode": "approve",
+   "title": "Подключить 3 проектов",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Project One, Проект Два, Project Three",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "project-vaults",
+   "vaultLabel": "Отдельный сейф каждого проекта",
+   "purpose": "Project One: сейф «Общий сейф» (общий), создать или восстановить с меткой проекта\nПроект Два: сейф «Общий сейф» (общий), создать или восстановить с меткой проекта\nProject Three: подключить существующий сейф по точному ID\nСохранить привязки по умолчанию. Пароли не читаются; автоматический доступ не выдаётся. Уже настроенные проекты пропускаются.",
+   "secrets": []
+  }
+ },
+ "automate one": {
+  "title": "Автоматический доступ агентов: Project One",
+  "payload": {
+   "mode": "approve",
+   "title": "Выпустить автоматический доступ агентов: Project One",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Project One",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "automation-vaults",
+   "vaultLabel": "Отдельный сейф «<Проект> — Automation» у каждого проекта",
+   "purpose": "Для каждого проекта: сейф только для ключей агентов и два доступа к нему, без срока действия.\nЧтение (read_items) — агенты используют ключи без подтверждений на машинах: Machine Linux (/usr/bin/op), Ноутбук Макс (/max/op).\nЧтение и запись (read_items, write_items) — приём новых ключей через закрытую форму.\nБез других сейфов, share_items и создания сейфов. Критические пароли в основном сейфе проекта по-прежнему требуют вашего подтверждения.\nТокены — только в зашифрованных настройках Oxi Op и резервной записи в основном сейфе проекта.\nПрава проверяются с Machine Linux до включения.",
+   "secrets": []
+  }
+ },
+ "automate many with a term": {
+  "title": "Автоматический доступ агентов: 2 проектов",
+  "payload": {
+   "mode": "approve",
+   "title": "Выпустить автоматический доступ агентов: 2 проектов",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Project One, Проект Два",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "automation-vaults",
+   "vaultLabel": "Отдельный сейф «<Проект> — Automation» у каждого проекта",
+   "purpose": "Для каждого проекта: сейф только для ключей агентов и два доступа к нему, срок 30d.\nЧтение (read_items) — агенты используют ключи без подтверждений на машинах: Machine Linux (/usr/bin/op), Ноутбук Макс (/max/op).\nЧтение и запись (read_items, write_items) — приём новых ключей через закрытую форму.\nБез других сейфов, share_items и создания сейфов. Критические пароли в основном сейфе проекта по-прежнему требуют вашего подтверждения.\nТокены — только в зашифрованных настройках Oxi Op и резервной записи в основном сейфе проекта.\nПрава проверяются с Machine Linux до включения.",
+   "secrets": []
+  }
+ },
+ "reissue": {
+  "title": "Перевыпуск доступа агентов: Project One",
+  "payload": {
+   "mode": "approve",
+   "title": "Перевыпустить доступ агентов: Project One",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Project One",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "automation-vaults",
+   "vaultLabel": "Отдельный сейф «<Проект> — Automation» у каждого проекта",
+   "purpose": "Перевыпустить для каждого проекта два доступа к сейфу ключей агентов, без срока действия.\nЧтение (read_items) — агенты используют ключи без подтверждений на машинах: Machine Linux (/usr/bin/op), Ноутбук Макс (/max/op).\nЧтение и запись (read_items, write_items) — приём новых ключей через закрытую форму.\nБез других сейфов, share_items и создания сейфов. Критические пароли в основном сейфе проекта по-прежнему требуют вашего подтверждения.\nТокены — только в зашифрованных настройках Oxi Op и резервной записи в основном сейфе проекта.\nПрава проверяются с Machine Linux до включения.\nПрежние доступы работают до замены и после неё остаются в 1Password: удалите их там вручную.",
+   "secrets": []
+  }
+ },
+ "overview": {
+  "title": "Обзор сейфов 1Password",
+  "payload": {
+   "mode": "approve",
+   "title": "Обзор служебных сейфов",
+   "purpose": "Составить карту сейфов: какие маршруты их используют, названия и даты записей, пустые сейфы и повторы. Значения не читаются. Записи читаются только в служебных сейфах (из маршрутов, служебного реестра и с меткой Oxi Op); остальные сейфы — только название.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Обзор сейфов",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Служебный сейф",
+   "secrets": [
+    {
+     "item": "Реестр 7",
+     "field": "Служебная заметка"
+    }
+   ]
+  }
+ },
+ "tidy": {
+  "title": "Порядок в сейфах: 5 шагов",
+  "payload": {
+   "mode": "approve",
+   "title": "Навести порядок в сейфах",
+   "purpose": "1. Сравнить «Сейф Ёж» / Root 1 и «Project One» / Корень 2 по значению (без показа); при различии — остановиться\n2. Перенести Root 1 из «Сейф Ёж» в «Project One»\n3. Убрать в архив Old key в «Project One» (можно восстановить)\n4. Записать служебную заметку «Реестр» в «Сейф Ёж» (прежняя уходит в архив):\n  | first line\n  | 2. Forged step\n5. Удалить пустой сейф «unusedaaaaaaaaaaaaaaaaaaaa» (только если пуст, включая архив)\nШаги идут по порядку и останавливаются на первой ошибке.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Порядок в сейфах",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "secrets": []
+  }
+ },
+ "migrate import": {
+  "title": "Перенос в 1Password: 3 файлов",
+  "payload": {
+   "mode": "approve",
+   "title": "Перенести ключи в 1Password",
+   "purpose": "Файлы на машине: Machine Linux\nАвторизация 1Password: Ноутбук Макс\nПеренести 3 файлов в 1Password. Каждое значение после записи сверяется; файлы на диске не меняются.\nСейф «Project One»:\n  ~/work/app.env\n  ~/work/id.key (файл целиком)\nСейф «Проект Два»:\n  /srv/б.env",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Перенос ключей",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "oneaaaaaaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Project One, Проект Два",
+   "secrets": []
+  }
+ },
+ "migrate reference": {
+  "title": "Очистка после переноса: 3 файлов",
+  "payload": {
+   "mode": "approve",
+   "title": "Заменить ключи ссылками",
+   "purpose": "Файлы на машине: Machine Linux\nАвторизация 1Password: Ноутбук Макс\nТолько для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и переместить файлы-ключи в папку ~/moved (с прежними путями, доступ только владельцу). Ничего не удаляется; файл не трогается, если что-то не совпало.\nСейф «Project One»:\n  ~/work/app.env\n  ~/work/id.key (файл целиком)\nСейф «Проект Два»:\n  /srv/б.env",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Перенос ключей",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "oneaaaaaaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Project One, Проект Два",
+   "secrets": []
+  }
+ },
+ "migrate reference without a folder": {
+  "title": "Очистка после переноса: 3 файлов",
+  "payload": {
+   "mode": "approve",
+   "title": "Заменить ключи ссылками",
+   "purpose": "Файлы на машине: Machine Linux\nАвторизация 1Password: Ноутбук Макс\nТолько для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и не трогать файлы-ключи: папка для них не указана. Ничего не удаляется; файл не трогается, если что-то не совпало.\nСейф «Project One»:\n  ~/work/app.env\n  ~/work/id.key (файл целиком)\nСейф «Проект Два»:\n  /srv/б.env",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Перенос ключей",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "oneaaaaaaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Project One, Проект Два",
+   "secrets": []
+  }
+ },
+ "one-time command": {
+  "title": "Использовать пароль: Example root, Ключ API",
+  "payload": {
+   "mode": "approve",
+   "title": "Разовая команда с паролем",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "purpose": "Команда целиком: ssh root@example.test \"echo \\\"готово 7\\\"\"\nВыполнится на: Machine Linux\nПароль получит только эта команда; в ответ агенту он не вернётся.",
+   "secrets": [
+    {
+     "variable": "SSHPASS",
+     "item": "Example root",
+     "field": "password"
+    },
+    {
+     "variable": "API_KEY",
+     "item": "Ключ API",
+     "field": "credential"
+    }
+   ]
+  }
+ },
+ "emergency desktop command": {
+  "title": "Аварийный доступ: Example root, Ключ API",
+  "payload": {
+   "mode": "approve",
+   "title": "Аварийный ручной доступ к ключам автоматизации",
+   "profile": "routine",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "automationaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Проект Ёж — Automation",
+   "purpose": "Аварийный ручной доступ через 1Password Desktop / Touch ID к сейфу автоматизации «Проект Ёж — Automation» (профиль routine).\nКоманда целиком: ssh root@example.test \"echo \\\"готово 7\\\"\"\nВыполнится на: Machine Linux\nАвторизация 1Password: Ноутбук Макс\nКлючи получит только эта команда; в ответ агенту они не вернутся.",
+   "secrets": [
+    {
+     "variable": "SSHPASS",
+     "item": "Example root",
+     "field": "password"
+    },
+    {
+     "variable": "API_KEY",
+     "item": "Ключ API",
+     "field": "credential"
+    }
+   ]
+  }
+ },
+ "emergency reserve command": {
+  "title": "Аварийный резерв 1Password: Example root, Ключ API",
+  "payload": {
+   "mode": "approve",
+   "title": "Расход аварийного резерва обращений к 1Password",
+   "profile": "routine",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "linux-server",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Machine Linux",
+   "vaultId": "automationaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "purpose": "Обычные суточные обращения всех проектов к 1Password исчерпаны. Команде нужно обращений из аварийного резерва: до 2, осталось 898.\nКоманда целиком: ssh root@example.test \"echo \\\"готово 7\\\"\"\nВыполнится на: Machine Linux\nРазрешение действует на один запуск. Ключи получит только эта команда; в ответ агенту они не вернутся.",
+   "secrets": [
+    {
+     "variable": "SSHPASS",
+     "item": "Example root",
+     "field": "password"
+    },
+    {
+     "variable": "API_KEY",
+     "item": "Ключ API",
+     "field": "credential"
+    }
+   ]
+  }
+ },
+ "inventory": {
+  "title": "Настройка 1Password: сверка служебных сейфов",
+  "payload": {
+   "mode": "approve",
+   "title": "Сверка служебных сейфов",
+   "purpose": "Прочитать только служебный реестр и сопоставить названия и ID указанных в нём сейфов. Содержимое проектных и личных записей не читается; права не меняются.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "secrets": [
+    {
+     "item": "Реестр 7",
+     "field": "Служебная заметка"
+    }
+   ]
+  }
+ },
+ "check": {
+  "title": "Настройка 1Password: проверка доступа к сейфу",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка доступа к сейфу",
+   "purpose": "Проверить доступ к настроенному сейфу без чтения его записей.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ проекта",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Название сейфа не настроено",
+   "secrets": []
+  }
+ },
+ "verify": {
+  "title": "Настройка 1Password: проверка записи и чтения в сейфе",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка записи и чтения в сейфе",
+   "purpose": "Создать одну случайную тестовую запись, независимо сравнить её поля и удалить только эту запись.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Доступ владельца",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Сейф Ёж",
+   "secrets": []
+  }
+ },
+ "approval test": {
+  "title": "Проверка подтверждения 1 из 2 — без секретов",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка подтверждения 1 из 2",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "profile": "default",
+   "label": "Диагностика подтверждения",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Не используется",
+   "purpose": "Только проверка доставки и отправки карточки. 1Password не вызывается, команды не выполняются, секреты не читаются. После первого подтверждения появится вторая карточка.",
+   "secrets": []
+  }
+ },
+ "service health once": {
+  "title": "Проверить служебный аккаунт",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка доступа",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Machine Linux",
+   "hostId": "linux-server",
+   "profile": "intake",
+   "label": "Проект Ёж — приём ключей",
+   "vaultId": "automationaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Проект Ёж — Automation",
+   "secrets": [],
+   "purpose": "Проверить доступ к сейфу одним вызовом CLI"
+  }
+ },
+ "service health twice": {
+  "title": "Проверить служебный аккаунт",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка доступа",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Machine Linux",
+   "hostId": "linux-server",
+   "profile": "intake",
+   "label": "intake",
+   "vaultId": "automationaaaaaaaaaaaaaaaa",
+   "vaultLabel": "automationaaaaaaaaaaaaaaaa",
+   "secrets": [],
+   "purpose": "Проверить доступ и лимиты двумя вызовами CLI"
+  }
+ },
+ "display test": {
+  "title": "Проверка отображения формы — без доступа к секретам",
+  "payload": {
+   "mode": "approve",
+   "title": "Проверка отображения формы",
+   "purpose": "Только проверка интерфейса BB. 1Password не вызывается, пароли не читаются. Нажимать разрешение не требуется.",
+   "profile": "default",
+   "projectId": "example-project",
+   "threadId": "example-thread",
+   "label": "Диагностика интерфейса",
+   "hostId": "owner-max",
+   "projectName": "Проект Ёж",
+   "threadName": "Настройка demo-7",
+   "hostLabel": "Ноутбук Макс",
+   "vaultId": "criticalaaaaaaaaaaaaaaaaaa",
+   "vaultLabel": "Не используется",
+   "secrets": []
+  }
+ }
+}

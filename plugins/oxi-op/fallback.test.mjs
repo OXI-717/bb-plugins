@@ -137,7 +137,7 @@ test('approved emergency access reads the automation vault on the owner machine 
   const form = await s.card(work);
   assert.deepEqual(s.methods(), ['programAvailable'], 'nothing else runs before the card');
   const {payload} = form;
-  assert.match(form.title, /^Аварийный доступ: Example API/);
+  assert.match(form.title, /^Аварийный доступ \/ Emergency access: Example API/);
   assert.match(payload.title, /Аварийный ручной доступ/);
   const lines = payload.purpose.split('\n');
   assert.equal(lines[0], 'Аварийный ручной доступ через 1Password Desktop / Touch ID к сейфу автоматизации «Example — Automation» (профиль routine).');

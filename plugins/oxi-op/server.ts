@@ -10,6 +10,7 @@ import {cacheSettings, limitSettings, projectLimits, totalLimits} from './limits
 import {changedVaults, upstreamCost} from './upstream.js';
 import {parseInput, parseJson} from './validation.js';
 import { cardText, contract, routeSchema, resolveRoute, keyReferenceSchema, tidyStepSchema, storeFailureCode, migrationMaxBytes, type Route } from './contract.js';
+import {accessLabel, cardCopy, cardHeading, cardPayload, type CardCopy} from './card-copy.js';
 import {FallbackRefusal, fallbackRoute} from './fallback.js';
 import {createJournal, completionText, cancelledOutcome, OperationFailure, type Progress} from './journal.js';
 type OperationContext = {threadId: string; projectId: string; signal?: AbortSignal; notifyCompletion?: boolean};
@@ -23,6 +24,7 @@ const setupTimeoutMs = 600_000;
 // Caller values that become lines of an approval card. A line break or a direction override inside
 // one could imitate another line, such as the machine that holds the files.
 const inlineCardText = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu, ' ').trim();
+const routeLabel = (copy: CardCopy, label?: string) => label ? accessLabel(copy, label) : copy.projectAccess;
 const escapeCardArg = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ch => '\\u' + ch.codePointAt(0)!.toString(16).padStart(4, '0'));
 export const deliveryContract = defineRpcContract({formReceipt: {input: z.object({threadId:z.string().min(1).max(100),interactionId:z.string().min(1).max(100),visible:z.boolean(),phase:z.enum(['submit-started','submit-failed']).optional(),formRequestId:z.string().uuid().optional()}).strict(),output:z.union([z.object({recorded:z.literal(true)}).strict(),z.object({recorded:z.literal(false),status:z.literal('closed')}).strict()])}});
 export default function plugin(bb: BbPluginApi) {
@@ -299,11 +301,15 @@ export default function plugin(bb: BbPluginApi) {
             bb.sdk.threads.get({threadId: ctx.threadId, signal: ctx.signal}),
             bb.sdk.hosts.get({hostId: route.hostId, signal: ctx.signal}),
         ]);
-        return {
-            projectName: project.status === 'fulfilled' && project.value.id === ctx.projectId ? inlineCardText(project.value.name) || 'Название проекта недоступно' : 'Название проекта недоступно',
-            threadName: thread.status === 'fulfilled' && thread.value.id === ctx.threadId && thread.value.projectId === ctx.projectId ? inlineCardText(thread.value.title || '') || 'Сессия без названия' : 'Название сессии недоступно',
-            hostLabel: machine.status === 'fulfilled' && machine.value.id === route.hostId ? inlineCardText(machine.value.name) || inlineCardText(route.hostLabel ?? '') || 'Название машины недоступно' : inlineCardText(route.hostLabel ?? '') || 'Название машины недоступно',
-        };
+        const projectName = project.status === 'fulfilled' && project.value.id === ctx.projectId ? inlineCardText(project.value.name) : '';
+        const sameThread = thread.status === 'fulfilled' && thread.value.id === ctx.threadId && thread.value.projectId === ctx.projectId;
+        const threadName = sameThread ? inlineCardText(thread.value.title || '') : '';
+        const hostLabel = (machine.status === 'fulfilled' && machine.value.id === route.hostId ? inlineCardText(machine.value.name) : '') || inlineCardText(route.hostLabel ?? '');
+        return (copy: CardCopy) => ({
+            projectName: projectName || copy.noProjectName,
+            threadName: threadName || (sameThread ? copy.noThreadTitle : copy.noThreadName),
+            hostLabel: hostLabel || copy.noHostName,
+        });
     }
     async function store(title: string, username: string, profile: string, ctx: OperationContext, plan?:Plan) {
         const configured = await accessFor(ctx.projectId, profile);
@@ -314,7 +320,7 @@ export default function plugin(bb: BbPluginApi) {
         await requireCredentialHost(route,ctx);
         const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
         await progress('awaiting-approval');
-        const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: intakeTimeoutMs, title: (plan?'Сохранить запись: ':'Сохранить пароль: ') + title, payload: { mode: 'store', title, ...(plan ? structuredClone(plan) : {username}), profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', purpose: plan?'Создать запись и проверить все поля':'Создать запись и проверить сохранённый пароль', secrets: plan?[]:[{field: 'password', item: title}] }, describeSubmission: () => ({ title: 'Credential submitted (value omitted)' }) }, { signal: ctx.signal }, progress);
+        const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: intakeTimeoutMs, title: cardHeading(copy => plan ? copy.storeRecordHeading : copy.storePasswordHeading, title), payload: cardPayload({mode: 'store', ...(plan ? structuredClone(plan) : {username}), profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: route.vaultId}, copy => ({title, label: routeLabel(copy, route.label), ...display(copy), vaultLabel: route.vaultLabel ?? copy.noVaultName, purpose: plan ? copy.storeRecord : copy.storePassword, secrets: plan ? [] : [{field: 'password', item: title}]})), describeSubmission: () => ({ title: 'Credential submitted (value omitted)' }) }, { signal: ctx.signal }, progress);
         if (result.outcome !== 'submitted')
             return cancelledOutcome(result);
         await progress('awaiting-approval',true);
@@ -365,7 +371,7 @@ export default function plugin(bb: BbPluginApi) {
             const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
             return await journal.run('connect', profile, ctx, async progress => {
                 await progress('awaiting-approval');
-                const decision = await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:setupTimeoutMs,title:'Подключить хранилище: '+project.name,payload:{mode:'approve',title:'Подключить проект '+project.name,profile,projectId:ctx.projectId,threadId:ctx.threadId,label:project.name+' — защищённое хранилище',hostId:credentialHost(route),...display,vaultId:'new-project-vault',vaultLabel:project.name,purpose:'Создать отдельный сейф «'+project.name+'» и сохранить привязку проекта в Oxi Op. Существующий одноимённый сейф используется только при точном совпадении метки этого BB-проекта. Пароли не читаются, автоматический доступ не выдаётся.',secrets:[]},describeSubmission:()=>({title:'Project vault setup approved (no credential values)'})},{signal:ctx.signal}, progress);
+                const decision = await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:setupTimeoutMs,title:cardHeading(copy=>copy.connectHeading,project.name),payload:cardPayload({mode:'approve',profile,projectId:ctx.projectId,threadId:ctx.threadId,hostId:credentialHost(route),vaultId:'new-project-vault'},copy=>({title:copy.connect(project.name),label:copy.connectLabel(project.name),...display(copy),vaultLabel:project.name,purpose:copy.connectPurpose(project.name),secrets:[]})),describeSubmission:()=>({title:'Project vault setup approved (no credential values)'})},{signal:ctx.signal}, progress);
                 if (decision.outcome !== 'submitted' || !z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
                 await progress('running', true);
                 const vault = await host.call('provisionVault',{route,projectId,name:project.name},{hostId:credentialHost(route),signal:ctx.signal});
@@ -400,7 +406,7 @@ export default function plugin(bb: BbPluginApi) {
             const display=await displayContext({...route,hostId:credentialHost(route)},ctx);
             return await journal.run('connect-many',profile,ctx,async progress=>{
                 await progress('awaiting-approval');
-                const decision=await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:setupTimeoutMs,title:'Подключить хранилища проектов',payload:{mode:'approve',title:'Подключить '+pending.length+' проектов',profile,projectId:ctx.projectId,threadId:ctx.threadId,label:pending.map(p=>p.name).join(', '),hostId:credentialHost(route),...display,vaultId:'project-vaults',vaultLabel:'Отдельный сейф каждого проекта',purpose:pending.map(p=>p.name+': '+(p.existingVaultId?'подключить существующий сейф по точному ID':'сейф «'+p.vault+'»'+(pending.filter(x=>x.vault===p.vault).length>1?' (общий)':'')+', создать или восстановить с меткой проекта')).join('\n')+'\nСохранить привязки по умолчанию. Пароли не читаются; автоматический доступ не выдаётся. Уже настроенные проекты пропускаются.',secrets:[]},describeSubmission:()=>({title:'Project vault connections approved (no credential values)'})},{signal:ctx.signal}, progress);
+                const decision=await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:setupTimeoutMs,title:cardHeading(copy=>copy.connectManyHeading),payload:cardPayload({mode:'approve',profile,projectId:ctx.projectId,threadId:ctx.threadId,hostId:credentialHost(route),vaultId:'project-vaults'},copy=>({title:copy.connectMany(pending.length),label:pending.map(p=>p.name).join(', '),...display(copy),vaultLabel:copy.connectManyVault,purpose:[...pending.map(p=>p.existingVaultId?copy.connectExisting(p.name):copy.connectOwn(p.name,p.vault,pending.filter(x=>x.vault===p.vault).length>1)),copy.connectManyRules].join('\n'),secrets:[]})),describeSubmission:()=>({title:'Project vault connections approved (no credential values)'})},{signal:ctx.signal}, progress);
                 if(decision.outcome!=='submitted'||!z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success)return cancelledOutcome(decision);
                 await progress('running',true);
                 // Projects listed with the same vault name in one batch share one vault, created for
@@ -464,14 +470,14 @@ export default function plugin(bb: BbPluginApi) {
             // Approved accounts that cannot be proven would stay half configured.
             await requireBudget('activation', ...projects.map(({projectId}) => ({projectId})));
             const execution = await displayContext({...configured, hostId: executionHostId}, ctx);
-            const machineNames = await Promise.all(Object.entries(sessionHosts).map(async ([hostId, opPath]) => (await displayContext({...configured, hostId}, ctx)).hostLabel + ' (' + opPath + ')'));
+            const machineNames = await Promise.all(Object.entries(sessionHosts).map(async ([hostId, opPath]) => ({name: await displayContext({...configured, hostId}, ctx), opPath})));
             type Project = (typeof projects)[number];
             // Shared by fresh issuance and by resuming tokens an earlier approval already produced.
             // Prove the new accounts from the execution machine, then save tokens and routes in one
             // settings write. Fresh setup and resume refuse to overwrite configured routes; a reissue
             // replaces them, so a failed proof always leaves the previous access untouched.
             const activate = async (project: Project, tokens: Map<string, string>, vault: {vaultId: string; vaultName: string}, setStage: (stage: AutomationStage) => void) => {
-                const targets = project.accounts.map(a => routeSchema.parse({projectId: project.projectId, profile: a.profile, label: project.name + (a.profile === 'routine' ? ' — ключи агентов' : ' — приём ключей'), hostId: executionHostId, vaultId: vault.vaultId, vaultLabel: vault.vaultName, opBinary: sessionHosts[executionHostId], authentication: 'service-account', tokenSetting: 'projectServiceAccounts', requireApproval: a.profile !== 'routine', allowAgentCommands: a.profile === 'routine', sessionHosts, operations: []}));
+                const targets = project.accounts.map(a => routeSchema.parse({projectId: project.projectId, profile: a.profile, label: project.name + (a.profile === 'routine' ? cardCopy.ru.agentKeys : cardCopy.ru.keyIntake), hostId: executionHostId, vaultId: vault.vaultId, vaultLabel: vault.vaultName, opBinary: sessionHosts[executionHostId], authentication: 'service-account', tokenSetting: 'projectServiceAccounts', requireApproval: a.profile !== 'routine', allowAgentCommands: a.profile === 'routine', sessionHosts, operations: []}));
                 const [reader, intake] = targets;
                 // First setup keeps tokens right away (inert without routes) so a fixed later step can
                 // resume without another approval; a reissue must not touch working tokens yet.
@@ -538,13 +544,14 @@ export default function plugin(bb: BbPluginApi) {
                 if (!fresh.length) return resumed;
             }
             if (resumeOnly) return JSON.stringify({projects: [...resumedRows, ...fresh.map(p => ({projectId: p.projectId, state: 'not-issued' as const}))]});
-            const title = fresh.length === 1 ? fresh[0].name : fresh.length + ' проектов';
+            const only = fresh.length === 1 ? fresh[0].name : undefined;
+            const title = (copy: CardCopy) => only ?? copy.projects(fresh.length);
             return await journal.run('automate', profile, ctx, async progress => {
                 const route = await credentialTarget(configured, ctx);
                 await requireCredentialHost(route, ctx);
                 const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
                 await progress('awaiting-approval');
-                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: (reissue ? 'Перевыпуск доступа агентов: ' : 'Автоматический доступ агентов: ') + title, payload: {mode: 'approve', title: (reissue ? 'Перевыпустить доступ агентов: ' : 'Выпустить автоматический доступ агентов: ') + title, profile, projectId: ctx.projectId, threadId: ctx.threadId, label: fresh.map(x => x.name).join(', '), hostId: credentialHost(route), ...display, vaultId: 'automation-vaults', vaultLabel: 'Отдельный сейф «<Проект> — Automation» у каждого проекта', purpose: [(reissue ? 'Перевыпустить для каждого проекта два доступа к сейфу ключей агентов, ' : 'Для каждого проекта: сейф только для ключей агентов и два доступа к нему, ') + (expiresIn ? 'срок ' + expiresIn + '.' : 'без срока действия.'), 'Чтение (read_items) — агенты используют ключи без подтверждений на машинах: ' + machineNames.join(', ') + '.', 'Чтение и запись (read_items, write_items) — приём новых ключей через закрытую форму.', 'Без других сейфов, share_items и создания сейфов. Критические пароли в основном сейфе проекта по-прежнему требуют вашего подтверждения.', 'Токены — только в зашифрованных настройках Oxi Op и резервной записи в основном сейфе проекта.', 'Права проверяются с ' + execution.hostLabel + ' до включения.', ...(reissue ? ['Прежние доступы работают до замены и после неё остаются в 1Password: удалите их там вручную.'] : [])].join('\n'), secrets: []}, describeSubmission: () => ({title: 'Automatic agent access approved (no credential values)'})}, {signal: ctx.signal}, progress);
+                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: cardHeading(copy => (reissue ? copy.reissueHeading : copy.automateHeading) + (only === undefined ? ': ' + title(copy) : ''), only), payload: cardPayload({mode: 'approve', profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: 'automation-vaults'}, copy => ({title: (reissue ? copy.reissue : copy.automate) + title(copy), label: fresh.map(x => x.name).join(', '), ...display(copy), vaultLabel: copy.automateVault, purpose: copy.automatePurpose({reissue, term: expiresIn, machines: machineNames.map(x => x.name(copy).hostLabel + ' (' + x.opPath + ')').join(', '), checkedFrom: execution(copy).hostLabel}), secrets: []})), describeSubmission: () => ({title: 'Automatic agent access approved (no credential values)'})}, {signal: ctx.signal}, progress);
                 if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
                 await progress('awaiting-approval', true);
                 const approvedAt = new Date().toISOString();
@@ -566,7 +573,7 @@ export default function plugin(bb: BbPluginApi) {
                     } catch (error) {rows.push({projectId: project.projectId, state: 'needs-review', stage, reason: failureReason(error)});}
                 }
                 return JSON.stringify({projects: [...resumedRows, ...rows]});
-            }, 'Автоматический доступ агентов: ' + title);
+            }, 'Автоматический доступ агентов: ' + title(cardCopy.ru));
         } finally {connecting = false;}
     }
     // One owner approval returns a metadata-only map of service vaults: which routes use each vault,
@@ -589,7 +596,7 @@ export default function plugin(bb: BbPluginApi) {
             await requireCredentialHost(route, ctx);
             const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: 'Обзор сейфов 1Password', payload: {mode: 'approve', title: 'Обзор служебных сейфов', purpose: 'Составить карту сейфов: какие маршруты их используют, названия и даты записей, пустые сейфы и повторы. Значения не читаются. Записи читаются только в служебных сейфах (из маршрутов, служебного реестра и с меткой Oxi Op); остальные сейфы — только название.', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Обзор сейфов', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Служебный сейф', secrets: registryTitle ? [{item: registryTitle, field: 'Служебная заметка'}] : []}, describeSubmission: () => ({title: 'Vault overview approved (no credential values)'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: cardHeading(copy => copy.overviewHeading), payload: cardPayload({mode: 'approve', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: route.vaultId}, copy => ({title: copy.overview, purpose: copy.overviewPurpose, label: copy.overviewLabel, ...display(copy), vaultLabel: route.vaultLabel ?? copy.serviceVault, secrets: registryTitle ? [{item: registryTitle, field: copy.serviceNote}] : []})), describeSubmission: () => ({title: 'Vault overview approved (no credential values)'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
             await requireCredentialHost(route, ctx);
@@ -630,19 +637,22 @@ export default function plugin(bb: BbPluginApi) {
         if (configured.authentication !== 'desktop' || !configured.requireApproval) throw new Error('Clean-up requires approved owner desktop access');
         const routes = configuredRoutes((await settings.get()).routes);
         for (const step of steps) if (step.kind === 'delete-vault' && routes.some(r => r.vaultId === step.vaultId)) throw new CodedError('vault-in-use', 'A route still uses this vault; move its routes first');
-        const label = (vaultId: string) => '«' + (routes.find(r => r.vaultId === vaultId)?.vaultLabel ?? vaultId) + '»';
+        const vaultName = (vaultId: string) => routes.find(r => r.vaultId === vaultId)?.vaultLabel ?? vaultId;
         const quoteNote = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map(line => '  | ' + line).join('\n');
-        const describe = (step: z.infer<typeof tidyStepSchema>) => step.kind === 'same' ? 'Сравнить ' + label(step.a.vaultId) + ' / ' + step.a.item + ' и ' + label(step.b.vaultId) + ' / ' + step.b.item + ' по значению (без показа); при различии — остановиться'
-            : step.kind === 'move' ? 'Перенести ' + step.item + ' из ' + label(step.vaultId) + ' в ' + label(step.toVaultId)
-            : step.kind === 'archive' ? 'Убрать в архив ' + step.item + ' в ' + label(step.vaultId) + ' (можно восстановить)'
-            : step.kind === 'note' ? 'Записать служебную заметку «' + step.item + '» в ' + label(step.vaultId) + ' (прежняя уходит в архив):\n' + quoteNote(step.text)
-            : 'Удалить пустой сейф ' + label(step.vaultId) + ' (только если пуст, включая архив)';
+        const describe = (copy: CardCopy, step: z.infer<typeof tidyStepSchema>) => {
+            const label = (vaultId: string) => copy.quoted(vaultName(vaultId));
+            return step.kind === 'same' ? copy.stepSame({vault: label(step.a.vaultId), item: step.a.item, otherVault: label(step.b.vaultId), otherItem: step.b.item})
+                : step.kind === 'move' ? copy.stepMove({item: step.item, vault: label(step.vaultId), toVault: label(step.toVaultId)})
+                : step.kind === 'archive' ? copy.stepArchive(step.item, label(step.vaultId))
+                : step.kind === 'note' ? copy.stepNote(step.item, label(step.vaultId), quoteNote(step.text))
+                : copy.stepDeleteVault(label(step.vaultId));
+        };
         return journal.run('tidy', profile, ctx, async progress => {
             const route = await credentialTarget(configured, ctx);
             await requireCredentialHost(route, ctx);
             const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: 'Порядок в сейфах: ' + steps.length + ' шагов', payload: {mode: 'approve', title: 'Навести порядок в сейфах', purpose: steps.map((step, i) => (i + 1) + '. ' + describe(step)).join('\n') + '\nШаги идут по порядку и останавливаются на первой ошибке.', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Порядок в сейфах', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Служебный сейф', secrets: []}, describeSubmission: () => ({title: 'Vault clean-up approved (no credential values)'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: cardHeading(copy => copy.tidyHeading(steps.length)), payload: cardPayload({mode: 'approve', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: route.vaultId}, copy => ({title: copy.tidy, purpose: [...steps.map((step, i) => (i + 1) + '. ' + describe(copy, step)), copy.tidyRules].join('\n'), label: copy.tidyLabel, ...display(copy), vaultLabel: route.vaultLabel ?? copy.serviceVault, secrets: []})), describeSubmission: () => ({title: 'Vault clean-up approved (no credential values)'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
             // Routes may have changed while the card waited; check again right before acting.
@@ -719,14 +729,14 @@ export default function plugin(bb: BbPluginApi) {
             const sourceHostId = session?.hostId ?? credHostId;
             const sourceName = sessionName ?? credentialName;
             const sameHost = sourceHostId === credHostId;
-            const display = {...await displayContext({...route, hostId: credHostId}, ctx), hostLabel: credentialName};
-            const machines = 'Файлы на машине: ' + sourceName + '\nАвторизация 1Password: ' + credentialName + '\n';
-            const list = vaults.map(([id, label]) => 'Сейф «' + label + '»:\n' + entries.filter(e => e.vaultId === id).map(e => '  ' + home(e.file) + (e.kind === 'document' ? ' (файл целиком)' : '')).join('\n')).join('\n');
-            const purpose = machines + (mode === 'import'
-                ? 'Перенести ' + entries.length + ' файлов в 1Password. Каждое значение после записи сверяется; файлы на диске не меняются.\n' + list
-                : 'Только для уже перенесённых и совпадающих значений: заменить их в файлах ссылками op:// и ' + (archiveDir ? 'переместить файлы-ключи в папку ' + home(archiveDir) + ' (с прежними путями, доступ только владельцу). ' : 'не трогать файлы-ключи: папка для них не указана. ') + 'Ничего не удаляется; файл не трогается, если что-то не совпало.\n' + list);
+            const display = await displayContext({...route, hostId: credHostId}, ctx);
+            const purpose = (copy: CardCopy) => [
+                copy.filesOn(sourceName), copy.authorizedOn(credentialName),
+                mode === 'import' ? copy.importRules(entries.length) : copy.referenceRules(archiveDir && home(archiveDir)),
+                ...vaults.flatMap(([id, label]) => [copy.vaultFiles(label), ...entries.filter(e => e.vaultId === id).map(e => '  ' + home(e.file) + (e.kind === 'document' ? copy.wholeFile : ''))]),
+            ].join('\n');
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: (mode === 'import' ? 'Перенос в 1Password: ' : 'Очистка после переноса: ') + entries.length + ' файлов', payload: {mode: 'approve', title: mode === 'import' ? 'Перенести ключи в 1Password' : 'Заменить ключи ссылками', purpose, profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: 'Перенос ключей', hostId: credHostId, ...display, vaultId: vaults[0][0], vaultLabel: vaults.map(v => v[1]).join(', '), secrets: []}, describeSubmission: () => ({title: 'Secret migration approved (no values)'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: setupTimeoutMs, title: cardHeading(copy => mode === 'import' ? copy.importHeading(entries.length) : copy.referenceHeading(entries.length)), payload: cardPayload({mode: 'approve', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credHostId, vaultId: vaults[0][0]}, copy => ({title: mode === 'import' ? copy.importKeys : copy.referenceKeys, purpose: purpose(copy), label: copy.migrateLabel, ...display(copy), hostLabel: credentialName, vaultLabel: vaults.map(v => v[1]).join(', '), secrets: []})), describeSubmission: () => ({title: 'Secret migration approved (no values)'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             await progress('awaiting-approval', true);
             if (session) await requireHost(session.hostId, 'execution', ctx);
@@ -799,7 +809,7 @@ export default function plugin(bb: BbPluginApi) {
                 throw new Error('Operation is not configured');
             const configured = matches[0];
             const authorization = route.credentialHostId ? await displayContext({...route, hostId: route.credentialHostId}, ctx) : undefined;
-            const purpose = (configured.purpose ?? configured.name) + (authorization ? '\nАвторизация 1Password: ' + authorization.hostLabel + '. Значение передаётся только настроенной команде на указанной машине.' : '');
+            const purpose = (copy: CardCopy) => (configured.purpose ?? configured.name) + (authorization ? '\n' + copy.authorizedOn(authorization(copy).hostLabel) + '. ' + copy.runValueGoes : '');
             return journal.run('run', profile, ctx, async progress => {
             await requireBudget('run', {route, operation});
             await requireCredentialHost(route,ctx);
@@ -807,7 +817,7 @@ export default function plugin(bb: BbPluginApi) {
             if (route.requireApproval) {
                 const display = await displayContext(route, ctx);
                 await progress('awaiting-approval');
-                const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: 'Использовать секрет: ' + (configured.label ?? configured.purpose ?? operation), payload: { mode: 'approve', title: configured.label ?? configured.purpose ?? operation, profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: route.hostId, ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', purpose, secrets: Object.entries(configured.references).map(([variable, reference]) => ({variable, reference, item: configured.referenceLabels?.[variable]?.item ?? 'Название записи не настроено', field: configured.referenceLabels?.[variable]?.field ?? reference.split('/').at(-1) ?? 'Поле не указано'})) }, describeSubmission: () => ({ title: 'Credential use approved' }) }, { signal: ctx.signal }, progress);
+                const result = await requestApproval({ threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: cardHeading(copy => copy.runHeading, configured.label ?? configured.purpose ?? operation), payload: cardPayload({mode: 'approve', profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: route.hostId, vaultId: route.vaultId}, copy => ({title: configured.label ?? configured.purpose ?? operation, label: routeLabel(copy, route.label), ...display(copy), vaultLabel: route.vaultLabel ?? copy.noVaultName, purpose: purpose(copy), secrets: Object.entries(configured.references).map(([variable, reference]) => ({variable, reference, item: configured.referenceLabels?.[variable]?.item ?? copy.noItemName, field: configured.referenceLabels?.[variable]?.field ?? reference.split('/').at(-1) ?? copy.noFieldName}))})), describeSubmission: () => ({ title: 'Credential use approved' }) }, { signal: ctx.signal }, progress);
                 if (result.outcome !== 'submitted' || z.object({ approved: z.literal(true) }).strict().safeParse(result.value).success === false)
                     return cancelledOutcome(result);
             }
@@ -876,16 +886,14 @@ export default function plugin(bb: BbPluginApi) {
             const route = await credentialTarget(configured, ctx);
             // As in migrate, the card takes machine names from the availability checks.
             const credentialName = await requireCredentialHost(route, ctx);
-            const display = {...await displayContext({...route, hostId: credentialHost(route)}, ctx), hostLabel: credentialName};
-            const items = [...new Set(Object.values(keys).map(k => k.item))].join(', ').slice(0, 120);
-            const vaultLabel = inlineCardText(route.vaultLabel ?? '') || 'Название сейфа не настроено';
-            const card = fallbackDesktop ? {
-                title: 'Аварийный доступ: ' + items, heading: 'Аварийный ручной доступ к ключам автоматизации',
-                before: 'Аварийный ручной доступ через 1Password Desktop / Touch ID к сейфу автоматизации «' + vaultLabel + '» (профиль ' + inlineCardText(profile) + ').\n',
-                machine: '\nАвторизация 1Password: ' + credentialName, value: 'Ключи получит', concealed: 'они не вернутся',
-            } : {title: 'Использовать пароль: ' + items, heading: 'Разовая команда с паролем', before: '', machine: '', value: 'Пароль получит', concealed: 'он не вернётся'};
+            const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
+            const items = [...new Set(Object.values(keys).map(k => k.item))].join(', ');
+            const vaultLabel = (copy: CardCopy) => inlineCardText(route.vaultLabel ?? '') || copy.noVaultName;
+            const purpose = (copy: CardCopy) => (fallbackDesktop
+                ? [copy.emergencySource(vaultLabel(copy), inlineCardText(profile)), copy.fullCommand(commandLine), copy.runsOn(sessionName), copy.authorizedOn(credentialName), copy.emergencyValue]
+                : [copy.fullCommand(commandLine), copy.runsOn(sessionName), copy.commandValue]).join('\n');
             await progress('awaiting-approval');
-            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: card.title, payload: {mode: 'approve', title: card.heading, profile: inlineCardText(profile), projectId: ctx.projectId, threadId: ctx.threadId, label: inlineCardText(route.label ?? '') || 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel, purpose: card.before + 'Команда целиком: ' + commandLine + '\nВыполнится на: ' + sessionName + card.machine + '\n' + card.value + ' только эта команда; в ответ агенту ' + card.concealed + '.', secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))}, describeSubmission: () => ({title: 'Critical command approved'})}, {signal: ctx.signal}, progress);
+            const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: cardHeading(copy => fallbackDesktop ? copy.emergencyHeading : copy.commandHeading, items), payload: cardPayload({mode: 'approve', profile: inlineCardText(profile), projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: route.vaultId}, copy => ({title: fallbackDesktop ? copy.emergency : copy.command, label: routeLabel(copy, inlineCardText(route.label ?? '')), ...display(copy), hostLabel: credentialName, vaultLabel: vaultLabel(copy), purpose: purpose(copy), secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))})), describeSubmission: () => ({title: 'Critical command approved'})}, {signal: ctx.signal}, progress);
             if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             // A caller that is gone, for example a CLI ended by an outer time limit, may have started
             // its work another way: from here on nothing may begin, whatever the owner answered.
@@ -941,11 +949,11 @@ export default function plugin(bb: BbPluginApi) {
             if (!result) {
                 // An agent can write the option, but only the owner can open the reserve: one card, one start.
                 const hostLabel = await requireHost(route.hostId, 'execution', ctx);
-                const display = {...await displayContext(route, ctx), hostLabel};
+                const display = await displayContext(route, ctx);
                 const items = new Set(Object.values(keys).map(key => key.item));
                 const left = (await budgetReport(ctx.projectId)).budget24h.totalAvailableForEmergency;
                 await progress('awaiting-approval');
-                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: 'Аварийный резерв 1Password: ' + [...items].join(', ').slice(0, 120), payload: {mode: 'approve', title: 'Расход аварийного резерва обращений к 1Password', profile: inlineCardText(profile), projectId: ctx.projectId, threadId: ctx.threadId, label: inlineCardText(route.label ?? '') || 'Доступ проекта', hostId: route.hostId, ...display, vaultId: route.vaultId, vaultLabel: inlineCardText(route.vaultLabel ?? '') || 'Название сейфа не настроено', purpose: 'Обычные суточные обращения всех проектов к 1Password исчерпаны. Команде нужно обращений из аварийного резерва: до ' + items.size + (left === null ? '' : ', осталось ' + left) + '.\nКоманда целиком: ' + reserveCommand + '\nВыполнится на: ' + hostLabel + '\nРазрешение действует на один запуск. Ключи получит только эта команда; в ответ агенту они не вернутся.', secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))}, describeSubmission: () => ({title: 'Emergency reserve approved for one command'})}, {signal: ctx.signal}, progress);
+                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: approvalTimeoutMs, title: cardHeading(copy => copy.reserveHeading, [...items].join(', ')), payload: cardPayload({mode: 'approve', profile: inlineCardText(profile), projectId: ctx.projectId, threadId: ctx.threadId, hostId: route.hostId, vaultId: route.vaultId}, copy => ({title: copy.reserve, label: routeLabel(copy, inlineCardText(route.label ?? '')), ...display(copy), hostLabel, vaultLabel: inlineCardText(route.vaultLabel ?? '') || copy.noVaultName, purpose: [copy.reserveNeed(items.size, left), copy.fullCommand(reserveCommand!), copy.runsOn(hostLabel), copy.reserveOnce + ' ' + copy.emergencyValue].join('\n'), secrets: Object.entries(keys).map(([variable, key]) => ({variable, item: key.item, field: key.field}))})), describeSubmission: () => ({title: 'Emergency reserve approved for one command'})}, {signal: ctx.signal}, progress);
                 if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
                 if (ctx.signal?.aborted) return cancelledOutcome({outcome: 'cancelled', reason: 'request-aborted'});
                 await progress('awaiting-approval', true);
@@ -966,10 +974,7 @@ export default function plugin(bb: BbPluginApi) {
         const route = await target(configuredAccess.route, ctx);
         const access = {...configuredAccess, route};
         if (kind === 'inventory' && route.authentication !== 'desktop') throw new Error('Registry inventory requires owner desktop access');
-        const title = kind === 'inventory' ? 'Сверка служебных сейфов' : kind === 'verify' ? 'Проверка записи и чтения в сейфе' : 'Проверка доступа к сейфу';
-        const purpose = kind === 'inventory'
-            ? 'Прочитать только служебный реестр и сопоставить названия и ID указанных в нём сейфов. Содержимое проектных и личных записей не читается; права не меняются.'
-            : kind === 'verify' ? 'Создать одну случайную тестовую запись, независимо сравнить её поля и удалить только эту запись.' : 'Проверить доступ к настроенному сейфу без чтения его записей.';
+        const purpose = {inventory: 'inventoryPurpose', check: 'checkPurpose', verify: 'verifyPurpose'} as const;
         return journal.run(kind, profile, ctx, async progress => {
             await requireBudget(kind, {route});
             await requireCredentialHost(route,ctx);
@@ -977,7 +982,7 @@ export default function plugin(bb: BbPluginApi) {
             if (approval) {
                 const display = await displayContext({...route, hostId: credentialHost(route)}, ctx);
                 await progress('awaiting-approval');
-                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: kind === 'check' ? approvalTimeoutMs : setupTimeoutMs, title: 'Настройка 1Password: ' + title.toLowerCase(), payload: {mode: 'approve', title, purpose, profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, label: route.label ?? 'Доступ проекта', hostId: credentialHost(route), ...display, vaultId: route.vaultId, vaultLabel: route.vaultLabel ?? 'Название сейфа не настроено', secrets: registryTitle ? [{item: registryTitle, field: 'Служебная заметка'}] : []}, describeSubmission: () => ({title: 'Vault operation approved (no credential values)'})}, {signal: ctx.signal}, progress);
+                const decision = await requestApproval({threadId: ctx.threadId, rendererId: 'credential', timeoutMs: kind === 'check' ? approvalTimeoutMs : setupTimeoutMs, title: cardHeading(copy => copy.setupHeading + copy[kind].toLowerCase()), payload: cardPayload({mode: 'approve', profile: route.profile, projectId: ctx.projectId, threadId: ctx.threadId, hostId: credentialHost(route), vaultId: route.vaultId}, copy => ({title: copy[kind], purpose: copy[purpose[kind]], label: routeLabel(copy, route.label), ...display(copy), vaultLabel: route.vaultLabel ?? copy.noVaultName, secrets: registryTitle ? [{item: registryTitle, field: copy.serviceNote}] : []})), describeSubmission: () => ({title: 'Vault operation approved (no credential values)'})}, {signal: ctx.signal}, progress);
                 if (decision.outcome !== 'submitted' || !z.object({approved: z.literal(true)}).strict().safeParse(decision.value).success) return cancelledOutcome(decision);
             }
             if(approval)await progress('awaiting-approval',true);
@@ -989,7 +994,7 @@ export default function plugin(bb: BbPluginApi) {
             const verification = {...result, at: new Date().toISOString()};
             await bb.storage.kv.set('verification:' + ctx.projectId + ':' + profile, verification);
             return JSON.stringify(verification);
-        }, title);
+        }, cardCopy.ru[kind]);
     }
     bb.agents.registerTool({name: 'oxi_op_inventory', description: 'Ask the owner to approve reading the configured service registry before desktop CLI authorization. Returns only vault metadata. Completion resumes this session through the native BB tool lifecycle.', parameters: z.object({profile: profileParameter, title: z.string().min(1).max(160)}).strict(), execute: ({profile, title}, ctx) => toolOutcome(() => inspectVault('inventory', profile, title, ctx))});
     async function inspectHost(hostId: string, fallbackName: string, signal?: AbortSignal): Promise<{name: string; status: string}> {
@@ -1025,7 +1030,7 @@ export default function plugin(bb: BbPluginApi) {
         for(let index=1;index<=2;index++) {
             const result=await journal.run('approval-test',profile,ctx,async progress=>{
                 await progress('awaiting-approval');
-                const decision=await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,title:'Проверка подтверждения '+index+' из 2 — без секретов',payload:{mode:'approve',title:'Проверка подтверждения '+index+' из 2',projectId:ctx.projectId,threadId:ctx.threadId,profile,label:'Диагностика подтверждения',hostId:route.hostId,...display,vaultId:route.vaultId,vaultLabel:'Не используется',purpose:'Только проверка доставки и отправки карточки. 1Password не вызывается, команды не выполняются, секреты не читаются. После первого подтверждения появится вторая карточка.',secrets:[]},describeSubmission:()=>({title:'Diagnostic approval submitted; no credentials accessed'})},{signal:ctx.signal},progress);
+                const decision=await requestApproval({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,title:cardHeading(copy=>copy.approvalTestHeading(index)),payload:cardPayload({mode:'approve',projectId:ctx.projectId,threadId:ctx.threadId,profile,hostId:route.hostId,vaultId:route.vaultId},copy=>({title:copy.approvalTest(index),label:copy.approvalTestLabel,...display(copy),vaultLabel:copy.notUsed,purpose:copy.approvalTestPurpose,secrets:[]})),describeSubmission:()=>({title:'Diagnostic approval submitted; no credentials accessed'})},{signal:ctx.signal},progress);
                 if(decision.outcome!=='submitted'||!z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success)return cancelledOutcome(decision);
                 await progress('running',true);
                 return JSON.stringify({submitted:true,credentialCalls:0});
@@ -1064,11 +1069,12 @@ export default function plugin(bb: BbPluginApi) {
                     await requireBudget('serviceHealth',{route,budget});
                     await requireCredentialHost(route,context);
                     if (route.requireApproval) {
+                        const display=await displayContext(route,context);
                         const decision=await bb.ui.requestInput({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,
-                            title:'Проверить служебный аккаунт',payload:{mode:'approve',title:'Проверка доступа',projectId:ctx.projectId,threadId:ctx.threadId,
-                            ...await displayContext(route,context),hostId:route.hostId,profile:route.profile,label:route.label??route.profile,
-                            vaultId:route.vaultId,vaultLabel:route.vaultLabel??route.vaultId,secrets:[],
-                            purpose:budget===1?'Проверить доступ к сейфу одним вызовом CLI':'Проверить доступ и лимиты двумя вызовами CLI'},
+                            title:cardHeading(copy=>copy.healthHeading),payload:cardPayload({mode:'approve',projectId:ctx.projectId,threadId:ctx.threadId,
+                            hostId:route.hostId,profile:route.profile,vaultId:route.vaultId},copy=>({title:copy.health,...display(copy),
+                            label:route.label?accessLabel(copy,route.label):route.profile,vaultLabel:route.vaultLabel??route.vaultId,secrets:[],
+                            purpose:budget===1?copy.healthOnce:copy.healthTwice})),
                             describeSubmission:()=>({title:'Service check approved'})},{signal:ctx.signal});
                         if (decision.outcome!=='submitted' || !z.object({approved:z.literal(true)}).strict().safeParse(decision.value).success)
                             return {exitCode:1,stdout:cancelledOutcome(decision)};
@@ -1127,7 +1133,7 @@ export default function plugin(bb: BbPluginApi) {
                 if(!ctx.projectId||!ctx.threadId)throw new Error('Run from a BB thread');
                 const {route}=await accessFor(ctx.projectId,input.options.profile);
                 const display=await displayContext({...route,hostId:credentialHost(route)},{projectId:ctx.projectId,threadId:ctx.threadId,signal:ctx.signal});
-                const decision=await bb.ui.requestInput({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,title:'Проверка отображения формы — без доступа к секретам',payload:{mode:'approve',title:'Проверка отображения формы',purpose:'Только проверка интерфейса BB. 1Password не вызывается, пароли не читаются. Нажимать разрешение не требуется.',profile:route.profile,projectId:ctx.projectId,threadId:ctx.threadId,label:'Диагностика интерфейса',hostId:credentialHost(route),...display,vaultId:route.vaultId,vaultLabel:route.vaultLabel??'Не используется',secrets:[]},describeSubmission:()=>({title:'Display test submitted; no credentials accessed'})},{signal:ctx.signal});
+                const decision=await bb.ui.requestInput({threadId:ctx.threadId,rendererId:'credential',timeoutMs:approvalTimeoutMs,title:cardHeading(copy=>copy.displayTestHeading),payload:cardPayload({mode:'approve',profile:route.profile,projectId:ctx.projectId,threadId:ctx.threadId,hostId:credentialHost(route),vaultId:route.vaultId},copy=>({title:copy.displayTest,purpose:copy.displayTestPurpose,label:copy.displayTestLabel,...display(copy),vaultLabel:route.vaultLabel??copy.notUsed,secrets:[]})),describeSubmission:()=>({title:'Display test submitted; no credentials accessed'})},{signal:ctx.signal});
                 return {exitCode:0,stdout:JSON.stringify({submitted:decision.outcome==='submitted',credentialCalls:0})};
             }}),
             history: cliCommand({summary: 'Recover operation states and safe results for this project and session without contacting op', async run(_, ctx) {if (!ctx.threadId || !ctx.projectId) throw new Error('Run from a BB thread'); return {exitCode: 0, stdout: JSON.stringify(await journal.list({threadId: ctx.threadId, projectId: ctx.projectId}))};}}),
@@ -1140,7 +1146,7 @@ export default function plugin(bb: BbPluginApi) {
             verify: cliCommand({summary: 'Approve creating, comparing and removing one synthetic test item', options: {notify: notifyOption, profile: {type: 'string', description: 'Configured access profile', default: 'default'}}, async run(input, ctx) {if (!ctx.projectId || !ctx.threadId) throw new Error('Run from a BB thread'); const context = {projectId: ctx.projectId, threadId: ctx.threadId, signal: ctx.signal}; return interactiveCli(context, input.options.notify, () => inspectVault('verify', input.options.profile, undefined, context));}}),
             check: cliCommand({summary: 'Approve checking the configured vault without reading records', options: {notify: notifyOption, profile: {type: 'string', description: 'Configured access profile', default: 'default'}}, async run(input, ctx) {if (!ctx.projectId || !ctx.threadId) throw new Error('Run from a BB thread'); const context = {projectId: ctx.projectId, threadId: ctx.threadId, signal: ctx.signal}; return interactiveCli(context, input.options.notify, () => inspectVault('check', input.options.profile, undefined, context));}}),
             status: cliCommand({ summary: 'Check the current project route without reading credentials', options: { profile: { type: 'string', description: 'Configured access profile', default: 'default' } }, async run(input, ctx) { if (!ctx.projectId)
-                    throw new Error('Run in a BB project'); const { route } = await accessFor(ctx.projectId, input.options.profile); return { exitCode: 0, stdout: JSON.stringify({ configured: true, ...(ctx.threadId ? await displayContext(route, {projectId: ctx.projectId, threadId: ctx.threadId, signal: ctx.signal}) : {}), profile: route.profile, hostId: route.hostId, vaultId: route.vaultId, authentication: route.authentication, requireApproval: route.requireApproval, operations: route.operations.map(x => x.name), lastVerification: await bb.storage.kv.get('verification:'+ctx.projectId+':'+input.options.profile) ?? null, ...await cacheReport(ctx.projectId, route), ...await budgetReport(ctx.projectId) }) }; } }),
+                    throw new Error('Run in a BB project'); const { route } = await accessFor(ctx.projectId, input.options.profile); return { exitCode: 0, stdout: JSON.stringify({ configured: true, ...(ctx.threadId ? (await displayContext(route, {projectId: ctx.projectId, threadId: ctx.threadId, signal: ctx.signal}))(cardCopy.ru) : {}), profile: route.profile, hostId: route.hostId, vaultId: route.vaultId, authentication: route.authentication, requireApproval: route.requireApproval, operations: route.operations.map(x => x.name), lastVerification: await bb.storage.kv.get('verification:'+ctx.projectId+':'+input.options.profile) ?? null, ...await cacheReport(ctx.projectId, route), ...await budgetReport(ctx.projectId) }) }; } }),
             store: cliCommand({ summary: 'Open a private credential form', positionals: [{ name: 'title', description: 'Item title', required: true }], options: { notify: notifyOption, username: { type: 'string', description: 'Account name', default: '' }, profile: { type: 'string', description: 'Configured access profile', default: 'default' } }, async run(input, ctx) { if (!ctx.threadId || !ctx.projectId)
                     throw new Error('Run from a BB thread'); const context = {threadId: ctx.threadId, projectId: ctx.projectId, signal: ctx.signal}; return interactiveCli(context, input.options.notify, () => store(input.positionals.title, input.options.username, input.options.profile, context)); } })
         } }));
