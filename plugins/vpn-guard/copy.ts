@@ -1,5 +1,6 @@
 import type {AutomationRefusal} from './automation-contract.js';
-export type Language = 'ru' | 'en';
+import type {UiLanguage} from './ui-language.js';
+export type Language = UiLanguage;
 export const copy = {
   ru: {
     blockHost:'Заблокировать',unblockHost:'Снять блок',hostBlocked:'Ручной блок этой машины',hostNotBlocked:'Ручного блока нет',globalBlocked:'Общий ручной блок',hostBlockHelp:'Блокировка у машины действует только на её защищённые сессии. Другие машины продолжают работать. Подключение VPN не снимает ручной блок.',
