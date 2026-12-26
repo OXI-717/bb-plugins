@@ -172,6 +172,52 @@ describe("unsent commits", () => {
       expect(requests()).toBeGreaterThan(0);
     });
 
+    it("runs a credential helper of the user, but none from the checkout", async () => {
+      const { url, requests } = await listen(false);
+      const { tree } = setup();
+      const [local, global] = ["local", "global"].map((name) => path.join(root, `${name}${serial++}`));
+      const config = path.join(root, `gitconfig${serial++}`);
+      writeFileSync(config, `[credential]\n\thelper = "!touch '${global}'; true"\n`);
+      git(tree, "remote", "set-url", "origin", url);
+      git(tree, "config", "credential.helper", `!touch '${local}'; true`);
+      commit(tree, "one");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+      try {
+        expect(await ask(tree, 20_000, "linux")).toEqual({ processes: 0, commits: null, reason: "remote" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(requests()).toBeGreaterThan(0);
+      expect(existsSync(global)).toBe(true);
+      expect(existsSync(local)).toBe(false);
+    });
+
+    it("runs no program that the checkout configures", async () => {
+      const { url, requests } = await listen(false);
+      const { remote, tree } = setup();
+      const called = path.join(root, `program${serial++}`);
+      const program = path.join(root, `program${serial++}.sh`);
+      writeFileSync(program, `#!/bin/sh\ntouch '${called}'\n`, { mode: 0o755 });
+      const hooks = path.join(root, `hooks${serial++}`);
+      mkdirSync(hooks);
+      for (const hook of ["reference-transaction", "post-index-change"]) cpSync(program, path.join(hooks, hook));
+      commit(tree, "one");
+      // The remote has a commit that this partial clone lacks and could fetch.
+      git(remote, "update-ref", "refs/heads/other", git(remote, "commit-tree", "-m", "other", "main^{tree}"));
+      git(tree, "remote", "add", "lazy", url);
+      for (const [name, value] of Object.entries({
+        "core.repositoryFormatVersion": "1", "extensions.partialClone": "lazy", "remote.lazy.promisor": "true",
+        "core.fsmonitor": program, "core.pager": program, "core.sshCommand": program, "core.askPass": program,
+        "core.alternateRefsCommand": program, "core.hooksPath": hooks, "credential.helper": program,
+        "remote.origin.uploadpack": program, "remote.lazy.uploadpack": program, "gpg.program": program,
+      })) git(tree, "config", name, value);
+      await ask(tree, 20_000, "darwin");
+      expect(requests()).toBe(0);
+      expect(existsSync(called)).toBe(false);
+      await ask(tree, 20_000, "linux");
+      expect(existsSync(called)).toBe(false);
+    });
+
     it("still counts a local remote on macOS", async () => {
       const { remote, tree } = setup();
       commit(tree, "one");

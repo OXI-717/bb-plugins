@@ -1,6 +1,6 @@
 import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
 import { readInventory } from "./inventory.js";
-import { findHolds, holdReasons, type Candidate } from "./live-work.js";
+import { findHolds, holdReasons, type Candidate, type Hold } from "./live-work.js";
 import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -98,6 +98,8 @@ export async function collect(
   childRootId?: string,
   absences?: MissingWorkspaces,
   places?: Places,
+  /** Found earlier in this operation: a held thread is no candidate again. */
+  holds?: ReadonlyMap<string, Hold>,
 ): Promise<Snapshot[]> {
   // Archived intermediaries still carry cascade edges to live descendants.
   const { rows, changed } = await readInventory(bb, {}, signal);
@@ -123,6 +125,7 @@ export async function collect(
     workspace: "unknown",
     archived: t.archivedAt !== null,
     ...(t.archivedAt === null ? automationState(t.id, automations) : {}),
+    hold: holds?.get(t.id),
     busy: changed.has(t.id) || t.queuedWork !== "none" || t.hasPendingInteraction ||
       Object.values(t.activity).some((count) => count > 0),
   }));
@@ -248,8 +251,8 @@ async function planChecked<P extends { actions: Action[] }>(
     }
   }
 }
-const describeHolds = (snapshots: readonly Snapshot[]) =>
-  snapshots.flatMap((t) => t.hold ? [`${t.id}: ${holdReasons(t.hold).join(", ")}`] : []);
+const describeHolds = (snapshots: readonly Snapshot[], ids: readonly string[]) =>
+  snapshots.flatMap((t) => t.hold && ids.includes(t.id) ? [`${t.id}: ${holdReasons(t.hold).join(", ")}`] : []);
 interface OperationOptions {
   dryRun?: boolean;
   targetId?: string;
@@ -289,6 +292,7 @@ async function operate(
   const plan = await planChecked(bb, snapshots, places, () => build(snapshots), options.signal);
   const titleOf = (t?: Snapshot) => t?.title ?? t?.titleFallback ?? "untitled";
   const held = snapshots.filter((t) => t.hold);
+  const holds = new Map(held.map((t) => [t.id, t.hold!]));
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
   const automationsUnavailable = snapshots.find(t => t.automationsUnavailable)?.automationsUnavailable;
@@ -327,7 +331,7 @@ async function operate(
   if (dryRun || (!plan.actions.length && !plan.detachIds.length)) return report;
   // Public APIs offer no atomic conditional archive. Re-read before changing
   // anything, and again after detaching, to narrow the unavoidable race.
-  const current = await collect(bb, config, now, options.signal, undefined, absences);
+  const current = await collect(bb, config, now, options.signal, undefined, absences, undefined, holds);
   if (
     JSON.stringify(affectedSnapshots(current, plan)) !==
     JSON.stringify(affectedSnapshots(snapshots, plan))
@@ -347,13 +351,14 @@ async function operate(
     const revalidate = async () => {
       const latest: Places = new Map();
       const rows = await collect(
-        bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences, latest,
+        bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences, latest, holds,
       );
       const { result } = await planChecked(bb, rows, latest, () => {
         const result = planRoot(rows, config, now, action.rootId, options.targetId, plan.pruneAncestorIds, action.scope);
         return { result, actions: typeof result === "string" ? [] : [result] };
       }, options.signal, doomed);
-      const found = describeHolds(rows);
+      // Work of any other thread was known to the plan and does not concern this action.
+      const found = describeHolds(rows, action.archiveIds);
       if (found.length) throw new Error(`Archive plan changed (${found.join("; ")}); retry preview`);
       return result;
     };

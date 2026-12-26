@@ -262,8 +262,8 @@ BB does not count a process that left its agent session (`nohup`, `setsid`, a
 detached job), and it removes a managed worktree soon after the last live thread
 using it was archived. Before a quiet thread is archived, the plugin therefore
 asks the thread's own machine two questions. Any finding protects the thread and
-its ancestors, in sweeps and in `prune`, while quiet branches below still can be
-archived. Only threads that would otherwise be archived are checked, with one
+its ancestors, in sweeps and in `prune`. A sweep can still archive quiet child
+branches below it; `prune` keeps everything below a held ancestor. Only threads that would otherwise be archived are checked, with one
 request per machine, and again right before each archive.
 
 **Is a process of the thread still running?** A process counts if its
@@ -282,7 +282,9 @@ thread and its worktree until the work is sent.
 
 A commit is sent if a fetched remote branch contains it. Otherwise the remote is
 asked once per repository (`git ls-remote`), because a single-branch clone does
-not record its pushes. On macOS a remote on the network is never asked: any
+not record its pushes. That request uses your own Git settings and credential
+helper but none that the repository itself configures; a repository that needs
+its own is reported as not checked. On macOS a remote on the network is never asked: any
 request can start a credential helper that opens a keychain prompt or deletes a
 refused password. There, fetched branches and local remotes have to be enough. Code hosts keep the commits of a
 pull request, so a squash-merged branch does not hold its thread.
@@ -310,6 +312,8 @@ Some reasons never end by themselves:
   `git fetch origin my-branch:refs/remotes/origin/my-branch`. If it was deleted
   after a merge, fetch the pull request:
   `git fetch origin refs/pull/12/head:refs/remotes/origin/pr-12`.
+- The directory of a worktree was deleted by hand, or its machine is switched
+  off for good: archive the thread yourself.
 - The commits are not needed: archive the thread yourself.
 
 `run --dry-run`, `prune --dry-run` and `status` list these threads in `held`
