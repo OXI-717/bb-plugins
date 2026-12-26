@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.32
+
+- Command output conceals a key also in base64 (standard and URL-safe, with or without padding, inside a longer encoded text), hexadecimal and percent-encoded form, and at the cut end of a long output. Values shorter than 6 bytes are concealed only as they are, so that ordinary output stays readable.
+- The documentation says plainly what this gives: protection against accidental printing. The command receives the key and can do anything with it, so keep only narrowly scoped keys in automation vaults.
+- The broker service no longer serves vault deletion and service accounts. `tidy`, `automate` and `connect-many` keep working: for these calls the plugin starts `op` itself on the owner Mac after the same approval, and macOS or 1Password can ask for confirmation again.
+- If you use the broker, update the plugin first, then replace `op_broker.py` on the Mac and restart its service.
+
 ## 0.1.31
 
 - Listing agent keys again (`oxi_op_keys`, `bb oxi-op keys`) costs one `op` call when nothing has changed, instead of one per item plus one. The list of items is always requested from 1Password; field names of items with the same version and date come from the memory of the machine, and only new and changed items are read. The memory never holds values, is separate for each project, profile, machine, vault and service account, and is emptied by `cache-clear`, by writes through the plugin and by settings changes. `cacheTtlSeconds` 0 turns it off.
