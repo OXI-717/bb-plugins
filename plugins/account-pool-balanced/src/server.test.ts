@@ -1333,6 +1333,98 @@ describe("Account Pool plugin", () => {
     expect(configured.stdout).toContain("opendesignUpstreamBaseUrl: https://alt.open-design.example/v1");
   });
 
+  it("connects an OpenDesign account without vela, reads its quota and routes with the runtime key", async () => {
+    const requests: Request[] = [];
+    let polls = 0;
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example",
+      provider: "opendesign",
+      apiKey: "synthetic-opendesign-key",
+      options: {
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          requests.push(request);
+          const url = new URL(request.url);
+          if (url.hostname === "amr-api.open-design.ai") {
+            if (url.pathname === "/api/v1/cli/device-authorizations" && request.method === "POST") {
+              return Response.json({
+                deviceId: "dev-1", userCode: "ABCD-1234", deviceSecret: "synthetic-device-secret",
+                activationUrl: "https://open-design.ai/activate?user_code=ABCD-1234",
+                pollIntervalSeconds: 2, status: "pending", expiresAt: "2030-01-01T00:00:00Z",
+              });
+            }
+            if (url.pathname === "/api/v1/cli/device-authorizations/dev-1/token" && request.method === "POST") {
+              polls++;
+              return polls === 1
+                ? Response.json({ status: "pending" })
+                : Response.json({
+                    status: "approved", controlKey: "synthetic-control-key", controlKeyId: "control-id-1",
+                    runtimeKey: "synthetic-runtime-key", apiUrl: "https://amr-api.open-design.ai",
+                    linkUrl: "https://link.example.test",
+                    user: { id: "user-1", email: "user@example.test", name: "Test User" },
+                  });
+            }
+            if (url.pathname === "/api/v1/workspaces" && request.method === "GET") {
+              expect(request.headers.get("authorization")).toBe("Bearer synthetic-control-key");
+              return Response.json({ items: [{
+                workspaceId: "ws-1", workspaceName: "Personal", workspaceType: "personal",
+                workspaceMemberId: "member-1", role: "owner", memberStatus: "active", lifecycleState: "active", isDefault: true,
+              }] });
+            }
+            if (url.pathname === "/api/v1/workspaces/ws-1/billing/funding-check" && request.method === "GET") {
+              expect(request.headers.get("authorization")).toBe("Bearer synthetic-control-key");
+              return Response.json({ codingPlan: { eligible: true, tier: "go", windows: [
+                { policyId: "five-hour", durationSeconds: 18_000, resetMode: "activity_triggered", usedCredits: "25000",
+                  limitCredits: "100000", remainingCredits: "75000", windowStart: null, resetsAt: null },
+                { policyId: "week", durationSeconds: 604_800, resetMode: "anchored_recurring", usedCredits: "200",
+                  limitCredits: "1000", remainingCredits: "800", resetsAt: "2027-01-02T00:00:00.000Z" },
+              ] } });
+            }
+          }
+          if (url.hostname === "link.example.test") {
+            return new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+          }
+          return Response.json({});
+        },
+      },
+    });
+    const { callRpc, fetchHttp, runCli } = fixture.host.harness.behavior;
+    await callRpc("account.remove", { id: fixture.account.id });
+    const started = codexLoginStartSchema.parse(await callRpc("opendesignLogin.start", null));
+    expect(started).toMatchObject({
+      verificationUri: "https://open-design.ai/activate?user_code=ABCD-1234",
+      userCode: "ABCD-1234", intervalMs: 2_000,
+    });
+    await expect(callRpc("opendesignLogin.poll", { sessionId: started.sessionId }))
+      .resolves.toEqual({ status: "pending" });
+    const completed = codexLoginPollSchema.parse(await callRpc("opendesignLogin.poll", { sessionId: started.sessionId }));
+    expect(completed).toMatchObject({ status: "complete", account: { provider: "opendesign", kind: "oauth", email: "user@example.test" } });
+    const accountId = completed.status === "complete" ? completed.account.id : "";
+    const status = statusReportSchema.parse(JSON.parse((await runCli(["status", "--json"])).stdout));
+    const connected = status.accounts.find(account => account.id === accountId)!;
+    expect(connected.limitWindows.map(window => [window.windowMinutes, window.utilization, window.resetAt])).toEqual([
+      [300, 0.25, null],
+      [10_080, 0.2, Date.parse("2027-01-02T00:00:00.000Z")],
+    ]);
+    expect(connected.observedAt).not.toBeNull();
+    expect(JSON.stringify(connected)).not.toContain("synthetic-control-key");
+    expect(JSON.stringify(connected)).not.toContain("synthetic-runtime-key");
+
+    const body = JSON.stringify({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] });
+    const response = await fetchHttp("POST", "/opendesign/v1/chat/completions", { headers: authHeaders(fixture.key), body });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("[DONE]");
+    const sent = requests.filter(request => request.url.startsWith("https://link.example.test"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toBe("https://link.example.test/v1/chat/completions");
+    expect(sent[0]?.headers.get("authorization")).toBe("Bearer synthetic-runtime-key");
+    expect(sent[0]?.headers.get("x-api-key")).toBe("synthetic-runtime-key");
+    expect(sent[0]?.headers.get("x-vela-workspace-id")).toBe("ws-1");
+    expect(await sent[0]?.text()).toBe(body);
+    const cancelled = await callRpc("opendesignLogin.cancel", { sessionId: started.sessionId });
+    expect(cancelled).toEqual({ cancelled: false });
+  });
+
   it("holds NeuralDeep to the ceilings of the account and the pool", async () => {
     let now = 1_900_000_000_000;
     let used = { session: 10, week: 99 };
@@ -3155,7 +3247,7 @@ describe("Account Pool plugin", () => {
     expect(help.stdout).not.toContain("--api-key <key>");
     expect(help.stdout).toContain("management <unlock|execute|lock> --request-stdin (deprecated)");
     expect(help.stdout).toContain("bb pool account add --provider grok --login");
-    expect(help.stdout).toContain("account login-poll --session <id> [--provider codex|grok]");
+    expect(help.stdout).toContain("account login-poll --session <id> [--provider codex|grok|opendesign]");
     expect(help.stdout).toContain("account refresh <id>");
     const list = await fixture.host.harness.behavior.runCli([
       "account",

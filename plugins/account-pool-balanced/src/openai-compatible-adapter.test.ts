@@ -5,7 +5,6 @@ import {
   isChatCompletionsBody,
   opencodeGoUpstreamPathSuffix,
   OPENCODE_GO_MOUNT_PREFIX,
-  OPENDESIGN_MOUNT_PREFIX,
   type OpenAiCompatibleAdapterOptions,
 } from "./openai-compatible-adapter.js";
 import { DEFAULT_ACCOUNT_POOL_CONFIG } from "./contracts.js";
@@ -186,56 +185,6 @@ describe("opencode-go adapter wire routing", () => {
       adapter.upstreamUrl(mountedRequest("chat/completions"), settings, CHAT_BODY).toString(),
     ).toBe("https://opencode.example/zen/go/v1/chat/completions");
     void secret;
-  });
-
-  it("OpenDesign adapter forwards all three text wires and models without a quota collector", () => {
-    const adapter = createOpenAiCompatibleAdapter({
-      provider: "opendesign",
-      upstreamName: "OpenDesign",
-      mountPrefix: OPENDESIGN_MOUNT_PREFIX,
-      upstreamBaseUrl: (settings) => settings.opendesignUpstreamBaseUrl,
-      inboundToken: (headers) => headers.get("x-api-key"),
-      upstreamApiKeyHeader: "x-api-key",
-    });
-    const settings = DEFAULT_ACCOUNT_POOL_CONFIG;
-    expect(adapter.refreshesApiKeyUsage).toBe(false);
-    expect(adapter.guardRequest).toBeUndefined();
-    for (const [suffix, expected] of [
-      ["chat/completions", "chat/completions"],
-      ["responses", "responses"],
-      ["messages", "messages"],
-      ["models", "models"],
-    ] as const) {
-      const request = new Request(
-        `https://hub.example/api/v1/plugins/account-pool/http/opendesign/v1/${suffix}`,
-        { method: "POST" },
-      );
-      expect(adapter.upstreamUrl(request, settings, CHAT_BODY).toString()).toBe(
-        `https://amr-link.open-design.ai/v1/${expected}`,
-      );
-    }
-    const headers = adapter.requestHeaders(
-      new Headers({ authorization: "Bearer pool-token", "x-api-key": "pool-token" }),
-      {
-        id: "11111111-1111-4111-8111-111111111111",
-        provider: "opendesign",
-        kind: "api-key",
-        label: "fixture",
-        email: null,
-        accountUuid: null,
-        subscriptionType: null,
-        rateLimitTier: null,
-        enabled: true,
-        priority: 0,
-        role: "primary",
-        order: 0,
-        createdAt: 0,
-        updatedAt: 0,
-      } as never,
-      secret,
-    );
-    expect(headers.get("authorization")).toBe("Bearer sk-go-subscription");
-    expect(headers.get("x-api-key")).toBe("sk-go-subscription");
   });
 
   it("U18: zai adapter leaves /responses untouched and implements no guard", () => {

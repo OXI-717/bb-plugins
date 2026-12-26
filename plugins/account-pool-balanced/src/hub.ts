@@ -59,6 +59,7 @@ import {
 } from "./codex-adapter.js";
 import { createCursorAdapter } from "./cursor-adapter.js";
 import { createDevinAdapter, invalidateDevinUsage } from "./devin-adapter.js";
+import { createOpenDesignAdapter } from "./opendesign-adapter.js";
 import { quotaFailure, QuotaRequestError } from "./quota-failure.js";
 import { createGrokAdapter } from "./grok-adapter.js";
 import { createKimiAdapter } from "./kimi-adapter.js";
@@ -68,7 +69,6 @@ import {
   opencodeGoUpstreamPathSuffix,
   isOpenCodeGoFreeModelBody,
   OPENCODE_GO_MOUNT_PREFIX,
-  OPENDESIGN_MOUNT_PREFIX,
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
 import {
@@ -3839,19 +3839,7 @@ export function createHub(options: {
         parseUsages: opencodeGoQuotaFromUsages,
       }),
     ],
-    [
-      "opendesign",
-      createOpenAiCompatibleAdapter({
-        provider: "opendesign",
-        upstreamName: "OpenDesign",
-        mountPrefix: OPENDESIGN_MOUNT_PREFIX,
-        upstreamBaseUrl: (settings) => settings.opendesignUpstreamBaseUrl,
-        // OpenDesign offers Chat Completions, Responses and Anthropic Messages on
-        // the same host; clients authenticate Messages with x-api-key.
-        inboundToken: (headers) => headers.get("x-api-key"),
-        upstreamApiKeyHeader: "x-api-key",
-      }),
-    ],
+    ["opendesign", createOpenDesignAdapter()],
     [
       "neuraldeep",
       createOpenAiCompatibleAdapter({

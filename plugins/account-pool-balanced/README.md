@@ -14,7 +14,7 @@ Route BB agent sessions across multiple provider accounts with quota-aware balan
 
 - Requires BB 0.46.1+ and Node/npm. Do not enable BB's bundled `account-pool` alongside this plugin (both register `bb pool` and provider routes).
 - Secrets, account order, and routing rules stay local to your BB server. Provider subscriptions and API keys are billed directly by each provider; this plugin does not increase upstream limits.
-- Grok, OpenDesign and Devin do not expose numeric quota telemetry and are omitted from the aggregate usage summary.
+- Grok, API-key OpenDesign accounts and Devin do not expose numeric quota telemetry and are omitted from the aggregate usage summary. A connected OpenDesign account reports its Coding Plan 5-hour and 7-day windows.
 
 ## Installation and recommended stack
 

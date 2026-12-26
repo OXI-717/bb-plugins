@@ -11,7 +11,7 @@ interface RegisteredCli {
   }>;
 }
 
-function register(grokLogin: Partial<GrokDeviceLogin>, codexLogin: Partial<CodexDeviceLogin>) {
+function register(grokLogin: Partial<GrokDeviceLogin>, codexLogin: Partial<CodexDeviceLogin>, openDesignLogin?: Partial<import("./opendesign-login.js").OpenDesignDeviceLogin>) {
   let registered: RegisteredCli | undefined;
   const bb = {
     cli: {
@@ -31,6 +31,14 @@ function register(grokLogin: Partial<GrokDeviceLogin>, codexLogin: Partial<Codex
     undefined,
     undefined,
     grokLogin as GrokDeviceLogin,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    openDesignLogin as never,
   );
   if (registered === undefined) throw new Error("Pool CLI did not register.");
   return registered;
@@ -97,5 +105,35 @@ describe("Grok pool CLI login", () => {
     );
 
     expect(poll).toHaveBeenCalledWith({ sessionId: "33333333-3333-4333-8333-333333333333" });
+  });
+});
+
+
+describe("OpenDesign pool CLI login", () => {
+  it("starts device sign-in without vela and prints the poll command", async () => {
+    const start = vi.fn(async () => ({
+      sessionId: "opendesign-session",
+      verificationUri: "https://open-design.ai/activate?user_code=SAFE-CODE",
+      userCode: "SAFE-CODE",
+      expiresAt: 2_000,
+      intervalMs: 1_000,
+    }));
+    const cli = register({}, {}, { start });
+    const result = await cli.run(["account", "add", "--provider", "opendesign", "--login"], {});
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("https://open-design.ai/activate?user_code=SAFE-CODE");
+    expect(result.stdout).toContain("SAFE-CODE");
+    expect(result.stdout).toContain("bb pool account login-poll --session opendesign-session --provider opendesign");
+  });
+
+  it("polls OpenDesign and returns only the saved account summary", async () => {
+    const poll = vi.fn(async () => ({ status: "complete" as const, account }));
+    const cli = register({}, {}, { nextPollDelayMs: () => 0, poll, cancel: vi.fn(() => true) });
+    const result = await cli.run(
+      ["account", "login-poll", "--session", "44444444-4444-4444-8444-444444444444", "--provider", "opendesign"],
+      {},
+    );
+    expect(result).toEqual({ exitCode: 0, stdout: "Added Grok fixture (synthetic-account-id).\n" });
+    expect(poll).toHaveBeenCalledWith({ sessionId: "44444444-4444-4444-8444-444444444444" });
   });
 });

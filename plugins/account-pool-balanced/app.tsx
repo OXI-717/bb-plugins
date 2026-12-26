@@ -129,13 +129,14 @@ import {
   ACCOUNT_POOL_NATIVE_CHANGED,
 } from "./src/realtime.js";
 import type { GrokDeviceLoginStart } from "./src/grok-device-login.js";
+import type { OpenDesignDeviceLoginStart } from "./src/opendesign-login.js";
 
 type DialogState =
   | {
       kind: "priority" | "role" | "cap" | "remove";
       accountId: string;
     }
-  | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
+  | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" | "opendesign-login" }
   | { kind: "draft-account"; provider: "claude" | "codex" | "grok" | "agy"; signIn: boolean }
   | { kind: "native-login"; accountId: string }
   | { kind: "api-key"; provider: PoolProvider }
@@ -452,7 +453,7 @@ function hasQuotaValue(slot: Pick<QuotaSlot, "utilization" | "resetAt" | "status
 
 function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   if (account.quotaCollection === "error" || account.status === "error") return "error";
-  if (account.quotaCollection === "no-data" || account.provider === "grok" || account.provider === "opendesign") return "no-data";
+  if (account.quotaCollection === "no-data" || account.provider === "grok" || (account.provider === "opendesign" && account.kind !== "oauth")) return "no-data";
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
@@ -609,7 +610,7 @@ const exitUnavailable = (account: PoolAccount) => account.native === undefined ?
 
 /** Pooler can sign the same account in again. A Google account it holds itself can only be added anew. */
 const canSignInAgain = (account: PoolAccount) =>
-  account.kind === "oauth" && (["claude", "codex", "grok"].includes(account.provider) || account.native !== undefined);
+  account.kind === "oauth" && (["claude", "codex", "grok", "opendesign"].includes(account.provider) || account.native !== undefined);
 
 /** A finished check of the quota: what the page knew before it and why it failed. */
 type QuotaCheck = { accountId: string; observedAt: number | null; error: Said | null };
@@ -847,20 +848,21 @@ function AddAccountMenu({
         {prepare?<DropdownMenuItem onSelect={()=>onChoose('draft')}>
           <span><span className="block">{t.draft}</span><span className="block text-xs text-muted-foreground">{t.draftHelp}</span></span>
         </DropdownMenuItem>:null}
-        {(provider === "claude" || provider === "codex" || provider === "agy" || provider === "grok") ? <DropdownMenuItem
+        {(provider === "claude" || provider === "codex" || provider === "agy" || provider === "grok" || provider === "opendesign") ? <DropdownMenuItem
           className="items-start py-2"
           onSelect={() => onChoose("login")}
         >
           <Icon name="UserRound" className="mt-0.5" />
           <span>
             <span className="block">
-              {t.signIn(provider === "claude" ? "Claude" : provider === "agy" ? "Antigravity" : provider === "grok" ? "Grok" : "Codex")}
+              {t.signIn(provider === "claude" ? "Claude" : provider === "agy" ? "Antigravity" : provider === "grok" ? "Grok" : provider === "opendesign" ? "OpenDesign" : "Codex")}
             </span>
             <span className="block text-xs text-muted-foreground">
               {provider === "claude"
                 ? t.claudeHelp
                 : provider === "agy" ? prepare ? t.googleClientHelp : t.googleHelp
-                : provider === "grok" ? t.grokHelp : t.codexHelp}
+                : provider === "grok" ? t.grokHelp
+                : provider === "opendesign" ? t.openDesignHelp : t.codexHelp}
             </span>
           </span>
         </DropdownMenuItem> : null}
@@ -1227,6 +1229,7 @@ function AccountPoolSettings() {
   const [exitSaves, setExitSaves] = useState(0);
   const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
+  const [openDesignStep, setOpenDesignStep] = useState<OpenDesignDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
   const [reauthorizeAccountId, setReauthorizeAccountId] = useState<string | null>(null);
   // Captured at start: the draft flag disappears once the first sign-in succeeds.
@@ -1325,6 +1328,14 @@ function AccountPoolSettings() {
     return () => window.clearInterval(interval);
   }, [grokStep, loginDone]);
   useEffect(() => {
+    if (openDesignStep === null || loginDone !== null) return;
+    const update = () =>
+      setCountdown(Math.max(0, Math.ceil((openDesignStep.expiresAt - Date.now()) / 1_000)));
+    update();
+    const interval = window.setInterval(update, 1_000);
+    return () => window.clearInterval(interval);
+  }, [openDesignStep, loginDone]);
+  useEffect(() => {
     if (grokStep === null || loginDone !== null) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1350,6 +1361,32 @@ function AccountPoolSettings() {
       if (timer !== null) clearTimeout(timer);
     };
   }, [grokStep, loginDone, refresh, rpc]);
+  useEffect(() => {
+    if (openDesignStep === null || loginDone !== null) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      try {
+        const result = await rpc.call("opendesignLogin.poll", { sessionId: openDesignStep.sessionId });
+        if (cancelled) return;
+        if (result.status === "complete") {
+          setLoginDone(result.account.label);
+          setOpenDesignStep(null);
+          await refresh();
+        } else if (result.status === "error") {
+          setOpenDesignStep(null);
+          setError(failure(result.message));
+        } else timer = setTimeout(poll, openDesignStep.intervalMs);
+      } catch (pollError) {
+        if (!cancelled) setError(failure(pollError));
+      }
+    };
+    timer = setTimeout(poll, openDesignStep.intervalMs);
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [openDesignStep, loginDone, refresh, rpc]);
   // The server lists either signed-in Google accounts or those of the official client, never both.
   const managedAgy = nativeAccounts?.managed !== false;
   const accounts: PoolAccount[] = [
@@ -1513,6 +1550,19 @@ function AccountPoolSettings() {
       setGrokStep(await rpc.call("grokLogin.start", targetAccountId ? {accountId: targetAccountId} : null));
     });
   }
+  async function startOpenDesign(targetAccountId?: string): Promise<void> {
+    if (openDesignStep !== null) void rpc.call("opendesignLogin.cancel", { sessionId: openDesignStep.sessionId }).catch(() => undefined);
+    setBrowserError(null);
+    setBrowserNotice(null);
+    setReauthorizeAccountId(targetAccountId ?? null);
+    setFirstSignIn(false);
+    setOpenDesignStep(null);
+    setLoginDone(null);
+    setDialog({ kind: "opendesign-login" });
+    await run("opendesign-login", async () => {
+      setOpenDesignStep(await rpc.call("opendesignLogin.start", targetAccountId ? { accountId: targetAccountId } : null));
+    });
+  }
   async function chooseAdd(
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
@@ -1524,6 +1574,7 @@ function AccountPoolSettings() {
     if (choice === "login") {
       if (provider === "agy") await startAgy();
       else if (provider === "grok") await startGrok();
+      else if (provider === "opendesign") await startOpenDesign();
       else if (provider === "claude") await startClaude();
       else await startCodex();
       return;
@@ -1651,6 +1702,8 @@ function AccountPoolSettings() {
     if(dialog?.kind==="agy-login"&&agyStep)void rpc.call("agyLogin.cancel",{sessionId:agyStep.sessionId}).catch(()=>undefined);
     if (dialog?.kind === "grok-login" && grokStep !== null)
       void rpc.call("grokLogin.cancel", { sessionId: grokStep.sessionId }).catch(() => undefined);
+    if (dialog?.kind === "opendesign-login" && openDesignStep !== null)
+      void rpc.call("opendesignLogin.cancel", { sessionId: openDesignStep.sessionId }).catch(() => undefined);
     setAgyStep(null);setPastedCode("");
     if (dialog?.kind === "api-key") setApiKey("");
     setDialog(null);
@@ -1658,6 +1711,7 @@ function AccountPoolSettings() {
     setBrowserNotice(null);
     setLoginStep(null);
     setCodexStep(null);
+    setOpenDesignStep(null);
     setLoginDone(null);
     setError(null);
   }
@@ -2028,7 +2082,7 @@ function AccountPoolSettings() {
                             refreshing={pending === `refresh-${account.id}`}
                             quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                             reauthorize={() => account.native ? setDialog({ kind: "native-login", accountId: account.id })
-                              : void (account.provider === "codex" ? startCodex(account.id) : account.provider === "grok" ? startGrok(account.id) : startClaude(account.id))}
+                              : void (account.provider === "codex" ? startCodex(account.id) : account.provider === "grok" ? startGrok(account.id) : account.provider === "opendesign" ? startOpenDesign(account.id) : startClaude(account.id))}
                             act={(action) => void accountAction(account, action)}
                           />
                         ) : null}
@@ -2655,6 +2709,7 @@ function AccountPoolSettings() {
             provider="claude"
             firstSignIn={firstSignIn}
             grokStep={null}
+            openDesignStep={null}
             reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? t.login.thisAccount}
             loginStep={loginStep}
             codexStep={null}
@@ -2690,6 +2745,7 @@ function AccountPoolSettings() {
             reauthorizing={reauthorizeAccountId === null ? null : (() => { const target = status?.accounts.find(account => account.id === reauthorizeAccountId); return (firstSignIn ? target?.email : null) ?? target?.label ?? t.login.thisAccount; })()}
             codexStep={codexStep}
             grokStep={null}
+            openDesignStep={null}
             loginDone={loginDone}
             pending={pending !== null}
             pastedCode=""
@@ -2716,6 +2772,7 @@ function AccountPoolSettings() {
             loginStep={null}
             codexStep={null}
             grokStep={grokStep}
+            openDesignStep={null}
             loginDone={loginDone}
             pending={pending !== null}
             pastedCode=""
@@ -2732,6 +2789,27 @@ function AccountPoolSettings() {
             setPastedCode={() => {}}
             complete={() => {}}
             restart={() => void startGrok(reauthorizeAccountId ?? undefined)}
+          />
+        ) : null}
+        {dialog?.kind === "opendesign-login" ? (
+          <LoginDialog
+            provider="opendesign"
+            firstSignIn={firstSignIn}
+            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? t.login.thisAccount}
+            loginStep={null}
+            codexStep={null}
+            grokStep={null}
+            openDesignStep={openDesignStep}
+            loginDone={loginDone}
+            pending={pending !== null}
+            pastedCode=""
+            countdown={countdown}
+            error={error?.text() ?? null}
+            close={closeDialog}
+            openUrl={url => navigate.openUrl(url)}
+            setPastedCode={() => {}}
+            complete={() => {}}
+            restart={() => void startOpenDesign(reauthorizeAccountId ?? undefined)}
           />
         ) : null}
       </Dialog>
@@ -3036,7 +3114,7 @@ function AccountCard({
         <dt className="text-muted-foreground">{c.kind}</dt>
         <dd>
           {account.kind === "oauth"
-            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : account.provider === "agy" ? "Google" : account.provider === "grok" ? "xAI" : "ChatGPT"}`
+            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : account.provider === "agy" ? "Google" : account.provider === "grok" ? "xAI" : account.provider === "opendesign" ? "OpenDesign" : "ChatGPT"}`
             : a.apiKey}
         </dd>
         <dt className="text-muted-foreground">{c.priority}</dt>
@@ -3100,6 +3178,7 @@ function LoginDialog({
   loginStep,
   codexStep,
   grokStep,
+  openDesignStep,
   loginDone,
   pending,
   pastedCode,
@@ -3119,6 +3198,7 @@ function LoginDialog({
   loginStep: OAuthLoginStart | null;
   codexStep: CodexDeviceLoginStart | null;
   grokStep: GrokDeviceLoginStart | null;
+  openDesignStep: OpenDesignDeviceLoginStart | null;
   loginDone: string | null;
   pending: boolean;
   pastedCode: string;
@@ -3133,14 +3213,16 @@ function LoginDialog({
   restart: () => void;
 }) {
   const t = useCopy().login;
-  const name = provider === "claude" ? "Claude" : provider === "grok" ? "Grok" : "Codex";
+  const name = provider === "claude" ? "Claude" : provider === "grok" ? "Grok" : provider === "opendesign" ? "OpenDesign" : "Codex";
   const url =
     provider === "claude"
       ? loginStep?.authorizeUrl
       : provider === "grok"
         ? grokStep?.verificationUri
-        : codexStep?.verificationUri;
-  const deviceStep = provider === "grok" ? grokStep : codexStep;
+        : provider === "opendesign"
+          ? openDesignStep?.verificationUri
+          : codexStep?.verificationUri;
+  const deviceStep = provider === "grok" ? grokStep : provider === "opendesign" ? openDesignStep : codexStep;
   return (
     <DialogFrame
       title={reauthorizing === null || firstSignIn ? t.title(name) : t.againTitle(name)}
@@ -3197,7 +3279,9 @@ function LoginDialog({
               ? t.claudeSteps
               : provider === "grok"
                 ? t.grokSteps
-                : t.codexSteps}
+                : provider === "opendesign"
+                  ? t.openDesignSteps
+                  : t.codexSteps}
           </p>
           {reauthorizing === null ? null : <p className="text-sm text-muted-foreground">{t.exactly(reauthorizing)}</p>}
           {deviceStep === null ? null : (

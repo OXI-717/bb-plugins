@@ -42,8 +42,10 @@ export function createGrokAdapter(): ProviderAdapter {
       if (secret.kind === "oauth") {
         headers.set("authorization", `Bearer ${secret.accessToken}`);
         headers.set("x-xai-token-auth", "xai-grok-cli");
-      } else {
+      } else if (secret.kind === "api-key") {
         headers.set("authorization", `Bearer ${secret.apiKey}`);
+      } else {
+        throw new Error("Grok requires an OAuth or API-key secret.");
       }
       return headers;
     },

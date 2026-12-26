@@ -372,9 +372,25 @@ changed with the `opendesignUpstreamBaseUrl` pool setting. On a selected
 non-direct host with VPN Guard enforcement, explicitly select OpenDesign in the
 existing VPN-only setting; otherwise Guard denies it, as it does for OpenCode Go.
 
-OpenDesign currently offers no public quota-query API, so the pool does not
-advertise a usage resource for these accounts. Error holds and response rate-limit
-headers still apply reactively. See the [official protocol documentation](https://router.open-design.ai/docs/).
+An OpenDesign account can also be connected directly without the `vela` CLI:
+use **Sign in to OpenDesign** on the provider card or
+`bb pool account add --provider opendesign --login`. The pool starts OpenDesign's
+device authorization, shows its URL and code, and polls until approved. It then
+stores the account's runtime key, control key and selected workspace on the
+server. Model requests use the runtime key on the returned Link address with the
+`x-vela-workspace-id` header. No API key is needed for that account; API-key
+accounts and connected accounts can coexist in one pool.
+
+Connected accounts report Coding Plan quota from
+`/api/v1/workspaces/{workspaceId}/billing/funding-check` (with the control key),
+falling back to `/billing/coding-plan-usage` when the first endpoint is absent.
+The pool maps the 5-hour (`18000` s) and 7-day (`604800` s) windows to its usual
+5-hour and weekly thresholds: remaining credits divided by the window limit,
+with `resetsAt` when the provider reports it. Connected OpenDesign accounts
+appear in the usage summary; API-key accounts have no quota collector and remain
+reactive to error holds and response rate-limit headers. A rejected control key
+marks the account for reconnection through the same sign-in flow. See the
+[official protocol documentation](https://router.open-design.ai/docs/).
 
 ## NeuralDeep through the pool
 

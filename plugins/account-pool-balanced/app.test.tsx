@@ -1420,6 +1420,27 @@ describe("Account Pool settings", () => {
     }));
   });
 
+  it("connects an OpenDesign account from its card with a device code and no vela", async () => {
+    const completed = account({ provider: "opendesign", kind: "oauth", email: "user@example.test", label: "OpenDesign fixture" });
+    const start = vi.fn(() => ({
+      sessionId: "opendesign-session",
+      verificationUri: "https://open-design.ai/activate?user_code=ABCD-1234",
+      userCode: "ABCD-1234",
+      expiresAt: Date.now() + 600_000,
+      intervalMs: 5,
+    }));
+    const poll = vi.fn(() => ({ status: "complete" as const, account: completed }));
+    const slot = render([], { "opendesignLogin.start": start, "opendesignLogin.poll": poll });
+    await slot.findByRole("switch", { name: "Направлять треды OpenDesign" });
+    const addButtons = await slot.findAllByRole("button", { name: "Добавить аккаунт" });
+    fireEvent.pointerDown(addButtons[7]!);
+    fireEvent.click(await slot.findByText("Вход в OpenDesign", { selector: "span.block" }));
+    expect(await slot.findByText("ABCD-1234")).toBeTruthy();
+    expect(start).toHaveBeenCalledWith(null);
+    await waitFor(() => expect(poll).toHaveBeenCalledWith({ sessionId: "opendesign-session" }));
+    expect(await slot.findByText(/Подключён OpenDesign fixture/)).toBeTruthy();
+  });
+
   it("persists provider routing from the section switch", async () => {
     const slot = render([account()], {
       "routing.set": () => ({ provider: "claude", enabled: false }),

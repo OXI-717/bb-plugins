@@ -16,7 +16,6 @@ import { parseRequestBody } from "./request-body.js";
 
 export const ZAI_MOUNT_PREFIX = "zai/";
 export const OPENCODE_GO_MOUNT_PREFIX = "opencode-go/";
-export const OPENDESIGN_MOUNT_PREFIX = "opendesign/";
 
 export const WIRE_PROTOCOL_REFUSAL_CODE = "unsupported_wire_protocol";
 

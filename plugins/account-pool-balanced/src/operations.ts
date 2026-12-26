@@ -27,6 +27,7 @@ import type {
 import type { ClaudeOAuthAccount } from "./oauth-login.js";
 import type { CodexDeviceAccount } from "./codex-device-login.js";
 import type { GrokSubscriptionCredentials } from "./grok-credentials.js";
+import type { OpenDesignConnectionCredentials } from "./opendesign-login.js";
 
 interface PoolHost {
   id: string;
@@ -254,6 +255,42 @@ export class PoolOperations {
     if (account.enabled) await this.onAccountEnabled(account.id);
     const summary = (await this.list()).find((item) => item.id === account.id);
     if (summary === undefined) throw new Error("Grok account could not be read back.");
+    return summary;
+  }
+
+  async addOpenDesignConnection(
+    credentials: OpenDesignConnectionCredentials,
+    targetAccountId?: string,
+  ): Promise<AccountSummary> {
+    const email = credentials.email;
+    const label = (credentials.name?.trim() || email || "OpenDesign").slice(0, 120);
+    const secret: AccountSecret = {
+      kind: "opendesign",
+      runtimeKey: credentials.runtimeKey,
+      controlKey: credentials.controlKey,
+      controlKeyId: credentials.controlKeyId,
+      workspaceId: credentials.workspaceId,
+      workspaceName: credentials.workspaceName,
+      apiUrl: credentials.apiUrl,
+      linkUrl: credentials.linkUrl,
+      userId: credentials.userId,
+    };
+    const account = targetAccountId === undefined
+      ? await this.accounts.add({
+          provider: "opendesign", kind: "oauth", label, email,
+          accountUuid: null, subscriptionType: null, rateLimitTier: null,
+          enabled: true, priority: 100,
+        }, secret)
+      : await this.hub.replaceAccountAuthorization(targetAccountId,
+          () => this.accounts.replaceOpenDesignAuthorization(targetAccountId, email, secret));
+    if (targetAccountId !== undefined) {
+      const quota = this.quotas.get(account.id);
+      this.quotas.put({ ...quota, error: null, heldUntil: null });
+    }
+    this.onAccountsChanged();
+    if (account.enabled) await this.onAccountEnabled(account.id);
+    const summary = (await this.list()).find(item => item.id === account.id);
+    if (summary === undefined) throw new Error("OpenDesign account could not be read back.");
     return summary;
   }
 

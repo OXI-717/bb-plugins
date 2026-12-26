@@ -459,9 +459,26 @@ export const apiKeySecretSchema = z
   })
   .strict();
 
+/** OpenDesign account connection obtained by device authorization. The runtime
+ * key serves model calls on Link; the control key reads workspace plan quota. */
+export const openDesignSecretSchema = z
+  .object({
+    kind: z.literal("opendesign"),
+    runtimeKey: z.string().min(1).max(4096),
+    controlKey: z.string().min(1).max(4096),
+    controlKeyId: z.string().min(1).max(256).nullable(),
+    workspaceId: z.string().min(1).max(256),
+    workspaceName: z.string().min(1).max(256).nullable(),
+    apiUrl: httpUrlSchema,
+    linkUrl: httpUrlSchema,
+    userId: z.string().min(1).max(256).nullable(),
+  })
+  .strict();
+
 export const accountSecretSchema = z.discriminatedUnion("kind", [
   oauthSecretSchema,
   apiKeySecretSchema,
+  openDesignSecretSchema,
 ]);
 
 export type AccountSecret = z.infer<typeof accountSecretSchema>;

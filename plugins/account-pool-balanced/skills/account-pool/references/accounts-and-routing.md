@@ -11,6 +11,8 @@ bb pool account add --provider claude --import
 bb pool account add --provider codex --import
 bb pool account add --provider grok --login
 bb pool account login-poll --session <id> --provider grok
+bb pool account add --provider opendesign --login
+bb pool account login-poll --session <id> --provider opendesign
 printf '%s\n' "$ANTHROPIC_API_KEY" | bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]
 bb pool account list [--json]
 bb pool account remove <id>
@@ -43,6 +45,11 @@ session ID within ten minutes. Grok `--login` requires the official Grok CLI wit
 and `account login-poll --provider grok` waits for the server-side account.
 When a Grok account asks to sign in again, add `--account-id <id>` to the same
 command: only the sign-in is replaced, and the email must match the account.
+OpenDesign `--login` uses OpenDesign's device authorization directly (no `vela`
+binary): it prints the activation URL, code, session ID, and an
+`account login-poll --provider opendesign` command. Polling stores the runtime and
+control keys and reads Coding Plan quota from the account's workspace.
+
 Codex `--login` prints a device verification
 URL, one-time code, session ID, and an `account login-poll` command that waits
 for authorization. The Claude code stays out of process arguments, and either
