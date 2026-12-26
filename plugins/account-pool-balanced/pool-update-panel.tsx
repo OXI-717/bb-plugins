@@ -1,14 +1,14 @@
 import type {ReactNode} from 'react';
 import {version} from './package.json';
+import {useCopy} from './use-copy';
 
 /** BB updates the plugin itself. Sessions keep running, so nothing has to be paused here. */
 export function PoolUpdatePanel() {
-  return <section aria-label="Обновление Pooler" className="space-y-1 rounded-lg border border-border p-4">
-    <h2 className="text-sm font-medium">Обновление Pooler</h2>
-    <p className="text-xs text-muted-foreground">Версия Pooler {version}</p>
-    <p className="text-xs text-muted-foreground">Обновляйте в настройках BB, раздел «Плагины», или командой{' '}
-      <code className="break-words">bb plugin update account-pool-balanced</code>. Сессии останавливать не нужно: начатые
-      ответы дойдут до конца, новые запросы клиенты повторят сами.</p>
+  const t = useCopy().updatePanel;
+  return <section aria-label={t.title} className="space-y-1 rounded-lg border border-border p-4">
+    <h2 className="text-sm font-medium">{t.title}</h2>
+    <p className="text-xs text-muted-foreground">{t.version(version)}</p>
+    <p className="text-xs text-muted-foreground">{t.beforeCommand}<code className="break-words">bb plugin update account-pool-balanced</code>{t.afterCommand}</p>
   </section>;
 }
 
@@ -26,10 +26,11 @@ function PoolDisclosure({title, children}: {title: string; children: ReactNode})
 export function PoolSelectedAccounts({accounts}: {
   accounts: ReadonlyArray<{ provider: string; account: string }>;
 }) {
+  const t = useCopy().updatePanel;
   return (
-    <PoolDisclosure title="Выбранные аккаунты">
-      <section aria-label="Выбранные аккаунты" className="space-y-3 border-t border-border py-3">
-        <p className="text-xs text-subtle-foreground">Pooler показывает последний выбор. У проектов и тредов могут быть свои аккаунты.</p>
+    <PoolDisclosure title={t.selectedAccounts}>
+      <section aria-label={t.selectedAccounts} className="space-y-3 border-t border-border py-3">
+        <p className="text-xs text-subtle-foreground">{t.selectedAccountsHelp}</p>
         <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {accounts.map(({provider, account}) => (
             <div key={provider} className="min-w-0 rounded-md border border-border px-3 py-2">
@@ -44,8 +45,9 @@ export function PoolSelectedAccounts({accounts}: {
 }
 
 export function PoolTechnicalDetails({children}: {children: ReactNode}) {
+  const t = useCopy().updatePanel;
   return (
-    <PoolDisclosure title="Технические детали">
+    <PoolDisclosure title={t.technicalDetails}>
       <p className="break-words pb-3 text-xs text-muted-foreground">{children}</p>
     </PoolDisclosure>
   );

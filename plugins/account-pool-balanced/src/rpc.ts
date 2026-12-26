@@ -1,3 +1,10 @@
+import {
+  adminJournalListInputSchema,
+  adminJournalPageSchema,
+  type AdminJournal,
+  type AdminJournalAction,
+  type CliJournalMutation,
+} from "./admin-journal.js";
 import { modelRulesSchema } from "./model-rules.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
@@ -278,7 +285,109 @@ export const accountPoolRpcContract = defineRpcContract({
     input: bypassInputSchema,
     output: bypassInputSchema,
   },
+  "journal.list": {
+    input: adminJournalListInputSchema,
+    output: adminJournalPageSchema,
+  },
 });
+
+/** Exhaustive classification of every RPC method in `accountPoolRpcContract`. */
+export const RPC_JOURNAL_METHODS: Record<
+  keyof typeof accountPoolRpcContract,
+  "read" | "session" | AdminJournalAction | readonly AdminJournalAction[]
+> = {
+  "codexResets.status": "read", "maintenance.status": "read", "native.probe": "read", "native.accounts": "read",
+  "native.checkStopped": "read", "native.leaseDetail": "read", "native.executorCallers": "read",
+  "native.priorityReserve": "read", "native.priorityThreads": "read", "native.egress": "read",
+  "egress.status": "read", "browser.open": "read", "thread.accountChoices": "read", "thread.account": "read",
+  "account.list": "read", "projects.list": "read", "account.refreshUsage": "read", "vpnPolicy.get": "read",
+  "config.get": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
+  "journal.list": "read",
+  "login.start": "session", "login.reauthorize": "session", "agyLogin.openBrowser": "session",
+  "agyLogin.start": "session", "agyLogin.cancel": "session", "codexLogin.start": "session",
+  "codexLogin.cancel": "session", "grokLogin.start": "session", "grokLogin.cancel": "session",
+  "account.add": "account.add", "account.remove": "account.remove", "account.enable": "account.enable",
+  "account.disable": "account.disable", "account.setModelRules": "account.model-rules",
+  "account.setProjects": "account.projects", "account.setAutopilotAllowed": "account.autopilot",
+  "account.setPolicy": "account.policy", "account.setWeeklyBudget": "account.weekly-budget",
+  "account.setEmail": "account.email", "account.setPriority": "account.priority", "account.setRole": "account.role",
+  "account.setDrainOnce": "account.drain", "account.setCap": "account.cap", "account.reorder": "account.reorder",
+  "routing.set": "routing.set", "config.set": ["config.set", "config.vpn-only", "config.weekly-rule"],
+  "login.complete": "account.add", "agyLogin.complete": "account.add", "codexLogin.poll": "account.add", "grokLogin.poll": "account.add",
+  "token.rotate": "token.rotate", "bypass.set": "bypass.set", "thread.switchAccount": "thread.switch-account",
+  "egress.proxy": "egress.proxy", "egress.registerProxy": "egress.register-proxy", "egress.bind": "egress.bind",
+  "egress.configure": "egress.configure", "egress.retire": "egress.retire",
+  "egress.scopeAccept": "egress.scope-accept", "egress.scopeRevoke": "egress.scope-revoke",
+  "remoteCodex.set": "remote.codex-set", "remoteSubscription.set": "remote.subscription-set", "remoteSubscription.clear": "remote.subscription-clear",
+  "native.setProjects": "native.set-projects", "native.updateAccount": "native.update-account",
+  "native.releaseUncertain": "native.release-uncertain", "native.updateCallers": "native.update-callers",
+  "native.updatePriorityReserve": "native.update-priority-reserve", "native.addAccount": "native.add-account",
+  "native.setEgress": "native.set-egress", "native.prefer": "native.prefer", "native.moveThread": "native.move-thread",
+};
+
+const cliJson = (s: string | undefined): unknown => { if (!s) return undefined; try { return JSON.parse(s); } catch { return undefined; } };
+const cliFlag = (a: readonly string[], n: string): string | undefined => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : undefined; };
+const cliProvider = (v: unknown) => providerSchema.safeParse(v).data ?? null;
+const CLI_MAINT: Record<string, AdminJournalAction> = {
+  acquire: "maintenance.acquire", "acquire-graceful": "maintenance.acquire-graceful", "acquire-upgrade": "maintenance.acquire-upgrade",
+  "seal-upgrade": "maintenance.seal-upgrade", interrupt: "maintenance.interrupt", release: "maintenance.release",
+};
+
+/** Single table mapping mutating `bb pool` CLI commands to journal actions; returns null for read-only commands. */
+const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournalMutation | null> = {
+  account: a => {
+    const [, s, x, y] = a;
+    if (s === "add" && !a.includes("--login")) return { action: "account.add", provider: cliProvider(cliFlag(a, "--provider")), input: { sourceKind: a.includes("--draft") ? "draft" : a.includes("--import") ? "import" : "api-key", label: cliFlag(a, "--label"), priority: Number(cliFlag(a, "--priority") ?? 100) } };
+    if (s === "login-complete") return { action: "account.add", provider: "claude", input: { sourceKind: "oauth" } };
+    if (s === "login-poll") return { action: "account.add", provider: cliProvider(cliFlag(a, "--provider") ?? "codex"), input: { sourceKind: "oauth" } };
+    if (s === "remove" && x) return { action: "account.remove", targetId: x, input: {} };
+    if ((s === "enable" || s === "disable") && x) return { action: `account.${s}`, targetId: x, input: { enabled: s === "enable" } };
+    if (s === "role" && x && y) return { action: "account.role", targetId: x, input: { role: y } };
+    if (s === "priority" && x && y) return { action: "account.priority", targetId: x, input: { priority: Number(y) } };
+    if (s === "projects" && x && y) return { action: "account.projects", targetId: x, input: { projects: y === "off" ? { onlySelected: false, rules: [] } : cliJson(y) } };
+    if (s === "model-rules" && x && y) return { action: "account.model-rules", targetId: x, input: { modelRules: y === "off" ? [] : cliJson(y) } };
+    if (s === "cap" && x && y) return { action: "account.cap", targetId: x, input: { cap: y === "off" ? null : { early: Number(y), late: Number(a[4]) } } };
+    return s === "reorder" && x ? { action: "account.reorder", provider: cliProvider(x), input: { order: a.slice(3) } } : null;
+  },
+  routing: a => (a[1] ? { action: "routing.set", provider: cliProvider(a[1]), input: { routingEnabled: !a.includes("--off") } } : null),
+  config: a => (a[1] === "set" && a[2] ? { action: a[2] === "vpnOnlyProviders" || a[2] === "vpnGuardEnabled" ? "config.vpn-only" : "config.set", input: { [a[2]]: a[3] } } : null),
+  token: a => (a[1] === "rotate" ? { action: "token.rotate", targetId: cliFlag(a, "--machine") ?? null, input: {} } : null),
+  bypass: a => (a[1] ? { action: "bypass.set", targetId: a[1], input: { threadId: a[1], bypassed: !a.includes("--off") } } : null),
+  egress: a => {
+    const [, s, x, y] = a;
+    if (s === "configure" && x) { const p = cliJson(x) as Record<string, unknown> | undefined; return { action: "egress.configure", targetId: p?.id && p?.version ? `${p.id}:${p.version}` : null, input: p ?? {} }; }
+    if (s === "bind" && x && y && a[4]) return { action: "egress.bind", targetId: x, input: { ref: { id: y, version: Number(a[4]) } } };
+    if (s === "unbind" && x) return { action: "egress.bind", targetId: x, input: { ref: null } };
+    if ((s === "retire" || s === "restore") && x && y) return { action: "egress.retire", targetId: `${x}:${y}`, input: { retired: s === "retire" } };
+    if (s === "display-name" && x && y) return { action: "egress.display-name", targetId: `${x}:${y}`, input: { displayName: a[4] } };
+    return s === "timezone" && x && y ? { action: "egress.timezone", targetId: `${x}:${y}`, input: { timezone: a[4] === "auto" ? null : a[4] } } : null;
+  },
+  client: a => {
+    const [, s, x] = a;
+    if (!x) return null;
+    const targetId = `external_${x}`, raw = cliFlag(a, "--change-json"), p = cliJson(raw) as Record<string, unknown> | undefined;
+    if (s === "add") return { action: "client.add", targetId, input: { projectId: cliFlag(a, "--project") ?? null, purpose: cliFlag(a, "--purpose") ?? null, accountScope: cliJson(cliFlag(a, "--account-scope-json")) ?? null } };
+    if (s === "revoke") return { action: "client.revoke", targetId, input: {} };
+    if (raw === undefined) return null;
+    if (s === "codex-quota") return { action: "client.quota-policy", provider: "codex", targetId, input: { quotaException: p?.enabled } };
+    if (s === "scope") return { action: "client.scope-policy", targetId, input: { accountScope: p?.accountScope } };
+    return s === "limits" ? { action: "client.limits-policy", targetId, input: { clientLimits: p?.limits } } : null;
+  },
+  maintenance: a => (a[1] && CLI_MAINT[a[1]] ? { action: CLI_MAINT[a[1]]!, targetId: cliFlag(a, "--owner") ?? null, input: {} } : null),
+  native: a => {
+    const [, s, x, y] = a;
+    if (s === "configure" && x) { const e = cliJson(x) as Record<string, unknown> | undefined; return { action: "native.configure", provider: "agy", targetId: typeof e?.accountId === "string" ? e.accountId : null, input: { executorId: e?.id, hostId: e?.hostId, enabled: e?.enabled, autopilotAllowed: e?.autopilotAllowed } }; }
+    if (s === "remove" && x) return { action: "account.remove", provider: "agy", targetId: x, input: {} };
+    if (s === "prefer" && x) return { action: "native.prefer", provider: "agy", targetId: x, input: { executorId: x } };
+    if (s === "mode" && x) return { action: "native.mode", provider: "agy", input: { managed: x === "managed" } };
+    if (s === "reserve" && x && y) return { action: "native.update-priority-reserve", provider: "agy", targetId: x, input: y === "off" ? { reservedSlots: 0, priorityThreadIds: [] } : (cliJson(y) as Record<string, unknown> | undefined) ?? {} };
+    if (s === "work-gateway" && x) return { action: "native.work-gateway", provider: "agy", input: { workGateway: x === "off" ? null : x } };
+    return s === "attest-stopped" && x ? { action: "native.attest-stopped", provider: "agy", targetId: x, input: { leaseId: x, releaseMode: "attested-stopped" } } : null;
+  },
+};
+
+export const parseCliMutation = (argv: readonly string[]): CliJournalMutation | null =>
+  (argv[0] && Object.hasOwn(CLI_JOURNAL_ROUTES, argv[0]) ? CLI_JOURNAL_ROUTES[argv[0]]!(argv) : null);
 
 export interface NativeOwnerActions {
   leaseDetail(leaseId:string):Promise<NativeLeaseDetail|null>;
@@ -317,6 +426,7 @@ export function createRpcHandlers(
   remote?: { status(): RemoteCodexStatus; save(input: RemoteCodexInput): Promise<null> } | null,
   codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
   subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
+  adminJournal?: Pick<AdminJournal, "list">,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
@@ -448,5 +558,9 @@ export function createRpcHandlers(
     "token.rotate": ({ machine }) => operations.rotateToken(machine),
     "bypass.set": ({ threadId, bypassed }) =>
       operations.setBypass(threadId, bypassed),
+    "journal.list": (input) => {
+      if (!adminJournal) throw Error("Admin journal unavailable.");
+      return adminJournal.list(input);
+    },
   };
 }

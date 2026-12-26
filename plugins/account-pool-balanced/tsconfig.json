@@ -28,6 +28,11 @@
     "kept-data.test.tsx",
     "preview/settings-smoke.tsx",
     "management-ui.test.tsx",
-    "native-owner-ui.test.tsx"
+    "native-owner-ui.test.tsx",
+    "account-journal.tsx",
+    "account-journal.test.tsx",
+    "language-switch.tsx",
+    "language.test.tsx",
+    "page-language.test.tsx"
   ]
 }

@@ -107,7 +107,7 @@ function nativeAccounts(name: string): Google[] {
       return [{ ...account, summary: { ...account.summary!, closedChats: { open: 3, lasting: 1 } } }];
     }
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
-    case "providers": case "first-fail": case "google-card": return [
+    case "providers": case "first-fail": case "google-card": case "english": return [
       googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
@@ -161,6 +161,19 @@ const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeTh
     ...(oldLauncher ? {blocked: "launcher" as const} : {})},
 ]});
 
+/** A change with its former value, one with long names from the command line, and a refusal. */
+function journal(targetId: string | null) {
+  const change = {provider: "claude", targetId, outcome: "ok", reasonCode: null, origin: "bb-client", threadId: null, before: null, after: null};
+  const entries = targetId === null ? [] : [
+    {...change, id: "3", at: now - hour, action: "account.role", before: {role: "primary"}, after: {role: "reserve"}},
+    {...change, id: "2", at: now - 2 * hour, action: "account.projects", origin: "operator-cli", threadId: "thr_example0001",
+      before: {projects: {onlySelected: false, rules: []}},
+      after: {projects: {onlySelected: true, rules: [{projectId: `project-${"name-".repeat(10)}long`, role: "primary"}, {projectId: "example-second", role: "reserve"}]}}},
+    {...change, id: "1", at: now - 3 * hour, action: "native.set-egress", provider: "agy", targetId: null, outcome: "refused", reasonCode: "executor-busy"},
+  ];
+  return {entries, total: entries.length, offset: 0, limit: 30, hasMore: false};
+}
+
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
@@ -172,7 +185,7 @@ export function fixture(name: string) {
     // The pool's own threshold is reached while the provider still has room.
     : name === "team-keys" ? [{...httpAccount(0, false), status: "exhausted", eligible: false, fiveHourUtilization: 0.98,
       teamKeys: {unaffected: 3, withReserve: 1, limited: 1}}]
-    : name === "providers" || name === "first-fail" || name === "google-card" || name === "server" ? [
+    : name === "providers" || name === "first-fail" || name === "google-card" || name === "english" || name === "server" ? [
       { ...httpAccount(0, false), email: "claude@example.com" },
       { ...httpAccount(2, false), email: "codex@example.com", provider: "codex", fiveHourUtilization: null, fiveHourResetAt: null, sevenDayUtilization: null, sevenDayResetAt: null,
         limitWindows: [["primary", 300, 0.21, hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
@@ -210,6 +223,7 @@ export function fixture(name: string) {
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),
     }),
     "projects.list": rpc["projects.list"].output.parse([]),
+    "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({

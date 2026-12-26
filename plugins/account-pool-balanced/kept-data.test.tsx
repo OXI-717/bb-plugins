@@ -129,13 +129,14 @@ describe("the Pooler page", () => {
     ["en", "Updated 1 min ago, the connection is unstable", "Updated 3 min ago, the connection is unstable"]])(
   "says quietly after a minute that the accounts are old, keeps them and takes the line back (%s)", async (language, minute, later) => {
     const { slot, fail, google } = page(language);
+    const account = { name: `${language === "ru" ? "Открыть" : "Open"} native@example.com` };
     await wait(1);
     fail["native.accounts"] = gateway;
     await wait(MINUTE);
     expect(slot.queryByText(minute)).toBeNull();
     await wait(16 * SECOND);
     expect(google().getByText(minute).getAttribute("role")).toBe("status");
-    expect(google().getByRole("button", { name: "Открыть native@example.com" })).toBeTruthy();
+    expect(google().getByRole("button", account)).toBeTruthy();
     expect(slot.queryByRole("alert")).toBeNull();
     await wait(2 * MINUTE);
     expect(google().getByText(later)).toBeTruthy();
@@ -143,7 +144,7 @@ describe("the Pooler page", () => {
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
     await wait(1);
     expect(google().queryByText(/связь прерывается|connection is unstable/)).toBeNull();
-    expect(google().getByRole("button", { name: "Открыть native@example.com" })).toBeTruthy();
+    expect(google().getByRole("button", account)).toBeTruthy();
   });
 
   it("says it once when the whole page is cut off, also with an open card", async () => {

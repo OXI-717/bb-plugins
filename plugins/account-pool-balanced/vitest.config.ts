@@ -19,6 +19,6 @@ class ShardSequencer extends BaseSequencer {
 export default defineConfig({ test: {
   include: ["src/**/*.test.ts", "src/**/*.test.tsx", "*.test.ts", "*.test.tsx"],
   maxWorkers: 2,
-  setupFiles: ["./test-shard-setup.ts"],
+  setupFiles: ["./test-shard-setup.ts", "./russian-browser.ts"],
   sequence: { sequencer: ShardSequencer },
 } });

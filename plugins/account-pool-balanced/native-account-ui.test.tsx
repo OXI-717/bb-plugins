@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleSessions, googleStates } from "./preview/fixtures";
+import { copy } from "./copy";
 import { nativeThreadView } from "./native-account-view";
 import { providerSchema } from "./src/contracts.js";
 import type { NativeAccounts, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
@@ -403,15 +404,28 @@ describe("a check of the quota, the same for every provider", () => {
 
 describe("hints", () => {
   /** Names that are not of this page: BB, a command, a kind of client. */
-  const ELSEWHERE = ["Плагины", "bb pool account list --json", "автопилот"];
+  const ELSEWHERE = ["Плагины", "Plugins", "автопилот", "autopilot"];
+  const unknown = (names: Iterable<string>, page: string) => [...names].filter(name =>
+    !ELSEWHERE.includes(name) && !name.startsWith("bb pool ") && !page.toLowerCase().includes(name.toLowerCase()));
   it("name only buttons and blocks that the page has", () => {
     const sources = readdirSync(".").filter(file => /\.tsx?$/.test(file) && !/\.test\.|config/.test(file))
       .map(file => readFileSync(file, "utf8").replace(/\/\*[^]*?\*\/|^\s*\/\/.*$/gm, ""));
     const names = new Set(sources.flatMap(text => [...text.matchAll(/«([^»$]+)»/g)].map(match => match[1]!)));
     expect(names.size).toBeGreaterThan(10);
     // The same name outside the quotes is the label itself.
-    const page = sources.join("\n").replace(/«[^»]*»/g, "").replace("Особенности {provider}", "Особенности Antigravity").toLowerCase();
-    expect([...names].filter(name => !ELSEWHERE.includes(name) && !page.includes(name.toLowerCase()))).toEqual([]);
+    const page = sources.join("\n").replace(/«[^»]*»/g, "").replace("Особенности ${provider}", "Особенности Antigravity");
+    expect(unknown(names, page)).toEqual([]);
+  });
+
+  it("do the same in English", () => {
+    const texts = (value: unknown): unknown[] => value && typeof value === "object" ? Object.values(value).flatMap(texts) : [value];
+    const { server: _server, ...sections } = copy.en;
+    // The code of a function has quotes of its own, so only plain texts name a button here.
+    const all = texts(sections), plain = all.filter(text => typeof text === "string" && !/[а-я]/i.test(text)) as string[];
+    const names = new Set(plain.flatMap(text => [...text.matchAll(/"([^"]+)"/g)].map(match => match[1]!)));
+    expect(names.size).toBeGreaterThan(5);
+    const page = [...all.map(text => typeof text === "string" ? text.replace(/"[^"]*"/g, "") : String(text)), copy.en.specifics.summary("Antigravity")];
+    expect(unknown(names, page.join("\n"))).toEqual([]);
   });
 
   it("for a failed reading lead to the button in the open card", async () => {
@@ -723,7 +737,7 @@ describe("the page around the accounts", () => {
     expect([found!.href, found!.target, found!.rel, found!.tabIndex]).toEqual(["https://github.com/OXI-717/bb-plugins", "_blank", "noopener noreferrer", 0]);
     expect(found!.closest("details, dialog, [role=dialog], [id^=pool-provider]")).toBeNull();
     const line = document.querySelector(".pool-overview-root")!.firstElementChild!;
-    expect([...line.children].map(item => item.textContent)).toEqual([link.name, "Маршрутизация↓"]);
+    expect([...line.children].map(item => item.textContent)).toEqual([link.name, "Маршрутизация↓", "RUEN"]);
     expect(line.nextElementSibling).toBe(slot.getByRole("region", { name: "Обновление Pooler" }));
     const icons = [...found!.querySelectorAll("[data-icon]")];
     expect(icons.map(icon => [icon.getAttribute("data-icon"), icon.getAttribute("aria-hidden")])).toEqual([["GithubLogo", "true"], ["ArrowUpRight", "true"]]);

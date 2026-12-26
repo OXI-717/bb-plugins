@@ -2,6 +2,8 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Button} from './ui/components/ui/button';
 import {NATIVE_CALLER_ID_PATTERN, NATIVE_MAX_CALLERS, diffCallers, type NativeCallersRefusal, type NativeCallersUpdateInput,
   type NativeCallersUpdateResult, type NativeExecutorCallers} from './src/native-management-wire.js';
+import type {Copy} from './copy';
+import {useCopy} from './use-copy';
 
 type Host = {hostId: string; hostName: string | null};
 type ListName = 'callerIds' | 'catalogCallerIds';
@@ -13,39 +15,35 @@ export interface NativeCallersAccess {
   saved: () => void | Promise<void>;
 }
 
-const LISTS: Array<{name: ListName; title: string; help: string}> = [
-  {name: 'callerIds', title: 'Запуск задач', help: 'Кому пул разрешает запускать сеансы на этой машине. Нужна хотя бы одна запись.'},
-  {name: 'catalogCallerIds', title: 'Каталог моделей', help: 'Кому пул разрешает запрашивать каталог моделей через эту машину. Список может быть пустым.'},
-];
-const REFUSAL: Record<NativeCallersRefusal, string> = {
-  'executor-not-found': 'Машина не найдена в этом аккаунте. Ничего не изменено. Обновите страницу.',
-  'executor-changed': 'Настройки машины изменились в другой сессии. Ничего не сохранено. Загрузите актуальные списки и повторите правку.',
-  'executor-busy': 'На этой машине есть сеансы. Списки можно изменить, когда они завершатся. Ничего не сохранено.',
-  'unchanged': 'Изменений нет: списки совпадают с сохранёнными.',
-  'callers-ambiguous': 'Ничего не сохранено. С такими списками для части запусков подошли бы две машины, и пул не смог бы выбрать между ними. Разведите их по проектам, роли или приоритету и повторите.',
-};
-const leaseText = (leases: NativeExecutorCallers['leases']) =>
-  `активных ${leases.active}, в очереди ${leases.queued}, без подтверждения остановки ${leases.uncertain}`;
+const LIST_NAMES: readonly ListName[] = ['callerIds', 'catalogCallerIds'];
+type EntryError = 'empty' | 'pattern' | 'duplicate' | 'max';
+type SavedDiff = {added: Record<ListName, string[]>; removed: Record<ListName, string[]>};
+type CallersProblem = {code: NativeCallersRefusal; leases?: NativeExecutorCallers['leases']} | {code: 'saveFailed'};
+
+const leaseText = (leases: NativeExecutorCallers['leases'], nc: Copy['nativeCallers']) =>
+  nc.leaseSummary(leases.active, leases.queued, leases.uncertain);
 
 /** Why a new entry cannot be added, or null when it can. */
-function callerEntryError(value: string, list: readonly string[]): string | null {
-  if (!value) return 'Введите идентификатор.';
-  if (!NATIVE_CALLER_ID_PATTERN.test(value)) return 'Допустимы латинские буквы, цифры, дефис и подчёркивание, не больше 80 знаков.';
-  if (list.includes(value)) return 'Такая запись уже есть в этом списке.';
-  if (list.length >= NATIVE_MAX_CALLERS) return `В списке не может быть больше ${NATIVE_MAX_CALLERS} записей.`;
+function callerEntryError(value: string, list: readonly string[]): EntryError | null {
+  if (!value) return 'empty';
+  if (!NATIVE_CALLER_ID_PATTERN.test(value)) return 'pattern';
+  if (list.includes(value)) return 'duplicate';
+  if (list.length >= NATIVE_MAX_CALLERS) return 'max';
   return null;
 }
 
 export function NativeCallersForm({accountId, executorId, access}: {accountId: string; executorId: string; access: NativeCallersAccess}) {
+  const t = useCopy();
+  const nc = t.nativeCallers;
   const [open, setOpen] = useState(false);
   const [stored, setStored] = useState<NativeExecutorCallers | null | undefined>(undefined);
   const [draft, setDraft] = useState<Record<ListName, string[]>>({callerIds: [], catalogCallerIds: []});
   const [entry, setEntry] = useState<Record<ListName, string>>({callerIds: '', catalogCallerIds: ''});
-  const [entryError, setEntryError] = useState<Record<ListName, string | null>>({callerIds: null, catalogCallerIds: null});
+  const [entryError, setEntryError] = useState<Record<ListName, EntryError | null>>({callerIds: null, catalogCallerIds: null});
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SavedDiff | null>(null);
+  const [problem, setProblem] = useState<CallersProblem | null>(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   // The page re-renders on every status refresh; a new callback must not reload and drop the draft.
@@ -80,7 +78,7 @@ export function NativeCallersForm({accountId, executorId, access}: {accountId: s
     callerIds: stored ? diffCallers(stored.callerIds, draft.callerIds) : {added: [], removed: []},
     catalogCallerIds: stored ? diffCallers(stored.catalogCallerIds, draft.catalogCallerIds) : {added: [], removed: []},
   };
-  const changed = LISTS.some(({name}) => diff[name].added.length + diff[name].removed.length > 0);
+  const changed = LIST_NAMES.some(name => diff[name].added.length + diff[name].removed.length > 0);
   const busy = stored ? stored.leases.active + stored.leases.queued + stored.leases.uncertain > 0 : false;
   const empty = draft.callerIds.length === 0;
   const add = (name: ListName) => {
@@ -101,85 +99,97 @@ export function NativeCallersForm({accountId, executorId, access}: {accountId: s
       if (!live.current) return;
       if (result.state === 'saved') {
         adopt(result.callers);
-        const parts = LISTS.flatMap(({name, title}) => [
-          ...(result.added[name].length ? [`${title}: добавлено ${result.added[name].join(', ')}`] : []),
-          ...(result.removed[name].length ? [`${title}: удалено ${result.removed[name].join(', ')}`] : []),
-        ]);
-        setNotice(`Сохранено. ${parts.join('; ')}. Действует для новых сеансов.`);
+        setNotice({added: result.added, removed: result.removed});
         await current.current.saved();
         return;
       }
-      setProblem(`${REFUSAL[result.code]}${result.leases ? ` Сейчас: ${leaseText(result.leases)}.` : ''}`);
+      setProblem({code: result.code, leases: result.leases});
       if (result.leases) setStored(current => current ? {...current, leases: result.leases!} : current);
     } catch {
-      if (live.current) setProblem('Сервер не выполнил сохранение или его результат неизвестен. Загрузите актуальные списки и проверьте их.');
+      if (live.current) setProblem({code: 'saveFailed'});
     } finally {
       if (live.current) setPending(false);
     }
   };
+  const noticeText = notice === null ? null : nc.savedNotice(LIST_NAMES.flatMap(name => {
+    const title = nc.lists[name].title;
+    return [
+      ...(notice.added[name].length ? [nc.savedAdded(title, notice.added[name].join(', '))] : []),
+      ...(notice.removed[name].length ? [nc.savedRemoved(title, notice.removed[name].join(', '))] : []),
+    ];
+  }).join('; '));
+  const problemText = problem === null ? null
+    : problem.code === 'saveFailed' ? nc.saveFailed
+      : `${nc.refusal[problem.code]}${problem.leases ? nc.nowLeases(leaseText(problem.leases, nc)) : ''}`;
+  const entryErrorText = (code: EntryError | null) =>
+    code === null ? null : code === 'max' ? nc.entryErrors.max(NATIVE_MAX_CALLERS) : nc.entryErrors[code];
   return (
     <div className="space-y-2">
       <Button size="sm" variant="outline" disabled={pending} aria-expanded={open} aria-controls={`pool-native-callers-${executorId}`}
         onClick={() => setOpen(value => !value)}>
-        {open ? 'Скрыть список' : 'Показать список'}
+        {open ? nc.hideList : nc.showList}
       </Button>
       {open ? (
-        <section id={`pool-native-callers-${executorId}`} aria-label={`Кто может запускать: ${executorId}`} className="min-w-0 space-y-3 [overflow-wrap:anywhere] rounded-md border border-border px-3 py-2">
-          {failed ? <p role="alert" className="pool-settings-error">Не удалось загрузить списки. Ничего не изменено.</p>
-            : stored === undefined ? <p role="status" className="pool-settings-help">Загружаю списки…</p>
-            : stored === null ? <p role="alert" className="pool-settings-error">Машина не найдена в этом аккаунте. Обновите страницу.</p>
+        <section id={`pool-native-callers-${executorId}`} aria-label={nc.sectionAria(executorId)} className="min-w-0 space-y-3 [overflow-wrap:anywhere] rounded-md border border-border px-3 py-2">
+          {failed ? <p role="alert" className="pool-settings-error">{nc.loadFailed}</p>
+            : stored === undefined ? <p role="status" className="pool-settings-help">{nc.loadingLists}</p>
+            : stored === null ? <p role="alert" className="pool-settings-error">{nc.executorNotFound}</p>
             : <>
-              <p className="pool-settings-help">Запись — идентификатор машины BB или внешнего клиента (начинается с external_), которому сервер пула разрешил доступ. Сам идентификатор прав не даёт: вызывающего подтверждает токен пула.</p>
-              {busy ? <p role="status" className="pool-settings-help">На этой машине есть сеансы: {leaseText(stored.leases)}. Списки можно изменить, когда они завершатся.</p> : null}
-              {LISTS.map(({name, title, help}) => (
-                <fieldset key={name} disabled={pending || busy} className="min-w-0 space-y-1.5">
-                  <legend className="text-sm font-medium">{title}</legend>
-                  <p className="pool-settings-help">{help}</p>
-                  {draft[name].length === 0 ? <p className="pool-settings-help">Записей нет.</p> : (
-                    <ul className="space-y-1" aria-label={title}>
-                      {draft[name].map(id => (
-                        <li key={id} className="flex items-center gap-2">
-                          <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
-                            <code>{id}</code>{hostName(id) ? ` · ${hostName(id)}` : ''}
-                            {diff[name].added.includes(id) ? <span className="text-muted-foreground"> · будет добавлено</span> : null}
-                          </span>
-                          <Button size="sm" variant="ghost" aria-label={`Убрать ${id}: ${title}`}
-                            onClick={() => { setDraft(current => ({...current, [name]: current[name].filter(item => item !== id)})); setNotice(null); }}>
-                            Убрать
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input className="pool-settings-control" aria-label={`Новая запись: ${title}`} maxLength={80} placeholder="Идентификатор"
-                      value={entry[name]} onChange={event => { setEntry(current => ({...current, [name]: event.target.value})); setEntryError(current => ({...current, [name]: null})); }}
-                      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(name); } }} />
-                    <Button size="sm" variant="outline" onClick={() => add(name)}>Добавить</Button>
-                  </div>
-                  {entryError[name] ? <p role="alert" className="pool-settings-error">{entryError[name]}</p> : null}
-                </fieldset>
-              ))}
+              <p className="pool-settings-help">{nc.help}</p>
+              {busy ? <p role="status" className="pool-settings-help">{nc.busyNotice(leaseText(stored.leases, nc))}</p> : null}
+              {LIST_NAMES.map(name => {
+                const {title, help} = nc.lists[name];
+                const errText = entryErrorText(entryError[name]);
+                return (
+                  <fieldset key={name} disabled={pending || busy} className="min-w-0 space-y-1.5">
+                    <legend className="text-sm font-medium">{title}</legend>
+                    <p className="pool-settings-help">{help}</p>
+                    {draft[name].length === 0 ? <p className="pool-settings-help">{nc.emptyList}</p> : (
+                      <ul className="space-y-1" aria-label={title}>
+                        {draft[name].map(id => (
+                          <li key={id} className="flex items-center gap-2">
+                            <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">
+                              <code>{id}</code>{hostName(id) ? ` · ${hostName(id)}` : ''}
+                              {diff[name].added.includes(id) ? <span className="text-muted-foreground">{nc.willBeAdded}</span> : null}
+                            </span>
+                            <Button size="sm" variant="ghost" aria-label={nc.removeAria(id, title)}
+                              onClick={() => { setDraft(current => ({...current, [name]: current[name].filter(item => item !== id)})); setNotice(null); }}>
+                              {t.common.remove}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input className="pool-settings-control" aria-label={nc.newEntryAria(title)} maxLength={80} placeholder={nc.identifierPlaceholder}
+                        value={entry[name]} onChange={event => { setEntry(current => ({...current, [name]: event.target.value})); setEntryError(current => ({...current, [name]: null})); }}
+                        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(name); } }} />
+                      <Button size="sm" variant="outline" onClick={() => add(name)}>{t.common.add}</Button>
+                    </div>
+                    {errText ? <p role="alert" className="pool-settings-error">{errText}</p> : null}
+                  </fieldset>
+                );
+              })}
               {changed ? (
-                <div role="status" aria-label="Несохранённые изменения" className="space-y-0.5 text-sm">
-                  <p className="font-medium">Несохранённые изменения</p>
-                  {LISTS.map(({name, title}) => (
+                <div role="status" aria-label={t.common.unsavedChanges} className="space-y-0.5 text-sm">
+                  <p className="font-medium">{t.common.unsavedChanges}</p>
+                  {LIST_NAMES.map(name => (
                     <div key={name}>
-                      {diff[name].added.length ? <p>{title} · добавлено: {diff[name].added.join(', ')}</p> : null}
-                      {diff[name].removed.length ? <p>{title} · удалено: {diff[name].removed.join(', ')}</p> : null}
+                      {diff[name].added.length ? <p>{nc.diffAdded(nc.lists[name].title, diff[name].added.join(', '))}</p> : null}
+                      {diff[name].removed.length ? <p>{nc.diffRemoved(nc.lists[name].title, diff[name].removed.join(', '))}</p> : null}
                     </div>
                   ))}
                 </div>
               ) : null}
-              {empty ? <p role="alert" className="pool-settings-error">В списке запуска задач должна остаться хотя бы одна запись.</p> : null}
+              {empty ? <p role="alert" className="pool-settings-error">{nc.emptyRequired}</p> : null}
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" disabled={!changed || empty || busy || pending} onClick={() => void save()}>{pending ? 'Сохраняю…' : 'Сохранить списки'}</Button>
-                <Button size="sm" variant="outline" disabled={!changed || pending} onClick={() => { adopt(stored); setProblem(null); }}>Отменить правки</Button>
-                <Button size="sm" variant="ghost" disabled={pending} onClick={() => void reload()}>Загрузить актуальные списки</Button>
+                <Button size="sm" disabled={!changed || empty || busy || pending} onClick={() => void save()}>{pending ? t.common.savingFirst : nc.saveLists}</Button>
+                <Button size="sm" variant="outline" disabled={!changed || pending} onClick={() => { adopt(stored); setProblem(null); }}>{t.common.discardEdits}</Button>
+                <Button size="sm" variant="ghost" disabled={pending} onClick={() => void reload()}>{nc.loadCurrentLists}</Button>
               </div>
             </>}
-          {notice ? <p role="status" className="pool-settings-help">{notice}</p> : null}
-          {problem ? <p role="alert" className="pool-settings-error">{problem}</p> : null}
+          {noticeText ? <p role="status" className="pool-settings-help">{noticeText}</p> : null}
+          {problemText ? <p role="alert" className="pool-settings-error">{problemText}</p> : null}
         </section>
       ) : null}
     </div>

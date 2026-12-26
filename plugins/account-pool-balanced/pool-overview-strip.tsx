@@ -3,6 +3,7 @@ import type { PoolThresholdConfig } from "./src/account-policy.js";
 import { policyThresholds } from "./src/account-policy.js";
 import { blockingResetAt } from "./src/quota.js";
 import type { PoolAccount } from "./native-account-view";
+import { useCopy } from "./use-copy";
 
 export type ProviderHealthTone = "ok" | "warn" | "err" | "idle";
 
@@ -218,15 +219,6 @@ export function summarizePoolOverview(
   };
 }
 
-// The page is Russian whatever language BB declares for its document.
-const t = {
-  title: "Обзор пула", ready: "Готово аккаунтов", enabled: "включено", providers: "Провайдеров в работе",
-  of: "из", configured: "подключённых", http: "В работе сейчас", queue: "в очереди", attention: "Внимание",
-  go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
-  loading: "загрузка", failed: "Статус пула недоступен",
-  offline: "Pooler не принимает запросы", partial: "Неполные данные",
-};
-
 export function PoolOverviewStrip({
   overview, weekly, loading, failed, offline, partial, onFocusAttention,
 }: {
@@ -240,6 +232,7 @@ export function PoolOverviewStrip({
   partial?: boolean;
   onFocusAttention?: (title: string) => void;
 }) {
+  const t = useCopy().overview;
   const { attentionProviders: attention } = overview;
   const summary = partial || offline ? t.partial :
     overview.readyProviders > 0 ? t.healthy : t.inactive;
