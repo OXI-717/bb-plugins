@@ -20,6 +20,13 @@ export class FakeBrowser {
   readonly profiles=new Map([['Example','id-example'],['Default','id-default']]);
   readonly tabs:FakeTab[]=[];
   readonly tasks=new Set<string>();
+  /** Task → its work session. BrowserOS starts a new session after a pause. */
+  readonly families=new Map<string,string>();
+  /** The task that a session's next run starts in: the last one its previous run named. */
+  private readonly current=new Map<string,string>();
+  /** Ends every `pursue` with a hand-back. */
+  handBack=false;
+  private works=0; private opened=0; private readonly handed=new Set<string>();
   readonly groups=new Map<string,{groupId:string;windowId:number;title:string;color:string;collapsed:boolean;tabIds:number[]}>();
   readonly windows=new Map<number,number[]>([[1,[]]]);
   /** Session → name of the selected profile. A session without one works in Default. */
@@ -33,6 +40,8 @@ export class FakeBrowser {
   /** Replaces the answer to the next `run` whose script contains the text. */
   intercept:{contains:string;reply?:unknown;drop?:boolean}|null=null;
   clickEffect:((tab:FakeTab,ref:string,page:Record<string,unknown>)=>Promise<void>|void)|null=null;
+  /** Five minutes without calls: the transport session stays, the work session behind it changes. */
+  idle():void {this.works+=1;this.handed.clear();this.current.clear();}
   private server:Server|null=null; private next=1000; private made=0;
 
   addTab(address:string,taskId:string|null=null,profile='Example',windowId=1):FakeTab {
@@ -99,7 +108,14 @@ export class FakeBrowser {
     const known=new Set(this.tabs.map(tab=>tab.tabId));
     const task=(id:string)=>({id,
       pages:()=>this.tabs.filter(tab=>tab.taskId===id && !tab.closed && known.has(tab.tabId)).map(tab=>this.page(tab)),
-      newPage:async()=>{const tab=this.addTab('about:blank',id,profile ?? 'Default');known.add(tab.tabId);return pageOf(tab.tabId);}});
+      newPage:async()=>{const tab=this.addTab('about:blank',id,profile ?? 'Default');known.add(tab.tabId);return pageOf(tab.tabId);},
+      close:async()=>{touch(id,'closed');for(const tab of this.tabs)if(tab.taskId===id && !tab.closed)this.close(tab);this.tasks.delete(id);}});
+    const family=`${session}/${this.works}`;
+    // A new task joins the work session of the task that this run started in, even if that one is over.
+    const joins=this.families.get(this.current.get(session) ?? '') ?? family;
+    const touch=(id:string,kind:string)=>{const note=made.find(item=>item.id===id);if(!note)made.push({id,kind});else if(kind==='closed')note.kind=kind;};
+    // Methods of BrowserOS itself take only tabs of the current work session; page operations take any.
+    const check=(ids:number[])=>{for(const id of ids)if(this.families.get(this.tabs.find(tab=>tab.tabId===id)?.taskId ?? '')!==family)throw new NeoError('page_not_in_task',"this tab is not one of your task's tabs");};
     const group=(id:string)=>this.groups.get(id) ?? (()=>{throw new NeoError('group_not_found','No such tab group');})();
     return {
       getProfile:async()=>profile===null ? {bound:false,default:{directory:'Default'}}
@@ -108,33 +124,38 @@ export class FakeBrowser {
         if(!this.profiles.has(name))throw new NeoError('profile_not_found',`No profile is named "${name}"`);
         if(!this.ignoreSelection)this.sessions.set(session,name);return {bound:true,binding:{browserProfileId:this.profiles.get(name),name}};
       },
-      createTask:async(name:string)=>{const id=`${name}-${++this.made}`;this.tasks.add(id);current.task=id;made.push({id,kind:'created'});return task(id);},
-      task:async(id:string)=>{if(!this.tasks.has(id))throw new NeoError('task_not_found','No such task');current.task=id;return task(id);},
+      createTask:async(name:string)=>{const id=`${name}-${++this.made}`;this.tasks.add(id);this.families.set(id,joins);this.handed.delete(session);current.task=id;touch(id,'created');return task(id);},
+      task:async(id:string)=>{if(!this.tasks.has(id))throw new NeoError('task_not_found','No such task');current.task=id;touch(id,'fetched');return task(id);},
       listTabGroups:async()=>({groups:[...this.groups.values()].map(item=>({...item,tabIds:[...item.tabIds]}))}),
-      createTabGroup:async({pages,title}:{pages:{tabId:number}[];title:string})=>({group:this.groups.get(this.addGroup(pages.map(page=>page.tabId),title))}),
-      updateTabGroup:async(id:string,changes:object)=>{this.touched.push('updateTabGroup '+id);Object.assign(group(id),changes);},
-      addToTabGroup:async(id:string,pages:{tabId:number}[])=>{this.touched.push('addToTabGroup '+id);group(id).tabIds.push(...pages.map(page=>page.tabId));},
-      removeFromTabGroup:async(pages:{tabId:number}[])=>{for(const item of this.groups.values())item.tabIds=item.tabIds.filter(id=>!pages.some(page=>page.tabId===id));},
-      closeTabGroup:async(id:string)=>{this.touched.push('closeTabGroup '+id);for(const tabId of [...group(id).tabIds])this.close(this.tabs.find(tab=>tab.tabId===tabId)!);},
+      createTabGroup:async({pages,title}:{pages:{tabId:number}[];title:string})=>{const ids=pages.map(page=>page.tabId);check(ids);return {group:this.groups.get(this.addGroup(ids,title))};},
+      updateTabGroup:async(id:string,changes:object)=>{check(group(id).tabIds);this.touched.push('updateTabGroup '+id);Object.assign(group(id),changes);},
+      addToTabGroup:async(id:string,pages:{tabId:number}[])=>{check(pages.map(page=>page.tabId));this.touched.push('addToTabGroup '+id);group(id).tabIds.push(...pages.map(page=>page.tabId));},
+      removeFromTabGroup:async(pages:{tabId:number}[])=>{check(pages.map(page=>page.tabId));for(const item of this.groups.values())item.tabIds=item.tabIds.filter(id=>!pages.some(page=>page.tabId===id));},
+      closeTabGroup:async(id:string)=>{check(group(id).tabIds);this.touched.push('closeTabGroup '+id);for(const tabId of [...group(id).tabIds])this.close(this.tabs.find(tab=>tab.tabId===tabId)!);},
       listWindows:async()=>({windows:[...this.windows].map(([windowId,ids])=>({windowId,windowType:'normal',tabCount:ids.length,activeTabId:ids.at(-1),browserProfileId:this.profiles.get(this.tabs.find(tab=>tab.tabId===ids.at(-1))?.profile ?? 'Example')}))}),
       openWindow:async()=>{const windowId=this.windows.size+1;this.windows.set(windowId,[]);const tab=this.addTab('about:blank',current.task,profile ?? 'Default',windowId);this.addGroup([tab.tabId],'New',windowId);return {window:{windowId,windowType:'normal',tabCount:1,activeTabId:tab.tabId}};},
-      closeWindow:async(id:number)=>{this.touched.push('closeWindow '+id);for(const tabId of this.windows.get(id)!)this.close(this.tabs.find(tab=>tab.tabId===tabId)!);this.windows.delete(id);},
+      closeWindow:async(id:number)=>{check(this.windows.get(id)!);this.touched.push('closeWindow '+id);for(const tabId of this.windows.get(id)!)this.close(this.tabs.find(tab=>tab.tabId===tabId)!);this.windows.delete(id);},
       activeTab:async()=>({tab:this.tabs[0] ? {tabId:this.tabs[0].tabId,url:this.tabs[0].address,title:this.tabs[0].name} : null}),
-      readMarkdown:async(options:{limit:number})=>{const text='# Title\n[More](https://example.com/a_(b)) ![pic](x.png) [More](https://example.com/a_(b))';return {markdown:text.slice(0,options.limit),truncated:text.length>options.limit};},
+      readMarkdown:async(options:{page:{tabId:number};limit:number})=>{check([options.page.tabId]);const text='# Title\n[More](https://example.com/a_(b)) ![pic](x.png) [More](https://example.com/a_(b))';return {markdown:text.slice(0,options.limit),truncated:text.length>options.limit};},
       recentHistory:async({maxResults}:{maxResults:number})=>{this.touched.push('recentHistory');return {entries:(this.history[profile ?? 'Default'] ?? []).slice(0,maxResults)};},
       readOutput:async({outputId,part,offset,limit}:{outputId:string;part:string;offset:number;limit:number})=>{
         const saved=this.outputs.get(outputId); if(!saved || saved.session!==session || part!=='bytes.pdf')throw new Error('Unknown output part');
         const data=saved.data.subarray(offset,offset+Math.min(limit,65_536)), end=offset+data.length;
         return {data:data.toString('base64'),bytes:data.length,nextOffset:end<saved.data.length ? end : null};
       },
-      consoleHistory:async()=>['error: boom'],
-      annotatedScreenshot:async()=>({image:png,labels:[{n:1,role:'button',name:'Go',x:10,y:20,width:30,height:40}]}),
-      pursue:async({page:_page,...request}:Record<string,unknown>)=>{this.touched.push('pursue');return {outcome:'completed',status:'done',said:String(request.goal)};},
+      consoleHistory:async({page}:{page:{tabId:number}})=>{check([page.tabId]);return ['error: boom'];},
+      annotatedScreenshot:async({page}:{page:{tabId:number}})=>{check([page.tabId]);return {image:png,labels:[{n:1,role:'button',name:'Go',x:10,y:20,width:30,height:40}]};},
+      pursue:async({page,...request}:Record<string,unknown>)=>{
+        check([(page as {tabId:number}).tabId]);
+        if(this.handed.has(session))return {outcome:'handed_back',status:'already_handed_back',said:'neo already handed this task back'};
+        this.touched.push('pursue');
+        if(this.handBack){this.handed.add(session);return {outcome:'handed_back',status:'proof_required',said:String(request.goal)};}
+        return {outcome:'completed',status:'done',said:String(request.goal)};},
     };
   }
 
   async execute(session:string,code:string):Promise<{content:{type:string;text?:string}[];isError:boolean;_meta:object}> {
-    const made:{id:string;kind:string}[]=[];
+    const made:{id:string;kind:string}[]=[], before=this.touched.length;
     const forbidden=new Proxy({},{get:()=>{throw new Error('the built-in page was touched');}});
     const context={pages:()=>{this.touched.push('context.pages');const profile=this.sessions.get(session) ?? 'Default';return this.tabs.filter(tab=>!tab.closed && tab.profile===profile).map(tab=>this.page(tab));}};
     const Script=Object.getPrototypeOf(async()=>{}).constructor;
@@ -153,7 +174,9 @@ export class FakeBrowser {
       return {content:[{type:'text',text:shown},...images,{type:'text',text:'Tip: a vendor hint'}],isError:false,_meta:meta({})};
     } catch(e) {
       const error=e as NeoError, shape={owner:'script',code:error.code ?? 'script_error',message:error.message,delivery:error.delivery ?? null};
-      return {content:[{type:'text',text:`${shape.owner} / ${shape.code}: ${shape.message}`}],isError:true,_meta:meta({status:'error',effects:'none',error:shape})};
+      return {content:[{type:'text',text:`${shape.owner} / ${shape.code}: ${shape.message}`}],isError:true,_meta:meta({status:'error',effects:this.touched.slice(before).some(item=>/^(update|addTo|close)/.test(item)) ? 'done' : 'none',error:shape})};
+    } finally {
+      for(const {id,kind} of made)if(kind!=='closed')this.current.set(session,id);else if(this.current.get(session)===id)this.current.delete(session);
     }
   }
 
@@ -165,7 +188,7 @@ export class FakeBrowser {
       this.methods.push(body.method);
       const send=(result:unknown,extra:Record<string,string>={})=>{response.writeHead(200,{'content-type':'application/json',...extra});response.end(JSON.stringify({jsonrpc:'2.0',id:body.id,...result as object}));};
       if(body.method==='initialize') {
-        const id='session-'+(this.sessions.size+1); this.sessions.set(id,null);
+        const id='session-'+(++this.opened); this.sessions.set(id,null);
         return send({result:{protocolVersion:'2025-03-26',serverInfo:{name:'browseros-neo',version:this.version}}},{'mcp-session-id':id});
       }
       if(!session || !this.sessions.has(session)){response.writeHead(404);return response.end();}

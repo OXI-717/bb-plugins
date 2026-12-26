@@ -22,7 +22,7 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
   uses any page or tab list. On a mismatch, or without a selected profile, it
   returns without doing anything.
 - **Own tabs only:** With `run`, page tools work only on tabs of the thread's own
-  BrowserOS task. Other tabs appear in the tab list by address and are not
+  BrowserOS tasks. Other tabs appear in the tab list by address and are not
   touched. A group or window closes only if each of its tabs is confirmed as the
   thread's own, checked again on every call.
 - **Websites only:** With `run`, new tabs, navigation and `pursue` destinations

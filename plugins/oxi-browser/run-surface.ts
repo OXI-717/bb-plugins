@@ -7,9 +7,9 @@ type Args = Record<string, unknown>;
 type Content = {type:'text';text:string} | {type:'image';data:string;mimeType:string};
 export type Reply = {content:Content[]; isError?:boolean; structuredContent?:Record<string,unknown>};
 /** What the thread keeps between calls and across expired sessions. */
-export type Owned = {taskId:string|null};
+export type Owned = {taskIds:string[]};
 export type Dialog = {page:number; accept:boolean; text:string|null; sensitive:boolean};
-export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null};
+export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null; fresh?:boolean};
 export type Plan = {code:string; timeout:number; changes:boolean; entered:string[]; sensitive:boolean; render:(value:Args, images:Content[])=>Reply};
 
 const callLimit=75_000;
@@ -83,6 +83,13 @@ export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'
   if(mayRepeat(fault.message,plan))message=withheld;
   return `${tool} failed: ${fault.code}: ${message}.${uncertain ? maybeDone : ''}`;
 }
+/** BrowserOS checks this before the refused step; see `own` in run-templates.ts. */
+function earlierTab(tool:string,partly:string):string {
+  const instead=tool==='tab_groups' ? 'List tab groups to see what is there. Close earlier tabs one by one with tabs close; group new ones as before.'
+    : tool==='windows' ? 'Close the tabs of the window one by one with tabs close.'
+    : 'Open the address in a new tab with tabs new and repeat the call there. The old tab still works with snapshot, act, navigate, grep, read format text and an ordinary screenshot.';
+  return `${tool} failed: BrowserOS refused it. It began a new work session after a pause of about five minutes, and allows this only for tabs opened since then.${partly} ${instead}`;
+}
 function repeats(message:string,value:string):boolean {
   // In an address the value is encoded.
   const encoded=new URLSearchParams([['',value]]).toString().slice(1);
@@ -104,7 +111,7 @@ const refusals:Record<string,string>={
 
 /** Chooses the script for one call. Throws ArgumentError when the call cannot be made as given. */
 export function plan(tool:string,args:Args,context:Context):Plan {
-  const base={profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName};
+  const base={profile:context.profile,profileId:context.profileId,taskIds:context.owned.taskIds,taskName:context.taskName,fresh:context.fresh===true};
   const make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered:string[]=[],sensitive=false):Plan=>{
     const values=entered.filter(value=>value!=='');
     return {code:script(name,{...base,...extra},sensitive || values.length>0),timeout:tool==='pursue' ? pursueLimit : callLimit,changes,entered:values,sensitive,render};
@@ -211,7 +218,7 @@ export function plan(tool:string,args:Args,context:Context):Plan {
 export type Printed={page:number;bytes:number;outputId:string;part:string};
 /** The script that reads the next part of a printed page. */
 export const outputPart=(context:Context,file:Printed,offset:number):string=>script('output',
-  {profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName,outputId:file.outputId,part:file.part,offset});
+  {profile:context.profile,profileId:context.profileId,taskIds:context.owned.taskIds,taskName:context.taskName,outputId:file.outputId,part:file.part,offset});
 type Make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered?:string[],sensitive?:boolean)=>Plan;
 
 function readView(tool:string,view:View,structured:Args):Reply {
@@ -361,6 +368,7 @@ function actView(view:View,page:number,diff:unknown):string {
   if(diff==='summary') {
     // BrowserOS puts its own summary first. Without one, the page may be unread so far.
     const first=text.split('\n')[0]!;
+    if(first.startsWith('# whole page: too much differs'))return `[Page ${page} changes] The changes take up more than half of the page, so BrowserOS does not count them. Take a snapshot to see the page.`;
     return `[Page ${page} changes] ${first.startsWith('# ') ? first.slice(2) : 'no earlier snapshot to compare with'}`;
   }
   const cap=typeof diff==='number' ? Math.max(0,Math.floor(diff)) : Infinity;
@@ -380,7 +388,7 @@ function read(args:Args,page:number,make:Make):Plan {
     }
     const all=links ? markdownLinks(value.text as string) : value.text as string, text=all.slice(0,readLimit);
     const truncated=value.truncated===true || all.length>readLimit || Number(value.length ?? 0)>text.length;
-    return reply([text ? untrusted(text,value.origin) : '(empty)',truncated ? 'The page is longer than this. Narrow it with selector, or search it with grep.' : ''],
+    return reply([text ? untrusted(text,value.origin) : '(empty)',value.plain ? 'note: plain text without links. BrowserOS no longer gives markdown for this tab, because it was opened before a pause of about five minutes. For markdown, open the address in a new tab.' : '',truncated ? 'The page is longer than this. Narrow it with selector, or search it with grep.' : ''],
       {page,format,contentLength:Number(value.length ?? all.length),writtenToFile:false,...(truncated ? {truncated} : {})});
   });
 }
@@ -461,21 +469,28 @@ export function runReply(result:unknown):{value:unknown;error:RunError|null;text
   return {value,error,text,meta,images:content.filter(item=>item.type==='image')};
 }
 
-export type Outcome={refused:string|null; reply:Reply; taskId:string|null};
+/** The script that lets the next run start in the current work session; see `own` in run-templates.ts. */
+export const resetTo=(context:Context,task:string):string=>script('reset',{profile:context.profile,profileId:context.profileId,task});
+/** `taskIds` replaces the kept tasks; `created` is added to them. With `restart` nothing was done yet. */
+export type Outcome={restart?:string; refused:string|null; reply:Reply; taskIds:string[]|null; created:string|null};
 export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const {value,error,meta,images}=runReply(result);
   // A task created by a run that failed later still holds its tab.
   const created=meta.tasks?.filter(task=>task.kind==='created').at(-1)?.id ?? null;
-  const done=(shown:Reply,refused:string|null=null,taskId=created):Outcome=>({refused,reply:shown,taskId});
+  const done=(shown:Reply,refused:string|null=null,taskIds:string[]|null=null):Outcome=>({refused,reply:shown,taskIds,created:tool==='pursue' ? null : created});
   if(error) {
+    // The step that failed was not sent, but an earlier step of the same call was.
+    const partly=current.changes && error.delivery==='not_sent' && (meta.effects==='done' || meta.effects==='unknown') ? ' An earlier step of this call was already performed.' : '';
+    if(error.code==='page_not_in_task')return done(failure(earlierTab(tool,partly)));
     const uncertain=current.changes && (error.delivery==='unknown' || (error.delivery!=='not_sent' && meta.effects!=='none'));
-    return done(failure(describeFault(tool,{code:error.code ?? 'run_failed',message:error.message ?? ''},current,uncertain)));
+    return done(failure(describeFault(tool,{code:error.code ?? 'run_failed',message:error.message ?? ''},current,uncertain)+partly));
   }
   if(!value || typeof value!=='object')return done(failure(`${tool} failed: BrowserOS returned an unexpected reply.${current.changes ? maybeDone : ''}`));
   const body=value as Args;
+  if(typeof body.restart==='string')return {...done(failure('BrowserOS began a new work session.')),created:null,restart:body.restart};
   if(typeof body.refused==='string')return done(failure(refusals[body.refused] ?? 'The run was not in the assigned profile.'),body.refused);
   const shown=current.render(body,images);
   // An unconfirmed step is not an error for the script, but the agent has to know about it.
   if(current.changes && meta.unknown?.length && !shown.content.some(item=>item.type==='text' && item.text.includes(maybeDone.trim())))shown.content.push({type:'text',text:`note: BrowserOS could not confirm one of the steps.${maybeDone}`});
-  return done(shown,null,typeof body.task==='string' ? body.task : created);
+  return done(shown,null,Array.isArray(body.taskIds) ? body.taskIds.map(String) : null);
 }

@@ -9,14 +9,38 @@ if (P?.bound !== true || P.binding?.browserProfileId !== A.profileId || P.bindin
     (P.status?.profile && (P.status.profile.browserProfileId !== A.profileId || P.status.profile.name !== A.profile))) return { refused: 'profile' };
 `;
 
-/** Tabs of this thread are the open tabs of its own BrowserOS task, and nothing else. */
+/**
+ * Tabs of this thread are the open tabs of its own BrowserOS tasks, and nothing else.
+ * After about five minutes without calls BrowserOS starts a new work session. Page operations go
+ * on, but its own methods (`neo.pursue`, `neo.readMarkdown`, tab groups) then refuse the tabs of
+ * earlier tasks for good. So new tabs always go into a task of the current session.
+ *
+ * A new task joins the session of the task that the run started in, and a run starts in the last
+ * task its predecessor named. Naming the earlier tasks keeps their tabs from being closed by
+ * BrowserOS, but would also draw new tasks into the earlier session. `ownTask` therefore asks for
+ * a restart: `reset` closes an empty task in a run of its own, and the next run starts afresh.
+ */
 const own = `
 const fault = e => ({ code: String(e?.code ?? e?.name ?? 'error').slice(0, 80), message: String(e?.message ?? e).slice(0, 4000), delivery: e?.delivery ?? null });
 const pause = ms => new Promise(done => setTimeout(done, ms));
-let T = null;
-if (A.taskId) { try { T = await neo.task(A.taskId); } catch (e) { if (e?.code !== 'task_not_found') throw e; } }
-const mine = () => T ? T.pages().filter(p => p.tabId !== null && !p.isClosed()) : [];
-const ownTask = async () => { if (!T) T = await neo.createTask(A.taskName); return T; };
+const isEarlier = e => e?.code === 'page_not_in_task';
+const tasks = [];
+const freshTask = async () => {
+  const task = await neo.createTask(A.taskName);
+  return { task, taskIds: [...tasks.filter(item => pagesOf(item).length > 0).map(item => item.id), task.id] };
+};
+for (const id of A.taskIds) { try { tasks.push(await neo.task(id)); } catch (e) { if (e?.code !== 'task_not_found') throw e; } }
+const pagesOf = task => task.pages().filter(p => p.tabId !== null && !p.isClosed());
+const mine = () => tasks.flatMap(pagesOf);
+const ownTask = async () => {
+  if (A.fresh || tasks.length === 0) return await freshTask();
+  const used = tasks.filter(task => pagesOf(task).length > 0), last = used.at(-1);
+  // BrowserOS does not tell which session a task belongs to, but it refuses an earlier one at once.
+  const current = last && await Promise.race([pause(3000).then(() => true),
+    neo.readMarkdown({ page: pagesOf(last)[0], selector: 'title', limit: 1 }).then(() => true, e => !isEarlier(e))]);
+  if (!current) return { restart: (await neo.createTask(A.taskName)).id };
+  return { task: await neo.task(last.id), taskIds: used.map(item => item.id) };
+};
 const look = async (p, options) => {
   try { return { text: await p.ariaSnapshot(options), origin: p.url() }; }
   catch (e) { return { failed: fault(e), origin: p.url() }; }
@@ -120,6 +144,7 @@ return out;
 `;
 
 export const templates = {
+  reset: guard + `await (await neo.task(A.task)).close();\nreturn {};`,
   // The only script without the guard: it chooses the profile for later runs and touches no page.
   select: `return await neo.selectProfile({ name: A.profile });`,
 
@@ -146,9 +171,10 @@ return { page: { page: active.tabId, url: String(active.url ?? known.url() ?? ''
   browserProfileId: A.profileId, ownership: isOwn ? 'mine' : known.taskId ? 'other-agent' : 'user' } };
 `,
   tabsNew: guard + own + load + groups + `
-const task = await ownTask();
+const { task, taskIds, restart } = await ownTask();
+if (restart) return { restart };
 const tab = await task.newPage();
-const out = { task: task.id, page: tab.tabId };
+const out = { taskIds, page: tab.tabId };
 if (A.url !== 'about:blank') Object.assign(out, await open(tab, A.url));
 if (A.groupId) {
   try {
@@ -184,12 +210,18 @@ return out;
   read: guard + own + tab + `
 const origin = tab.url();
 if (A.format === 'console') return { origin, lines: await neo.consoleHistory({ page: tab }) };
-if (A.format === 'text' && !A.markdown.viewportOnly) {
+const plain = async () => {
   const text = await tab.locator(A.selector ? 'css=' + A.selector : 'body').first().innerText({ timeout: 5000 });
   return { origin, text: text.slice(0, A.limit), length: text.length };
+};
+if (A.format === 'text' && !A.markdown.viewportOnly) return await plain();
+try {
+  const read = await neo.readMarkdown({ page: tab, ...A.markdown });
+  return { origin, text: read.markdown, truncated: read.truncated === true };
+} catch (e) {
+  if (A.format !== 'markdown' || A.markdown.viewportOnly || !isEarlier(e)) throw e;
+  return { ...await plain(), plain: true };
 }
-const read = await neo.readMarkdown({ page: tab, ...A.markdown });
-return { origin, text: read.markdown, truncated: read.truncated === true };
 `,
   grep: guard + own + tab + `
 let regex;
@@ -274,14 +306,19 @@ await tab.getByRef(A.ref).setInputFiles(A.files, { timeout: 15000 });
 return { uploaded: A.files.length };
 `,
   pursue: guard + own + tab + `
-const { page: _page, ...out } = await neo.pursue({ page: tab, ...A.request });
+const ask = () => neo.pursue({ page: tab, ...A.request });
+let reply = await ask();
+// BrowserOS takes one goal per task. Every call here brings a new goal, and this one did not start.
+if (reply.status === 'already_handed_back') { await neo.createTask(A.taskName); reply = await ask(); }
+const { page: _page, ...out } = reply;
 return { origin: tab.url(), out };
 `,
   // Lists name only what belongs to the bound profile, whatever BrowserOS returns.
   windowsList: guard + `return { windows: ((await neo.listWindows()).windows ?? []).filter(w => w.browserProfileId === A.profileId) };`,
   windowsCreate: guard + own + `
-const task = await ownTask();
-return { task: task.id, window: (await neo.openWindow()).window };
+const { taskIds, restart } = await ownTask();
+if (restart) return { restart };
+return { taskIds, window: (await neo.openWindow()).window };
 `,
   // A window closes with all its tabs, so each of them must be proven to be ours first.
   windowsClose: guard + own + groups + `
@@ -304,9 +341,10 @@ if (id) {
   const group = (await listGroups()).find(g => g.groupId === id);
   if (!group) return { refused: 'group' };
   if (!allMine(group.tabIds ?? [])) return { refused: 'foreign-group' };
-  await neo.addToTabGroup(id, chosen);
 } else id = (await neo.createTabGroup({ pages: chosen, title: A.title })).group.groupId;
+// A group with earlier tabs refuses changes, so they come before the new tabs.
 if (Object.keys(A.changes).length) await neo.updateTabGroup(id, A.changes);
+if (A.groupId) await neo.addToTabGroup(id, chosen);
 return { group: (await listGroups()).find(g => g.groupId === id) ?? { groupId: id } };
 `,
   groupsUpdate: guard + own + groups + `
