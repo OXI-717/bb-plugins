@@ -328,6 +328,9 @@ with their reasons: `live process (2)`, `unsent commits (3)`, `uncommitted
 changes` or `could not check: …`. `heldReasons` counts them. `status` shows the result of the last full
 sweep. The background log has one line with the counts.
 
+Linux and macOS are supported. On any other system nothing can be checked, so
+threads that have a machine there are not archived.
+
 The machine returns numbers only. It reads no variable except `BB_THREAD_ID`
 from the environment of a process, and logs neither commands nor paths.
 Processes of other users, in containers with their own process list, or started

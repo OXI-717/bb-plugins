@@ -18,7 +18,13 @@ interface Options {
 }
 
 export async function checkLiveWork(input: LiveWorkInput, options: Options): Promise<LiveWorkOutput> {
-  const { daemonPid = process.ppid, processes = readProcesses } = options;
+  const { daemonPid = process.ppid, processes = readProcesses, platform = process.platform } = options;
+  // Processes cannot be listed elsewhere, so nothing would be archived anyway.
+  // On Windows even looking at a path can contact another machine.
+  if (platform !== "linux" && platform !== "darwin") {
+    const unknown = { processes: null, commits: null, reason: "git" as const };
+    return { threads: null, worktrees: Object.fromEntries(input.worktrees.map(({ id }) => [id, unknown])) };
+  }
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(input.budgetMs)]);
   // Without its daemon this worker cannot tell an agent session from a detached job.
   const detached: Promise<OwnProcess[] | null> = daemonPid > 1
@@ -31,7 +37,7 @@ export async function checkLiveWork(input: LiveWorkInput, options: Options): Pro
   await Promise.all(Array.from({ length: PARALLEL_CHECKOUTS }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const { id, paths } = next;
-      const git = await unsentCommits(paths, tips, signal, options.platform, options.origins);
+      const git = await unsentCommits(paths, tips, signal, platform, options.origins);
       const running = await detached;
       const roots = await Promise.all(paths.map((p) => realpath(p).catch(() => p)));
       const inside = (cwd: string | null) => cwd !== null &&

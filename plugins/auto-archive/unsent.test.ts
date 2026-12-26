@@ -309,6 +309,44 @@ describe("unsent commits", () => {
     });
   });
 
+  it("touches neither git nor a path on an unsupported system", async () => {
+    const { tree } = setup();
+    const trace = path.join(root, `trace${serial++}`);
+    const processes = vi.fn(async () => ({ parents: new Map(), own: [] }));
+    vi.stubEnv("GIT_TRACE", trace);
+    try {
+      expect(await checkLiveWork(
+        { threads: ["thr_a"], worktrees: [{ id: "env_a", paths: [tree] }, { id: "env_b", paths: [tree] }], budgetMs: 20_000 },
+        { signal, daemonPid: 2, platform: "win32", processes },
+      )).toEqual({
+        threads: null,
+        worktrees: {
+          env_a: { processes: null, commits: null, reason: "git" },
+          env_b: { processes: null, commits: null, reason: "git" },
+        },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(processes).not.toHaveBeenCalled();
+    expect(existsSync(trace)).toBe(false);
+  });
+
+  it("does not open a file address on another machine", async () => {
+    const { tree } = setup();
+    git(tree, "remote", "set-url", "origin", "file://files.example.org/share/a.git");
+    commit(tree, "one");
+    const trace = path.join(root, `trace${serial++}`);
+    vi.stubEnv("GIT_TRACE", trace);
+    try {
+      for (const platform of ["linux", "darwin"] as const)
+        expect(await ask(tree, 20_000, platform)).toEqual({ processes: 0, commits: null, reason: "remote" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(trace, "utf8")).not.toMatch(/share|files\.example/);
+  });
+
   it("reports a broken checkout, an empty repository and a spent budget", async () => {
     expect(await ask(path.join(root, "nowhere"))).toEqual({ processes: 0, commits: null, reason: "git" });
     const empty = path.join(root, "empty");
