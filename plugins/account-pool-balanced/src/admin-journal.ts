@@ -178,6 +178,9 @@ const ACCOUNT_BEFORE: Partial<Record<AdminJournalAction, (a: Account) => Record<
   "account.role": a => ({ role: a.role }), "account.priority": a => ({ priority: a.priority }),
   "account.projects": a => ({ projects: a.projects ?? { onlySelected: false, rules: [] } }),
   "account.cap": a => ({ cap: a.cap ?? null }), "account.weekly-budget": a => ({ weeklyBudget: a.weeklyBudget ?? null }),
+  "account.policy": a => ({ policy: a.policy ?? null }), "account.model-rules": a => ({ modelRules: a.modelRules ?? [] }),
+  "account.drain": a => ({ drainOnce: a.drainOnce ?? false }), "account.autopilot": a => ({ autopilotAllowed: a.autopilotAllowed }),
+  "account.email": a => ({ email: a.email }),
 };
 /** The end of `Added <label> (<id>).`; the label itself may have brackets. */
 const ADDED_ACCOUNT = /\(([^()\s]+)\)\.\s*$/;

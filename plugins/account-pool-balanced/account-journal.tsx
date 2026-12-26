@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AdminJournalAction, AdminJournalEntry, AdminJournalListInput, AdminJournalPage, AdminJournalState } from "./src/admin-journal.js";
-import type { AccountProjects, PoolProvider, WeeklyRule } from "./src/contracts.js";
+import type { PoolProvider, WeeklyRule } from "./src/contracts.js";
 import { Button } from "./ui/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/components/ui/collapsible";
 import { Icon } from "./ui/components/ui/icon";
@@ -23,35 +23,78 @@ const accountName = (account: JournalNamedAccount) => account.email?.trim() || a
 export interface JournalNamedProject { id: string; name: string }
 export interface JournalNameLookup { accounts: ReadonlyMap<string, string>; projects: ReadonlyMap<string, string> }
 
-const SKIP_KEYS = new Set<keyof AdminJournalState>(["kind", "sourceKind", "label", "executorId", "hostId", "threadId"]);
+const SKIPPED = ["kind", "sourceKind", "label", "executorId", "hostId", "threadId"] as const;
+type Field = Exclude<keyof AdminJournalState, (typeof SKIPPED)[number]>;
 
-function formatValue(key: keyof AdminJournalState, value: unknown, names: JournalNameLookup, lang: JournalLocale): string {
-  const t = JOURNAL_TEXTS[lang];
+/** The field that an action is about. Its value needs no name of its own; every other field is named. */
+const OWN_FIELD: Partial<Record<AdminJournalAction, Field>> = {
+  "account.enable": "enabled", "account.disable": "enabled", "account.role": "role", "account.priority": "priority",
+  "account.reorder": "order", "account.projects": "projects", "account.cap": "cap", "account.weekly-budget": "weeklyBudget",
+  "account.policy": "policy", "account.model-rules": "modelRules", "account.drain": "drainOnce", "account.autopilot": "autopilotAllowed",
+  "account.email": "email", "routing.set": "routingEnabled", "config.weekly-rule": "weeklyRule",
+  "egress.register-proxy": "proxyHost", "egress.proxy": "proxyHost", "egress.bind": "egressRef", "egress.display-name": "displayName",
+  "egress.timezone": "timezone", "bypass.set": "bypassed", "thread.switch-account": "selectedAccountId",
+  "client.quota-policy": "quotaException", "client.scope-policy": "accountScope", "client.limits-policy": "clientLimits",
+  "remote.codex-set": "remoteUrl", "remote.subscription-set": "remoteUrl", "native.set-projects": "projects",
+  "native.work-gateway": "workGateway", "native.set-egress": "egressRef", "native.move-thread": "selectedAccountId",
+  "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed",
+};
+
+type Formatters = { [F in Field]?: (value: NonNullable<AdminJournalState[F]>) => string };
+
+/** Fields whose value is not simply a word, a number or a list of them. */
+function formatters(names: JournalNameLookup, lang: JournalLocale): Formatters {
+  const t = JOURNAL_TEXTS[lang], account = (id: string) => names.accounts.get(id) ?? id, project = (id: string) => names.projects.get(id) ?? id;
+  const list = (items: readonly string[]) => items.join(", ") || t.none, percent = (share: number) => `${Math.round(share * 1000) / 10}%`;
+  const rule = (value: WeeklyRule) => [`${value.ceiling}%`, ...value.mode === "scheduled" ? value.steps.map(step => t.step(step.hoursBeforeReset, step.ceiling)) : []].join(", ");
+  const exit = (ref: { id: string; version: number }) => `${ref.id} v${ref.version}`;
+  return {
+    role: value => t.roles[value],
+    projects: value => {
+      const rules = value.rules.map(r => `${project(r.projectId)}${r.role === "inherit" ? "" : ` (${t.roles[r.role]})`}`);
+      return value.onlySelected ? `${t.selectedProjects}: ${list(rules)}` : [t.allProjects, ...rules.length ? [list(rules)] : []].join("; ");
+    },
+    cap: value => `${percent(value.early)}–${percent(value.late)}`,
+    weeklyRule: rule,
+    weeklyBudget: value => value.override === null ? rule(value.rule)
+      : `${rule(value.rule)}, ${t.override(value.override.ceiling, formatJournalTime(value.override.until, lang))}`,
+    policy: value => {
+      const p = copy[lang].server, days = copy[lang].time.weekdays;
+      const parts = [value.fiveHourKeep === null ? [] : p.policyFiveHour(String(value.fiveHourKeep)),
+        value.weeklyKeep === null ? [] : p.policyWeek(String(value.weeklyKeep)),
+        value.reserveDrainHours === null ? [] : p.policyReserve(String(value.reserveDrainHours)),
+        value.schedule === null ? [] : value.schedule.intervals.length === 0 ? p.policyNoIntervals
+          : `${value.schedule.intervals.map(part => `${part.days.map(day => days[day]).join(" ")} ${part.start}–${part.end}`).join(", ")} (${value.schedule.timeZone})`].flat();
+      return [value.enabled ? t.on : t.off, ...parts].join(", ");
+    },
+    modelRules: value => list(value.map(r => `${t.modelModes[r.mode]} ${r.pattern}${r.fallback ? ` (${t.modelFallback})` : ""}`)),
+    order: value => value.map(account).join(" → "),
+    selectedAccountId: account,
+    egressRef: exit,
+    vpnOnlyProviders: value => list(value.map(id => PROVIDERS[id])),
+    switchThreshold: percent, fiveHourSwitchThreshold: percent, weeklySwitchThreshold: percent,
+    restDays: value => list(value.map(day => copy[lang].time.weekdays[day]!)),
+    routingStrategy: value => t.strategies[value],
+    releaseMode: value => t.releaseModes[value],
+    projectId: project, codexScopedReplayProjectId: project,
+    codexHostCatalogs: value => list(value.map(row => `${row.hostId}: ${project(row.projectId)}`)),
+    accountScope: value => `${list(value.accountIds.map(account))} · ${exit(value.egress)}`,
+    clientLimits: value => list((Object.keys(t.limits) as Array<keyof typeof t.limits>).flatMap(key => value[key] == null ? [] : `${t.limits[key]}: ${value[key]}`)),
+  };
+}
+
+function formatValue(key: Field, value: unknown, texts: Formatters, lang: JournalLocale): string {
+  const t = JOURNAL_TEXTS[lang], format = texts[key] as ((value: unknown) => string) | undefined;
   if (value === null || value === undefined) return t.none;
   if (typeof value === "boolean") return value ? t.on : t.off;
-  if (key === "role" && (value === "primary" || value === "reserve")) return t.roles[value];
-  if (key === "projects") {
-    const p = value as AccountProjects;
-    if (!p.onlySelected && p.rules.length === 0) return t.allProjects;
-    const list = p.rules.map(r => `${names.projects.get(r.projectId) ?? r.projectId}${r.role === "inherit" ? "" : ` (${t.roles[r.role]})`}`);
-    return p.onlySelected ? `${t.selectedProjects}: ${list.join(", ")}` : `${t.allProjects}; ${list.join(", ")}`;
-  }
-  if (key === "cap") { const c = value as { early: number; late: number }; return `${Math.round(c.early * 100)}%–${Math.round(c.late * 100)}%`; }
-  if (key === "weeklyRule" || key === "weeklyBudget") {
-    const rule = (key === "weeklyBudget" ? (value as { rule: WeeklyRule }).rule : value as WeeklyRule);
-    return rule.mode === "fixed" ? `${rule.ceiling}%` : `${rule.ceiling}% (${rule.steps.length})`;
-  }
-  if (key === "order" && Array.isArray(value)) return (value as string[]).map(id => names.accounts.get(id) ?? id).join(" → ");
-  if (key === "selectedAccountId" && typeof value === "string") return names.accounts.get(value) ?? value;
-  if (key === "egressRef" && typeof value === "object") { const r = value as { id: string; version: number }; return `${r.id} v${r.version}`; }
-  if (key === "vpnOnlyProviders" && Array.isArray(value)) return (value as PoolProvider[]).map(p => PROVIDERS[p] ?? p).join(", ") || t.none;
-  if (Array.isArray(value)) return value.length ? value.map(String).join(", ") : t.none;
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+  if (format) return format(value);
+  return Array.isArray(value) ? value.join(", ") || t.none : String(value);
 }
 
 /** Formats one journal entry in plain words using the action table and account/project names. */
 export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNameLookup, lang: JournalLocale = "ru"): string {
   const t = JOURNAL_TEXTS[lang], actions: Record<AdminJournalAction, string> = t.actions, reasons: Record<string, string> = t.reasons;
+  const fields: Record<Field, string> = t.fields;
   const label = actions[entry.action] ?? entry.action;
   const target = entry.targetId ? (names.accounts.get(entry.targetId) ?? entry.after?.label ?? entry.before?.label ?? entry.targetId) : "";
   const provider = entry.provider ? PROVIDERS[entry.provider] : "";
@@ -61,13 +104,13 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
     const reason = (entry.reasonCode && reasons[entry.reasonCode]) || entry.reasonCode || t.reasons["action-failed"];
     return `${header} — ${t.refusedPrefix}: ${reason}`;
   }
-  const keys = new Set([...Object.keys(entry.before ?? {}), ...Object.keys(entry.after ?? {})] as Array<keyof AdminJournalState>);
-  const parts: string[] = [];
-  for (const key of keys) {
-    if (SKIP_KEYS.has(key)) continue;
+  const texts = formatters(names, lang), parts: string[] = [];
+  for (const key of new Set([...Object.keys(entry.before ?? {}), ...Object.keys(entry.after ?? {})]) as Set<Field>) {
+    if ((SKIPPED as readonly string[]).includes(key)) continue;
     const prev = entry.before?.[key], next = entry.after?.[key];
     if (JSON.stringify(prev) === JSON.stringify(next)) continue;
-    parts.push(entry.before && prev !== undefined ? `${formatValue(key, prev, names, lang)} → ${formatValue(key, next, names, lang)}` : formatValue(key, next, names, lang));
+    const is = formatValue(key, next, texts, lang), was = prev === undefined ? is : formatValue(key, prev, texts, lang);
+    parts.push(`${OWN_FIELD[entry.action] === key ? "" : `${fields[key]} `}${was === is ? is : `${was} → ${is}`}`);
   }
   return parts.length ? `${header}: ${parts.join("; ")}` : header;
 }

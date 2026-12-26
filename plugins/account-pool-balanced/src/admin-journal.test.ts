@@ -363,6 +363,17 @@ describe("Contract completeness via registerManagementRpc", () => {
     expect((await journal.list()).entries.slice(0, 2).map(e => [e.outcome, e.targetId])).toEqual([["refused", null], ["ok", lost]]);
   });
 
+  it("keeps the former limits, model rules, address and permissions of an account", async () => {
+    const id = randomUUID(), policy = { enabled: true, fiveHourKeep: 15, weeklyKeep: null, reserveDrainHours: null, schedule: null };
+    const modelRules = [{ pattern: "claude-*", mode: "allow" as const }];
+    const journal = new AdminJournal(memDb(), { getAccount: async () => fakeAccount({ id, policy, modelRules, drainOnce: true, autopilotAllowed: true }) });
+    const changes = [["account.setPolicy", "account.policy", { policy: { ...policy, enabled: false } }], ["account.setModelRules", "account.model-rules", { modelRules: [] }],
+      ["account.setEmail", "account.email", { email: "new@example.com" }], ["account.setDrainOnce", "account.drain", { enabled: false }],
+      ["account.setAutopilotAllowed", "account.autopilot", { allowed: false }]] as const;
+    for (const [method, action, input] of changes) await journal.recordRpc(method, action, { accountId: id, ...input }, async () => null);
+    expect((await journal.list()).entries.reverse().map(e => e.before)).toEqual([{ policy }, { modelRules }, { email: "user@example.com" }, { drainOnce: true }, { autopilotAllowed: true }]);
+  });
+
   it("ignores read-only CLI commands in parseCliMutation", () => {
     expect(parseCliMutation(["status", "--json"])).toBeNull();
     expect(parseCliMutation(["journal", "--limit", "10"])).toBeNull();

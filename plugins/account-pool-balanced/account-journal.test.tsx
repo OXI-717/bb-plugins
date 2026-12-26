@@ -9,7 +9,7 @@ import {
 } from "./account-journal";
 import { copy } from "./copy";
 import { saveUiLanguage } from "./ui-language";
-import type { AdminJournalEntry, AdminJournalListInput, AdminJournalPage } from "./src/admin-journal.js";
+import { adminJournalStateSchema, type AdminJournalAction, type AdminJournalEntry, type AdminJournalListInput, type AdminJournalPage, type AdminJournalState } from "./src/admin-journal.js";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
@@ -49,6 +49,62 @@ describe("one entry", () => {
     expect(describeJournalEntry(entry, none, "ru").match(/Antigravity/g)).toHaveLength(1);
     expect(describeJournalEntry({ ...entry, action: "routing.set", provider: "codex" }, none, "en")).toContain("Codex");
   });
+  const ID = "00000000-0000-4000-8000-000000000001";
+  const known = { accounts: new Map([[ID, "one@example.com"]]), projects: new Map([["proj", "Backend"]]) };
+  const say = (action: AdminJournalAction, before: AdminJournalState | null, after: AdminJournalState, lang: "ru" | "en" = "ru") =>
+    describeJournalEntry({ ...SAMPLE_ENTRIES[0]!, targetId: ID, action, before, after }, known, lang);
+
+  it("shows a temporary weekly ceiling and every step of a rule", () => {
+    const fixed = { mode: "fixed" as const, ceiling: 50 }, until = Date.UTC(2026, 1, 10, 12);
+    const text = say("account.weekly-budget", { weeklyBudget: { rule: fixed, override: null } },
+      { weeklyBudget: { rule: fixed, override: { ceiling: 90, until, resetAt: until } } });
+    expect(text).toMatch(/^Недельное правило one@example\.com: 50% → 50%, временно 90% до 10 февр/);
+    const steps = (ceiling: number) => ({ weeklyRule: { mode: "scheduled" as const, ceiling: 50, steps: [{ hoursBeforeReset: 48, ceiling }, { hoursBeforeReset: 24, ceiling: 95 }] } });
+    expect(say("config.weekly-rule", steps(70), steps(80), "en")).toBe("Shared weekly rule one@example.com: "
+      + "50%, 70% from 48 h before reset, 95% from 24 h before reset → 50%, 80% from 48 h before reset, 95% from 24 h before reset");
+  });
+
+  it("shows what a model rule does", () => {
+    expect(say("account.model-rules", { modelRules: [] }, { modelRules: [{ pattern: "claude-*", mode: "pin", fallback: true }, { pattern: "gpt-5", mode: "deny" }] }))
+      .toBe("Правила моделей one@example.com: нет → закрепить claude-* (иначе другой аккаунт), запретить gpt-5");
+  });
+
+  it("names the setting of the pool that was changed", () => {
+    expect(say("config.set", { switchThreshold: 0.98, restDays: [0, 6] }, { switchThreshold: 0.85, restDays: [0] }))
+      .toBe("Настройки пула one@example.com: порог для остальных окон 98% → 85%; выходные вс, сб → вс");
+  });
+
+  // One value of every field. A new field does not compile here until it gets one, and none may reach the page as code.
+  const url = "https://api.example.com", ref = { id: "exit-one", version: 1 };
+  const EVERY: Required<AdminJournalState> = {
+    anthropicUpstreamBaseUrl: url, codexUpstreamBaseUrl: url, kimiUpstreamBaseUrl: url, zaiUpstreamBaseUrl: url, opencodeGoUpstreamBaseUrl: url,
+    opencodeFreeUpstreamBaseUrl: url, neuraldeepUpstreamBaseUrl: url, cursorUpstreamBaseUrl: url, devinUpstreamBaseUrl: url, grokUpstreamBaseUrl: url,
+    kind: "oauth", sourceKind: "import", label: "one", email: "one@example.com", enabled: true, role: "reserve", priority: 5, order: [ID],
+    projects: { onlySelected: true, rules: [{ projectId: "proj", role: "primary" }] }, cap: { early: 0.4, late: 0.8 },
+    weeklyBudget: { rule: { mode: "fixed", ceiling: 50 }, override: null }, modelRules: [{ pattern: "claude-*", mode: "allow" }],
+    policy: { enabled: true, fiveHourKeep: 15, weeklyKeep: 20, reserveDrainHours: 12, schedule: { timeZone: "UTC", intervals: [{ days: [1, 2], start: "09:00", end: "18:00" }] } },
+    drainOnce: true, drainAllProjects: true, autopilotAllowed: true, routingEnabled: true, vpnOnlyProviders: ["claude"], vpnGuardEnabled: true, vpnStatusFile: "status.json",
+    browserHostId: "host_one", routingStrategy: "balanced", switchThreshold: 0.9, fiveHourSwitchThreshold: 0.9, weeklySwitchThreshold: 0.9, reserveDrainHours: 24,
+    restDays: [0], maxConcurrentRequestsPerAccount: 2, claudeRequestStartIntervalMs: 100, nativeQuotaRefreshSeconds: 200, busyOverflow: true, pinnedFailover: true,
+    codexScopedReplayWindowMs: 100, codexScopedReplayProjectId: "proj", codexHostCatalogs: [{ hostId: "host_one", projectId: "proj" }], weeklyRule: { mode: "fixed", ceiling: 50 },
+    egressRef: ref, transport: "http-connect", proxyHost: "proxy.example.com:8080", retired: true, displayName: "north", timezone: "UTC", hostId: "host_one", threadId: "thr_1",
+    bypassed: true, selectedAccountId: ID, projectId: "proj", purpose: "autopilot", quotaException: true, accountScope: { schema: "bb-account-pool/client-account-scope/1", accountIds: [ID], egress: ref },
+    clientLimits: { maxConcurrentRequests: 2, maxRequestsPer5h: null, maxRequestsPer24h: null, minAccountRemaining5hPercent: 10, minAccountRemainingWeeklyPercent: null },
+    remoteUrl: url, executorId: "exec", maxConcurrentSessions: 2, managed: true, workGateway: url, leaseId: ID, releaseMode: "emergency", callerIds: ["host_one"], catalogCallerIds: [],
+    reservedSlots: 2, priorityThreadIds: ["thr_1"],
+  };
+
+  it.each(["ru", "en"] as const)("gives every field a name and a readable value (%s)", lang => {
+    expect(adminJournalStateSchema.parse(EVERY)).toEqual(EVERY);
+    for (const [key, value] of Object.entries(EVERY)) {
+      const text = say("config.set", null, { [key]: value } as AdminJournalState, lang).split("one@example.com").slice(1).join("one@example.com");
+      expect(text, key).not.toMatch(/\[object|[{}"]|undefined|NaN/);
+      if (["kind", "sourceKind", "label", "executorId", "hostId", "threadId"].includes(key)) { expect(text, key).toBe(""); continue; }
+      expect(text, key).toMatch(/^: \S+ \S/);
+      if (lang === "en") expect(text, key).not.toMatch(/[а-яё]/i);
+    }
+  });
+
   it("writes the month as a word, as the rest of the page does", () => {
     expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "en")).toMatch(/10 Feb/);
     expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "ru")).toMatch(/10 февр/);
