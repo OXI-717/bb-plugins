@@ -22,6 +22,7 @@
 
 import {remoteMachineName, mountRemoteMachines} from './machine-presentation.mjs';
 import {mountImageUrls} from './image-presentation.mjs';
+import {HOST_DEFAULTS, LIFECYCLE_DEFAULTS, fillRemoteAnswer, fillTimeline} from './remote-defaults.mjs';
 import {IMAGE_MIMES, ImageTransferError, isImagePath, validateImage} from './image-format.ts';
 import {copy, readLanguage, subscribeLanguage, translateServerText} from './copy.ts';
 export const ID_RE = /^(thr|proj|env|host)_[a-z0-9]+$/u;
@@ -43,17 +44,6 @@ const NON_JSON = Symbol("non-json-body");
 const LIST_KINDS = new Set(["thread-list", "project-list", "environment-list", "host-list"]);
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
-// The BB 0.52 machine record. Its web app reads these fields without checking
-// for absence (a missing route or lifecycle takes the whole screen down), and
-// older remote servers omit many of them. Each gets a neutral value: no route,
-// no warnings, the narrowest permission mode.
-const HOST_DEFAULTS = Object.freeze({
-  type: "persistent", status: "disconnected", machineProviderId: null, ownerThreadId: null,
-  kind: null, detectedKind: null, kindOverride: null, os: null, model: null,
-  notifyWhenOffline: null, warnWhenOffline: false, maxPermissionMode: "accept-edits",
-  lastSeenAt: null, route: null, lastRejectedProtocolVersion: null, createdAt: 0, updatedAt: 0,
-});
-const LIFECYCLE_DEFAULTS = Object.freeze({ phase: "active", suspendedAt: null, message: null, pendingLog: "", teardown: null });
 
 export class FederationError extends Error {
   constructor(code, status, message, displayMessage = message) {
@@ -260,6 +250,10 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       try { if(r.ok){
         const data=await r.clone().json();learnRemote(path,data,peer);
         if(/^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(path.split('?')[0]))return json(presentHost(data,peer),r.status);
+        if(fillRemoteAnswer(path,data)){
+          const headers=new (win.Headers??Headers)(r.headers);headers.delete("content-length");
+          return new win.Response(JSON.stringify(data),{status:r.status,statusText:r.statusText,headers});
+        }
       } } catch { /* non-JSON error body */ }
     }
     return translateErrorResponse(r);
@@ -515,7 +509,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
         let m;try{m=JSON.parse(String(e.data));}catch{return;}
         if(this._closed||c.ws!==r)return;
         if(m?.type==="fedprobe-remote-ready"){c.ready=true;c.attempt=0;setRemoteState(c.peer,"open");state.needsCatchUp=false;this._catchUp(c.peer);return;}
-        if(acceptRemote(m,c.peer)){state.counters.wsAccepted++;this._emit(new win.MessageEvent("message",{data:String(e.data)}));}
+        if(acceptRemote(m,c.peer)){state.counters.wsAccepted++;const filled=m.type==="thread-timeline"&&fillTimeline(m.timeline);this._emit(new win.MessageEvent("message",{data:filled?JSON.stringify(m):String(e.data)}));}
         else {state.counters.wsDropped++;log("ws-remote-dropped",{serverId:c.peer.serverId,type:m?.type,entity:m?.entity});}
       });
       r.addEventListener("close",()=>{if(c.ws!==r)return;c.ws=null;c.ready=false;if(this._closed)return;setRemoteState(c.peer,"offline");state.needsCatchUp=true;const delay=Math.round(Math.min(RETRY_MAX_MS,RETRY_MIN_MS*2**Math.min(c.attempt++,6))*(0.8+0.2*Math.random()));c.timer=win.setTimeout(()=>{c.timer=null;this._openRemote(c);},delay);});

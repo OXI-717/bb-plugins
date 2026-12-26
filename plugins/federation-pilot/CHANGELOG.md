@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.25
+
+- Remote threads open again in BB 0.52 when the remote server runs an older BB. Federation adds the fields that this interface expects and older servers do not send: to threads, thread lists, the timeline and its live updates.
+- Only absent fields are added. Values from the remote server, including `null` and fields unknown to the plugin, stay as they are. Answers of your own BB and error answers do not change.
+
 ## 0.2.24
 
 - `allowAgentReads` now also applies to direct requests: the read proxy, saved images, live updates and `handoffSource`. The BB page and other plugins work as before.
