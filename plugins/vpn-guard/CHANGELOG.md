@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.53
+
+- VPN Guard keeps a log of everything that releases or weakens protection: a released manual block, the switch to Observe, a machine that is no longer protected or goes out directly, native plugins enabled again, and changes to the hold of schedules. An entry says when it happened, what changed and who asked for it. The author is a fact only when it is another plugin; a thread or a command is shown as the client reported it, and the page cannot be told from other BB clients. The page shows the latest entries in Russian and English, and `bb vpn-guard status` returns them as `changes`. There are no new notifications (#641).
+- Other plugins can still read and strengthen protection, but Guard no longer lets them release or weaken it. The page, the commands and all time limits work as before (#641).
+
 ## 0.1.52
 
 - A check of a machine that requires VPN asks for the pool policy and the machine at the same time instead of one after the other, so it is less likely to run out of time on a busy server. In a test with a server blocked for 0.6 seconds at every step it took 3.6 seconds instead of 5.4. The VPN is still read last, and only when the policy allows the check and the machine is there. The order of refusals and all time limits stay the same, and no answer is kept longer than before. Account Pooler does not have to be updated (#626).

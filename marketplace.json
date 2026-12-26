@@ -76,7 +76,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/vpn-guard",
-          "range": "^0.1.52",
+          "range": "^0.1.53",
           "tagPrefix": "vpn-guard/"
         }
       },
