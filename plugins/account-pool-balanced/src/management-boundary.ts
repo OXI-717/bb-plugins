@@ -3,7 +3,8 @@ import path from 'node:path';
 import type { BbPluginApi, PluginRpcHandlers } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { telemetryCli, telemetryCommand, type Telemetry } from './telemetry-cli.js';
-import { accountPoolRpcContract } from './rpc.js';
+import { accountPoolRpcContract, parseCliMutation, RPC_JOURNAL_METHODS } from './rpc.js';
+import type { AdminJournal } from './admin-journal.js';
 import { PoolManagementLocked } from './management-denied.js';
 
 type Handlers = PluginRpcHandlers<typeof accountPoolRpcContract>;
@@ -27,20 +28,27 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'native.priorityReserve', 'native.priorityThreads', 'native.updatePriorityReserve',
   'egress.scopeAccept', 'egress.scopeRevoke', 'egress.registerProxy',
   'native.addAccount', 'native.egress', 'native.setEgress', 'native.moveThread',
+  'journal.list',
 ]);
 
-export function registerManagementRpc(bb: Pick<BbPluginApi, 'rpc'>, handlers: Handlers): void {
+export function registerManagementRpc(
+  bb: Pick<BbPluginApi, 'rpc'>,
+  handlers: Handlers,
+  journal?: Pick<AdminJournal, 'recordRpc'>,
+): void {
   const guarded = Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method,
     (input: unknown, context?: RpcContext) => {
       const caller = context?.experimental_caller;
       // The SDK validates direct inputs against the same contract before dispatch.
       if (clientOnlyRpcMethods.has(method)) {
         requireClient(context);
-        return (handler as (input: unknown) => unknown)(input);
+      } else if (caller && !(caller.kind === 'client' && caller.pluginId === undefined)) {
+        if (caller.kind !== 'plugin' || typeof caller.pluginId !== 'string' || pluginReads.get(caller.pluginId)?.has(method) !== true) throw new PoolManagementLocked();
       }
-      if (!caller || (caller.kind === 'client' && caller.pluginId === undefined)) return (handler as (input: unknown) => unknown)(input);
-      if (caller?.kind !== 'plugin' || typeof caller.pluginId !== 'string' || pluginReads.get(caller.pluginId)?.has(method) !== true) throw new PoolManagementLocked();
-      return (handler as (input: unknown) => unknown)(input);
+      const run = () => (handler as (input: unknown) => unknown)(input);
+      const spec = RPC_JOURNAL_METHODS[method as keyof typeof accountPoolRpcContract];
+      if (!journal || spec === 'read' || spec === 'session') return run();
+      return journal.recordRpc(method, spec, input, run);
     },
   ])) as Handlers;
   bb.rpc.register(accountPoolRpcContract, guarded);
@@ -67,7 +75,11 @@ function compatibilityReply({ scope, ttlSeconds }: z.infer<typeof legacyUnlockSc
 const legacyExecuteSchema = legacyLockSchema.extend({ argv: z.array(z.string()).min(1).max(128) });
 const legacyUsage = 'bb pool management <unlock|execute|lock> --request-stdin (deprecated)';
 
-export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'>, telemetry: Telemetry): Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'> {
+export function managementCli(
+  bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'>,
+  telemetry: Telemetry,
+  journal?: Pick<AdminJournal, 'recordCli'>,
+): Pick<BbPluginApi, 'cli' | 'server' | 'pluginId'> {
   return {
     server: bb.server, pluginId: bb.pluginId,
     cli: { register(registration) {
@@ -92,7 +104,8 @@ export function managementCli(bb: Pick<BbPluginApi, 'cli' | 'server' | 'pluginId
                 return { exitCode: 1, stderr: 'Invalid or unavailable read-only pool telemetry.' };
               }
             }
-            return registration.run(args, context);
+            const run = () => registration.run(args, context);
+            return journal ? journal.recordCli(args, parseCliMutation, context, run) : run();
           };
 
           if (argv[0] !== 'management') return dispatch(argv);

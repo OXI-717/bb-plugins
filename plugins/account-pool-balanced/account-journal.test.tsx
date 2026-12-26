@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AccountJournal,
+  JOURNAL_TEXTS,
+  describeJournalEntry,
+  formatJournalSource,
+} from "./account-journal";
+import type { AdminJournalEntry, AdminJournalListInput, AdminJournalPage } from "./src/admin-journal.js";
+
+afterEach(cleanup);
+
+const SAMPLE_ENTRIES: AdminJournalEntry[] = [
+  {
+    id: "2",
+    at: Date.UTC(2026, 4, 10, 14, 30),
+    action: "account.projects",
+    provider: "claude",
+    targetId: "acc-1",
+    outcome: "ok",
+    reasonCode: null,
+    origin: "bb-client",
+    threadId: null,
+    before: { projects: { onlySelected: false, rules: [] } },
+    after: { projects: { onlySelected: true, rules: [{ projectId: "proj-1", role: "primary" }] } },
+  },
+  {
+    id: "1",
+    at: Date.UTC(2026, 4, 10, 14, 25),
+    action: "account.role",
+    provider: "codex",
+    targetId: "acc-2",
+    outcome: "refused",
+    reasonCode: "conflict",
+    origin: "operator-cli",
+    threadId: "thr_abc123",
+    before: { role: "primary" },
+    after: null,
+  },
+];
+
+describe("AccountJournal component", () => {
+  it("stays collapsed by default, loads on open, resolves account and project names, and paginates", async () => {
+    const load = vi.fn(async (query: AdminJournalListInput): Promise<AdminJournalPage> => {
+      if ((query.offset ?? 0) === 0) {
+        return { entries: [SAMPLE_ENTRIES[0]!], total: 2, offset: 0, limit: 1, hasMore: true };
+      }
+      return { entries: [SAMPLE_ENTRIES[1]!], total: 2, offset: 1, limit: 1, hasMore: false };
+    });
+
+    render(
+      <AccountJournal
+        load={load}
+        pageSize={1}
+        accounts={[
+          { id: "acc-1", label: "Work Claude", provider: "claude" },
+          { id: "acc-2", label: "Reserve Codex", provider: "codex" },
+        ]}
+        projects={[{ id: "proj-1", name: "Core Backend" }]}
+      />,
+    );
+
+    expect(load).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.title }));
+
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Проекты Work Claude: все проекты → выбранные: Core Backend (основной)")).toBeTruthy();
+    expect(screen.queryByText(/acc-1/)).toBeNull();
+    expect(screen.queryByText(/proj-1/)).toBeNull();
+    expect(screen.getByText(JOURNAL_TEXTS.ru.sourceClient)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.loadMore }));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Роль Reserve Codex — Отказ: данные изменились")).toBeTruthy();
+    expect(screen.getByText(/Команда · thr_abc123/)).toBeTruthy();
+  });
+
+  it("supports English localization from JOURNAL_TEXTS.en", () => {
+    const names = {
+      accounts: new Map([["acc-1", "Work Claude"], ["acc-2", "Reserve Codex"]]),
+      projects: new Map([["proj-1", "Core Backend"]]),
+    };
+
+    const ruText = describeJournalEntry(SAMPLE_ENTRIES[0]!, names, "ru");
+    const enText = describeJournalEntry(SAMPLE_ENTRIES[0]!, names, "en");
+    expect(ruText).toContain("Проекты Work Claude");
+    expect(ruText).toContain("Core Backend (основной)");
+    expect(enText).toContain("Projects Work Claude");
+    expect(enText).toContain("Core Backend (primary)");
+
+    const enRefused = describeJournalEntry(SAMPLE_ENTRIES[1]!, names, "en");
+    expect(enRefused).toContain("Refused: changed concurrently");
+    expect(formatJournalSource(SAMPLE_ENTRIES[1]!, "en")).toBe("CLI · thr_abc123");
+  });
+});

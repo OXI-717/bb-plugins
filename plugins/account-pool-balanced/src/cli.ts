@@ -1,3 +1,8 @@
+import {
+  adminJournalListInputSchema,
+  type AdminJournal,
+  type AdminJournalEntry,
+} from "./admin-journal.js";
 import { modelRulesSchema } from "./model-rules.js";
 import {nativeProbeInputSchema} from './native-probe-wire.js';
 import { clientAccountScopeSchema } from "./client-scope.js";
@@ -104,6 +109,7 @@ const HELP = [
   "  bb pool observations [--json]",
   "  bb pool guard-probe --provider cursor [--delay-stage guard-rpc] [--delay-ms 4100] [--delay-attempts first|all] [--json]",
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
+  "  bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]",
   "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
   "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
@@ -417,6 +423,24 @@ function json(value: object): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+function formatJournal(entries: readonly AdminJournalEntry[]): string {
+  if (entries.length === 0) return "No journal entries.\n";
+  return [
+    ["Time", "Outcome", "Action", "Provider", "Target", "Source", "Reason"].join("\t"),
+    ...entries.map((entry) =>
+      [
+        new Date(entry.at).toISOString(),
+        entry.outcome,
+        entry.action,
+        entry.provider ?? "-",
+        entry.targetId ?? "-",
+        entry.threadId ? `${entry.origin} (${entry.threadId})` : entry.origin,
+        entry.reasonCode ?? "-",
+      ].join("\t"),
+    ),
+  ].join("\n") + "\n";
+}
+
 export function registerPoolCli(
   bb: Pick<BbPluginApi, "cli" | "server" | "pluginId">,
   operations: PoolOperations,
@@ -434,6 +458,7 @@ export function registerPoolCli(
   nativePreflight?:(input:import('./native-probe-wire.js').NativeProbeInput)=>Promise<object>,
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
   nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
+  adminJournal?: Pick<AdminJournal, "list">,
 ): void {
   bb.cli.register({
     name: "pool",
@@ -510,6 +535,7 @@ export function registerPoolCli(
       { name:"diagnostics", summary:"Read bounded before/after queue and account diagnostics", usage:"bb pool diagnostics --from <UTC-hour> --to <UTC-hour> [--compare-previous] [--json]" },
       { name:"observations", summary:"Inspect bounded request metadata and retained-event minute counts", usage:"bb pool observations [--json]" },
       { name:"history", summary:"Inspect bounded fourteen-day hourly provider and account counters", usage:"bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]" },
+      { name:"journal", summary:"Read the manual pool change journal", usage:"bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]" },
       {
         name: "status",
         summary: "Show hub, machine token, routing, and account status",
@@ -555,6 +581,24 @@ export function registerPoolCli(
     ],
     async run(argv, ctx): Promise<PluginCliResult> {
       try {
+        if (argv[0] === "journal") {
+          if (!adminJournal) throw Error("Admin journal unavailable.");
+          const flags = parseFlags(argv.slice(1), ["json"], ["provider", "account", "limit", "offset"]);
+          const parseIntFlag = (name: string, min: number, max: number) => {
+            const raw = flags.values.get(name);
+            if (raw === undefined) return undefined;
+            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < min || Number(raw) > max)
+              throw Error(`--${name} requires an integer ${min}..${max}.`);
+            return Number(raw);
+          };
+          const page = await adminJournal.list(adminJournalListInputSchema.parse({
+            ...(flags.values.has("provider") ? { provider: flags.values.get("provider") } : {}),
+            ...(flags.values.has("account") ? { accountId: flags.values.get("account") } : {}),
+            ...(flags.values.has("limit") ? { limit: parseIntFlag("limit", 1, 200) } : {}),
+            ...(flags.values.has("offset") ? { offset: parseIntFlag("offset", 0, 10_000) } : {}),
+          }));
+          return { exitCode: 0, stdout: flags.booleans.has("json") ? json(page) : formatJournal(page.entries) };
+        }
         if(argv[0]==='maintenance'){
           if(!maintenance)throw Error('Model maintenance unavailable');
           let result:object;

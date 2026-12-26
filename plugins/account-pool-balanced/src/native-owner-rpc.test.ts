@@ -13,7 +13,7 @@ afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await clea
 const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers',
   'native.priorityReserve','native.priorityThreads','native.updatePriorityReserve','native.addAccount','native.egress','native.setEgress','native.moveThread','remoteCodex.set',
   'egress.scopeAccept','egress.scopeRevoke','egress.registerProxy',
-  'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear'];
+  'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear','journal.list'];
 
 describe('who may call the owner actions',()=>{
   function boundary(){

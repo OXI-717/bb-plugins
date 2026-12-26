@@ -1,3 +1,4 @@
+import { AdminJournal, NATIVE_MANAGEMENT_AUDIT_KEY, readLegacyNativeAudit } from "./admin-journal.js";
 import { isDeepStrictEqual } from "node:util";
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Telemetry} from './telemetry-cli.js';
@@ -1007,6 +1008,14 @@ export function createAccountPoolPlugin(
         return scopedReadiness(rows,await telemetry.snapshot(projectId));
       },
     };
+    const adminJournal = new AdminJournal(db, {
+      now,
+      onWarning: message => bb.log.warn(message),
+      readLegacyNativeAudit: async () => readLegacyNativeAudit(await bb.storage.kv.get(NATIVE_MANAGEMENT_AUDIT_KEY)),
+      getAccount: async id => (await accounts.get(id)) ?? (nativeSessions.hasAccount(id) ? await nativeSessions.account(id) : null),
+      isNativeAccount: id => nativeSessions.hasAccount(id),
+      getConfig: () => config.get(),
+    });
     registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
@@ -1053,7 +1062,8 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal),
+      adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
     operations.native={
@@ -1083,7 +1093,7 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);
