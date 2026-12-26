@@ -110,9 +110,13 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
     const prev = entry.before?.[key], next = entry.after?.[key];
     if (JSON.stringify(prev) === JSON.stringify(next)) continue;
     const is = formatValue(key, next, texts, lang), was = prev === undefined ? is : formatValue(key, prev, texts, lang);
-    parts.push(`${OWN_FIELD[entry.action] === key ? "" : `${fields[key]} `}${was === is ? is : `${was} → ${is}`}`);
+    // Entries of older versions do not hold the account that a chat was moved from.
+    const change = was !== is ? `${was} → ${is}` : entry.action === "native.move-thread" && prev === undefined ? `→ ${is}` : is;
+    parts.push(`${OWN_FIELD[entry.action] === key ? "" : `${fields[key]} `}${change}`);
   }
-  return parts.length ? `${header}: ${parts.join("; ")}` : header;
+  // A chat gets an account: the value names it already.
+  const named = OWN_FIELD[entry.action] === "selectedAccountId" && entry.targetId !== null && entry.after?.selectedAccountId === entry.targetId;
+  return parts.length ? `${named ? label : header}: ${parts.join("; ")}` : header;
 }
 
 export function formatJournalSource(entry: AdminJournalEntry, lang: JournalLocale = "ru"): string {

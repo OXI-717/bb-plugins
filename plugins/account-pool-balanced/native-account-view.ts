@@ -67,6 +67,8 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
   };
   return {
     ...summary, native,
+    // The server names an account without a name in Russian.
+    label: native.label ?? defaultName,
     // As for every provider, an account whose places are all taken works: the others wait in its queue.
     eligible: summary.eligible || (summary.enabled && native.admission?.state === "slots-full" && !native.uncertain),
     ...(failed && !fiveHour && !weekly ? { quotaCollection: "error" as const } : {}),

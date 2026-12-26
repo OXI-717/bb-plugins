@@ -135,7 +135,7 @@ describe('a chat whose account has changed',()=>{
     expect(await moved).toMatchObject({currentAccountId:OTHER.accountId});
     const held=f.dispatch();
     await vi.advanceTimersByTimeAsync(7_000);
-    expect(await held).toMatchObject({action:'wait',reason:'Чат переходит на другой аккаунт'});
+    expect(await held).toMatchObject({action:'wait',reason:'Чат переходит на другой аккаунт / The chat is moving to another account'});
     finish();
     await vi.advanceTimersByTimeAsync(0);
     expect(await f.dispatch()).toEqual({action:'proceed'});

@@ -337,6 +337,8 @@ describe("Contract completeness via registerManagementRpc", () => {
     const roleEntry = all.entries.find(e => e.action === "account.role")!;
     expect(roleEntry.before).toEqual({ role: "primary" });
     expect(roleEntry.after).toMatchObject({ role: "reserve" });
+    const moveEntry = all.entries.find(e => e.action === "native.move-thread")!;
+    expect(moveEntry).toMatchObject({ targetId: "sub-1", before: { selectedAccountId: "sub-2" }, after: { selectedAccountId: "sub-1", threadId: "thr_1" } });
     expect(all.entries[0]?.action).toBe("config.weekly-rule");
     expect(all.entries[1]?.action).toBe("config.vpn-only");
     expect(all.entries[1]?.before).toMatchObject({ vpnGuardEnabled: false });
@@ -344,6 +346,13 @@ describe("Contract completeness via registerManagementRpc", () => {
 
     const dump = JSON.stringify(all);
     for (const secret of SECRETS) expect(dump).not.toContain(secret);
+  });
+
+  it("does not claim where a chat was when its move is refused", async () => {
+    const journal = new AdminJournal(memDb());
+    await expect(journal.recordRpc("native.moveThread", "native.move-thread", { threadId: "thr_1", accountId: "sub-1", expectedAccountId: "sub-2" },
+      async () => { throw new Error("native-chat-account-changed"); })).rejects.toThrow("native-chat-account-changed");
+    expect((await journal.list()).entries).toMatchObject([{ action: "native.move-thread", targetId: "sub-1", outcome: "refused", before: null, after: null }]);
   });
 
   it("names the account that a CLI command has added, also after a sign-in", async () => {
