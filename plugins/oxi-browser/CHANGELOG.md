@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- `history` and `pdf` work again with BrowserOS servers that offer only the script tool. `history` lists visits of the assigned profile. `pdf` saves a tab of the thread as a private file on the browser host and returns its path. The limit is 16 MiB, and files are removed after seven days.
+
 ## 0.1.6
 
 - The browser works again with BrowserOS servers that replaced their separate tools with one script tool, `run`. The `project_browser_*` tools keep their names and arguments. Servers with the earlier tools are used as before.

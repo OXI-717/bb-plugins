@@ -15,10 +15,7 @@ export type Plan = {code:string; timeout:number; changes:boolean; entered:string
 const callLimit=75_000;
 const pursueLimit=120_000;
 const readLimit=15_000;
-const notYet:Record<string,string>={
-  history:'history is not available with this BrowserOS version yet; a later plugin release will add it',
-  pdf:'pdf is not available with this BrowserOS version yet; use read or a full-page screenshot meanwhile',
-};
+const pdfLimit=16*1024*1024;
 
 export class ArgumentError extends Error {}
 const refuse=(message:string):never=>{throw new ArgumentError(message);};
@@ -107,7 +104,6 @@ const refusals:Record<string,string>={
 
 /** Chooses the script for one call. Throws ArgumentError when the call cannot be made as given. */
 export function plan(tool:string,args:Args,context:Context):Plan {
-  if(notYet[tool])return refuse(notYet[tool]);
   const base={profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName};
   const make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered:string[]=[],sensitive=false):Plan=>{
     const values=entered.filter(value=>value!=='');
@@ -173,6 +169,22 @@ export function plan(tool:string,args:Args,context:Context):Plan {
         ? reply(`matched (${kind})`,{matched:true}) : reply(`timed out after ${ms}ms waiting for ${kind}`,{matched:false}));
     }
     case 'evaluate_in_page': return evaluate(args,page(),make);
+    case 'history': {
+      const asked=args.maxResults==null ? 100 : integer(args.maxResults,'maxResults',tool);
+      if(asked<1)return refuse('history: maxResults must be 1 or more');
+      return make('history',{limit:Math.min(asked,1000)},false,value=>history(value.entries as Visit[],value.truncated===true));
+    }
+    case 'pdf': {
+      const id=page(), landscape=flag(args,'landscape',tool)===true, preferCSSPageSize=flag(args,'preferCSSPageSize',tool)===true;
+      const background=flag(args,'background',tool), printBackground=flag(args,'printBackground',tool) ?? background ?? true;
+      return make('pdf',{page:id,limit:pdfLimit,options:{landscape,printBackground,preferCSSPageSize}},false,value=>{
+        if(value.tooLarge)return failure(`pdf: the document has ${value.tooLarge} bytes; the limit is ${pdfLimit}. Use read or screenshot instead.`);
+        const file=value.file as {outputId?:unknown;part?:unknown}|undefined;
+        if(typeof file?.outputId!=='string' || typeof file.part!=='string')return failure('pdf: BrowserOS printed the page but did not keep the file. Try again later.');
+        // The transport copies the file and answers with its path.
+        return {content:[],structuredContent:{page:id,bytes:Number(value.bytes),outputId:file.outputId,part:file.part} satisfies Printed};
+      });
+    }
     case 'download': {
       const id=page(), ref=string(args,'ref',tool);
       if(!ref)return refuse('download: ref is required');
@@ -196,6 +208,10 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     default: return refuse('Tool is not exposed by BB');
   }
 }
+export type Printed={page:number;bytes:number;outputId:string;part:string};
+/** The script that reads the next part of a printed page. */
+export const outputPart=(context:Context,file:Printed,offset:number):string=>script('output',
+  {profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName,outputId:file.outputId,part:file.part,offset});
 type Make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered?:string[],sensitive?:boolean)=>Plan;
 
 function readView(tool:string,view:View,structured:Args):Reply {
@@ -420,6 +436,14 @@ function evaluate(args:Args,page:number,make:Make):Plan {
     const parsed:unknown=JSON.parse(json);
     return reply(untrusted(typeof parsed==='string' ? parsed : JSON.stringify(parsed,null,2),value.origin),{page,value:parsed});
   });
+}
+
+type Visit={id:string;url:string;title:string;lastVisitTime:number;visitCount:number;typedCount:number};
+function history(entries:Visit[],truncated:boolean):Reply {
+  const when=(time:number)=>Math.abs(time)<=8.64e15 ? new Date(time).toISOString() : 'at an unknown time';
+  const lines=entries.map(item=>`- ${item.title ? `${item.title} (${item.url})` : item.url} — last visited ${when(item.lastVisitTime)}; ${item.visitCount} ${item.visitCount===1 ? 'visit' : 'visits'}; ${item.typedCount} typed`);
+  return reply([entries.length ? `Recent history (${entries.length}):\n${untrusted(lines.join('\n'),'browser history')}` : '(no history)',truncated ? 'Older entries were left out: the list is longer than one reply can hold.' : ''],
+    {entries,count:entries.length,...(truncated ? {truncated} : {})});
 }
 
 const runKey='com.browseros.neo/run';
