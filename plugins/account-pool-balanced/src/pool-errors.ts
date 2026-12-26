@@ -14,7 +14,7 @@ export function poolErrorResponse(provider:PoolProvider,status:number,message:st
  headers.set('x-bb-pool-error',reason);
  const text=message.startsWith(reason+':')||message.startsWith('['+reason+']')?message:`[${reason}] ${message}`;
  if(provider==='cursor'){
-  const code=status===401?'unauthenticated':status===403?'permission_denied':status===429?'resource_exhausted':status===499?'canceled':status>=500?'unavailable':'invalid_argument';
+  const code=status===401?'unauthenticated':status===403?'permission_denied':status===404?'unimplemented':status===429?'resource_exhausted':status===499?'canceled':status>=500?'unavailable':'invalid_argument';
   const error={code,message:text};
   const contentType=request?.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
   if(contentType==='application/connect+proto'||contentType==='application/connect+json'){

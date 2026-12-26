@@ -102,7 +102,10 @@ const server = createServer(async (req, res) => {
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const env = { ...process.env, [keyVar]: localKey, [urlVar]: 'http://127.0.0.1:' + server.address().port + '/v1' };
+  const localUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+  const env = { ...process.env, [keyVar]: localKey, [urlVar]: localUrl };
+  // With an API key newer versions of Grok take this address and not the other one.
+  if (grok) env.GROK_XAI_API_BASE_URL = localUrl;
   if (mount === 'opencode-go') {
     // OpenCode can prefer a saved connection over the launch key. Keep its
     // session database across launches without importing interactive logins.

@@ -35,7 +35,7 @@ export const DEVIN_PROXIED_PATHS = [
 const MAX_PROTO = 16 * 1024 * 1024;
 const MAX_FIELDS = 100_000;
 
-function varint(value: number): Uint8Array {
+export function varint(value: number): Uint8Array {
   const bytes: number[] = [];
   do {
     let byte = value % 128;
@@ -46,7 +46,7 @@ function varint(value: number): Uint8Array {
   return Uint8Array.from(bytes);
 }
 
-function readVarint(body: Uint8Array, offset: number): [number, number] {
+export function readVarint(body: Uint8Array, offset: number): [number, number] {
   let value = 0;
   let scale = 1;
   for (let i = 0; i < 8 && offset < body.length; i++) {
@@ -59,14 +59,14 @@ function readVarint(body: Uint8Array, offset: number): [number, number] {
   throw new Error("Invalid Devin protobuf varint.");
 }
 
-function skipVarint(body: Uint8Array, offset: number): number {
+export function skipVarint(body: Uint8Array, offset: number): number {
   for (let i = 0; i < 10 && offset < body.length; i++) {
     if ((body[offset++]! & 128) === 0) return offset;
   }
   throw new Error("Invalid Devin protobuf varint.");
 }
 
-function concat(parts: readonly Uint8Array[]): Uint8Array {
+export function concat(parts: readonly Uint8Array[]): Uint8Array {
   const size = parts.reduce((sum, part) => sum + part.length, 0);
   if (size > MAX_PROTO) throw new Error("Devin request exceeds the protobuf limit.");
   const result = new Uint8Array(size);
@@ -158,7 +158,7 @@ export function invalidateDevinUsage(quotas: AdapterUsageContext["quotas"], id: 
 const CLIENT_NAME = "chisel";
 const CLIENT_VERSION = "3000.11.234";
 
-function text(field: number, value: string): Uint8Array {
+export function text(field: number, value: string): Uint8Array {
   const bytes = new TextEncoder().encode(value);
   return concat([varint(field * 8 + 2), varint(bytes.length), bytes]);
 }

@@ -51,6 +51,7 @@ const assert = require('node:assert/strict');
   assert.deepEqual(process.argv.slice(2), ${JSON.stringify(args)});
   const url = process.env.${urlVar};
   const key = process.env.${keyVar};
+  assert.equal(process.env.GROK_XAI_API_BASE_URL, '${route}' === 'grok' ? url : undefined);
   const data = process.env.XDG_DATA_HOME;
   const stored = require('node:path').join(data,'opencode','auth.json');
   if ('${route}' === 'opencode-go') {

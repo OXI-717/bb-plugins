@@ -42,6 +42,7 @@ import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { NativePollLog } from "./native-poll-log.js";
+import { createUpstreamHosts, keptOrigins, UPSTREAM_ORIGINS_ENV, type KeptOrigins } from "./upstream-hosts.js";
 import { registerNetworkRetry } from "./network-retry.js";
 import { registerNativeThreadRelease } from "./native-thread-release.js";
 import { RELAY_PREFIX, RELAY_ROUTES } from "./codex-relay.js";
@@ -143,6 +144,8 @@ export interface AccountPoolPluginOptions {
   oauthTokenUrl?: string;
   oauthProfileUrl?: string;
   codexAuthBaseUrl?: string;
+  /** Instead of the environment variable of the server. */
+  upstreamOrigins?: string;
   grokLoginCommand?: string;
   grokLoginArgs?: string[];
 }
@@ -186,6 +189,12 @@ export function createAccountPoolPlugin(
       ...baseSettings, ...(Object.keys(rules).length ? { weeklyRules: rules } : {}),
       vpnOnlyProviders: [...configVpnOnly(baseSettings.vpnOnlyProviders), ...parseVpnOnly(await bb.storage.kv.get(VPN_ONLY_KEY))],
     };
+    // Addresses saved before the list of provider servers existed go on working. They are written down
+    // once, so an address that the environment has allowed since then ends together with that permission.
+    const ownUpstreams = options.upstreamOrigins ?? process.env[UPSTREAM_ORIGINS_ENV];
+    const keptUpstreams = await bb.storage.kv.get("upstream-kept:v1") as KeptOrigins | undefined ?? keptOrigins(currentSettings, ownUpstreams);
+    await bb.storage.kv.set("upstream-kept:v1", keptUpstreams);
+    const upstreamHosts = createUpstreamHosts(ownUpstreams, keptUpstreams);
     let nativePolicyGeneration=0;
     let onAdmissionLimitsChanged = () => {};
     let configWrite = Promise.resolve();
@@ -203,6 +212,8 @@ export function createAccountPoolPlugin(
           const { weeklyRules, ...base } = currentSettings;
           const { weeklyRuleChange: change, ...patch } = update;
           const next = accountPoolConfigSchema.parse({ ...base, ...patch });
+          const refusal = upstreamHosts.refusal(currentSettings, next);
+          if (refusal) throw Error(refusal);
           const updated = { ...weeklyRules };
           if (change) {
             if (Object.keys(patch).length) throw Error("Save provider rules separately.");
@@ -672,6 +683,7 @@ export function createAccountPoolPlugin(
       isMachineToken: token => hubTokens.validatesCredential(token),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
       getSettings: () => currentSettings,
+      upstreamHosts,
       fetch: upstreamFetch,fetchIpv4:options.fetchIpv4??transport?.fetchIpv4,
       vpnPayload: options.vpnPayload,
       guardCheck:createGuardNetworkCheck(serverGuardRead(guardAccess),undefined,event=>{
@@ -1256,6 +1268,12 @@ export function createAccountPoolPlugin(
           name: "GROK_CLI_CHAT_PROXY_BASE_URL",
           value: { serverPath: `${hubBasePath(bb.pluginId)}/${GROK_MOUNT_PREFIX}v1` },
           reason: "Grok CLI traffic routed through the Account Pooler hub",
+        },
+        {
+          // With XAI_API_KEY newer versions take this address and not the one above.
+          name: "GROK_XAI_API_BASE_URL",
+          value: { serverPath: `${hubBasePath(bb.pluginId)}/${GROK_MOUNT_PREFIX}v1` },
+          reason: "Grok CLI traffic with an API key routed through the Account Pooler hub",
         },
         {
           name: "XAI_API_KEY",

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.179
+
+**Requests go to the provider's own servers.** Pooler accepts an https address on a server of the provider, with any path, and checks it again before each request. A refusal names the accepted servers. It follows no redirects.
+
+- An address saved earlier goes on working. The page and `bb pool status` say that it is not the provider's own.
+- The owner of the BB server can allow a server of their own. See [addresses of the providers](README.md#addresses-of-the-providers).
+
+**An issued key gets answers without the owner of the account.** Cursor, Devin and Grok clients still get the profile they ask for, without a name, an email address or a team. The refusal for a pinned model gives the reason and the time without the name of the account. Plugins and marketplaces of a Cursor account can be read, not changed. The owner sees everything as before. See [issued clients](docs/external-clients.md#what-an-issued-key-does-not-see).
+
+**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB. Requests over 16 MiB share 1 GiB of memory, 512 MiB for one client, and each counts twice because it is copied on its way; one that does not fit gets `POOL_LARGE_REQUESTS_BUSY` and can be repeated shortly.
+
+**Grok with an API key goes through Pooler.** Newer versions of Grok take their address from `GROK_XAI_API_BASE_URL`; Pooler now sets it together with `GROK_CLI_CHAT_PROXY_BASE_URL`. On remote machines install the current `scripts/acp-pool.mjs`, see [remote hosts](docs/remote-admission.md#grok-and-opencode).
+
+`x-original-url`, `x-rewrite-url` and `x-http-method-override` no longer go to the provider.
+
 ## 0.4.178
 
 **A chat that failed because Pooler was being updated goes on by itself.** BB does not wait for the plugin when it starts a turn. In the few seconds of an update the agent started without the settings of the pool and failed, for example with `Not logged in`, until somebody repeated the turn by hand. Now Pooler finds such turns after its start and repeats each of them once. It leaves alone chats that were stopped or went on, work that automations and workflows repeat themselves, and real sign-in failures. This works from the next update on: 0.4.177 leaves no mark of its stop, so the update from it looks back only one minute. More in [docs/updating.md](docs/updating.md).

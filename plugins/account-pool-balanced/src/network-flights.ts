@@ -116,7 +116,8 @@ export class NetworkFlights {
     signal.addEventListener('abort',abort,{once:true});
     let response:Response|undefined;
     try {
-      const send=()=>{signal.throwIfAborted();this.maintenance?.assertAllowed();return (accountFetch??this.selectFetch(provider,onStop==='before-response'))(input,{...init,signal});};
+      // A request with the access of an account goes to the address it was made for and nowhere else.
+      const send=()=>{signal.throwIfAborted();this.maintenance?.assertAllowed();return (accountFetch??this.selectFetch(provider,onStop==='before-response'))(input,{...init,redirect:'error',signal});};
       response=await (admit?admit(send):send());
       signal.throwIfAborted();
       // The request was admitted by a successful check just before dispatch. If the

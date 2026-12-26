@@ -126,6 +126,20 @@ it("tells the caller the pinned account cannot serve instead of using another ac
   expect(calls).toEqual([]);
 });
 
+it("tells an issued key why and until when, but not whose account it is", async () => {
+  const { call, b, calls, send, autopilotToken } = await setup();
+  await call("account.setAutopilotAllowed", { accountId: b.id, allowed: true, expectedAllowed: false });
+  await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-pinned", mode: "pin" }] });
+  await call("account.disable", { id: b.id });
+  expect(await (await send("model-pinned")).text()).toContain(b.label);
+  const response = await send("model-pinned", undefined, await autopilotToken());
+  expect([response.status, response.headers.get("x-bb-pool-error")]).toEqual([429, "POOL_MODEL_PINNED_UNAVAILABLE"]);
+  const text = await response.text();
+  expect(text).toContain("отключён / disabled");
+  expect(text).not.toContain(b.label);
+  expect(calls).toEqual([]);
+});
+
 it("lets the other accounts take over when the rule allows a fallback", async () => {
   const { call, b, calls, send } = await setup();
   await call("account.setModelRules", { accountId: b.id, modelRules: [{ pattern: "model-pinned", mode: "pin", fallback: true }] });
