@@ -84,7 +84,7 @@ export const isQuotaReason = (reason: string) => reason.startsWith(PREFIX);
 export const isProviderRetryReason = (reason: string) =>
   reason === 'Provider unavailable' || reason === 'Provider overloaded' || reason === 'Rate limited';
 
-const REPEATS_ITSELF = new Set(['automations', 'workflows']);
+export const REPEATS_ITSELF: ReadonlySet<string> = new Set(['automations', 'workflows']);
 /** Automations and workflows repeat their failed work themselves. Hosts before 0.52 do not name the sender of a turn. */
 export function repeatsItself(failure: PluginTurnFailedEvent, thread: { originPluginId?: string | null }, need: QuotaNeed): boolean {
   const sender = (failure as { originPluginId?: string | null }).originPluginId;
