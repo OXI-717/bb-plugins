@@ -789,7 +789,13 @@ export function createAccountPoolPlugin(
       if (remote && provider === "codex") return false;
       return !!provider && !await routing.isBypassed(threadId) &&
         await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
-    },now, Math.random, externalCodex, threadRelease.settled);
+    },now, Math.random, externalCodex, threadRelease.settled, {
+      refusal: (threadId, providerId) => {
+        const provider = retryProviders[providerId];
+        return provider ? hub.quotaRefusal(threadId, provider) : null;
+      },
+      availableAt: (need, until) => hub.quotaAvailableAt(need, until),
+    });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{

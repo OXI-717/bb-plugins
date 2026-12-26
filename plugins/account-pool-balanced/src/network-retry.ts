@@ -1,8 +1,10 @@
 import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import { isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
+  quotaWakeAt, refusedForQuota, repeatsItself, type QuotaWake } from './quota-wake.js';
 
 const KEY='network-retry-claims-v1';
-const claimsSchema=z.array(z.object({threadId:z.string().min(1).max(160),requestId:z.string().min(1).max(160),providerId:z.string().min(1).max(160).optional(),queuedMessageId:z.string().min(1).max(160).optional(),originalRequestId:z.string().min(1).max(160).optional(),attempt:z.number().int().min(1).max(3).optional()})).max(256);
+const claimsSchema=z.array(z.object({threadId:z.string().min(1).max(160),requestId:z.string().min(1).max(160),providerId:z.string().min(1).max(160).optional(),queuedMessageId:z.string().min(1).max(160).optional(),originalRequestId:z.string().min(1).max(160).optional(),attempt:z.number().int().min(1).max(3).optional(),quota:quotaClaimSchema.optional()})).max(256);
 const DELAYS=[30_000,120_000,300_000] as const;
 export function retryableNetworkFailure(failure:PluginTurnFailedEvent):boolean {
   if(!Number.isInteger(failure.attemptNumber)||failure.attemptNumber<1||failure.attemptNumber>3)return false;
@@ -40,7 +42,9 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   /** The external pool that serves Codex on this BB right now, if any. */
   remoteCodex: () => {ready(ctx: {projectId: string; hostId: string; threadId: string}, options?: {dispatch?: boolean}): Promise<boolean>; refusal(): string} | null = () => null,
   /** BB takes one dispatch hook per plugin. False while a chat is still being unloaded from its old account. */
-  released: (threadId: string) => Promise<boolean> = async () => true) {
+  released: (threadId: string) => Promise<boolean> = async () => true,
+  /** Knows which chats were refused for quota and when the pool may serve them again. */
+  quota: QuotaWake | null = null) {
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -63,9 +67,10 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     const queue=await bb.sdk.threads.queue.list({threadId});
     for(const claim of owned){
       if(disposed)return;
-      const entry=queue.find(row=>row.id===claim.queuedMessageId||(claim.originalRequestId&&row.payload.kind==='retry'&&row.payload.retryOfTurnRequestId===claim.originalRequestId&&row.payload.reason===`Temporary connection failure. Retry ${claim.attempt}/3.`));
+      const entry=queue.find(row=>row.id===claim.queuedMessageId||(claim.originalRequestId&&row.payload.kind==='retry'&&row.payload.retryOfTurnRequestId===claim.originalRequestId&&
+        (claim.quota?isQuotaReason(row.payload.reason):row.payload.reason===`Temporary connection failure. Retry ${claim.attempt}/3.`)));
       if(entry?.payload.kind==='retry')await bb.sdk.threads.queuedMessages.delete({threadId,queuedMessageId:entry.id});
-      if(entry?.payload.kind==='retry'||(!entry&&claim.queuedMessageId)){
+      if(entry?.payload.kind==='retry'||(!entry&&(claim.queuedMessageId||claim.quota?.foreign||claim.quota?.planned===false))){
         // A confirmed queued row is gone/cancelled. An uncertain scheduling
         // call without a returned row ID must retain ownership of any late row.
         const settle=claimTail.then(async()=>{
@@ -103,12 +108,14 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     const payload=entry.payload;
     // A row whose reason no longer matches the owned pattern is manual work
     // (e.g. the user converted an owned retry): never fence it by its id.
-    if(!/^Temporary connection failure\. Retry [123]\/3\.$/.test(payload.reason))return {action:'proceed'};
+    // BB's provider-retry takes some refusals for quota for a lost connection. Its row waits for the quota too.
+    const quotaRow=isQuotaReason(payload.reason),foreign=isProviderRetryReason(payload.reason);
+    if(!quotaRow&&!foreign&&!/^Temporary connection failure\. Retry [123]\/3\.$/.test(payload.reason))return {action:'proceed'};
 
-    if(!claims)return {action:'wait',reason:'Pooler retry journal unavailable',sendAt:now()+10_000};
+    if(!claims)return foreign?{action:'proceed'}:{action:'wait',reason:'Pooler retry journal unavailable',sendAt:now()+10_000};
     const claim=claims.find(value=>value.threadId===context.thread.id&&(value.queuedMessageId===entry.id||
-      (value.originalRequestId===payload.retryOfTurnRequestId&&payload.reason===`Temporary connection failure. Retry ${value.attempt}/3.`)));
-    if(!claim)return {action:'proceed'};
+      (value.originalRequestId===payload.retryOfTurnRequestId&&(value.quota?quotaRow||foreign:payload.reason===`Temporary connection failure. Retry ${value.attempt}/3.`))));
+    if(!claim)return quotaRow?{action:'reject',message:'Automatic retry cancelled because its quota record is gone.'}:{action:'proceed'};
     if(claim.providerId!==context.requestedExecution.providerId)return {action:'reject',message:'Automatic retry cancelled because its provider changed or cannot be verified.'};
     if(disposed)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
     const readKey=JSON.stringify([context.thread.id,context.requestedExecution.providerId]);
@@ -130,10 +137,18 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     try{
       const result=read?await Promise.race([read,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1_500);})]):null;
       if(disposed)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
-      if(result&&!result.eligible)return {action:'reject',message:'Automatic retry cancelled because the thread no longer uses an available pooled route.'};
+      if(result&&!result.eligible)return foreign?{action:'proceed'}:{action:'reject',message:'Automatic retry cancelled because the thread no longer uses an available pooled route.'};
       const requestId=result?.requestId;
       if(!requestId)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
-      return requestId===claim.requestId?{action:'proceed'}:{action:'reject',message:'Automatic retry cancelled because the thread has newer work.'};
+      if(requestId!==claim.requestId)return foreign?{action:'proceed'}:{action:'reject',message:'Automatic retry cancelled because the thread has newer work.'};
+      if(!claim.quota||!quota)return {action:'proceed'};
+      const {need,until,planned}=claim.quota;
+      if(!planned||now()>until)return {action:'reject',message:'Квота пула не освободится в ближайшие 6 часов, автоповтор отменён / No pool quota within 6 hours, automatic retry cancelled.'};
+      const at=await Promise.race([quota.availableAt(need,until),new Promise<undefined>(resolve=>{clearTimeout(timer);timer=setTimeout(()=>resolve(undefined),1_500);})]);
+      if(at===undefined)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
+      if(at!==null&&at<=now())return {action:'proceed'};
+      const next=at===null?now()+QUOTA_RECHECK_MS:quotaWakeAt(at,random);
+      return {action:'wait',reason:quotaReason(at??next),sendAt:next};
     }catch{return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};}
     finally{if(timer)clearTimeout(timer);}
   });
@@ -162,7 +177,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   bb.events.on('turn.failed',async failure=>{
     if(disposed)return;
     const retrySlot=claims!==null && Number.isInteger(failure.attemptNumber) && failure.attemptNumber>=1 &&
-      failure.attemptNumber<=3 && !flights.has(failure.threadId);
+      failure.attemptNumber<=QUOTA_ATTEMPTS && !flights.has(failure.threadId);
     if(retrySlot)flights.add(failure.threadId);
     const started=now();
     let phase='thread',outcome='rpc-error',records=0;
@@ -180,12 +195,14 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     try {
       const thread=await bb.sdk.threads.get({threadId:failure.threadId});
       const cursor=thread.providerId==='acp-oxi-cursor';
+      const need=retrySlot?quota?.refusal(thread.id,thread.providerId)??null:null;
       if(disposed||thread.id!==failure.threadId||thread.status!=='error'||thread.archivedAt!=null||thread.deletedAt!=null||
-         (!cursor&&(!retrySlot||thread.queuedMessageCount))){outcome='thread-unavailable';return;}
+         (!cursor&&(!retrySlot||(thread.queuedMessageCount&&!need)))){outcome='thread-unavailable';return;}
       observe('eligible');
       if(!await eligible(thread.id,thread.providerId)){outcome='route-unavailable';return;}
       observe('classification');
-      const classified=cursor?await normalizedCursorFailure(bb,failure):failure;
+      const refused=need!==null&&await refusedForQuota(bb,failure)?need:null;
+      const classified=cursor&&!refused?await normalizedCursorFailure(bb,failure):failure;
       if(disposed)return;
       if(classified==='payment'){
         // Observation only. Neither queue state nor automatic retry limits apply.
@@ -198,31 +215,42 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
         }
         return;
       }
-      if(!retrySlot||thread.queuedMessageCount){outcome='thread-unavailable';return;}
-      if(!retryableNetworkFailure(classified)){outcome='not-retryable';return;}
+      if(!retrySlot||(thread.queuedMessageCount&&!refused)){outcome='thread-unavailable';return;}
+      if(!refused&&!retryableNetworkFailure(classified)){outcome='not-retryable';return;}
       observe('queue');
-      if((await bb.sdk.threads.queue.list({threadId:thread.id})).length){outcome='queue-occupied';return;}
+      const queue=await bb.sdk.threads.queue.list({threadId:thread.id});
+      const theirs=refused!==null&&queue.length===1&&queue[0]!.payload.kind==='retry'&&isProviderRetryReason(queue[0]!.payload.reason);
+      if(queue.length&&!theirs){outcome='queue-occupied';return;}
       observe('request');
       const requests=await bb.sdk.threads.events.list({threadId:thread.id,order:'desc',limit:'1',types:['client/turn/requested']});
       const currentRequest=requests.find(row=>row.type==='client/turn/requested');
       if(!currentRequest||currentRequest.data.requestId!==failure.requestId){outcome='request-superseded';return;}
       observe('claim');
       const originalRequestId=currentRequest.data.retryOfRequestId??failure.requestId;
+      const until=now()+QUOTA_WAIT_LIMIT_MS;
+      const availableAt=refused&&quota?await quota.availableAt(refused,until):null;
+      const foreign=refused!==null&&(theirs||repeatsItself(failure,thread,refused));
       const claim=claimTail.then(async()=>{
         if(disposed||!claims||claims.some(value=>value.threadId===thread.id&&value.requestId===failure.requestId))return false;
-        if(claims.length>=256){bb.log.warn('Pooler retry journal is full; new automatic retries are paused.');return false;}
-        const next=[...claims,{threadId:thread.id,requestId:failure.requestId,providerId:thread.providerId,originalRequestId,attempt:failure.attemptNumber}];
+        // A chat that is not woken in time keeps no claim.
+        const kept=claims.filter(value=>!value.quota||value.quota.until+QUOTA_WAIT_LIMIT_MS>now());
+        if(kept.length>=256){bb.log.warn('Pooler retry journal is full; new automatic retries are paused.');return false;}
+        const next=[...kept,{threadId:thread.id,requestId:failure.requestId,providerId:thread.providerId,originalRequestId,
+          ...(refused?{quota:{need:refused,until,planned:availableAt!==null,foreign}}:{attempt:failure.attemptNumber})}];
         await bb.storage.kv.set(KEY,next);claims=next;return true;
       });
       claimTail=claim.then(()=>undefined,()=>undefined);
       if(!await claim||disposed){outcome='claim-not-acquired';return;}
-      const delay=DELAYS[failure.attemptNumber-1]!;
+      // Without a retry of its own the claim still holds back one that provider-retry queues for this turn.
+      if(refused&&(foreign||availableAt===null)){outcome=foreign?'quota-foreign':'quota-unknown';return;}
+      const delay=DELAYS[failure.attemptNumber-1]??0;
       // The core validates the exact failed request again, deduplicates the
       // original retry chain and preserves inputAccepted/attemptNumber semantics.
       observe('schedule');
       const result=await bb.sdk.threads.retry({threadId:thread.id,turnRequestId:failure.requestId,
-        sendAt:now()+delay+Math.floor(Math.max(0,Math.min(1,random()))*delay*0.1),
-        reason:`Temporary connection failure. Retry ${failure.attemptNumber}/3.`});
+        ...(availableAt!==null?{sendAt:quotaWakeAt(availableAt,random),reason:quotaReason(availableAt)}:{
+          sendAt:now()+delay+Math.floor(Math.max(0,Math.min(1,random()))*delay*0.1),
+          reason:`Temporary connection failure. Retry ${failure.attemptNumber}/3.`})});
       outcome=result.delivery==='queued'?'queued':'not-queued';
       if(result.delivery==='queued'&&result.queuedMessageId){
         observe('record');

@@ -36,6 +36,7 @@ import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./pr
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
+import type { QuotaNeed } from "./quota-wake.js";
 import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
 import type {
   Account,
@@ -412,7 +413,12 @@ async function peekResponseBody(
   };
 }
 
+/** A client may repeat a refused request for some minutes before its turn fails. */
+const QUOTA_REFUSAL_FRESH_MS = 10 * 60_000;
+const QUOTA_SCAN_MS = 15 * 60_000;
+
 export class AccountPoolHub {
+  private readonly quotaRefusals = new Map<string, { need: QuotaNeed; at: number }>();
   private accepting = false;
   private stopped = new AbortController();
   private readonly codexHealth = new CodexHealth(()=>this.options.now());
@@ -2183,7 +2189,7 @@ export class AccountPoolHub {
         if (reason !== undefined) return result(this.clientLimitResponse(adapter, request, client.hostId, { reason }));
       }
       if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
-        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException()));
+        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException(), { threadId, projectId, purpose }));
       }
       return result(failure === null
         ? noEligible(candidates)
@@ -3487,8 +3493,11 @@ export class AccountPoolHub {
   /** The model is pinned by a rule and no pinned account can serve now: say so, with the reason and when it
    * clears, so the caller knows it was the pinned account's quota and can start something else. It describes
    * the caller's own pinned accounts only, and names the model only when it has the shape of a model id. */
-  private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily, exempt: boolean): Response {
+  private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily, exempt: boolean,
+    caller: { threadId: string | null; projectId: string | null; purpose?: "autopilot" }): Response {
     const now = this.options.now();
+    this.rememberQuotaRefusal(caller.threadId, { provider: adapter.provider, projectId: caller.projectId, family,
+      purpose: caller.purpose, exempt, accountIds: pinned.map(account => account.id) });
     const settings = this.options.getSettings();
     const details = pinned.map(account => {
       const quota = this.options.quotas.get(account.id);
@@ -3505,6 +3514,46 @@ export class AccountPoolHub {
       `${ru} закреплена правилом моделей за ${text}; другие аккаунты её не обслуживают. Дождитесь этого аккаунта или выберите другую модель / ${en} is pinned by a model rule to ${text}; no other account may serve it. Wait for that account or choose another model.`,
       { "x-bb-pool-error": "POOL_MODEL_PINNED_UNAVAILABLE",
         ...(Number.isFinite(soonest) ? { "retry-after": String(Math.max(1, Math.ceil((soonest - now) / 1000))) } : {}) });
+  }
+
+  private rememberQuotaRefusal(threadId: string | null, need: QuotaNeed): void {
+    if (threadId === null) return;
+    this.quotaRefusals.delete(threadId);
+    if (this.quotaRefusals.size >= 256) this.quotaRefusals.delete(this.quotaRefusals.keys().next().value!);
+    this.quotaRefusals.set(threadId, { need, at: this.options.now() });
+  }
+
+  /** What the chat was refused for quota a moment ago. Older refusals belong to another turn. */
+  quotaRefusal(threadId: string, provider: PoolProvider): QuotaNeed | null {
+    const last = this.quotaRefusals.get(threadId);
+    return last && last.need.provider === provider && this.options.now() - last.at < QUOTA_REFUSAL_FRESH_MS ? last.need : null;
+  }
+
+  /** The first moment from now up to `until` when the ordinary selection rules leave one of the accounts
+   * that the need names. Null: none is known. Nothing is read from a provider. */
+  async quotaAvailableAt(need: QuotaNeed, until: number): Promise<number | null> {
+    const now = this.options.now(), settings = this.options.getSettings();
+    const accounts = (await this.options.accounts.list()).filter(account =>
+      account.provider === need.provider && need.accountIds.includes(account.id));
+    const moments = new Set([now]);
+    for (const account of accounts) {
+      const quota = this.options.quotas.get(account.id);
+      for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
+        ...quota.limitWindows.map(window => window.resetAt)]) if (at) moments.add(at);
+      const member = budgetAccount(account, settings);
+      for (let at = now, step = 0; step < 12; step++) {
+        const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
+        if (!change || change <= at) break;
+        moments.add(at = change);
+      }
+    }
+    // Schedules and the opening of a reserve have no single stored moment.
+    for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
+    for (const at of [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right)) {
+      if (this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
+        .eligible.some(({ quota }) => (quota.heldUntil ?? 0) <= at)) return at;
+    }
+    return null;
   }
 
   private noEligibleResponse(
@@ -3550,12 +3599,15 @@ export class AccountPoolHub {
       return refusal(403, "POOL_SCHEDULE_RESTRICTED", "Every enabled account is outside its allowed schedule.",
         "Вне разрешённого расписания / Outside the allowed schedule.");
     }
+    const allowed = accounts;
     accounts = accounts.filter(account => account.enabled && (account.drainOnce || scheduleAllows(account.policy, now)));
     if (accounts.every(account => this.options.quotas.get(account.id).error !== null)) {
       return refusal(403, "POOL_ACCOUNT_UNAVAILABLE",
         `${adapter.upstreamName}: accounts have stored credential or connection errors. Check their cards.`,
         "Ошибка входа или подключения / Credential or connection error.");
     }
+    this.rememberQuotaRefusal(threadId, { provider: adapter.provider, projectId, family, purpose, exempt,
+      accountIds: allowed.map(account => account.id) });
     const settings = this.options.getSettings();
     const next = accounts
       .filter((account) => account.enabled)
