@@ -19,7 +19,7 @@ afterEach(async () => { for (const run of cleanup.splice(0).reverse()) await run
 /** The field exactly as versions up to 0.4.169 read it. */
 const oldField = z.array(z.enum(["codex", "claude", "cursor", "devin", "neuraldeep", "agy"])).max(6)
   .refine(value => new Set(value).size === value.length);
-const separate = ["kimi", "zai", "opencode-go", "grok"] as const;
+const separate = ["kimi", "zai", "opencode-go", "opendesign", "grok"] as const;
 
 async function start(stored: Record<string, unknown> = {}) {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "vpn-only-"));

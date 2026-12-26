@@ -590,7 +590,7 @@ describe("openAccountBrowser", () => {
     expect(existsSync(path.join(box.dataDir,'plugins/account-pool-balanced/browser-profiles/registry.json'))).toBe(false);
   });
 
-  it.each(["claude", "codex", "kimi", "zai", "opencode-go", "cursor", "devin"] as const)("uses the default destination for %s and reuses its profile", async (provider) => {
+  it.each(["claude", "codex", "kimi", "zai", "opencode-go", "opendesign", "cursor", "devin"] as const)("uses the default destination for %s and reuses its profile", async (provider) => {
     const box = await sandbox();
     const selected = account({ id: ACCOUNTS[0]!.id, provider, label: "Synthetic", email: "person@example.test" });
     const options = { ...baseOptions(box), accounts: [selected], query: selected.id, readVpn: verifiedVpn, fetcher: geoFetcher, spawnImpl: fakeSpawn().spawnImpl };

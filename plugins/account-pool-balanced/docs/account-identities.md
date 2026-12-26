@@ -1,6 +1,6 @@
 # Account email in a thread
 
-The header supports every pooled provider: Claude, Codex, Cursor, Devin, Kimi, Z.ai and OpenCode Go. It shows the email, or the saved label when no email is available, for the account last observed on a successful request from that thread. It does not predict the next selection or borrow another thread's last-used account.
+The header supports every pooled provider: Claude, Codex, Cursor, Devin, Kimi, Z.ai, OpenDesign, OpenCode Go and NeuralDeep. It shows the email, or the saved label when no email is available, for the account last observed on a successful request from that thread. It does not predict the next selection or borrow another thread's last-used account.
 
 OAuth email comes from the provider and cannot be changed with the metadata editor. An opaque API key does not establish its registration email. For these accounts, open the card and set **Email аккаунта**. The supplied address is local metadata, not verified identity or an authorization change. Empty input clears it. Conflicting edits are rejected; unsaved input remains available until an explicit reset.
 

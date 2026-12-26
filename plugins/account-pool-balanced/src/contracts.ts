@@ -10,6 +10,7 @@ export const providerSchema = z.enum([
   "kimi",
   "zai",
   "opencode-go",
+  "opendesign",
   "neuraldeep",
   "agy",
   "cursor",
@@ -25,6 +26,7 @@ export const DEFAULT_ACCOUNT_POOL_CONFIG = {
   zaiUpstreamBaseUrl: "https://api.z.ai/api/coding/paas/v4",
   opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
   opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
+  opendesignUpstreamBaseUrl: "https://amr-link.open-design.ai/v1",
   neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
   cursorUpstreamBaseUrl: "https://api2.cursor.sh",
   devinUpstreamBaseUrl: "https://server.codeium.com",
@@ -145,6 +147,7 @@ export const accountPoolConfigSchema = z
     opencodeFreeUpstreamBaseUrl: httpUrlSchema.default(
       DEFAULT_ACCOUNT_POOL_CONFIG.opencodeFreeUpstreamBaseUrl,
     ),
+    opendesignUpstreamBaseUrl: httpUrlSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.opendesignUpstreamBaseUrl),
     neuraldeepUpstreamBaseUrl: httpUrlSchema.default(DEFAULT_ACCOUNT_POOL_CONFIG.neuraldeepUpstreamBaseUrl),
     cursorUpstreamBaseUrl: httpUrlSchema.default(
       DEFAULT_ACCOUNT_POOL_CONFIG.cursorUpstreamBaseUrl,
@@ -194,6 +197,7 @@ export const accountPoolConfigSetInputSchema = z
     zaiUpstreamBaseUrl: httpUrlSchema.optional(),
     opencodeGoUpstreamBaseUrl: httpUrlSchema.optional(),
     opencodeFreeUpstreamBaseUrl: httpUrlSchema.optional(),
+    opendesignUpstreamBaseUrl: httpUrlSchema.optional(),
     neuraldeepUpstreamBaseUrl: httpUrlSchema.optional(),
     cursorUpstreamBaseUrl: httpUrlSchema.optional(),
     devinUpstreamBaseUrl: httpUrlSchema.optional(),
@@ -367,6 +371,7 @@ export const MODEL_RULE_PROVIDERS = [
   "codex",
   "zai",
   "opencode-go",
+  "opendesign",
   "neuraldeep",
   "grok",
 ] as const satisfies readonly PoolProvider[];
@@ -454,9 +459,26 @@ export const apiKeySecretSchema = z
   })
   .strict();
 
+/** OpenDesign account connection obtained by device authorization. The runtime
+ * key serves model calls on Link; the control key reads workspace plan quota. */
+export const openDesignSecretSchema = z
+  .object({
+    kind: z.literal("opendesign"),
+    runtimeKey: z.string().min(1).max(4096),
+    controlKey: z.string().min(1).max(4096),
+    controlKeyId: z.string().min(1).max(256).nullable(),
+    workspaceId: z.string().min(1).max(256),
+    workspaceName: z.string().min(1).max(256).nullable(),
+    apiUrl: httpUrlSchema,
+    linkUrl: httpUrlSchema,
+    userId: z.string().min(1).max(256).nullable(),
+  })
+  .strict();
+
 export const accountSecretSchema = z.discriminatedUnion("kind", [
   oauthSecretSchema,
   apiKeySecretSchema,
+  openDesignSecretSchema,
 ]);
 
 export type AccountSecret = z.infer<typeof accountSecretSchema>;
@@ -684,6 +706,7 @@ export const statusSchema = z
         kimi: z.string().uuid().nullable(),
         zai: z.string().uuid().nullable(),
         "opencode-go": z.string().uuid().nullable(),
+        opendesign: z.string().uuid().nullable(),
         neuraldeep: z.string().uuid().nullable(),
         agy: z.string().uuid().nullable(),
         cursor: z.string().uuid().nullable(),
@@ -698,6 +721,7 @@ export const statusSchema = z
         kimi: z.boolean(),
         zai: z.boolean(),
         "opencode-go": z.boolean(),
+        opendesign: z.boolean(),
         neuraldeep: z.boolean(),
         agy: z.boolean(),
         cursor: z.boolean(),

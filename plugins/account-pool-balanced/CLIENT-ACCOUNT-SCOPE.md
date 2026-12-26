@@ -161,8 +161,9 @@ without a current reading counts as unavailable to this client. This happens:
 
 - after a window has reset, until the next quota check or answer, normally within minutes;
 - for API-key accounts, for a plan that has no such window, and for providers that do not
-  report it. Claude and Codex subscriptions normally have both windows, as do Z.ai, Kimi
-  and OpenCode Go. NeuralDeep reports only the weekly one, the other providers neither.
+  report it. Claude and Codex subscriptions normally have both windows, as do Z.ai, Kimi,
+  OpenCode Go and connected OpenDesign accounts (Go reports both; other plans report the
+  weekly window). NeuralDeep reports only the weekly one, the other providers neither.
 
 The weekly reserve also covers the separate weekly window of the requested Claude model
 family. If the scope has several accounts, the client moves to one that has enough left,

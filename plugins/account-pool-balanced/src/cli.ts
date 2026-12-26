@@ -46,6 +46,7 @@ import { listBrowserProfiles, openAccountBrowser } from "./browser-profiles.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
+import type { OpenDesignDeviceLogin } from "./opendesign-login.js";
 import type { ExternalClients } from "./external-clients.js";
 import type {NativeEgress} from './native-egress.js';
 import type {NativeSessions} from './native-sessions.js';
@@ -72,10 +73,11 @@ const HELP = [
   "  bb pool account add --provider claude --login",
   "  bb pool account add --provider codex --login [--account-id <id>]",
   "  bb pool account add --provider grok --login [--account-id <id>]",
-  "  bb pool account login-poll --session <id> [--provider codex|grok]",
+  "  bb pool account add --provider opendesign --login [--account-id <id>]",
+  "  bb pool account login-poll --session <id> [--provider codex|grok|opendesign]",
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+  "  bb pool account add --provider <kimi|zai|opencode-go|opendesign|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
   "  bb pool account list [--json]",
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
@@ -85,7 +87,7 @@ const HELP = [
   '  bb pool account projects <id> <JSON|off>',
   "  bb pool account cap <id> <early> <late>",
   "  bb pool account cap <id> off",
-  "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
+  "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> <id>...",
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
   "  bb pool status --read-only [--project <id>] --json",
@@ -110,9 +112,9 @@ const HELP = [
   "  bb pool guard-probe --provider cursor [--delay-stage guard-rpc] [--delay-ms 4100] [--delay-attempts first|all] [--json]",
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
   "  bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]",
-  "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
+  "  bb pool routing <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
-  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|opendesignUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
   "  bb pool token rotate --machine <id-or-name>",
   "  bb pool client add <name> --output <new-private-file-on-server> [--project <project-id>] [--purpose autopilot] [--account-scope-json <json>]",
   "  bb pool client revoke <name>",
@@ -289,6 +291,7 @@ function formatConfig(config: AccountPoolConfig): string {
     `zaiUpstreamBaseUrl: ${config.zaiUpstreamBaseUrl}`,
     `opencodeGoUpstreamBaseUrl: ${config.opencodeGoUpstreamBaseUrl}`,
     `opencodeFreeUpstreamBaseUrl: ${config.opencodeFreeUpstreamBaseUrl}`,
+    `opendesignUpstreamBaseUrl: ${config.opendesignUpstreamBaseUrl}`,
     `neuraldeepUpstreamBaseUrl: ${config.neuraldeepUpstreamBaseUrl}`,
     `cursorUpstreamBaseUrl: ${config.cursorUpstreamBaseUrl}`,
     `devinUpstreamBaseUrl: ${config.devinUpstreamBaseUrl}`,
@@ -351,6 +354,7 @@ function parseConfigUpdate(
       zaiUpstreamBaseUrl: value,
     });
   }
+  if (key === "opendesignUpstreamBaseUrl") return accountPoolConfigSetInputSchema.parse({ opendesignUpstreamBaseUrl: value });
   if (key === "neuraldeepUpstreamBaseUrl") return accountPoolConfigSetInputSchema.parse({ neuraldeepUpstreamBaseUrl: value });
   if (key === "opencodeFreeUpstreamBaseUrl") {
     return {
@@ -417,7 +421,7 @@ function parseConfigUpdate(
     });
   }
   throw new Error(
-    "Config key must be anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, codexHostCatalogs, kimiUpstreamBaseUrl, zaiUpstreamBaseUrl, opencodeGoUpstreamBaseUrl, opencodeFreeUpstreamBaseUrl, cursorUpstreamBaseUrl, devinUpstreamBaseUrl, grokUpstreamBaseUrl, nativeQuotaRefreshSeconds, switchThreshold, fiveHourSwitchThreshold, weeklySwitchThreshold, routingStrategy, reserveDrainHours, restDays, vpnOnlyProviders, vpnStatusFile, browserHostId, vpnGuardEnabled, pinnedFailover, or busyOverflow.",
+    "Config key must be anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, codexHostCatalogs, kimiUpstreamBaseUrl, zaiUpstreamBaseUrl, opencodeGoUpstreamBaseUrl, opencodeFreeUpstreamBaseUrl, opendesignUpstreamBaseUrl, neuraldeepUpstreamBaseUrl, cursorUpstreamBaseUrl, devinUpstreamBaseUrl, grokUpstreamBaseUrl, nativeQuotaRefreshSeconds, switchThreshold, fiveHourSwitchThreshold, weeklySwitchThreshold, routingStrategy, reserveDrainHours, restDays, vpnOnlyProviders, vpnStatusFile, browserHostId, vpnGuardEnabled, pinnedFailover, or busyOverflow.",
   );
 }
 
@@ -461,6 +465,7 @@ export function registerPoolCli(
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
   nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
   adminJournal?: Pick<AdminJournal, "list">,
+  openDesignLogin?: OpenDesignDeviceLogin,
 ): void {
   bb.cli.register({
     name: "pool",
@@ -471,14 +476,14 @@ export function registerPoolCli(
       {
         name: "account-add",
         summary:
-          "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
+          "Sign in to Claude, Codex, Grok, or OpenDesign; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider <codex|grok> --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex|grok|agy> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok|opendesign> --login\nbb pool account add --provider <codex|grok|opendesign> --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex|grok|agy> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|opendesign|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
-        summary: "Wait for a Codex or Grok device-code login to complete",
-        usage: "bb pool account login-poll --session <id> [--provider codex|grok]",
+        summary: "Wait for a Codex, Grok, or OpenDesign device-code login to complete",
+        usage: "bb pool account login-poll --session <id> [--provider codex|grok|opendesign]",
       },
       {
         name: "account-login-complete",
@@ -524,7 +529,7 @@ export function registerPoolCli(
       {
         name: "account-reorder",
         summary: "Set the complete failover order for one provider",
-        usage: "bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
+        usage: "bb pool account reorder <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> <id>...",
       },
       {
         name: "account-refresh",
@@ -546,7 +551,7 @@ export function registerPoolCli(
       {
         name: "routing",
         summary: "Enable or disable pooled routing for one provider",
-        usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
+        usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> [--off]",
       },
       {
         name: "config",
@@ -557,7 +562,7 @@ export function registerPoolCli(
         name: "config-set",
         summary: "Update one Account Pooler routing configuration value",
         usage:
-          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|opendesignUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
       },
       {
         name: "token-rotate",
@@ -787,7 +792,7 @@ export function registerPoolCli(
           const apiKey = flags.values.get("api-key");
           const accountId = flags.values.get("account-id");
           if (accountId !== undefined && (!loginRequested || !["codex", "grok"].includes(flags.values.get("provider") ?? ""))) {
-            throw new Error("--account-id requires --login with --provider codex or grok.");
+            throw new Error("--account-id requires --login with --provider codex or grok or opendesign.");
           }
           const sourceCount =
             Number(draft) + Number(imported) +
@@ -803,13 +808,30 @@ export function registerPoolCli(
           }
           if (loginRequested) {
             const provider = flags.values.get("provider");
-            if (provider !== "claude" && provider !== "codex" && provider !== "grok") {
+            if (provider !== "claude" && provider !== "codex" && provider !== "grok" && provider !== "opendesign") {
               throw new Error(
-                "--login requires --provider claude, codex, or grok.",
+                "--login requires --provider claude, codex, grok, or opendesign.",
               );
             }
             if (flags.values.has("label") || flags.values.has("priority")) {
               throw new Error("--login does not accept --label or --priority.");
+            }
+            if (provider === "opendesign") {
+              if (openDesignLogin === undefined) throw new Error("OpenDesign sign-in is unavailable. Reload the Account Pool plugin and retry.");
+              const started = await openDesignLogin.start(accountId === undefined ? undefined : accountIdInputSchema.parse({ id: accountId }).id);
+              return {
+                exitCode: 0,
+                stdout: `${[
+                  "Open this URL to connect OpenDesign:",
+                  started.verificationUri,
+                  "",
+                  `Enter this code: ${started.userCode}`,
+                  `Session ID: ${started.sessionId}`,
+                  "",
+                  "After authorizing, wait for the account to be added with:",
+                  `bb pool account login-poll --session ${started.sessionId} --provider opendesign`,
+                ].join("\n")}\n`,
+              };
             }
             if (provider === "grok") {
               if (grokLogin === undefined) throw new Error("Grok sign-in is unavailable. Reload the Account Pool plugin and retry.");
@@ -885,30 +907,32 @@ export function registerPoolCli(
         if (argv[0] === "account" && argv[1] === "login-poll") {
           const flags = parseFlags(argv.slice(2), [], ["session", "provider"]);
           const provider = flags.values.get("provider") ?? "codex";
-          if (provider !== "codex" && provider !== "grok") {
-            throw new Error("--provider must be codex or grok.");
+          if (provider !== "codex" && provider !== "grok" && provider !== "opendesign") {
+            throw new Error("--provider must be codex, grok, or opendesign.");
           }
           const input = codexLoginPollInputSchema.parse({
             sessionId: flags.values.get("session"),
           });
-          const poller = provider === "grok" ? grokLogin : codexLogin;
-          if (poller === undefined) throw new Error("Grok sign-in is unavailable. Reload the Account Pool plugin and retry.");
+          const poller = provider === "opendesign" ? openDesignLogin : provider === "grok" ? grokLogin : codexLogin;
+          if (poller === undefined) throw new Error(`${provider === "opendesign" ? "OpenDesign" : "Grok"} sign-in is unavailable. Reload the Account Pool plugin and retry.`);
           const signal = ctx.signal;
           const cancel = () => poller.cancel(input);
           signal?.addEventListener("abort", cancel, { once: true });
           try {
             if (signal?.aborted) {
               cancel();
-              throw signal.reason ?? new Error(`${provider === "grok" ? "Grok" : "Codex"} login was cancelled.`);
+              throw signal.reason ?? new Error(`${provider === "opendesign" ? "OpenDesign" : provider === "grok" ? "Grok" : "Codex"} login was cancelled.`);
             }
             while (true) {
-              const delayMs = provider === "grok"
-                ? grokLogin!.nextPollDelayMs()
-                : codexLogin.nextPollDelayMs(input.sessionId);
+              const delayMs = provider === "opendesign"
+                ? openDesignLogin!.nextPollDelayMs(input.sessionId)
+                : provider === "grok"
+                  ? grokLogin!.nextPollDelayMs()
+                  : codexLogin.nextPollDelayMs(input.sessionId);
               await wait(delayMs, undefined, { signal });
               const result = await poller.poll(input);
               if (signal?.aborted) {
-                throw signal.reason ?? new Error(`${provider === "grok" ? "Grok" : "Codex"} login was cancelled.`);
+                throw signal.reason ?? new Error(`${provider === "opendesign" ? "OpenDesign" : provider === "grok" ? "Grok" : "Codex"} login was cancelled.`);
               }
               if (result.status === "complete") {
                 return {

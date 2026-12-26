@@ -214,6 +214,7 @@ Standalone model paths:
 | Kimi | `POST /kimi/v1/messages`, `/kimi/v1/messages/count_tokens` |
 | Z.ai | `POST /zai/v1/chat/completions` |
 | OpenCode Go | `POST /opencode-go/v1/chat/completions` |
+| OpenDesign | `POST /opendesign/v1/chat/completions`, `/opendesign/v1/responses`, `/opendesign/v1/messages`; `GET /opendesign/v1/models` |
 | Antigravity | `GET /agy/v1beta/models`; `POST /agy/v1beta/models/{catalog-model}:generateContent` or `:streamGenerateContent` |
 | NeuralDeep | `POST /neuraldeep/v1/chat/completions`; `GET /neuraldeep/v1/models` |
 | Devin Local CLI | `POST /exa.*` Connect/protobuf RPCs (via the launcher below) |
@@ -347,6 +348,49 @@ has no purpose issuance flag in this release; no support is implied by its name.
 The Cursor local exchange returns the same pool credential, without a provider
 request or wider authority. All subsequent Cursor forwarding uses normal purpose
 admission. No provider credential is returned by the local exchange.
+
+## OpenDesign through the pool
+
+OpenDesign uses its OpenAI-compatible Chat Completions and Responses endpoints,
+Anthropic-compatible Messages, and model discovery. Store the provider API key
+once on the pool server, through the existing account dialog or API-key stdin
+command. Each client receives only its ordinary pool credential. For a BB-hosted
+pool, the base URL is the plugin HTTP root followed by `/opendesign/v1`;
+standalone uses the same suffix on its root. Send the pool credential as a Bearer
+token (or `x-api-key` for Anthropic Messages). The hub replaces it with the
+selected account key and forwards the native protocol bodies, tools and streaming
+bytes.
+
+The BB provider `acp-opencode-opendesign` receives `OXI_OPENDESIGN_BASE_URL` and
+`OPENDESIGN_API_KEY` in its process environment; that key variable contains the
+pool credential, not the provider key. The existing OpenCode route launcher must
+honor both overrides. Project restrictions, account permissions, schedules,
+reserve selection and quota-rejection holds still use ordinary pool admission.
+No machine-local OpenDesign login or provider-key copy is needed on this path.
+The default upstream address is `https://amr-link.open-design.ai/v1` and can be
+changed with the `opendesignUpstreamBaseUrl` pool setting. On a selected
+non-direct host with VPN Guard enforcement, explicitly select OpenDesign in the
+existing VPN-only setting; otherwise Guard denies it, as it does for OpenCode Go.
+
+An OpenDesign account can also be connected directly without the `vela` CLI:
+use **Sign in to OpenDesign** on the provider card or
+`bb pool account add --provider opendesign --login`. The pool starts OpenDesign's
+device authorization, shows its URL and code, and polls until approved. It then
+stores the account's runtime key, control key and selected workspace on the
+server. Model requests use the runtime key on the returned Link address with the
+`x-vela-workspace-id` header. No API key is needed for that account; API-key
+accounts and connected accounts can coexist in one pool.
+
+Connected accounts report Coding Plan quota from
+`/api/v1/workspaces/{workspaceId}/billing/funding-check` (with the control key),
+falling back to `/billing/coding-plan-usage` when the first endpoint is absent.
+The pool maps the 5-hour (`18000` s) and 7-day (`604800` s) windows to its usual
+5-hour and weekly thresholds: remaining credits divided by the window limit,
+with `resetsAt` when the provider reports it. Connected OpenDesign accounts
+appear in the usage summary; API-key accounts have no quota collector and remain
+reactive to error holds and response rate-limit headers. A rejected control key
+marks the account for reconnection through the same sign-in flow. See the
+[official protocol documentation](https://router.open-design.ai/docs/).
 
 ## NeuralDeep through the pool
 

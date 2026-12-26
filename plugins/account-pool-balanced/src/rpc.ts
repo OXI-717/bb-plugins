@@ -59,6 +59,7 @@ import type { PoolOperations } from "./operations.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
+import type { OpenDesignDeviceLogin } from "./opendesign-login.js";
 import { PINNED_SUBSCRIPTION, type RemoteSubscriptionClient } from "./remote-subscription.js";
 import { remoteSubscriptionInputSchema, remoteSubscriptionStatusSchema } from "./subscription-wire.js";
 
@@ -269,6 +270,18 @@ export const accountPoolRpcContract = defineRpcContract({
     input: codexLoginPollInputSchema,
     output: codexLoginCancelSchema,
   },
+  "opendesignLogin.start": {
+    input: z.object({ accountId: z.string().uuid() }).strict().nullable(),
+    output: codexLoginStartSchema,
+  },
+  "opendesignLogin.poll": {
+    input: codexLoginPollInputSchema,
+    output: codexLoginPollSchema,
+  },
+  "opendesignLogin.cancel": {
+    input: codexLoginPollInputSchema,
+    output: codexLoginCancelSchema,
+  },
   "status.get": {
     input: z.null(),
     output: statusSchema.extend({ remoteCodex: remoteStatus.optional(), remoteSubscription: remoteSubscriptionStatusSchema.optional() }),
@@ -306,6 +319,7 @@ export const RPC_JOURNAL_METHODS: Record<
   "login.start": "session", "login.reauthorize": "session", "agyLogin.openBrowser": "session",
   "agyLogin.start": "session", "agyLogin.cancel": "session", "codexLogin.start": "session",
   "codexLogin.cancel": "session", "grokLogin.start": "session", "grokLogin.cancel": "session",
+  "opendesignLogin.start": "session", "opendesignLogin.cancel": "session",
   "account.add": "account.add", "account.remove": "account.remove", "account.enable": "account.enable",
   "account.disable": "account.disable", "account.setModelRules": "account.model-rules",
   "account.setProjects": "account.projects", "account.setAutopilotAllowed": "account.autopilot",
@@ -314,6 +328,7 @@ export const RPC_JOURNAL_METHODS: Record<
   "account.setDrainOnce": "account.drain", "account.setCap": "account.cap", "account.reorder": "account.reorder",
   "routing.set": "routing.set", "config.set": ["config.set", "config.vpn-only", "config.weekly-rule"],
   "login.complete": "account.add", "agyLogin.complete": "account.add", "codexLogin.poll": "account.add", "grokLogin.poll": "account.add",
+  "opendesignLogin.poll": "account.add",
   "token.rotate": "token.rotate", "bypass.set": "bypass.set", "thread.switchAccount": "thread.switch-account",
   "egress.proxy": "egress.proxy", "egress.registerProxy": "egress.register-proxy", "egress.bind": "egress.bind",
   "egress.configure": "egress.configure", "egress.retire": "egress.retire",
@@ -427,6 +442,7 @@ export function createRpcHandlers(
   codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
   subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
   adminJournal?: Pick<AdminJournal, "list">,
+  openDesignLogin?: OpenDesignDeviceLogin,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
@@ -546,6 +562,17 @@ export function createRpcHandlers(
     },
     "grokLogin.cancel": (input) => ({
       cancelled: grokLogin === undefined ? false : grokLogin.cancel(input),
+    }),
+    "opendesignLogin.start": (input) => {
+      if (openDesignLogin === undefined) throw new Error("OpenDesign sign-in is unavailable.");
+      return openDesignLogin.start(input?.accountId);
+    },
+    "opendesignLogin.poll": (input) => {
+      if (openDesignLogin === undefined) throw new Error("OpenDesign sign-in is unavailable.");
+      return openDesignLogin.poll(input);
+    },
+    "opendesignLogin.cancel": (input) => ({
+      cancelled: openDesignLogin === undefined ? false : openDesignLogin.cancel(input),
     }),
     "status.get": async () => {
       const status = await operations.status();

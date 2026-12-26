@@ -11,7 +11,7 @@ it.each(['proto','json','Proto'])('renders framed Cursor %s streaming EndStream 
  const bytes=Buffer.from(await r.arrayBuffer());expect(bytes[0]).toBe(2);expect(bytes.readUInt32BE(1)).toBe(bytes.length-5);
  expect(JSON.parse(bytes.subarray(5).toString())).toMatchObject({error:{code:'permission_denied',message:expect.stringContaining('POOL_QUOTA_THRESHOLD')}});
 });
-it.each(['claude','codex','kimi','zai','opencode-go','devin'] as const)('preserves %s envelope while sharing error codes',async provider=>{
+it.each(['claude','codex','kimi','zai','opencode-go','opendesign','devin'] as const)('preserves %s envelope while sharing error codes',async provider=>{
  const r=poolErrorResponse(provider,503,'Upstream unreachable');
  expect(r.headers.get('x-bb-pool-error')).toBe('POOL_UPSTREAM_UNAVAILABLE');
  expect(await r.json()).toMatchObject({error:{code:'POOL_UPSTREAM_UNAVAILABLE',message:expect.stringContaining('POOL_UPSTREAM_UNAVAILABLE')}});

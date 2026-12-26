@@ -62,6 +62,7 @@ import {
 } from "./codex-adapter.js";
 import { createCursorAdapter } from "./cursor-adapter.js";
 import { createDevinAdapter, invalidateDevinUsage } from "./devin-adapter.js";
+import { createOpenDesignAdapter } from "./opendesign-adapter.js";
 import { quotaFailure, QuotaRequestError } from "./quota-failure.js";
 import { createGrokAdapter } from "./grok-adapter.js";
 import { createKimiAdapter } from "./kimi-adapter.js";
@@ -1370,6 +1371,7 @@ export class AccountPoolHub {
         zai: activeFor("zai"),
         "opencode-go":
           activeFor("opencode-go"),
+        opendesign: activeFor("opendesign"),
         neuraldeep: activeFor("neuraldeep"),
         agy: activeFor("agy"),
         cursor: activeFor("cursor"),
@@ -3723,7 +3725,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "opendesign" || adapter.provider === "neuraldeep");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
@@ -3884,6 +3886,7 @@ export function createHub(options: {
         parseUsages: opencodeGoQuotaFromUsages,
       }),
     ],
+    ["opendesign", createOpenDesignAdapter()],
     [
       "neuraldeep",
       createOpenAiCompatibleAdapter({

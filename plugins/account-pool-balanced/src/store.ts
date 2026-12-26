@@ -538,6 +538,40 @@ export class AccountStore {
     });
   }
 
+  /** Replaces the device-authorized connection of one OpenDesign account. */
+  async replaceOpenDesignAuthorization(id: string, email: string | null, secret: AccountSecret): Promise<Account> {
+    return this.serialized(async () => {
+      const accounts = await this.listMetadata();
+      const index = accounts.findIndex(candidate => candidate.id === id);
+      const account = accounts[index];
+      if (!account || account.provider !== "opendesign" || account.kind !== "oauth") {
+        throw new Error("OpenDesign account no longer exists.");
+      }
+      if (account.email !== null && email !== null && account.email.toLowerCase() !== email.toLowerCase()) {
+        throw new Error("OpenDesign — вы вошли в другой аккаунт. Войдите под почтой выбранного аккаунта / Signed in to a different account.");
+      }
+      const previousSecret = await this.readSecret(id).catch(() => null);
+      const updated = accountMetadataSchema.parse({
+        ...account,
+        ...(account.email === null && email !== null ? { email } : {}),
+      });
+      try {
+        await this.writeSecret(id, secret);
+        accounts[index] = updated;
+        await this.kv.set(ACCOUNTS_KEY, accounts);
+      } catch (error) {
+        try {
+          if (previousSecret) await this.writeSecret(id, previousSecret);
+          else await fs.rm(this.accountSecretPath(id), { force: true });
+        } catch {
+          throw new Error("Не удалось сохранить или восстановить авторизацию OpenDesign. Проверьте хранилище и повторите вход / OpenDesign authorization persistence and rollback failed.");
+        }
+        throw error;
+      }
+      return updated;
+    });
+  }
+
   async writeSecret(id: string, secret: AccountSecret): Promise<void> {
     await this.initialize();
     const value = `${JSON.stringify(accountSecretSchema.parse(secret))}\n`;

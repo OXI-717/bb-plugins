@@ -229,6 +229,7 @@ describe("Contract completeness via registerManagementRpc", () => {
     const expectedSession = new Set([
       "agyLogin.cancel", "agyLogin.openBrowser", "agyLogin.start", "codexLogin.cancel",
       "codexLogin.start", "grokLogin.cancel", "grokLogin.start", "login.reauthorize", "login.start",
+      "opendesignLogin.cancel", "opendesignLogin.start",
     ]);
     for (const [method, spec] of Object.entries(RPC_JOURNAL_METHODS)) {
       if (spec === "read") expect(expectedRead.has(method)).toBe(true);
@@ -259,7 +260,7 @@ describe("Contract completeness via registerManagementRpc", () => {
         return cfg;
       }
       if (m === "account.remove") return { removed: true };
-      if (m === "codexLogin.poll" || m === "grokLogin.poll") return { status: "complete", account: fakeAccount({ provider: m.startsWith("codex") ? "codex" : "grok" }) };
+      if (m === "codexLogin.poll" || m === "grokLogin.poll" || m === "opendesignLogin.poll") return { status: "complete", account: fakeAccount({ provider: m.startsWith("codex") ? "codex" : m.startsWith("grok") ? "grok" : "opendesign" }) };
       if (m === "native.addAccount") return { state: "added", accountId: "native-account-1" };
       if (m === "native.setEgress") return { state: "saved", egress: { supported: true, ref: { id: "e1", version: 1 }, port: 31001, listening: true, lastConnectedAt: null } };
       if (m === "native.releaseUncertain" || m === "native.updateCallers" || m === "native.updatePriorityReserve") return { state: "refused", code: "executor-busy" };
@@ -307,6 +308,7 @@ describe("Contract completeness via registerManagementRpc", () => {
       "agyLogin.complete": { sessionId: "agy-1", pasted: SECRETS[3] },
       "codexLogin.poll": { sessionId: randomUUID() },
       "grokLogin.poll": { sessionId: randomUUID() },
+      "opendesignLogin.poll": { sessionId: randomUUID() },
       "remoteCodex.set": { url: "https://pool.example.com/relay", projectId: "p1", hostId: "h1", token: SECRETS[6] },
       "remoteSubscription.set": { url: "https://sub.example.com/relay", token: SECRETS[6] },
       "remoteSubscription.clear": null,
