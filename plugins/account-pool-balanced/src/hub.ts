@@ -96,6 +96,7 @@ import {
   thresholdFor,
   isSharedQuotaExhausted,
   retryAfterMilliseconds,
+  UNANSWERED_PROBE_INTERVAL_MS,
   UNKNOWN_RESET_PROBE_INTERVAL_MS,
   unknownResetProbeDue,
   withoutUnknownResetRejections,
@@ -1664,6 +1665,7 @@ export class AccountPoolHub {
           ? (accountId: string) =>
               accountId === selected.account.id && this.unknownResetProbes.has(accountId)
           : undefined;
+        let probeUnanswered = false;
         try {
         let acquired: AccountRoute;
         try {
@@ -1851,10 +1853,7 @@ export class AccountPoolHub {
                   : undefined,
                 requireAssignedRoute:(catalog || replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,
                 deadline:admissionDeadline,onQueued:selected.placed,onDispatch:()=>{
-                // The hour counts from the moment the check is sent: a cancelled or lost check
-                // must not let the next request try again at once.
-                if (selected.unknownResetProbe) this.unknownResetProbeCooldownUntil.set(
-                  selected.account.id, this.options.now() + UNKNOWN_RESET_PROBE_INTERVAL_MS);
+                probeUnanswered = selected.unknownResetProbe;
                 if (catalog) {
                   selected.commit();
                   // Bookkeeping must not fail a catalog that is already on its way.
@@ -1911,6 +1910,12 @@ export class AccountPoolHub {
               headers: {},
             };
             break;
+          }
+          // Any refusal is an answer, also when the client has left meanwhile.
+          if (selected.unknownResetProbe && !upstream.response.ok) {
+            probeUnanswered = false;
+            this.unknownResetProbeCooldownUntil.set(
+              selected.account.id, this.options.now() + UNKNOWN_RESET_PROBE_INTERVAL_MS);
           }
           if (request.signal.aborted) {
             await this.discardUpstream(upstream, false);
@@ -1971,11 +1976,6 @@ export class AccountPoolHub {
           this.options.quotas.put(observed);
           if (bodyQuotaRejection) {
             this.unknownResetProbeCooldownUntil.delete(selected.account.id);
-          } else if (selected.unknownResetProbe && !response.ok) {
-            this.unknownResetProbeCooldownUntil.set(
-              selected.account.id,
-              quotaObservedAt + UNKNOWN_RESET_PROBE_INTERVAL_MS,
-            );
           }
           // The merged row may replace a complete usage answer, so keep what that one proved.
           this.options.quotas.observeRemaining(selected.account.id, [...savedReadings(adapter.provider, previousQuota),
@@ -2148,6 +2148,7 @@ export class AccountPoolHub {
             // Only the hourly check may clear the mark. Another request may have been accepted
             // before the limit ran out, and a refusal newer than this check still holds.
             if (selected.unknownResetProbe) {
+              probeUnanswered = false;
               const latestQuota = this.options.quotas.get(selected.account.id);
               if (unknownResetProbeDue(latestQuota, attemptStartedAt)) {
                 this.options.quotas.put(withoutUnknownResetRejections(latestQuota));
@@ -2164,6 +2165,9 @@ export class AccountPoolHub {
         // OAuth recovery may retry only the selected account on its assigned route.
         if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
         } finally {
+          // A client that leaves must neither use up the hour nor let the next request try at once.
+          if (probeUnanswered) this.unknownResetProbeCooldownUntil.set(
+            selected.account.id, this.options.now() + UNANSWERED_PROBE_INTERVAL_MS);
           selected.releaseProbe();
         }
       }

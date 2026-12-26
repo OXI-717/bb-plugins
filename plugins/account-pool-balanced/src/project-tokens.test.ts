@@ -19,11 +19,11 @@ it('binds opaque tokens to projects and preserves real host across restart/rotat
   now+=600001;expect(await restart.authenticate(a)).toBeNull();
   const fresh=await restart.forProject('host-one','project-a');expect(fresh).not.toBe(a);
   await restart.remove('host-one');expect(await restart.authenticate(fresh)).toBeNull();
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });
 it('combined authentication cannot assign a project to an invalid token',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'pool-project-combined-'));
- try{const hosts=new HubTokenStore(path.join(dir,'hosts')), clients=new HubTokenStore(path.join(dir,'clients')); const store=combinedTokens(hosts,clients);const t=await clients.forProject('external_test','project-a');expect(await store.projectForToken(t)).toBe('project-a');expect(await store.projectForToken('invalid')).toBeNull();}finally{await rm(dir,{recursive:true,force:true});}
+ try{const hosts=new HubTokenStore(path.join(dir,'hosts')), clients=new HubTokenStore(path.join(dir,'clients')); const store=combinedTokens(hosts,clients);const t=await clients.forProject('external_test','project-a');expect(await store.projectForToken(t)).toBe('project-a');expect(await store.projectForToken('invalid')).toBeNull();}finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });
 it('revokes a project token being minted concurrently with client removal',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'pool-project-revoke-'));
@@ -32,7 +32,7 @@ it('revokes a project token being minted concurrently with client removal',async
   const [token]=await Promise.all([store.forProject('external_test','project-a'),store.remove('external_test')]);
   expect(await store.authenticate(token)).toBeNull();
   expect(await new HubTokenStore(dir).authenticate(token)).toBeNull();
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });
 it('keeps thread identity isolated inside one host and project through rotation and restart',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'pool-thread-token-'));let now=1000;
@@ -45,7 +45,7 @@ it('keeps thread identity isolated inside one host and project through rotation 
   now+=600001;expect(await restart.authenticate(first)).toBeNull();
   const fresh=await restart.forThread('host-one',null,'thread-one');expect(await restart.authenticateContext(fresh)).toEqual({hostId:'host-one',projectId:null,threadId:'thread-one'});
   expect(await restart.list()).toHaveLength(1);await restart.prune([]);expect(await restart.authenticate(fresh)).toBeNull();
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });
 it('keeps new thread metadata outside files read by the legacy strict loader',async()=>{
  const {readdir,readFile}=await import('node:fs/promises');
@@ -54,7 +54,7 @@ it('keeps new thread metadata outside files read by the legacy strict loader',as
   const store=new HubTokenStore(dir);await store.forThread('host-one',null,'thread-one');
   const names=await readdir(dir);expect(names.filter(name=>name.startsWith('thread-tokens-'))).toHaveLength(1);
   for(const name of names.filter(name=>name.startsWith('hub-token-'))){expect(JSON.parse(await readFile(path.join(dir,name),'utf8'))).not.toHaveProperty('threadId');}
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });
 
 it('authenticates current and grace tokens without enumerating historical thread records',async()=>{
@@ -70,5 +70,5 @@ it('authenticates current and grace tokens without enumerating historical thread
   expect(await restarted.authenticate(original)).toBe('host-one');expect(await restarted.projectForToken(current)).toBe('project-a');
   expect(await restarted.authenticate('unknown')).toBeNull();now+=600001;expect(await restarted.authenticate(original)).toBeNull();
   scan.mockRestore();await restarted.remove('host-one');expect(await restarted.authenticate(current)).toBeNull();
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5});}
 });

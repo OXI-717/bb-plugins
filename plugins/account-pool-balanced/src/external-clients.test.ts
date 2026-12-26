@@ -22,7 +22,7 @@ it("keeps external tokens across host pruning, revokes immediately, and writes p
     await expect(clients.add("orca", output)).rejects.toThrow();
     await clients.revoke("orca");
     expect(await both.authenticate(token)).toBeNull();
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  } finally { await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
 it("forgets the saved routes of a revoked client, and again when that failed", async () => {
@@ -36,7 +36,7 @@ it("forgets the saved routes of a revoked client, and again when that failed", a
     expect(await clients.tokens.authenticate(token)).toBeNull();
     await clients.revoke("team");
     expect(forgetRoutes.mock.calls).toEqual([["external_team"], ["external_team"]]);
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  } finally { await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
  it("binds purpose to issued authority, rejects rebinding and retains rotation/grace", async () => {
@@ -61,7 +61,7 @@ it("forgets the saved routes of a revoked client, and again when that failed", a
    expect(await restored.tokens.authenticateContext(token)).toEqual(context);
    await clients.revoke("worker");
    expect(await clients.tokens.authenticateContext(renewed)).toBeNull();
-  } finally {await fs.rm(dir,{recursive:true,force:true});}
+  } finally {await fs.rm(dir,{recursive:true,force:true,maxRetries:5});}
  });
 
  it("keeps legacy project identities compatible without allowing silent rebinding", async () => {
@@ -76,5 +76,5 @@ it("forgets the saved routes of a revoked client, and again when that failed", a
    const result=await Promise.allSettled([clients.tokens.forIssuedClient("external_race","project-one","autopilot"),clients.tokens.forIssuedClient("external_race","project-two","autopilot")]);
    expect(result.filter(x=>x.status==="fulfilled")).toHaveLength(1);
    expect(result.filter(x=>x.status==="rejected")).toHaveLength(1);
-  } finally {await fs.rm(dir,{recursive:true,force:true});}
+  } finally {await fs.rm(dir,{recursive:true,force:true,maxRetries:5});}
  });

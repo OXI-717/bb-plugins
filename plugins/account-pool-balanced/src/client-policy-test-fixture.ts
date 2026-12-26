@@ -104,7 +104,8 @@ export async function poolFixture({ journaled = false } = {}) {
       guardCheck: async () => { await guard(); return "direct"; }, fetch: upstream, fetchIpv4: upstream, now: () => now });
     vi.spyOn(hub, "refreshUsage").mockResolvedValue();
     const controller = new AbortController(), done = hub.start(controller.signal);
-    const stop = async () => { controller.abort(); await done; await journal?.close(); };
+    const stop = async () => { controller.abort(); await done; await journal?.close();
+      await Promise.all([hosts.settled(), clients.tokens.settled()]); };
     onCleanup(stop);
     await new Promise(resolve => setImmediate(resolve));
     return { hosts, clients, quotas, hub, journal, stop };
