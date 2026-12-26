@@ -221,3 +221,30 @@ it('lets its queued repeat through while the turn is still the last one', async 
   expect(w.calls).toContain('delete mine');
   expect(await fake.bb.storage.kv.get(CLAIMS)).toMatchObject([{ threadId: 'lost', lost: expect.any(Number) }]);
 });
+
+it('does not stop a chat that a person resumes while its turn is being checked', async () => {
+  for (const change of ['status', 'request']) {
+    const w = world({ lost: { rows: lostRows() } });
+    w.eligible.mockImplementationOnce(async () => {
+      if (change === 'status') w.chats.lost!.status = 'active';
+      else w.chats.lost!.rows.push(request(4, T0 + 3 * SECOND));
+      return true;
+    });
+    await w.update();
+    expect(w.calls).toEqual([]);
+  }
+});
+
+it('holds back a new turn while it releases the chat, but not its own repeat', async () => {
+  const w = world({ lost: { rows: [request(1, inPause), launch(2, T0 + 5 * SECOND)], status: 'active' } });
+  const { fake, fail } = await w.update();
+  w.chats.lost!.status = 'error';
+  w.chats.lost!.rows.push(failed(3, T0 + 6 * SECOND));
+  const ask = async () => (await fake.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({ attempt: 'start-turn',
+    thread: makeThreadResponse({ id: 'lost', status: 'error' }), requestedExecution: { providerId: 'claude-code' }, queuedMessages: [] } as never)) as { action: string }).action;
+  const seen: string[] = [];
+  w.stop.mockImplementationOnce(async () => { seen.push(await ask()); return { ok: true } as never; });
+  w.retry.mockImplementationOnce(async () => { seen.push(await ask()); return { ok: true, delivery: 'started' } as never; });
+  await fail('lost', 'request-1');
+  expect(seen).toEqual(['wait', 'proceed']);
+});

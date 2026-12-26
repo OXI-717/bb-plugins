@@ -116,6 +116,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     await cancelIfSuperseded(threadId,current.status);
   }
   const pauses=new PoolPauses(bb.storage.kv,now);
+  /** Chats being released for the repeat of a lost turn. The stop must not hit a turn that begins in between. */
+  const releasing=new Set<string>();
   type FailedThread={id:string;providerId:string;status:string;archivedAt:number|null;originPluginId?:string|null};
   /** True when the turn had started without the pool: nothing else repeats it. The caller holds the flight. */
   async function resumeLost(thread:FailedThread,requestId?:string):Promise<boolean>{
@@ -131,10 +133,18 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     if(!await addClaim({threadId:thread.id,requestId:turn.requestId,providerId:thread.providerId,originalRequestId:turn.originalRequestId,lost:now()}))return false;
     const chat=/^[a-zA-Z0-9_-]{1,160}$/.test(thread.id)?thread.id:'?';
     try{
-      // BB's provider-retry takes a refused launch for an outage. Its row would only stand in the way of this one.
-      for(const row of theirs)await bb.sdk.threads.queuedMessages.delete({threadId:thread.id,queuedMessageId:row.id});
-      // An ACP agent keeps the settings of its last failed launch until the chat is released.
-      await bb.sdk.threads.stop({threadId:thread.id});
+      releasing.add(thread.id);
+      try{
+        // From here on a new turn waits, so what is read now still holds at the stop.
+        const [current,requests]=await Promise.all([bb.sdk.threads.get({threadId:thread.id}),
+          bb.sdk.threads.events.list({threadId:thread.id,order:'desc',limit:'1',types:['client/turn/requested']})]);
+        const last=requests[0];
+        if(disposed||current.status!=='error'||current.archivedAt!=null||last?.type!=='client/turn/requested'||last.data.requestId!==turn.requestId)return true;
+        // BB's provider-retry takes a refused launch for an outage. Its row would only stand in the way of this one.
+        for(const row of theirs)await bb.sdk.threads.queuedMessages.delete({threadId:thread.id,queuedMessageId:row.id});
+        // An ACP agent keeps the settings of its last failed launch until the chat is released.
+        await bb.sdk.threads.stop({threadId:thread.id});
+      }finally{releasing.delete(thread.id);}
       const result=await bb.sdk.threads.retry({threadId:thread.id,turnRequestId:turn.requestId,reason:LOST_REASON});
       bb.log.info(`Чат ${chat}: ход начался без пула, пока плагин обновлялся; повторён один раз / Chat ${chat}: its turn started without the pool while the plugin was being updated; repeated once.`);
       if(result.delivery==='queued'&&result.queuedMessageId)await recordQueued(thread.id,turn.requestId,result.queuedMessageId);
@@ -174,6 +184,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   // before a late row appears, after event/startup cancellation already ran.
   const dispatchReads=new Map<string,Promise<{requestId:string|null;eligible:boolean}>>();
    bb.experimental_hooks.on('message.dispatch',async context=>{
+     if (context.attempt === 'start-turn' && releasing.has(context.thread.id))
+       return { action: 'wait', reason: 'Пул готовит повтор упавшего хода / The pool is about to repeat the failed turn', sendAt: now() + 2_000 };
      if (context.attempt === 'start-turn' && !await released(context.thread.id))
        return { action: 'wait', reason: 'Чат переходит на другой аккаунт / The chat is moving to another account', sendAt: now() + 5_000 };
      const external = context.requestedExecution.providerId === 'codex' ? remoteCodex() : null;
