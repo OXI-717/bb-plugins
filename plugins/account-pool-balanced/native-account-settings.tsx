@@ -8,18 +8,11 @@ import {NativeCallersForm, type NativeCallersAccess} from './native-callers-form
 import {NativeLaunchAddress} from './native-launch-address';
 import type {NativeEgressView} from './src/native-egress-wire.js';
 import {NativePriorityReserveForm, type NativePriorityReserveAccess} from './native-priority-reserve-form';
+import {copy, type Copy} from './copy';
+import {readUiLanguage} from './ui-language';
+import {useCopy} from './use-copy';
 
 type Projects = Array<{id: string; name: string}>;
-const PROBE_TEXT: Record<NativeProbeResult['status'], string> = {
-  'not-started': 'Проверка не запускалась. Проверьте доступность машины и настройки проекта.',
-  'runtime-unavailable': 'Установленная на машине версия не поддерживает такую проверку.',
-  'catalog-received': 'Каталог получен. Ответ модели ещё не проверен.',
-  'model-responded': 'Модель ответила. Аккаунт и машина сверены, проверка остановлена.',
-  'verification-required': 'Google требует подтверждения. Пройдите проверку в браузере вместе с владельцем. Повторного запроса не было.',
-  'model-unavailable': 'Модель отсутствует в свежем каталоге этого аккаунта. Запрос модели не выполнялся.',
-  'provider-error': 'Официальный клиент не подтвердил ответ модели. Причина не установлена.',
-  'stop-unconfirmed': 'Остановка проверки не подтверждена. Повторный запуск заблокирован занятым местом.',
-};
 const utc = (at: number) => `${new Date(at).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
 
 /** What an account card gets besides the common data. */
@@ -35,12 +28,14 @@ type Update = (patch: Omit<NativePatch, 'accountId'>) => void;
 type Hosts = Array<{hostId: string; hostName: string | null}>;
 const isBusy = (account: NativeAccount) => account.active + account.queued + account.uncertain > 0;
 /** The machine of an account by name; its identifier only when BB knows no name. */
-const machineName = (hostId: string | null | undefined, hosts: Hosts) =>
-  hosts.find(host => host.hostId === hostId)?.hostName ?? hostId ?? 'машина не указана';
-export const accountMachines = (account: NativeAccount, hosts: Hosts) =>
-  [...new Set(account.executors.map(({hostId}) => machineName(hostId, hosts)))].join(', ');
+const machineName = (hostId: string | null | undefined, hosts: Hosts, t: Copy) =>
+  hosts.find(host => host.hostId === hostId)?.hostName ?? hostId ?? t.nativeSettings.machineNotSet;
+export const accountMachines = (account: NativeAccount, hosts: Hosts, t?: Copy) => {
+  const resolved = t ?? copy[readUiLanguage()];
+  return [...new Set(account.executors.map(({hostId}) => machineName(hostId, hosts, resolved)))].join(', ');
+};
 
-export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve}: {
+export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve, t}: {
   account: NativeAccount;
   pending: boolean;
   hosts: Hosts;
@@ -54,87 +49,96 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   /** How many times an exit was saved while the page is open. */
   exitSaves: number;
   reserve: NativePriorityReserveAccess;
+  t?: Copy;
 }): AccountCardParts {
+  const resolved = t ?? copy[readUiLanguage()];
+  const ns = resolved.nativeSettings;
   const several = account.executors.length > 1;
   return {
     accountId: account.accountId,
     capacity: <NativeCapacitySelect account={account} pending={pending} update={update} />,
     specifics: [
-      ...(stuck ? [{title: 'Зависшие места', content: stuck}] : []),
-      {title: 'Приоритетные треды', content: <NativePriorityReserveForm accountId={account.accountId} capacity={account.maxConcurrentSessions ?? 1} reserved={account.reservedSlots ?? 0} access={reserve} />},
-      {title: 'Кто может запускать', content: account.executors.map(executor => <div key={executor.id} className="space-y-2">
-        {several && <p className="text-sm [overflow-wrap:anywhere]">{machineName(executor.hostId, hosts)}</p>}
+      ...(stuck ? [{title: ns.stuckPlaces, content: stuck}] : []),
+      {title: ns.priorityThreads, content: <NativePriorityReserveForm accountId={account.accountId} capacity={account.maxConcurrentSessions ?? 1} reserved={account.reservedSlots ?? 0} access={reserve} />},
+      {title: ns.whoCanLaunch, content: account.executors.map(executor => <div key={executor.id} className="space-y-2">
+        {several && <p className="text-sm [overflow-wrap:anywhere]">{machineName(executor.hostId, hosts, resolved)}</p>}
         <NativeCallersForm accountId={account.accountId} executorId={executor.id} access={callers} />
       </div>)},
-      {title: several ? 'Машины входа' : 'Машина входа', content: <>
-        <p className="pool-settings-help">Вход в Google хранится отдельно на каждой машине.{several ? ' Выключенная машина не получает новые сеансы.' : ''}</p>
-        {account.mixedProjects && <p role="status" className="pool-settings-help">На машинах этого аккаунта разные проекты. Сохранение проектов применит одну настройку ко всем.</p>}
+      {title: several ? ns.signInMachines : ns.signInMachine, content: <>
+        <p className="pool-settings-help">{ns.signInHelp}{several ? ns.signInDisabledSuffix : ''}</p>
+        {account.mixedProjects && <p role="status" className="pool-settings-help">{ns.mixedProjects}</p>}
         {account.executors.map(executor => <div key={executor.id}>
-          <p className="text-sm [overflow-wrap:anywhere]">{machineName(executor.hostId, hosts)} {several && <span className="text-muted-foreground">· {executor.id}</span>}</p>
+          <p className="text-sm [overflow-wrap:anywhere]">{machineName(executor.hostId, hosts, resolved)} {several && <span className="text-muted-foreground">· {executor.id}</span>}</p>
           {several && <>
-            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Включить ${executor.id}`} checked={executor.enabled}
-              onChange={event => update({executor: {id: executor.id, enabled: event.target.checked}})} />Включена</label>
-            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={`Разрешить автопилоту ${executor.id}`} checked={executor.autopilotAllowed}
-              onChange={event => update({executor: {id: executor.id, autopilotAllowed: event.target.checked}})} />Разрешить автопилоту</label>
+            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={ns.enableExecutorAria(executor.id)} checked={executor.enabled}
+              onChange={event => update({executor: {id: executor.id, enabled: event.target.checked}})} />{ns.machineEnabled}</label>
+            <label className="pool-settings-toggle"><input type="checkbox" disabled={pending} aria-label={ns.allowAutopilotAria(executor.id)} checked={executor.autopilotAllowed}
+              onChange={event => update({executor: {id: executor.id, autopilotAllowed: event.target.checked}})} />{ns.allowAutopilot}</label>
           </>}
         </div>)}
         <NativeLaunchAddress accountId={account.accountId} saves={exitSaves} load={launchAddress} />
       </>},
-      {title: 'Проверка доступа', content: <NativeProbeForm account={account} loadProjects={loadProjects} probe={probe} />},
-      {title: 'Имя аккаунта', content: <AccountNameForm name={account.label ?? ''} pending={pending} save={label => update({label})} />},
+      {title: ns.accessCheck, content: <NativeProbeForm account={account} loadProjects={loadProjects} probe={probe} />},
+      {title: ns.accountName, content: <AccountNameForm name={account.label ?? ''} pending={pending} save={label => update({label})} />},
     ],
   };
 }
 
 /** Sessions of the official client: every account has its own number. */
 function NativeCapacitySelect({account, pending, update}: {account: NativeAccount; pending: boolean; update: Update}) {
+  const ns = useCopy().nativeSettings;
   const capacity = account.maxConcurrentSessions ?? 1, busy = isBusy(account);
-  return <><select className="pool-settings-control" aria-label="Одновременная работа" value={capacity}
+  return <><select className="pool-settings-control" aria-label={ns.concurrencyAria} value={capacity}
     disabled={pending || (busy && capacity === NATIVE_MAX_CONCURRENT_SESSIONS)}
     onChange={event => update({maxConcurrentSessions: Number(event.target.value)})}>
     {Array.from({length: NATIVE_MAX_CONCURRENT_SESSIONS}, (_, index) => index + 1).map(value =>
       <option key={value} value={value} disabled={busy && value < capacity}>{value}</option>)}
-  </select><span className="pool-settings-help">Сеансов на всех машинах, включая автопилот. Повышение действует сразу, и для очереди тоже. Снизить предел можно, когда аккаунт освободится.</span></>;
+  </select><span className="pool-settings-help">{ns.concurrencyHelp}</span></>;
 }
 
 function NativeProbeForm({account, loadProjects, probe}: {
   account: NativeAccount; loadProjects: () => Promise<Projects>; probe: (input: NativeProbeInput) => Promise<NativeProbeResult>;
 }) {
+  const t = useCopy();
+  const ns = t.nativeSettings;
   const [projects, setProjects] = useState<Projects>([]);
   const [projectId, setProjectId] = useState('');
   const [model, setModel] = useState('');
   const [running, setRunning] = useState(false);
-  const [message, setMessage] = useState('');
+  const [outcome, setOutcome] = useState<{kind: 'result'; result: NativeProbeResult} | {kind: 'failed'} | null>(null);
   useEffect(() => {
     let live = true;
     void loadProjects().then(value => { if (live) setProjects(value); }).catch(() => {});
     return () => { live = false; };
   }, []);
   const run = async (executorId: string, hostId: string) => {
-    setRunning(true); setMessage('');
+    setRunning(true); setOutcome(null);
     try {
       const result = await probe({accountId: account.accountId, executorId, hostId, projectId, ...(model.trim() ? {model: model.trim()} : {})});
-      setMessage(`${utc(result.observedAt)} · ${result.model ?? 'Каталог'} · ${PROBE_TEXT[result.status]}${result.catalog.length ? ` Моделей в каталоге: ${result.catalog.length}.` : ''}`);
+      setOutcome({kind: 'result', result});
     } catch {
-      setMessage('Проверка не запускалась или результат не подтверждён. Проверьте разрешения проекта и занятость аккаунта.');
+      setOutcome({kind: 'failed'});
     } finally { setRunning(false); }
   };
+  const message = outcome === null ? ''
+    : outcome.kind === 'failed' ? ns.probeFailed
+      : `${utc(outcome.result.observedAt)} · ${outcome.result.model ?? ns.catalog} · ${ns.probeText[outcome.result.status]}${outcome.result.catalog.length ? ns.catalogModelsCount(outcome.result.catalog.length) : ''}`;
   return <>
-    <p className="pool-settings-help">Один запрос выбранной модели без инструментов. Без модели проверяется только каталог. Включать аккаунт для этого не нужно. Если Google просит Verification Required, пройдите проверку в браузере.</p>
+    <p className="pool-settings-help">{ns.probeHelp}</p>
     <div className="pool-settings-fields">
-      <label className="pool-settings-field">Проект для проверки
+      <label className="pool-settings-field">{ns.probeProject}
         <select className="pool-settings-control" value={projectId} onChange={event => setProjectId(event.target.value)}>
-          <option value="">Выберите проект</option>
+          <option value="">{t.common.chooseProject}</option>
           {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
       </label>
-      <label className="pool-settings-field">Модель для проверки
-        <input className="pool-settings-control" maxLength={160} placeholder="Только каталог" value={model} onChange={event => setModel(event.target.value)} />
+      <label className="pool-settings-field">{ns.probeModel}
+        <input className="pool-settings-control" maxLength={160} placeholder={ns.catalogOnlyPlaceholder} value={model} onChange={event => setModel(event.target.value)} />
       </label>
     </div>
     <div className="flex flex-wrap gap-2">{account.executors.map(executor => <Button key={executor.id} size="sm" variant="outline"
       disabled={running || !projectId || !executor.hostId} onClick={() => void run(executor.id, executor.hostId!)}>
-      {account.executors.length > 1 ? `Проверить ${executor.id}` : 'Проверить аккаунт'}
+      {account.executors.length > 1 ? ns.checkExecutor(executor.id) : ns.checkAccount}
     </Button>)}</div>
     {message && <p role="status" className="pool-settings-help">{message}</p>}
   </>;
@@ -142,11 +146,12 @@ function NativeProbeForm({account, loadProjects, probe}: {
 
 /** The name in the list and in the chat header while the account has no email. */
 function AccountNameForm({ name, pending, save }: { name: string; pending: boolean; save: (name: string) => void }) {
+  const ns = useCopy().nativeSettings;
   const [draft, setDraft] = useState(name);
   useEffect(() => setDraft(name), [name]);
   const next = draft.trim();
   return <>
-    <input className="pool-settings-control" aria-label="Имя аккаунта" maxLength={120} value={draft} disabled={pending} onChange={event => setDraft(event.target.value)} />
-    <div><Button size="sm" variant="outline" disabled={pending || !next || next === name} onClick={() => save(next)}>Сохранить имя</Button></div>
+    <input className="pool-settings-control" aria-label={ns.accountName} maxLength={120} value={draft} disabled={pending} onChange={event => setDraft(event.target.value)} />
+    <div><Button size="sm" variant="outline" disabled={pending || !next || next === name} onClick={() => save(next)}>{ns.saveName}</Button></div>
   </>;
 }

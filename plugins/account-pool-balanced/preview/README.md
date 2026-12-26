@@ -18,7 +18,9 @@ stale reading. The server case takes the same states from the session and quota
 classes of the server on synthetic accounts, and the card case opens its card with every block.
 The priority threads case opens the account settings, changes how many sessions
 stay free, picks all conductors by one button and saves. Its threads include two
-with one title, a long title and a chosen one that BB archived. The unavailable
+with one title, a long title and a chosen one that BB archived. The English case changes the language by the switch in the first line, opens the closed blocks, the card of
+each kind of provider, a menu and a dialog, and looks for forgotten Russian text and sideways scrolling.
+The unavailable
 exit case opens an account card with a failed exit and names from a script.
 The fixed exit case opens the card of a provider whose exit cannot be chosen.
 The Google exit case adds an account and chooses its exit.

@@ -4,6 +4,7 @@ import type { QuotaFailure } from "./src/contracts";
 import type { ResetBadge } from "./reset-credit-status";
 import { ResourceRowDetailChevron } from "./ui/components/ui/resource/row";
 import { cn } from "./ui/lib/utils";
+import { useCopy } from "./use-copy";
 
 export function SettingsBadge({ children }: { children: ReactNode }) {
   return (
@@ -45,6 +46,7 @@ export function AccountListRow({
   controls?: string;
 }) {
   const resetId = useId();
+  const t = useCopy().listRow;
   return (
     <div className="flex items-start gap-2 text-sm">
       {leading ?? <span aria-hidden="true" className="w-8 shrink-0" />}
@@ -55,7 +57,7 @@ export function AccountListRow({
         <button
           type="button"
           className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`Открыть ${name}`}
+          aria-label={t.openAccount(name)}
           aria-describedby={resetBadge ? resetId : undefined}
           aria-expanded={expanded}
           aria-controls={controls}
@@ -79,8 +81,8 @@ export function AccountListRow({
           </div>
         </button>
         {actions}
-        <button type="button" className="shrink-0 rounded-md px-1.5 py-1 text-xs hover:bg-muted" aria-label={`${expanded ? "Свернуть карточку" : "Открыть карточку"}: ${name}`} aria-expanded={expanded} aria-controls={controls} onClick={onOpen}>
-          {expanded === undefined ? <ResourceRowDetailChevron /> : expanded ? "Свернуть" : "Детали"}
+        <button type="button" className="shrink-0 rounded-md px-1.5 py-1 text-xs hover:bg-muted" aria-label={expanded ? t.collapseCard(name) : t.openCard(name)} aria-expanded={expanded} aria-controls={controls} onClick={onOpen}>
+          {expanded === undefined ? <ResourceRowDetailChevron /> : expanded ? t.collapse : t.details}
         </button>
       </div>
     </div>
@@ -88,13 +90,8 @@ export function AccountListRow({
 }
 
 export function QuotaEmpty({ state, failure }: { state: "error" | "no-data" | "pending" | "stale"; failure?: QuotaFailure }) {
-  const labels = {
-    error: "Ошибка сбора квот",
-    "no-data": "Источник не отдаёт данные о квотах",
-    pending: "Данные о квотах ещё не получены",
-    stale: "Нет свежих квот",
-  };
-  return <span className={cn("text-xs", state === "error" ? "text-destructive-text" : "text-muted-foreground")}>{labels[state]}{state === "error" && failure ? `: ${quotaFailureText(failure)}` : ""}</span>;
+  const t = useCopy();
+  return <span className={cn("text-xs", state === "error" ? "text-destructive-text" : "text-muted-foreground")}>{t.listRow.quotaEmpty[state]}{state === "error" && failure ? `: ${quotaFailureText(failure, t)}` : ""}</span>;
 }
 
 export function AccountRowStatus({ label, dot }: { label: string; dot: string }) {

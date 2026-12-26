@@ -164,7 +164,7 @@ const DialogClose = React.forwardRef<HTMLButtonElement, DialogCloseProps>(
         }
       };
       return (
-        <Comp ref={ref} onClick={handleClick} {...props}>
+        <Comp ref={ref} data-dialog-close="" onClick={handleClick} {...props}>
           {children}
         </Comp>
       );
@@ -173,6 +173,7 @@ const DialogClose = React.forwardRef<HTMLButtonElement, DialogCloseProps>(
     return (
       <DialogPrimitive.Close
         ref={ref}
+        data-dialog-close=""
         asChild={asChild}
         onClick={onClick}
         {...props}

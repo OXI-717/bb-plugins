@@ -1,8 +1,7 @@
 import { Button } from './ui/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
 import { MODEL_PATTERN, modelRulesSchema, type ModelRules } from './src/model-rules.js';
-
-const MODES = { pin: 'Закрепить', allow: 'Только эти', deny: 'Запретить' } as const;
+import { useCopy } from './use-copy';
 
 function normalizeRules(rules: ModelRules | null | undefined): ModelRules | null {
   return rules && rules.length > 0 ? rules : null;
@@ -17,6 +16,7 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
   save: (rules: ModelRules, expected: ModelRules | null) => Promise<void>;
   onUnsavedChange?: (value: boolean) => void;
 }) {
+  const t = useCopy();
   const incomingRules = normalizeRules(account.modelRules);
   const incoming = JSON.stringify(incomingRules);
   const baseline = useRef<ModelRules | null>(incomingRules);
@@ -28,7 +28,7 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
   const [mode, setMode] = useState<'pin' | 'allow' | 'deny'>('pin');
   const [pending, setPending] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<'conflict' | 'saveError' | null>(null);
   const [conflict, setConflict] = useState(false);
   const lastIncoming = useRef(incoming);
   useEffect(() => {
@@ -40,7 +40,7 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
       conflicted.current = true;
       setConflict(true);
       setSaved(false);
-      setError('Правила изменены в другом сеансе. Загрузите актуальные.');
+      setError('conflict');
       return;
     }
     baseline.current = persisted;
@@ -51,7 +51,7 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
   }, [incoming]);
   const change = async (next: ModelRules) => {
     if (conflicted.current) return;
-    dirty.current = true; submitted.current = next; setDraft(next); setPending(true); setError(''); setSaved(false); onUnsavedChange?.(true);
+    dirty.current = true; submitted.current = next; setDraft(next); setPending(true); setError(null); setSaved(false); onUnsavedChange?.(true);
     try {
       await save(modelRulesSchema.parse(next), baseline.current);
       if (!conflicted.current) { baseline.current = normalizeRules(next); dirty.current = false; setSaved(true); onUnsavedChange?.(false); }
@@ -60,9 +60,9 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
         conflicted.current = true;
         setConflict(true);
         setSaved(false);
-        setError('Правила изменены в другом сеансе. Загрузите актуальные.');
+        setError('conflict');
       } else {
-        setError('Не удалось сохранить правила моделей. Повторите.');
+        setError('saveError');
       }
     }
     finally { submitted.current = null; setPending(false); }
@@ -70,37 +70,37 @@ export function AccountModelRulesForm({ account, save, onUnsavedChange }: {
   const reload = () => {
     const current = normalizeRules(account.modelRules);
     baseline.current = current; dirty.current = false; conflicted.current = false;
-    setDraft(current ?? []); setConflict(false); setError(''); setSaved(false); onUnsavedChange?.(false);
+    setDraft(current ?? []); setConflict(false); setError(null); setSaved(false); onUnsavedChange?.(false);
   };
   const candidate = pattern.trim();
   const contradicts = mode === 'deny'
     ? draft.some(rule => rule.pattern === candidate && rule.mode !== 'deny')
     : draft.some(rule => rule.pattern === candidate && rule.mode === 'deny');
   const valid = MODEL_PATTERN.test(candidate) && !draft.some(rule => rule.pattern === candidate && rule.mode === mode) && !contradicts;
-  return <section className="pool-settings-section" aria-label="Правила моделей">
-    <h3 className="pool-settings-heading">Правила моделей</h3>
-    <p className="pool-settings-help">«Закрепить» отправляет модель сначала на этот аккаунт; «Только эти» ограничивает аккаунт перечисленными моделями; «Запретить» не пускает модель на аккаунт. Шаблон — идентификатор модели или префикс со звёздочкой в конце. Точный идентификатор сильнее префикса, «Запретить» сильнее «Закрепить».</p>
+  return <section className="pool-settings-section" aria-label={t.modelRules.title}>
+    <h3 className="pool-settings-heading">{t.modelRules.title}</h3>
+    <p className="pool-settings-help">{t.modelRules.help}</p>
     <fieldset disabled={pending || conflict} className="pool-settings-fields">
-      {draft.length === 0 ? <p className="pool-settings-help">Правил нет: любая модель идёт по приоритету и квоте пула.</p> : <div className="pool-settings-rules">
+      {draft.length === 0 ? <p className="pool-settings-help">{t.modelRules.empty}</p> : <div className="pool-settings-rules">
         {draft.map(rule => <div key={rule.pattern + '\u0000' + rule.mode} className="pool-settings-project pool-settings-rule">
           <div className="pool-settings-rule-main">
             <span className="pool-settings-project-name">{rule.pattern}</span>
-            <span className="pool-settings-rule-mode">{MODES[rule.mode]}</span>
+            <span className="pool-settings-rule-mode">{t.modelRules.modes[rule.mode]}</span>
           </div>
-          <Button className="pool-settings-remove" size="sm" variant="ghost" type="button" aria-label={`Удалить правило ${rule.pattern}`} onClick={() => void change(draft.filter(item => item !== rule))}>×</Button>
-          {rule.mode === 'pin' && <label className="pool-settings-toggle pool-settings-rule-fallback"><input type="checkbox" aria-label={`Передать ${rule.pattern} другим аккаунтам`} checked={rule.fallback === true}
-            onChange={event => void change(draft.map(item => item === rule ? { ...item, fallback: event.target.checked || undefined } : item))} /> Если квота исчерпана — взять другой аккаунт</label>}
+          <Button className="pool-settings-remove" size="sm" variant="ghost" type="button" aria-label={t.modelRules.removeAria(rule.pattern)} onClick={() => void change(draft.filter(item => item !== rule))}>×</Button>
+          {rule.mode === 'pin' && <label className="pool-settings-toggle pool-settings-rule-fallback"><input type="checkbox" aria-label={t.modelRules.fallbackAria(rule.pattern)} checked={rule.fallback === true}
+            onChange={event => void change(draft.map(item => item === rule ? { ...item, fallback: event.target.checked || undefined } : item))} /> {t.modelRules.fallbackLabel}</label>}
         </div>)}
       </div>}
-      <label className="pool-settings-field pool-settings-inline">Модель <input aria-label="Шаблон модели" className="pool-settings-control" placeholder="claude-sonnet-4* или openai/gpt-5*" value={pattern} onChange={event => setPattern(event.target.value)} /></label>
-      <label className="pool-settings-field pool-settings-inline">Режим <select aria-label="Режим правила" className="pool-settings-control" value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
-        {Object.entries(MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      <label className="pool-settings-field pool-settings-inline">{t.modelRules.model} <input aria-label={t.modelRules.modelPatternAria} className="pool-settings-control" placeholder={t.modelRules.modelPlaceholder} value={pattern} onChange={event => setPattern(event.target.value)} /></label>
+      <label className="pool-settings-field pool-settings-inline">{t.common.mode} <select aria-label={t.modelRules.modeAria} className="pool-settings-control" value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+        {Object.entries(t.modelRules.modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
-      <Button size="sm" variant="outline" type="button" disabled={!valid || draft.length >= 32} onClick={() => { void change([...draft, { pattern: candidate, mode }]); setPattern(''); }}>Добавить правило</Button>
+      <Button size="sm" variant="outline" type="button" disabled={!valid || draft.length >= 32} onClick={() => { void change([...draft, { pattern: candidate, mode }]); setPattern(''); }}>{t.modelRules.addRule}</Button>
     </fieldset>
-    <p role="status" className="pool-settings-status">{pending ? 'Сохранение…' : saved ? 'Сохранено' : ''}</p>
-    {error && <div role="alert" className="pool-settings-error">{error} {conflict
-      ? <Button size="sm" variant="ghost" type="button" disabled={pending} onClick={reload}>Загрузить актуальные</Button>
-      : <Button size="sm" variant="ghost" type="button" disabled={pending} onClick={() => void change(draft)}>Повторить</Button>}</div>}
+    <p role="status" className="pool-settings-status">{pending ? t.common.saving : saved ? t.common.saved : ''}</p>
+    {error && <div role="alert" className="pool-settings-error">{t.modelRules[error]} {conflict
+      ? <Button size="sm" variant="ghost" type="button" disabled={pending} onClick={reload}>{t.modelRules.loadCurrent}</Button>
+      : <Button size="sm" variant="ghost" type="button" disabled={pending} onClick={() => void change(draft)}>{t.common.retry}</Button>}</div>}
   </section>;
 }
