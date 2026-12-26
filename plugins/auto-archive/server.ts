@@ -228,7 +228,9 @@ export default async function plugin(bb: BbPluginApi) {
       // Prune and passes without children do not plan every branch: their zero
       // would mean "not checked".
       if (options.targetId === undefined && options.includeChildren !== false)
-        await bb.storage.kv.set("last-full-plan", { at, plannedBranches: report.plannedBranches });
+        await bb.storage.kv.set("last-full-plan", {
+          at, plannedBranches: report.plannedBranches, held: report.held, heldReasons: report.heldReasons,
+        });
       if (options.listIds) {
         const plannedBranchIds: { root: string[]; child: string[] } = { root: [], child: [] };
         for (const action of operation.actions) plannedBranchIds[action.scope ?? "root"].push(action.rootId);
@@ -270,6 +272,10 @@ export default async function plugin(bb: BbPluginApi) {
           bb.log.info(
             `sweep: ${r.candidateCount} candidates, ${r.archivedRoots} roots and ${r.archivedChildren} child branches archived, dryRun=${r.dryRun}`,
           );
+          if (r.heldReasons.threads)
+            bb.log.info(
+              `sweep: ${r.heldReasons.threads} quiet threads kept: ${r.heldReasons.liveProcess} with a live process, ${r.heldReasons.unsentCommits} with unsent commits, ${r.heldReasons.uncommittedChanges} with uncommitted changes, ${r.heldReasons.notChecked} not checked`,
+            );
           if (r.automationsUnavailable !== undefined)
             bb.log.warn(`sweep: nothing archived, automation list unavailable: ${r.automationsUnavailable}`);
         } catch (e) {
@@ -469,12 +475,15 @@ export default async function plugin(bb: BbPluginApi) {
             const exclusions = await exclusionStatus(bb, config, ctx.signal);
             const last = await bb.storage.kv.get("last-sweep");
             const lastRetention = await bb.storage.kv.get("last-retention");
-            const lastPlan = extractPlannedBranches(await bb.storage.kv.get("last-full-plan"));
+            const lastFullPlan = await bb.storage.kv.get<{ held?: unknown; heldReasons?: unknown }>("last-full-plan");
+            const lastPlan = extractPlannedBranches(lastFullPlan);
             const report = {
               config,
               exclusions,
               plannedBranches: lastPlan ? lastPlan.plannedBranches : null,
               plannedBranchesAt: lastPlan ? lastPlan.at : null,
+              // Checked on the threads' machines by that sweep, not by this command.
+              ...(lastPlan ? { held: lastFullPlan?.held, heldReasons: lastFullPlan?.heldReasons } : {}),
               ...(lastPlan
                 ? {}
                 : {

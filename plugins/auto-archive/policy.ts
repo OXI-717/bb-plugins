@@ -1,4 +1,5 @@
 // Tree-aware selection for the MIT Auto Archive fork (upstream: Shane Logsdon).
+import { holdReasons, type Hold } from "./live-work.js";
 export const HOUR = 3_600_000;
 export const DAY = 86_400_000;
 export const MAX_UNARCHIVE_EXTENSIONS = 5;
@@ -59,6 +60,8 @@ export interface Snapshot {
   automation?: boolean;
   /** Why BB's automation list could not be used; any thread may then be a target. */
   automationsUnavailable?: string;
+  /** Live or unsent work found on its machine. Only candidates are checked. */
+  hold?: Hold;
   busy?: boolean;
   archived?: boolean;
   unarchiveCount?: number;
@@ -224,12 +227,12 @@ export function countThreadExclusions(
 }
 /**
  * `asAncestor`: only a quiet child of this thread is to be archived. That
- * leaves a permanent thread and the target of an automation untouched.
+ * leaves a permanent thread, the target of an automation and held work untouched.
  */
 function protectedThread(t: Snapshot, c: Config, asAncestor = false) {
   const { permanent, automation, ...other } = threadExclusions(t, c);
   return (
-    ((permanent || automation) && !asAncestor) ||
+    ((permanent || automation || t.hold !== undefined) && !asAncestor) ||
     Object.values(other).some(Boolean) ||
     t.visibility === "hidden" ||
     (t.workspace !== "clean" && t.workspace !== "missing")
@@ -240,7 +243,9 @@ const protectionReason = (t: Snapshot) =>
     ? `automation list unavailable: ${t.automationsUnavailable}`
     : t.automation
       ? "target of an enabled automation"
-      : "pin, keep, hidden or workspace";
+      : t.hold
+        ? holdReasons(t.hold).join(", ")
+        : "pin, keep, hidden or workspace";
 const effectiveActivityAt = (t: Snapshot) => {
   if (!Number.isFinite(t.latestAttentionAt)) return t.latestAttentionAt;
   if (

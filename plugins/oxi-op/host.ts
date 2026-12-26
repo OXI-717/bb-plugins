@@ -9,7 +9,7 @@ import { createKeyCache } from './cache.js';
 import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, readKeyItem, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences, prepareMigrationVault, readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference } from './core.js';
 const pending = new Set<string>();
 // BB stops an idle worker after a few minutes, and the cache with it. The lease keeps the worker
-// while there are entries and ends with the last of them.
+// while there are keys or field names in memory and ends with the last of them.
 let lease: ExperimentalHostWorkerLease | undefined;
 const keyCache = createKeyCache(() => {
     void lease?.dispose().catch(() => {});
@@ -75,10 +75,17 @@ export default experimental_defineHostEntry({ contract, handlers: {
             const runner: typeof runProcess = (_binary, args, env, input, signal) => runOp(route)(route.opBinary, ['--account', route.accountId!, ...args], env, input, signal);
             return issueServiceAccounts(runner, await environment(route, ctx.signal), request, ctx.signal);
         },
-        listKeys: metered(async ({route, serviceAccountToken, maxUpstreamCalls, upstreamAvailable}, ctx, meter) => {
+        listKeys: metered(async ({route, serviceAccountToken, cache: policy, maxUpstreamCalls, upstreamAvailable}, ctx, meter) => {
             if (route.authentication !== 'service-account') throw new Error('Key listing requires a service account');
             const runner: typeof runProcess = (_binary, args, env, input, signal) => runOp(route, meter)(route.opBinary, args, env, input, signal);
-            return listVaultKeys(runner, await environment(route, ctx.signal, serviceAccountToken), route.vaultId, ctx.signal, maxUpstreamCalls, upstreamAvailable);
+            const env = await environment(route, ctx.signal, serviceAccountToken);
+            const {projectId, profile, hostId, vaultId} = route;
+            try {
+                return await keyCache.list({
+                    scope: {projectId, profile, hostId, vaultId, token: serviceAccountToken}, policy, signal: ctx.signal,
+                    read: names => listVaultKeys(runner, env, vaultId, ctx.signal, maxUpstreamCalls, upstreamAvailable, names),
+                });
+            } finally {retain(ctx);}
         }),
         exec: metered(async ({route, serviceAccountToken, argv, keys, cwd, timeoutSeconds, cache: policy, refresh, maxUpstreamCalls, upstreamAvailable}, ctx, meter) => {
             if (route.authentication !== 'service-account' || route.requireApproval || !route.allowAgentCommands) throw new Error('Agent commands are not enabled for this access profile');

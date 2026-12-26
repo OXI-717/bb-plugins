@@ -157,7 +157,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/auto-archive",
-          "range": "^0.2.14",
+          "range": "^0.2.15",
           "tagPrefix": "auto-archive/"
         }
       },
@@ -236,7 +236,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-op",
-          "range": "^0.1.30",
+          "range": "^0.1.31",
           "tagPrefix": "oxi-op/"
         }
       },

@@ -38,7 +38,8 @@ function host(
     status: "idle",
     pinnedAt: null as number | null,
     archivedAt: null as number | null,
-    environmentId: "env_example",
+    environmentId: "env_example" as string | null,
+    environmentHostId: "host_example" as string | null,
     environmentIsWorktree: true,
     queuedWork: "none",
     hasPendingInteraction: false,
@@ -107,8 +108,22 @@ function host(
     workspace: { workingTree: { hasUncommittedChanges: false } },
   }));
   const data = new Map<string, unknown>();
+  const environment = vi.fn(async ({ environmentId }: { environmentId: string }) => ({
+    id: environmentId, hostId: "host_example", path: `/synthetic/${environmentId}`, managed: true, isGitRepo: true,
+  }) as Record<string, unknown>);
+  /** What the thread's machine answers; by default nothing holds a thread. */
+  const work = {
+    threads: {} as Record<string, number> | null,
+    worktrees: {} as Record<string, { processes: number | null; commits: number | null; reason?: string }>,
+  };
+  const call = vi.fn(async (_method: string, input: { worktrees: { id: string }[] }, _options: { hostId: string }) => ({
+    threads: work.threads,
+    worktrees: Object.fromEntries(input.worktrees.map(({ id }) =>
+      [id, work.worktrees[id] ?? { processes: 0, commits: 0 }])),
+  }));
   const overview = vi.fn(async () => ({ automations: [] as unknown[] }) as unknown);
   const bb = {
+    hosts: { experimental_client: () => ({ call }) },
     storage: { kv: {
       get: async (key: string) => data.get(key),
       set: async (key: string, value: unknown) => { data.set(key, structuredClone(value)); },
@@ -116,14 +131,14 @@ function host(
     sdk: {
       threads: { list, update, archive, events: { list: events },
         experimental_listPluginMetadata: vi.fn(async () => ({ threads: [] })) },
-      environments: { status },
+      environments: { status, get: environment },
       plugins: { callRpc: async (args: { pluginId: string; method: string; input: unknown; outputSchema: { parse: (v: unknown) => unknown } }) => {
         expect(args).toMatchObject({ pluginId: "automations", method: "automations_overview", input: null });
         return args.outputSchema.parse(await overview());
       } },
     },
   } as unknown as BbPluginApi;
-  return { bb, overview, data, rows, list, update, archive, events, status };
+  return { bb, overview, data, rows, list, update, archive, events, status, environment, work, call };
 }
 it("dry-run never updates or archives even when prune can detach", async () => {
   const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now }]);
@@ -476,7 +491,7 @@ it("omits unbounded internal prune ancestry from diagnostics", () => {
     archivedChildren: 0,
     exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0, automation: 0, automationsUnavailable: 0 } },
     detached: 0,
-    candidates: [],
+    held: [], heldReasons: { threads: 0, liveProcess: 0, unsentCommits: 0, uncommittedChanges: 0, notChecked: 0 }, candidates: [],
     pruneAncestorIds: Array.from({ length: 105 }, (_, i) => "thread-" + i),
   };
   expect(summarize(report)).not.toHaveProperty("pruneAncestorIds");
@@ -898,5 +913,312 @@ describe("automation targets", () => {
     const controller = new AbortController();
     h.overview.mockImplementation(async () => { controller.abort(); throw new Error("aborted"); });
     await expect(runOperation(h.bb, config, { now, dryRun: true, signal: controller.signal })).rejects.toThrow();
+  });
+});
+
+describe("live work on the thread's machine", () => {
+  const preview = async (h: ReturnType<typeof host>, extra = {}) =>
+    runOperation(h.bb, { ...config, ...extra }, { now, dryRun: true });
+  const childConfig = { ...config, childInactivityHours: 6 };
+  const quiet = { parentThreadId: "child0", latestAttentionAt: now - 7 * HOUR };
+  /** root > child0 > child1, where only child1 is quiet for hours. */
+  const family = (...more: Record<string, unknown>[]) => host({ latestAttentionAt: now, environmentId: "env_root" }, [
+    { parentThreadId: "root", latestAttentionAt: now, environmentId: "env_middle" },
+    { ...quiet, environmentId: "env_leaf" },
+    ...more,
+  ]);
+
+  it("keeps a thread and its ancestors while a process it started runs", async () => {
+    const h = host({}, [{ parentThreadId: "root", environmentId: "env_child" }]);
+    h.work.threads = { child0: 2 };
+    const r = await preview(h);
+    expect(r.actions).toEqual([]);
+    expect(r.held).toEqual([{ id: "child0", title: "child0", reasons: ["live process (2)"] }]);
+    expect(r.blocked.join()).toContain("live process (2)");
+    await runOperation(h.bb, config, { now });
+    expect(h.archive).not.toHaveBeenCalled();
+    h.work.threads = {};
+    expect((await runOperation(h.bb, config, { now })).archivedRoots).toBe(1);
+  });
+
+  it("holds a quiet child branch but not its quiet sibling", async () => {
+    const h = family({ ...quiet, environmentId: "env_other" });
+    h.work.threads = { child1: 1 };
+    const r = await runOperation(h.bb, childConfig, { now });
+    expect(r.actions.map((a) => a.rootId)).toEqual(["child2"]);
+    expect(h.archive.mock.calls).toEqual([[{ threadId: "child2" }]]);
+  });
+
+  it("keeps unsent commits only while the archive would remove their worktree", async () => {
+    const h = family();
+    h.work.worktrees = { env_leaf: { processes: 0, commits: 3 } };
+    expect((await preview(h, childConfig)).held).toEqual([
+      { id: "child1", title: "child1", reasons: ["unsent commits (3)"] },
+    ]);
+    // Another live thread keeps the same worktree.
+    h.rows[1].environmentId = "env_leaf";
+    expect((await preview(h, childConfig)).actions.map((a) => a.rootId)).toEqual(["child1"]);
+    expect((await runOperation(h.bb, childConfig, { now })).archivedChildren).toBe(1);
+  });
+
+  it("does not hold unsent commits of a checkout that BB does not remove", async () => {
+    const h = family();
+    h.work.worktrees = { env_leaf: { processes: 0, commits: 3 } };
+    h.environment.mockResolvedValue({ hostId: "host_example", path: "/synthetic/shared", managed: false, isGitRepo: true });
+    expect((await preview(h, childConfig)).actions.map((a) => a.rootId)).toEqual(["child1"]);
+  });
+
+  it("counts a process that only works inside the doomed worktree", async () => {
+    const h = family();
+    h.work.worktrees = { env_leaf: { processes: 1, commits: 0 } };
+    expect((await preview(h, childConfig)).held[0].reasons).toEqual(["live process (1)"]);
+  });
+
+  it("protects and names what could not be checked", async () => {
+    const h = family();
+    h.call.mockRejectedValueOnce(new Error("synthetic /private/path"));
+    const offline = await preview(h, childConfig);
+    expect(offline.actions).toEqual([]);
+    expect(offline.held[0].reasons).toEqual(["could not check: machine did not answer"]);
+    expect(JSON.stringify(offline)).not.toContain("/private/path");
+    h.work.threads = null;
+    expect((await preview(h, childConfig)).held[0].reasons).toEqual(["could not check: process list"]);
+    h.work.threads = {};
+    h.work.worktrees = { env_leaf: { processes: 0, commits: null, reason: "remote" } };
+    expect((await preview(h, childConfig)).held[0].reasons).toEqual(["could not check: remote repository"]);
+    h.work.worktrees = {};
+    h.environment.mockRejectedValueOnce(new Error("gone"));
+    expect((await preview(h, childConfig)).held[0].reasons).toEqual(["could not check: environment"]);
+  });
+
+  it("treats an answer without the thread's worktree as unchecked", async () => {
+    const h = family();
+    h.call.mockResolvedValue({ threads: {}, worktrees: {} });
+    expect((await preview(h, childConfig)).held[0].reasons).toEqual(["could not check: git"]);
+  });
+
+  it("notices a process that starts between the plan and the archive", async () => {
+    const h = family();
+    h.call.mockImplementationOnce(async () => ({ threads: {}, worktrees: { env_leaf: { processes: 0, commits: 0 } } }));
+    h.work.threads = { child1: 1 };
+    await expect(runOperation(h.bb, childConfig, { now })).rejects.toThrow(/child1: live process \(1\)/);
+    expect(h.archive).not.toHaveBeenCalled();
+  });
+
+  describe("a real pass beside held threads", () => {
+    const archived = (h: ReturnType<typeof host>) => h.archive.mock.calls.map(([a]) => a.threadId);
+    /** Every thread is quiet for weeks, so its root would be planned if nothing held it. */
+    const quietTree = (...parents: string[]) => host({ environmentId: "env_root" },
+      parents.map((parentThreadId, i) => ({ parentThreadId, environmentId: `env_${i}` })));
+
+    it("archives the quiet branch of a held root", async () => {
+      const h = quietTree("root", "child0");
+      h.work.threads = { root: 1 };
+      const r = await runOperation(h.bb, childConfig, { now });
+      expect(archived(h)).toEqual(["child1"]);
+      expect(r.archivedChildren).toBe(1);
+      expect(r.held.map((t) => t.id)).toEqual(["root"]);
+      // Only what is being archived is asked about again.
+      expect(h.call.mock.calls.at(-1)![1]).toMatchObject({ threads: ["child1"], worktrees: [{ id: "env_1" }] });
+    });
+    it("does so below two held levels", async () => {
+      const h = quietTree("root", "child0", "child1");
+      h.work.threads = { root: 1, child1: 1 };
+      expect((await runOperation(h.bb, childConfig, { now })).archivedChildren).toBe(1);
+      expect(archived(h)).toEqual(["child2"]);
+    });
+    it("does so when only a sibling of the branch is held", async () => {
+      const h = quietTree("root", "child0", "child0");
+      h.work.threads = { child1: 1 };
+      await runOperation(h.bb, childConfig, { now });
+      expect(archived(h)).toEqual(["child2"]);
+    });
+    it("archives several branches below held threads in one pass", async () => {
+      const h = quietTree("root", "child0", "child0", "child1");
+      h.work.threads = { root: 1, child1: 1 };
+      await runOperation(h.bb, childConfig, { now });
+      expect(archived(h).sort()).toEqual(["child2", "child3"]);
+    });
+    it("finishes with held threads while active descendants are detached", async () => {
+      // root and child1 are held, child0 is active; child2 is free, a second root loses its active child.
+      const h = host({ environmentId: "env_root" }, [
+        { parentThreadId: "root", latestAttentionAt: now, environmentId: "env_0" },
+        { ...quiet, environmentId: "env_1" },
+        { ...quiet, environmentId: "env_2" },
+        { environmentId: "env_3" },
+        { parentThreadId: "child3", latestAttentionAt: now, environmentId: "env_4" },
+      ]);
+      h.work.threads = { root: 1, child1: 1 };
+      const r = await runOperation(h.bb, { ...childConfig, detachActiveDescendants: true }, { now });
+      expect(archived(h).sort()).toEqual(["child2", "child3"]);
+      expect(r.detached).toBe(1);
+      expect(h.rows[1].parentThreadId).toBe("root");
+    });
+    it("prunes nothing below a held ancestor, and says so", async () => {
+      // root (held) > child0 (quiet) > child1 (target)
+      const h = host({ environmentId: "env_root" }, [
+        { parentThreadId: "root", environmentId: "env_0" },
+        { parentThreadId: "child0", latestAttentionAt: now, environmentId: "env_1" },
+      ]);
+      h.work.threads = { root: 1 };
+      const r = await runOperation(h.bb, config, { now, targetId: "child1" });
+      expect(r.held.map((t) => t.id)).toEqual(["root"]);
+      expect(r.blocked[0]).toContain("live process (1)");
+      expect(archived(h)).toEqual([]);
+    });
+    it("still stops when the branch itself gets work before its archive", async () => {
+      const h = quietTree("root", "child0");
+      h.work.threads = { root: 1 };
+      h.call.mockImplementation((async (_method: string, input: { threads: string[]; worktrees: { id: string }[] }) => ({
+        // Root and branch are asked about together once, then the branch alone.
+        threads: input.threads.includes("root") ? { root: 1 } : { child1: 2 },
+        worktrees: Object.fromEntries(input.worktrees.map(({ id }) => [id, { processes: 0, commits: 0 }])),
+      })) as never);
+      await expect(runOperation(h.bb, childConfig, { now })).rejects.toThrow("Archive plan changed (child1: live process (2)); retry preview");
+      expect(h.archive).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a thread whose agent runs on the BB server", () => {
+    /** Such a thread has no environment of its own, only the ones it made or attached. */
+    const remoteAgent = (workEnvironmentIds: unknown, ...more: Record<string, unknown>[]) => family(
+      { ...quiet, environmentId: null, environmentHostId: null, environmentIsWorktree: null, workEnvironmentIds }, ...more,
+    );
+    const planned = (r: { actions: { rootId: string }[] }) => r.actions.map((a) => a.rootId);
+    const heldAs = (r: { held: { id: string; reasons: string[] }[] }) => r.held.find((t) => t.id === "child2")?.reasons;
+    const on = (hosts: Record<string, Record<string, unknown>>) =>
+      async ({ environmentId }: { environmentId: string }) => ({
+        id: environmentId, hostId: "host_example", path: `/synthetic/${environmentId}`, managed: true, isGitRepo: true, status: "ready",
+        ...hosts[environmentId],
+      });
+
+    it("is archived when all its worktrees are clean, and each machine is asked", async () => {
+      const h = remoteAgent(["env_one", "env_two"]);
+      h.environment.mockImplementation(on({ env_two: { hostId: "host_other" } }));
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+      const asked = Object.fromEntries(h.call.mock.calls.map(([, input, options]) => [options.hostId, input]));
+      expect(asked.host_other).toMatchObject({ threads: ["child2"], worktrees: [{ id: "env_two" }] });
+      expect(asked.host_example.worktrees.map((w) => w.id)).toEqual(["env_leaf", "env_one"]);
+    });
+    it("stays for commits, processes and uncommitted changes in any of them", async () => {
+      const h = remoteAgent(["env_one", "env_two"]);
+      h.work.worktrees = { env_one: { processes: 0, commits: 1 }, env_two: { processes: 0, commits: 2 } };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["unsent commits (3)"]);
+      h.work.worktrees = {};
+      h.work.threads = { child2: 1 };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["live process (1)"]);
+      h.work.threads = {};
+      h.status.mockImplementation((async ({ environmentId }: { environmentId: string }) => present(environmentId === "env_two")) as never);
+      const r = await preview(h, childConfig);
+      expect(heldAs(r)).toEqual(["uncommitted changes"]);
+      expect(r.heldReasons.uncommittedChanges).toBe(1);
+    });
+    it("looks for processes but not for commits in a checkout that stays", async () => {
+      const h = remoteAgent(["env_shared"]);
+      h.environment.mockImplementation(on({ env_shared: { managed: false } }));
+      h.status.mockImplementation((async ({ environmentId }: { environmentId: string }) => present(environmentId === "env_shared")) as never);
+      h.work.worktrees = { env_shared: { processes: 0, commits: 5 } };
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+      h.work.threads = { child2: 1 };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["live process (1)"]);
+    });
+    it("shares a worktree with another live thread, in both directions", async () => {
+      const h = remoteAgent(["env_leaf"]);
+      h.work.worktrees = { env_leaf: { processes: 0, commits: 1 } };
+      // Both users of env_leaf would leave, so it is checked for both.
+      expect((await preview(h, childConfig)).held.map((t) => t.id)).toEqual(["child1", "child2"]);
+      // The thread that attached it stays active and keeps it.
+      h.rows[3].latestAttentionAt = now;
+      expect(planned(await preview(h, childConfig))).toEqual(["child1"]);
+    });
+    it("is not held by a worktree that is already gone", async () => {
+      const h = remoteAgent(["env_old"]);
+      h.environment.mockImplementation(on({ env_old: { status: "destroyed", path: null } }));
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+    });
+    it("stays when the list or an environment cannot be read", async () => {
+      for (const odd of [null, "env_one", [{ id: "env_one" }], [""]])
+        expect(heldAs(await preview(remoteAgent(odd), childConfig))).toEqual(["could not check: environment"]);
+      const h = remoteAgent(["env_one"]);
+      h.environment.mockImplementation(async (args) => {
+        if (args.environmentId === "env_one") throw new Error("gone");
+        return on({})(args);
+      });
+      expect(heldAs(await preview(h, childConfig))).toEqual(["could not check: environment"]);
+      const offline = remoteAgent(["env_one"]);
+      offline.status.mockImplementation((async ({ environmentId }: { environmentId: string }) =>
+        environmentId === "env_one" ? { outcome: "unavailable", failure: { code: "unknown" } } : present(false)) as never);
+      expect(heldAs(await preview(offline, childConfig))).toEqual(["could not check: environment"]);
+      // An older BB does not have the field.
+      expect(planned(await preview(remoteAgent(undefined), childConfig))).toContain("child2");
+    });
+  });
+
+  it("applies to prune", async () => {
+    const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now, environmentId: "env_child" }]);
+    h.work.threads = { root: 1 };
+    const r = await runOperation(h.bb, config, { now, targetId: "child0", dryRun: true });
+    expect(r.actions).toEqual([]);
+    expect(r.held.map((t) => t.id)).toEqual(["root"]);
+  });
+
+  it("asks each machine once, and only about threads it would archive", async () => {
+    const h = family(
+      { ...quiet, environmentId: "env_b" },
+      { ...quiet, environmentId: "env_c", environmentHostId: "host_other" },
+      { ...quiet, environmentId: null, environmentHostId: null, environmentIsWorktree: false },
+    );
+    expect((await preview(h, childConfig)).actions).toHaveLength(4);
+    const calls = h.call.mock.calls.map(([method, input, options]) => ({ method, input, host: options.hostId }));
+    expect(calls).toHaveLength(2);
+    expect(calls.find((c) => c.host === "host_example")?.input).toMatchObject({
+      threads: ["child1", "child2"],
+      worktrees: [{ id: "env_leaf", paths: ["/synthetic/env_leaf"] }, { id: "env_b", paths: ["/synthetic/env_b"] }],
+    });
+  });
+
+  it("checks branches that become candidates because their root is held", async () => {
+    const h = host({ environmentId: "env_root" }, [
+      { parentThreadId: "root", environmentId: "env_middle" },
+      { parentThreadId: "child0", environmentId: "env_leaf" },
+    ]);
+    h.work.threads = { root: 1 };
+    expect((await preview(h, childConfig)).actions.map((a) => a.rootId)).toEqual(["child1"]);
+    h.work.threads = { root: 1, child1: 1 };
+    expect((await preview(h, childConfig)).actions).toEqual([]);
+  });
+
+  it("checks a branch that was no candidate before its root was held", async () => {
+    // The active child would be detached with its quiet branch, so only the root is planned at first.
+    const h = host({ environmentId: "env_root" }, [
+      { parentThreadId: "root", latestAttentionAt: now, environmentId: "env_middle" },
+      { ...quiet, environmentId: "env_leaf" },
+    ]);
+    const detaching = { ...childConfig, detachActiveDescendants: true };
+    expect((await preview(h, detaching)).actions.map((a) => a.rootId)).toEqual(["root"]);
+    h.work.threads = { root: 1 };
+    expect((await preview(h, detaching)).actions.map((a) => a.rootId)).toEqual(["child1"]);
+    h.work.threads = { root: 1, child1: 1 };
+    const r = await preview(h, detaching);
+    expect(r.actions).toEqual([]);
+    expect(r.held.map((t) => t.id)).toEqual(["child1", "root"]);
+  });
+
+  it("does not ask git about a confirmed missing directory", async () => {
+    const h = family();
+    h.status.mockResolvedValue(gone());
+    await runOperation(h.bb, childConfig, { now });
+    const r = await runOperation(h.bb, childConfig, { now: now + HOUR, dryRun: true });
+    expect(r.actions.map((a) => a.rootId)).toEqual(["child1"]);
+    expect(h.call.mock.calls.at(-1)![1].worktrees).toEqual([]);
+  });
+
+  it("bounds the saved list and counts every reason", async () => {
+    const h = family(...Array.from({ length: 119 }, (_, i) => ({ ...quiet, environmentId: `env_${i}` })));
+    h.work.threads = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`child${i + 1}`, 1]));
+    const s = summarize(await preview(h, childConfig));
+    expect(s.held).toHaveLength(100);
+    expect(s.heldReasons).toEqual({ threads: 120, liveProcess: 120, unsentCommits: 0, uncommittedChanges: 0, notChecked: 0 });
+    expect(s.truncated).toBe(true);
   });
 });

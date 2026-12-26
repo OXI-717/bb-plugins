@@ -2,10 +2,10 @@ import {createHmac, randomBytes} from 'node:crypto';
 import {budgetRefusal, OpError, type Available} from './errors.js';
 import {keyValue, type KeyItem, type KeyReference} from './core.js';
 import type {CachePolicy} from './contract.js';
+import {createItemNames, matches, type ItemNames, type Selection} from './item-names.js';
 
 export type CacheScope = {projectId: string; profile: string; hostId: string; vaultId: string; token: string};
 export type CacheUsage = {hits: number; misses: number; refreshThrottled: boolean};
-type Selection = {projectId?: string; vaultId?: string};
 type Owner = {projectId: string; vaultId: string; itemKey: string};
 type Entry = Owner & {field: string; value: Buffer; readAt: number; expiresAt: number};
 type Flight = Owner & {fields: Set<string>; result: Promise<KeyItem>; controller: AbortController; waiters: number};
@@ -21,13 +21,11 @@ type Request = {
     signal: AbortSignal;
 };
 
-const matches = (owner: Owner, {projectId, vaultId}: Selection) =>
-    (projectId === undefined || owner.projectId === projectId) && (vaultId === undefined || owner.vaultId === vaultId);
-
 /**
  * Key values of unattended commands, in the memory of this process only. Nothing here is written,
  * logged or sent to the server. Values are held in buffers and overwritten when they are dropped;
  * the text that op prints and the child environment remain ordinary short-lived strings.
+ * Field names for key lists are kept next to the values, for the same scopes and with the same resets.
  */
 export function createKeyCache(onEmpty: () => void = () => {}) {
     const fingerprintKey = randomBytes(32);
@@ -38,7 +36,12 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
     const counters = new Map<string, {hits: number; misses: number; evictions: number}>();
     let instance: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const released = () => {if (!entries.size && !names.size) onEmpty();};
+    const names = createItemNames(released);
+    const lists = new Map<string, Promise<void>>();
 
+    const scopeOf = ({projectId, profile, hostId, vaultId, token}: CacheScope) =>
+        [projectId, profile, hostId, vaultId, createHmac('sha256', fingerprintKey).update(token).digest('hex')];
     const countersOf = (projectId: string) => {
         const found = counters.get(projectId) ?? {hits: 0, misses: 0, evictions: 0};
         counters.set(projectId, found);
@@ -58,7 +61,7 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
         if (entries.size) return;
         clearTimeout(timer);
         timer = undefined;
-        onEmpty();
+        released();
     }
     // Expired values are overwritten on time, without waiting for another command.
     function schedule() {
@@ -79,6 +82,7 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
             drop(key);
             cleared++;
         }
+        names.clear(selection);
         return cleared;
     }
     /** Drop what the server has retired. False means that this call itself is the outdated one. */
@@ -144,8 +148,7 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
     /** Decide for all requested keys at once what is known and what must be read. */
     function open({scope, policy, keys, refresh = false, maxUpstreamCalls = Infinity, upstreamAvailable = {project: maxUpstreamCalls}, fetch, signal}: Request) {
         const live = policy && adopt(policy, scope.vaultId) && policy.ttlSeconds > 0 ? policy : undefined;
-        const fingerprint = createHmac('sha256', fingerprintKey).update(scope.token).digest('hex');
-        const owner = [scope.projectId, scope.profile, scope.hostId, scope.vaultId, fingerprint];
+        const owner = scopeOf(scope);
         const totals = countersOf(scope.projectId);
         const usage: CacheUsage = {hits: 0, misses: 0, refreshThrottled: false};
         const requested = new Map<string, Set<string>>();
@@ -211,13 +214,40 @@ export function createKeyCache(onEmpty: () => void = () => {}) {
             },
         };
     }
+    /**
+     * Run a key list with the names known for its scope, or without them if nothing may be reused.
+     * Lists of one scope take turns, so parallel ones do not read the same items.
+     */
+    async function list<Result>({scope, policy, signal, read}: {scope: CacheScope; policy?: CachePolicy; signal: AbortSignal; read: (names?: ItemNames) => Promise<Result>}) {
+        if (!policy?.ttlSeconds) return read();
+        const key = JSON.stringify(scopeOf(scope));
+        const previous = lists.get(key);
+        let finish!: () => void;
+        const own = new Promise<void>(resolve => {finish = resolve;});
+        // A caller that leaves the queue must not let the next one overtake the list still running.
+        const turn = Promise.all([previous, own]).then(() => {if (lists.get(key) === turn) lists.delete(key);});
+        lists.set(key, turn);
+        try {
+            if (previous) await new Promise<void>((resolve, reject) => {
+                const leave = () => reject(new OpError('cancelled', undefined, 'cancelled'));
+                if (signal.aborted) return leave();
+                signal.addEventListener('abort', leave, {once: true});
+                void previous.then(() => {signal.removeEventListener('abort', leave); resolve();});
+            });
+            // The policy may have become outdated while this call was waiting.
+            if (!adopt(policy, scope.vaultId)) return await read();
+            const known = names.open(scope, key);
+            try {return await read(known);} finally {known.close();}
+        } finally {finish();}
+    }
     return {
         open,
+        list,
         clear,
         status(projectId: string) {
             const {hits = 0, misses = 0, evictions = 0} = counters.get(projectId) ?? {};
             return {hits, misses, evictions, entriesCount: [...entries.values()].filter(entry => entry.projectId === projectId && fresh(entry)).length};
         },
-        get size() {return entries.size;},
+        get size() {return entries.size + names.size;},
     };
 }
