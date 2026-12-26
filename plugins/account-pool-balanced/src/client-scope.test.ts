@@ -38,7 +38,9 @@ const scope=(ids=[syntheticId]):ClientAccountScope=>({schema:'bb-account-pool/cl
 const profile={id:'fixture-vpn',version:1,label:'Fixture',node:'fixture-node',hostIds:['fixture-host'],transport:'ssh-connect' as const,
   endpoint:'http://127.0.0.1:19081',dns:'remote' as const,ipv4:true as const,ipv6:false as const,failure:'closed' as const,
   expectedExit:['192.0.2.1'],assurance:'proxy-enforced' as const};
-async function directory(){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'client-scope-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
+async function directory(){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'client-scope-'));
+  // The last use of a key may still be on its way to the disk.
+  cleanups.push(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:5}));return dir;}
 
 it('strictly validates authority, normalizes sets and accepts empty deny',()=>{
   expect(clientAccountScopeSchema.parse(scope([])).accountIds).toEqual([]);

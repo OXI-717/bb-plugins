@@ -17,7 +17,8 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
 # OP's native task integration fixture loads these Pooler modules directly.
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
                    'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
-                   'native-admission', 'native-settings', 'balancer', 'account-policy', 'weekly-budget', 'progressive-cap'}
+                   'native-admission', 'native-settings', 'balancer', 'account-policy', 'weekly-budget', 'progressive-cap',
+                   'native-guard', 'guard-network'}
 
 
 POOL = 'plugins/account-pool-balanced/'

@@ -535,6 +535,7 @@ export function createAccountPoolPlugin(
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
       { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
     await externalClients.tokens.initialize();
+    bb.onDispose(()=>Promise.all([hubTokens.settled(),externalClients.tokens.settled()]).then(()=>undefined));
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
     // bb resolves provider env with a null thread and project when it lists models.

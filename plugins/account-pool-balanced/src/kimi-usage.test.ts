@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_FAMILY_WEEKLY, type AccountQuota } from "./contracts.js";
 import { kimiQuotaFromUsages } from "./kimi-usage.js";
+import { isSharedQuotaExhausted } from "./quota.js";
 
 const ACCOUNT_ID = "9f1d7d44-0b8f-4f07-9f1c-2c3f0d5ab111";
 const NOW = Date.parse("2026-09-17T08:00:00.000Z");
@@ -107,6 +108,66 @@ describe("Kimi usages parsing", () => {
     expect(quota?.sevenDayUtilization).toBe(0.1);
     expect(quota?.fiveHourUtilization).toBeNull();
     expect(quota?.limitWindows).toEqual([]);
+  });
+
+  it("preserves an unknown-reset monthly rejection across free 5h and 7d usage refreshes", () => {
+    const rejectedAt = NOW - 10 * 60_000;
+    const monthlyRejection = {
+      slot: "secondary" as const,
+      windowMinutes: 43_200,
+      utilization: 1,
+      resetAt: null,
+      status: "rejected",
+      observedAt: rejectedAt,
+      source: "header" as const,
+    };
+    const prior: AccountQuota = {
+      ...previous(),
+      limitWindows: [monthlyRejection],
+      observedAt: rejectedAt,
+      error: null,
+    };
+    const quota = kimiQuotaFromUsages(
+      ACCOUNT_ID,
+      {
+        usage: {
+          limit: "100",
+          used: "10",
+          remaining: "90",
+          resetTime: "2026-09-19T15:51:15.000Z",
+        },
+        limits: [
+          {
+            window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+            detail: {
+              limit: "100",
+              used: "5",
+              remaining: "95",
+              resetTime: "2026-09-17T12:00:00.000Z",
+            },
+          },
+        ],
+      },
+      prior,
+      NOW,
+    );
+    expect(quota).not.toBeNull();
+    expect(quota?.fiveHourUtilization).toBe(0.05);
+    expect(quota?.sevenDayUtilization).toBe(0.1);
+    expect(quota?.providerBudgetEvidence).toBeUndefined();
+    expect(quota?.limitWindows).toEqual([
+      {
+        slot: "primary",
+        windowMinutes: 300,
+        utilization: 0.05,
+        resetAt: Date.parse("2026-09-17T12:00:00.000Z"),
+        status: null,
+        observedAt: NOW,
+        source: "usage",
+      },
+      monthlyRejection,
+    ]);
+    expect(isSharedQuotaExhausted(quota!, 1, NOW)).toBe(true);
   });
 
   it("reports nothing when the payload carries no usable quota", () => {
