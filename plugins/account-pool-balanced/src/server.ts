@@ -785,8 +785,9 @@ export function createAccountPoolPlugin(
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
-    await registerNetworkRetry(bb,async(threadId,providerId)=>{
+    await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
       const provider=retryProviders[providerId];
+      if (lost && provider === "codex" && externalCodex()) return !await routing.isBypassed(threadId);
       if (remote && provider === "codex") return false;
       return !!provider && !await routing.isBypassed(threadId) &&
         await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
