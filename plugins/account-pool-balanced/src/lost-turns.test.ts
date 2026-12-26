@@ -82,6 +82,8 @@ it.each([
   ['Antigravity, launch refused', 'acp-agy', [launch(1, T0 - MINUTE, PLUGIN), request(2, inPause), failed(3, inPause + 900, AGY, 'system/error')]],
   ['Grok, launch refused', 'acp-grok', [request(1, inPause), failed(2, inPause + 900, 'exited unexpectedly (code 1): Pool transport configuration refused.')]],
   ['Cursor, launch refused', 'acp-oxi-cursor', [request(1, inPause), failed(2, inPause + 900, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.')]],
+  ['Cursor, launch refused after turns through the pool', 'acp-oxi-cursor', [launch(1, T0 - MINUTE, PLUGIN), request(2, inPause), failed(3, inPause + 900, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable. This BB thread was started without its Account Pooler context.')]],
+  ['a turn that waited for the agent until the pause', 'claude-code', [launch(1, T0 - 3 * MINUTE), request(2, T0 - MINUTE), { type: 'turn/started', seq: 3, createdAt: inPause, data: {} }, failed(4, inPause + 100)]],
   ['a second turn with the same missing settings', 'claude-code', [request(1, inPause), launch(2, inPause + 100), failed(3, inPause + 200), request(4, inPause + 500), failed(5, inPause + 600)]],
   ['a turn whose machine was being prepared when the pause began', 'claude-code', [request(1, T0 - MINUTE), launch(2, inPause), failed(3, inPause + 100)]],
 ])('recognises a lost turn: %s', async (_name, providerId, rows) => {
@@ -96,6 +98,8 @@ it.each([
   ['a failure with the unchanged settings of the pool', { rows: [launch(1, T0 - MINUTE, PLUGIN), request(2, inPause), failed(3, inPause + 200)] }],
   ['a turn that started before the pause and failed in it', { rows: [request(1, T0 - MINUTE), launch(2, T0 - 50 * SECOND, PLUGIN), failed(3, inPause)] }],
   ['a turn without the pool that started before the pause', { rows: [request(1, T0 - MINUTE), launch(2, T0 - 50 * SECOND), failed(3, inPause)] }],
+  ['a long turn of an agent that had no pool settings before', { rows: [launch(1, T0 - 4 * MINUTE), request(2, T0 - 3 * MINUTE), { type: 'turn/started', seq: 3, createdAt: T0 - 3 * MINUTE + 100, data: {} }, failed(4, inPause)] }],
+  ['a Cursor check that failed through the pool', { rows: [launch(1, T0 - MINUTE, PLUGIN), request(2, inPause), failed(3, inPause + 900, '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.')], providerId: 'acp-oxi-cursor' }],
   ['a chat that a person has stopped', { rows: lostRows(), status: 'idle' }],
   ['a stop on record', { rows: [...lostRows(), { type: 'system/thread/interrupted', seq: 4, createdAt: inPause + 500, data: {} }] }],
   ['a chat that has gone on', { rows: [...lostRows(), request(4, T0 + 2 * SECOND)], status: 'active' }],

@@ -58,7 +58,9 @@ export class PoolPauses {
 }
 
 /** Launchers that refuse to start an agent without the pool. BB then keeps no record of the settings. */
-const REFUSED_LAUNCH = /without its Account Pooler context|Pool transport configuration refused\.|\[CURSOR_USAGE_UNAVAILABLE\]|devin-pool\.mjs/;
+const REFUSED_LAUNCH = /without its Account Pooler context|Pool transport configuration refused\.|devin-pool\.mjs/;
+/** The Cursor launcher says this also when its check failed through the pool. Alone it counts only for a chat that had no pool settings before. */
+const CURSOR_CHECK = /\[CURSOR_USAGE_UNAVAILABLE\]/;
 
 export interface LostTurn {
   requestId: string;
@@ -75,9 +77,10 @@ export async function lostTurn(bb: BbPluginApi, threadId: string, pauses: readon
   const [request] = await list({ threadId, order: 'desc', limit: '1', types: ['client/turn/requested'] });
   if (request?.type !== 'client/turn/requested' || request.threadId !== threadId) return null;
   if (!pauses.some(pause => request.createdAt <= pause.to)) return null;
-  const [launches, ends] = await Promise.all([
+  const [launches, ends, starts] = await Promise.all([
     list({ threadId, order: 'desc', limit: '1', types: ['provider.env-resolved'] }),
     list({ threadId, order: 'desc', limit: '4', types: ['provider/error', 'system/error', 'system/thread/interrupted'] }),
+    list({ threadId, order: 'desc', limit: '1', types: ['turn/started'] }),
   ]);
   const launch = launches[0]?.type === 'provider.env-resolved' ? launches[0] : null;
   const after = ends.filter(row => row.seq > request.seq);
@@ -86,11 +89,16 @@ export async function lostTurn(bb: BbPluginApi, threadId: string, pauses: readon
   // Only names of plugins are looked at, never a value.
   const pooled = launch?.data.entries.some(entry => typeof entry.source === 'object' && 'plugin' in entry.source && entry.source.plugin === bb.pluginId);
   const launched = launch !== null && launch.seq > request.seq;
-  const refused = !launched && after.some(row => (row.type === 'provider/error' || row.type === 'system/error') &&
-    REFUSED_LAUNCH.test(`${row.data.message} ${typeof row.data.detail === 'string' ? row.data.detail : ''}`));
+  const refused = !launched && after.some(row => {
+    if (row.type !== 'provider/error' && row.type !== 'system/error') return false;
+    const text = `${row.data.message} ${typeof row.data.detail === 'string' ? row.data.detail : ''}`;
+    return REFUSED_LAUNCH.test(text) || (!pooled && CURSOR_CHECK.test(text));
+  });
   // BB does not repeat the record when a turn gets the same settings as the one before it.
   if (!refused && (launch === null || pooled)) return null;
-  const until = launched ? launch.createdAt : after[0]?.createdAt ?? failedAt;
+  // An agent that was already running took the turn at once: when it failed says nothing about the pause.
+  const begun = starts[0] !== undefined && starts[0].seq > request.seq ? starts[0].createdAt : request.createdAt;
+  const until = launched ? launch.createdAt : refused ? after[0]?.createdAt ?? failedAt : begun;
   if (!pauses.some(pause => request.createdAt <= pause.to && until >= pause.from - SLACK_MS)) return null;
   return { requestId: request.data.requestId, originalRequestId: request.data.retryOfRequestId ?? request.data.requestId,
     sender: (request.data as { originPluginId?: string | null }).originPluginId };
