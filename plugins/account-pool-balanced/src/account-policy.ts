@@ -43,6 +43,21 @@ export function scheduleAllows(policy: AccountPolicy | undefined, now: number): 
     ? days.includes(day) && time >= start && time < end
     : (days.includes(day) && time >= start) || (days.includes((day + 6) % 7) && time < end));
 }
+/** The next opening of each allowed interval after `now`. */
+export function scheduleOpenings(policy: AccountPolicy | undefined, now: number): number[] {
+  if (!policy?.enabled || !policy.schedule) return [];
+  const format = new Intl.DateTimeFormat('en-US', { timeZone: policy.schedule.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+  const DAY = 1_440, from = Math.floor(now / 60_000);
+  /** Minutes from this moment to the wanted time of the local day. */
+  const ahead = (wanted: number, at: number) => (wanted - minutes(format.format(at * 60_000)) + DAY) % DAY;
+  return policy.schedule.intervals.map(({ start }) => {
+    const at = from + ahead(minutes(start), from);
+    // The clock may change in between.
+    const off = ahead(minutes(start), at);
+    return (at + (off > DAY / 2 ? off - DAY : off)) * 60_000;
+  }).filter(at => at > now);
+}
 export function reserveHours(account: { policy?: AccountPolicy }, fallback: number): number {
   return account.policy?.enabled ? account.policy.reserveDrainHours ?? fallback : fallback;
 }

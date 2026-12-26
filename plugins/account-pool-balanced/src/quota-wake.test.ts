@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse, makeTurnFailedEvent } from '@get-bb/plugin-sdk/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountPoolConfigSchema, type AccountQuota } from './contracts.js';
+import { scheduleOpenings } from './account-policy.js';
 import { createHub } from './hub.js';
 import { registerNetworkRetry } from './network-retry.js';
 import { quotaReason, type QuotaNeed, type QuotaWake } from './quota-wake.js';
@@ -68,6 +69,25 @@ it('uses the next step of a weekly schedule', async () => {
   await f.add('stepped', { sevenDayUtilization: 0.6, sevenDayResetAt: NOW + 48 * HOUR });
   await f.send();
   expect(await f.wake()).toBe(NOW + 2 * HOUR);
+});
+
+it('finds an allowed interval that is shorter than the step of the search', async () => {
+  const f = await pool();
+  const account = await f.add('short', {});
+  await f.accounts.setPolicy(account.id, { enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+    schedule: { timeZone: 'UTC', intervals: [{ days: [1], start: '10:01', end: '10:10' }] } });
+  const need: QuotaNeed = { provider: 'claude', projectId: 'project', family: 'other', exempt: false, accountIds: [account.id] };
+  expect(await f.hub.quotaAvailableAt(need, NOW + 6 * HOUR)).toBe(NOW + MINUTE);
+});
+
+it.each([
+  ['Europe/Berlin', '2026-03-29T00:30:30Z', '03:05', '2026-03-29T01:05:00Z'],
+  ['Europe/Berlin', '2026-10-25T00:30:00Z', '03:05', '2026-10-25T02:05:00Z'],
+  ['Asia/Kolkata', '2026-01-05T10:00:00Z', '16:00', '2026-01-05T10:30:00Z'],
+  ['UTC', '2026-01-05T23:50:00Z', '00:10', '2026-01-06T00:10:00Z'],
+])('knows when an interval opens in %s, also when the clock changes (%s)', (timeZone, now, start, opens) => {
+  expect(scheduleOpenings({ enabled: true, schedule: { timeZone, intervals: [{ days: [0, 1, 2, 3, 4, 5, 6], start, end: '23:59' }] } } as never,
+    Date.parse(now))).toEqual([Date.parse(opens)]);
 });
 
 it('uses the end of a pause', async () => {

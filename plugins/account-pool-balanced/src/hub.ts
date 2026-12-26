@@ -37,7 +37,7 @@ import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type M
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
 import type { QuotaNeed } from "./quota-wake.js";
-import { policyThresholds, reserveHours, scheduleAllows } from "./account-policy.js";
+import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings } from "./account-policy.js";
 import type {
   Account,
   AccountPoolConfig,
@@ -3540,6 +3540,7 @@ export class AccountPoolHub {
       const quota = this.options.quotas.get(account.id);
       for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
         ...quota.limitWindows.map(window => window.resetAt)]) if (at) moments.add(at);
+      for (const at of scheduleOpenings(account.policy, now)) moments.add(at);
       const member = budgetAccount(account, settings);
       for (let at = now, step = 0; step < 12; step++) {
         const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
@@ -3547,7 +3548,7 @@ export class AccountPoolHub {
         moments.add(at = change);
       }
     }
-    // Schedules and the opening of a reserve have no single stored moment.
+    // The opening of a reserve has no stored moment, and it stays open until a reset.
     for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
     for (const at of [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right)) {
       if (this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
