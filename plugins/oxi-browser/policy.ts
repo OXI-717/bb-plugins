@@ -67,12 +67,18 @@ export function cleanArguments(tool: string, input: unknown): Record<string, unk
   if (JSON.stringify(rest).length > 256_000) throw new Error('Input too large');
   return rest;
 }
+/** The server refused the request itself, so nothing was performed. */
+export class BrowserRejection extends Error {
+  /** The server's words. Only profile and tool-set errors show them: elsewhere they may repeat arguments. */
+  readonly detail:string;
+  constructor(detail:unknown) {super('BrowserOS RPC rejected the request');this.detail=typeof detail==='string' ? detail : '';}
+}
 export function parseReply(body: string, id: number): unknown {
   const frames = body.trim().startsWith('{') ? [body] : body.split(/\r?\n\r?\n/).map(frame => frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')).filter(Boolean);
   for (const frame of frames) {
     const message = JSON.parse(frame);
     if (message.id !== id) continue;
-    if (message.error) throw new Error('BrowserOS RPC rejected the request');
+    if (message.error) throw new BrowserRejection(message.error.message);
     if (!Object.hasOwn(message, 'result')) throw new Error('BrowserOS result missing');
     return message.result;
   }

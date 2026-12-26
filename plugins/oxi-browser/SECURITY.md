@@ -12,13 +12,34 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
   management, saved credential/payment tools, and skill management are omitted
   from discovery and rejected in both server and host policy before any network
   request. No JavaScript regex or parser is claimed as a sandbox.
+- **Fixed scripts for `run`:** Some BrowserOS versions offer only `run`, which
+  executes JavaScript with access to the whole browser. The plugin never exposes
+  it, neither as an agent tool nor through the CLI. It sends only script
+  templates that are part of the plugin. Arguments travel as one JSON string
+  that the script parses; they are never inserted into the code.
+- **Profile check in every script:** The profile is selected in a separate run.
+  Each script then compares the active profile with the confirmed one before it
+  uses any page or tab list. On a mismatch, or without a selected profile, it
+  returns without doing anything.
+- **Own tabs only:** With `run`, page tools work only on tabs of the thread's own
+  BrowserOS task. Other tabs appear in the tab list by address and are not
+  touched. A group or window closes only if each of its tabs is confirmed as the
+  thread's own.
+- **Page code stays in the page:** The code of `evaluate_in_page` is passed to
+  the page as text. It cannot reach the surrounding script or its browser access.
 - **Per-thread session isolation:** Each thread owns an independent MCP session
   and serialized request queue. On HTTP 404, the stale session is retired. Only
   a plain tab listing, which changes nothing, continues once in a new session
   after the same profile is confirmed again. No other call is retried.
 - **Errors do not quote arguments:** A refused `pursue` call names the field, its
   rule and, for a label, the reserved word in it. Values, whole labels and
-  unknown names stay out of errors and logs.
+  unknown names stay out of errors and logs. With `run`, an error that repeats
+  any part of an entered value is replaced by its code, and with `sensitive` the
+  text is always left out. Scripts that carry entered values are marked so that
+  BrowserOS keeps them out of its journal. Errors about the profile or the tool
+  set include the shortened text of BrowserOS.
+- **Uncertain results are not repeated:** If BrowserOS cannot confirm an action,
+  the reply says that it may have been performed. The plugin does not retry it.
 - **Bounded payloads and timeouts:** Arguments are capped at 256 KiB and
   upstream responses at 6 MiB. Host deadlines are 90s (130s for `pursue`).
 - **Loopback-only transport:** BrowserOS remote MCP and external agent
