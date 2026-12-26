@@ -39,6 +39,10 @@ import {
   type AccountPoolPluginOptions,
 } from "./server.js";
 
+// Tests of assigned routes stub fetch. Show it the body and the route that the real one hides in its dispatcher.
+vi.mock("./upstream-transport.js", async original => ({ ...await original<typeof import("./upstream-transport.js")>(),
+  fetchWithoutCopy: (input: RequestInfo | URL, init: RequestInit | undefined, dispatcher: unknown) => fetch(input, { ...init, dispatcher } as RequestInit) }));
+
 // These fake upstreams do not resolve DNS. Explicitly provide the same mock
 // for the IPv4 path; production must never fall back to its ordinary fetch.
 function createAccountPoolPlugin(options:AccountPoolPluginOptions={}) {
@@ -2973,12 +2977,15 @@ describe("Account Pool plugin", () => {
     const writeFile = vi.spyOn(fs, "writeFile");
     try {
       expect(await tokens.authenticate(token)).toBe("host-one");
+      await tokens.settled();
       now += 30_000;
       expect(await tokens.authenticate(token)).toBe("host-one");
       expect(await tokens.authenticate("A".repeat(43))).toBeNull();
+      await tokens.settled();
       expect(writeFile).toHaveBeenCalledTimes(1);
       now += 30_000;
       expect(await tokens.authenticate(token)).toBe("host-one");
+      await tokens.settled();
       expect(writeFile).toHaveBeenCalledTimes(2);
     } finally {
       writeFile.mockRestore();

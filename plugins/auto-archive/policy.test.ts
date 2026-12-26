@@ -367,10 +367,13 @@ describe("child inactivity", () => {
   const childAction = (rows: Snapshot[], settings = config) =>
     planRoot(rows, settings, now, "worker", undefined, [], "child");
 
-  it.each(["idle", "error"])("archives a quiet %s cascade once", (status) => {
+  it.each([
+    ["idle", 6 * HOUR],
+    ["error", 14 * DAY],
+  ] as const)("archives a quiet %s cascade once", (status, quietMs) => {
     const rows = [
       t("leaf", { parentThreadId: "worker" }),
-      ...branch({ status }),
+      ...branch({ status, latestAttentionAt: now - quietMs }),
     ];
     const actions = planSweep(rows, config, now).actions;
     expect(actions).toHaveLength(1);
@@ -418,9 +421,76 @@ describe("child inactivity", () => {
     expect(ids(planSweep(branch({ latestAttentionAt: now - 12 * HOUR, unarchiveCount: 1 }), ext, now))).toEqual(["worker"]);
   });
 
+  it("protects errored child branches for the larger of child and root windows", () => {
+    const cfg7d: Config = { ...config, inactivityDays: 7 };
+    // Idle child still archives after 7h (6h default window).
+    expect(ids(planSweep(branch({ status: "idle", latestAttentionAt: now - 7 * HOUR }), cfg7d, now))).toEqual(["worker"]);
+    // Errored child stays live after 7h and just under 7d, and archives at/after 7d.
+    const err7h = branch({ status: "error", latestAttentionAt: now - 7 * HOUR });
+    expect(ids(planSweep(err7h, cfg7d, now))).toEqual([]);
+    expect(typeof childAction(err7h, cfg7d)).toBe("string");
+    const errUnder7d = branch({ status: "error", latestAttentionAt: now - 7 * DAY + 1 });
+    expect(ids(planSweep(errUnder7d, cfg7d, now))).toEqual([]);
+    expect(typeof childAction(errUnder7d, cfg7d)).toBe("string");
+    const errAt7d = branch({ status: "error", latestAttentionAt: now - 7 * DAY });
+    expect(ids(planSweep(errAt7d, cfg7d, now))).toEqual(["worker"]);
+    expect(childAction(errAt7d, cfg7d)).toMatchObject({ scope: "child", rootId: "worker" });
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 7 * DAY - 1 }), cfg7d, now))).toEqual(["worker"]);
+
+    // When the child window is larger than the root window, the child window applies.
+    const cfgChildLarger: Config = { ...cfg7d, childInactivityHours: 10 * 24 };
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 8 * DAY }), cfgChildLarger, now))).toEqual([]);
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 10 * DAY + 1 }), cfgChildLarger, now))).toEqual([]);
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 10 * DAY }), cfgChildLarger, now))).toEqual(["worker"]);
+    // Legacy childInactivityDays larger than root window behaves the same.
+    const cfgLegacyLarger: Config = { ...cfg7d, childInactivityDays: 10 };
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 8 * DAY }), cfgLegacyLarger, now))).toEqual([]);
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 10 * DAY }), cfgLegacyLarger, now))).toEqual(["worker"]);
+
+    // Unarchive grace extends the errored child window the same way.
+    const ext7d: Config = { ...cfg7d, unarchiveGraceMultiplier: 2 };
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 14 * DAY + 1, unarchiveCount: 1 }), ext7d, now))).toEqual([]);
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 14 * DAY, unarchiveCount: 1 }), ext7d, now))).toEqual(["worker"]);
+    const extChildLarger: Config = { ...cfgChildLarger, unarchiveGraceMultiplier: 2 };
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 20 * DAY + 1, unarchiveCount: 1 }), extChildLarger, now))).toEqual([]);
+    expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 20 * DAY, unarchiveCount: 1 }), extChildLarger, now))).toEqual(["worker"]);
+  });
+
+  it("keeps ancestors whose archive would take an errored descendant along", () => {
+    const cfg7d: Config = { ...config, inactivityDays: 7 };
+    const withGrandchild = (grandchildAt: number) => [
+      ...branch({ status: "idle", latestAttentionAt: now - 30 * DAY }),
+      t("grandchild", {
+        parentThreadId: "worker",
+        status: "error",
+        latestAttentionAt: grandchildAt,
+      }),
+    ];
+    expect(planSweep(withGrandchild(now - 7 * HOUR), cfg7d, now).actions).toEqual([]);
+    expect(typeof childAction(withGrandchild(now - 7 * HOUR), cfg7d)).toBe("string");
+    expect(planSweep(withGrandchild(now - 7 * DAY + 1), cfg7d, now).actions).toEqual([]);
+    expect(planSweep(withGrandchild(now - 7 * DAY), cfg7d, now).actions).toMatchObject([
+      { scope: "child", rootId: "worker", archiveIds: ["worker", "grandchild"] },
+    ]);
+
+    // Also holds through an archived intermediary.
+    const viaBridge = [
+      ...branch({ status: "idle", latestAttentionAt: now - 30 * DAY }),
+      t("bridge", { archived: true, parentThreadId: "worker" }),
+      t("grandchild", {
+        parentThreadId: "bridge",
+        status: "error",
+        latestAttentionAt: now - 7 * HOUR,
+      }),
+    ];
+    expect(planSweep(viaBridge, cfg7d, now).actions).toEqual([]);
+    expect(typeof childAction(viaBridge, cfg7d)).toBe("string");
+  });
+
   it.each([
     { latestAttentionAt: now - 6 * HOUR + 1 }, { latestAttentionAt: NaN },
     { latestAttentionAt: 0 }, { busy: true }, { status: "running" },
+    { status: "error" },
     { pinnedAt: 1 }, { titleFallback: "📌 worker", title: null },
     { permanent: true }, { visibility: "hidden" },
     { workspace: "dirty" }, { workspace: "unknown" },

@@ -108,11 +108,12 @@ export function providerBudgetQuota(provider:PoolProvider,quota:AccountQuota,now
   const parsed=providerBudgetEvidenceSchema.safeParse(quota.providerBudgetEvidence);
   const proof=parsed.success && parsed.data.provider===provider?parsed.data:undefined;
   const held=quota.heldUntil!==null&&quota.heldUntil>now;
+  const rejected=quota.limitWindows.some(w=>w.status?.toLowerCase()==='rejected'&&(w.resetAt===null||w.resetAt>now));
   const ids=proof?.windows.map(w=>w.id)??[];
   const required=provider==='claude'?['fiveHour','weekly']:provider==='opencode-go'?['fiveHour','weekly','monthly']:provider==='kimi'?['weekly']:provider==='agy'?[]:provider==='neuraldeep'?['session','weekly']:['billingCycle'];
   const complete=required.every(id=>ids.includes(id)) && new Set(ids).size===ids.length && (provider!=='kimi'||ids.some(id=>id.startsWith('rolling:')));
   const valid=supported&&complete&&proof!==undefined&&proof.observedAt<=now&&now-proof.observedAt<=PROVIDER_BUDGET_MAX_AGE_MS &&
-    proof.windows.every(w=>w.resetAt!==null?w.resetAt>now:provider==='neuraldeep')&&(provider!=='neuraldeep'||proof.canRequest===true)&&quota.error===null&&!held;
+    proof.windows.every(w=>w.resetAt!==null?w.resetAt>now:provider==='neuraldeep')&&(provider!=='neuraldeep'||proof.canRequest===true)&&quota.error===null&&!held&&!rejected;
   return {supported,budgetReady:valid,reason:!supported?'unsupported-numeric-evidence':valid?'ready':held?'held':'missing-stale-or-invalid-evidence',
     providerAllowed:proof?.canRequest??null,usage:proof?{source:'usage',complete:true,observedAt:proof.observedAt}:null,
     windows:valid?proof.windows:[],coverage:provider==='cursor'?'plan-billing-cycle':provider==='agy'?'all-reported-quota-groups':provider==='neuraldeep'?'chat-session-and-week':'reported-subscription-windows'};

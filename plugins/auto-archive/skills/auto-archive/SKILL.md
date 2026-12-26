@@ -9,7 +9,12 @@ and `keepThreadIds='[]'` (JSON string array).
 
 Child branches are checked hourly from `childMinDepth=3` (root depth 1) after
 `childInactivityHours=6` (or legacy `childInactivityDays * 24` when
-`childInactivityHours` is unset and `childInactivityDays` was explicitly set). A permanent or active parent can have eligible quiet
+`childInactivityHours` is unset and `childInactivityDays` was explicitly set).
+In this child pass, threads in `error` status wait for the larger of the child
+threshold and `inactivityDays` (with the same unarchive-grace extension) and hold
+any ancestor in the pass that would archive them. The root pass still archives a
+whole quiet tree after `inactivityDays`, even when the child threshold is larger.
+A permanent or active parent can have eligible quiet
 children. Mark a child itself permanent to keep it. Check root and child counts
 and use `bb auto-archive run --dry-run --list-ids` for their complete ID lists.
 

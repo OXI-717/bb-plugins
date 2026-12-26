@@ -262,20 +262,24 @@ const activeWithWindowMs = (t: Snapshot, now: number, windowMs: number) => {
     t.busy === true
   );
 };
-const active = (t: Snapshot, now: number, c: Config) => {
-  const days = effectiveRetentionDays(
+const rootWindowMs = (t: Snapshot, c: Config) =>
+  effectiveRetentionDays(
     c.inactivityDays,
     t.unarchiveCount ?? 0,
     c.unarchiveGraceMultiplier ?? 1,
-  );
-  return activeWithWindowMs(t, now, days * DAY);
-};
+  ) * DAY;
+const active = (t: Snapshot, now: number, c: Config) =>
+  activeWithWindowMs(t, now, rootWindowMs(t, c));
 const activeChild = (t: Snapshot, now: number, childHours: number, c: Config) => {
-  const windowMs = effectiveRetentionMs(
+  const childWindowMs = effectiveRetentionMs(
     childHours * HOUR,
     t.unarchiveCount ?? 0,
     c.unarchiveGraceMultiplier ?? 1,
   );
+  const windowMs =
+    t.status === "error"
+      ? Math.max(childWindowMs, rootWindowMs(t, c))
+      : childWindowMs;
   return activeWithWindowMs(t, now, windowMs);
 };
 
