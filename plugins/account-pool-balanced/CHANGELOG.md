@@ -9,7 +9,7 @@
 
 **An issued key gets answers without the owner of the account.** Cursor, Devin and Grok clients still get the profile they ask for, without a name, an email address or a team. The refusal for a pinned model gives the reason and the time without the name of the account. Plugins and marketplaces of a Cursor account can be read, not changed. The owner sees everything as before. See [issued clients](docs/external-clients.md#what-an-issued-key-does-not-see).
 
-**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB. Requests over 16 MiB share 512 MiB of memory, 256 MiB for one client; one that does not fit gets `POOL_LARGE_REQUESTS_BUSY` and can be repeated shortly.
+**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB. Requests over 16 MiB share 1 GiB of memory, 512 MiB for one client, and each counts twice because it is copied on its way; one that does not fit gets `POOL_LARGE_REQUESTS_BUSY` and can be repeated shortly.
 
 **Grok with an API key goes through Pooler.** Newer versions of Grok take their address from `GROK_XAI_API_BASE_URL`; Pooler now sets it together with `GROK_CLI_CHAT_PROXY_BASE_URL`. On remote machines install the current `scripts/acp-pool.mjs`, see [remote hosts](docs/remote-admission.md#grok-and-opencode).
 

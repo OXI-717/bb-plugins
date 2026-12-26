@@ -85,10 +85,22 @@ it("asks for memory before it reads a large body, and for none when the body is 
   };
   expect(await asked(16, null)).toEqual([]);
   expect(await asked(16, 16)).toEqual([]);
-  expect(await asked(17, 17)).toEqual([17]);
-  expect(await asked(17, null)).toEqual([128]);
+  // Both copies count.
+  expect(await asked(17, 17)).toEqual([34]);
+  expect(await asked(17, null)).toEqual([256]);
   // More arrives than was announced.
-  expect(await asked(21, 20)).toEqual([20, 108]);
+  expect(await asked(21, 20)).toEqual([40, 216]);
+});
+
+it("never holds more than it has asked for", async () => {
+  const buffers = () => process.memoryUsage().arrayBuffers;
+  const before = buffers();
+  let asked = 0, most = 0;
+  const parts = async function* () { for (let i = 0; i < 64; i++) { yield new Uint8Array(MIB); most = Math.max(most, buffers() - before); } };
+  const body = await readRequestBody(parts(), String(64 * MIB), bytes => { asked += bytes; });
+  most = Math.max(most, buffers() - before);
+  expect(body.length).toBe(64 * MIB);
+  expect(most).toBeLessThanOrEqual(asked + 4 * MIB);
 });
 
 it("holds the memory of a large request until its answer is delivered, for each client and for all", async () => {

@@ -8,9 +8,12 @@ export const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 /** Up to this size a request takes no place among the large ones. */
 export const ORDINARY_REQUEST_BYTES = 16 * 1024 * 1024;
 
-/** What large requests may hold in memory at one time: all of them, and those of one client. */
-export const LARGE_REQUESTS_TOTAL_BYTES = 4 * MAX_REQUEST_BYTES;
-export const LARGE_REQUESTS_CLIENT_BYTES = 2 * MAX_REQUEST_BYTES;
+/** A body is in memory twice while it is put together, and again while `fetch` sends its own copy. */
+const COPIES = 2;
+
+/** What large requests may hold in memory at one time, copies included: all of them, and those of one client. */
+export const LARGE_REQUESTS_TOTAL_BYTES = 4 * COPIES * MAX_REQUEST_BYTES;
+export const LARGE_REQUESTS_CLIENT_BYTES = 2 * COPIES * MAX_REQUEST_BYTES;
 
 export class RequestTooLarge extends Error {}
 export class LargeRequestsBusy extends Error {}
@@ -42,7 +45,8 @@ export class LargeRequests {
 
 /**
  * Refuses by the announced length first, then by what really arrives. `take` is asked for memory
- * before a large body is read: for the announced length, or for the most when none was announced.
+ * before a large body is read, for both copies of it: of the announced length, or of the most when
+ * none was announced.
  * Without `take` only an ordinary body is accepted.
  */
 export async function readRequestBody(body: AsyncIterable<Uint8Array> | null, announced: string | null | undefined, take?: (bytes: number) => void): Promise<Uint8Array> {
@@ -51,7 +55,7 @@ export async function readRequestBody(body: AsyncIterable<Uint8Array> | null, an
   if (expected > limit) throw new RequestTooLarge();
   let room = ORDINARY_REQUEST_BYTES;
   let taken = 0;
-  const grow = (bytes: number) => { take?.(bytes - taken); taken = room = bytes; };
+  const grow = (bytes: number) => { take?.(COPIES * (bytes - taken)); taken = room = bytes; };
   if (expected > room) grow(expected);
   const chunks: Uint8Array[] = [];
   let size = 0;
