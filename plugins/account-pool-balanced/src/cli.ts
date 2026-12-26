@@ -254,6 +254,8 @@ function formatStatus(status: Omit<PoolStatusReport, "accounts"> & { accounts: r
     `Accepting: ${status.accepting}`,
     `Enabled accounts: ${status.enabledAccountCount}`,
     `In flight: ${status.inFlight}`,
+    ...(status.customUpstreams ?? []).map(({ name, host, allowed }) =>
+      `Custom address: ${name} uses ${host}, not the provider's own server${allowed ? "" : ". Requests are not sent there"}`),
     ...(status.uncertainNativeLeases ?? []).map(lease =>
       `Native stop unconfirmed: ${lease.executorId} (${lease.kind}), age ${Math.floor(lease.ageMs / 1000)} s.${lease.reason ? ` Kept: ${NATIVE_KEPT_REASON_TEXT[lease.reason]} (${lease.reason}).` : ''} Verify: bb pool native check-stopped ${lease.leaseId}. Manual confirmation: ${attestNativeLeaseCommand(lease.leaseId)}`),
     ...(status.routeTracking?[`Route tracking: ${status.routeTracking.decisions}/${status.routeTracking.maxDecisions} decisions; ${status.routeTracking.bytes}/${status.routeTracking.maxBytes} bytes${status.routeTracking.archived?`; ${status.routeTracking.archived}/${status.routeTracking.maxArchived} archived`:''}`]:[]),

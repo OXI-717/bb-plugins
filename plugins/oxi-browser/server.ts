@@ -1,6 +1,7 @@
 import type { BbPluginApi, PluginAgentToolResult } from '@get-bb/plugin-sdk';
 import { browserTools as tools } from './tool-contract.ts';
 import { browserCallTimeout, hostContract } from './contract.ts';
+import { parsePorts } from './address.ts';
 import { allowedTools, cleanArguments, browserBinding } from './policy.ts';
 
 export default async function plugin(bb:BbPluginApi) {
@@ -8,6 +9,7 @@ export default async function plugin(bb:BbPluginApi) {
     browserHost:{type:'string',label:'Enrolled BrowserOS host ID',default:''},
     projectProfiles:{type:'string',label:'Explicit project ID → native profile name (JSON)',default:'{}',experimental_multiline:true},
     threadProfiles:{type:'string',label:'Explicit thread ID → {projectId, profile} (JSON)',default:'{}',experimental_multiline:true},
+    closedLocalPorts:{type:'string',label:'Ports of the browser host that agents cannot open (BB and others, comma-separated; the BrowserOS port is always closed)',default:'38886, 38887'},
   });
   let config=await settings.get();
   settings.onChange(next=>{config=next;});
@@ -17,7 +19,7 @@ export default async function plugin(bb:BbPluginApi) {
     if(thread.projectId!==projectId)throw new Error('Thread/project mismatch');
     const current=await settings.get(); const profile=browserBinding(current.projectProfiles,current.threadProfiles,projectId,threadId);
     if(!profile || !current.browserHost)throw new Error('No explicit project browser binding');
-    return host.call('call',{threadId,projectId,profile,tool,args:cleanArguments(tool,args)},
+    return host.call('call',{threadId,projectId,profile,tool,args:cleanArguments(tool,args),closedPorts:parsePorts(current.closedLocalPorts)},
       {hostId:current.browserHost,signal,timeoutMs:browserCallTimeout(tool)});
   }
   const names:string[]=[];

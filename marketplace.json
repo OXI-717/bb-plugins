@@ -24,7 +24,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/account-pool-balanced",
-          "range": "^0.4.177",
+          "range": "^0.4.179",
           "tagPrefix": "account-pool-balanced/"
         }
       },
@@ -184,7 +184,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/federation-pilot",
-          "range": "^0.2.23",
+          "range": "^0.2.25",
           "tagPrefix": "federation-pilot/"
         }
       },
@@ -236,7 +236,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-op",
-          "range": "^0.1.31",
+          "range": "^0.1.32",
           "tagPrefix": "oxi-op/"
         }
       },
@@ -317,7 +317,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-browser",
-          "range": "^0.1.8",
+          "range": "^0.1.9",
           "tagPrefix": "oxi-browser/"
         }
       },

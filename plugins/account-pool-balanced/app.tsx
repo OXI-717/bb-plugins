@@ -1777,6 +1777,10 @@ function AccountPoolSettings() {
           if (entry) focusProvider(entry.id);
         }}
       />
+      {status?.customUpstreams?.length ? <div role="status" className="rounded-lg border border-border px-4 py-2.5 text-sm text-foreground">
+        {status.customUpstreams.map(({ name, host, allowed }) =>
+          <p key={name} className="break-words">{(allowed ? t.advanced.customAddress : t.advanced.refusedAddress)(name, host)}</p>)}
+      </div> : null}
       <div className="space-y-2">
       <label className="flex min-h-9 items-center gap-2 text-sm">
         <input type="checkbox" className="h-4 w-4 shrink-0" checked={config?.vpnGuardEnabled??false} disabled={config===null||pending!==null} onChange={e=>void saveRouting({vpnGuardEnabled:e.target.checked})}/>

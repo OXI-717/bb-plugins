@@ -30,6 +30,8 @@ const foreign: [string, string][] = [
   "Forwarded", "Via", "X-Forwarded-For", "x-forwarded-host", "X-FORWARDED-PROTO", "X-Forwarded-Future", "X-Real-IP", "True-Client-IP", "X-Client-IP",
   "X-Cluster-Client-IP", "X-Original-Forwarded-For", "Fly-Client-IP", "Fastly-Client-IP", "X-Envoy-External-Address", "CDN-Loop",
   "CF-Connecting-IP", "cf-ray", "Cf-Visitor", "CF-IPCountry", "Tailscale-User-Login",
+  // Another path or method than the request has.
+  "X-Original-URL", "X-Rewrite-Url", "X-HTTP-Method-Override",
   // BB and Pooler.
   "X-BB-Account-Pool-Token", "x-bb-connect-machine", "X-BB-Cursor-RPC-Path", "x-bb-devin-session", "X-Bb-Future",
 ].map(name => [name, name === "CONNECTION" ? "leak, X-Named-By-Connection" : `leak-${name}`]);

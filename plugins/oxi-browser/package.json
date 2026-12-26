@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-oxi-browser",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Use BrowserOS tools in explicitly assigned project and thread profiles through BB.",
   "private": true,
   "type": "module",
@@ -56,7 +56,7 @@
     "typescript": "^5.7.0"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test bridge.test.ts run-surface.test.ts",
+    "test": "node --experimental-strip-types --test bridge.test.ts run-surface.test.ts address.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "bb plugin build ."
   }

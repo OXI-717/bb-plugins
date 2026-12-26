@@ -11,8 +11,10 @@ call.
 Protocol: the plugin connects to a Unix socket in a 0700 directory owned by the user,
 sends one JSON line {"args": [...], "stdin": "<base64>"} and receives one JSON line
 {"code": int, "stdout": "<base64>"}. Standard error is never returned. Only reading and
-managing items, vaults and service accounts is allowed; `op run`, plugins, signin and
-any other command are refused, so the broker cannot be used to start programs.
+managing items, reading and creating vaults and reading accounts is allowed. Removing a
+vault and issuing a service account are refused: the plugin starts `op` for them
+directly. `op run`, plugins, signin and any other command are refused, so the broker
+cannot be used to start programs.
 """
 from __future__ import annotations
 
@@ -35,10 +37,9 @@ MAX_OUTPUT = 4 * 1024 * 1024
 TIMEOUT = 90
 ALLOWED = {
     "item": {"list", "get", "create", "edit", "delete", "move", "template"},
-    "vault": {"list", "get", "create", "delete"},
+    "vault": {"list", "get", "create"},
     "document": {"create", "get"},
     "read": None,
-    "service-account": {"create"},
     "account": {"list", "get"},
     "whoami": None,
 }

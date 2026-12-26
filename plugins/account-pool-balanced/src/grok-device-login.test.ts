@@ -5,6 +5,9 @@ import { expect, it, vi } from "vitest";
 import { GrokDeviceLogin } from "./grok-device-login.js";
 
 it("terminates and removes an abandoned Grok login at expiry", async () => {
+  // A sign-in goes to the provider itself, whatever addresses the server has for its own sessions.
+  const addresses = ["GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_XAI_API_BASE_URL"];
+  for (const name of addresses) vi.stubEnv(name, "http://127.0.0.1:9");
   vi.useFakeTimers();
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
@@ -21,6 +24,7 @@ it("terminates and removes an abandoned Grok login at expiry", async () => {
   try {
     const starting = login.start();
     await vi.waitFor(() => expect(spawnLogin).toHaveBeenCalledOnce());
+    for (const name of addresses) expect(spawnLogin.mock.calls[0]![0]).not.toHaveProperty(name);
     await vi.advanceTimersByTimeAsync(25);
     const started = await starting;
     expect(child.kill).not.toHaveBeenCalled();
@@ -31,6 +35,7 @@ it("terminates and removes an abandoned Grok login at expiry", async () => {
   } finally {
     login.dispose();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
   }
 });
 

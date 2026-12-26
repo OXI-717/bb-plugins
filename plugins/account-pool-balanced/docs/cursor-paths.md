@@ -26,8 +26,9 @@ BB's plugin HTTP router matches paths exactly. The wrapper starts an ephemeral l
 forwarder and sends Cursor's RPC paths through the single `/cursor/rpc` route, preserving
 binary request bodies and streaming responses. The hub accepts methods in `aiserver.vN`
 and `agent.vN` service namespaces, plus Cursor's settings, traces and bundle routes.
-New RPC methods in those namespaces need no catalogue update. The upstream host remains
-fixed in pool settings; arbitrary URLs, traversal and authentication RPCs are rejected.
+New RPC methods in those namespaces need no catalogue update, except new dashboard methods for
+[issued keys](external-clients.md#what-an-issued-key-does-not-see). The upstream host is
+[one of Cursor's own servers](../README.md#addresses-of-the-providers); arbitrary URLs, traversal and authentication RPCs are rejected.
 A future change outside these namespaces or to the wire protocol may still require an update.
 
 The wrapper replaces any caller-supplied `--agent-endpoint` with the forwarder, preventing server configuration

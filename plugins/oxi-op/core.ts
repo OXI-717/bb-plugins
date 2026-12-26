@@ -1,4 +1,6 @@
 import {publishNote} from './registry.js';
+import {concealOutput} from './conceal.js';
+export {concealOutput} from './conceal.js';
 import type {ItemNames, ItemRevision} from './item-names.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
@@ -377,38 +379,14 @@ export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId
 }
 export type CommandResult = {exitCode: number; output: string; truncated: boolean; timedOut: boolean; escapedProcess: boolean};
 export type CommandRunner = (binary: string, args: string[], env: NodeJS.ProcessEnv, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal) => Promise<CommandResult>;
-const outputLimit = 32768;
 // Keep enough raw output to conceal key values before the final cut to the returned size.
 const commandCaptureBytes = 1048576;
 export const runCommand: CommandRunner = async (binary, args, env, cwd, timeoutMs, signal) => {
     const result = await spawnGroup(binary, args, {env, cwd, timeoutMs, maxBytes: commandCaptureBytes, overflow: 'keep-tail', includeStderr: true, onEscape: 'report', signal});
     return {exitCode: result.code ?? 137, output: result.output.toString('utf8'), truncated: result.truncated, timedOut: result.expired, escapedProcess: result.escaped};
 };
-// Replace exact key values in the full captured text first, then cut to the returned size.
-// A cut can still split a value: the retained head of the output is dropped up to the next
-// line break, and any remaining prefix that ends a key value is concealed as well.
-export function concealOutput(raw: string, values: string[], alreadyTruncated: boolean) {
-    const secrets = values.filter(Boolean).sort((a, b) => b.length - a.length);
-    let output = raw;
-    for (const value of secrets) output = output.split(value).join('<concealed>');
-    let truncated = alreadyTruncated;
-    if (alreadyTruncated || output.length > outputLimit) {
-        truncated = true;
-        if (output.length > outputLimit) output = output.slice(-outputLimit);
-        const newline = output.indexOf('\n');
-        output = newline >= 0 && newline < 4096 ? output.slice(newline + 1) : output;
-        for (const value of secrets) for (let length = Math.min(value.length - 1, output.length); length >= 4; length--) {
-            if (output.startsWith(value.slice(-length))) {output = '<concealed>' + output.slice(length); break;}
-        }
-        // A command stopped mid-print can end with the beginning of a value.
-        for (const value of secrets) for (let length = Math.min(value.length - 1, output.length); length >= 4; length--) {
-            if (output.endsWith(value.slice(0, length))) {output = output.slice(0, -length) + '<concealed>'; break;}
-        }
-    }
-    return {output, truncated};
-}
 // Read only the requested fields with the scoped token, then run the agent's command without
-// any OP_ variables so the child never receives the service-account token. Exact values are
+// any OP_ variables so the child never receives the service-account token. Values are
 // replaced in the returned output.
 // Services such as the BB host daemon start with a minimal PATH; agent commands should find
 // programs the way a login shell does (Homebrew and /usr/local included).
@@ -515,7 +493,7 @@ export async function overviewVaults(run: Runner, env: NodeJS.ProcessEnv, servic
 }
 
 // Run a command with values that were resolved elsewhere (owner-approved desktop read). The child
-// gets no OP_ variables; exact values are concealed in the returned output.
+// gets no OP_ variables; values are concealed in the returned output.
 export async function execResolved(command: CommandRunner, argv: string[], bindings: Record<string, string>, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal) {
     const childEnv: NodeJS.ProcessEnv = {...process.env};
     for (const name of Object.keys(childEnv)) if (name.startsWith('OP_')) delete childEnv[name];
@@ -584,6 +562,12 @@ export async function runTidy(run: Runner, env: NodeJS.ProcessEnv, steps: TidySt
     return {results};
 }
 
+// Removing a vault and issuing a service account are rare and change who has access. The broker
+// refuses them; op starts for them directly, and 1Password asks the owner in its own window.
+export function brokerServes(args: string[]) {
+    const [group, action] = args[0] === '--account' ? args.slice(2) : args;
+    return group !== 'service-account' && !(group === 'vault' && action === 'delete');
+}
 // Desktop op calls through the OXI Op broker service (see broker/op_broker.py): one long-lived
 // service owns the 1Password and macOS authorisation instead of a new process per call.
 export const brokerRunner = (socketPath: string): Runner => (_binary, args, _env, input, signal) => new Promise((resolve, reject) => {

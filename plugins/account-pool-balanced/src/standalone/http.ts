@@ -1,5 +1,5 @@
 import {agyRoute} from "../agy-wire.js";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { PoolProvider } from "../contracts.js";
@@ -8,6 +8,7 @@ import type { StandalonePool } from "./runtime.js";
 import { CURSOR_EXCHANGE_PATH } from "../cursor-adapter.js";
 import { CURSOR_RPC_PATH_HEADER, isCursorRpcPath } from "../cursor-rpc.js";
 import { VpnRequiredError } from "../vpn-policy.js";
+import { readRequestBody, RequestTooLarge } from "../request-limit.js";
 
 const routes = new Map<string, PoolProvider>([
   ["/neuraldeep/v1/chat/completions", "neuraldeep"],
@@ -22,18 +23,6 @@ const routes = new Map<string, PoolProvider>([
 for (const rpcPath of DEVIN_PROXIED_PATHS) {
   routes.set(`/devin/${rpcPath}`, "devin");
   routes.set(`/${rpcPath}`, "devin");
-}
-const MAX_BODY = 16 * 1024 * 1024;
-class BodyTooLarge extends Error {}
-async function readBody(req: IncomingMessage) {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY) throw new BodyTooLarge();
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }
 
 export async function listenPool(pool: StandalonePool, options: { port: number; host?: string }) {
@@ -78,16 +67,16 @@ export async function listenPool(pool: StandalonePool, options: { port: number; 
       if (cursorGateway && !isCursorRpcPath(headers.get(CURSOR_RPC_PATH_HEADER) ?? "")) { fail(400, "Invalid Cursor RPC path."); return; }
       if (backgroundError) { fail(503, "Pool service unavailable."); return; }
       if (!cursorExchange) await pool.hub.assertNetworkAllowed(provider ?? "devin");
-      if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) { fail(413, "Request too large."); return; }
-      const body = await readBody(req);
       if (cursorExchange) {
+        await readRequestBody(req, req.headers["content-length"]);
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(JSON.stringify({ accessToken: credential, refreshToken: credential }));
         return;
       }
       if (devinCreate || devinRoute) {
+        const body = await readRequestBody(req, req.headers["content-length"]);
         let input: unknown;
-        try { input = body.length ? JSON.parse(body.toString("utf8")) : undefined; }
+        try { input = body.length ? JSON.parse(new TextDecoder().decode(body)) : undefined; }
         catch { fail(400, "Invalid JSON."); return; }
         const response = devinCreate
           ? await pool.devin.create(client, input, controller.signal)
@@ -96,7 +85,10 @@ export async function listenPool(pool: StandalonePool, options: { port: number; 
         res.end(await response.text());
         return;
       }
-      const request = new Request(url, { method: modelMethod, headers, body: modelMethod === "GET" ? undefined : body, signal: controller.signal });
+      // The hub reads the body itself, once, after the limits of the client. A refusal in the middle
+      // of it must still reach the client, so leaving the loop does not close the connection.
+      const input = modelMethod === "GET" ? undefined : req.iterator({ destroyOnReturn: false }) as unknown as BodyInit;
+      const request = new Request(url, { method: modelMethod, headers, body: input, signal: controller.signal, duplex: "half" } as RequestInit);
       const response = await pool.hub.handle(request, provider!);
       const responseHeaders = Object.fromEntries(response.headers);
       responseHeaders["cache-control"] = "no-store";
@@ -109,7 +101,7 @@ export async function listenPool(pool: StandalonePool, options: { port: number; 
         fail(403, error.message);
         return;
       }
-      if (!res.headersSent && !res.destroyed) fail(error instanceof BodyTooLarge ? 413 : 502, error instanceof BodyTooLarge ? "Request too large." : "Pool request failed.");
+      if (!res.headersSent && !res.destroyed) fail(error instanceof RequestTooLarge ? 413 : 502, error instanceof RequestTooLarge ? "Request too large." : "Pool request failed.");
       else res.destroy();
     } finally {
       controllers.delete(controller);

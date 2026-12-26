@@ -56,20 +56,20 @@ test('source reads enforce membership, permissions and ordered scoped events',as
  const h=harness(),thread={id:'thr_source',projectId:'proj_alpha'};
  h.deps.get=async(_c,path)=>path.includes('/events?')?[{threadId:thread.id,seq:1}]:thread;
  const input={serverId:'alpha',projectId:'proj_alpha',threadId:thread.id};
- assert.equal((await h.service.source(input)).events.length,1);
- thread.projectId='proj_other';await assert.rejects(()=>h.service.source(input));
- thread.projectId='proj_alpha';h.config.permissions=[];await assert.rejects(()=>h.service.source(input));
- h.config.permissions=['read'];h.primary.add(thread.id);await assert.rejects(()=>h.service.source(input));
+ assert.equal((await h.service.source(input,true)).events.length,1);
+ thread.projectId='proj_other';await assert.rejects(()=>h.service.source(input,true));
+ thread.projectId='proj_alpha';h.config.permissions=[];await assert.rejects(()=>h.service.source(input,true));
+ h.config.permissions=['read'];h.primary.add(thread.id);await assert.rejects(()=>h.service.source(input,true));
  h.primary.clear();h.deps.get=async(_c,path)=>path.includes('/events?')?[{threadId:'thr_other',seq:1}]:thread;
- await assert.rejects(()=>h.service.source(input));
+ await assert.rejects(()=>h.service.source(input,true));
 });
 
  test('source pages reject out-of-order sequences and configuration changes',async()=>{
  const h=harness(),input={serverId:'alpha',projectId:'proj_alpha',threadId:'thr_source'};
  h.deps.get=async(_c,path)=>path.includes('/events?')?[{threadId:'thr_source',seq:2},{threadId:'thr_source',seq:1}]:{id:'thr_source',projectId:'proj_alpha'};
- await assert.rejects(()=>h.service.source(input),/sequence/);
+ await assert.rejects(()=>h.service.source(input,true),/sequence/);
  h.deps.get=async(_c,path)=>{if(path.includes('/events?')){h.config.sshTarget='changed';return [];}return {id:'thr_source',projectId:'proj_alpha'};};
- await assert.rejects(()=>h.service.source(input),/changed/);
+ await assert.rejects(()=>h.service.source(input,true),/changed/);
  });
 
 test('source refuses permission or connection changes during the final thread GET',async()=>{
@@ -80,7 +80,7 @@ test('source refuses permission or connection changes during the final thread GE
    if(++threadReads===2)mutate(h.config);
    return {id:'thr_source',projectId:'proj_alpha'};
   };
-  await assert.rejects(()=>h.service.source({serverId:'alpha',projectId:'proj_alpha',threadId:'thr_source'}),/Source connection changed/);
+  await assert.rejects(()=>h.service.source({serverId:'alpha',projectId:'proj_alpha',threadId:'thr_source'},true),/Source connection changed/);
   assert.equal(threadReads,2);
  }
 });

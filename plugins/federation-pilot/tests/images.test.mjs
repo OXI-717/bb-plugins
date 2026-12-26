@@ -91,7 +91,7 @@ function routes() {
  const handlers=new Map(),calls=[];let c={serverId:'alpha',projectId:'proj_remote01',permissions:['list','read']},collision=false,reply={status:200,contentType:'image/png',bodyBase64:png.toString('base64')};
  const bb={http:{route:(m,p,fn)=>handlers.set(`${m} ${p}`,fn)}};
  registerImageRoutes(bb,{selected:async id=>{if(id!=='alpha'||!c)throw Error('disabled');return {...c};},exclusive:async(config,ids)=>{calls.push({check:ids});if(collision)throw new PrimaryCollisionError(ids[0]);},get:async(config,path)=>{calls.push({get:path});return reply;}});
- async function request(method,path,body){const url=`http://primary.invalid${path}`;const req=new Request(url,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})});return handlers.get(`${method} ${path.split('?')[0]}`)({req:{raw:req,url},json:(data,status)=>Response.json(data,{status})});}
+ async function request(method,path,body,headers={'sec-fetch-site':'same-origin'}){const url=`http://primary.invalid${path}`;const req=new Request(url,{method,headers:{...headers,...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return handlers.get(`${method} ${path.split('?')[0]}`)({req:{raw:req,url},json:(data,status)=>Response.json(data,{status})});}
  return {request,calls,set config(x){c=x;},get config(){return c;},set collision(v){collision=v;},set reply(v){reply=v;}};
 }
 test('legacy upload route refuses every envelope without reading the stream',async()=>{
@@ -109,6 +109,12 @@ test('saved content is validated raster, read-only works, active/redirect/traver
  h.reply={status:200,contentType:'text/html',bodyBase64:png.toString('base64')};assert.equal((await h.request('GET',path)).status,415);
  h.reply={status:200,contentType:'image/png',bodyBase64:Buffer.from('<html>active</html>').toString('base64')};assert.equal((await h.request('GET',path)).status,415);
  h.collision=true;assert.equal((await h.request('GET',path)).status,409);
+});
+test('a direct image request follows allowAgentReads, the BB page loads images as before',async()=>{
+ const h=routes(),path='/image-content?serverId=alpha&projectId=proj_remote01&path=pixel.png';
+ assert.equal((await h.request('GET',path,undefined,{})).status,403);assert.equal(h.calls.some(c=>c.get),false);
+ assert.equal((await h.request('GET',path,undefined,{referer:'http://primary.invalid/'})).status,200);
+ h.config.allowAgentReads=true;assert.equal((await h.request('GET',path,undefined,{})).status,200);
 });
 test('host upload uses real multipart on a fixed loopback API, exact bytes, safe extension and no forwarded credentials',async()=>{
  let received;const server=createServer(async(req,res)=>{const chunks=[];for await(const chunk of req)chunks.push(chunk);const r=new Request('http://loopback.invalid',{method:'POST',headers:req.headers,body:Buffer.concat(chunks)});const data=await r.formData();const file=data.get('file');received={url:req.url,headers:req.headers,fields:[...data.keys()],name:file.name,type:file.type,bytes:Buffer.from(await file.arrayBuffer())};res.setHeader('content-type','application/json');res.end(JSON.stringify(stored));});

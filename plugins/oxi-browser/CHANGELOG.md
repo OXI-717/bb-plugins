@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.9
+
+- New tabs, navigation and `pursue` destinations pass one address check, the same for both kinds of BrowserOS servers. Link-local and cloud metadata addresses are closed, and on the browser host also the ports of BrowserOS and BB. Other local ports stay open for checking your own sites.
+- New setting `closedLocalPorts`, `38886, 38887` by default. Add your ports if BB uses others. To let agents open the BB interface in the project browser, remove its port from the list.
+- With separate BrowserOS tools, addresses must be complete, such as `https://example.com/`, as with the script tool.
+- The check covers the address given in a call and is not a network filter; see [Limitations](SECURITY.md#limitations).
+
 ## 0.1.8
 
 - `pursue`, `read` as markdown and tab groups work again for tabs opened after a pause. After about five minutes without calls, BrowserOS starts a new work session and refuses these functions for all earlier tabs. The plugin kept opening new tabs in the earlier set, so they were refused too. It now starts a new set when needed and keeps the earlier tabs as the thread's own.

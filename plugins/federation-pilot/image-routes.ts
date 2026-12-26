@@ -2,6 +2,7 @@ import type {BbPluginApi} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
 import type {RemoteConfig} from './configuration.ts';
 import {PrimaryCollisionError} from './ownership.ts';
+import {allowsDirectRead} from './request-origin.ts';
 import {ImageTransferError, isImagePath, validateImage} from './image-format.ts';
 
 type Upstream = {status: number; contentType: string; bodyBase64: string};
@@ -41,6 +42,7 @@ export function registerImageRoutes(bb: BbPluginApi, deps: Dependencies) {
       if (!parsed.success) throw new ImageTransferError(400, 'Invalid image address.');
       const {serverId, projectId, path} = parsed.data;
       const c = await authorize(serverId, projectId);
+      if (!allowsDirectRead(c, ctx.req.raw.headers)) throw new ImageTransferError(403, 'Agent reads are not enabled for this server.');
       const result = await deps.get(c, `/api/v1/projects/${projectId}/attachments/content?${new URLSearchParams({path})}`);
       await authorize(serverId, projectId, c);
       if (result.status !== 200) throw new ImageTransferError(result.status >= 400 && result.status < 600 ? result.status : 502, `Remote image returned HTTP ${result.status}.`);
