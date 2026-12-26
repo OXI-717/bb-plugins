@@ -39,6 +39,34 @@ Responses that the old version left open do not count towards the concurrency
 limit of the new one, so an account can carry more parallel requests until they
 finish.
 
+## Turns that start while the versions change
+
+BB does not wait for the plugin when it starts a turn. In the pause, a few seconds
+long, the agent starts without the settings of the pool. Without a sign-in of its
+own on that machine it fails, for example with `Not logged in`.
+
+After its start Pooler finds these turns and repeats each of them once, also when
+they fail only later. It releases the chat first, because some agents keep the
+settings of their last start. The plugin log names each chat.
+
+| What Pooler looks at | Agents |
+|---|---|
+| BB's record of which plugin gave settings to the start | Every agent that has started, such as Claude Code and Codex |
+| The refusal of the launcher, because BB keeps no such record then | Antigravity, Cursor, Grok, OpenCode, Kimi, Devin |
+
+Pooler does not repeat a turn:
+
+- that started before the pause, or got the settings of the pool and failed for
+  another reason;
+- after which the chat was stopped, went on or is already being repeated;
+- of an automation or a workflow, because they repeat their work themselves;
+- while the pool is off for that agent or chat, or has no usable account;
+- after the plugin was switched off, or was away for more than ten minutes.
+
+A turn that ran in the pause with a sign-in of the machine itself has not failed, so it
+stays as it is. The version before 0.4.178 leaves no mark of its stop. The first
+update from it, and a start after a crash, look back one minute.
+
 ## What happens to Antigravity sessions
 
 The official Antigravity client runs outside Pooler, so an update does not stop

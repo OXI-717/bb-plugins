@@ -13,6 +13,15 @@
 
 `x-original-url`, `x-rewrite-url` and `x-http-method-override` no longer go to the provider.
 
+## 0.4.178
+
+**A chat that failed because Pooler was being updated goes on by itself.** BB does not wait for the plugin when it starts a turn. In the few seconds of an update the agent started without the settings of the pool and failed, for example with `Not logged in`, until somebody repeated the turn by hand. Now Pooler finds such turns after its start and repeats each of them once. It leaves alone chats that were stopped or went on, work that automations and workflows repeat themselves, and real sign-in failures. This works from the next update on: 0.4.177 leaves no mark of its stop, so the update from it looks back only one minute. More in [docs/updating.md](docs/updating.md).
+
+Also:
+
+- **The English page has no Russian texts left from the server.** The last refusals, the account without a name and the proxy of one account now follow the language of the page.
+- **The journal shows a moved Antigravity chat as "from → to".** Before, it named the new account twice. Entries of 0.4.175 to 0.4.177 show only where the chat went.
+
 ## 0.4.177
 
 Two small corrections on the Pooler page:
