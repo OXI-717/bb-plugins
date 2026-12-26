@@ -98,6 +98,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
     if(flights.has(threadId)&&quota.refusal(threadId,providerId))return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+5_000};
     const claim=claims?.find(value=>value.threadId===threadId&&value.providerId===providerId&&value.quota?.planned)?.quota;
     if(!claim||now()>claim.until)return null;
+    if(await inTime(eligible(threadId,providerId))===false)return null;
     const found=await inTime(quota.availableAt(claim.need,claim.until).then(at=>({at})));
     if(!found)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
     if(found.at!==null&&found.at<=now()){

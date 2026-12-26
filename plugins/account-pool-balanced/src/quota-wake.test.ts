@@ -124,7 +124,7 @@ async function chat(options: { need?: QuotaNeed | null; at?: number | null; rand
   const state = {
     now: NOW, at: options.at === undefined ? NOW + HOUR : options.at, need: options.need === undefined ? NEED : options.need,
     status: 'error', request: 'request-one', error: REFUSAL, providerId: options.providerId ?? 'claude-code',
-    rows: [] as Row[], origin: null as string | null,
+    rows: [] as Row[], origin: null as string | null, routed: true,
   };
   const quota: QuotaWake = {
     refusal: () => state.need,
@@ -150,7 +150,7 @@ async function chat(options: { need?: QuotaNeed | null; at?: number | null; rand
       { threadId: 'thread-one', type: 'client/turn/requested', data: { requestId: state.request } }] },
     retry,
   } };
-  const register = (bb: Parameters<typeof registerNetworkRetry>[0]) => registerNetworkRetry(bb, async () => true, () => state.now,
+  const register = (bb: Parameters<typeof registerNetworkRetry>[0]) => registerNetworkRetry(bb, async () => state.routed, () => state.now,
     () => options.random ?? 0, undefined, undefined, quota);
   const first = createFakePluginHost({ pluginId: 'account-pool-balanced', sdk: sdk as never });
   let harness = first.harness;
@@ -327,6 +327,13 @@ it.each([{ initiator: 'user' }, { initiator: 'user', originPluginId: 'scheduled-
   const f = await chat();
   await f.fail();
   expect(await f.message(from)).toEqual({ action: 'proceed' });
+});
+
+it('does not hold a chat that no longer goes through the pool', async () => {
+  const f = await chat();
+  await f.fail();
+  f.state.routed = false;
+  expect(await f.message({ initiator: 'agent' })).toEqual({ action: 'proceed' });
 });
 
 it('keeps the order of held messages, also when the quota comes later than expected', async () => {
