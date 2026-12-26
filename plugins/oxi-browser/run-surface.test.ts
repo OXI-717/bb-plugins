@@ -186,6 +186,14 @@ test('only tabs of this thread can be read, changed or closed', async (t) => {
   assert.deepEqual(browser.touched,[]);
 });
 
+test('an active tab of another profile is not reported', async (t) => {
+  const {browser,call}=await setup(t);
+  browser.addTab('https://private.example/',null,'Default');
+  const answer=await call('tabs',{action:'active'});
+  assert.equal(answer.isError,true); assert.match(all(answer),/no active page found in this profile/);
+  assert.doesNotMatch(JSON.stringify(answer),/private\.example/);
+});
+
 test('groups and windows close only when every tab in them belongs to the thread', async (t) => {
   const {browser,call,open}=await setup(t);
   const user=browser.addTab('https://user.example/'), page=await open();

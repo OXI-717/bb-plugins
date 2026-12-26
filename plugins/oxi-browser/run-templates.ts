@@ -138,11 +138,12 @@ return { pages };
 `,
   tabsActive: guard + own + `
 const active = (await neo.activeTab())?.tab ?? null;
-if (!active) return { page: null };
+const known = active && context.pages().find(p => p.tabId === active.tabId);
+// The context holds only tabs of the bound profile. An active tab outside it is not reported at all.
+if (!known) return { page: null };
 const isOwn = mine().some(p => p.tabId === active.tabId);
-const known = context.pages().find(p => p.tabId === active.tabId);
-return { page: { page: active.tabId, url: String(active.url ?? known?.url() ?? '').slice(0, 2000), title: String(active.title ?? '').slice(0, 300),
-  browserProfileId: A.profileId, ownership: isOwn ? 'mine' : known?.taskId ? 'other-agent' : 'user' } };
+return { page: { page: active.tabId, url: String(active.url ?? known.url() ?? '').slice(0, 2000), title: String(active.title ?? '').slice(0, 300),
+  browserProfileId: A.profileId, ownership: isOwn ? 'mine' : known.taskId ? 'other-agent' : 'user' } };
 `,
   tabsNew: guard + own + load + groups + `
 const task = await ownTask();

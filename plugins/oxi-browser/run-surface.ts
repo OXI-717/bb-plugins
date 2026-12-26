@@ -208,7 +208,7 @@ function tabs(args:Args,make:Make):Plan {
     return reply(pages.length ? pages.map(tabLine).join('\n') : '(no open pages)',{pages});
   });
   if(action==='active')return make('tabsActive',{},false,value=>value.page
-    ? reply(`Active page: ${tabLine(value.page as Tab)}`,{action,page:value.page}) : failure('tabs active: no active page found.'));
+    ? reply(`Active page: ${tabLine(value.page as Tab)}`,{action,page:value.page}) : failure('tabs active: no active page found in this profile.'));
   if(action==='close') {
     const page=integer(args.page,'page','tabs close');
     return make('tabsClose',{page},true,()=>reply(`closed page ${page}`,{page}));
