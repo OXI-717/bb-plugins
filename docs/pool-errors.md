@@ -18,6 +18,7 @@ Pooler-owned failures have a stable reason in `x-bb-pool-error`, in the message 
 | POOL_UPSTREAM_UNAVAILABLE | Connection or upstream failure / Сбой подключения или провайдера |
 | POOL_UPSTREAM_ADDRESS | The saved address of the provider is not accepted, nothing was sent / Сохранённый адрес провайдера не принят, ничего не отправлено |
 | POOL_REQUEST_TOO_LARGE | The request is larger than 128 MiB / Запрос больше 128 МиБ |
+| POOL_LARGE_REQUESTS_BUSY | Too many requests over 16 MiB at one time, retry shortly / Слишком много запросов больше 16 МиБ сразу, повторите чуть позже |
 | POOL_ACCOUNT_METHOD | A method about the account itself, not for an issued key / Метод про сам аккаунт, не для выданного ключа |
 | POOL_ACCOUNT_DETAILS | The provider gave no profile that can be passed on / Провайдер не дал профиля, который можно передать |
 | POOL_SHUTTING_DOWN | Hub stopping / Пул останавливается |

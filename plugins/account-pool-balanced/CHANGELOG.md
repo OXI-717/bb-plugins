@@ -9,7 +9,7 @@
 
 **An issued key gets answers without the owner of the account.** Cursor, Devin and Grok clients still get the profile they ask for, without a name, an email address or a team. The refusal for a pinned model gives the reason and the time without the name of the account. The owner sees everything as before. See [issued clients](docs/external-clients.md#what-an-issued-key-does-not-see).
 
-**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB.
+**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB. Requests over 16 MiB share 512 MiB of memory, 256 MiB for one client; one that does not fit gets `POOL_LARGE_REQUESTS_BUSY` and can be repeated shortly.
 
 `x-original-url`, `x-rewrite-url` and `x-http-method-override` no longer go to the provider.
 

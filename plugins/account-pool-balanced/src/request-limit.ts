@@ -5,20 +5,81 @@
  */
 export const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 
-export class RequestTooLarge extends Error {}
+/** Up to this size a request takes no place among the large ones. */
+export const ORDINARY_REQUEST_BYTES = 16 * 1024 * 1024;
 
-/** Refuses by the announced length first, then by what really arrives. */
-export async function readRequestBody(body: AsyncIterable<Uint8Array> | null, announced: string | null | undefined): Promise<Uint8Array> {
-  if (Number(announced ?? 0) > MAX_REQUEST_BYTES) throw new RequestTooLarge();
+/** What large requests may hold in memory at one time: all of them, and those of one client. */
+export const LARGE_REQUESTS_TOTAL_BYTES = 4 * MAX_REQUEST_BYTES;
+export const LARGE_REQUESTS_CLIENT_BYTES = 2 * MAX_REQUEST_BYTES;
+
+export class RequestTooLarge extends Error {}
+export class LargeRequestsBusy extends Error {}
+
+/** Memory for large requests. A place is taken before the bytes are read. */
+export class LargeRequests {
+  private total = 0;
+  private readonly clients = new Map<string, number>();
+
+  /** The place of one request. It grows by `take` and is given back once, whole. */
+  open(client: string): { take(bytes: number): void; release(): void } {
+    let held = 0;
+    const add = (bytes: number) => {
+      held += bytes;
+      this.total += bytes;
+      const left = (this.clients.get(client) ?? 0) + bytes;
+      if (left > 0) this.clients.set(client, left); else this.clients.delete(client);
+    };
+    return {
+      take: bytes => {
+        if (this.total + bytes > LARGE_REQUESTS_TOTAL_BYTES || (this.clients.get(client) ?? 0) + bytes > LARGE_REQUESTS_CLIENT_BYTES)
+          throw new LargeRequestsBusy();
+        add(bytes);
+      },
+      release: () => { if (held > 0) add(-held); },
+    };
+  }
+}
+
+/**
+ * Refuses by the announced length first, then by what really arrives. `take` is asked for memory
+ * before a large body is read: for the announced length, or for the most when none was announced.
+ * Without `take` only an ordinary body is accepted.
+ */
+export async function readRequestBody(body: AsyncIterable<Uint8Array> | null, announced: string | null | undefined, take?: (bytes: number) => void): Promise<Uint8Array> {
+  const limit = take ? MAX_REQUEST_BYTES : ORDINARY_REQUEST_BYTES;
+  const expected = Number(announced ?? 0);
+  if (expected > limit) throw new RequestTooLarge();
+  let room = ORDINARY_REQUEST_BYTES;
+  let taken = 0;
+  const grow = (bytes: number) => { take?.(bytes - taken); taken = room = bytes; };
+  if (expected > room) grow(expected);
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of body ?? []) {
     size += chunk.length;
-    if (size > MAX_REQUEST_BYTES) throw new RequestTooLarge();
+    if (size > limit) throw new RequestTooLarge();
+    if (size > room) grow(limit);
     chunks.push(chunk);
   }
   const whole = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { whole.set(chunk, offset); offset += chunk.length; }
   return whole;
+}
+
+/** The same answer, with `release` called once it is delivered, broken off or abandoned. */
+export function releaseAfter(response: Response, signal: AbortSignal, release: () => void): Response {
+  if (response.body === null || signal.aborted) { release(); return response; }
+  const reader = response.body.getReader();
+  const done = () => { signal.removeEventListener("abort", done); release(); };
+  signal.addEventListener("abort", done, { once: true });
+  return new Response(new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const part = await reader.read();
+        if (part.done) { done(); controller.close(); } else controller.enqueue(part.value);
+      } catch (error) { done(); controller.error(error); }
+    },
+    cancel(reason) { done(); return reader.cancel(reason); },
+  }, { highWaterMark: 0 }), { status: response.status, statusText: response.statusText, headers: response.headers });
 }

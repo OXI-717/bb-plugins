@@ -3,7 +3,7 @@ import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimelin
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { anonymousAnswer, profileRule } from './profile-answers.js';
-import { MAX_REQUEST_BYTES, readRequestBody, RequestTooLarge } from './request-limit.js';
+import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, readRequestBody, releaseAfter, RequestTooLarge } from './request-limit.js';
 import { createUpstreamHosts, keptOrigins, type UpstreamHosts } from './upstream-hosts.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
 import { accountDay, dayFigures } from './codex-usage-history.js';
@@ -431,6 +431,7 @@ export class AccountPoolHub {
   private readonly codexHealth = new CodexHealth(()=>this.options.now());
   private readonly inFlightByAccount = new Map<string, number>();
   private admittedModelRequests = 0;
+  private readonly largeRequests = new LargeRequests();
   private readonly activeControllers = new Set<AbortController>();
   private readonly refreshes = new Map<string, SecretFlight>();
   // Internal binding only: rejected tokens must never become error properties
@@ -811,7 +812,11 @@ export class AccountPoolHub {
         "Провайдер не дал сведений об аккаунте / The provider gave no account details.", {"x-bb-pool-error":"POOL_ACCOUNT_DETAILS",
           ...(retryAfter === null ? {} : {"retry-after":retryAfter})});
     };
-    const readBody = () => readRequestBody(request.body as AsyncIterable<Uint8Array> | null, request.headers.get("content-length"));
+    const place = this.largeRequests.open(context.hostId);
+    let delivering = false;
+    let large = false;
+    const readBody = () => readRequestBody(request.body as AsyncIterable<Uint8Array> | null, request.headers.get("content-length"),
+      bytes => { place.take(bytes); large = true; });
     try {
       try {
         if (catalogTrace) return await this.rememberedCatalog(request, adapter, context as ClientContext, token, catalogTrace) ??
@@ -829,14 +834,22 @@ export class AccountPoolHub {
       const body = await readBody();
       const refusal = adapter.guardRequest?.(request, body);
       if (refusal !== null && refusal !== undefined) return refusal;
-      return await forward(body);
+      const response = await forward(body);
+      if (!large) return response;
+      // The body stays in memory for as long as the answer is on its way.
+      delivering = true;
+      return releaseAfter(response, request.signal, place.release);
     } catch (error) {
+      if (error instanceof LargeRequestsBusy) return this.errorResponse(adapter, request, 503,
+        "Сейчас передаётся слишком много больших запросов, повторите чуть позже / Too many large requests are on their way, try again shortly.",
+        {"x-bb-pool-error":"POOL_LARGE_REQUESTS_BUSY","retry-after":"10"});
       if (!(error instanceof RequestTooLarge)) throw error;
       const limit = MAX_REQUEST_BYTES / 1024 / 1024;
       return this.errorResponse(adapter, request, 413,
         `Запрос больше ${limit} МиБ, Pooler его не принимает / The request is larger than ${limit} MiB, the most that Pooler takes.`,
         {"x-bb-pool-error":"POOL_REQUEST_TOO_LARGE"});
     } finally {
+      if (!delivering) place.release();
       this.admittedModelRequests--;
       // An answer that is still being delivered keeps its own hold on the slot.
       client?.lease?.release();

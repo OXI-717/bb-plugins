@@ -67,13 +67,14 @@ export async function listenPool(pool: StandalonePool, options: { port: number; 
       if (cursorGateway && !isCursorRpcPath(headers.get(CURSOR_RPC_PATH_HEADER) ?? "")) { fail(400, "Invalid Cursor RPC path."); return; }
       if (backgroundError) { fail(503, "Pool service unavailable."); return; }
       if (!cursorExchange) await pool.hub.assertNetworkAllowed(provider ?? "devin");
-      const body = await readRequestBody(req, req.headers["content-length"]);
       if (cursorExchange) {
+        await readRequestBody(req, req.headers["content-length"]);
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(JSON.stringify({ accessToken: credential, refreshToken: credential }));
         return;
       }
       if (devinCreate || devinRoute) {
+        const body = await readRequestBody(req, req.headers["content-length"]);
         let input: unknown;
         try { input = body.length ? JSON.parse(new TextDecoder().decode(body)) : undefined; }
         catch { fail(400, "Invalid JSON."); return; }
@@ -84,7 +85,10 @@ export async function listenPool(pool: StandalonePool, options: { port: number; 
         res.end(await response.text());
         return;
       }
-      const request = new Request(url, { method: modelMethod, headers, body: modelMethod === "GET" ? undefined : body as BodyInit, signal: controller.signal });
+      // The hub reads the body itself, once, after the limits of the client. A refusal in the middle
+      // of it must still reach the client, so leaving the loop does not close the connection.
+      const input = modelMethod === "GET" ? undefined : req.iterator({ destroyOnReturn: false }) as unknown as BodyInit;
+      const request = new Request(url, { method: modelMethod, headers, body: input, signal: controller.signal, duplex: "half" } as RequestInit);
       const response = await pool.hub.handle(request, provider!);
       const responseHeaders = Object.fromEntries(response.headers);
       responseHeaders["cache-control"] = "no-store";

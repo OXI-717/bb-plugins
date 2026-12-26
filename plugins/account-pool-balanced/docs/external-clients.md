@@ -203,7 +203,7 @@ For provider keys or explicitly transferred OAuth accounts, `import-account` acc
 
 Use `npm run pool -- --data-dir /secure/pool import-account < /secure/account.json`. Account metadata also accepts `"role":"reserve"` and `"cap":{"early":0.5,"late":0.95}`; default is primary with no cap. `accounts` lists metadata only. `client-revoke --client orca` removes a client's token. `--config /secure/config.json` accepts the existing pool settings, for example `{"routingStrategy":"balanced","switchThreshold":0.98,"reserveDrainHours":24,"restDays":[0,6]}`. Balance and reserve behavior match BB; quota visibility still depends on the provider.
 
-The listener defaults to `127.0.0.1`. For remote access, place it behind a TLS reverse proxy or a private tunnel. Do not expose plain HTTP on a public interface. Requests have a 128 MiB body cap, the same as through BB; streaming responses propagate without buffering. The standalone process has no administration HTTP endpoints.
+The listener defaults to `127.0.0.1`. For remote access, place it behind a TLS reverse proxy or a private tunnel. Do not expose plain HTTP on a public interface. Requests have a 128 MiB body cap, the same as through BB. Requests over 16 MiB share 512 MiB of memory, 256 MiB for one client; beyond that the answer is 503 `POOL_LARGE_REQUESTS_BUSY` with `Retry-After`. The Cursor sign-in and the Devin session calls take up to 16 MiB; streaming responses propagate without buffering. The standalone process has no administration HTTP endpoints.
 
 Standalone model paths:
 
