@@ -247,7 +247,8 @@ return { uploaded: A.files.length };
 const { page: _page, ...out } = await neo.pursue({ page: tab, ...A.request });
 return { origin: tab.url(), out };
 `,
-  windowsList: guard + `return { windows: (await neo.listWindows()).windows ?? [] };`,
+  // Lists name only what belongs to the bound profile, whatever BrowserOS returns.
+  windowsList: guard + `return { windows: ((await neo.listWindows()).windows ?? []).filter(w => w.browserProfileId === A.profileId) };`,
   windowsCreate: guard + own + `
 const task = await ownTask();
 return { task: task.id, window: (await neo.openWindow()).window };
@@ -263,7 +264,10 @@ if (inside.size === 0 || inside.size !== window.tabCount || [...inside].some(id 
 await neo.closeWindow(A.windowId);
 return { windowId: A.windowId };
 `,
-  groupsList: guard + own + groups + `return { groups: await listGroups() };`,
+  groupsList: guard + own + groups + `
+const known = new Set(context.pages().map(p => p.tabId));
+return { groups: (await listGroups()).filter(g => (g.tabIds ?? []).some(id => known.has(id))) };
+`,
   groupsCreate: guard + own + groups + chosen + `
 let id = A.groupId;
 if (id) {

@@ -194,6 +194,15 @@ test('an active tab of another profile is not reported', async (t) => {
   assert.doesNotMatch(JSON.stringify(answer),/private\.example/);
 });
 
+test('groups and windows of another profile are not listed', async (t) => {
+  const {browser,call,open}=await setup(t);
+  const page=await open(); browser.addGroup([page],'Shown'); browser.windows.set(2,[]);
+  browser.addGroup([browser.addTab('https://private.example/',null,'Default',2).tabId],'Private',2);
+  const groups=await call('tab_groups',{}), windows=await call('windows',{});
+  assert.deepEqual(groups.structuredContent.groups.map((group:any)=>group.title),['Shown']); assert.doesNotMatch(JSON.stringify(groups),/Private/);
+  assert.deepEqual(windows.structuredContent.windows.map((window:any)=>window.windowId),[1]); assert.match(all(windows),/^Found 1 windows:/);
+});
+
 test('groups and windows close only when every tab in them belongs to the thread', async (t) => {
   const {browser,call,open}=await setup(t);
   const user=browser.addTab('https://user.example/'), page=await open();
@@ -351,6 +360,25 @@ test('dialogs are answered during the action that opens them', async (t) => {
   assert.match(all(await call(...act(page,'click',{ref:'e1'}))),/was accepted\./);
   await call(...act(page,'click',{ref:'e1'}));
   assert.deepEqual(results,['dismissed','accepted Ada','dismissed']);
+});
+
+test('a dialog does not bring an entered value back', async (t) => {
+  const {browser,call,open}=await setup(t);
+  const page=await open(), secret='Synthetic-Value-42';
+  const shows=(message:string,failed?:object)=>{browser.intercept={contains:'kinds[A.kind]',reply:{content:[{type:'text',text:JSON.stringify({kind:'type',origin:'https://example.com/',
+    dialogs:[{type:'alert',message,accepted:true}],...(failed ? {failed} : {})})}],_meta:{'com.browseros.neo/run':{status:'ok',effects:'done'}}}};};
+  const broken={code:'broken',message:'lost',delivery:'unknown'};
+  for(const [message,extra] of [[`You typed ${secret}`,{}],['You typed Value-42',{}],['Any text',{sensitive:true}]] as const)for(const failed of [undefined,broken]) {
+    shows(message,failed);
+    const answer=await call(...act(page,'type',{text:secret,...extra}));
+    assert.equal(answer.isError===true,failed!==undefined);
+    assert.ok(!JSON.stringify(answer).includes(message) && !JSON.stringify(answer).includes('Value-42'));
+    assert.match(all(answer),/A alert dialog opened and was accepted\.\n[^]*details withheld/);
+    if(!failed)assert.deepEqual(answer.structuredContent.dialogs,[{type:'alert',message:'details withheld because they may repeat an entered value',accepted:true}]);
+  }
+  shows('Saved');
+  const plain=await call(...act(page,'type',{text:secret}));
+  assert.match(all(plain),/Saved/); assert.equal(plain.structuredContent.dialogs[0].message,'Saved');
 });
 
 test('popups opened by an action belong to the thread', async (t) => {

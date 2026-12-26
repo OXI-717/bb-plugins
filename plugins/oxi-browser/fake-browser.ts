@@ -112,7 +112,7 @@ export class FakeBrowser {
       addToTabGroup:async(id:string,pages:{tabId:number}[])=>{this.touched.push('addToTabGroup '+id);group(id).tabIds.push(...pages.map(page=>page.tabId));},
       removeFromTabGroup:async(pages:{tabId:number}[])=>{for(const item of this.groups.values())item.tabIds=item.tabIds.filter(id=>!pages.some(page=>page.tabId===id));},
       closeTabGroup:async(id:string)=>{this.touched.push('closeTabGroup '+id);for(const tabId of [...group(id).tabIds])this.close(this.tabs.find(tab=>tab.tabId===tabId)!);},
-      listWindows:async()=>({windows:[...this.windows].map(([windowId,ids])=>({windowId,windowType:'normal',tabCount:ids.length,activeTabId:ids.at(-1)}))}),
+      listWindows:async()=>({windows:[...this.windows].map(([windowId,ids])=>({windowId,windowType:'normal',tabCount:ids.length,activeTabId:ids.at(-1),browserProfileId:this.profiles.get(this.tabs.find(tab=>tab.tabId===ids.at(-1))?.profile ?? 'Example')}))}),
       openWindow:async()=>{const windowId=this.windows.size+1;this.windows.set(windowId,[]);const tab=this.addTab('about:blank',current.task,profile ?? 'Default',windowId);this.addGroup([tab.tabId],'New',windowId);return {window:{windowId,windowType:'normal',tabCount:1,activeTabId:tab.tabId}};},
       closeWindow:async(id:number)=>{this.touched.push('closeWindow '+id);for(const tabId of this.windows.get(id)!)this.close(this.tabs.find(tab=>tab.tabId===tabId)!);this.windows.delete(id);},
       activeTab:async()=>({tab:this.tabs[0] ? {tabId:this.tabs[0].tabId,url:this.tabs[0].address,title:this.tabs[0].name} : null}),

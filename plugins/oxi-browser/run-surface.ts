@@ -77,11 +77,13 @@ function viewText(view:View,page:unknown,title:string):string {
 const maybeDone=' It may have been performed: check the page before you repeat it.';
 /** Lines of the tree down to a level; each level is indented by two spaces. */
 const shallow=(tree:string,levels:number)=>tree.split('\n').filter(line=>/^ */.exec(line)![0].length<levels*2).join('\n');
+const withheld='details withheld because they may repeat an entered value';
+const mayRepeat=(message:string,plan:Pick<Plan,'entered'|'sensitive'>)=>plan.sensitive || plan.entered.some(value=>value!=='' && repeats(message,value));
 /** Entered values never come back in an error, not even in part. */
 export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'sensitive'>,uncertain:boolean):string {
   // The call log and the stack behind the first lines describe the script, not the problem.
   let message=fault.message.split(/\n(?:Call log:|\s+at )/)[0]!.replace(/\s+/g,' ').trim().slice(0,600).replace(/\.$/,'');
-  if(plan.sensitive || plan.entered.some(value=>repeats(fault.message,value)))message='details withheld because they may repeat an entered value';
+  if(mayRepeat(fault.message,plan))message=withheld;
   return `${tool} failed: ${fault.code}: ${message}.${uncertain ? maybeDone : ''}`;
 }
 function repeats(message:string,value:string):boolean {
@@ -316,7 +318,9 @@ function act(args:Args,make:Make,armed:Dialog|null):Plan {
   const diff=args.diff ?? 'full';
   if(typeof diff!=='number' && !['none','summary','full'].includes(diff as string))return refuse('act: diff must be none, summary, full or a character limit');
   return make('act',{page,kind,...extra,dialog,diff:diff!=='none' && !sensitive},true,result=>{
-    const dialogs=(result.dialogs as {type:string;message:string;accepted:boolean}[]).map(item=>
+    // A page can put an entered value into a dialog, so its text follows the rule for errors.
+    const seen=(result.dialogs as {type:string;message:string;accepted:boolean}[]).map(item=>mayRepeat(item.message,{entered,sensitive}) ? {...item,message:withheld} : item);
+    const dialogs=seen.map(item=>
       `A ${item.type} dialog opened and was ${item.accepted ? 'accepted' : 'dismissed'}.${item.accepted || dialog ? '' : ' To accept it, call act with kind dialog_accept, then repeat the action.'}\n${untrusted(item.message,result.origin)}`);
     const error=result.failed as Fault|undefined;
     if(error) {
@@ -326,7 +330,7 @@ function act(args:Args,make:Make,armed:Dialog|null):Plan {
     const opened=(result.opened as number[]|undefined)?.length ? `It opened page ${(result.opened as number[]).join(', ')}; the tab is yours.` : '';
     const closed=result.closed ? `Page ${page} closed.` : '';
     const view=sensitive && diff!=='none' ? 'Page changes are not repeated after a sensitive action. Take a snapshot for fresh references.' : actView(result.view as View,page,diff);
-    return reply([`ok (${kind})`,...dialogs,opened,closed,view],{kind,...(opened ? {opened:result.opened} : {}),...(dialogs.length ? {dialogs:result.dialogs} : {})});
+    return reply([`ok (${kind})`,...dialogs,opened,closed,view],{kind,...(opened ? {opened:result.opened} : {}),...(dialogs.length ? {dialogs:seen} : {})});
   },entered,sensitive);
 }
 function actView(view:View,page:number,diff:unknown):string {
