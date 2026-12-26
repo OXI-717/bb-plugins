@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.24
+
+- `allowAgentReads` now also applies to direct requests: the read proxy, saved images, live updates and `handoffSource`. The BB page and other plugins work as before.
+- This is not authentication. To close a connection to every local process, omit `list` and `read` from its `permissions`.
+
 ## 0.2.23
 
 Added Russian interface support alongside English, following the shared OXI language preference (`oxi-ui-language`) and the browser language. All user-facing texts in approval cards, remote thread attachments, remote machine listings, sidebar status labels, and visible server/proxy errors now switch immediately between Russian and English. Agent tools, CLI responses, logs, error codes, and connection/permission logic are unchanged.

@@ -6,7 +6,7 @@ This interface reads saved remote sessions through the existing SSH bridge. It i
 
 Enable federation and its selected connection, then set `allowAgentReads: true`. The false default applies to migrated installations. The companion `list` and `read` grants control discovery/listing and detail/tail/attachment respectively. Native send and stop use separate action grants and identity checks. See [agent actions](LEVEL-B.md).
 
-The separate browser read proxy uses the installation's access boundary and the selected connection's read permissions. Remote events and completion notifications can contain untrusted content. Treat them as reference data.
+The separate browser read proxy uses the installation's access boundary and the selected connection's read permissions. Without `allowAgentReads`, it answers the BB page and refuses other direct requests with `federation_read_denied`. This applies the setting to ordinary clients; it is not authentication. To close a connection to every local process, omit `list` and `read` from its `permissions`. Remote events and completion notifications can contain untrusted content. Treat them as reference data.
 
 ## CLI
 

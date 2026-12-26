@@ -13,6 +13,7 @@ import {createAgentReads,registerAgentReads,RemoteHttpError,ReadError} from './a
 import {registerAgentActions} from './agent-actions.ts';
 import {createBindings,registerBindingTools} from './bindings.ts';
 import {createWatcher} from './watcher.ts';
+import {allowsDirectRead} from './request-origin.ts';
 import {registerImageRoutes} from './image-routes.ts';
 import {handoffRpc} from './handoff-contract.ts';
 import {createHandoffs} from './handoff-service.ts';
@@ -235,7 +236,7 @@ export default function plugin(bb:BbPluginApi){
  });
  const handoffs=createHandoffs({selected,exclusive,get:json,load:id=>bb.storage.kv.get(`handoff:${id}`)});
  bb.rpc.register(handoffRpc,{
-  handoffSource:input=>handoffs.source(input),
+  handoffSource:(input,ctx)=>handoffs.source(input,ctx?.experimental_caller?.kind==='plugin'),
   handoffTargets:()=>handoffs.targets(),handoffOptions:()=>handoffs.options(),
   handoffBegin:()=>handoffs.begin(),handoffUpload:()=>handoffs.upload(),
   handoffCommit:()=>handoffs.commit(),handoffStatus:input=>handoffs.status(input),
@@ -293,6 +294,7 @@ export default function plugin(bb:BbPluginApi){
    if(!scope)return ctx.json({error:{code:'federation_scope',message:'Route unavailable through the federation read proxy.'}},403);
    const c=await selected(serverId);d.serverId=c.serverId;d.method=method;d.path=path.split('?')[0];
    if(!c.permissions.includes(scope))return ctx.json({error:{code:'federation_scope',message:'Remote scope is disabled.'}},403);
+   if(!allowsDirectRead(c,ctx.req.raw.headers))return ctx.json({error:{code:'federation_read_denied',message:'Agent reads are not enabled for this server.'}},403);
    const navigation=navigationProjectId!==undefined;
    if(navigation&&(navigationProjectId!==c.projectId||method!=='GET'||!/^\/api\/v1\/threads\/thr_[a-z0-9]+$/.test(path)))
     return ctx.json({error:{message:'Invalid navigation target'}},400);
@@ -371,7 +373,7 @@ export default function plugin(bb:BbPluginApi){
    const result=await host.call('send',{id,data},{hostId:c.config.bridgeHostId});if(!result.ok)throw Error('Remote disconnected');
   }
   return {
-   async onOpen(socket){try{const config=await selected(serverId);await inventory(config);if(ended||socket.readyState!==1)return;const c:Client={socket,config,ready:false,closed:false,queue:[],lastSeen:Date.now(),timelineSubscriptions:new Set()};clients.set(id,c);
+   async onOpen(socket){try{const config=await selected(serverId);if(!allowsDirectRead(config,context.headers))throw Error('Agent reads are not enabled for this server.');await inventory(config);if(ended||socket.readyState!==1)return;const c:Client={socket,config,ready:false,closed:false,queue:[],lastSeen:Date.now(),timelineSubscriptions:new Set()};clients.set(id,c);
     for(const data of early.splice(0))await forward(data);await host.call('connect',{id,sshTarget:config.sshTarget,port:config.remotePort},{hostId:config.bridgeHostId});
     if(c.closed||ended||socket.readyState!==1){await host.call('disconnect',{id},{hostId:config.bridgeHostId});await closeClient(id);return;}
     c.ready=true;socket.send('{"type":"fedprobe-remote-ready"}');for(const data of c.queue.splice(0))await forward(data);
