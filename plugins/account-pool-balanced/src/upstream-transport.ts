@@ -55,8 +55,16 @@ export function fetchWithoutCopy(input: Parameters<typeof fetch>[0], init: KeepE
   return fetch(input, { ...init, body: null, dispatcher: sending } as RequestInit);
 }
 
+/**
+ * How long one address of a provider may take to connect before the next one is tried. Node allows
+ * 250 ms and looks at the clock before it looks at the socket, so a server that was busy for longer
+ * drops a connection that is already open. When an unreachable IPv6 address comes last, the request
+ * then fails with ETIMEDOUT. Three such waits still fit into the 10 s limit for the whole connection.
+ */
+const CONNECT_ATTEMPT_MS = 2_500;
+
 export function createUpstreamTransport() {
-  const dispatcher = new EnvHttpProxyAgent({ allowH2: false });
+  const dispatcher = new EnvHttpProxyAgent({ allowH2: false, connect: { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_MS } });
   const proxyEndpoints=['HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'].map(key=>process.env[key]).filter((v):v is string=>!!v);
   const ipv4Tls={family:4} as Parameters<typeof buildConnector>[0];
   const ipv4Dispatcher=new EnvHttpProxyAgent({allowH2:false,connect:{family:4},proxyTls:ipv4Tls,requestTls:ipv4Tls});

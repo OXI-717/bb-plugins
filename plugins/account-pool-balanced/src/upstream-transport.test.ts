@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import http from "node:http";
+import dns from "node:dns";
+import net from "node:net";
+import diagnostics from "node:diagnostics_channel";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import http2 from "node:http2";
 import { once } from "node:events";
@@ -243,4 +246,28 @@ it.each(["fetch", "fetchIpv4"] as const)("%s hands over compressed bytes only on
     expect(plain.body.toString()).toBe(wire);
     expect(plain.headers.has(KEPT_ENCODING_HEADER)).toBe(false);
   }
+});
+
+it.each(["fetch", "fetchIpv4"] as const)("keeps a finished connection when the server was busy meanwhile (%s)", async route => {
+  const target = await upstream();
+  // The second one is a documentation address: it never answers.
+  const addresses = [{ address: "127.0.0.1", family: 4 }, { address: "2001:db8::1", family: 6 }];
+  const families: unknown[] = [];
+  const lookup = vi.spyOn(dns, "lookup").mockImplementation(((_host: string, options: dns.LookupOptions, done: Function) => {
+    families.push(options.family);
+    setImmediate(() => options.all ? done(null, addresses) : done(null, "127.0.0.1", 4));
+  }) as unknown as typeof dns.lookup);
+  let attempts = 0;
+  const watch = (message: unknown) => (message as { socket: net.Socket }).socket.on("connectionAttempt", () => {
+    // Longer than Node's own 250 ms, and before the loop can look at the socket.
+    if (attempts++ === 0) process.nextTick(() => { const end = performance.now() + 600; while (performance.now() < end); });
+  });
+  diagnostics.subscribe("net.client.socket", watch);
+  cleanups.push(async () => { diagnostics.unsubscribe("net.client.socket", watch); lookup.mockRestore(); });
+  const transport = createUpstreamTransport();
+  cleanups.push(() => transport.destroy());
+  const response = await transport[route](target.url.replace("127.0.0.1", "provider.test"));
+  expect(await response.text()).toBe("OK");
+  // The route that Guard vouches for still asks for IPv4 only.
+  expect([families, attempts]).toEqual([[route === "fetch" ? undefined : 4], 1]);
 });
