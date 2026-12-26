@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AccountJournal,
@@ -7,9 +7,10 @@ import {
   describeJournalEntry,
   formatJournalSource,
 } from "./account-journal";
+import { saveUiLanguage } from "./ui-language";
 import type { AdminJournalEntry, AdminJournalListInput, AdminJournalPage } from "./src/admin-journal.js";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 const SAMPLE_ENTRIES: AdminJournalEntry[] = [
   {
@@ -74,6 +75,26 @@ describe("AccountJournal component", () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("Роль Reserve Codex — Отказ: данные изменились")).toBeTruthy();
     expect(screen.getByText(/Команда · thr_abc123/)).toBeTruthy();
+  });
+
+  it("keeps the loaded pages when the page refreshes itself, and follows its language", async () => {
+    const load = vi.fn(async ({ offset = 0 }: AdminJournalListInput): Promise<AdminJournalPage> =>
+      ({ entries: [SAMPLE_ENTRIES[offset]!], total: 2, offset, limit: 1, hasMore: offset === 0 }));
+    // Like the settings page: the call and the list of accounts are new at every render.
+    const journal = () => <AccountJournal load={query => load(query)} pageSize={1} accounts={[{ id: "acc-1", label: "Work Claude", provider: "claude" }]} />;
+    const { rerender } = render(journal());
+    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.title }));
+    fireEvent.click(await screen.findByRole("button", { name: JOURNAL_TEXTS.ru.loadMore }));
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
+    rerender(journal());
+    await act(async () => { await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+    act(() => saveUiLanguage("en"));
+    expect(screen.getByRole("button", { name: JOURNAL_TEXTS.en.title })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/[А-Яа-яЁё]/);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("supports English localization from JOURNAL_TEXTS.en", () => {

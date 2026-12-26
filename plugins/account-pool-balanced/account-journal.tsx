@@ -4,6 +4,7 @@ import type { AccountProjects, PoolProvider, WeeklyRule } from "./src/contracts.
 import { Button } from "./ui/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/components/ui/collapsible";
 import { Icon } from "./ui/components/ui/icon";
+import { useUiLanguage } from "./use-copy";
 
 export type JournalLocale = "ru" | "en";
 
@@ -150,12 +151,11 @@ export interface AccountJournalProps {
   provider?: PoolProvider;
   accountId?: string;
   pageSize?: number;
-  lang?: JournalLocale;
   defaultOpen?: boolean;
 }
 
-export function AccountJournal({ load, loadProjects, accounts = [], projects = [], provider, accountId, pageSize = 30, lang = "ru", defaultOpen = false }: AccountJournalProps) {
-  const t = JOURNAL_TEXTS[lang];
+export function AccountJournal({ load, loadProjects, accounts = [], projects = [], provider, accountId, pageSize = 30, defaultOpen = false }: AccountJournalProps) {
+  const lang = useUiLanguage(), t = JOURNAL_TEXTS[lang];
   const [open, setOpen] = useState(defaultOpen);
   const [providerFilter, setProviderFilter] = useState<PoolProvider | "">(provider ?? "");
   const [accountFilter, setAccountFilter] = useState(accountId ?? "");
@@ -165,6 +165,8 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const loadedOnce = useRef(false), projectsLoaded = useRef(false), seqRef = useRef(0);
+  // The page builds these calls anew at every refresh; only a changed filter asks for the journal again.
+  const loadRef = useRef(load); loadRef.current = load;
   const loadProjectsRef = useRef(loadProjects); loadProjectsRef.current = loadProjects;
   const effectiveProvider = provider ?? (providerFilter || undefined);
   const effectiveAccount = accountId ?? (accountFilter || undefined);
@@ -184,12 +186,12 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
   const fetchPage = useCallback(async (offset: number, append: boolean) => {
     const seq = ++seqRef.current; setLoading(true); setError(false);
     try {
-      const page = await load({ ...(effectiveProvider ? { provider: effectiveProvider } : {}), ...(effectiveAccount ? { accountId: effectiveAccount } : {}), limit: pageSize, offset });
+      const page = await loadRef.current({ ...(effectiveProvider ? { provider: effectiveProvider } : {}), ...(effectiveAccount ? { accountId: effectiveAccount } : {}), limit: pageSize, offset });
       if (seq !== seqRef.current) return;
       setEntries(prev => (append ? [...prev, ...page.entries] : page.entries)); setHasMore(page.hasMore); loadedOnce.current = true;
     } catch { if (seq === seqRef.current) setError(true); }
     finally { if (seq === seqRef.current) setLoading(false); }
-  }, [effectiveAccount, effectiveProvider, load, pageSize]);
+  }, [effectiveAccount, effectiveProvider, pageSize]);
 
   useEffect(() => { if (open) void fetchPage(0, false); }, [open, fetchPage]);
 

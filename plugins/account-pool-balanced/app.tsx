@@ -1,3 +1,4 @@
+import {AccountJournal} from "./account-journal";
 import {AccountDraftForm} from './account-draft-form';
 import {useCompactHeader} from './narrow-header';
 import {StaleAbove, StaleNote, useKeptData, useStaleText} from './kept-data';
@@ -2393,6 +2394,7 @@ function AccountPoolSettings() {
           </div>
         </CollapsibleContent>
       </Collapsible>
+      <AccountJournal load={(query) => rpc.call("journal.list", query)} loadProjects={() => rpc.call("projects.list", null)} accounts={accounts} />
       <PoolSelectedAccounts accounts={PROVIDERS.map(provider => ({
         provider: provider.title, account: currentLabel(provider.id),
       }))} />

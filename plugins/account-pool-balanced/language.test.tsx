@@ -224,7 +224,7 @@ describe('LanguageSwitch and shared language storage', () => {
 describe('every migrated component in RU and EN', () => {
   const cases: Array<[string, () => React.ReactElement, string, string]> = [
     ['PoolOverviewStrip', () => <PoolOverviewStrip overview={sampleOverview} loading={false} offline onFocusAttention={() => {}} />, 'Обзор пула', 'Pool overview'],
-    ['PoolOverviewStrip failure', () => <PoolOverviewStrip overview={sampleOverview} loading={false} failure="stale" />, 'Данные устарели', 'Data is stale'],
+    ['PoolOverviewStrip failure', () => <PoolOverviewStrip overview={sampleOverview} loading failed />, 'Статус пула недоступен', 'Pool status unavailable'],
     ['AccountDraftForm', () => <AccountDraftForm email="" label="" onEmail={() => {}} onLabel={() => {}} />, 'Имя нового аккаунта', 'New account name'],
     ['AccountSpecifics', () => <AccountSpecifics provider="Antigravity" open items={[{title: 'Access', content: <p>OK</p>}]} />, 'Особенности Antigravity', 'Antigravity specifics'],
     ['AccountEmailForm', () => <AccountEmailForm email="account@example.com" save={async () => {}} onUnsavedChange={() => {}} />, 'Сохранить email', 'Save email'],
