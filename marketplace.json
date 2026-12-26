@@ -24,7 +24,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/account-pool-balanced",
-          "range": "^0.4.171",
+          "range": "^0.4.172",
           "tagPrefix": "account-pool-balanced/"
         }
       },
@@ -184,7 +184,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/federation-pilot",
-          "range": "^0.2.22",
+          "range": "^0.2.23",
           "tagPrefix": "federation-pilot/"
         }
       },

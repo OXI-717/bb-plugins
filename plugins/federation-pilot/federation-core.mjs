@@ -23,6 +23,7 @@
 import {remoteMachineName, mountRemoteMachines} from './machine-presentation.mjs';
 import {mountImageUrls} from './image-presentation.mjs';
 import {IMAGE_MIMES, ImageTransferError, isImagePath, validateImage} from './image-format.ts';
+import {copy, readLanguage, subscribeLanguage, translateServerText} from './copy.ts';
 export const ID_RE = /^(thr|proj|env|host)_[a-z0-9]+$/u;
 export const PERSONAL = "proj_personal";
 const OWNER_KEYS = new Set([
@@ -55,7 +56,12 @@ const HOST_DEFAULTS = Object.freeze({
 const LIFECYCLE_DEFAULTS = Object.freeze({ phase: "active", suspendedAt: null, message: null, pendingLog: "", teardown: null });
 
 export class FederationError extends Error {
-  constructor(code, status, message) { super(message); this.code = code; this.status = status; }
+  constructor(code, status, message, displayMessage = message) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.displayMessage = displayMessage;
+  }
 }
 
 export function createFederation({ win, config, pluginId, setRowStatus = null, log = () => {} }) {
@@ -155,11 +161,21 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   };
   const learnPrimary = (path,json) => learnResponse(path,json,addPrimary);
 
+  const t = () => copy[readLanguage(win)];
+  const fail = (code, status, key, ...args) => {
+    const format = (dict) => {
+      const entry = dict.transportErrors[key];
+      return typeof entry === "function" ? entry(...args) : entry;
+    };
+    return new FederationError(code, status, format(copy.en), format(t()));
+  };
+
   // ---------- row status ----------
   function currentRowStatus(peer) {
     const label=peer.label;
     if (peer.state === "open") return null;
-    return { icon: "Globe", label: `${label}: ${peer.state === "offline" ? "offline" : "connecting"}`, tone: peer.state === "offline" ? "error" : "default" };
+    const stateText = peer.state === "offline" ? t().bridgeState.offline : t().bridgeState.connecting;
+    return { icon: "Globe", label: `${label}: ${stateText}`, tone: peer.state === "offline" ? "error" : "default" };
   }
   function applyRowStatus(id) {
     if (!setRowStatus || state.disposed) return;
@@ -192,21 +208,34 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     const peer=owners.get(match[1]);
     return `${BRIDGE}/image-content?${new URLSearchParams({serverId:peer.serverId,projectId:match[1],path})}`;
   }
+  async function translateErrorResponse(r) {
+    if (r.ok || readLanguage(win) === "en" || !r.headers.get("content-type")?.includes("application/json")) return r;
+    try {
+      const data = await r.clone().json();
+      const message = data?.error?.message;
+      if (typeof message !== "string") return r;
+      const translated = translateServerText(t(), message);
+      if (translated === message) return r;
+      const headers = new (win.Headers ?? Headers)(r.headers);
+      headers.delete("content-length");
+      return new win.Response(JSON.stringify({ ...data, error: { ...data.error, message: translated } }), { status: r.status, headers });
+    } catch { return r; }
+  }
   async function imageFetch(url, options) {
     let r;
     try {
       r=await nativeFetch.call(win,url,{...options,signal: options?.signal ? AbortSignal.any([imageRequests.signal,options.signal]) : imageRequests.signal});
     } catch {
-      throw new FederationError('federation_image_unreachable',503,'Remote image transfer failed or was cancelled. It was not retried.');
+      throw fail('federation_image_unreachable',503,'imageUnreachable');
     }
     const primaryOwner=r.headers.get('x-bb-federation-primary');
     if(primaryOwner && ID_RE.test(primaryOwner))addPrimary(primaryOwner);
     state.counters.remote++;
-    return r;
+    return translateErrorResponse(r);
   }
   // Reported values are kept; only missing ones are filled.
   function presentHost(host, peer) {
-    const shown = { ...host, name: remoteMachineName(host, peer), lifecycle: { ...LIFECYCLE_DEFAULTS, ...host.lifecycle } };
+    const shown = { ...host, name: remoteMachineName(host, peer, readLanguage(win)), lifecycle: { ...LIFECYCLE_DEFAULTS, ...host.lifecycle } };
     for (const [key, value] of Object.entries(HOST_DEFAULTS)) shown[key] ??= value;
     return shown;
   }
@@ -219,7 +248,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
         body: JSON.stringify({ ...(config.servers?{serverId:peer.serverId}:{}), method, path, body: body ?? null, navigationProjectId }),
       });
     } catch (e) {
-      throw new FederationError("federation_remote_unreachable", 503, `Remote server "${label}" is unreachable: ${String(e)}`);
+      throw fail("federation_remote_unreachable", 503, "remoteUnreachable", label, String(e));
     }
     const primaryOwner=r.headers.get("x-bb-federation-primary");
     if(primaryOwner && ID_RE.test(primaryOwner))addPrimary(primaryOwner);
@@ -233,7 +262,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
         if(/^\/api\/v1\/hosts\/host_[a-z0-9]+$/.test(path.split('?')[0]))return json(presentHost(data,peer),r.status);
       } } catch { /* non-JSON error body */ }
     }
-    return r;
+    return translateErrorResponse(r);
   }
 
   async function readBody(req, init) {
@@ -265,10 +294,10 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     const found = new Set();
     for(const id of ids){
       if(!ID_RE.test(id))continue;
-      if(conflicts.has(id))throw new FederationError("federation_id_conflict",409,`Identifier ${id} exists on multiple servers.`);
+      if(conflicts.has(id))throw fail("federation_id_conflict",409,"idConflict",id);
       found.add(owners.get(id)??"primary");
     }
-    if(found.size>1)throw new FederationError("federation_mixed_owner",409,"One request mixes objects from different servers.");
+    if(found.size>1)throw fail("federation_mixed_owner",409,"mixedOwner");
     return found.values().next().value??"none";
   }
   const relabel = (p,peer) => p && typeof p.name==="string" ? {...p,...(Array.isArray(p.threads)?{threads:p.threads.filter(t=>owners.get(t.id)===peer&&!conflicts.has(t.id))}:{}),name:p.name.endsWith(` · ${peer.label}`)?p.name:`${p.name} · ${peer.label}`} : p;
@@ -298,18 +327,18 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       const path=`/api/v1/threads/${threadId}`;
       const local=await nativeFetch.call(win,path);
       if(local.ok){learnPrimary(path,await local.json());return;}
-      if(local.status!==404)throw new FederationError('federation_owner_unavailable',503,'Cannot establish thread ownership on the primary server.');
+      if(local.status!==404)throw fail('federation_owner_unavailable',503,'primaryOwnerUnavailable');
       for(const peer of peers){
         const response=await viaBridge(peer,'GET',path,null);
         if(response.ok){
           const thread=await response.clone().json();
-          if(thread.id!==threadId||thread.projectId!==peer.projectId)throw new FederationError('federation_owner_invalid',409,'Invalid remote thread identity.');
+          if(thread.id!==threadId||thread.projectId!==peer.projectId)throw fail('federation_owner_invalid',409,'invalidRemoteThread');
           // The bridge checks collisions across all configured servers.
           return;
         }
         if(primaryIds.has(threadId))return;
       }
-      throw new FederationError('federation_owner_unavailable',503,'Thread ownership could not be established on the configured servers.');
+      throw fail('federation_owner_unavailable',503,'ownerUnavailable');
     })();
     resolvingThreads.set(threadId,task);
     try{await task;}finally{resolvingThreads.delete(threadId);}
@@ -346,7 +375,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       const parsed = parseJson(raw);
       if (parsed) walkIds(parsed, (id) => ids.push(id));
       if (ids.some(isRemote) || ids.some((id) => conflicts.has(id))) {
-        throw new FederationError("federation_plugin_not_federated", 409, `Plugin "${pluginMatch[1]}" cannot act on "${label}" objects in this pilot.`);
+        throw fail("federation_plugin_not_federated", 409, "pluginNotFederated", pluginMatch[1], label);
       }
       return null;
     }
@@ -356,7 +385,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       const raw = await readBody(req, init);
       const body = parseJson(raw);
       if (raw === NON_JSON || body === undefined) {
-        if (pathIds.some(isRemote)) throw new FederationError("federation_body_unsupported", 415, "Only JSON bodies are federated.");
+        if (pathIds.some(isRemote)) throw fail("federation_body_unsupported", 415, "bodyUnsupported");
         return null;
       }
       const ids = [...creationIds(body), ...queryIds];
@@ -364,10 +393,10 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
       if (typeof owner !== "object") return null;
       ctx.remote = true;
       if (body?.environment?.type === "provider" && body.environment.machine?.type === "new") {
-        throw new FederationError("federation_new_machine_unsupported", 409, `Creating a machine on "${label}" is not part of the pilot.`);
+        throw fail("federation_new_machine_unsupported", 409, "newMachineUnsupported", label);
       }
       if (body?.sectionId != null) {
-        throw new FederationError("federation_section_unsupported", 409, `Local thread sections cannot hold "${label}" threads.`);
+        throw fail("federation_section_unsupported", 409, "sectionUnsupported", label);
       }
       refuseWrite();
     }
@@ -376,7 +405,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     if (url.pathname.startsWith("/api/v1/files/") && !READ_METHODS.has(method)) {
       const parsed = parseJson(await readBody(req, init));
       if (parsed && (isRemote(parsed.hostId) || conflicts.has(parsed.hostId))) {
-        throw new FederationError("federation_files_unsupported", 409, `File access on "${label}" machines is not part of the pilot.`);
+        throw fail("federation_files_unsupported", 409, "filesUnsupported", label);
       }
       return null;
     }
@@ -402,17 +431,17 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     }
     if(method==='GET' && url.pathname===`/api/v1/projects/${owner.projectId}/attachments/content`){
       const target=imageContentUrl(url.href);
-      if(!target||target.startsWith('about:'))throw new FederationError('federation_image_invalid',400,'Invalid remote image address.');
+      if(!target||target.startsWith('about:'))throw fail('federation_image_invalid',400,'imageInvalid');
       return imageFetch(target,{signal:init?.signal??req?.signal});
     }
-    if(!READ_METHODS.has(method) && /^\/api\/v1\/hosts\/host_/.test(url.pathname))throw new FederationError('federation_machine_management',403,'Manage this machine on its remote BB server.');
+    if(!READ_METHODS.has(method) && /^\/api\/v1\/hosts\/host_/.test(url.pathname))throw fail('federation_machine_management',403,'machineManagement');
     // The read proxy does not forward provider CLI routes, yet BB asks for them
     // for every listed machine. Remote CLIs are managed on their own server, so
     // answer with the empty result of each contract.
     const providerCli = method === "GET" && /^\/api\/v1\/hosts\/host_[a-z0-9]+\/provider-clis\/(status|install-jobs)$/u.exec(url.pathname);
     if (providerCli) return json(providerCli[1] === "status" ? {} : { jobs: [] });
     if (url.pathname.startsWith("/api/v1/system/") && !SYSTEM_SELECTOR_ROUTES.has(url.pathname)) {
-      throw new FederationError("federation_system_unsupported", 409, `${url.pathname} is not federated for "${label}".`);
+      throw fail("federation_system_unsupported", 409, "systemUnsupported", url.pathname, label);
     }
     if (!READ_METHODS.has(method)) refuseWrite();
     const response = await viaBridge(owner, method, path, null);
@@ -423,7 +452,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     return response;
   }
   function refuseWrite() {
-    throw new FederationError("federation_read_only", 403, "Remote writes are unavailable through the browser federation proxy.");
+    throw fail("federation_read_only", 403, "readOnly");
   }
 
   const federatedFetch = async function (input, init) {
@@ -436,7 +465,8 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
         state.counters.refused++;
         log("fetch-refused", { code: e.code, message: e.message });
 
-        return errorResponse(e.code ?? 'federation_image_error', e.status, e.message);
+        const shown = e instanceof FederationError ? e.displayMessage : translateServerText(t(), e.message);
+        return errorResponse(e.code ?? 'federation_image_error', e.status, shown);
       }
       // An adapter bug must neither turn a remote request into a local one
       // nor break a local request: fail closed only when remote-addressed.
@@ -553,6 +583,19 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
   win.WebSocket = FederatedSocket;
   machineView=mountRemoteMachines(win,()=>[...remoteMachines.values()].filter(m=>owners.get(m.host.id)===m.peer&&!conflicts.has(m.host.id)).map(({peer,...m})=>({...m,state:peer.state})));
   imageView=mountImageUrls(win,imageContentUrl);
+  let shownLanguage = readLanguage(win);
+  const stopLanguage = subscribeLanguage(win, () => {
+    // Any storage write in another tab calls this; refetch only for a new language.
+    const next = readLanguage(win);
+    if (state.disposed || next === shownLanguage) return;
+    shownLanguage = next;
+    for (const peer of peers) {
+      if (peer.state === "open") continue;
+      for (const id of peer.ids) if (id.startsWith("thr_")) applyRowStatus(id);
+    }
+    for (const s of outerSockets) for (const id of remoteIds) if (id.startsWith("host_")) s._refreshHost(id);
+    machineView?.refresh();
+  });
 
   // bb pings on its own every 25 s while visible; an `online` signal makes the
   // native manager probe now (a ping is a send), so capture is prompt. Bounded,
@@ -573,6 +616,7 @@ export function createFederation({ win, config, pluginId, setRowStatus = null, l
     // Restore HTTP BEFORE invalidating: BB may immediately refetch cached lists.
     // Otherwise that refetch merges remote rows back into the native cache.
     state.disposed = true;
+    stopLanguage();
     imageRequests.abort();imageView?.dispose();
     if (win.fetch === federatedFetch) win.fetch = nativeFetch;
     if (Native.prototype.send === patchedSend) Native.prototype.send = nativeSend;

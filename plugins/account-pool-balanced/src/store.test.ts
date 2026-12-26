@@ -432,4 +432,53 @@ describe("session observations", () => {
       expect(store.observation(key)?.accountId).toBe("22222222-2222-4222-8222-222222222222");
     } finally { db.close(); }
   });
+
+  const first = "11111111-1111-4111-8111-111111111111", second = "22222222-2222-4222-8222-222222222222";
+  const observed = () => {
+    const db = new Database(":memory:");
+    for (const migration of QUOTA_MIGRATIONS) db.exec(migration);
+    return { db, store: new PoolAffinityStore(db) };
+  };
+
+  it("writes a change of the account at once and repeats an unchanged one once a minute", () => {
+    const { db, store } = observed();
+    try {
+      store.recordObservation("one", first, 1_000);
+      store.recordObservation("one", first, 60_999);
+      expect(store.observation("one")).toEqual({ accountId: first, lastUsedAt: 1_000 });
+      store.recordObservation("one", second, 60_999);
+      expect(store.observation("one")).toEqual({ accountId: second, lastUsedAt: 60_999 });
+      store.recordObservation("one", first, 61_000);
+      expect(store.observation("one")).toEqual({ accountId: first, lastUsedAt: 61_000 });
+      store.recordObservation("one", first, 121_000);
+      expect(store.observation("one")).toEqual({ accountId: first, lastUsedAt: 121_000 });
+      // The clock was moved back: the old date must not hold the record for hours.
+      store.recordObservation("one", first, 5_000);
+      expect(store.observation("one")).toEqual({ accountId: first, lastUsedAt: 5_000 });
+    } finally { db.close(); }
+  });
+
+  it("records a conversation again right after other code removed it", () => {
+    const { db, store } = observed();
+    try {
+      store.recordObservation("one", first, 1_000);
+      db.prepare("DELETE FROM pool_observation WHERE affinity_key = 'one'").run();
+      store.recordObservation("one", first, 1_001);
+      expect(store.observation("one")).toEqual({ accountId: first, lastUsedAt: 1_001 });
+    } finally { db.close(); }
+  });
+
+  it("never holds more than the latest 4096 conversations", () => {
+    const { db, store } = observed(), count = () => (db.prepare("SELECT COUNT(*) AS n FROM pool_observation").get() as { n: number }).n;
+    try {
+      const add = db.prepare("INSERT INTO pool_observation VALUES (?, ?, ?)");
+      db.transaction(() => { for (let i = 0; i < 4_096; i++) add.run(`old-${i}`, first, 1_000 + i); })();
+      store.recordObservation("new-0", first, 100_000);
+      store.recordObservation("new-1", first, 100_001);
+      expect(count()).toBe(4_096);
+      expect([store.observation("old-0"), store.observation("old-1")]).toEqual([null, null]);
+      expect(store.observation("old-2")).not.toBeNull();
+      expect(store.observation("new-0")).not.toBeNull();
+    } finally { db.close(); }
+  });
 });

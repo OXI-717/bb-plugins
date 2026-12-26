@@ -1103,7 +1103,9 @@ export function registerPoolCli(
           if (policy && argv[2] && (argv.length === 3 || (argv.length === 5 && argv[3] === "--change-json"))) {
             const change = argv.length === 5 ? JSON.parse(argv[4]!) : undefined;
             const result = await externalClients[policy](argv[2], change);
-            return { exitCode: 0, stdout: JSON.stringify(result) + "\n" };
+            // `expected` of a change accepts `usage` with any fields, so the answer can be sent back as it is.
+            const shown = policy === "limitsPolicy" ? { ...result, usage: { ...("usage" in result ? result.usage : {}), codexLast24h: operations.codexClientDay(result.hostId) } } : result;
+            return { exitCode: 0, stdout: JSON.stringify(shown) + "\n" };
           }
           if (argv[1] === "add" && argv[2]) {
             const flags = parseFlags(argv.slice(3), [], ["output", "project", "purpose", "account-scope-json"]);

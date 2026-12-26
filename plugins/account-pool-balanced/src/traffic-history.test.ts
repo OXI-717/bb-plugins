@@ -242,3 +242,21 @@ it('ignores malformed or duplicated detail without dropping historical totals',a
   });
  }
 });
+it('counts reads of a model list apart from requests to a model and keeps their refusals',async()=>{
+ const f=await fixture();
+ for(const requestKind of ['models','responses'] as const) for(const fields of [{},{event:'attempt',attempt:1,accountId:account,accountInFlight:1},
+  {event:'upstream',attempt:1,accountId:account,status:429,accountInFlight:1},{event:'stream-end',attempt:1,accountId:account,status:429,outcome:'error',durationMs:5}])
+  f.history.record(f.event({requestKind,...fields} as Partial<Observation>));
+ const rows=f.history.snapshot().rows;
+ expect(rows.find(r=>r.accountId===null)).toMatchObject({requests:1,catalogRequests:1});
+ expect(rows.find(r=>r.accountId===account)).toMatchObject({attempts:1,firstDispatches:1,upstreamResponses:1,streamEnds:1,streamErrors:1,
+  catalogAttempts:1,catalogErrors:1,upstream429:2,peakAccountInFlight:1});
+});
+it('opens a history written before model list reads were counted apart',async()=>{
+ const f=await fixture();f.history.record(f.event());await f.history.flush();
+ const {catalogSplitStartedAt,...saved}=JSON.parse(await fs.readFile(f.file,'utf8'));expect(catalogSplitStartedAt).toBe(f.now);
+ for(const row of saved.rows)for(const key of Object.keys(row))if(key.startsWith('catalog'))delete row[key];
+ await fs.writeFile(f.file,JSON.stringify(saved));
+ f.setNow(f.now+HOUR_MS);const again=new TrafficHistory(f.file,f.clock);await again.initialize();
+ expect(again.snapshot()).toMatchObject({startedAt:f.now,catalogSplitStartedAt:f.now+HOUR_MS,storageFailuresSinceStart:0,rows:[{requests:1,catalogRequests:0}]});
+});

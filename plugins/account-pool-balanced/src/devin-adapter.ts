@@ -1,10 +1,11 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { devinWindows, readDevinStatus } from "./devin-usage.js";
 import { DEFAULT_ACCOUNT_POOL_CONFIG } from "./contracts.js";
 import type { AdapterUsageContext, ProviderAdapter } from "./provider-adapter.js";
-import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
+import { mountedUpstreamUrl } from "./provider-adapter.js";
 import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
 import { networkRefusal, QuotaRequestError } from "./quota-failure.js";
 
@@ -33,8 +34,6 @@ export const DEVIN_PROXIED_PATHS = [
 
 const MAX_PROTO = 16 * 1024 * 1024;
 const MAX_FIELDS = 100_000;
-const ALLOWED_HEADERS = new Set(["accept", "content-type", "content-encoding", "user-agent"]);
-const ALLOWED_PREFIXES = ["connect-", "x-request-id"];
 
 function varint(value: number): Uint8Array {
   const bytes: number[] = [];
@@ -228,7 +227,7 @@ export function createDevinAdapter(
     upstreamUrl: (request, settings) => mountedUpstreamUrl(request, settings.devinUpstreamBaseUrl, DEVIN_MOUNT_PREFIX),
     requestHeaders(inbound, _account, secret) {
       if (secret.kind !== "api-key") throw new Error("Devin requires a PAT.");
-      const headers = filterRequestHeaders(inbound, ALLOWED_HEADERS, ALLOWED_PREFIXES);
+      const headers = forwardRequestHeaders(inbound, { rewritten: true });
       headers.set("authorization", `Basic ${secret.apiKey}`);
       return headers;
     },

@@ -12,6 +12,7 @@ import { codexQuotaFromUsage } from "./codex-adapter.js";
 import { accountPoolConfigSchema, type Account } from "./contracts.js";
 import { combinedTokens, ExternalClients } from "./external-clients.js";
 import { createHub } from "./hub.js";
+import { RequestJournal } from "./request-journal.js";
 import { AccountStore, HubTokenStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
 
 const cleanups: (() => unknown)[] = [];
@@ -48,7 +49,7 @@ export function openBody() {
 }
 
 /** A hub with two Codex accounts behind one exit, the owner's own machine and issued clients. */
-export async function poolFixture() {
+export async function poolFixture({ journaled = false } = {}) {
   const dir = await directory();
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir });
   onCleanup(() => host.harness.lifecycle.dispose());
@@ -95,16 +96,18 @@ export async function poolFixture() {
     const clients = new ExternalClients(path.join(dir, "clients"), { usage, validateScope: async () => {} });
     await clients.tokens.initialize();
     const quotas = new QuotaStore(db, () => now);
-    const hub = createHub({ route: "/pool", accounts, quotas, affinity: new PoolAffinityStore(db), hubTokens: combinedTokens(hosts, clients.tokens),
+    const journal = journaled ? new RequestJournal(path.join(dir, "metadata", "recent.json"), () => now) : undefined;
+    await journal?.initialize();
+    const hub = createHub({ route: "/pool", journal, accounts, quotas, affinity: new PoolAffinityStore(db), hubTokens: combinedTokens(hosts, clients.tokens),
       clientUsage: usage, onClientLimit, getSettings: () => settings, accountRoute: async () => route,
       allowsReserve: () => true, quotaRouteMatches: () => sameExit, pinnedRouteAccount: () => pinned,
       guardCheck: async () => { await guard(); return "direct"; }, fetch: upstream, fetchIpv4: upstream, now: () => now });
     vi.spyOn(hub, "refreshUsage").mockResolvedValue();
     const controller = new AbortController(), done = hub.start(controller.signal);
-    const stop = async () => { controller.abort(); await done; };
+    const stop = async () => { controller.abort(); await done; await journal?.close(); };
     onCleanup(stop);
     await new Promise(resolve => setImmediate(resolve));
-    return { hosts, clients, quotas, hub, stop };
+    return { hosts, clients, quotas, hub, journal, stop };
   };
   let live = await open();
 
@@ -121,6 +124,8 @@ export async function poolFixture() {
     clientFiles: path.join(dir, "clients"),
     owner: await live.hosts.forProject("fixture-host", "project"),
     get clients() { return live.clients; },
+    get hub() { return live.hub; },
+    get journal() { return live.journal!; },
     client: (name: string, ...allowed: Account[]) => live.clients.tokens.forIssuedClient(`external_${name}`, "project", undefined,
       allowed.length ? proxyScope(...allowed.map(account => account.id)) : undefined),
     limit: async (change: Partial<ClientLimits>, name = "team") => live.clients.limitsPolicy(name, { expected: await limits(name), limits: change }),
