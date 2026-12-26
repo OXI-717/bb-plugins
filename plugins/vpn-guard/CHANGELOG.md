@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.52
+
+- A check of a machine that requires VPN asks for the pool policy and the machine at the same time instead of one after the other, so it is less likely to run out of time on a busy server. In a test with a server blocked for 0.6 seconds at every step it took 3.6 seconds instead of 5.4. The VPN is still read last, and only when the policy allows the check and the machine is there. The order of refusals and all time limits stay the same, and no answer is kept longer than before. Account Pooler does not have to be updated (#626).
+
 ## 0.1.51
 
 - An open panel follows a language chosen in another OXI plugin or in another tab at once, without a reload (#605).
