@@ -120,9 +120,11 @@ export function formatJournalSource(entry: AdminJournalEntry, lang: JournalLocal
   return entry.threadId ? `${origin} · ${entry.threadId}` : origin;
 }
 
+/** The zone of the pool, named as everywhere on the page. */
 export function formatJournalTime(at: number, lang: JournalLocale = "ru"): string {
-  try { return new Intl.DateTimeFormat(copy[lang].locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(at)); }
-  catch { return new Date(at).toISOString().slice(5, 16).replace("T", " "); }
+  return copy[lang].time.zoned(new Intl.DateTimeFormat(copy[lang].locale, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Moscow",
+  }).format(at));
 }
 
 export interface AccountJournalProps {

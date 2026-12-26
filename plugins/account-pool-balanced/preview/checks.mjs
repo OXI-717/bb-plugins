@@ -81,8 +81,11 @@ async function englishChecks(page, expect, check) {
   await page.getByRole('button', {name: 'EN', exact: true}).click();
   await visible(page.getByRole('region', {name: 'Pool overview'}));
   await say('the page');
-  for (const block of ['Advanced', 'Shared weekly rules', 'Machine tokens', 'Change journal'])
-    await page.getByRole('button', {name: block, exact: true}).click();
+  for (const block of ['Advanced', 'Shared weekly rules', 'Machine tokens', 'Change journal']) {
+    const title = page.getByRole('button', {name: block, exact: true});
+    check(await title.evaluate(element => getComputedStyle(element).borderTopWidth === '0px'), `a frame inside the frame: ${block}`);
+    await title.click();
+  }
   await visible(page.getByText(/claude@example\.com: primary → reserve$/));
   await say('the closed blocks');
   for (const [id, email] of [['claude', 'claude'], ['codex', 'codex'], ['cursor', 'cursor'], ['devin', 'devin'], ['agy', 'native']]) {

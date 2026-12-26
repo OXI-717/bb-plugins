@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.177
+
+Two small corrections on the Pooler page:
+
+- **The journal of account changes names its time zone.** Its times are now in Moscow time and say so, like the other times on the page. Before, they followed the time zone of the browser without naming it.
+- **The common weekly rules look like the blocks next to them.** The block had a second frame inside its card.
+
 ## 0.4.176
 
 **A chat refused for quota goes on by itself when the quota is back.** Before, such a chat stood until somebody repeated its turn by hand. BB took the refusal in a Claude chat for a sign-in error and did nothing; in a Codex chat it took it for a lost connection and used up its retries within minutes. Now Pooler queues one retry for the moment when its rules admit an account of that chat again: the reset of a window, the next step of the weekly schedule or the end of a pause.
