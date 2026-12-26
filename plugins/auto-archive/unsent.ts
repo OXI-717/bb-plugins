@@ -6,6 +6,13 @@ import { fileURLToPath } from "node:url";
 import type { WorktreeState } from "./live-work-contract.js";
 
 const COMMAND_MS = 20_000;
+/**
+ * The only addresses a background check contacts. A checkout names its remote
+ * itself, so any other address could point it at an internal service.
+ */
+const CODE_HOSTS: readonly string[] = [
+  "https://github.com", "https://gitlab.com", "https://bitbucket.org", "https://codeberg.org",
+];
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
 class RemoteUnknown extends Error {}
@@ -33,7 +40,7 @@ function environment(): NodeJS.ProcessEnv {
 }
 
 type Git = (args: string[], input?: string) => Promise<string>;
-type Opener = ((cwd: string, extra?: NodeJS.ProcessEnv) => Git) & { platform: NodeJS.Platform };
+type Opener = ((cwd: string, extra?: NodeJS.ProcessEnv) => Git) & { platform: NodeJS.Platform; origins: readonly string[] };
 /**
  * Git talks to a remote through child processes that outlive it. They work
  * inside the checkout and would look like live work, so a command that is
@@ -86,11 +93,15 @@ async function listRemote(git: Git, open: Opener, checkout: string, remote: stri
     return open(local, { GIT_CEILING_DIRECTORIES: path.dirname(local) })(["for-each-ref", "--format=%(objectname)"]);
   // SSH can open a prompt of a key agent. On macOS any request can: credential
   // helpers read the keychain, and a refused one deletes the saved password.
-  if (open.platform === "darwin" || !/^https?:\/\//i.test(url)) throw new RemoteUnknown();
+  if (open.platform === "darwin" || !URL.canParse(url)) throw new RemoteUnknown();
+  const address = new URL(url);
+  if (!open.origins.includes(address.origin)) throw new RemoteUnknown();
   // By address and without a repository, so nothing that the checkout configures
   // is used: its credential helper would be a program run by a background check.
   // The settings of the user, including their helper, stay in effect.
-  return open(checkout, { GIT_DIR: devNull, GIT_ALLOW_PROTOCOL: "http:https" })(["ls-remote", "--quiet", "--", url]);
+  // Git gets the parsed address, because it reads some spellings differently.
+  return open(checkout, { GIT_DIR: devNull, GIT_ALLOW_PROTOCOL: address.protocol.slice(0, -1) })(
+    ["-c", "http.followRedirects=false", "ls-remote", "--quiet", "--", address.href]);
 }
 async function readTips(git: Git, open: Opener, checkout: string, remote: string): Promise<string[]> {
   const listed = await listRemote(git, open, checkout, remote).catch(() => { throw new RemoteUnknown(); });
@@ -147,10 +158,11 @@ async function countUnsent(checkout: string, open: Opener, tips: RemoteTips): Pr
 }
 
 export async function unsentCommits(
-  paths: readonly string[], tips: RemoteTips, signal: AbortSignal, platform: NodeJS.Platform = process.platform,
+  paths: readonly string[], tips: RemoteTips, signal: AbortSignal,
+  platform: NodeJS.Platform = process.platform, origins = CODE_HOSTS,
 ): Promise<Pick<WorktreeState, "commits" | "reason">> {
   const open: Opener = Object.assign(
-    (cwd: string, extra?: NodeJS.ProcessEnv) => gitIn(cwd, signal, extra), { platform });
+    (cwd: string, extra?: NodeJS.ProcessEnv) => gitIn(cwd, signal, extra), { platform, origins });
   try {
     let commits = 0;
     for (const checkout of paths) {

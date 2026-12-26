@@ -13,6 +13,8 @@ interface Options {
   daemonPid?: number;
   processes?: (signal: AbortSignal) => Promise<ProcessTable>;
   platform?: NodeJS.Platform;
+  /** Replaces the code hosts that may be asked. */
+  origins?: readonly string[];
 }
 
 export async function checkLiveWork(input: LiveWorkInput, options: Options): Promise<LiveWorkOutput> {
@@ -29,7 +31,7 @@ export async function checkLiveWork(input: LiveWorkInput, options: Options): Pro
   await Promise.all(Array.from({ length: PARALLEL_CHECKOUTS }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const { id, paths } = next;
-      const git = await unsentCommits(paths, tips, signal, options.platform);
+      const git = await unsentCommits(paths, tips, signal, options.platform, options.origins);
       const running = await detached;
       const roots = await Promise.all(paths.map((p) => realpath(p).catch(() => p)));
       const inside = (cwd: string | null) => cwd !== null &&

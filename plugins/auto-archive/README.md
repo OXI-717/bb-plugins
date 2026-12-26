@@ -284,7 +284,13 @@ A commit is sent if a fetched remote branch contains it. Otherwise the remote is
 asked once per repository (`git ls-remote`), because a single-branch clone does
 not record its pushes. That request uses your own Git settings and credential
 helper but none that the repository itself configures; a repository that needs
-its own is reported as not checked. On macOS a remote on the network is never asked: any
+its own is reported as not checked.
+
+Only `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` are asked,
+over HTTPS on the standard port and without following redirects. A checkout names
+its remote itself, and another address could lead a background check to an
+internal service. For your own server, or a repository that was renamed, fetch
+the branch explicitly (see below). On macOS a remote on the network is never asked: any
 request can start a credential helper that opens a keychain prompt or deletes a
 refused password. There, fetched branches and local remotes have to be enough. Code hosts keep the commits of a
 pull request, so a squash-merged branch does not hold its thread.
@@ -294,7 +300,7 @@ pull request, so a squash-merged branch does not hold its thread.
 | No remote | Commits that no other local branch contains protect the thread. |
 | Detached `HEAD` | Checked like a branch. |
 | Shared project checkout, or a worktree BB did not create | Not checked: BB does not remove it. |
-| Remote over SSH; on macOS any remote on the network | Never asked, because a key agent or keychain could open a prompt. Commits that no fetched branch contains are reported as not checked. |
+| Remote over SSH, plain HTTP or on any other host; on macOS any remote on the network | Never asked. Commits that no fetched branch contains are reported as not checked. |
 | Agent on the BB server, or a thread with further environments | Every environment that the thread made or attached is checked on its own machine, including uncommitted changes in worktrees that BB would remove. |
 | Rebased or amended copy of a sent commit | Counts as unsent. |
 | Other local branches and stashes | Not checked: they stay in the repository. |

@@ -56,9 +56,9 @@ describe("unsent commits", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace("REMOTE", remote));
     return { remote, tree };
   };
-  const ask = async (tree: string, budgetMs = 20_000, platform?: NodeJS.Platform) => (await checkLiveWork(
+  const ask = async (tree: string, budgetMs = 20_000, platform?: NodeJS.Platform, origins?: string[]) => (await checkLiveWork(
     { threads: [], worktrees: [{ id: "env", paths: [tree] }], budgetMs },
-    { signal, daemonPid: 2, platform, processes: async () => ({ parents: new Map(), own: [] }) },
+    { signal, daemonPid: 2, platform, origins, processes: async () => ({ parents: new Map(), own: [] }) },
   )).worktrees.env;
   const sent = { processes: 0, commits: 0 };
 
@@ -153,27 +153,28 @@ describe("unsent commits", () => {
       });
       await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
       const { port } = server.address() as { port: number };
-      return { url: `http://127.0.0.1:${port}/example.git`, requests: () => requests };
+      const origin = `http://127.0.0.1:${port}`;
+      return { origin, port, url: `${origin}/example.git`, requests: () => requests };
     };
 
     it("is never asked on macOS, nor is a credential helper", async () => {
-      const { url, requests } = await listen(false);
+      const { origin, url, requests } = await listen(false);
       const { tree } = setup();
       const called = path.join(root, `helper${serial++}`);
       git(tree, "remote", "set-url", "origin", url);
       git(tree, "config", "credential.helper", `!touch '${called}'; true`);
-      expect(await ask(tree, 20_000, "darwin")).toEqual(sent);
+      expect(await ask(tree, 20_000, "darwin", [origin])).toEqual(sent);
       commit(tree, "one");
-      expect(await ask(tree, 20_000, "darwin")).toEqual({ processes: 0, commits: null, reason: "remote" });
+      expect(await ask(tree, 20_000, "darwin", [origin])).toEqual({ processes: 0, commits: null, reason: "remote" });
       expect(requests()).toBe(0);
       expect(existsSync(called)).toBe(false);
       // Elsewhere the same remote is asked.
-      expect(await ask(tree, 20_000, "linux")).toEqual({ processes: 0, commits: null, reason: "remote" });
+      expect(await ask(tree, 20_000, "linux", [origin])).toEqual({ processes: 0, commits: null, reason: "remote" });
       expect(requests()).toBeGreaterThan(0);
     });
 
     it("runs a credential helper of the user, but none from the checkout", async () => {
-      const { url, requests } = await listen(false);
+      const { origin, url, requests } = await listen(false);
       const { tree } = setup();
       const [local, global] = ["local", "global"].map((name) => path.join(root, `${name}${serial++}`));
       const config = path.join(root, `gitconfig${serial++}`);
@@ -183,7 +184,7 @@ describe("unsent commits", () => {
       commit(tree, "one");
       vi.stubEnv("GIT_CONFIG_GLOBAL", config);
       try {
-        expect(await ask(tree, 20_000, "linux")).toEqual({ processes: 0, commits: null, reason: "remote" });
+        expect(await ask(tree, 20_000, "linux", [origin])).toEqual({ processes: 0, commits: null, reason: "remote" });
       } finally {
         vi.unstubAllEnvs();
       }
@@ -193,7 +194,7 @@ describe("unsent commits", () => {
     });
 
     it("runs no program that the checkout configures", async () => {
-      const { url, requests } = await listen(false);
+      const { origin, url, requests } = await listen(false);
       const { remote, tree } = setup();
       const called = path.join(root, `program${serial++}`);
       const program = path.join(root, `program${serial++}.sh`);
@@ -211,11 +212,57 @@ describe("unsent commits", () => {
         "core.alternateRefsCommand": program, "core.hooksPath": hooks, "credential.helper": program,
         "remote.origin.uploadpack": program, "remote.lazy.uploadpack": program, "gpg.program": program,
       })) git(tree, "config", name, value);
-      await ask(tree, 20_000, "darwin");
+      await ask(tree, 20_000, "darwin", [origin]);
       expect(requests()).toBe(0);
       expect(existsSync(called)).toBe(false);
-      await ask(tree, 20_000, "linux");
+      await ask(tree, 20_000, "linux", [origin]);
       expect(existsSync(called)).toBe(false);
+    });
+
+    it("goes only to the listed code hosts, whatever address a checkout names", async () => {
+      // As a proxy, this server sees every request, wherever it is meant to go.
+      const reached: string[] = [];
+      const { port } = await listen(false);
+      server!.on("request", (request) => reached.push(String(request.url)));
+      server!.on("connect", (request, socket) => { reached.push(String(request.url)); socket.destroy(); });
+      const { tree } = setup();
+      commit(tree, "one");
+      const visit = async (address: string) => {
+        git(tree, "remote", "set-url", "origin", address);
+        reached.length = 0;
+        expect(await ask(tree, 20_000, "linux")).toEqual({ processes: 0, commits: null, reason: "remote" });
+        return [...new Set(reached)];
+      };
+      for (const name of ["http_proxy", "https_proxy"]) vi.stubEnv(name, `http://127.0.0.1:${port}`);
+      for (const name of ["no_proxy", "NO_PROXY"]) vi.stubEnv(name, "");
+      try {
+        for (const address of [
+          `http://127.0.0.1:${port}/a.git`, `https://127.0.0.1:${port}/a.git`, `http://localhost:${port}/a.git`,
+          "https://github.com.example.org/a.git", `https://github.com@127.0.0.1:${port}/a.git`,
+          "https://github.com:8443/a.git", "http://github.com/a.git", "https://github.com./a.git",
+        ]) expect(await visit(address), address).toEqual([]);
+        expect(await visit("https://github.com/a.git")).toEqual(["github.com:443"]);
+        // Git and URL parsers read this one differently; it must not reach 127.0.0.1.
+        expect(await visit("https://github.com\\@127.0.0.1/a.git")).toEqual(["github.com:443"]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("does not follow a redirect", async () => {
+      const inner = await listen(false);
+      const outer = createServer((_request, response) => response.writeHead(302, { Location: `${inner.url}/info/refs?service=git-upload-pack` }).end());
+      await new Promise<void>((resolve) => outer.listen(0, "127.0.0.1", resolve));
+      try {
+        const origin = `http://127.0.0.1:${(outer.address() as { port: number }).port}`;
+        const { tree } = setup();
+        git(tree, "remote", "set-url", "origin", `${origin}/example.git`);
+        commit(tree, "one");
+        expect(await ask(tree, 20_000, "linux", [origin])).toEqual({ processes: 0, commits: null, reason: "remote" });
+        expect(inner.requests()).toBe(0);
+      } finally {
+        outer.close();
+      }
     });
 
     it("still counts a local remote on macOS", async () => {
@@ -229,11 +276,11 @@ describe("unsent commits", () => {
     });
 
     it.runIf(process.platform === "linux")("leaves no git process behind when it does not answer", async () => {
-      const { url, requests } = await listen(true);
+      const { origin, url, requests } = await listen(true);
       const { tree } = setup();
       git(tree, "remote", "set-url", "origin", url);
       commit(tree, "one");
-      expect(await ask(tree, 3000, "linux")).toEqual({ processes: 0, commits: null, reason: "timeout" });
+      expect(await ask(tree, 3000, "linux", [origin])).toEqual({ processes: 0, commits: null, reason: "timeout" });
       expect(requests()).toBeGreaterThan(0);
       const inside = (await readLinuxProcesses(signal)).own.filter((p) => p.cwd === tree);
       expect(inside.map((p) => p.command[0])).toEqual([]);
