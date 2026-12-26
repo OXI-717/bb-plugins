@@ -117,7 +117,7 @@ const SHAPES = {
   codex: { category: 'connection-failed', providerCode: 'httpConnectionFailed', httpStatusCode: 403 },
   acp: null,
 } as const;
-type Row = { id: string; sendAt?: number; payload: { kind: string; retryOfTurnRequestId?: string; reason?: string } };
+type Row = { id: string; sendAt?: number; createdAt?: number; waitingOn?: { kind: string; pluginId?: string; reason?: string }; payload: { kind: string; retryOfTurnRequestId?: string; reason?: string } };
 
 /** BB's queue as far as retries need it: one row per retry chain, a second one is refused. */
 async function chat(options: { need?: QuotaNeed | null; at?: number | null; random?: number; providerId?: string } = {}) {
@@ -160,6 +160,12 @@ async function chat(options: { need?: QuotaNeed | null; at?: number | null; rand
     state, retry,
     fail: (shape: keyof typeof SHAPES = 'claude', overrides: Record<string, unknown> = {}) => harness.behavior.emitThreadEvent('turn.failed',
       makeTurnFailedEvent({ threadId: 'thread-one', requestId: state.request, attemptNumber: 1, errorInfo: SHAPES[shape], ...overrides })),
+    /** What the hook answers to a new message (no row yet) or to one that BB looks at again. */
+    message: (from: { initiator?: string; originPluginId?: string | null; createdAt?: number }) => harness.registrations.hooks['message.dispatch']!(
+      makeMessageDispatchHookContext({ thread: { id: 'thread-one', status: state.status }, requestedExecution: { providerId: state.providerId },
+        originPluginId: from.originPluginId ?? null, initiator: from.initiator,
+        queuedMessages: from.createdAt === undefined ? [] : [{ id: 'held', threadId: 'thread-one', createdAt: from.createdAt, payload: { kind: 'inline' } }] } as never)),
+    rechecks: () => harness.inspection.recheckCount,
     dispatch: (row = state.rows[0]!, providerId = state.providerId) => harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({
       thread: { id: 'thread-one' }, requestedExecution: { providerId }, queuedMessages: [{ ...row, threadId: 'thread-one' }] } as never)),
     event: (name: 'thread.active' | 'thread.idle', status: string) => {
@@ -275,11 +281,131 @@ it('leaves other retries alone: of provider-retry without a refusal and of a per
   expect(await manual.dispatch({ ...theirs('Retry'), id: 'manual' })).toEqual({ action: 'proceed' });
 });
 
-it('does not touch a chat with queued messages of a person', async () => {
+const waiting = (id: string): Row => ({ id, waitingOn: { kind: 'thread-busy' }, payload: { kind: 'inline' } });
+
+it('continues the failed turn first and leaves the waiting queue in its order', async () => {
   const f = await chat();
-  f.state.rows.push({ id: 'message', payload: { kind: 'inline' } });
+  f.state.rows.push(waiting('first'), waiting('second'));
   await f.fail();
+  expect(f.retry).toHaveBeenCalledTimes(1);
+  expect(f.state.rows.map(row => row.id)).toEqual(['first', 'second', 'row-request-one']);
+  f.state.now = NOW + HOUR;
+  expect(await f.dispatch(f.state.rows[2])).toEqual({ action: 'proceed' });
+  // BB takes the retry out of the queue and starts it.
+  f.state.rows.pop();
+  await f.event('thread.active', 'active');
+  expect(f.state.rows.map(row => row.id)).toEqual(['first', 'second']);
+});
+
+it('keeps out of a queue where a person already retries, but not where BB only shows an overtaken retry', async () => {
+  const manual = await chat();
+  manual.state.rows.push(waiting('first'), { ...theirs('Retry'), id: 'manual' });
+  await manual.fail();
+  expect(manual.retry).not.toHaveBeenCalled();
+  const overtaken = await chat();
+  overtaken.state.rows.push({ ...theirs(), payload: { ...theirs().payload, retryOfTurnRequestId: 'older' }, waitingOn: { kind: 'superseded' } });
+  await overtaken.fail();
+  expect(overtaken.retry).toHaveBeenCalledTimes(1);
+});
+
+const MACHINES = [{ initiator: 'agent' }, { initiator: 'system' }, { initiator: 'user', originPluginId: 'automations' }];
+it.each(MACHINES)('holds what a machine sends behind the retry, so that it is not refused in its turn (%o)', async from => {
+  const f = await chat({ random: 1 });
+  await f.fail();
+  const held = await f.message(from) as { sendAt: number };
+  expect(held).toMatchObject({ action: 'wait', reason: quotaReason(NOW + HOUR) });
+  expect(held.sendAt).toBeGreaterThan(f.state.rows[0]!.sendAt!);
+  // The quota is back, but the failed turn has not started yet.
+  f.state.now = held.sendAt;
+  expect(await f.message({ ...from, createdAt: NOW })).toMatchObject({ action: 'wait' });
+  f.state.rows = [];
+  await f.event('thread.active', 'active');
+  expect(await f.message({ ...from, createdAt: NOW })).toEqual({ action: 'proceed' });
+});
+
+it.each([{ initiator: 'user' }, { initiator: 'user', originPluginId: 'scheduled-send' }, {}])('never holds a message of a person (%o)', async from => {
+  const f = await chat();
+  await f.fail();
+  expect(await f.message(from)).toEqual({ action: 'proceed' });
+});
+
+it('keeps the order of held messages, also when the quota comes later than expected', async () => {
+  const f = await chat();
+  await f.fail();
+  const times = async () => {
+    const list: number[] = [];
+    for (const createdAt of [NOW, NOW + 1_000, NOW + HOUR / 2]) list.push((await f.message({ initiator: 'agent', createdAt }) as { sendAt: number }).sendAt);
+    return list;
+  };
+  const before = await times();
+  expect([...before].sort((left, right) => left - right)).toEqual(before);
+  expect(new Set(before).size).toBe(3);
+  f.state.at = NOW + 2 * HOUR;
+  const after = await times();
+  expect([...after].sort((left, right) => left - right)).toEqual(after);
+  expect(after[0]).toBeGreaterThan(NOW + 2 * HOUR);
+});
+
+it('lets the messages go when the quota is back and nobody retries the failed turn', async () => {
+  const f = await chat();
+  await f.fail('claude', { originPluginId: 'automations' });
   expect(f.retry).not.toHaveBeenCalled();
+  expect(await f.message({ initiator: 'agent' })).toMatchObject({ action: 'wait' });
+  f.state.now = NOW + HOUR;
+  expect(await f.message({ initiator: 'agent', createdAt: NOW })).toEqual({ action: 'proceed' });
+});
+
+it('holds nothing without a known time, after six hours or without a refusal for quota', async () => {
+  const unknown = await chat({ at: null });
+  await unknown.fail();
+  expect(await unknown.message({ initiator: 'agent' })).toEqual({ action: 'proceed' });
+  const other = await chat({ need: null });
+  await other.fail();
+  expect(await other.message({ initiator: 'agent' })).toEqual({ action: 'proceed' });
+  const late = await chat();
+  await late.fail();
+  late.state.now = NOW + 6 * HOUR + 1;
+  expect(await late.message({ initiator: 'agent', createdAt: NOW })).toEqual({ action: 'proceed' });
+});
+
+it('moves the retry to a refused message of a person and keeps holding the rest', async () => {
+  const f = await chat();
+  await f.fail();
+  f.state.rows.unshift({ id: 'held', waitingOn: { kind: 'plugin', pluginId: 'account-pool-balanced', reason: quotaReason(NOW + HOUR) }, payload: { kind: 'inline' } });
+  expect(await f.message({ initiator: 'user' })).toEqual({ action: 'proceed' });
+  f.state.request = 'request-two';
+  await f.event('thread.active', 'active');
+  f.state.status = 'error';
+  await f.fail();
+  expect(f.retry).toHaveBeenLastCalledWith(expect.objectContaining({ turnRequestId: 'request-two' }));
+  expect(f.state.rows.map(row => row.id)).toEqual(['held', 'row-request-two']);
+  expect(await f.message({ initiator: 'agent', createdAt: NOW })).toMatchObject({ action: 'wait' });
+});
+
+it('waits for the decision about a turn that failed a moment ago', async () => {
+  const f = await chat();
+  const failed = f.fail();
+  expect(await f.message({ initiator: 'system' })).toMatchObject({ action: 'wait', sendAt: NOW + 5_000 });
+  await failed;
+});
+
+it('wakes held messages as soon as the chat works again, and only then', async () => {
+  const f = await chat();
+  await f.fail();
+  f.state.rows = [waiting('first')];
+  await f.event('thread.idle', 'idle');
+  expect(f.rechecks()).toBe(0);
+  f.state.rows.push({ id: 'held', waitingOn: { kind: 'plugin', pluginId: 'account-pool-balanced', reason: quotaReason(NOW + HOUR) }, payload: { kind: 'inline' } });
+  await f.event('thread.idle', 'idle');
+  expect(f.rechecks()).toBe(1);
+});
+
+it('keeps a retry that BB shows as overtaken: its message was never delivered', async () => {
+  const f = await chat();
+  await f.fail();
+  f.state.rows[0]!.waitingOn = { kind: 'superseded' };
+  await f.event('thread.active', 'active');
+  expect(f.state.rows).toHaveLength(1);
 });
 
 it.each([['thread.active', 'active'], ['thread.idle', 'idle']] as const)('is removed on %s: new work or a stop', async (name, status) => {
@@ -307,6 +433,7 @@ it('keeps the retry and its check over a restart', async () => {
   expect(f.retry).toHaveBeenCalledTimes(1);
   f.state.need = null;
   expect(await f.dispatch()).toMatchObject({ action: 'wait', reason: quotaReason(NOW + HOUR) });
+  expect(await f.message({ initiator: 'agent', createdAt: NOW })).toMatchObject({ action: 'wait', reason: quotaReason(NOW + HOUR) });
   f.state.now = NOW + HOUR;
   expect(await f.dispatch()).toEqual({ action: 'proceed' });
 });

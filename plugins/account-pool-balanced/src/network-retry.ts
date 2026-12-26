@@ -1,10 +1,11 @@
 import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import { isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
-  quotaWakeAt, refusedForQuota, repeatsItself, type QuotaWake } from './quota-wake.js';
+import { heldUntil, isHeldForQuota, isLiveRetry, isOvertaken, isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
+  quotaWakeAt, refusedForQuota, repeatsItself, sentByMachine, type QuotaWake } from './quota-wake.js';
 
 const KEY='network-retry-claims-v1';
 const claimsSchema=z.array(z.object({threadId:z.string().min(1).max(160),requestId:z.string().min(1).max(160),providerId:z.string().min(1).max(160).optional(),queuedMessageId:z.string().min(1).max(160).optional(),originalRequestId:z.string().min(1).max(160).optional(),attempt:z.number().int().min(1).max(3).optional(),quota:quotaClaimSchema.optional()})).max(256);
+type DispatchContext=Parameters<Parameters<BbPluginApi['experimental_hooks']['on']>[1]>[0];
 const DELAYS=[30_000,120_000,300_000] as const;
 export function retryableNetworkFailure(failure:PluginTurnFailedEvent):boolean {
   if(!Number.isInteger(failure.attemptNumber)||failure.attemptNumber<1||failure.attemptNumber>3)return false;
@@ -69,7 +70,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       if(disposed)return;
       const entry=queue.find(row=>row.id===claim.queuedMessageId||(claim.originalRequestId&&row.payload.kind==='retry'&&row.payload.retryOfTurnRequestId===claim.originalRequestId&&
         (claim.quota?isQuotaReason(row.payload.reason):row.payload.reason===`Temporary connection failure. Retry ${claim.attempt}/3.`)));
-      if(entry?.payload.kind==='retry')await bb.sdk.threads.queuedMessages.delete({threadId,queuedMessageId:entry.id});
+      if(entry?.payload.kind==='retry'&&!(claim.quota&&isOvertaken(entry)))await bb.sdk.threads.queuedMessages.delete({threadId,queuedMessageId:entry.id});
       if(entry?.payload.kind==='retry'||(!entry&&(claim.queuedMessageId||claim.quota?.foreign||claim.quota?.planned===false))){
         // A confirmed queued row is gone/cancelled. An uncertain scheduling
         // call without a returned row ID must retain ownership of any late row.
@@ -81,6 +82,31 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
         claimTail=settle.then(()=>undefined,()=>undefined);await settle;
       }
     }
+  }
+  /** Null when it does not settle in time. */
+  async function inTime<T>(work:Promise<T>):Promise<T|null>{
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{return await Promise.race([work,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1_500);})]);}
+    catch{return null;}finally{clearTimeout(timer);}
+  }
+  // In a failed chat BB leaves the waiting queue alone, but starts at once what agents, child threads and
+  // automations send. Without quota every such turn is refused, and it pushes the retry of the failed turn out.
+  // They wait in the queue instead, behind that retry.
+  async function holdForQuota(context:DispatchContext,createdAt:number):Promise<{action:'wait';reason:string;sendAt:number}|null>{
+    const threadId=context.thread.id,providerId=context.requestedExecution.providerId;
+    if(!quota||disposed||context.thread.status!=='error'||!sentByMachine(context))return null;
+    if(flights.has(threadId)&&quota.refusal(threadId,providerId))return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+5_000};
+    const claim=claims?.find(value=>value.threadId===threadId&&value.providerId===providerId&&value.quota?.planned)?.quota;
+    if(!claim||now()>claim.until)return null;
+    const found=await inTime(quota.availableAt(claim.need,claim.until).then(at=>({at})));
+    if(!found)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
+    if(found.at!==null&&found.at<=now()){
+      const queue=await inTime(bb.sdk.threads.queue.list({threadId}));
+      if(!queue)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
+      if(!queue.some(isLiveRetry))return null;
+    }
+    const at=found.at??now()+QUOTA_RECHECK_MS;
+    return {action:'wait',reason:quotaReason(at),sendAt:heldUntil(at,claim,createdAt)};
   }
   // Native retries are checked again at queue drain: an RPC can lose its reply
   // before a late row appears, after event/startup cancellation already ran.
@@ -101,7 +127,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
      const withGroup=context as typeof context&{queuedMessages?:readonly NonNullable<(typeof context)['queuedMessage']>[]};
      const queued:readonly NonNullable<(typeof context)['queuedMessage']>[]=(withGroup.queuedMessages??[]).
        length?withGroup.queuedMessages!:(context.queuedMessage?[context.queuedMessage]:[]);
-    if(!queued.some(entry=>entry.payload.kind==='retry'))return {action:'proceed'};
+    if(!queued.some(entry=>entry.payload.kind==='retry'))return await holdForQuota(context,queued[0]?.createdAt??now())??{action:'proceed'};
     if(queued.length!==1)return {action:'reject',message:'Automatic retry cancelled because its dispatch group includes other queued work.'};
     const entry=queued[0]!;
     if(entry.payload.kind!=='retry')return {action:'reject',message:'Automatic retry cancelled because its queued work could not be verified.'};
@@ -156,6 +182,12 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   // A still-queued owned row when something else starts (or stops) is stale.
   for(const name of ['thread.active','thread.idle','thread.failed'] as const)bb.events.on(name,async({thread})=>{
     try{await cancelIfSuperseded(thread.id,thread.status);}catch{if(!disposed)bb.log.warn('Pooler queued retry cancellation could not be confirmed.');}
+  });
+  // The failed turn has gone on, or a person got an answer: what was held need not wait for its time.
+  bb.events.on('thread.idle',async({thread})=>{
+    if(disposed||!quota||!thread.queuedMessageCount)return;
+    try{if((await bb.sdk.threads.queue.list({threadId:thread.id})).some(isHeldForQuota))await bb.experimental_hooks.recheck('message.dispatch');}
+    catch{/* Every held message has a time of its own. */}
   });
   bb.background.service('network-retry-recovery',{
     async start(signal){
@@ -219,8 +251,10 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       if(!refused&&!retryableNetworkFailure(classified)){outcome='not-retryable';return;}
       observe('queue');
       const queue=await bb.sdk.threads.queue.list({threadId:thread.id});
-      const theirs=refused!==null&&queue.length===1&&queue[0]!.payload.kind==='retry'&&isProviderRetryReason(queue[0]!.payload.reason);
-      if(queue.length&&!theirs){outcome='queue-occupied';return;}
+      // Ordinary messages stay where they are: BB sends them in their order once the failed turn has gone on.
+      const retries=queue.filter(isLiveRetry);
+      const theirs=refused!==null&&retries.some(row=>row.payload.kind==='retry'&&isProviderRetryReason(row.payload.reason));
+      if(refused?retries.length&&!theirs:queue.length){outcome='queue-occupied';return;}
       observe('request');
       const requests=await bb.sdk.threads.events.list({threadId:thread.id,order:'desc',limit:'1',types:['client/turn/requested']});
       const currentRequest=requests.find(row=>row.type==='client/turn/requested');

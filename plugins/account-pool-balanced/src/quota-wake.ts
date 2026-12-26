@@ -43,6 +43,28 @@ export function quotaWakeAt(availableAt: number, random: () => number): number {
   return availableAt + SETTLE_MS + Math.floor(Math.max(0, Math.min(1, random())) * SPREAD_MS);
 }
 
+/** Held messages come after the retry of their chat, which starts within SETTLE_MS + SPREAD_MS. */
+const HOLD_AFTER_MS = 180_000;
+/** When a held message is looked at again. BB takes due rows by time, so their order comes from their age. */
+export function heldUntil(availableAt: number, claim: { until: number }, createdAt: number): number {
+  const since = claim.until - QUOTA_WAIT_LIMIT_MS;
+  return availableAt + HOLD_AFTER_MS + since % SPREAD_MS + Math.floor(Math.max(0, createdAt - since) / 100);
+}
+
+/** What agents, child threads, automations and workflows send. A message of a person is never held.
+ * Hosts before 0.52 do not name the initiator, so there only the two plugins are known. */
+export function sentByMachine(context: { originPluginId: string | null }): boolean {
+  const initiator = (context as { initiator?: string }).initiator;
+  return initiator === 'agent' || initiator === 'system' || REPEATS_ITSELF.has(context.originPluginId ?? '');
+}
+
+type QueueEntry = Awaited<ReturnType<BbPluginApi['sdk']['threads']['queue']['list']>>[number];
+/** BB keeps a retry that newer work has overtaken, or that it gave up, in the queue, but never sends it. */
+export const isOvertaken = (row: QueueEntry) => (row.waitingOn as { kind: string } | null)?.kind === 'superseded';
+export const isLiveRetry = (row: QueueEntry) =>
+  row.payload.kind === 'retry' && !isOvertaken(row) && (row as { state?: string }).state !== 'failed_exhausted';
+export const isHeldForQuota = (row: QueueEntry) => row.waitingOn?.kind === 'plugin' && row.waitingOn.reason.includes(PREFIX);
+
 const PREFIX = 'Квота пула / Pool quota: ';
 export function quotaReason(at: number): string {
   const time = `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -53,11 +75,12 @@ export const isQuotaReason = (reason: string) => reason.startsWith(PREFIX);
 export const isProviderRetryReason = (reason: string) =>
   reason === 'Provider unavailable' || reason === 'Provider overloaded' || reason === 'Rate limited';
 
+const REPEATS_ITSELF = new Set(['automations', 'workflows']);
 /** Automations and workflows repeat their failed work themselves. Hosts before 0.52 do not name the sender of a turn. */
 export function repeatsItself(failure: PluginTurnFailedEvent, thread: { originPluginId?: string | null }, need: QuotaNeed): boolean {
   const sender = (failure as { originPluginId?: string | null }).originPluginId;
   const origin = sender === undefined ? thread.originPluginId : sender;
-  return need.purpose === 'autopilot' || origin === 'automations' || origin === 'workflows';
+  return need.purpose === 'autopilot' || REPEATS_ITSELF.has(origin ?? '');
 }
 
 const REFUSED = /\bPOOL_(?:QUOTA_THRESHOLD|QUOTA_EXHAUSTED|ACCOUNT_HELD|ACCOUNT_POLICY|MODEL_PINNED_UNAVAILABLE)\b/;

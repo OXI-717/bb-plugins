@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.176
+
+**A chat refused for quota goes on by itself when the quota is back.** Before, such a chat stood until somebody repeated its turn by hand. BB took the refusal in a Claude chat for a sign-in error and did nothing; in a Codex chat it took it for a lost connection and used up its retries within minutes. Now Pooler queues one retry for the moment when its rules admit an account of that chat again: the reset of a window, the next step of the weekly schedule or the end of a pause.
+
+- The queue of the chat shows the reason and the time in Russian and English. Chats that wait for the same reset start up to two minutes apart.
+- Pooler checks the quota once more before the turn is sent, and moves the retry if there is none yet. It retries a turn four times at most and does not wake a chat after six hours. When it does not know the time, it does not retry.
+- A new message of yours, a stop or another provider cancels the retry. It survives a restart of BB and of Pooler.
+
+**Messages for such a chat are kept, not used up on the same refusal.** BB starts a message of an agent, a report about a child thread or a run of an automation at once, also in a failed chat. Each of them was refused in its turn. Now they wait in the queue behind the failed turn and then go in their order. Your own message is never held: it is sent at once.
+
+- This needs BB 0.52 or later. An older BB does not say who sends a message, so there only automations and workflows wait.
+- Automations, workflows and autopilot still repeat their own work, so Pooler does not retry it for them.
+- Antigravity chats are not covered: their refusals come from their own launcher.
+- Chats that already stand when this version is installed have to be repeated once by hand. See [errors and responses](../../docs/pool-errors.md).
+
+Thresholds, roles, limits and the choice of accounts have not changed.
+
 ## 0.4.175
 
 **The Pooler page keeps a journal of account changes.** The new block shows what was changed by hand, when, from where, and what the value was before: a switched on or off account, its role, limits, projects and proxy, the sign-ins, the routing and the common settings. Refused actions stand there too, with the reason. You can filter it by provider and account.
