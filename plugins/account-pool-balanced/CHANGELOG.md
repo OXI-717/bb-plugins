@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.173
+
+**A Kimi account whose monthly limit is used up leaves routing.** Before, Pooler did not recognise this refusal: Kimi names the monthly limit only in the text of the answer. The client got the refusal although another Kimi account had room. Now the request goes on to the next account, and the used up one waits.
+
+- Kimi does not say when the month ends. So at most one ordinary request per hour checks the account, and a success brings it back. The mark survives a restart of Pooler and the regular reading of the 5-hour and weekly quota.
+- The account shows the monthly limit as used up, with an unknown reset. When no other account is left, the refusal names the monthly limit too.
+
+Also changed:
+
+- **A request no longer waits for the last use of its key to be saved.** This happened once a minute for each key, and on a busy server it could take longer than the request was allowed to. The time is now saved behind the answer, once for all keys of a file. A removed or replaced key does not come back through it, and stopping the plugin waits for the last write.
+- When VPN Guard refuses an Antigravity launch, the answer names the reason in `x-bb-native-guard-reason`, for example `probe_failed` for a VPN that dropped or `manual_block`. An account that was switched off has no such header, so a launcher can tell the two apart. See [Antigravity accounts](docs/native-agy.md).
+
 ## 0.4.172
 
 **Providers now get every header of a request, also the ones that Pooler does not know.** Before, each provider had a list of allowed names, and the relay to an external Codex pool had an even shorter one. It lost six headers that Codex sends, among them the one that says how to read the body. Now one short list for all providers says what stops: the connection, keys and cookies, names of accounts, addresses and marks of proxies, and `x-bb-*`. See [provider headers](docs/provider-headers.md).
