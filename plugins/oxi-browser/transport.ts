@@ -10,7 +10,7 @@ import { script } from './run-templates.ts';
 type Mode = 'tools'|'run';
 type State = {session:string; profile:string; projectId:string; protocol:string; version?:string; mode?:Mode; profileId?:string};
 type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>};
-type Kept = Owned & {profile:string;projectId:string};
+type Kept = Owned & {profile:string;projectId:string;taskId?:string|null};
 const sessionRenewed='Browser session expired and was renewed. Tabs opened earlier are no longer yours: reclaim only your groupId before you act on them.';
 // Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
 const listsTabs=(tool:string,args:Record<string,unknown>)=>tool==='tabs' && (args.action ?? 'list')==='list' && args.groupId==null;
@@ -115,8 +115,9 @@ export class BrowserTransport {
   private async runTool(input:Input,args:Record<string,unknown>,key:string,dataDir:string,state:State,save:()=>Promise<void>,signal:AbortSignal):Promise<Reply> {
     const dir=join(dataDir,'tasks'), file=join(dir,key+'.json');
     const stored=await readJson<Kept>(file);
-    const kept:Kept=stored && stored.profile===state.profile && stored.projectId===state.projectId
-      ? stored : {profile:state.profile,projectId:state.projectId,taskId:null};
+    const kept:Kept={profile:state.profile,projectId:state.projectId,taskIds:[]};
+    // Versions before 0.1.8 kept a single task.
+    if(stored && stored.profile===kept.profile && stored.projectId===kept.projectId)kept.taskIds=stored.taskIds ?? (stored.taskId ? [stored.taskId] : []);
     try {
       const answer=input.tool==='act' ? dialogAnswer(args) : null;
       if(answer) {this.dialogs.set(key,answer);return dialogArmed(answer);}
@@ -133,8 +134,9 @@ export class BrowserTransport {
           throw new Error(`The browser call ended without an answer (${mayRepeat(message,current) ? withheld : quote(message)}). ${maybeDone}`);
         }
         const done=outcome(input.tool,current,result);
-        if(done.taskId && done.taskId!==kept.taskId) {
-          kept.taskId=done.taskId;
+        const taskIds=done.taskIds ?? [...new Set([...kept.taskIds,...(done.created ? [done.created] : [])])];
+        if(taskIds.join()!==kept.taskIds.join()) {
+          kept.taskIds=taskIds;
           await mkdir(dir,{recursive:true,mode:0o700}); await writePrivate(file,kept);
         }
         if(input.tool==='pdf' && !done.reply.isError)return await this.savePdf(done.reply.structuredContent as Printed,context,join(dataDir,'pdf'),state,signal);

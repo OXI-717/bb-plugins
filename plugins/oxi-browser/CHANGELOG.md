@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8
+
+- `pursue`, `read` as markdown and tab groups work again for tabs opened after a pause. After about five minutes without calls, BrowserOS starts a new work session and refuses these functions for all earlier tabs. The plugin kept opening new tabs in the earlier set, so they were refused too. It now starts a new set when needed and keeps the earlier tabs as the thread's own.
+- For a tab opened before the pause, the reply says why BrowserOS refuses and what to do instead. `read` returns plain text for such a tab instead of failing. Snapshots, actions and navigation work as before.
+- A second `pursue` with a new goal starts, even if BrowserOS handed the previous goal back.
+- `act` with `diff: summary` explains the case when BrowserOS lists no separate changes because they take up more than half of the page.
+
 ## 0.1.7
 
 - `history` and `pdf` work again with BrowserOS servers that offer only the script tool. `history` lists visits of the assigned profile. `pdf` saves a tab of the thread as a private file on the browser host and returns its path. The limit is 16 MiB, and files are removed after seven days.
