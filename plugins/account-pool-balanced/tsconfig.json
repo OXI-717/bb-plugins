@@ -32,6 +32,7 @@
     "account-journal.tsx",
     "account-journal.test.tsx",
     "language-switch.tsx",
-    "language.test.tsx"
+    "language.test.tsx",
+    "page-language.test.tsx"
   ]
 }

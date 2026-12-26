@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { ACCOUNT_POOL_CONFIG_CHANGED, ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
+import { UI_LANGUAGE_KEY } from "./ui-language";
 import { version } from "./package.json";
 import { egressStateSchema } from "./src/account-egress.js";
 import { NativeQuota } from "./src/native-quota.js";
@@ -35,7 +36,7 @@ function measureAccountRows() {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       const handle = this.querySelector(
-        'button[aria-roledescription="sortable"]',
+        'button[aria-roledescription]',
       );
       const rows = Array.from(this.parentElement?.children ?? []);
       return new DOMRect(0, handle ? rows.indexOf(this) * 60 : 0, 600, 60);
@@ -143,7 +144,7 @@ describe("the Codex cache in the account card", () => {
     ({ responses, withUsage, cachedShare, averageInputTokens });
   const open = async (codexDay?: AccountSummary["codexDay"]) => {
     const ui = render([account({ provider: "codex", ...(codexDay ? { codexDay } : {}) })]);
-    fireEvent.click(await ui.findByRole("button", { name: "Открыть person@example.com" }));
+    fireEvent.click(await ui.findByRole("button", { name: /^(Открыть|Open) person@example\.com$/ }));
     await ui.findByRole("region", { name: "person@example.com" });
     return ui;
   };
@@ -151,7 +152,7 @@ describe("the Codex cache in the account card", () => {
     [...row.children].map(cell => cell.textContent!.replace(/\s/g, " ")));
   const day = { total: figures(40, 30, 0.964, 120_400), bb: figures(20, 20, 0.97, 100_000), moreKeys: 2,
     keys: [{ name: "team", ...figures(15, 10, 0, 161_200) }, { name: "silent", ...figures(5, 0, null, null) }] };
-  afterEach(() => { document.documentElement.removeAttribute("lang"); });
+  afterEach(() => localStorage.clear());
 
   it("shows the account, BB and each key, and tells zero from not measured", async () => {
     const section = (await open(day)).getByRole("region", { name: "Кэш Codex за 24 часа" });
@@ -165,7 +166,7 @@ describe("the Codex cache in the account card", () => {
   });
 
   it("says the same in English", async () => {
-    document.documentElement.lang = "en";
+    localStorage.setItem(UI_LANGUAGE_KEY, "en");
     const section = (await open({ ...day, moreKeys: 0 })).getByRole("region", { name: "Codex cache over 24 hours" });
     expect(rows(section)).toEqual([
       ["Whole account", "96.4% from cache · 120,400 input tokens on average · answers measured: 30 of 40"],
@@ -188,11 +189,11 @@ describe("team keys behind a reached pool threshold", () => {
     // The server omits the field, and a reply with an undefined one is refused.
     if (!row.teamKeys) delete row.teamKeys;
     const ui = render([row]);
-    fireEvent.click(await ui.findByRole("button", { name: "Открыть person@example.com" }));
+    fireEvent.click(await ui.findByRole("button", { name: /^(Открыть|Open) person@example\.com$/ }));
     await ui.findByRole("region", { name: "person@example.com" });
     return ui;
   };
-  afterEach(() => { document.documentElement.removeAttribute("lang"); });
+  afterEach(() => localStorage.clear());
 
   it("says that they keep working, which stop earlier and which are limited", async () => {
     const note = (await open({})).getByRole("note", { name: "Сработал внутренний порог Pooler" });
@@ -202,7 +203,7 @@ describe("team keys behind a reached pool threshold", () => {
   });
 
   it("says the same in English", async () => {
-    document.documentElement.lang = "en";
+    localStorage.setItem(UI_LANGUAGE_KEY, "en");
     const note = (await open({ teamKeys: { unaffected: 1, withReserve: 0, limited: 0 } })).getByRole("note", { name: "Pooler's internal threshold is reached" });
     expect(note.textContent).toContain("Team keys (1) keep working while the provider accepts requests.");
     expect(note.textContent).not.toMatch(/remaining limit|operator/);

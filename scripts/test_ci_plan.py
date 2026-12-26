@@ -27,6 +27,7 @@ class PlanTests(unittest.TestCase):
                      'preview/theme.css', 'ui/components/ui/motion.ts', 'reset-credit-status.ts',
                      'src/account-policy.ts', 'src/balancer.ts', 'src/codex-budget.ts',
                      'src/model-rules.ts', 'src/project-policy.ts', 'src/quota.ts',
+                     'copy.ts', 'use-copy.ts', 'server-text.ts', 'ui-language.ts',
                      'src/weekly-budget.ts', 'src/native-quota-wire.ts',
                      'src/contracts.ts', 'src/rpc.ts', 'src/realtime.ts',
                      'src/codex-reset-wire.ts', 'src/subscription-wire.ts',

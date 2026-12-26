@@ -49,7 +49,10 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
+  type DragCancelEvent,
   type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
   type Modifier,
 } from "@dnd-kit/core";
 import {
@@ -90,6 +93,11 @@ import {
 import { Icon } from "./ui/components/ui/icon";
 import { Input } from "./ui/components/ui/input";
 import { cn } from "./ui/lib/utils";
+import { copy, type Copy } from "./copy";
+import { LanguageSwitch } from "./language-switch";
+import { serverText } from "./server-text";
+import { readUiLanguage } from "./ui-language";
+import { useCopy } from "./use-copy";
 import { Switch } from "./ui/components/ui/switch";
 import type {
   AccountSummary,
@@ -112,7 +120,7 @@ import {
   modelFamilySchema,
   statusSchema,
 } from "./src/contracts.js";
-import { NATIVE_KEPT_REASON, NativeLeaseRelease, NativeStuckPlaces } from "./native-lease-release";
+import { NativeLeaseRelease, NativeStuckPlaces } from "./native-lease-release";
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
@@ -133,92 +141,41 @@ type DialogState =
   | { kind: "api-key"; provider: PoolProvider }
   | null;
 
-const THREAD_ACCOUNT_STATE={ready:'готов',exhausted:'лимит исчерпан',held:'придержан провайдером',disabled:'выключен',error:'ошибка'} as const;
+/** Texts for plain functions. The language can change while the page is open, so they are taken when shown. */
+const texts = (): Copy => copy[readUiLanguage()];
+/** A message kept for later: its words follow a change of the language too. */
+type Said = { text: () => string };
+const said = (text: () => string): Said => ({ text });
+const failure = (cause: unknown): Said => said(() => errorText(cause));
+
 type ConfigField = Exclude<
   keyof AccountPoolConfig,
   "weeklyRules" | "pinnedFailover" | "codexHostCatalogs" | "codexScopedReplayProjectId" | "codexScopedReplayWindowMs" | "claudeRequestStartIntervalMs" | "nativeQuotaRefreshSeconds" | "busyOverflow" | "routingStrategy" | "reserveDrainHours" | "restDays" | "vpnOnlyProviders" | "vpnStatusFile" | "browserHostId" | "vpnGuardEnabled" | "vpnPolicyVersion"
 >;
 
-const PROVIDERS: Array<{
-  id: PoolProvider;
-  title: string;
-  description: string;
-}> = [
-  {
-    id: "claude",
-    title: "Claude",
-    description: "Треды Claude Code на всех машинах идут через эти аккаунты.",
-  },
-  {
-    id: "codex",
-    title: "Codex",
-    description: "Треды Codex идут через эти аккаунты ChatGPT.",
-  },
-  {
-    id: "kimi",
-    title: "Kimi For Coding",
-    description:
-      "Треды opencode с подпиской Kimi идут через эти ключи: на машине остаётся только токен хаба.",
-  },
-  {
-    id: "zai",
-    title: "Z.ai Coding Plan",
-    description:
-      "Треды opencode с подпиской z.ai идут через эти ключи: на машине остаётся только токен хаба.",
-  },
-  {
-    id: "agy",
-    title: "Antigravity",
-    description: "Треды Antigravity на всех машинах идут через эти аккаунты.",
-  },
-  {
-    id: "neuraldeep",
-    title: "NeuralDeep",
-    description: "Ключ хранится на сервере пула; машины получают только токен пула.",
-  },
-  {
-    id: "opencode-go",
-    title: "OpenCode Go",
-    description:
-      "Треды opencode с подпиской Go идут через эти ключи: на машине остаётся только токен хаба.",
-  },
-  {
-    id: "cursor",
-    title: "Cursor",
-    description:
-      "Треды Cursor идут через этот ключ: машина получает токен хаба вместо ключа подписки.",
-  },
-  {
-    id: "devin",
-    title: "Devin",
-    description: "Devin CLI использует PAT аккаунтов через пул; на клиенте остаётся только токен хаба.",
-  },
-  {
-    id: "grok",
-    title: "Grok",
-    description: "Подписки Grok Code хранятся на сервере пула; ACP-сессии получают только ограниченный токен пула.",
-  },
+const PROVIDERS: Array<{ id: PoolProvider; title: string }> = [
+  { id: "claude", title: "Claude" },
+  { id: "codex", title: "Codex" },
+  { id: "kimi", title: "Kimi For Coding" },
+  { id: "zai", title: "Z.ai Coding Plan" },
+  { id: "agy", title: "Antigravity" },
+  { id: "neuraldeep", title: "NeuralDeep" },
+  { id: "opencode-go", title: "OpenCode Go" },
+  { id: "cursor", title: "Cursor" },
+  { id: "devin", title: "Devin" },
+  { id: "grok", title: "Grok" },
 ];
-const FAMILY_LABELS: Record<ModelFamily, string> = {
-  fable: "Fable, неделя",
-  sonnet: "Sonnet, неделя",
-  opus: "Opus, неделя",
-  haiku: "Haiku, неделя",
-  other: "Прочие, неделя",
-};
 
 function errorText(error: unknown): string {
-  return knownUpdateError(error) ?? (error instanceof Error ? error.message : String(error));
+  return knownUpdateError(error) ?? serverText(texts(), error instanceof Error ? error.message : String(error));
 }
 
-function httpUrlError(value: string): string | null {
+function httpUrlError(value: string): "urlScheme" | "urlInvalid" | null {
   try {
     const protocol = new URL(value).protocol;
-    return protocol === "http:" || protocol === "https:"
-      ? null
-      : "Нужен адрес http или https.";
+    return protocol === "http:" || protocol === "https:" ? null : "urlScheme";
   } catch {
-    return "Нужен корректный адрес.";
+    return "urlInvalid";
   }
 }
 
@@ -246,97 +203,93 @@ function thresholdPercent(value: number): string {
 function percent(value: number | null): string {
   return value === null ? "—" : `${Math.round(value * 100)}%`;
 }
-const WEEKDAY_LABELS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
-
 function daysOffSummary(restDays: readonly number[]): string {
-  if (restDays.length === 0) return "Все дни идут в счёт до сброса.";
+  if (restDays.length === 0) return texts().routing.allDaysCount;
   const names = [...restDays]
     .sort((left, right) => left - right)
-    .map((day) => WEEKDAY_LABELS[day] ?? String(day));
-  return `${names.join(", ")} не идут в счёт до сброса.`;
+    .map((day) => texts().time.weekdays[day] ?? String(day));
+  return texts().routing.daysOff(names.join(", "));
 }
 
 const POOL_TIME_ZONE = "Europe/Moscow";
 
 function moment(timestamp: number): string {
-  const parts = new Intl.DateTimeFormat("ru-RU", {
+  const t = texts(), russian = t === copy.ru;
+  const parts = new Intl.DateTimeFormat(t.locale, {
     timeZone: POOL_TIME_ZONE,
     weekday: "short",
     day: "2-digit",
-    month: "2-digit",
+    month: russian ? "2-digit" : "short",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(timestamp);
   const part = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((entry) => entry.type === type)?.value ?? "";
-  return `${part("day")}.${part("month")} ${part("hour")}:${part("minute")} (${part("weekday")})`;
+  return `${part("day")}${russian ? "." : " "}${part("month")} ${part("hour")}:${part("minute")} (${part("weekday")})`;
 }
 
 function accountFullName(account: PoolAccount): string {
   // Where the provider does not tell the address, the owner has given the account a name.
-  return account.email?.trim() || (account.manualEmail && account.label.trim()) || "Email не указан";
+  return account.email?.trim() || (account.manualEmail && account.label.trim()) || texts().account.noEmail;
 }
 function relative(timestamp: number, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - timestamp) / 60_000));
-  if (minutes < 1) return "только что";
-  if (minutes < 60) return `${minutes} мин назад`;
+  const t = texts().time;
+  if (minutes < 1) return t.justNow;
+  if (minutes < 60) return t.minutesAgo(minutes);
   const hours = Math.round(minutes / 60);
-  return hours < 24 ? `${hours} ч назад` : `${Math.round(hours / 24)} дн назад`;
+  return hours < 24 ? t.hoursAgo(hours) : t.daysAgo(Math.round(hours / 24));
 }
 function windowShortLabel(
   window: LimitWindow,
   provider: PoolProvider = "codex",
 ): string {
+  const q = texts().quota;
   if (window.windowMinutes === null) {
-    if (provider === "codex") return window.slot === "primary" ? "5Ч" : "7Д";
-    return window.slot === "primary" ? "ЛИМИТ" : "ЛИМИТ 2";
+    if (provider === "codex") return window.slot === "primary" ? q.hoursShort(5) : q.daysShort(7);
+    return window.slot === "primary" ? q.limitShort : q.secondLimitShort;
   }
-  if (window.windowMinutes % 1_440 === 0)
-    return `${window.windowMinutes / 1_440}Д`;
-  if (window.windowMinutes % 60 === 0) return `${window.windowMinutes / 60}Ч`;
-  return `${window.windowMinutes}М`;
-}
-const russianPlural = new Intl.PluralRules("ru");
-function counted(count: number, one: string, few: string, many: string): string {
-  const rule = russianPlural.select(count);
-  return `${count} ${rule === "one" ? one : rule === "few" ? few : many}`;
+  if (window.windowMinutes % 1_440 === 0) return q.daysShort(window.windowMinutes / 1_440);
+  if (window.windowMinutes % 60 === 0) return q.hoursShort(window.windowMinutes / 60);
+  return q.minutesShort(window.windowMinutes);
 }
 function windowLongLabel(
   window: LimitWindow,
   provider: PoolProvider = "codex",
 ): string {
+  const { quota: q, time } = texts();
   if (window.windowMinutes === null) {
     if (provider === "codex")
-      return window.slot === "primary" ? "5 часов" : "7 дней";
-    return window.slot === "primary" ? "Лимит" : "Второй лимит";
+      return window.slot === "primary" ? time.hours(5) : time.days(7);
+    return window.slot === "primary" ? q.limit : q.secondLimit;
   }
-  if (window.windowMinutes % 1_440 === 0)
-    return counted(window.windowMinutes / 1_440, "день", "дня", "дней");
-  if (window.windowMinutes % 60 === 0) return counted(window.windowMinutes / 60, "час", "часа", "часов");
-  return `${window.windowMinutes} мин`;
+  if (window.windowMinutes % 1_440 === 0) return time.days(window.windowMinutes / 1_440);
+  if (window.windowMinutes % 60 === 0) return time.hours(window.windowMinutes / 60);
+  return time.minutes(window.windowMinutes);
 }
 function exactTime(timestamp: number): string {
-  return `${new Intl.DateTimeFormat("ru-RU", {
+  const t = texts();
+  return t.time.zoned(new Intl.DateTimeFormat(t.locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
     timeZone: POOL_TIME_ZONE,
-  }).format(timestamp)} МСК`;
+  }).format(timestamp));
 }
 function resetLabel(timestamp: number | null, now = Date.now()): string {
   if (timestamp === null) return "";
-  const exact = exactTime(timestamp);
+  const exact = exactTime(timestamp), t = texts().time;
   const remaining = timestamp - now;
-  if (remaining <= 0) return `сброс ${exact} · ждём свежих квот`;
+  if (remaining <= 0) return t.resetPassed(exact);
   const minutes = Math.ceil(remaining / 60_000);
   const hours = Math.floor(minutes / 60);
   const duration = hours >= 24
-    ? `${Math.floor(hours / 24)} д ${hours % 24} ч`
-    : hours > 0 ? `${hours} ч ${minutes % 60} мин` : `${minutes} мин`;
-  return `сброс ${exact} · через ${duration}`;
+    ? t.daysHours(Math.floor(hours / 24), hours % 24)
+    : hours > 0 ? t.hoursMinutes(hours, minutes % 60) : t.minutes(minutes);
+  return t.resetIn(exact, duration);
 }
 
 function useResetClock(timestamp: number | null) {
@@ -357,12 +310,8 @@ function useResetClock(timestamp: number | null) {
 
 function ResetTime({ timestamp, now }: { timestamp: number | null; now: number }) {
   return timestamp === null
-    ? <span>Сброс неизвестен</span>
+    ? <span>{texts().time.resetUnknown}</span>
     : <time dateTime={new Date(timestamp).toISOString()}>{resetLabel(timestamp, now)}</time>;
-}
-
-function pageLocale(): "ru" | "en" {
-  return typeof document !== "undefined" && /^en(?:-|$)/i.test(document.documentElement.lang) ? "en" : "ru";
 }
 
 function dashboardThresholds(account: PoolAccount, threshold: PoolThresholdConfig): QuotaThresholds {
@@ -370,21 +319,18 @@ function dashboardThresholds(account: PoolAccount, threshold: PoolThresholdConfi
 }
 
 function savedResetDeadline(timestamp: number | null): string {
-  if (timestamp === null) return "срок неизвестен";
-  const date = new Intl.DateTimeFormat("ru-RU", {
+  const t = texts(), r = t.savedResets;
+  if (timestamp === null) return r.noDate;
+  const date = new Intl.DateTimeFormat(t.locale, {
     day: "numeric", month: "long", year: "numeric",
     hour: "2-digit", minute: "2-digit", second: "2-digit",
     hourCycle: "h23", timeZone: POOL_TIME_ZONE,
   }).format(timestamp);
-  return `${timestamp <= Date.now() ? "истёк" : "действует до"} ${date} МСК`;
+  return timestamp <= Date.now() ? r.expired(t.time.zoned(date)) : r.validUntil(t.time.zoned(date));
 }
 
 function resetLimitLabel(limit: string): string {
-  const labels: Record<string, string> = {
-    five_hour: "5 часов", seven_day: "недельный лимит",
-    seven_day_fable: "Fable · неделя", seven_day_opus: "Opus · неделя",
-    seven_day_sonnet: "Sonnet · неделя", seven_day_haiku: "Haiku · неделя",
-  };
+  const labels: Record<string, string> = texts().savedResets.limits;
   return labels[limit] ?? limit;
 }
 
@@ -412,44 +358,45 @@ function statusPresentation(
   label: string;
   dot: string;
 } {
-  if(account.draft||account.awaitsSignIn)return {label:"Ожидает входа",dot:"bg-muted-foreground"};
-  if (account.enabled && !account.drainOnce && !scheduleAllows(account.policy, Date.now())) return { label: "Вне расписания", dot: "bg-muted-foreground" };
+  const t = texts().status;
+  if(account.draft||account.awaitsSignIn)return {label:t.awaitsSignIn,dot:"bg-muted-foreground"};
+  if (account.enabled && !account.drainOnce && !scheduleAllows(account.policy, Date.now())) return { label: t.offSchedule, dot: "bg-muted-foreground" };
   if (account.status === "ready" && account.capReached) {
     const resetAt = account.opensAt ?? weeklyResetAt(account);
     return {
-      label: `Потолок${resetAt === null ? "" : ` · ${resetLabel(resetAt)}`}`,
+      label: `${t.ceiling}${resetAt === null ? "" : ` · ${resetLabel(resetAt)}`}`,
       dot: "bg-warning",
     };
   }
-  if (account.status === "ready" && account.stuckSessions) return { label: "Ошибка", dot: "bg-destructive" };
+  if (account.status === "ready" && account.stuckSessions) return { label: t.error, dot: "bg-destructive" };
   if (account.status === "ready" && !account.eligible)
     return {
       label:
-        account.role === "reserve" ? "Резерв · в запасе" : "Сейчас не выбран",
+        account.role === "reserve" ? t.reserve : t.notChosen,
       dot: "bg-muted-foreground",
     };
   if (account.status === "held")
     return {
-      label: `Пауза${account.heldUntil === null ? "" : ` · повтор в ${new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: POOL_TIME_ZONE }).format(account.heldUntil)}`}`,
+      label: account.heldUntil === null ? t.paused : t.pausedUntil(new Intl.DateTimeFormat(texts().locale, { hour: "2-digit", minute: "2-digit", timeZone: POOL_TIME_ZONE }).format(account.heldUntil)),
       dot: "bg-warning",
     };
   if (account.status === "exhausted") {
     const resetAt = account.opensAt ?? blockingResetAt(account, null, dashboardThresholds(account, threshold), Date.now());
     return {
-      label: `Исчерпан${resetAt === null ? "" : ` · ${resetLabel(resetAt)}`}`,
+      label: `${t.exhausted}${resetAt === null ? "" : ` · ${resetLabel(resetAt)}`}`,
       dot: "bg-destructive",
     };
   }
   if (account.status === "error")
-    return { label: account.error?.includes("[OAUTH_REAUTH_REQUIRED]") ? "Нужна авторизация" : "Ошибка", dot: "bg-destructive" };
+    return { label: account.error?.includes("[OAUTH_REAUTH_REQUIRED]") ? t.reauthorize : t.error, dot: "bg-destructive" };
   if (account.status === "disabled")
-    return { label: "Выключен", dot: "bg-muted-foreground" };
-  return { label: "В работе", dot: "bg-success" };
+    return { label: t.disabled, dot: "bg-muted-foreground" };
+  return { label: t.working, dot: "bg-success" };
 }
 function tier(account: AccountSummary): string {
   return (
     account.subscriptionType ??
-    (account.kind === "api-key" ? "API-ключ" : "OAuth")
+    (account.kind === "api-key" ? texts().account.apiKey : "OAuth")
   );
 }
 function SettingsSection({
@@ -519,11 +466,12 @@ function scopedQuotaSlots(account: AccountSummary, threshold: PoolThresholdConfi
   const limits = account.provider === "neuraldeep" ? dashboardThresholds(account, threshold) : null;
   const proof = account.providerBudgetEvidence;
   if (proof?.provider !== account.provider || now < proof.observedAt || now - proof.observedAt > PROVIDER_BUDGET_MAX_AGE_MS) return [];
+  const q = texts().quota;
   return proof.windows.map((window, index) => {
     const session = window.id === "session";
     return {
       key: window.id,
-      label: account.provider === "agy" ? `Окно ${index + 1}` : session ? "Сессия" : "Неделя",
+      label: account.provider === "agy" ? q.window(index + 1) : session ? q.session : q.week,
       utilization: 1 - window.remainingPercent / 100,
       status: null,
       limit: limits === null ? 1 : session ? limits.other : weeklyCeiling(account, limits),
@@ -545,6 +493,7 @@ function remainingQuota(utilization: number | null): string | null {
 function quotaSlots(account: PoolAccount, threshold: PoolThresholdConfig): QuotaSlot[] {
   const limits = dashboardThresholds(account, threshold);
   const weeklyLimit = weeklyCeiling(account, limits);
+  const q = texts().quota;
   const generic = account.limitWindows.map(window => {
     const weekly = window.windowMinutes === 10080;
     return {
@@ -559,14 +508,14 @@ function quotaSlots(account: PoolAccount, threshold: PoolThresholdConfig): Quota
     };
   });
   const fiveHour = {
-    key: "five-hour", label: "5Ч", utilization: account.fiveHourUtilization, status: account.fiveHourStatus,
+    key: "five-hour", label: q.hoursShort(5), utilization: account.fiveHourUtilization, status: account.fiveHourStatus,
     limit: limits.fiveHour, resetAt: account.fiveHourResetAt, stale: account.quotaStale?.fiveHour,
   };
   const weekly = {
-    key: "seven-day", label: account.provider === "cursor" ? "ЦИКЛ" : "7Д", utilization: account.sevenDayUtilization, status: account.sevenDayStatus,
+    key: "seven-day", label: account.provider === "cursor" ? q.cycleShort : q.daysShort(7), utilization: account.sevenDayUtilization, status: account.sevenDayStatus,
     limit: weeklyLimit, resetAt: account.sevenDayResetAt, weekly: true, stale: account.quotaStale?.weekly,
   };
-  const hasShortWindow = generic.some(slot => slot.label === "5Ч") || (account.provider === "kimi" && generic.length > 0);
+  const hasShortWindow = generic.some(slot => slot.label === fiveHour.label) || (account.provider === "kimi" && generic.length > 0);
   const fable = account.familyWeekly.fable;
   const slots = [
     ...generic,
@@ -581,7 +530,7 @@ function quotaSlots(account: PoolAccount, threshold: PoolThresholdConfig): Quota
   const familySlots = modelFamilySchema.options.flatMap(family => {
     const quota = account.familyWeekly[family];
     return quota && hasQuotaValue(quota) ? [{
-      key: family, label: FAMILY_LABELS[family], utilization: quota.utilization, status: quota.status,
+      key: family, label: q.families[family], utilization: quota.utilization, status: quota.status,
       limit: limits.familyWeekly ?? limits.weekly, resetAt: quota.resetAt,
     }] : [];
   });
@@ -609,13 +558,14 @@ function QuotaValue({
   slot: QuotaSlot;
   refreshing: boolean;
 }) {
+  const q = useCopy().quota;
   const now = useResetClock(slot.resetAt);
   const expired = slot.resetAt !== null && slot.resetAt <= now;
   const tone = quotaToneClass(slot, expired || !!slot.stale);
   const blocked = tone === "text-destructive-text";
   const exhausted = !expired && !slot.stale && (slot.status?.toLowerCase() === "rejected" || (slot.utilization ?? 0) >= 1);
   const remaining = expired ? null : slot.requests
-    ? `${slot.requests.remaining} из ${slot.requests.limit} запр.`
+    ? q.requests(slot.requests.remaining, slot.requests.limit)
     : remainingQuota(slot.utilization);
   const ratio = !expired && slot.weekly && slot.utilization !== null && slot.limit > 0 ? percent(slot.utilization / slot.limit) : null;
   return (
@@ -626,15 +576,15 @@ function QuotaValue({
       )}
     >
       <div className="text-2xs uppercase tracking-wide text-subtle-foreground/75">
-        {slot.label}{slot.stale ? " · устарело" : ""}
+        {slot.label}{slot.stale ? q.stale : ""}
       </div>
       <div className="text-xs font-semibold">
         <span className={tone}>{percent(expired ? null : slot.utilization)}</span>
-        {slot.weekly && <> · потолок {percent(slot.limit)}{ratio === null ? "" : ` · ${ratio} от потолка`}</>}
-        {exhausted && <span className="ml-1">· лимит достигнут</span>}
-        {blocked && !exhausted && <span className="ml-1">· потолок достигнут</span>}
+        {slot.weekly && <>{q.ceiling(percent(slot.limit))}{ratio === null ? "" : q.ofCeiling(ratio)}</>}
+        {exhausted && <span className="ml-1">{q.limitReached}</span>}
+        {blocked && !exhausted && <span className="ml-1">{q.ceilingReached}</span>}
       </div>
-      {remaining !== null && <div className={cn("text-xs", slot.stale ? "text-muted-foreground" : "text-foreground")}>Осталось {remaining}</div>}
+      {remaining !== null && <div className={cn("text-xs", slot.stale ? "text-muted-foreground" : "text-foreground")}>{q.left(remaining)}</div>}
       <div className="text-2xs text-muted-foreground"><ResetTime timestamp={slot.resetAt} now={now} /></div>
     </div>
   );
@@ -646,31 +596,34 @@ const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
 });
 const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
 
+const notAvailable = (what: keyof typeof NATIVE_UNAVAILABLE_TEXT) => { const t = texts(); return t.account.unavailable(serverText(t, NATIVE_UNAVAILABLE_TEXT[what])); };
+
 /** The sign-in of these accounts stays with their own client, so Pooler has no browser profile for them. */
-const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.browser}` : undefined;
+const browserUnavailable = (account: PoolAccount) => account.unavailable?.includes("browser") ? notAvailable("browser") : undefined;
 
 /** Accounts of the official Google client say themselves whether they can choose an exit; for the others the provider decides. */
 const exitUnavailable = (account: PoolAccount) => account.native === undefined ? undefined
-  : account.unavailable?.includes("proxy") ? "Выбор выхода работает для аккаунтов, которые запускаются на сервере Pooler." : null;
+  : account.unavailable?.includes("proxy") ? texts().account.exitUnavailable : null;
 
 /** Pooler can sign the same account in again. A Google account it holds itself can only be added anew. */
 const canSignInAgain = (account: PoolAccount) =>
   account.kind === "oauth" && (["claude", "codex", "grok"].includes(account.provider) || account.native !== undefined);
 
 /** A finished check of the quota: what the page knew before it and why it failed. */
-type QuotaCheck = { accountId: string; observedAt: number | null; error: string | null };
+type QuotaCheck = { accountId: string; observedAt: number | null; error: Said | null };
 /** What a check gave, in the same words for every provider. The row and the card say it. */
 function quotaCheckText(account: PoolAccount, check: QuotaCheck, { shownAbove, inRow }: { shownAbove?: string | null; inRow?: boolean } = {}): { failed: boolean; text: string } {
   // The server names the reason with a fixed code; the text of the error itself can be technical.
+  const t = texts(), q = t.quota, checkError = check.error?.text() ?? null;
   const failure = account.quotaCollection === "error" && account.quotaFailure ? quotaFailureText(account.quotaFailure) : null;
-  const reason = (check.error && knownAccountError(check.error)) ?? (failure ? `${failure[0]!.toUpperCase()}${failure.slice(1)}.` : null) ?? check.error ?? account.quotaReason;
+  const reason = (checkError && knownAccountError(checkError)) ?? (failure ? `${failure[0]!.toUpperCase()}${failure.slice(1)}.` : null) ?? checkError ?? (account.quotaReason && serverText(t, account.quotaReason));
   // The scales of a closed row have just said it.
-  if (failure && inRow && reason?.toLowerCase() === `${failure}.`.toLowerCase()) return { failed: true, text: "Новые квоты не получены." };
-  if (reason) return { failed: true, text: `Новые квоты не получены. ${reason === shownAbove ? "Причина вверху карточки." : reason}` };
-  if (account.quotaCollection === "error") return { failed: true, text: "Новые квоты не получены. Причина не сообщена, Pooler повторит сам." };
-  if (account.observedAt === null) return { failed: false, text: "Источник не отдал данных о квотах." };
-  return { failed: false, text: check.observedAt === null || account.observedAt > check.observedAt ? "Квоты обновлены."
-    : `Новых данных нет, последние получены ${relative(account.observedAt)}.` };
+  if (failure && inRow && reason?.toLowerCase() === `${failure}.`.toLowerCase()) return { failed: true, text: q.notReceived };
+  if (reason) return { failed: true, text: `${q.notReceived} ${reason === shownAbove ? q.reasonAbove : reason}` };
+  if (account.quotaCollection === "error") return { failed: true, text: `${q.notReceived} ${q.reasonUnknown}` };
+  if (account.observedAt === null) return { failed: false, text: q.sourceEmpty };
+  return { failed: false, text: check.observedAt === null || account.observedAt > check.observedAt ? q.refreshed
+    : q.nothingNew(relative(account.observedAt)) };
 }
 
 type AccountAction =
@@ -690,9 +643,10 @@ function capCurve(account: PoolAccount) {
 function capText(account: PoolAccount): string | null {
   if (account.capLimit === null) return null;
   const curve = capCurve(account);
+  const q = texts().quota;
   return curve === null
-    ? `потолок сейчас ${percent(account.capLimit)}`
-    : `потолок сейчас ${percent(account.capLimit)} (${percent(curve.early)}→${percent(curve.late)})`;
+    ? q.ceilingNow(percent(account.capLimit))
+    : q.ceilingRange(percent(account.capLimit), percent(curve.early), percent(curve.late));
 }
 
 function AccountRow({
@@ -723,6 +677,7 @@ function AccountRow({
   details: ReactNode;
   reorderDisabled: boolean;
 }) {
+  const t = useCopy(), a = t.account;
   const cap = !account.weeklySpending ? capText(account) : null;
   const status = statusPresentation(account, threshold);
   const slots = usesScopedQuota(account) ? scopedQuotaSlots(account, threshold) : quotaSlots(account, threshold);
@@ -738,7 +693,7 @@ function AccountRow({
     setNodeRef,
     transform,
     transition,
-  } = useSortable({ id: account.id, disabled: pending || reorderDisabled });
+  } = useSortable({ id: account.id, disabled: pending || reorderDisabled, attributes: { roleDescription: a.dragRole } });
   const name = accountFullName(account);
   const checked = quotaCheck && !refreshing && !expanded ? quotaCheckText(account, quotaCheck, { inRow: true }) : null;
   return (
@@ -762,7 +717,7 @@ function AccountRow({
             size="icon"
             className="mt-1.5 size-8 shrink-0 touch-none text-muted-foreground enabled:cursor-grab enabled:active:cursor-grabbing"
             disabled={pending || reorderDisabled}
-            aria-label={`Переместить ${name}`}
+            aria-label={a.move(name)}
             {...attributes}
             {...listeners}
           >
@@ -775,13 +730,13 @@ function AccountRow({
             <SettingsBadge>{weeklyModeLabel(account)}</SettingsBadge>
             {account.weeklySpending?.mode === "scheduled" && account.weeklySpending.nextChangeAt !== null &&
               account.weeklySpending.nextChangeAt !== account.weeklySpending.resetAt &&
-              <SettingsBadge>Ступень · {moment(account.weeklySpending.nextChangeAt)} МСК</SettingsBadge>}
-            {account.policy?.enabled ? <SettingsBadge>Свои настройки</SettingsBadge> : null}
-            {drainsAllProjects(account) ? <SettingsBadge>Временно все проекты</SettingsBadge>
-              : account.projects?.rules.length ? <SettingsBadge>{account.projects.onlySelected ? "Только проекты" : "Роли проектов"} · {account.projects.rules.length}</SettingsBadge> : null}
-            {account.role === "reserve" ? <SettingsBadge>Резерв</SettingsBadge> : null}
-            <SettingsBadge>Приоритет {account.priority}</SettingsBadge>
-            {current ? <SettingsBadge>Текущий</SettingsBadge> : null}
+              <SettingsBadge>{a.step(t.time.zoned(moment(account.weeklySpending.nextChangeAt)))}</SettingsBadge>}
+            {account.policy?.enabled ? <SettingsBadge>{a.ownSettings}</SettingsBadge> : null}
+            {drainsAllProjects(account) ? <SettingsBadge>{a.allProjectsForNow}</SettingsBadge>
+              : account.projects?.rules.length ? <SettingsBadge>{(account.projects.onlySelected ? a.onlyProjects : a.projectRoles)(account.projects.rules.length)}</SettingsBadge> : null}
+            {account.role === "reserve" ? <SettingsBadge>{t.common.reserve}</SettingsBadge> : null}
+            <SettingsBadge>{a.priority(account.priority)}</SettingsBadge>
+            {current ? <SettingsBadge>{a.current}</SettingsBadge> : null}
           </>
         }
         description={null}
@@ -789,11 +744,11 @@ function AccountRow({
           <>
             <AccountRowStatus {...status} />
             {account.lastUsedAt === null ? null : (
-              <span>использован {relative(account.lastUsedAt)}</span>
+              <span>{a.used(relative(account.lastUsedAt))}</span>
             )}
             {cap === null ? null : <span>{cap}</span>}
-            {collection === null && cooldown > 0 && <span>Пауза при сборе · {cooldown} с</span>}
-            {refreshing ? <span role="status">обновляю квоты…</span> : null}
+            {collection === null && cooldown > 0 && <span>{a.collectionPause(cooldown)}</span>}
+            {refreshing ? <span role="status">{a.refreshingLower}</span> : null}
             {checked && <span role="status" className={cn("[overflow-wrap:anywhere]", checked.failed && "text-destructive-text")}>{checked.text}</span>}
           </>
         }
@@ -806,7 +761,7 @@ function AccountRow({
                 variant="ghost"
                 size="icon"
                 className="h-7 w-7 shrink-0 data-[state=open]:bg-state-active"
-                aria-label={`Действия: ${name}`}
+                aria-label={a.actions(name)}
               >
                 <Icon name="MoreHorizontal" className="size-4" />
               </Button>
@@ -814,7 +769,7 @@ function AccountRow({
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem disabled={pending || !!browserUnavailable(account)} title={browserUnavailable(account)} onSelect={() => onAction("browser")}>
                 <Icon name="ExternalLink" />
-                Открыть в браузере
+                {a.openBrowser}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -822,32 +777,32 @@ function AccountRow({
                 onSelect={() => onAction("toggle")}
               >
                 <Icon name={account.enabled ? "Circle" : "CircleCheck"} />
-                {account.enabled ? "Выключить" : "Включить"}
+                {account.enabled ? a.disable : a.enable}
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={pending}
                 onSelect={() => onAction("priority")}
               >
                 <Icon name="ListView" />
-                Задать приоритет…
+                {a.setPriority}
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={pending}
                 onSelect={() => onAction("role")}
               >
                 <Icon name="ListView" />
-                Задать роль…
+                {a.setRole}
               </DropdownMenuItem>
               {!account.weeklyBudget && !account.weeklySpending?.inherited && <DropdownMenuItem disabled={pending} onSelect={() => onAction("cap")}>
                 <Icon name="ListView" />
-                Задать плавный недельный потолок…
+                {a.setCap}
               </DropdownMenuItem>}
               <DropdownMenuItem
                 disabled={pending}
                 onSelect={() => onAction("refresh")}
               >
                 <Icon name="RotateCcw" />
-                Обновить квоты
+                {a.refresh}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -856,7 +811,7 @@ function AccountRow({
                 onSelect={() => onAction("remove")}
               >
                 <Icon name="Trash2" />
-                Удалить
+                {a.remove}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -877,17 +832,18 @@ function AddAccountMenu({
   prepare: boolean;
   onChoose: (choice: "login" | "import" | "api-key" | "draft") => void;
 }) {
+  const t = useCopy().add;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button size="sm" variant="outline">
           <Icon name="Plus" className="size-3.5" />
-          Добавить аккаунт
+          {t.button}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
         {prepare?<DropdownMenuItem onSelect={()=>onChoose('draft')}>
-          <span><span className="block">Добавить без входа…</span><span className="block text-xs text-muted-foreground">Сначала имя, выход и проекты, затем авторизация</span></span>
+          <span><span className="block">{t.draft}</span><span className="block text-xs text-muted-foreground">{t.draftHelp}</span></span>
         </DropdownMenuItem>:null}
         {(provider === "claude" || provider === "codex" || provider === "agy" || provider === "grok") ? <DropdownMenuItem
           className="items-start py-2"
@@ -896,13 +852,13 @@ function AddAccountMenu({
           <Icon name="UserRound" className="mt-0.5" />
           <span>
             <span className="block">
-              Вход в {provider === "claude" ? "Claude" : provider === "agy" ? "Antigravity" : provider === "grok" ? "Grok" : "Codex"}
+              {t.signIn(provider === "claude" ? "Claude" : provider === "agy" ? "Antigravity" : provider === "grok" ? "Grok" : "Codex")}
             </span>
             <span className="block text-xs text-muted-foreground">
               {provider === "claude"
-                ? "Откроет claude.ai, код вставите обратно"
-                : provider === "agy" ? prepare ? "Вход в Google через официальный клиент" : "Вход в Google, код вставите обратно"
-                : provider === "grok" ? "Откроет xAI с кодом устройства" : "Откроет ChatGPT с кодом устройства"}
+                ? t.claudeHelp
+                : provider === "agy" ? prepare ? t.googleClientHelp : t.googleHelp
+                : provider === "grok" ? t.grokHelp : t.codexHelp}
             </span>
           </span>
         </DropdownMenuItem> : null}
@@ -912,10 +868,9 @@ function AddAccountMenu({
         >
           <Icon name="Download" className="mt-0.5" />
           <span>
-            <span className="block">Импорт с этой машины</span>
+            <span className="block">{t.import}</span>
             <span className="block text-xs text-muted-foreground">
-              Скопирует вход {provider === "claude" ? "~/.claude" : "Codex"} с
-              хоста сервера
+              {t.importHelp(provider === "claude" ? "~/.claude" : "Codex")}
             </span>
           </span>
         </DropdownMenuItem> : null}
@@ -928,9 +883,9 @@ function AddAccountMenu({
             >
               <Icon name="Lock" className="mt-0.5" />
               <span>
-                <span className="block">{provider === "devin" ? "Добавить PAT…" : "Добавить API-ключ…"}</span>
+                <span className="block">{provider === "devin" ? t.pat : t.apiKey}</span>
                 <span className="block text-xs text-muted-foreground">
-                  {provider === "claude" ? "Платный запасной вариант, выбирается последним" : provider === "grok" ? "Для биллинга xAI API; ключ хранится на сервере пула" : "Ключ хранится на сервере пула"}
+                  {provider === "claude" ? t.claudeKeyHelp : provider === "grok" ? t.grokKeyHelp : t.keyHelp}
                 </span>
               </span>
             </DropdownMenuItem>
@@ -942,8 +897,9 @@ function AddAccountMenu({
 }
 
 function StepIndicator({ step }: { step: 1 | 2 | 3 }) {
+  const t = useCopy().login;
   return (
-    <div className="flex gap-1.5" aria-label={`Шаг ${step} из 3`}>
+    <div className="flex gap-1.5" aria-label={t.step(step)}>
       {[1, 2, 3].map((value) => (
         <span
           key={value}
@@ -969,13 +925,14 @@ function QuotaDetail({
   skipAt?: number;
   stale?: boolean;
 }) {
+  const q = useCopy().quota;
   const resetAt = quota?.resetAt ?? null;
   const now = useResetClock(resetAt);
   const utilization = resetAt !== null && resetAt <= now ? null : quota?.utilization ?? null;
   const limit = skipAt ?? threshold;
   return (
     <div className="grid grid-cols-[7rem_1fr] items-center gap-3 text-sm">
-      <div className="text-muted-foreground [overflow-wrap:anywhere]">{label}{stale ? " · устарело" : ""}</div>
+      <div className="text-muted-foreground [overflow-wrap:anywhere]">{label}{stale ? q.stale : ""}</div>
       <div className="min-w-0">
         <div className="relative mb-1 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
           <div
@@ -995,10 +952,10 @@ function QuotaDetail({
         </div>
         <div className="text-xs text-muted-foreground">
           {percent(utilization)}
-          {utilization !== null ? ` · осталось ${remainingQuota(utilization)}` : ""}
+          {utilization !== null ? q.leftAfter(remainingQuota(utilization)!) : ""}
           {" · "}<ResetTime timestamp={resetAt} now={now} />
-          {" · потолок "}{percent(limit)}
-          {utilization !== null && limit > 0 ? ` · ${percent(utilization / limit)} от потолка` : ""}
+          {q.ceiling(percent(limit))}
+          {utilization !== null && limit > 0 ? q.ofCeiling(percent(utilization / limit)) : ""}
         </div>
       </div>
     </div>
@@ -1039,6 +996,7 @@ function useCopyToClipboard(text: string, selectFallback: () => void) {
 }
 
 function UserCodeBlock({ userCode }: { userCode: string }) {
+  const t = useCopy().login;
   const codeRef = useRef<HTMLSpanElement>(null);
   const selectCode = useCallback(() => {
     const element = codeRef.current;
@@ -1058,14 +1016,14 @@ function UserCodeBlock({ userCode }: { userCode: string }) {
         <span
           ref={codeRef}
           className="col-start-2 select-all text-center font-mono text-2xl font-semibold tracking-widest"
-          aria-label="Код устройства Codex"
+          aria-label={t.codeAria}
         >
           {userCode}
         </span>
         <Button
           type="button"
           variant="ghost"
-          aria-label="Скопировать код входа Codex"
+          aria-label={t.copyCodeAria}
           className="col-start-3 size-11 justify-self-start text-muted-foreground hover:text-foreground sm:size-9"
           onClick={copy}
         >
@@ -1074,9 +1032,9 @@ function UserCodeBlock({ userCode }: { userCode: string }) {
       </div>
       <span aria-live="polite" className="sr-only">
         {copyState === "copied"
-          ? "Код входа скопирован"
+          ? t.codeCopied
           : copyState === "manual"
-            ? "Браузер заблокировал копирование. Код выделен — скопируйте вручную."
+            ? t.codeManual
             : ""}
       </span>
     </div>
@@ -1092,6 +1050,7 @@ function AuthorizationUrlRow({
   url: string;
   openUrl: (url: string) => boolean;
 }) {
+  const t = useCopy().login;
   const inputRef = useRef<HTMLInputElement>(null);
   const selectUrl = useCallback(() => {
     inputRef.current?.select();
@@ -1105,25 +1064,25 @@ function AuthorizationUrlRow({
           ref={inputRef}
           readOnly
           value={url}
-          aria-label={`Ссылка авторизации ${name}`}
+          aria-label={t.linkAria(name)}
         />
         <Button
           variant="outline"
           className="shrink-0"
-          aria-label={`Скопировать ссылку авторизации ${name}`}
+          aria-label={t.copyLinkAria(name)}
           onClick={copy}
         >
-          {copyState === "copied" ? "Скопировано" : "Копировать"}
+          {copyState === "copied" ? t.copied : t.copy}
         </Button>
         <Button className="shrink-0" onClick={() => openUrl(url)}>
-          Открыть
+          {t.open}
         </Button>
       </div>
       <span aria-live="polite" className="sr-only">
         {copyState === "copied"
-          ? "Ссылка авторизации скопирована"
+          ? t.linkCopied
           : copyState === "manual"
-            ? "Браузер заблокировал копирование. Ссылка выделена — скопируйте вручную."
+            ? t.linkManual
             : ""}
       </span>
     </div>
@@ -1141,6 +1100,7 @@ function DialogFrame({
   footer: ReactNode;
   className?: string;
 }) {
+  const t = useCopy().common;
   return (
     <DialogContent
       hideCloseButton
@@ -1151,7 +1111,7 @@ function DialogFrame({
     >
       <DialogHeader className="flex-row items-start justify-between gap-4 space-y-0">
         <DialogTitle>{title}</DialogTitle>
-        <DialogClose aria-label="Закрыть" className="shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
+        <DialogClose aria-label={t.close} className="shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
           <Icon name="X" className="size-4" />
         </DialogClose>
       </DialogHeader>
@@ -1202,6 +1162,7 @@ function ConfigFieldRow({
 const pageTopLink = "inline-flex min-h-8 items-center whitespace-nowrap rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 pointer-coarse:min-h-11";
 
 function AccountPoolSettings() {
+  const t = useCopy(), p = t.page, d = t.dialogs;
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
   const statusRead = useKeptData<PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }>(() => rpc.call("status.get", null));
@@ -1214,13 +1175,13 @@ function AccountPoolSettings() {
   // The server reports a subscription only when there is one. The administrator's pin leaves no place for it.
   const subscription = status === null || remoteCodex ? undefined : status.remoteSubscription ?? NO_SUBSCRIPTION;
   const [leaseCheck, setLeaseCheck] = useState<string | null>(null);
-  const [leaseNotice, setLeaseNotice] = useState<string | null>(null);
+  const [leaseNotice, setLeaseNotice] = useState<Said | null>(null);
   const [leaseRelease, setLeaseRelease] = useState<string | null>(null);
   const providerSections = useRef(new Map<PoolProvider, HTMLDivElement>());
   const routingSection = useRef<HTMLElement>(null);
   const [configEdits, setConfigEdits] = useState<Partial<Record<ConfigField, string>>>({});
   const [configErrors, setConfigErrors] = useState<
-    Record<ConfigField, string | null>
+    Record<ConfigField, Said | null>
   >({
     anthropicUpstreamBaseUrl: null,
     codexUpstreamBaseUrl: null,
@@ -1240,11 +1201,11 @@ function AccountPoolSettings() {
   const [dialog, setDialog] = useState<DialogState>(null);
   const [expandedAccount, setExpandedAccount] = useState<string | null>(null);
   const [policyUnsaved, setPolicyUnsaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Said | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const browserBusy = useRef(false);
-  const [browserNotice, setBrowserNotice] = useState<{ accountId: string; text: string } | null>(null);
-  const [browserError, setBrowserError] = useState<{ accountId: string; text: string } | null>(null);
+  const [browserNotice, setBrowserNotice] = useState<{ accountId: string; text: () => string } | null>(null);
+  const [browserError, setBrowserError] = useState<{ accountId: string; text: () => string } | null>(null);
   const [optimisticOrder, setOptimisticOrder] = useState<{
     provider: PoolProvider;
     ids: string[];
@@ -1275,7 +1236,7 @@ function AccountPoolSettings() {
   const [roleDraft, setRoleDraft] = useState<AccountSummary["role"]>("primary");
   const [capDraft, setCapDraft] = useState({ early: "", late: "" });
   const [drainDraft, setDrainDraft] = useState("");
-  const [routingError, setRoutingError] = useState<string | null>(null);
+  const [routingError, setRoutingError] = useState<Said | null>(null);
   const [countdown, setCountdown] = useState(0);
   const mounted = useRef(true);
   const threshold = config ?? DEFAULT_ACCOUNT_POOL_CONFIG;
@@ -1287,14 +1248,15 @@ function AccountPoolSettings() {
     try {
       const { state, reason } = await rpc.call("native.checkStopped", { leaseId });
       if (!mounted.current) return;
-      setLeaseNotice({
-        released: "Остановка подтверждена. Место освобождено.",
-        absent: "Место уже освобождено.",
-        kept: `Остановка не подтверждена. Место остаётся занятым.${reason ? ` Причина: ${NATIVE_KEPT_REASON[reason]}.` : ""}`,
-      }[state]);
+      setLeaseNotice(said(() => {
+        const { page, nativeLease } = texts();
+        if (state === "released") return page.slotReleased;
+        if (state === "absent") return page.slotAbsent;
+        return page.slotKept + (reason ? page.slotReason(nativeLease.keptReason[reason]) : "");
+      }));
       await Promise.all([refresh(), refreshNative()]);
     } catch {
-      if (mounted.current) setLeaseNotice("Проверка недоступна. Обновите статус и повторите попытку.");
+      if (mounted.current) setLeaseNotice(said(() => texts().page.slotCheckFailed));
     } finally {
       if (mounted.current) setLeaseCheck(null);
     }
@@ -1339,10 +1301,10 @@ function AccountPoolSettings() {
           await refresh();
         } else if (result.status === "error") {
           setCodexStep(null);
-          setError(result.message);
+          setError(failure(result.message));
         } else timer = setTimeout(poll, codexStep.intervalMs);
       } catch (pollError) {
-        if (!cancelled) setError(errorText(pollError));
+        if (!cancelled) setError(failure(pollError));
       }
     };
     timer = setTimeout(poll, codexStep.intervalMs);
@@ -1373,10 +1335,10 @@ function AccountPoolSettings() {
           await refresh();
         } else if (result.status === "error") {
           setGrokStep(null);
-          setError(result.message);
+          setError(failure(result.message));
         } else timer = setTimeout(poll, grokStep.intervalMs);
       } catch (pollError) {
-        if (!cancelled) setError(errorText(pollError));
+        if (!cancelled) setError(failure(pollError));
       }
     };
     timer = setTimeout(poll, grokStep.intervalMs);
@@ -1411,7 +1373,7 @@ function AccountPoolSettings() {
       await action();
       await refreshAll();
     } catch (actionError) {
-      setError(errorText(actionError));
+      setError(failure(actionError));
       await refreshAll().catch(()=>undefined);
     } finally {
       setPending(null);
@@ -1424,12 +1386,12 @@ function AccountPoolSettings() {
     setError(null);
     setBrowserError(null);
     setQuotaCheck(null);
-    let failure: string | null = null;
+    let refused: Said | null = null;
     try { await rpc.call("account.refreshUsage", { accountId: account.id }); }
-    catch (cause) { failure = errorText(cause); }
+    catch (cause) { refused = failure(cause); }
     // The reason of a failed check can also come with the accounts.
     await refreshAll().catch(() => undefined);
-    setQuotaCheck({ accountId: account.id, observedAt: account.observedAt, error: failure });
+    setQuotaCheck({ accountId: account.id, observedAt: account.observedAt, error: refused });
     setPending(null);
   }
   /** The name, the sessions and the machines of a Google account. Everything else goes through the common calls. */
@@ -1458,7 +1420,7 @@ function AccountPoolSettings() {
     if (field === "maxConcurrentRequestsPerAccount") {
       const value = Number(draft);
       if (!Number.isInteger(value) || value < 1 || value > 32) {
-        setConfigErrors(previous => ({...previous,[field]: "Нужно целое число от 1 до 32."}));
+        setConfigErrors(previous => ({...previous,[field]: said(() => texts().advanced.integer)}));
         return;
       }
       update = {maxConcurrentRequestsPerAccount:value};
@@ -1467,7 +1429,7 @@ function AccountPoolSettings() {
       const legacy = field === "switchThreshold";
       const value = raw === "" && !legacy ? null : Number(raw) / (legacy ? 1 : 100);
       if (value !== null && (!Number.isFinite(value) || value <= 0 || value > 1)) {
-        setConfigErrors(current => ({ ...current, [field]: legacy ? "Должно быть больше 0 и не больше 1." : "Должно быть больше 0 и не больше 100%." }));
+        setConfigErrors(current => ({ ...current, [field]: said(() => texts().advanced[legacy ? "fraction" : "percent"]) }));
         return;
       }
       update = { [field]: value };
@@ -1477,7 +1439,7 @@ function AccountPoolSettings() {
       if (validationError !== null) {
         setConfigErrors((current) => ({
           ...current,
-          [field]: validationError,
+          [field]: said(() => texts().advanced[validationError]),
         }));
         return;
       }
@@ -1499,7 +1461,7 @@ function AccountPoolSettings() {
     } catch (saveError) {
       setConfigErrors((current) => ({
         ...current,
-        [field]: errorText(saveError),
+        [field]: failure(saveError),
       }));
     } finally {
       setPending(null);
@@ -1583,7 +1545,7 @@ function AccountPoolSettings() {
     try {
       applyConfig(await rpc.call("config.set", update));
     } catch (saveError) {
-      setRoutingError(errorText(saveError));
+      setRoutingError(failure(saveError));
     } finally {
       setPending(null);
     }
@@ -1593,7 +1555,7 @@ function AccountPoolSettings() {
     const raw = drainDraft.trim();
     const value = Number(raw);
     if (raw === "" || !Number.isFinite(value) || value <= 0 || value > 168) {
-      setRoutingError("Часы расхода: больше 0 и не больше 168.");
+      setRoutingError(said(() => texts().routing.drainHoursError));
       return;
     }
     if (value === config.reserveDrainHours) return;
@@ -1646,9 +1608,9 @@ function AccountPoolSettings() {
     setBrowserError(null);
     try {
       await rpc.call("browser.open", { accountId, ...(url?.trim() ? { url: url.trim() } : {}) });
-      if (mounted.current) setBrowserNotice({ accountId, text: "Браузер открыт на машине Pooler." });
+      if (mounted.current) setBrowserNotice({ accountId, text: () => texts().page.browserOpened });
     } catch (launchError) {
-      if (mounted.current) setBrowserError({ accountId, text: errorText(launchError) });
+      if (mounted.current) setBrowserError({ accountId, text: () => errorText(launchError) });
     } finally {
       browserBusy.current = false;
       if (mounted.current) setPending(null);
@@ -1698,17 +1660,17 @@ function AccountPoolSettings() {
   }
   const hubHosts =
     status?.hosts.map((host) => host.hostName ?? host.hostId).join(", ") ||
-    "машин нет";
+    p.noMachines;
   const currentLabel = (provider: PoolProvider): string => {
     if (provider === "agy") {
-      if (nativeAccounts === null) return nativeError === null ? "Загрузка…" : "Данные недоступны";
-      if (managedAgy) return currentGoogle ? accountFullName(currentGoogle) : "Не выбран";
+      if (nativeAccounts === null) return nativeError === null ? p.loading : p.dataUnavailable;
+      if (managedAgy) return currentGoogle ? accountFullName(currentGoogle) : p.notChosen;
     }
-    if (status === null) return statusError === null ? "Загрузка…" : "Данные недоступны";
-    if (provider === "codex" && subscriptionEngaged(subscription)) return "Внешний пул";
+    if (status === null) return statusError === null ? p.loading : p.dataUnavailable;
+    if (provider === "codex" && subscriptionEngaged(subscription)) return p.externalPool;
     const id = status?.activeAccounts[provider] ?? null;
     const selected = accounts.find((account) => account.id === id);
-    return selected ? accountFullName(selected) : "Не выбран";
+    return selected ? accountFullName(selected) : p.notChosen;
   };
   // The server keeps no selected Google account: like elsewhere, the current one took the last session.
   const currentGoogle = accounts.reduce<PoolAccount | null>((newest, account) =>
@@ -1774,19 +1736,28 @@ function AccountPoolSettings() {
       saved: refreshNative,
     },
   }) : {};
+  const dragged = ({ id }: { id: string | number }) => accounts.filter(account => account.id === id).map(accountFullName).join();
+  /** What a screen reader says while an account is moved. */
+  const dragSpeech = { screenReaderInstructions: { draggable: t.account.dragHelp }, announcements: {
+    onDragStart: ({ active }: DragStartEvent) => t.account.dragStart(dragged(active)),
+    onDragOver: ({ active, over }: DragOverEvent) => over ? t.account.dragOver(dragged(active), dragged(over)) : undefined,
+    onDragEnd: ({ active }: DragEndEvent) => t.account.dragEnd(dragged(active)),
+    onDragCancel: ({ active }: DragCancelEvent) => t.account.dragCancel(dragged(active)),
+  } };
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground">
         {accounts.length > 0 && <a href="https://github.com/OXI-717/bb-plugins" target="_blank" rel="noopener noreferrer"
           className={cn(pageTopLink, "gap-1.5 text-muted-foreground focus-visible:ring-offset-2 focus-visible:ring-offset-background")}>
           <Icon name="GithubLogo" className="size-4 shrink-0" aria-hidden="true" />
-          <span className="underline underline-offset-2">Звезда на GitHub</span>
+          <span className="underline underline-offset-2">{p.star}</span>
           <Icon name="ArrowUpRight" className="size-3 shrink-0" aria-hidden="true" />
         </a>}
         <button type="button" className={pageTopLink} onClick={() => {
           routingSection.current?.focus({ preventScroll: true });
           routingSection.current?.scrollIntoView?.({ block: "start" });
-        }}>Маршрутизация<span aria-hidden="true" className="ml-1">↓</span></button>
+        }}>{t.routing.title}<span aria-hidden="true" className="ml-1">↓</span></button>
+        <LanguageSwitch />
       </div>
       <PoolUpdatePanel />
       <PoolOverviewStrip
@@ -1798,8 +1769,7 @@ function AccountPoolSettings() {
           if (!kpi.inheritedWeekly) return [];
           const { low, high, nextStep } = kpi.inheritedWeekly;
           const range = low === high ? percent(low) : percent(low) + "–" + percent(high);
-          return [title + " · общий потолок на неделю " + range +
-            (nextStep === null ? "" : " · ближайшая ступень " + exactTime(nextStep))];
+          return [p.sharedWeekly(title, range) + (nextStep === null ? "" : p.nearestStep(exactTime(nextStep)))];
         })}
         loading={status === null}
         onFocusAttention={title => {
@@ -1810,18 +1780,18 @@ function AccountPoolSettings() {
       <div className="space-y-2">
       <label className="flex min-h-9 items-center gap-2 text-sm">
         <input type="checkbox" className="h-4 w-4 shrink-0" checked={config?.vpnGuardEnabled??false} disabled={config===null||pending!==null} onChange={e=>void saveRouting({vpnGuardEnabled:e.target.checked})}/>
-        Подчиняться VPN Guard
+        {p.guard}
       </label>
-      <p className="text-xs text-subtle-foreground">VPN Guard определяет, какие запросы Pooler может отправить. Проверка действует для всех провайдеров, кроме Kimi и Z.ai.</p>
+      <p className="text-xs text-subtle-foreground">{p.guardHelp}</p>
       </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-subtle-foreground/75">
         {[
-          { dot: "bg-success", label: "берёт трафик" },
-          { dot: "bg-warning", label: "близко к лимиту или потолку" },
-          { dot: "bg-destructive", label: "заблокирован до сброса" },
+          { dot: "bg-success", label: p.legend.ready },
+          { dot: "bg-warning", label: p.legend.near },
+          { dot: "bg-destructive", label: p.legend.blocked },
           {
             dot: "bg-muted-foreground",
-            label: "в запасе, выключен или без данных",
+            label: p.legend.idle,
           },
         ].map((entry) => (
           <span key={entry.label} className="inline-flex items-center gap-1.5">
@@ -1830,8 +1800,8 @@ function AccountPoolSettings() {
           </span>
         ))}
       </p>
-      {browserNotice !== null && dialog === null ? <p role="status" className="text-sm text-muted-foreground">{browserNotice.text}</p> : null}
-      {browserError !== null && dialog === null ? <p role="alert" className="text-sm text-destructive-text">{browserError.text}</p> : null}
+      {browserNotice !== null && dialog === null ? <p role="status" className="text-sm text-muted-foreground">{browserNotice.text()}</p> : null}
+      {browserError !== null && dialog === null ? <p role="alert" className="text-sm text-destructive-text">{browserError.text()}</p> : null}
       {[...new Set([statusError, configError])].map(text => text !== null && <p key={text} role="alert" className="text-sm text-destructive-text">{text}</p>)}
       <StaleNote since={statusRead.staleSince ?? configRead.staleSince} />
       {error === null ? null : (
@@ -1839,7 +1809,7 @@ function AccountPoolSettings() {
           role="alert"
           className="rounded-md border border-destructive/40 bg-surface-destructive px-3 py-2 text-sm text-destructive-text"
         >
-          {error}
+          {error.text()}
         </div>
       )}
       {leaseRelease !== null && (
@@ -1849,29 +1819,28 @@ function AccountPoolSettings() {
           hosts={status?.hosts ?? []}
           load={leaseId => rpc.call("native.leaseDetail", { leaseId })}
           release={input => rpc.call("native.releaseUncertain", input)}
-          released={notice => { setLeaseRelease(null); setLeaseNotice(notice); void refresh(); void refreshNative(); }}
+          released={notice => { setLeaseRelease(null); setLeaseNotice(said(() => notice)); void refresh(); void refreshNative(); }}
           close={() => { setLeaseRelease(null); void refresh(); }}
         />
       )}
       {emptyPool ? (
         <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
           <h2 className="text-sm font-semibold text-foreground">
-            В пуле нет аккаунтов
+            {p.emptyTitle}
           </h2>
           <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-muted-foreground">
-            Добавьте аккаунт, чтобы Pooler мог направлять через него запросы.
+            {p.emptyHelp}
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
             <Button size="sm" onClick={() => void startClaude()}>
-              Войти в Claude
+              {p.signInTo("Claude")}
             </Button>
             <Button size="sm" onClick={() => void startCodex()}>
-              Войти в Codex
+              {p.signInTo("Codex")}
             </Button>
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
-            либо импортируйте вход этой машины через меню «Добавить аккаунт»
-            нужного провайдера
+            {p.emptyImport}
           </p>
         </div>
       ) : null}
@@ -1879,7 +1848,7 @@ function AccountPoolSettings() {
         state={subscription}
         occupied={accounts.some(account => account.provider === "codex")}
         expanded={emptyPool}
-        time={at => `${moment(at)} МСК`}
+        time={at => t.time.zoned(moment(at))}
         set={input => rpc.call("remoteSubscription.set", input)}
         refresh={() => rpc.call("remoteSubscription.refresh", null)}
         clear={() => rpc.call("remoteSubscription.clear", null)}
@@ -1919,14 +1888,14 @@ function AccountPoolSettings() {
           <SettingsSection
             title={provider.title}
             resetSummary={provider.id === "claude" ? resetCreditSummary(resets) : null}
-            description={external ? "Подключение через внешний пул."
-              : `${provider.description} В работе: ${providerAccounts.reduce((n,a)=>n+a.inFlight,0)}; в очереди: ${providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)}. ${capacities.size > 1 ? "Предел у каждого аккаунта свой." : `Предел на аккаунт: ${[...capacities][0] ?? config?.maxConcurrentRequestsPerAccount ?? 2}.`}`}
+            description={external ? t.providers.external
+              : [t.providers[provider.id], t.providers.load(providerAccounts.reduce((n,a)=>n+a.inFlight,0), providerAccounts.reduce((n,a)=>n+a.queuedRequests,0)), capacities.size > 1 ? t.providers.ownCapacity : t.providers.capacity([...capacities][0] ?? config?.maxConcurrentRequestsPerAccount ?? 2)].join(" ")}
             action={
               <div className="flex flex-wrap items-center gap-2">
                 {!external && <Switch
                   checked={status?.routing[provider.id] ?? true}
                   disabled={pending !== null}
-                  aria-label={`Направлять треды ${provider.title}`}
+                  aria-label={t.providers.routeAria(provider.title)}
                   onCheckedChange={(enabled) =>
                     void run(`routing-${provider.id}`, async () => {
                       await rpc.call("routing.set", {
@@ -1937,10 +1906,10 @@ function AccountPoolSettings() {
                   }
                 />}
                 <label className="flex items-center gap-1 text-xs">
-                  <input type="checkbox" aria-label={`Только через VPN ${provider.title}`} checked={(config ?? DEFAULT_ACCOUNT_POOL_CONFIG).vpnOnlyProviders.includes(provider.id)} disabled={config === null || pending !== null}
+                  <input type="checkbox" aria-label={t.providers.vpnAria(provider.title)} checked={(config ?? DEFAULT_ACCOUNT_POOL_CONFIG).vpnOnlyProviders.includes(provider.id)} disabled={config === null || pending !== null}
                     onChange={e => void saveRouting({ vpnOnlyProviders: e.target.checked
                       ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id]
-                      : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />Только VPN
+                      : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />{t.providers.vpnOnly}
                 </label>
                 {external || (managed && loading) ? null : <AddAccountMenu
                   prepare={managed || provider.id === "claude" || provider.id === "codex" || provider.id === "grok"}
@@ -1951,23 +1920,24 @@ function AccountPoolSettings() {
             }
           >
             {provider.id === "codex" && status !== null && !external && <CodexResetMonitorStatus />}
-            {managed && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">Не удалось загрузить аккаунты: {nativeError}</p> : null}
+            {managed && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">{t.providers.loadFailed(nativeError)}</p> : null}
             {managed && <StaleNote since={nativeRead.staleSince} className="pt-2.5" />}
-            {provider.id === "agy" && leaseNotice && <p role="status" className="py-2.5 text-sm">{leaseNotice}</p>}
+            {provider.id === "agy" && leaseNotice && <p role="status" className="py-2.5 text-sm">{leaseNotice.text()}</p>}
             {provider.id === "agy" && stuckPlaces(stuck.filter(lease => !providerAccounts.some(account => ownsLease(account, lease))))}
             {remote && <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} />}
             {subscribed && <RemoteSubscriptionSummary state={subscribed} />}
             {external || (managed && loading && nativeError !== null) ? null : loading ? (
-              <p className="py-2.5 text-sm text-muted-foreground">Загрузка…</p>
+              <p className="py-2.5 text-sm text-muted-foreground">{p.loading}</p>
             ) : providerAccounts.length === 0 ? (
               <p className="py-2.5 text-sm text-subtle-foreground">
-                Аккаунтов пока нет.
+                {t.providers.empty}
               </p>
             ) : (
               <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
                 modifiers={accountDragModifiers}
+                accessibility={dragSpeech}
                 onDragEnd={(event) => void reorderAccounts(provider.id, event)}
               >
                 <SortableContext
@@ -2017,7 +1987,7 @@ function AccountPoolSettings() {
                               let result;
                               setError(null);
                               try { result = await rpc.call("account.setProjects", { accountId: account.id, projects, expectedProjects }); }
-                              catch (error) { setError(knownUpdateError(error)); await refreshAll(); throw error; }
+                              catch (error) { setError(knownUpdateError(error) === null ? null : failure(error)); await refreshAll(); throw error; }
                               if (!result.account) throw new Error("Account removed");
                               await refreshAll();
                             }}
@@ -2033,7 +2003,7 @@ function AccountPoolSettings() {
                             saveWeekly={async (change, expected) => {
                               try {
                                 const result = await rpc.call("account.setWeeklyBudget", { accountId: account.id, expected, change });
-                                if (!result.account) throw new Error("Аккаунт удалён.");
+                                if (!result.account) throw new Error(t.account.removed);
                               } finally {
                                 await refreshAll();
                               }
@@ -2041,9 +2011,9 @@ function AccountPoolSettings() {
                             account={account}
                             openBrowser={(url) => void openBrowser(account.id, url)}
                             browserPending={pending === `browser-${account.id}`}
-                            browserNotice={browserNotice?.accountId === account.id ? browserNotice.text : null}
+                            browserNotice={browserNotice?.accountId === account.id ? browserNotice.text() : null}
                             hosts={status?.hosts ?? []}
-                            refreshError={error ?? (browserError?.accountId === account.id ? browserError.text : null)}
+                            refreshError={error?.text() ?? (browserError?.accountId === account.id ? browserError.text() : null)}
                             threshold={threshold}
                             current={account.id === currentId(account.provider)}
                             drainHours={
@@ -2070,22 +2040,22 @@ function AccountPoolSettings() {
         );
       })}
       </StaleAbove.Provider>
-      <section ref={routingSection} tabIndex={-1} aria-label="Маршрутизация"
+      <section ref={routingSection} tabIndex={-1} aria-label={t.routing.title}
         className="scroll-mt-4 rounded-lg border border-border px-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <div className="py-2.5 text-sm font-medium text-foreground">
-          Маршрутизация
+          {t.routing.title}
         </div>
         <div className="divide-y divide-border border-t border-border">
           <ConfigFieldRow
             compact
-            label="Балансировка"
-            description="Учитывает загрузку и остаток квоты доступных аккаунтов. При выключенной балансировке Pooler выбирает по приоритету. На выбор аккаунта Antigravity не влияет."
+            label={t.routing.balance}
+            description={t.routing.balanceHelp}
             error={null}
           >
             <Switch
               checked={config?.routingStrategy === "balanced"}
               disabled={config === null || pending !== null}
-              aria-label="Балансировка"
+              aria-label={t.routing.balance}
               onCheckedChange={(enabled) =>
                 void saveRouting({
                   routingStrategy: enabled ? "balanced" : "sequential",
@@ -2095,26 +2065,25 @@ function AccountPoolSettings() {
           </ConfigFieldRow>
           <ConfigFieldRow
             compact
-            label="Переход между выходами"
-            description="По умолчанию при исчерпании квоты тред может перейти только на аккаунт с тем же сетевым выходом. Если включить, Pooler временно выберет доступный аккаунт проекта с его собственным выходом. После сброса квоты тред вернётся на исходный аккаунт. Ручной выбор сохраняется всегда."
+            label={t.routing.failover}
+            description={t.routing.failoverHelp}
             error={null}
           >
             <Switch
               checked={config?.pinnedFailover === true}
               disabled={config === null || pending !== null}
-              aria-label="Переход между выходами"
+              aria-label={t.routing.failover}
               onCheckedChange={(enabled) => void saveRouting({ pinnedFailover: enabled })}
             />
           </ConfigFieldRow>
           <div className="py-2.5">
-            <div className="text-sm text-foreground">Окна расхода</div>
+            <div className="text-sm text-foreground">{t.routing.windows}</div>
             <div className="mt-0.5 text-xs text-muted-foreground">
-              Когда каждый резервный аккаунт подключается к основным — в рабочих
-              часах до его недельного сброса.
+              {t.routing.windowsHelp}
             </div>
             {reserveAccounts.length === 0 ? (
               <p className="mt-2 text-xs text-subtle-foreground/75">
-                Резервных аккаунтов пока нет.
+                {t.routing.noReserve}
               </p>
             ) : (
               PROVIDERS.flatMap((provider) => {
@@ -2129,18 +2098,18 @@ function AccountPoolSettings() {
                     </div>
                     <table
                       className="mt-1 w-full text-left text-xs"
-                      aria-label={`Окна расхода ${provider.title}`}
+                      aria-label={t.routing.windowsAria(provider.title)}
                     >
                       <thead className="text-subtle-foreground/75">
                         <tr>
-                          <th className="py-1 pr-3 font-normal">Аккаунт</th>
+                          <th className="py-1 pr-3 font-normal">{t.routing.account}</th>
                           <th className="py-1 pr-3 font-normal">
-                            Откроется (UTC+3)
+                            {t.routing.opens}
                           </th>
                           <th className="py-1 pr-3 font-normal">
-                            Недельный сброс (UTC+3)
+                            {t.routing.weeklyReset}
                           </th>
-                          <th className="py-1 font-normal">Потолок сейчас</th>
+                          <th className="py-1 font-normal">{t.routing.ceilingNow}</th>
                         </tr>
                       </thead>
                       <tbody className="tabular-nums">
@@ -2157,9 +2126,9 @@ function AccountPoolSettings() {
                               </td>
                               <td className="py-1 pr-3 align-top">
                                 {opens === null
-                                  ? "сброс неизвестен"
+                                  ? t.routing.resetUnknown
                                   : opens <= Date.now()
-                                    ? "уже открыто"
+                                    ? t.routing.alreadyOpen
                                     : moment(opens)}
                               </td>
                               <td className="py-1 pr-3 align-top">
@@ -2179,8 +2148,8 @@ function AccountPoolSettings() {
             )}
           </div>
           <ConfigFieldRow
-            label="Часы расхода резерва"
-            description="Рабочие часы до недельного сброса, когда резервные аккаунты подключаются к основным."
+            label={t.routing.drainHours}
+            description={t.routing.drainHoursHelp}
             error={null}
           >
             <Input
@@ -2188,7 +2157,7 @@ function AccountPoolSettings() {
               min="1"
               max="168"
               step="1"
-              aria-label="Часы расхода резерва"
+              aria-label={t.routing.drainHours}
               disabled={config === null || pending !== null}
               value={drainDraft}
               onChange={(event) => {
@@ -2202,13 +2171,13 @@ function AccountPoolSettings() {
             />
           </ConfigFieldRow>
           <ConfigFieldRow
-            label="Выходные"
-            description="Дни, которые пул считает нерабочими: их часы не двигают аккаунт к сбросу, поэтому на выходных потолки остаются низкими."
-            error={routingError}
+            label={t.routing.restDays}
+            description={t.routing.restDaysHelp}
+            error={routingError?.text() ?? null}
           >
             <div>
-              <div className="flex flex-wrap gap-1" aria-label="Выходные">
-                {WEEKDAY_LABELS.map((title, day) => {
+              <div className="flex flex-wrap gap-1" aria-label={t.routing.restDays}>
+                {t.time.weekdays.map((title, day) => {
                   const off = (config?.restDays ?? []).includes(day);
                   return (
                     <Button
@@ -2245,10 +2214,10 @@ function AccountPoolSettings() {
       {config && <Collapsible className="pool-settings rounded-lg border border-border px-4">
         <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium">
           <Icon name="ChevronRight" className="size-4 transition-transform [[data-state=open]>&]:rotate-90" />
-          Общие недельные правила
+          {p.weeklyRules}
         </CollapsibleTrigger>
         <CollapsibleContent className="space-y-4 pb-4">
-          <p className="pool-settings-help">Для аккаунтов без личного недельного правила. Ступени отсчитываются от сброса каждого аккаунта. Чтобы вернуть прежние пороги, выберите «Снять общее правило» и сохраните.</p>
+          <p className="pool-settings-help">{p.weeklyRulesHelp}</p>
           {(["codex", "claude", "agy"] as const).map(provider => <ProviderWeeklyForm key={provider}
             title={{ codex: "Codex", claude: "Claude", agy: "Antigravity" }[provider]} rule={config.weeklyRules?.[provider]}
             save={async (expected, rule) => {
@@ -2266,17 +2235,17 @@ function AccountPoolSettings() {
             name="ChevronRight"
             className="size-4 transition-transform [[data-state=open]>&]:rotate-90"
           />
-          Дополнительно
+          {t.advanced.title}
         </CollapsibleTrigger>
         <CollapsibleContent>
           <div className="divide-y divide-border border-t border-border">
             <ConfigFieldRow
-              label="Базовый URL upstream Anthropic"
-              description="QA-переопределение для трафика Anthropic."
-              error={configErrors.anthropicUpstreamBaseUrl}
+              label={t.advanced.anthropicUrl}
+              description={t.advanced.anthropicUrlHelp}
+              error={configErrors.anthropicUpstreamBaseUrl?.text() ?? null}
             >
               <Input
-                aria-label="Базовый URL upstream Anthropic"
+                aria-label={t.advanced.anthropicUrl}
                 aria-invalid={
                   configErrors.anthropicUpstreamBaseUrl === null
                     ? undefined
@@ -2297,12 +2266,12 @@ function AccountPoolSettings() {
               />
             </ConfigFieldRow>
             <ConfigFieldRow
-              label="Базовый URL upstream Codex"
-              description="QA-переопределение для трафика ChatGPT Codex."
-              error={configErrors.codexUpstreamBaseUrl}
+              label={t.advanced.codexUrl}
+              description={t.advanced.codexUrlHelp}
+              error={configErrors.codexUpstreamBaseUrl?.text() ?? null}
             >
               <Input
-                aria-label="Базовый URL upstream Codex"
+                aria-label={t.advanced.codexUrl}
                 aria-invalid={
                   configErrors.codexUpstreamBaseUrl === null ? undefined : true
                 }
@@ -2317,25 +2286,25 @@ function AccountPoolSettings() {
                 }}
               />
             </ConfigFieldRow>
-            <ConfigFieldRow label="Одновременных запросов на аккаунт"
-              description="Предел запросов Pooler на аккаунт для всех машин и клиентов. Свой предел аккаунта, если он есть, задаётся в его карточке."
-              error={configErrors.maxConcurrentRequestsPerAccount}>
-              <Input type="number" min="1" max="32" step="1" aria-label="Одновременных запросов на аккаунт"
+            <ConfigFieldRow label={t.advanced.concurrency}
+              description={t.advanced.concurrencyHelp}
+              error={configErrors.maxConcurrentRequestsPerAccount?.text() ?? null}>
+              <Input type="number" min="1" max="32" step="1" aria-label={t.advanced.concurrency}
                 disabled={config === null || pending !== null} value={drafts.maxConcurrentRequestsPerAccount}
                 onChange={event => updateConfigDraft("maxConcurrentRequestsPerAccount",event.target.value)}
                 onBlur={() => void saveConfigField("maxConcurrentRequestsPerAccount")}
                 onKeyDown={event => {if(event.key === "Enter") event.currentTarget.blur();}} />
             </ConfigFieldRow>
             {([
-              ["fiveHourSwitchThreshold", "Фиксированный потолок 5 ч, %"],
-              ["weeklySwitchThreshold", "Фиксированный потолок 7 д, %"],
-              ["switchThreshold", "Порог для остальных окон"],
+              ["fiveHourSwitchThreshold", t.advanced.fiveHour],
+              ["weeklySwitchThreshold", t.advanced.weekly],
+              ["switchThreshold", t.advanced.others],
             ] as const).map(([field, label]) => (
               <ConfigFieldRow key={field} label={label}
                 description={field === "switchThreshold"
-                  ? "Доля использованной квоты. Действует для расчётного цикла Cursor и для окон 5 ч и 7 д без отдельного потолка. На аккаунты Antigravity не действует."
-                  : `${config?.[field] == null ? `Унаследован потолок ${thresholdPercent(threshold.switchThreshold)}%.` : "Задан отдельный потолок."} Пустое поле возвращает общий порог. На аккаунты Antigravity не действует.`}
-                error={configErrors[field]}>
+                  ? t.advanced.othersHelp
+                  : `${config?.[field] == null ? t.advanced.inherited(thresholdPercent(threshold.switchThreshold)) : t.advanced.own} ${t.advanced.ceilingHelp}`}
+                error={configErrors[field]?.text() ?? null}>
                 <Input type="number" min="0" max={field === "switchThreshold" ? 1 : 100} step="any" aria-label={label}
                   className={field === "switchThreshold" ? undefined : "min-w-0 max-w-full box-border"}
                   aria-invalid={configErrors[field] === null ? undefined : true}
@@ -2345,7 +2314,7 @@ function AccountPoolSettings() {
                   onChange={event => updateConfigDraft(field, event.target.value)}
                   onBlur={event => {
                     if (event.currentTarget.validity.badInput) {
-                      setConfigErrors(current => ({ ...current, [field]: "Введите число." }));
+                      setConfigErrors(current => ({ ...current, [field]: said(() => texts().advanced.number) }));
                       return;
                     }
                     void saveConfigField(field);
@@ -2368,12 +2337,12 @@ function AccountPoolSettings() {
             name="ChevronRight"
             className="size-4 transition-transform [[data-state=open]>&]:rotate-90"
           />
-          Токены машин
+          {p.tokens}
         </CollapsibleTrigger>
         <CollapsibleContent className="border-t border-border">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5">
             <p className="text-xs text-muted-foreground">
-              {status === null ? "Загрузка…" : hubHosts}
+              {status === null ? p.loading : hubHosts}
             </p>
             <div className="flex flex-wrap gap-2">
               {status?.hosts.map((host) => (
@@ -2387,7 +2356,7 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Обновить {host.hostName ?? host.hostId}
+                  {p.renewToken(host.hostName ?? host.hostId)}
                 </Button>
               ))}
             </div>
@@ -2399,10 +2368,10 @@ function AccountPoolSettings() {
         provider: provider.title, account: currentLabel(provider.id),
       }))} />
       <PoolTechnicalDetails>
-        Хаб {status?.accepting ? "принимает" : "не принимает"} ·{" "}
-        {status?.inFlight ?? 0} в работе · используют {hubHosts}
-        {statusRead.staleSince !== null ? " · устаревшие данные" : null}
-        {status?.vpn?.blockedProviders.length ? " · защищённые провайдеры заблокированы политикой сети" : null}
+        {p.hub} {status?.accepting ? p.accepting : p.notAccepting} ·{" "}
+        {p.inFlight(status?.inFlight ?? 0)} · {p.usedBy(hubHosts)}
+        {statusRead.staleSince !== null ? p.staleData : null}
+        {status?.vpn?.blockedProviders.length ? p.guardBlocked : null}
       </PoolTechnicalDetails>
       <Dialog
         open={dialog !== null}
@@ -2412,12 +2381,12 @@ function AccountPoolSettings() {
       >
         {dialog?.kind === "priority" && selectedAccount !== null ? (
           <DialogFrame
-            title="Приоритет"
+            title={d.priority}
             footer={
               <>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
-                  Отмена
+                  {t.common.cancel}
                 </Button>
                 <Button
                   disabled={
@@ -2431,20 +2400,18 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Сохранить
+                  {t.common.save}
                 </Button>
               </>
             }
           >
-            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
+            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error.text()}</p>}
             <p className="text-sm text-muted-foreground">
-              Меньшие числа идут первыми в порядке переключения. При равенстве —
-              в порядке добавления. Текущие разговоры остаются на своём
-              аккаунте.
+              {d.priorityHelp}
             </p>
             <Input
               type="number"
-              aria-label="Приоритет аккаунта"
+              aria-label={d.priorityAria}
               value={priority}
               onChange={(event) => setPriority(event.target.value)}
             />
@@ -2452,12 +2419,12 @@ function AccountPoolSettings() {
         ) : null}
         {dialog?.kind === "role" && selectedAccount !== null ? (
           <DialogFrame
-            title="Роль"
+            title={d.role}
             footer={
               <>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
-                  Отмена
+                  {t.common.cancel}
                 </Button>
                 <Button
                   disabled={pending !== null}
@@ -2469,16 +2436,14 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Сохранить
+                  {t.common.save}
                 </Button>
               </>
             }
           >
-            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
+            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error.text()}</p>}
             <p className="text-sm text-muted-foreground">
-              Основные аккаунты берут трафик как обычно. Резервные включаются,
-              только когда ни один основной не подходит или близок недельный сброс, и всегда остаются под
-              своим недельным потолком.
+              {d.roleHelp}
             </p>
             <div className="flex gap-2">
               {(["primary", "reserve"] as const).map((role) => (
@@ -2488,7 +2453,7 @@ function AccountPoolSettings() {
                   aria-pressed={roleDraft === role}
                   onClick={() => setRoleDraft(role)}
                 >
-                  {role === "primary" ? "Основной" : "Резерв"}
+                  {role === "primary" ? t.common.primary : t.common.reserve}
                 </Button>
               ))}
             </div>
@@ -2496,7 +2461,7 @@ function AccountPoolSettings() {
         ) : null}
         {dialog?.kind === "cap" && selectedAccount !== null ? (
           <DialogFrame
-            title="Недельный потолок"
+            title={d.cap}
             footer={
               <>
                 <Button
@@ -2510,11 +2475,11 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Убрать потолок
+                  {d.capRemove}
                 </Button>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
-                  Отмена
+                  {t.common.cancel}
                 </Button>
                 <Button
                   disabled={
@@ -2535,21 +2500,19 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Сохранить
+                  {t.common.save}
                 </Button>
               </>
             }
           >
-            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
+            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error.text()}</p>}
             <p className="text-sm text-muted-foreground">
-              Пул перестаёт трогать аккаунт, когда недельный расход достигает
-              предела, который растёт от значения в начале недели к значению у
-              сброса по мере рабочего времени. Доли от 0 до 1.
+              {d.capHelp}
               {selectedAccount.cap === null &&
               selectedAccount.role === "reserve"
-                ? " Резервные аккаунты работают от 0.15 до 0.98, пока потолок не задан."
+                ? d.capReserve
                 : ""}
-              {selectedAccount.capsBothWindows ? " Тот же потолок действует и на окно 5 часов. Остаток после него расходуют только приоритетные треды." : ""}
+              {selectedAccount.capsBothWindows ? d.capBoth : ""}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <Input
@@ -2557,7 +2520,7 @@ function AccountPoolSettings() {
                 min="0"
                 max="1"
                 step="0.01"
-                aria-label="Потолок в начале недели"
+                aria-label={d.capEarlyAria}
                 value={capDraft.early}
                 onChange={(event) =>
                   setCapDraft((current) => ({
@@ -2571,7 +2534,7 @@ function AccountPoolSettings() {
                 min="0"
                 max="1"
                 step="0.01"
-                aria-label="Потолок к сбросу"
+                aria-label={d.capLateAria}
                 value={capDraft.late}
                 onChange={(event) =>
                   setCapDraft((current) => ({
@@ -2583,22 +2546,22 @@ function AccountPoolSettings() {
             </div>
           </DialogFrame>
         ) : null}
-        {dialog?.kind==='draft-account'?<DialogFrame title={`Новый аккаунт ${PROVIDERS.find(entry=>entry.id===dialog.provider)?.title}`} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
+        {dialog?.kind==='draft-account'?<DialogFrame title={d.draft(PROVIDERS.find(entry=>entry.id===dialog.provider)?.title ?? dialog.provider)} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
           const added=await rpc.call('account.add',{provider:dialog.provider,source:{kind:'draft',email:draftEmail.trim()},label:draftLabel.trim()||draftEmail.trim(),priority:100});
           setExpandedAccount(added.id);
           setDialog(dialog.signIn?{kind:'native-login',accountId:added.id}:null);
-        })}>Создать и настроить</Button>}>
+        })}>{d.draftCreate}</Button>}>
           <AccountDraftForm email={draftEmail} label={draftLabel} onEmail={setDraftEmail} onLabel={setDraftLabel}/>
-          {error?<p role="alert" className="text-sm text-destructive-text">{error}</p>:null}
+          {error?<p role="alert" className="text-sm text-destructive-text">{error.text()}</p>:null}
         </DialogFrame>:null}
         {dialog?.kind === "api-key" ? (
           <DialogFrame
-            title={dialog.provider === "claude" ? "Добавить API-ключ Anthropic" : `Добавить ${dialog.provider === "devin" ? "PAT" : "API-ключ"} ${PROVIDERS.find((entry) => entry.id === dialog.provider)?.title ?? dialog.provider}`}
+            title={dialog.provider === "claude" ? d.anthropicKey : (dialog.provider === "devin" ? d.addPat : d.addKey)(PROVIDERS.find((entry) => entry.id === dialog.provider)?.title ?? dialog.provider)}
             footer={
               <>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
-                  Отмена
+                  {t.common.cancel}
                 </Button>
                 <Button
                   disabled={apiKey.trim().length === 0 || pending !== null}
@@ -2615,19 +2578,19 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Добавить ключ
+                  {d.keyAdd}
                 </Button>
               </>
             }
           >
             <p className="text-sm text-muted-foreground">
-              {dialog.provider === "claude" ? "Платный запасной вариант; " : null}
-              Ключ хранится в защищённом каталоге секретов пула аккаунтов.
+              {dialog.provider === "claude" ? d.keyPaid : null}
+              {d.keyHelp}
             </p>
             <Input
               type="password"
               autoComplete="off"
-              aria-label={dialog.provider === "devin" ? "Devin PAT" : `API-ключ ${dialog.provider === "claude" ? "Anthropic" : PROVIDERS.find((entry) => entry.id === dialog.provider)?.title ?? dialog.provider}`}
+              aria-label={dialog.provider === "devin" ? "Devin PAT" : d.keyAria(dialog.provider === "claude" ? "Anthropic" : PROVIDERS.find((entry) => entry.id === dialog.provider)?.title ?? dialog.provider)}
               placeholder={dialog.provider === "claude" ? "sk-ant-…" : dialog.provider === "devin" ? "cog_…" : undefined}
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
@@ -2636,12 +2599,12 @@ function AccountPoolSettings() {
         ) : null}
         {dialog?.kind === "remove" && selectedAccount !== null ? (
           <DialogFrame
-            title={`Удалить ${accountFullName(selectedAccount)}?`}
+            title={d.remove(accountFullName(selectedAccount))}
             footer={
               <>
                 <span className="flex-1" />
                 <Button variant="outline" onClick={closeDialog}>
-                  Отмена
+                  {t.common.cancel}
                 </Button>
                 <Button
                   variant="destructive"
@@ -2655,53 +2618,52 @@ function AccountPoolSettings() {
                     })
                   }
                 >
-                  Удалить
+                  {t.account.remove}
                 </Button>
               </>
             }
           >
             <p className="text-sm text-muted-foreground">
-              Файл секрета аккаунта будет удалён. Если других аккаунтов в пуле
-              нет, треды вернутся к входу своей машины.
+              {d.removeHelp}
             </p>
           </DialogFrame>
         ) : null}
-        {dialog?.kind === "native-login" ? <DialogFrame title="Вход в Antigravity" footer={<Button onClick={closeDialog}>Готово</Button>}>
-          <p>Вход в Google выполняет официальный клиент Antigravity на машине аккаунта{accounts.flatMap(account => account.id === dialog.accountId && account.native ? `: ${accountMachines(account.native, status?.hosts ?? [])}` : [])}. Pooler не получает пароль и код.</p>
-          <p>Сначала выберите выход в разделе «Доступ и маршрут»: вход пойдёт через него. Затем войдите в клиенте на этой машине и включите аккаунт.</p>
-          <p>Проверить вход можно кнопкой «Проверить аккаунт» в блоке «Особенности Antigravity» карточки.</p>
+        {dialog?.kind === "native-login" ? <DialogFrame title={t.login.title("Antigravity")} footer={<Button onClick={closeDialog}>{t.login.done}</Button>}>
+          <p>{t.login.googleOn}{accounts.flatMap(account => account.id === dialog.accountId && account.native ? `: ${accountMachines(account.native, status?.hosts ?? [])}` : [])}{t.login.googleOnEnd}</p>
+          <p>{t.login.googleExit}</p>
+          <p>{t.login.googleCheck}</p>
         </DialogFrame> : null}
-        {dialog?.kind==='agy-login'?<DialogFrame title="Вход в Antigravity" footer={loginDone?<Button onClick={closeDialog}>Готово</Button>:<Button disabled={!agyStep||!pastedCode.trim()||pending!==null} onClick={()=>void run('agy-complete',async()=>{
+        {dialog?.kind==='agy-login'?<DialogFrame title={t.login.title("Antigravity")} footer={loginDone?<Button onClick={closeDialog}>{t.login.done}</Button>:<Button disabled={!agyStep||!pastedCode.trim()||pending!==null} onClick={()=>void run('agy-complete',async()=>{
           if(!agyStep)return;
           const added=await rpc.call('agyLogin.complete',{sessionId:agyStep.sessionId,pasted:pastedCode});
           setPastedCode('');setAgyStep(null);setLoginDone(added.label);
-        })}>Завершить</Button>}>
-          {loginDone?<p>Аккаунт добавлен: {loginDone}</p>:<>
-            <p>Авторизуйте личную подписку Antigravity в Google. Вход сохранится на сервере пула.</p>
-            <p>После подтверждения Google покажет код авторизации. Скопируйте код в это поле и нажмите «Завершить». Адрес из строки браузера копировать не нужно.</p>
-            <Button variant="outline" disabled={!agyStep||pending!==null} onClick={()=>agyStep&&run("agy-browser",async()=>{await rpc.call("agyLogin.openBrowser",{sessionId:agyStep.sessionId});})}>Открыть Google в Helium</Button>
-            <Input aria-label="Код авторизации Google" value={pastedCode} autoComplete="off" spellCheck={false} type="password" onChange={e=>setPastedCode(e.target.value)}/>
-            <p>Вход действует 10 минут. Нужна уже активированная личная подписка Antigravity; корпоративный вход не поддерживается.</p>
+        })}>{t.login.finish}</Button>}>
+          {loginDone?<p>{t.login.added(loginDone)}</p>:<>
+            <p>{t.login.agyIntro}</p>
+            <p>{t.login.agyCode}</p>
+            <Button variant="outline" disabled={!agyStep||pending!==null} onClick={()=>agyStep&&run("agy-browser",async()=>{await rpc.call("agyLogin.openBrowser",{sessionId:agyStep.sessionId});})}>{t.login.agyOpen}</Button>
+            <Input aria-label={t.login.agyCodeAria} value={pastedCode} autoComplete="off" spellCheck={false} type="password" onChange={e=>setPastedCode(e.target.value)}/>
+            <p>{t.login.agyLimits}</p>
           </>}
-          {error?<p role="alert">{error}</p>:null}
+          {error?<p role="alert">{error.text()}</p>:null}
         </DialogFrame>:null}
         {dialog?.kind === "claude-login" ? (
           <LoginDialog
             provider="claude"
             firstSignIn={firstSignIn}
             grokStep={null}
-            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? "этого аккаунта"}
+            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? t.login.thisAccount}
             loginStep={loginStep}
             codexStep={null}
             loginDone={loginDone}
             pending={pending !== null}
             pastedCode={pastedCode}
             countdown={0}
-            error={error ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text : null)}
+            error={error?.text() ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text() : null)}
             close={closeDialog}
             openUrl={url=>{if(reauthorizeAccountId!==null){void openBrowser(reauthorizeAccountId,url);return true;}return navigate.openUrl(url);}}
             openAccountUrl={reauthorizeAccountId === null ? undefined : url => void openBrowser(reauthorizeAccountId, url)}
-            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text : null}
+            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text() : null}
             setPastedCode={setPastedCode}
             complete={() =>
               void run("complete-claude", async () => {
@@ -2722,14 +2684,14 @@ function AccountPoolSettings() {
             provider="codex"
             firstSignIn={firstSignIn}
             loginStep={null}
-            reauthorizing={reauthorizeAccountId === null ? null : (() => { const target = status?.accounts.find(account => account.id === reauthorizeAccountId); return (firstSignIn ? target?.email : null) ?? target?.label ?? "этого аккаунта"; })()}
+            reauthorizing={reauthorizeAccountId === null ? null : (() => { const target = status?.accounts.find(account => account.id === reauthorizeAccountId); return (firstSignIn ? target?.email : null) ?? target?.label ?? t.login.thisAccount; })()}
             codexStep={codexStep}
             grokStep={null}
             loginDone={loginDone}
             pending={pending !== null}
             pastedCode=""
             countdown={countdown}
-            error={error ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text : null)}
+            error={error?.text() ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text() : null)}
             close={closeDialog}
             openUrl={url => {
               if (reauthorizeAccountId === null) return navigate.openUrl(url);
@@ -2737,7 +2699,7 @@ function AccountPoolSettings() {
               return true;
             }}
             openAccountUrl={reauthorizeAccountId === null ? undefined : url => void openBrowser(reauthorizeAccountId, url)}
-            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text : null}
+            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text() : null}
             setPastedCode={() => {}}
             complete={() => {}}
             restart={() => void startCodex(reauthorizeAccountId ?? undefined)}
@@ -2747,7 +2709,7 @@ function AccountPoolSettings() {
           <LoginDialog
             provider="grok"
             firstSignIn={firstSignIn}
-            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? "этого аккаунта"}
+            reauthorizing={reauthorizeAccountId === null ? null : status?.accounts.find(account => account.id === reauthorizeAccountId)?.email ?? t.login.thisAccount}
             loginStep={null}
             codexStep={null}
             grokStep={grokStep}
@@ -2755,7 +2717,7 @@ function AccountPoolSettings() {
             pending={pending !== null}
             pastedCode=""
             countdown={countdown}
-            error={error ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text : null)}
+            error={error?.text() ?? (browserError?.accountId === reauthorizeAccountId ? browserError.text() : null)}
             close={closeDialog}
             openUrl={url => {
               if (reauthorizeAccountId === null) return navigate.openUrl(url);
@@ -2763,7 +2725,7 @@ function AccountPoolSettings() {
               return true;
             }}
             openAccountUrl={reauthorizeAccountId === null ? undefined : url => void openBrowser(reauthorizeAccountId, url)}
-            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text : null}
+            browserNotice={browserNotice?.accountId === reauthorizeAccountId ? browserNotice.text() : null}
             setPastedCode={() => {}}
             complete={() => {}}
             restart={() => void startGrok(reauthorizeAccountId ?? undefined)}
@@ -2781,14 +2743,16 @@ const NO_COMMON_CEILING = { fiveHour: 1, weekly: 1 };
 function capSummary(account: PoolAccount): string | null {
   const curve = capCurve(account);
   if (curve === null) return null;
-  if (account.drainOnce) return "Временно снят — до исчерпания";
+  const q = texts().quota;
+  if (account.drainOnce) return q.liftedForNow;
   return `${percent(curve.early)} → ${percent(curve.late)}${
-    account.capLimit === null ? "" : ` · сейчас ${percent(account.capLimit)}`
+    account.capLimit === null ? "" : q.now(percent(account.capLimit))
   }`;
 }
 
 /** Every scale of one account, with the ceiling it is held to. */
 function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold: PoolThresholdConfig }) {
+  const { quota: q, time } = useCopy();
   const limits = dashboardThresholds(account, threshold);
   const weeklySkipAt = weeklyCeiling(account, limits);
   const shared = (
@@ -2810,7 +2774,7 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
             {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
           </div>
         ) : account.quotaGroups ? <>{account.quotaGroups.map(row => (
-          <QuotaDetail key={JSON.stringify([row.group, row.window])} label={`${row.window === "fiveHour" ? "5 часов" : "7 дней"} · ${row.group}`}
+          <QuotaDetail key={JSON.stringify([row.group, row.window])} label={`${row.window === "fiveHour" ? time.hours(5) : time.days(7)} · ${row.group}`}
             quota={shared(row.utilization, row.resetAt, null)} threshold={row.limit} stale={account.quotaStale?.[row.window]} />
         ))}</> : <>
           {account.limitWindows.map(window => (
@@ -2826,13 +2790,13 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
           {!(account.provider === "kimi" && account.limitWindows.length > 0) &&
             !account.limitWindows.some(window => window.windowMinutes === 300 || (window.windowMinutes === null && account.provider === "codex" && window.slot === "primary")) &&
             (account.fiveHourUtilization !== null || account.fiveHourResetAt !== null || account.fiveHourStatus !== null) &&
-            <QuotaDetail label="5 часов" quota={shared(account.fiveHourUtilization, account.fiveHourResetAt, account.fiveHourStatus)} threshold={limits.fiveHour} stale={account.quotaStale?.fiveHour} />}
+            <QuotaDetail label={time.hours(5)} quota={shared(account.fiveHourUtilization, account.fiveHourResetAt, account.fiveHourStatus)} threshold={limits.fiveHour} stale={account.quotaStale?.fiveHour} />}
           {!account.limitWindows.some(window => window.windowMinutes === 10080 || (window.windowMinutes === null && account.provider === "codex" && window.slot === "secondary")) &&
             (account.sevenDayUtilization !== null || account.sevenDayResetAt !== null || account.sevenDayStatus !== null) &&
-            <QuotaDetail label={account.provider === "cursor" ? "Расчётный период" : "7 дней"} quota={shared(account.sevenDayUtilization, account.sevenDayResetAt, account.sevenDayStatus)} threshold={weeklySkipAt} stale={account.quotaStale?.weekly} />}
+            <QuotaDetail label={account.provider === "cursor" ? q.cycle : time.days(7)} quota={shared(account.sevenDayUtilization, account.sevenDayResetAt, account.sevenDayStatus)} threshold={weeklySkipAt} stale={account.quotaStale?.weekly} />}
           {modelFamilySchema.options.map(family => {
             const quota = account.familyWeekly[family];
-            return quota && <QuotaDetail key={family} label={FAMILY_LABELS[family]} quota={quota} threshold={limits.familyWeekly ?? limits.weekly} />;
+            return quota && <QuotaDetail key={family} label={q.families[family]} quota={quota} threshold={limits.familyWeekly ?? limits.weekly} />;
           })}
         </>;
 }
@@ -2890,8 +2854,9 @@ function AccountCard({
   quotaCheck: QuotaCheck | null;
   reauthorize: () => void;
 }) {
+  const t = useCopy(), c = t.card, a = t.account;
   const [autopilotPending, setAutopilotPending] = useState(false);
-  const [autopilotError, setAutopilotError] = useState<string|null>(null);
+  const [autopilotError, setAutopilotError] = useState(false);
   const [browserUrl, setBrowserUrl] = useState("");
   const [showBrowserUrl, setShowBrowserUrl] = useState(false);
   const [emailUnsaved,setEmailUnsaved]=useState(false);
@@ -2907,9 +2872,9 @@ function AccountCard({
     (account.provider === "claude"
       ? account.accountUuid
       : account.codexAccountId);
-  const role = account.role === "reserve" ? "Резерв" : "Основной";
+  const role = account.role === "reserve" ? t.common.reserve : t.common.primary;
   const lent = drainsAllProjects(account);
-  const projectAccess = lent ? "Временно все проекты" : account.projects?.onlySelected ? "Только выбранные проекты" : "Все проекты";
+  const projectAccess = lent ? a.allProjectsForNow : account.projects?.onlySelected ? c.onlySelected : c.allProjects;
   const storedError = account.error && accountErrorText(account.error);
   // A check that fails for the stored reason would only repeat it.
   const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
@@ -2918,36 +2883,36 @@ function AccountCard({
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="pool-settings-heading [overflow-wrap:anywhere]">{accountFullName(account)}</h3>
-        <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>Свернуть</Button>
+        <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>{t.listRow.collapse}</Button>
       </div>
       {storedError && <p role="alert" className="text-sm text-destructive-text">{storedError}</p>}
-      {[account.notice, checked?.failed ? undefined : account.quotaReason].map(text => text && <p key={text} role="alert" className="text-sm text-destructive-text">{text}</p>)}
+      {[account.notice, checked?.failed ? undefined : account.quotaReason].map(text => text && <p key={text} role="alert" className="text-sm text-destructive-text">{serverText(t, text)}</p>)}
       {refreshText !== null && refreshText !== storedError ? <p role="alert" className="text-sm text-destructive-text">{refreshText}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
         <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
         <SettingsBadge>{role}</SettingsBadge>
-        {current && <SettingsBadge>Текущий</SettingsBadge>}
-        {lent && <SettingsBadge>Временно все проекты</SettingsBadge>}
+        {current && <SettingsBadge>{a.current}</SettingsBadge>}
+        {lent && <SettingsBadge>{a.allProjectsForNow}</SettingsBadge>}
       </div>
       {account.closedChats && <p role="status" className={cn("text-sm", account.closedChats.lasting > 0 ? "text-warning-text" : "text-muted-foreground")}>{closedChatsText(account.closedChats)}</p>}
-      <TeamKeysNotice account={account} threshold={threshold} locale={pageLocale()} />
+      <TeamKeysNotice account={account} threshold={threshold} />
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />
       </div>
-      <CodexDay day={account.codexDay} locale={pageLocale()} />
-      <WeeklyBudgetForm account={account} cap={account.weeklyBudget || account.weeklySpending?.inherited ? null : cap} noQuota={noQuota} save={saveWeekly} deadline={timestamp => moment(timestamp) + " МСК"} />
+      <CodexDay day={account.codexDay} />
+      <WeeklyBudgetForm account={account} cap={account.weeklyBudget || account.weeklySpending?.inherited ? null : cap} noQuota={noQuota} save={saveWeekly} deadline={timestamp => t.time.zoned(moment(timestamp))} />
       <details>
-        <summary>Доступ и маршрут <span>{role} · {projectAccess}</span></summary>
+        <summary>{c.access} <span>{role} · {projectAccess}</span></summary>
         <div className="space-y-3 pb-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span>{role} · приоритет {account.priority}</span>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>Изменить роль</Button>
-            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>Изменить приоритет</Button>
+            <span>{c.rolePriority(role, account.priority)}</span>
+            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>{c.changeRole}</Button>
+            <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>{c.changePriority}</Button>
           </div>
           {account.role === "reserve" && !account.drainOnce ? (
             <p className="text-sm text-muted-foreground">
-              {`Используется, только когда ни один основной аккаунт не подходит, или за ${drainHours} рабочих часов до его недельного сброса.`}
+              {c.reserveHelp(drainHours)}
             </p>
           ) : null}
           <section className="pool-settings-section">
@@ -2955,21 +2920,21 @@ function AccountCard({
               <input type="checkbox" checked={account.autopilotAllowed} disabled={pending || autopilotPending}
                 onChange={async event => {
                   const allowed = event.target.checked;
-                  setAutopilotPending(true); setAutopilotError(null);
+                  setAutopilotPending(true); setAutopilotError(false);
                   try { await saveAutopilot(allowed, account.autopilotAllowed); }
-                  catch { setAutopilotError("Не удалось сохранить разрешение. Обновите данные и повторите."); }
+                  catch { setAutopilotError(true); }
                   finally { setAutopilotPending(false); }
                 }} />
-              Разрешить автопилоту
+              {c.autopilot}
             </label>
-            <p className="pool-settings-help">Для клиентов с назначением «автопилот». Ограничения проектов и квот сохраняются; ручная работа не меняется.</p>
-            {autopilotError && <p role="alert">{autopilotError}</p>}
+            <p className="pool-settings-help">{c.autopilotHelp}</p>
+            {autopilotError && <p role="alert">{c.autopilotError}</p>}
           </section>
           <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={exitUnavailable(account)} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
           <section className="pool-settings-section">
-            <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>Одновременная работа</span>
-              {parts.capacity ?? <><output aria-label="Одновременная работа">{account.concurrencyLimit} · общий предел пула</output>
-                <span className="pool-settings-help">Запросов на всех машинах. Меняется в «Дополнительно» внизу страницы.</span></>}
+            <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>{c.concurrency}</span>
+              {parts.capacity ?? <><output aria-label={c.concurrency}>{c.concurrencyShared(account.concurrencyLimit)}</output>
+                <span className="pool-settings-help">{c.concurrencyHelp}</span></>}
             </label>
           </section>
           {modelRulesApply(account.provider) && <AccountModelRulesForm account={account} save={saveModelRules} onUnsavedChange={setRulesUnsaved} />}
@@ -2979,25 +2944,20 @@ function AccountCard({
           <label className="pool-settings-toggle">
             <input type="checkbox" checked={account.drainOnce === true} disabled={pending}
               onChange={() => act("drain")} />
-            Использовать до исчерпания
+            {c.drain}
           </label>
           <p className="pool-settings-help">
-            Приоритет внутри разрешённых этому аккаунту проектов — без ограничения по роли, расписанию, недельному потолку и досрочному переключению.
-            Ограничение «Только выбранные проекты» сохраняется, а аккаунты, назначенные проекту, остаются впереди общих.
-            Выключится при первом исчерпанном лимите провайдера. Сброс лимита выполняется вручную.
+            {c.drainHelp}
           </p>
           {account.drainOnce === true && (
             <div className="ml-6 grid gap-2 border-l-2 border-warning pl-3">
               <label className="pool-settings-toggle">
                 <input type="checkbox" checked={account.drainAllProjects === true} disabled={pending}
                   onChange={() => act("lend")} />
-                Временно пустить во все проекты с высшим приоритетом
+                {c.lend}
               </label>
               <p className="pool-settings-help">
-                Временно снимает ограничение «Только выбранные проекты» и ставит аккаунт выше аккаунтов, привязанных к другим проектам,
-                в том числе для запросов без проекта. Разговоры с сохранённым домашним аккаунтом или с ручным выбором аккаунта остаются на нём.
-                Не включайте для клиентских аккаунтов под NDA.
-                Выключится вместе с «Использовать до исчерпания» при первом исчерпанном лимите.
+                {c.lendHelp}
               </p>
             </div>
           )}
@@ -3005,54 +2965,54 @@ function AccountCard({
         </div>
       </details>
       <details open={account.draft || account.awaitsSignIn ? true : undefined}>
-        <summary>Аккаунт и действия</summary>
+        <summary>{c.actions}</summary>
         <div className="space-y-3 pb-3">
           <div className="pool-settings-footer">
           <Button size="sm" variant="outline" aria-busy={refreshing} disabled={pending || !!account.draft} onClick={() => act("refresh")}>
-            {refreshing ? "Обновляю квоты…" : "Обновить квоты"}
+            {refreshing ? a.refreshing : a.refresh}
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" variant="outline" aria-label="Другие действия аккаунта">
-                Ещё <Icon name="MoreHorizontal" className="size-4" />
+              <Button size="sm" variant="outline" aria-label={c.otherActions}>
+                {c.more} <Icon name="MoreHorizontal" className="size-4" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem disabled={pending || !!account.draft} onSelect={() => act("toggle")}>
-                {account.enabled ? "Выключить" : "Включить"}
+                {account.enabled ? a.disable : a.enable}
               </DropdownMenuItem>
               {canSignInAgain(account) && (
                 <DropdownMenuItem disabled={pending || projectsUnsaved || quotaUnsaved || emailUnsaved} onSelect={reauthorize}>
-                  {account.draft || account.awaitsSignIn ? "Войти в аккаунт" : "Авторизоваться заново"}
+                  {account.draft || account.awaitsSignIn ? c.signIn : c.signInAgain}
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled={pending} className="text-destructive-text" onSelect={() => act("remove")}>
-                Удалить
+                {a.remove}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          {account.draft || account.awaitsSignIn ? <Button size="sm" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>Войти в аккаунт</Button>:null}
+          {account.draft || account.awaitsSignIn ? <Button size="sm" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={reauthorize}>{c.signIn}</Button>:null}
           </div>
           {checked && <p role="status" className={cn("text-sm [overflow-wrap:anywhere]", checked.failed ? "text-destructive-text" : "text-muted-foreground")}>{checked.text}</p>}
           <section className="pool-browser-section">
             <div className="pool-browser-actions">
               <Button size="sm" variant="outline" disabled={pending || !!browserUnavailable(account)} onClick={() => openBrowser()}>
                 <Icon name="ExternalLink" className="size-4" />
-                {browserPending && !showBrowserUrl ? "Открываю…" : "Открыть в браузере"}
+                {browserPending && !showBrowserUrl ? c.opening : a.openBrowser}
               </Button>
               <button type="button" className="pool-settings-link" aria-expanded={showBrowserUrl} aria-controls="pool-browser-link" onClick={() => setShowBrowserUrl(value => !value)} disabled={browserPending || !!browserUnavailable(account)}>
-                {showBrowserUrl ? "Скрыть ссылку" : "Открыть другую ссылку"}
+                {showBrowserUrl ? c.hideLink : c.otherLink}
               </button>
             </div>
-            <p className="pool-settings-help">{browserUnavailable(account) ?? "Отдельный профиль · на машине Pooler"}</p>
+            <p className="pool-settings-help">{browserUnavailable(account) ?? c.browserHelp}</p>
             {showBrowserUrl && <div id="pool-browser-link" className="pool-browser-link">
               <label className="pool-settings-field" htmlFor="pool-browser-url">
-                Ссылка для открытия
+                {c.link}
                 <Input id="pool-browser-url" className="pool-settings-control" type="url" autoComplete="off" placeholder="https://…" value={browserUrl} onChange={event => setBrowserUrl(event.target.value)} disabled={browserPending} />
               </label>
               <Button size="sm" variant="outline" disabled={pending || !browserUrl.trim()} onClick={() => openBrowser(browserUrl)}>
-                {browserPending ? "Открываю…" : "Открыть ссылку"}
+                {browserPending ? c.opening : c.openLink}
               </Button>
             </div>}
             {browserNotice === null ? null : <p role="status" className="pool-settings-help">{browserNotice}</p>}
@@ -3062,40 +3022,40 @@ function AccountCard({
       </details>
       <AccountSpecifics provider={PROVIDERS.find(({ id }) => id === account.provider)!.title} items={[...savedResets(account), ...parts.specifics ?? []]} open={!!account.stuckSessions} />
       <details>
-        <summary>Диагностика</summary>
+        <summary>{c.diagnostics}</summary>
         <dl className="grid grid-cols-[minmax(0,7rem)_1fr] gap-x-3 gap-y-2 pb-3 text-sm">
         {!account.email?.includes("@") ? null : (
           <>
-            <dt className="text-muted-foreground">Почта</dt>
+            <dt className="text-muted-foreground">{c.email}</dt>
             <dd className="break-all">{account.email}</dd>
           </>
         )}
-        <dt className="text-muted-foreground">Тип</dt>
+        <dt className="text-muted-foreground">{c.kind}</dt>
         <dd>
           {account.kind === "oauth"
             ? `OAuth · ${account.provider === "claude" ? "claude.ai" : account.provider === "agy" ? "Google" : account.provider === "grok" ? "xAI" : "ChatGPT"}`
-            : "API-ключ"}
+            : a.apiKey}
         </dd>
-        <dt className="text-muted-foreground">Приоритет</dt>
+        <dt className="text-muted-foreground">{c.priority}</dt>
         <dd>{account.priority}</dd>
-        <dt className="text-muted-foreground">Запросы через пул</dt>
-        <dd>{account.unavailable?.includes("requests") ? `Недоступно. ${NATIVE_UNAVAILABLE_TEXT.requests}`
-          : `${account.successfulRequests.toLocaleString("ru-RU")} успешных с момента начала учёта`}</dd>
-        <dt className="text-muted-foreground">Использован</dt>
+        <dt className="text-muted-foreground">{c.requests}</dt>
+        <dd>{account.unavailable?.includes("requests") ? notAvailable("requests")
+          : c.requestCount(account.successfulRequests.toLocaleString(t.locale))}</dd>
+        <dt className="text-muted-foreground">{c.used}</dt>
         <dd>
           {account.lastUsedAt === null
-            ? "Никогда"
+            ? t.time.never
             : `${relative(account.lastUsedAt)}${account.lastUsedHostName === null ? "" : ` · ${account.lastUsedHostName}`}`}
         </dd>
-        <dt className="text-muted-foreground">Квоты обновлены</dt>
+        <dt className="text-muted-foreground">{c.quotaAt}</dt>
         <dd>
           {account.observedAt === null
-            ? "Никогда"
+            ? t.time.never
             : relative(account.observedAt)}
         </dd>
         {providerId === null || providerId === undefined ? null : (
           <>
-            <dt className="text-muted-foreground">ID аккаунта</dt>
+            <dt className="text-muted-foreground">{c.accountId}</dt>
             <dd className="font-mono text-xs">{`${providerId.slice(0, 4)}…${providerId.slice(-4)}`}</dd>
           </>
         )}
@@ -3108,20 +3068,21 @@ function AccountCard({
 /** Manual resets of the limit: only Claude and Codex have them. */
 function savedResets(account: AccountSummary): AccountSpecific[] {
   if (account.provider !== "codex" && account.provider !== "claude") return [];
-  return [{ title: "Сохранённые сбросы", ...(account.resetCredits ? { hint: String(account.resetCredits.availableCount) } : {}), content: <div className="space-y-2 text-sm">
+  const r = texts().savedResets;
+  return [{ title: r.title, ...(account.resetCredits ? { hint: String(account.resetCredits.availableCount) } : {}), content: <div className="space-y-2 text-sm">
     {account.resetCredits === null ? (
-      <div className="text-muted-foreground">Данные о ручных сбросах пока недоступны.</div>
+      <div className="text-muted-foreground">{r.unavailable}</div>
     ) : (
       <>
-        <div>Доступно: {account.resetCredits.availableCount} · проверено {relative(account.resetCredits.observedAt)}</div>
+        <div>{r.count(account.resetCredits.availableCount, relative(account.resetCredits.observedAt))}</div>
         {account.resetCredits.credits === null ? (
-          <div className="text-muted-foreground">Сроки действия не удалось получить.</div>
+          <div className="text-muted-foreground">{r.noDates}</div>
         ) : account.resetCredits.credits.map((credit, index) => (
           <div key={index} className="text-muted-foreground">
-            <div>{credit.title ?? "Полный сброс"}{credit.remaining === undefined ? "" : ` · сбросов: ${credit.remaining}`}</div>
+            <div>{credit.title ?? r.full}{credit.remaining === undefined ? "" : r.remaining(credit.remaining)}</div>
             <div>{savedResetDeadline(credit.expiresAt)}</div>
-            {credit.limitTypes?.length ? <div>Обновляет: {credit.limitTypes.map(resetLimitLabel).join(", ")}</div> : null}
-            {credit.usableNow === false ? <div>{credit.requiresLimit ? "Можно использовать при достижении лимита" : "Сейчас нельзя применить"}</div> : null}
+            {credit.limitTypes?.length ? <div>{r.renews(credit.limitTypes.map(resetLimitLabel).join(", "))}</div> : null}
+            {credit.usableNow === false ? <div>{credit.requiresLimit ? r.needsLimit : r.notNow}</div> : null}
           </div>
         ))}
       </>
@@ -3168,6 +3129,7 @@ function LoginDialog({
   complete: () => void;
   restart: () => void;
 }) {
+  const t = useCopy().login;
   const name = provider === "claude" ? "Claude" : provider === "grok" ? "Grok" : "Codex";
   const url =
     provider === "claude"
@@ -3178,14 +3140,14 @@ function LoginDialog({
   const deviceStep = provider === "grok" ? grokStep : codexStep;
   return (
     <DialogFrame
-      title={reauthorizing === null || firstSignIn ? `Вход в ${name}` : `Повторная авторизация ${name}`}
+      title={reauthorizing === null || firstSignIn ? t.title(name) : t.againTitle(name)}
       className="sm:max-w-xl"
       footer={
         loginDone !== null ? (
           <>
             <span className="flex-1" />
-            {reauthorizing === null ? <Button variant="outline" onClick={restart}>Добавить ещё</Button> : null}
-            <Button onClick={close}>Готово</Button>
+            {reauthorizing === null ? <Button variant="outline" onClick={restart}>{t.addMore}</Button> : null}
+            <Button onClick={close}>{t.done}</Button>
           </>
         ) : provider === "claude" ? (
           <>
@@ -3196,7 +3158,7 @@ function LoginDialog({
               }
               onClick={complete}
             >
-              Завершить
+              {t.finish}
             </Button>
           </>
         ) : null
@@ -3205,9 +3167,9 @@ function LoginDialog({
       <StepIndicator step={loginDone === null ? 2 : 3} />
       {loginDone !== null ? (
         <div>
-          <h3 className="text-base font-semibold">{reauthorizing === null ? "Подключён" : firstSignIn ? "Вход выполнен:" : "Авторизация обновлена:"} {loginDone}</h3>
+          <h3 className="text-base font-semibold">{reauthorizing === null ? t.connected : firstSignIn ? t.signedIn : t.renewed} {loginDone}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {reauthorizing === null ? `Аккаунт добавлен в пул ${name}. Квоты обновляются в фоне.` : firstSignIn ? "Аккаунт пока выключен и не получает запросы. Проверьте настройки и включите его в карточке: «Ещё» → «Включить»." : "Настройки сохранены. Выключенный аккаунт остаётся выключенным; роль и проекты не меняются."}
+            {reauthorizing === null ? t.connectedHelp(name) : firstSignIn ? t.signedInHelp : t.renewedHelp}
           </p>
         </div>
       ) : url === undefined ? (
@@ -3215,46 +3177,45 @@ function LoginDialog({
           <div className="space-y-3">
             <p className="text-sm text-destructive-text">{error}</p>
             <Button variant="outline" onClick={restart}>
-              Попробовать снова
+              {t.again}
             </Button>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">Запускаю вход…</p>
+          <p className="text-sm text-muted-foreground">{t.starting}</p>
         )
       ) : (
         <>
           {error === null ? null : <div className="space-y-2">
             <p role="alert" className="text-sm text-destructive-text">{error}</p>
-            <Button variant="outline" disabled={pending} onClick={restart}>Попробовать снова</Button>
+            <Button variant="outline" disabled={pending} onClick={restart}>{t.again}</Button>
           </div>}
           <p className="text-sm text-muted-foreground">
             {provider === "claude"
-              ? "Войдите на claude.ai и вставьте код с последней страницы."
+              ? t.claudeSteps
               : provider === "grok"
-                ? "Откройте страницу проверки, войдите в xAI и введите этот код."
-                : "Откройте страницу проверки, войдите в ChatGPT и введите этот код."}
+                ? t.grokSteps
+                : t.codexSteps}
           </p>
-          {reauthorizing === null ? null : <p className="text-sm text-muted-foreground">Войдите именно в {reauthorizing}. Вход в другой аккаунт не заменит эту подписку.</p>}
+          {reauthorizing === null ? null : <p className="text-sm text-muted-foreground">{t.exactly(reauthorizing)}</p>}
           {deviceStep === null ? null : (
             <UserCodeBlock userCode={deviceStep.userCode} />
           )}
           <AuthorizationUrlRow name={name} url={url} openUrl={openUrl} />
           {openAccountUrl === undefined ? null : <div className="space-y-1">
-            <Button variant="outline" disabled={pending} onClick={() => openAccountUrl(url)}>Открыть в профиле аккаунта</Button>
-            <p className="text-sm text-muted-foreground">Окно откроется на машине Pooler.</p>
+            <Button variant="outline" disabled={pending} onClick={() => openAccountUrl(url)}>{t.openProfile}</Button>
+            <p className="text-sm text-muted-foreground">{t.openProfileHelp}</p>
             {browserNotice === null ? null : <p role="status" className="text-sm text-muted-foreground">{browserNotice}</p>}
           </div>}
           {provider === "claude" ? (
             <Input
-              aria-label="Код авторизации Claude"
-              placeholder="Вставьте code#state сюда"
+              aria-label={t.claudeCodeAria}
+              placeholder={t.claudeCodePlaceholder}
               value={pastedCode}
               onChange={(event) => setPastedCode(event.target.value)}
             />
           ) : (
             <p className="text-center text-sm text-muted-foreground">
-              Жду авторизацию… осталось {Math.floor(countdown / 60)}:
-              {String(countdown % 60).padStart(2, "0")}
+              {t.waiting(`${Math.floor(countdown / 60)}:${String(countdown % 60).padStart(2, "0")}`)}
             </p>
           )}
         </>
@@ -3268,9 +3229,10 @@ export function ThreadAccountIndicator({ threadId, isCompactViewport }: { thread
 }
 
 function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threadId: string; isCompactViewport: boolean }) {
+  const t = useCopy(), th = t.thread;
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const [compact, buttonRef] = useCompactHeader(isCompactViewport);
-  const [switchError,setSwitchError]=useState<string|null>(null);
+  const [switchError,setSwitchError]=useState(false);
   const [switching,setSwitching]=useState(false);
   const [open, setOpen] = useState(false);
   const [remoteThread, setRemoteThread] = useState<string | null>(null);
@@ -3291,16 +3253,16 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   const nativeChoices = picker.data?.available === false ? picker.data.native ?? null : null;
   const pickerShown = useRef(false);
   pickerShown.current = choices !== null;
-  useEffect(() => { if (choices === null) setSwitchError(null); }, [choices]);
-  const selectionError = switchError ?? (picker.error === null ? null : 'Не удалось загрузить аккаунты');
+  useEffect(() => { if (choices === null) setSwitchError(false); }, [choices]);
+  const selectionError = switchError ? th.switchError : picker.error === null ? null : th.loadError;
   const switchAccount=async(accountId:string|null)=>{
-    setSwitching(true);setSwitchError(null);
+    setSwitching(true);setSwitchError(false);
     try{
       const result=await rpc.call('thread.switchAccount',{threadId,accountId});
       // The choice may be gone by now: the chat left the pool or the dialog was closed.
       if(pickerShown.current)picker.set(result);
     }catch{
-      if(pickerShown.current)setSwitchError('Не удалось переключить аккаунт. Попробуйте ещё раз.');
+      if(pickerShown.current)setSwitchError(true);
     }finally{
       setSwitching(false);
     }
@@ -3308,18 +3270,19 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
   if (unsupported || status?.state === "unsupported") return null;
   const account = status?.account;
   const choice = choices?.accounts.find(item=>item.id===account?.id);
-  const availability = choice ? THREAD_ACCOUNT_STATE[choice.state] : account === null || account === undefined ? "" : !account.enabled ? "выключен" : account.eligible ? "доступен" : "сейчас недоступен";
+  const availability = choice ? th.states[choice.state] : account === null || account === undefined ? "" : !account.enabled ? th.states.disabled : account.eligible ? th.available : th.unavailable;
   const native = !error && status?.native ? nativeThreadView(status.native) : null;
   const quotaAccount: PoolAccount | null = native ? native.summary : account ?? null;
   const observed = !error && status?.state === "observed";
-  const heading = native ? native.name : error ? "Пул: ошибка проверки" : status === null ? "Пул: проверка…" : status.state === "bypassed" ? "Вне пула" : status.state === "unobserved" ? "Пул: ещё нет данных" : account ? accountFullName(account) : "Удалённый аккаунт";
+  const heading = native ? native.name : error ? th.checkFailed : status === null ? th.checking : status.state === "bypassed" ? th.outside : status.state === "unobserved" ? th.noData : account ? accountFullName(account) : th.removed;
   const state = native ? native.state : observed ? availability : "";
   const label = state ? `${heading} · ${state}` : heading;
   const role = native ? native.account && { name: native.account.role, provider: "agy", observedAt: native.summary?.observedAt ?? null }
     : account ? { name: account.role ?? "primary", provider: account.provider, observedAt: account.observedAt } : null;
   const details = native ? native.details : status?.state === "observed"
-    ? `Последний подтверждённый запрос: ${label}. ${status.lastUsedAt === null ? "" : new Date(status.lastUsedAt).toLocaleString("ru-RU")}. ${choices?.pinned ? 'Тред закреплён за аккаунтом ('+(choices.mode==='manual'?'вручную':'автоматически')+').' : 'Аккаунт выбирается по правилам пула.'} Активных запросов аккаунта: ${account?.inFlight ?? 0}.`
-    : "Аккаунт выбирается при запросе. Здесь отображаются только подтверждённые данные пула.";
+    ? [th.lastRequest(label, status.lastUsedAt === null ? "" : new Date(status.lastUsedAt).toLocaleString(t.locale)),
+      !choices?.pinned ? th.byRules : choices.mode === "manual" ? th.pinnedManually : th.pinnedAutomatically, th.active(account?.inFlight ?? 0)].join(" ")
+    : th.onlyConfirmed;
   return <>
     <button
       type="button"
@@ -3331,7 +3294,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
           : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
       }
       title={stale ? `${details} ${stale}.` : details}
-      aria-label={`Подписка треда: ${label}`}
+      aria-label={th.aria(label)}
       onClick={() => setOpen(true)}
     >
       {compact ? (
@@ -3356,7 +3319,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       </>}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogFrame title="Подписка треда" footer={<Button onClick={() => setOpen(false)}>Закрыть</Button>}>
+      <DialogFrame title={th.title} footer={<Button onClick={() => setOpen(false)}>{t.common.close}</Button>}>
         <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
         <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
         {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
@@ -3366,18 +3329,18 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
             picker.set({available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],native:result});
             void statusRead.refresh();
           }} />}
-        {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label="Выбор аккаунта" className="min-w-0 space-y-2">
-          <p className="text-sm">Аккаунт треда{choices ? ' · '+(choices.mode==='manual'?'выбран вручную':'автоматически') : ''}</p>
+        {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label={th.choiceAria} className="min-w-0 space-y-2">
+          <p className="text-sm">{th.account}{choices ? (choices.mode==='manual'?th.manual:th.automatic) : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}
-          {choices && <div className="max-h-[35dvh] overflow-y-auto space-y-1" role="group" aria-label="Аккаунты треда">
-            <button type="button" className="w-full min-h-11 rounded-md border p-3 text-left text-sm aria-pressed:bg-accent aria-pressed:font-medium" aria-pressed={choices.mode==='auto'} disabled={switching} onClick={()=>void switchAccount(null)}>Автоматически (по умолчанию)</button>
+          {choices && <div className="max-h-[35dvh] overflow-y-auto space-y-1" role="group" aria-label={th.listAria}>
+            <button type="button" className="w-full min-h-11 rounded-md border p-3 text-left text-sm aria-pressed:bg-accent aria-pressed:font-medium" aria-pressed={choices.mode==='auto'} disabled={switching} onClick={()=>void switchAccount(null)}>{th.automaticDefault}</button>
             {choices.accounts.map(item=><button type="button" key={item.id} className="w-full min-h-11 rounded-md border p-3 text-left text-sm aria-pressed:bg-accent aria-pressed:font-medium break-words disabled:opacity-50" aria-pressed={choices.mode==='manual'&&choices.currentAccountId===item.id} disabled={switching||!item.selectable} onClick={()=>void switchAccount(item.id)}>
-              {item.label} · {THREAD_ACCOUNT_STATE[item.state]}{item.until===null?'':' до '+new Date(item.until).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}{item.assigned?' · назначенный выход':''}
+              {item.label} · {th.states[item.state]}{item.until===null?'':th.until(new Date(item.until).toLocaleString(t.locale,{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}))}{item.assigned?th.assignedExit:''}
             </button>)}
           </div>}
         </section>}
 
-        {role && <p className="text-sm">{role.name === null ? "Проект отключён" : role.name === "reserve" ? "Резерв" : "Основной"}{native && role.name !== null ? " в этом проекте" : ""} · {PROVIDERS.find(({ id }) => id === role.provider)?.title ?? role.provider} · квоты обновлены {role.observedAt === null ? "никогда" : new Date(role.observedAt).toLocaleString("ru-RU")}</p>}
+        {role && <p className="text-sm">{role.name === null ? th.projectOff : role.name === "reserve" ? t.common.reserve : t.common.primary}{native && role.name !== null ? th.inProject : ""} · {PROVIDERS.find(({ id }) => id === role.provider)?.title ?? role.provider}{th.quotaAt(role.observedAt === null ? th.never : new Date(role.observedAt).toLocaleString(t.locale))}</p>}
       </DialogFrame>
     </Dialog>
   </>;

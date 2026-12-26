@@ -58,6 +58,7 @@ if (scenario.startsWith("__canary_")) {
         return reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
           accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))};
       },
+      "journal.list": () => ({entries: [], total: 0, offset: 0, limit: 30, hasMore: false}),
       "projects.list": () => data["projects.list"],
       "account.refreshUsage": () => ({account: null}),
       "account.add": () => data["native.accounts"].accounts[0]!.summary,

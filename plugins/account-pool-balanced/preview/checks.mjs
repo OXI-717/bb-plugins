@@ -41,6 +41,11 @@ async function firstLine(page, name, check) {
   const jump = page.getByRole('button', {name: 'Маршрутизация', exact: true});
   if (!bare) await visible(star);
   check(await star.count() === (bare ? 0 : 1), 'wrong number of repository links');
+  const english = page.getByRole('button', {name: 'EN', exact: true});
+  check(await english.getAttribute('aria-pressed') === 'false' &&
+    await page.getByRole('button', {name: 'RU', exact: true}).getAttribute('aria-pressed') === 'true', 'the browser language is not taken');
+  check(await english.evaluate(element => element.getBoundingClientRect().bottom <= innerHeight &&
+    (innerWidth >= 640 || element.getBoundingClientRect().height >= 44)), 'the language switch is out of the first screen or too small');
   if (!bare) check(await star.evaluate(link => {
     const text = link.querySelector('span'), muted = document.createElement('i');
     muted.style.color = 'var(--muted-foreground)';
@@ -58,6 +63,50 @@ async function firstLine(page, name, check) {
         box.height >= (innerWidth < 640 ? 44 : 32);
     }), 'the first line is out of the first screen or too small');
   }
+}
+
+/** Every string of the page, also those that only a screen reader says. */
+const strings = page => page.evaluate(() => [...document.body.querySelectorAll('*')].flatMap(element =>
+  ['STYLE', 'SCRIPT'].includes(element.tagName) ? [] : [...['aria-label', 'title', 'placeholder'].map(name => element.getAttribute(name)),
+    ...[...element.childNodes].filter(node => node.nodeType === 3).map(node => node.textContent)]).filter(Boolean));
+const russian = async page => (await strings(page)).filter(text => /[А-Яа-яЁё]/.test(text));
+const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+
+/** One click changes the whole page, with every card and dialog. */
+async function englishChecks(page, expect, check) {
+  const say = async place => {
+    check((await russian(page)).length === 0, `Russian text in English: ${place}`);
+    check(await fits(page), `the page scrolls sideways in English: ${place}`);
+  };
+  await page.getByRole('button', {name: 'EN', exact: true}).click();
+  await visible(page.getByRole('region', {name: 'Pool overview'}));
+  await say('the page');
+  for (const block of ['Advanced', 'Shared weekly rules', 'Machine tokens', 'Change journal'])
+    await page.getByRole('button', {name: block, exact: true}).click();
+  await visible(page.getByText('No changes recorded yet.', {exact: true}));
+  await say('the closed blocks');
+  for (const [id, email] of [['claude', 'claude'], ['codex', 'codex'], ['cursor', 'cursor'], ['devin', 'devin'], ['agy', 'native']]) {
+    const section = page.locator(`#pool-provider-${id}`);
+    await section.getByRole('button', {name: `Open ${email}@example.com`, exact: true}).click();
+    const card = section.getByRole('region', {name: `${email}@example.com`});
+    await visible(card);
+    const blocks = card.locator(':scope > details > summary');
+    for (const summary of await blocks.all()) await summary.click();
+    const names = (await blocks.allInnerTexts()).join();
+    check(expect.split(',').every(block => names.includes(block)), `missing blocks for ${id}`);
+    await say(`the card of ${id}`);
+  }
+  await page.locator('#pool-provider-claude').getByRole('button', {name: 'Actions: claude@example.com', exact: true}).click();
+  await say('the menu of an account');
+  await page.getByRole('menuitem', {name: 'Set role…', exact: true}).click();
+  await visible(page.getByRole('dialog'));
+  await say('a dialog');
+  await page.getByRole('dialog').getByRole('button', {name: 'Cancel', exact: true}).click();
+  await page.getByRole('button', {name: 'RU', exact: true}).click();
+  await visible(page.getByRole('region', {name: 'Обзор пула'}));
+  check(await fits(page), 'the page scrolls sideways in Russian');
+  await page.getByRole('button', {name: 'EN', exact: true}).click();
+  await page.evaluate(() => scrollTo(0, 0));
 }
 
 export async function checks(page, {name, expect}, check) {
@@ -220,6 +269,7 @@ export async function checks(page, {name, expect}, check) {
     await rows.first().scrollIntoViewIfNeeded();
     return;
   }
+  if (name === 'english') return englishChecks(page, expect, check);
   const row = page.getByRole('button', {name: 'Открыть native@example.com', exact: true});
   await visible(row);
   if (name === 'providers') {

@@ -1,9 +1,7 @@
 import { policyThresholds, scheduleAllows, type PoolThresholdConfig } from "./src/account-policy.js";
 import { modelFamilySchema, type AccountSummary } from "./src/contracts.js";
 import { isQuotaExhausted } from "./src/quota.js";
-import { copy } from "./copy";
-import type { UiLanguage } from "./ui-language";
-import { useUiLanguage } from "./use-copy";
+import { useCopy } from "./use-copy";
 
 /** A pool threshold stops BB on this account while the provider still serves it. */
 function onlyPoolThresholdReached(account: AccountSummary, config: PoolThresholdConfig, now: number): boolean {
@@ -16,13 +14,12 @@ function onlyPoolThresholdReached(account: AccountSummary, config: PoolThreshold
 }
 
 /** Says in the account card what a reached pool threshold means for the team keys of the account. */
-export function TeamKeysNotice({ account, threshold, locale }: {
-  account: AccountSummary; threshold: PoolThresholdConfig; locale?: UiLanguage;
+export function TeamKeysNotice({ account, threshold }: {
+  account: AccountSummary; threshold: PoolThresholdConfig;
 }) {
-  const uiLanguage = useUiLanguage();
+  const t = useCopy().teamKeys;
   const keys = account.teamKeys;
   if (!keys || !onlyPoolThresholdReached(account, threshold, Date.now())) return null;
-  const t = copy[locale ?? uiLanguage].teamKeys;
   return (
     <div role="note" aria-label={t.title} className="grid gap-1 border-l-2 border-warning pl-3">
       <p className="text-sm font-medium">{t.title}</p>

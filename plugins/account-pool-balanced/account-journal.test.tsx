@@ -3,10 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AccountJournal,
-  JOURNAL_TEXTS,
   describeJournalEntry,
   formatJournalSource,
 } from "./account-journal";
+import { copy } from "./copy";
 import { saveUiLanguage } from "./ui-language";
 import type { AdminJournalEntry, AdminJournalListInput, AdminJournalPage } from "./src/admin-journal.js";
 
@@ -63,15 +63,15 @@ describe("AccountJournal component", () => {
     );
 
     expect(load).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.title }));
+    fireEvent.click(screen.getByRole("button", { name: copy.ru.journal.title }));
 
     await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("Проекты Work Claude: все проекты → выбранные: Core Backend (основной)")).toBeTruthy();
     expect(screen.queryByText(/acc-1/)).toBeNull();
     expect(screen.queryByText(/proj-1/)).toBeNull();
-    expect(screen.getByText(JOURNAL_TEXTS.ru.sourceClient)).toBeTruthy();
+    expect(screen.getByText(copy.ru.journal.sourceClient)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.loadMore }));
+    fireEvent.click(screen.getByRole("button", { name: copy.ru.journal.loadMore }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("Роль Reserve Codex — Отказ: данные изменились")).toBeTruthy();
     expect(screen.getByText(/Команда · thr_abc123/)).toBeTruthy();
@@ -83,8 +83,8 @@ describe("AccountJournal component", () => {
     // Like the settings page: the call and the list of accounts are new at every render.
     const journal = () => <AccountJournal load={query => load(query)} pageSize={1} accounts={[{ id: "acc-1", label: "Work Claude", provider: "claude" }]} />;
     const { rerender } = render(journal());
-    fireEvent.click(screen.getByRole("button", { name: JOURNAL_TEXTS.ru.title }));
-    fireEvent.click(await screen.findByRole("button", { name: JOURNAL_TEXTS.ru.loadMore }));
+    fireEvent.click(screen.getByRole("button", { name: copy.ru.journal.title }));
+    fireEvent.click(await screen.findByRole("button", { name: copy.ru.journal.loadMore }));
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
     rerender(journal());
     await act(async () => { await Promise.resolve(); });
@@ -92,12 +92,12 @@ describe("AccountJournal component", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
 
     act(() => saveUiLanguage("en"));
-    expect(screen.getByRole("button", { name: JOURNAL_TEXTS.en.title })).toBeTruthy();
+    expect(screen.getByRole("button", { name: copy.en.journal.title })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/[А-Яа-яЁё]/);
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("supports English localization from JOURNAL_TEXTS.en", () => {
+  it("supports English localization from the shared texts", () => {
     const names = {
       accounts: new Map([["acc-1", "Work Claude"], ["acc-2", "Reserve Codex"]]),
       projects: new Map([["proj-1", "Core Backend"]]),

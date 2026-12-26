@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import {readdirSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import React from 'react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {act, cleanup, fireEvent, render, screen} from '@testing-library/react';
@@ -422,5 +424,29 @@ describe('serverText dictionary', () => {
     expect(enText).not.toMatch(russian);
     expect(serverText(copy.en, `Prefix: ${ruText}`)).toBe(`Prefix: ${enText}`);
     expect(serverText(copy.ru, ruText)).toBe(ruText);
+  });
+
+  it.each(Object.keys(copy.en.serverEnglish))('translates serverEnglish.%s cleanly to Russian', key => {
+    const ruText = filled((copy.ru.serverEnglish as Record<string, unknown>)[key]);
+    const enText = filled((copy.en.serverEnglish as Record<string, unknown>)[key]);
+    expect(ruText).toMatch(russian);
+    expect(serverText(copy.ru, enText)).toBe(ruText);
+    expect(serverText(copy.en, enText)).toBe(enText);
+  });
+
+  it('keeps the texts that the server really writes', () => {
+    const sources = readdirSync(join(import.meta.dirname, 'src')).filter(name => /(?<!\.test)\.ts$/.test(name))
+      .map(name => readFileSync(join(import.meta.dirname, 'src', name), 'utf8')).join('\n');
+    const parts = (text: unknown) => typeof text === 'function'
+      ? (text(...Array.from({length: text.length}, () => '\u0001')) as string).split(/\u0001|: /).filter(part => /[A-Za-zА-Яа-яЁё]{2}/.test(part))
+      : (text as string).split(': ');
+    const known = [...Object.values(copy.ru.server), ...Object.values(copy.en.serverEnglish)].flatMap(parts);
+    expect(known.filter(text => !sources.includes(text))).toEqual([]);
+  });
+
+  it('takes one language from an answer that holds both', () => {
+    const answer = 'Codex — этот аккаунт уже добавлен в пул / This Codex account is already in the pool.';
+    expect(serverText(copy.ru, answer)).toBe('Codex — этот аккаунт уже добавлен в пул.');
+    expect(serverText(copy.en, answer)).toBe('This Codex account is already in the pool.');
   });
 });

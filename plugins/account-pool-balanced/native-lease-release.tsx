@@ -3,15 +3,11 @@ import {Button} from './ui/components/ui/button';
 import {Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle} from './ui/components/ui/dialog';
 import {Icon} from './ui/components/ui/icon';
 import type {PoolStatus} from './src/contracts.js';
-import type {NativeKeptReason} from './src/native-probe-wire.js';
 import {NATIVE_RELEASE_ACKNOWLEDGEMENT, type NativeLeaseDetail, type NativeLiveSignal, type NativeReleaseRefusal,
   type NativeReleaseUncertainInput, type NativeReleaseUncertainResult} from './src/native-management-wire.js';
 import {copy, type Copy} from './copy';
 import {readUiLanguage} from './ui-language';
 import {useCopy} from './use-copy';
-
-// Exported for app.tsx until part 2 migrates app.tsx to useCopy().
-export const NATIVE_KEPT_REASON: Record<NativeKeptReason, string> = copy.ru.nativeLease.keptReason;
 
 export function leaseAge(ageMs: number, t?: Copy) {
   const nl = (t ?? copy[readUiLanguage()]).nativeLease;

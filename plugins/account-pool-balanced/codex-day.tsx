@@ -1,33 +1,13 @@
 import type { AccountSummary } from "./src/contracts.js";
+import { useCopy } from "./use-copy";
 
 type Day = NonNullable<AccountSummary["codexDay"]>;
 type Figures = Day["total"];
 
-const texts = {
-  ru: {
-    title: "Кэш Codex за 24 часа",
-    total: "Весь аккаунт",
-    key: (name: string) => `Ключ ${name}`,
-    unmeasured: "не измерено",
-    measured: (share: string, average: string) => `${share}% из кэша · в среднем ${average} токенов на входе`,
-    partly: (known: number, all: number) => `измерено ответов: ${known} из ${all}`,
-    more: (count: number) => `Ещё ключей: ${count}`,
-  },
-  en: {
-    title: "Codex cache over 24 hours",
-    total: "Whole account",
-    key: (name: string) => `Key ${name}`,
-    unmeasured: "not measured",
-    measured: (share: string, average: string) => `${share}% from cache · ${average} input tokens on average`,
-    partly: (known: number, all: number) => `answers measured: ${known} of ${all}`,
-    more: (count: number) => `More keys: ${count}`,
-  },
-};
-
 /** How much of the input came from the prompt cache, for the account and for each key on it. */
-export function CodexDay({ day, locale }: { day: Day | undefined; locale: keyof typeof texts }) {
+export function CodexDay({ day }: { day: Day | undefined }) {
+  const { codexDay: t, locale } = useCopy();
   if (!day) return null;
-  const t = texts[locale];
   const number = (value: number, digits: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(value);
   const text = (row: Figures) => row.cachedShare === null || row.averageInputTokens === null ? t.unmeasured
     : [t.measured(number(row.cachedShare * 100, 1), number(row.averageInputTokens, 0)),
