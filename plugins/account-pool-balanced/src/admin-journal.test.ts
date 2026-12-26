@@ -346,6 +346,23 @@ describe("Contract completeness via registerManagementRpc", () => {
     for (const secret of SECRETS) expect(dump).not.toContain(secret);
   });
 
+  it("names the account that a CLI command has added, also after a sign-in", async () => {
+    const id = randomUUID();
+    const known = fakeAccount({ id, provider: "grok", kind: "oauth", label: "Team (two)", priority: 7 });
+    const lost = randomUUID();
+    const journal = new AdminJournal(memDb(), { getAccount: async key => { if (key === lost) throw new Error("store unavailable"); return key === id ? known : null; } });
+    const answer = { exitCode: 0, stdout: `Added Team (two) (${id}).\n` };
+    for (const argv of [["account", "add", "--provider", "grok", "--import"], ["account", "login-complete"], ["account", "login-poll", "--provider", "grok"]]) {
+      expect(await journal.recordCli(argv, parseCliMutation, {}, async () => answer)).toBe(answer);
+    }
+    const page = await journal.list({ accountId: id });
+    expect(page.entries.map(e => [e.provider, e.after?.label, e.after?.kind, e.after?.priority])).toEqual(Array(3).fill(["grok", "Team (two)", "oauth", 7]));
+    // The entry stays when the account cannot be read, and a refusal names none.
+    await journal.recordCli(["account", "login-complete"], parseCliMutation, {}, async () => ({ exitCode: 0, stdout: `Added x (${lost}).\n` }));
+    await journal.recordCli(["account", "login-complete"], parseCliMutation, {}, async () => ({ exitCode: 1, stderr: `Expired (${id}).\n` }));
+    expect((await journal.list()).entries.slice(0, 2).map(e => [e.outcome, e.targetId])).toEqual([["refused", null], ["ok", lost]]);
+  });
+
   it("ignores read-only CLI commands in parseCliMutation", () => {
     expect(parseCliMutation(["status", "--json"])).toBeNull();
     expect(parseCliMutation(["journal", "--limit", "10"])).toBeNull();
@@ -382,6 +399,12 @@ describe("End-to-end plugin integration", () => {
     expect((await pool.runCli(["account", "enable", added.id], cliCtx)).exitCode).toBe(0);
     expect((await pool.runCli(["config", "set", "vpnOnlyProviders", "claude,codex"], cliCtx)).exitCode).toBe(0);
     expect((await pool.runCli(["routing", "kimi", "--off"], cliCtx)).exitCode).toBe(0);
+
+    const draft = await pool.runCli(["account", "add", "--provider", "grok", "--draft", "--email", "owner@example.test", "--label", "CLI draft"], cliCtx);
+    expect(draft.exitCode).toBe(0);
+    const grok = await pool.client("journal.list", { provider: "grok" }) as { entries: Array<{ action: string; targetId: string; after: Record<string, unknown> }> };
+    expect(grok.entries).toEqual([expect.objectContaining({ action: "account.add", after: expect.objectContaining({ label: "CLI draft" }) })]);
+    expect(draft.stdout).toBe(`Added CLI draft (${grok.entries[0]!.targetId}).\n`);
 
     const keyFile = path.join(dir, "client.token");
     expect((await pool.runCli(["client", "add", "team-one", "--output", keyFile, "--project", "project-one"], cliCtx)).exitCode).toBe(0);

@@ -179,6 +179,8 @@ const ACCOUNT_BEFORE: Partial<Record<AdminJournalAction, (a: Account) => Record<
   "account.projects": a => ({ projects: a.projects ?? { onlySelected: false, rules: [] } }),
   "account.cap": a => ({ cap: a.cap ?? null }), "account.weekly-budget": a => ({ weeklyBudget: a.weeklyBudget ?? null }),
 };
+/** The end of `Added <label> (<id>).`; the label itself may have brackets. */
+const ADDED_ACCOUNT = /\(([^()\s]+)\)\.\s*$/;
 const LEGACY_NATIVE_OK = new Set<AdminJournalAction>(["native.release-uncertain", "native.update-callers", "native.update-priority-reserve"]);
 
 function pickInputFields(action: AdminJournalAction, input: Record<string, unknown>): Record<string, unknown> {
@@ -292,7 +294,7 @@ export class AdminJournal {
     return { prevAccount, before, nativeTarget: targetId !== null && this.options.isNativeAccount?.(targetId) === true };
   }
   private async wrap<T, P extends { action: AdminJournalAction; provider: PoolProvider | null; targetId: string | null; before: Record<string, unknown> | null; actor?: AdminJournalActor }>(
-    prepare: () => Promise<P | null>, run: () => Promise<T> | T, finish: (prep: P, result: T) => void,
+    prepare: () => Promise<P | null>, run: () => Promise<T> | T, finish: (prep: P, result: T) => Promise<void> | void,
   ): Promise<T> {
     let prep: P | null = null;
     try { prep = await prepare(); } catch { this.warnOnce("Account Pooler: failed to prepare an admin change journal entry."); }
@@ -304,7 +306,7 @@ export class AdminJournal {
       catch { this.warnOnce("Account Pooler: failed to write an admin change journal entry."); }
       throw error;
     }
-    try { finish(prep, result); } catch { this.warnOnce("Account Pooler: failed to write an admin change journal entry."); }
+    try { await finish(prep, result); } catch { this.warnOnce("Account Pooler: failed to write an admin change journal entry."); }
     return result;
   }
   recordRpc(method: string, declared: AdminJournalAction | readonly AdminJournalAction[], rawInput: unknown, run: () => unknown): Promise<unknown> {
@@ -349,7 +351,7 @@ export class AdminJournal {
       const { action, input } = parsed, targetId = cleanId(parsed.targetId), isCfg = action === "config.set" || action === "config.vpn-only", keys = Object.keys(input);
       const { prevAccount, before, nativeTarget } = await this.readContext(action, targetId, isCfg, keys);
       return { actor, action, input, targetId, isCfg, keys, before, nativeTarget, provider: parsed.provider ?? prevAccount?.provider ?? null };
-    }, run, ({ actor, action, input, targetId, isCfg, keys, before, nativeTarget, provider }, result) => {
+    }, run, async ({ actor, action, input, targetId, isCfg, keys, before, nativeTarget, provider }, result) => {
       if (result.exitCode !== 0) {
         const out = jsonParse(result.stdout) as { state?: unknown; code?: unknown } | undefined;
         this.record({ action, provider, targetId, outcome: "refused", reasonCode: out?.state === "refused" && typeof out.code === "string" ? out.code : classifyRefusalCode(new Error(result.stderr ?? "")), actor, before, after: null });
@@ -357,7 +359,11 @@ export class AdminJournal {
       }
       if (LEGACY_NATIVE_OK.has(action) || (nativeTarget && (action === "account.enable" || action === "account.disable"))) return;
       const after = isCfg ? this.pickCfg(this.options.getConfig?.() ?? null, keys) : pickInputFields(action, input);
-      this.record({ action, provider, targetId, outcome: "ok", actor, before, after });
+      // The command gets no account to name: which one was added stands only at the end of its answer.
+      const addedId = action === "account.add" ? cleanId(ADDED_ACCOUNT.exec(result.stdout ?? "")?.[1]) : null;
+      const added = addedId ? await Promise.resolve(this.options.getAccount?.(addedId)).catch(() => null) ?? null : null;
+      this.record({ action, provider: added?.provider ?? provider, targetId: addedId ?? targetId, outcome: "ok", actor, before,
+        after: added ? { ...after, kind: added.kind, label: added.label, priority: added.priority } : after });
     });
   }
   async list(input: AdminJournalListInput = {}): Promise<AdminJournalPage> {
