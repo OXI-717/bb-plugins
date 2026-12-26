@@ -270,6 +270,8 @@ export default async function plugin(bb: BbPluginApi) {
           bb.log.info(
             `sweep: ${r.candidateCount} candidates, ${r.archivedRoots} roots and ${r.archivedChildren} child branches archived, dryRun=${r.dryRun}`,
           );
+          if (r.automationsUnavailable !== undefined)
+            bb.log.warn(`sweep: nothing archived, automation list unavailable: ${r.automationsUnavailable}`);
         } catch (e) {
           if (!signal.aborted) bb.log.error(describeError(e));
         }

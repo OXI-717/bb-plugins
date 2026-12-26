@@ -1,4 +1,4 @@
-import { it, expect, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   exclusionStatus,
@@ -107,6 +107,7 @@ function host(
     workspace: { workingTree: { hasUncommittedChanges: false } },
   }));
   const data = new Map<string, unknown>();
+  const overview = vi.fn(async () => ({ automations: [] as unknown[] }) as unknown);
   const bb = {
     storage: { kv: {
       get: async (key: string) => data.get(key),
@@ -116,9 +117,13 @@ function host(
       threads: { list, update, archive, events: { list: events },
         experimental_listPluginMetadata: vi.fn(async () => ({ threads: [] })) },
       environments: { status },
+      plugins: { callRpc: async (args: { pluginId: string; method: string; input: unknown; outputSchema: { parse: (v: unknown) => unknown } }) => {
+        expect(args).toMatchObject({ pluginId: "automations", method: "automations_overview", input: null });
+        return args.outputSchema.parse(await overview());
+      } },
     },
   } as unknown as BbPluginApi;
-  return { bb, data, rows, list, update, archive, events, status };
+  return { bb, overview, data, rows, list, update, archive, events, status };
 }
 it("dry-run never updates or archives even when prune can detach", async () => {
   const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now }]);
@@ -469,7 +474,7 @@ it("omits unbounded internal prune ancestry from diagnostics", () => {
     scanned: 0,
     archivedRoots: 0,
     archivedChildren: 0,
-    exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0 } },
+    exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0, automation: 0, automationsUnavailable: 0 } },
     detached: 0,
     candidates: [],
     pruneAncestorIds: Array.from({ length: 105 }, (_, i) => "thread-" + i),
@@ -507,7 +512,7 @@ it("live exclusion status pages, deduplicates and counts reasons using title onl
     await exclusionStatus(h.bb, { keepThreadIds: ["kept", "missing"] }),
   ).toEqual({
     scanned: INVENTORY_PAGE + 3,
-    reasons: { pinned: INVENTORY_PAGE + 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
+    reasons: { pinned: INVENTORY_PAGE + 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1, automation: 0, automationsUnavailable: 0 },
     overlapping: true,
   });
   expect(h.list).toHaveBeenCalledTimes(2);
@@ -531,6 +536,8 @@ it("preserves pin-prefixed fallback titles in selection and live status", async 
     pinPrefix: 1,
     permanent: 0,
     keepThreadIds: 0,
+    automation: 0,
+    automationsUnavailable: 0,
   });
 });
 
@@ -696,4 +703,138 @@ it.each(["created", "archived"])("finishes a sweep while other threads are being
   const report = await runOperation(h.bb, config, { now });
   expect(report.archivedRoots).toBe(1);
   expect(h.archive.mock.calls).toEqual([[{ threadId: "root" }]]);
+});
+
+describe("automation targets", () => {
+  const automation = (targetThreadId: string | undefined, extra: Record<string, unknown> = {}) => ({
+    project: { id: "proj_other", name: "Other" },
+    automation: {
+      id: "auto_example", projectId: "proj_other", name: "Example", enabled: true,
+      trigger: { triggerType: "schedule", cron: "0 9 * * *", timezone: "UTC" },
+      execution: { mode: "agent", prompt: "Check", ...(targetThreadId ? { targetThreadId } : {}) },
+      ...extra,
+    },
+  });
+  /** An active root and branch; the leaf is quiet for a day, "old" for a month. */
+  const tree = () => {
+    const h = host({ latestAttentionAt: now }, [
+      { parentThreadId: "root", latestAttentionAt: now },
+      { id: "leaf", parentThreadId: "child0", latestAttentionAt: now - DAY },
+      { id: "old" },
+    ]);
+    for (const row of h.rows) Object.assign(row, { deletedAt: null });
+    return h;
+  };
+  const plan = async (h: ReturnType<typeof host>, dryRun = true) =>
+    (await runOperation(h.bb, config, { now, dryRun })).actions.map((a) => a.rootId).sort();
+
+  it.each([
+    ["daily", {}],
+    ["one-shot", { trigger: { triggerType: "once", runAt: now + 2 * DAY } }],
+    ["not yet scheduled", { nextRunAt: null }],
+    ["without a prompt", { problem: "missing-agent-prompt" }],
+  ])("protects child and root targets of an enabled automation: %s", async (_name, extra) => {
+    const h = tree();
+    expect(await plan(h)).toEqual(["leaf", "old"]);
+    h.overview.mockResolvedValue({ automations: [automation("leaf", extra), automation("old", extra)] });
+    expect(await plan(h)).toEqual([]);
+    const report = await runOperation(h.bb, config, { now, dryRun: false });
+    expect(report.actions).toEqual([]);
+    expect(report.exclusions.reasons).toMatchObject({ automation: 2, automationsUnavailable: 0 });
+    expect(report.blocked.join()).toContain("automation");
+    expect(h.archive).not.toHaveBeenCalled();
+  });
+
+  it("ignores disabled automations and those without a target thread", async () => {
+    const h = tree();
+    h.overview.mockResolvedValue({ automations: [
+      automation("leaf", { enabled: false }), automation(undefined),
+      automation(undefined, { execution: { mode: "script", scriptFile: "check.py" } }),
+    ] });
+    expect(await plan(h, false)).toEqual(["leaf", "old"]);
+    expect(h.archive).toHaveBeenCalledTimes(2);
+  });
+
+  it("protects every ancestor that would take the target along, but not its quiet children", async () => {
+    const h = host({}, [{ parentThreadId: "root" }, { id: "target", parentThreadId: "child0" }]);
+    h.overview.mockResolvedValue({ automations: [automation("target")] });
+    expect(await plan(h, false)).toEqual([]);
+    const prune = await runOperation(h.bb, config, { now, targetId: "target" });
+    expect(prune.actions).toEqual([]);
+    expect(prune.detachIds).toEqual([]);
+    expect(h.archive).not.toHaveBeenCalled();
+    h.rows.push({ ...h.rows[2], id: "worker", parentThreadId: "target" });
+    expect(await plan(h)).toEqual(["worker"]);
+  });
+
+  it("prune keeps a side branch that an automation wakes", async () => {
+    const h = host({}, [
+      { id: "keep", parentThreadId: "root", latestAttentionAt: now },
+      { id: "woken", parentThreadId: "root" }, { id: "quiet", parentThreadId: "root" },
+    ]);
+    h.rows[0].latestAttentionAt = now;
+    h.overview.mockResolvedValue({ automations: [automation("woken")] });
+    const r = await runOperation(h.bb, config, { now, targetId: "keep", dryRun: true });
+    expect(r.actions.map((a) => a.rootId)).toEqual(["quiet"]);
+  });
+
+  it("notices an automation enabled between the plan and any archive", async () => {
+    for (const reads of [1, 2]) {
+      const h = tree();
+      for (let i = 0; i < reads; i++) h.overview.mockResolvedValueOnce({ automations: [automation("leaf", { enabled: false })] });
+      h.overview.mockResolvedValue({ automations: [automation("leaf"), automation("old")] });
+      await expect(plan(h, false)).rejects.toThrow("changed");
+      expect(h.archive).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["request fails", async () => { throw new Error("HTTP 500"); }, "HTTP 500"],
+    ["plugin is not running", async () => { throw Object.assign(new Error("not running"), { status: 503, code: "plugin_not_running" }); }, "not running"],
+    ["method is unknown", async () => { throw Object.assign(new Error("no rpc method"), { status: 404, code: "unknown_method" }); }, "no rpc method"],
+    ["answer is not a list", async () => ({ automations: null }), "unexpected"],
+    ["entry has no enabled flag", async () => ({ automations: [automation("leaf", { enabled: undefined })] }), "unexpected"],
+    ["entry has an unknown mode", async () => ({ automations: [automation("leaf", { execution: { mode: "future" } })] }), "unexpected"],
+    ["target is malformed", async () => ({ automations: [automation("leaf", { execution: { mode: "agent", targetThreadId: 7 } })] }), "unexpected"],
+    ["stored entry is damaged", async () => ({ automations: [{ project: { id: "p", name: "P" }, automation: { id: "auto_bad", projectId: "p", name: "Bad", problem: "invalid-stored-data" } }] }), "auto_bad"],
+  ])("protects everything with a reason when the %s", async (_name, answer, reason) => {
+    const h = tree();
+    h.overview.mockImplementation(answer);
+    for (const dryRun of [true, false]) {
+      const r = summarize(await runOperation(h.bb, config, { now, dryRun }));
+      expect(r.actions).toEqual([]);
+      expect(r.automationsUnavailable).toContain(reason);
+      expect(r.exclusions.reasons).toMatchObject({ automation: 0, automationsUnavailable: 4 });
+      expect(r.blocked.join()).toContain("automation list");
+    }
+    expect(h.archive).not.toHaveBeenCalled();
+    const status = await exclusionStatus(h.bb, config);
+    expect(status.automationsUnavailable).toContain(reason);
+  });
+
+  it("treats a BB without the automations plugin as having no automations", async () => {
+    const h = tree();
+    h.overview.mockRejectedValue(Object.assign(new Error("unknown plugin"), { status: 404, code: "plugin_not_found" }));
+    const r = await runOperation(h.bb, config, { now, dryRun: true });
+    expect(r.actions).toHaveLength(2);
+    expect(r).not.toHaveProperty("automationsUnavailable");
+  });
+
+  it("reads the list once per inventory and once for status", async () => {
+    const h = tree();
+    h.overview.mockResolvedValue({ automations: [automation("leaf")] });
+    await plan(h);
+    expect(h.overview).toHaveBeenCalledTimes(1);
+    const status = await exclusionStatus(h.bb, config);
+    expect(h.overview).toHaveBeenCalledTimes(2);
+    expect(status.reasons).toMatchObject({ automation: 1, automationsUnavailable: 0 });
+    expect(h.events).toHaveBeenCalledTimes(4);
+  });
+
+  it("passes on a cancelled request instead of calling the list unavailable", async () => {
+    const h = tree();
+    const controller = new AbortController();
+    h.overview.mockImplementation(async () => { controller.abort(); throw new Error("aborted"); });
+    await expect(runOperation(h.bb, config, { now, dryRun: true, signal: controller.signal })).rejects.toThrow();
+  });
 });

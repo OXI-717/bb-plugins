@@ -314,7 +314,7 @@ describe("permanent metadata", () => {
     ];
     expect(
       countThreadExclusions(rows, { ...config, keepThreadIds: ["a", "c"] }),
-    ).toEqual({ pinned: 1, pinPrefix: 1, permanent: 1, keepThreadIds: 2 });
+    ).toEqual({ pinned: 1, pinPrefix: 1, permanent: 1, keepThreadIds: 2, automation: 0, automationsUnavailable: 0 });
   });
 });
 it("preserves legacy pin-prefix protection from fallback without uppercase fallback protection", () => {
@@ -325,7 +325,7 @@ it("preserves legacy pin-prefix protection from fallback without uppercase fallb
     pinned: 0,
     pinPrefix: 1,
     permanent: 0,
-    keepThreadIds: 0,
+    keepThreadIds: 0, automation: 0, automationsUnavailable: 0,
   });
 });
 

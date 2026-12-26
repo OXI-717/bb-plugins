@@ -55,6 +55,10 @@ export interface Snapshot {
   pinnedAt: number | null;
   workspace: "clean" | "dirty" | "missing" | "unknown";
   permanent?: boolean;
+  /** An enabled automation sends its prompt to this thread. */
+  automation?: boolean;
+  /** Why BB's automation list could not be used; any thread may then be a target. */
+  automationsUnavailable?: string;
   busy?: boolean;
   archived?: boolean;
   unarchiveCount?: number;
@@ -183,7 +187,10 @@ export function isUppercaseTitle(title: string | null): boolean {
   );
 }
 export function threadExclusions(
-  t: Pick<Snapshot, "id" | "title" | "titleFallback" | "pinnedAt" | "permanent">,
+  t: Pick<
+    Snapshot,
+    "id" | "title" | "titleFallback" | "pinnedAt" | "permanent" | "automation" | "automationsUnavailable"
+  >,
   c: Pick<Config, "keepThreadIds">,
 ) {
   return {
@@ -191,17 +198,22 @@ export function threadExclusions(
     pinPrefix: (t.title ?? t.titleFallback)?.startsWith("📌") === true,
     permanent: t.permanent === true,
     keepThreadIds: c.keepThreadIds.includes(t.id),
+    automation: t.automation === true,
+    automationsUnavailable: t.automationsUnavailable !== undefined,
   };
 }
 /** Independent reasons can overlap; counts cover live threads, not archive cascades. */
 export function countThreadExclusions(
   threads: readonly Pick<
     Snapshot,
-    "id" | "title" | "titleFallback" | "pinnedAt" | "archived" | "permanent"
+    | "id" | "title" | "titleFallback" | "pinnedAt" | "archived" | "permanent"
+    | "automation" | "automationsUnavailable"
   >[],
   c: Pick<Config, "keepThreadIds">,
 ) {
-  const counts = { pinned: 0, pinPrefix: 0, permanent: 0, keepThreadIds: 0 };
+  const counts = {
+    pinned: 0, pinPrefix: 0, permanent: 0, keepThreadIds: 0, automation: 0, automationsUnavailable: 0,
+  };
   for (const t of threads)
     if (!t.archived) {
       const reasons = threadExclusions(t, c);
@@ -210,15 +222,25 @@ export function countThreadExclusions(
     }
   return counts;
 }
-function protectedThread(t: Snapshot, c: Config, allowPermanentAncestor = false) {
-  const { permanent, ...other } = threadExclusions(t, c);
+/**
+ * `asAncestor`: only a quiet child of this thread is to be archived. That
+ * leaves a permanent thread and the target of an automation untouched.
+ */
+function protectedThread(t: Snapshot, c: Config, asAncestor = false) {
+  const { permanent, automation, ...other } = threadExclusions(t, c);
   return (
-    (permanent && !allowPermanentAncestor) ||
+    ((permanent || automation) && !asAncestor) ||
     Object.values(other).some(Boolean) ||
     t.visibility === "hidden" ||
     (t.workspace !== "clean" && t.workspace !== "missing")
   );
 }
+const protectionReason = (t: Snapshot) =>
+  t.automationsUnavailable !== undefined
+    ? `automation list unavailable: ${t.automationsUnavailable}`
+    : t.automation
+      ? "target of an enabled automation"
+      : "pin, keep, hidden or workspace";
 const effectiveActivityAt = (t: Snapshot) => {
   if (!Number.isFinite(t.latestAttentionAt)) return t.latestAttentionAt;
   if (
@@ -290,7 +312,7 @@ function actionFor(
   const tree = closure([root.id], graph, cuts);
   const exception = tree.find((t) => !t.archived && protectedThread(t, c));
   if (exception)
-    return `${root.id}: protected ${exception.id} (pin, keep, hidden or workspace)`;
+    return `${root.id}: protected ${exception.id} (${protectionReason(exception)})`;
   if (active(root, now, c)) return `${root.id}: root is active`;
   const retained = preserve;
   const needsCut = tree.filter((t) => retained.has(t.id));
@@ -449,7 +471,7 @@ export function planPrune(
   }
   // Explicit target is allowed to stay active; exceptions still prohibit edits.
   if (protectedThread(target, config)) {
-    p.blocked.push(`${targetId}: protected target`);
+    p.blocked.push(`${targetId}: protected target (${protectionReason(target)})`);
     return p;
   }
   const byId = new Map(threads.map((t) => [t.id, t]));

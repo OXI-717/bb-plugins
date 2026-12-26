@@ -1,3 +1,4 @@
+import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
 import { readInventory } from "./inventory.js";
 import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
@@ -24,6 +25,8 @@ export interface Report extends Plan {
     childInactivityDays?: number;
   };
   dryRun: boolean;
+  /** Set when BB's automation list was unusable, so every thread was protected. */
+  automationsUnavailable?: string;
   scanned: number;
   archivedRoots: number;
   archivedChildren: number;
@@ -71,6 +74,10 @@ function childProbeGroups(snapshots: Snapshot[], rootId: string) {
     remaining: snapshots.filter(t => component.has(t.id) && !narrow.has(t.id)),
   };
 }
+const automationState = (id: string, { ids, unavailable }: AutomationTargets) => ({
+  automation: ids.has(id),
+  ...(unavailable !== undefined ? { automationsUnavailable: unavailable } : {}),
+});
 export async function collect(
   bb: BbPluginApi,
   config: Config,
@@ -81,6 +88,7 @@ export async function collect(
 ): Promise<Snapshot[]> {
   // Archived intermediaries still carry cascade edges to live descendants.
   const { rows, changed } = await readInventory(bb, {}, signal);
+  const automations = await readAutomationTargets(bb, signal);
   const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
     id: t.id,
     title: t.title,
@@ -94,6 +102,7 @@ export async function collect(
     pinnedAt: t.pinnedAt,
     workspace: "unknown",
     archived: t.archivedAt !== null,
+    ...(t.archivedAt === null ? automationState(t.id, automations) : {}),
     busy: changed.has(t.id) || t.queuedWork !== "none" || t.hasPendingInteraction ||
       Object.values(t.activity).some((count) => count > 0),
   }));
@@ -217,6 +226,7 @@ async function operate(
   const plan = build(snapshots);
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
+  const automationsUnavailable = snapshots.find(t => t.automationsUnavailable)?.automationsUnavailable;
   const childInactivityHours =
     resolveChildInactivityHours(config) ?? DEFAULT_CHILD_INACTIVITY_HOURS;
   const report: Report = {
@@ -229,6 +239,7 @@ async function operate(
         : {}),
     },
     dryRun,
+    ...(automationsUnavailable !== undefined ? { automationsUnavailable } : {}),
     scanned,
     exclusions: { scanned, reasons: countThreadExclusions(snapshots, config), overlapping: true },
     archivedChildren: 0,
@@ -461,10 +472,16 @@ export async function exclusionStatus(
   config: Pick<Config, "keepThreadIds">,
   signal?: AbortSignal,
 ) {
-  const { rows, permanent } = await liveThreadProtection(bb, signal);
+  const [{ rows, permanent }, automations] = await Promise.all([
+    liveThreadProtection(bb, signal),
+    readAutomationTargets(bb, signal),
+  ]);
   return {
+    ...(automations.unavailable !== undefined ? { automationsUnavailable: automations.unavailable } : {}),
     scanned: rows.size,
-    reasons: countThreadExclusions([...rows.values()].map(t => ({ ...t, permanent: permanent.has(t.id) })), config),
+    reasons: countThreadExclusions([...rows.values()].map(t => ({
+      ...t, permanent: permanent.has(t.id), ...automationState(t.id, automations),
+    })), config),
     overlapping: true,
   };
 }

@@ -6,6 +6,11 @@ import path from "node:path";
 import { it, expect, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import plugin from "./server.js";
+/** BB with no automations. */
+const plugins = {
+  callRpc: async ({ outputSchema }: { outputSchema: { parse: (value: unknown) => unknown } }) =>
+    outputSchema.parse({ automations: [] }),
+};
 it("starts observation-only and preserves install timestamp across reloads", async () => {
   let definitions: Record<string, { default: unknown }> = {};
   const data = new Map<string, unknown>([["permanent-migration-v1", true]]);
@@ -101,7 +106,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
     storage: { kv: { get: async (key: string) => data.get(key), set } },
     background: { service: vi.fn() },
     cli: { register },
-    sdk: {
+    sdk: { plugins,
       threads: {
         list,
         archive,
@@ -125,7 +130,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   expect(envStatus).not.toHaveBeenCalled();
   expect(status.exclusions).toEqual({
     scanned: 2,
-    reasons: { pinned: 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
+    reasons: { pinned: 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1, automation: 0, automationsUnavailable: 0 },
     overlapping: true,
   });
   expect(status.config).toEqual({
@@ -215,7 +220,7 @@ it("status reads plannedBranches and timestamp from the last full plan without p
     storage: { kv: { get: async (key: string) => data.get(key), set: vi.fn(async () => {}) } },
     background: { service: vi.fn() },
     cli: { register },
-    sdk: {
+    sdk: { plugins,
       threads: {
         list,
         events: { list: events },
@@ -234,7 +239,7 @@ it("status reads plannedBranches and timestamp from the last full plan without p
   expect(parsed.plannedBranchesNote).toBeUndefined();
   expect(parsed.exclusions).toEqual({
     scanned: 200,
-    reasons: { pinned: 2, pinPrefix: 3, permanent: 1, keepThreadIds: 0 },
+    reasons: { pinned: 2, pinPrefix: 3, permanent: 1, keepThreadIds: 0, automation: 0, automationsUnavailable: 0 },
     overlapping: true,
   });
   expect(list).toHaveBeenCalledTimes(1);
@@ -353,7 +358,7 @@ it("records thread.unarchived events and exposes retention --dry-run CLI command
     },
     background: { service: vi.fn() },
     cli: { register },
-    sdk: {
+    sdk: { plugins,
       threads: {
         list: vi.fn(async () => []),
         getPluginMetadata: vi.fn(async ({ threadId }: { threadId: string }) => meta.get(threadId) ?? {}),
@@ -413,7 +418,7 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
     settings: { define: (defs: Record<string, { default: unknown }>) => ({
       get: async () => Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])),
     }) },
-    sdk: { threads: {
+    sdk: { plugins, threads: {
       list: async ({ archived, limit, offset }: { archived: boolean; limit: number; offset: number }) =>
         archived ? [] : rows.slice(offset, offset + limit),
       events: { list: eventsList },
@@ -514,7 +519,7 @@ function sweepHost(initial: [string, unknown][] = [], settings: Record<string, u
     }) },
     storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => { data.set(k, v); } } },
     background: { service }, cli: { register }, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    sdk: { threads: {
+    sdk: { plugins, threads: {
       list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
         rows.filter((r) => archived === undefined || archived === (r.archivedAt !== null)).slice(offset, offset + limit),
       archive, events: { list: async () => [] },
@@ -635,7 +640,7 @@ it("manages permanent metadata through the registered CLI without changing other
       get: async () => Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, v.default])),
     }) },
     storage: { kv: { get: async () => 1 } }, background: { service: vi.fn() }, cli: { register },
-    sdk: { threads: {
+    sdk: { plugins, threads: {
       list: async ({ offset, limit, archived }: { offset: number; limit: number; archived: boolean }) =>
         archived ? [] : rows.slice(offset, offset + limit),
       experimental_listPluginMetadata: async ({ threadIds }: { threadIds: string[] }) => ({
@@ -694,7 +699,7 @@ it("carries deferred active storage over to the next retention run", async () =>
       }) },
       storage: { kv: { get: async () => 1, set: async () => {} } },
       background: { service: vi.fn() }, cli: { register },
-      sdk: { threads: {
+      sdk: { plugins, threads: {
         list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
           archived === false ? [] : rows.slice(offset, offset + limit),
         get: async ({ threadId }: { threadId: string }) => rows.find((r) => r.id === threadId),
@@ -740,7 +745,7 @@ function makeHost(options: {
     }) },
     storage: { kv: { get: async () => 1, set: async () => {} } },
     background: { service }, cli: { register }, log,
-    sdk: { threads: {
+    sdk: { plugins, threads: {
       list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
         archived === false ? [] : rows.slice(offset, offset + limit),
       get: async ({ threadId }: { threadId: string }) => rows.find((r) => r.id === threadId),

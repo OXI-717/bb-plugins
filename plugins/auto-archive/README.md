@@ -44,7 +44,7 @@ The timestamp persists across reloads and upgrades. Preview reports
 `backlogRoots`: currently quiet roots older than the threshold whose entire
 live tree was already inactive before installation, including protected roots.
 
-Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep that checked both roots and child branches (or `null` with `plannedBranchesNote` if none has run yet). A sweep without child branches and `prune` do not change that plan.
+Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds / automation target reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep that checked both roots and child branches (or `null` with `plannedBranchesNote` if none has run yet). A sweep without child branches and `prune` do not change that plan.
 
 ### Quiet child branches
 
@@ -239,6 +239,22 @@ block the affected ancestor; independent safe ancestors may still qualify.
 
 Without `--dry-run`, prune still previews while the global `dryRun` setting
 is true. Enable real actions only after reviewing the preview.
+
+## Automation targets
+
+BB disables every automation of a thread as soon as a run finds that thread
+archived, and restoring the thread does not turn them on again. A live thread
+that an enabled automation prompts, recurring or one-shot and in any project,
+is therefore protected in sweeps and `prune`, like a permanent thread: neither
+it nor any thread above it that would take it along is archived, while its own
+quiet child branches still can be. A disabled automation protects nothing.
+
+Each inventory reads the complete list with one request to BB's `automations`
+plugin, and it is read again right before every archive. If the plugin is
+stopped or disabled, the request fails, or an entry is damaged or has an
+unexpected form, nothing is archived: `automationsUnavailable` in the report
+and in `status` gives the reason, and `exclusions.reasons` counts the threads.
+Only a BB without that plugin counts as having no automations.
 
 ## Workspaces, races and partial operations
 
