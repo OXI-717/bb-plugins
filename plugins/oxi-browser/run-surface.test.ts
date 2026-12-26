@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { FakeBrowser } from './fake-browser.ts';
@@ -493,6 +493,14 @@ test('a page of the thread is saved as a private PDF file', async (t) => {
   browser.pdf=Buffer.from('%PDF-1.4 small');
   const second=await call('pdf',{page});
   assert.deepEqual((await files('pdf')).sort(),['notes.txt',basename(second.structuredContent.path)]);
+  // Threads share the folder, and cleaning it never costs a new file.
+  const name=(id:number)=>join(dir,'pdf',`page-${id}-${'0'.repeat(36)}.pdf`);
+  await mkdir(name(1)); await utimes(name(1),old,old);
+  for(let id=2;id<40;id++){await writeFile(name(id),''); await utimes(name(id),old,old);}
+  const threads=['a','b','c'], own=await Promise.all(threads.map(async threadId=>(await call('tabs',{action:'new',url:'https://example.com/'},{threadId})).structuredContent.page));
+  const saved=await Promise.all(threads.map((threadId,index)=>call('pdf',{page:own[index]},{threadId})));
+  const kept=saved.map(item=>basename(item.structuredContent.path));
+  assert.deepEqual((await files('pdf')).sort(),['notes.txt',basename(second.structuredContent.path),basename(name(1)),...kept].sort());
   // A foreign tab, a huge document and a broken copy leave no file.
   assert.match(all(await call('pdf',{page:user.tabId})),/of this thread/);
   browser.pdf=Buffer.concat([Buffer.from('%PDF-'),Buffer.alloc(16*1024*1024)]);
@@ -502,7 +510,7 @@ test('a page of the thread is saved as a private PDF file', async (t) => {
     browser.intercept={contains:'neo.readOutput(',reply:{content:[{type:'text',text:JSON.stringify(value)}]}};
     assert.match(all(await call('pdf',{page})),/could not be copied/);
   }
-  assert.equal((await files('pdf')).length,2);
+  assert.equal((await files('pdf')).length,6);
   // The script that reads the parts is not a tool.
   await assert.rejects(call('output',{outputId:'o1',part:'bytes.pdf',offset:0}),/not exposed/);
 });

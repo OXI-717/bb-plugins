@@ -166,12 +166,13 @@ export class BrowserTransport {
     const file=Buffer.concat(parts);
     if(size!==printed.bytes || file.subarray(0,5).toString('latin1')!=='%PDF-')return failed;
     await mkdir(dir,{recursive:true,mode:0o700});
-    for(const name of await readdir(dir)) {
-      const old=join(dir,name);
-      if(/^page-\d+-[0-9a-f-]{36}\.pdf$/.test(name) && Date.now()-(await stat(old)).mtimeMs>pdfDays*86_400_000)await unlink(old);
-    }
     const path=join(dir,`page-${printed.page}-${randomUUID()}.pdf`);
     await writeFile(path,file,{mode:0o600,flag:'wx'});
+    // Another thread may clean the same folder now. A file that cannot be removed waits for the next time.
+    for(const name of await readdir(dir).catch(()=>[] as string[])) {
+      const old=join(dir,name);
+      if(/^page-\d+-[0-9a-f-]{36}\.pdf$/.test(name))try{if(Date.now()-(await stat(old)).mtimeMs>pdfDays*86_400_000)await unlink(old);}catch{/* See above. */}
+    }
     return {content:[{type:'text',text:`Saved page ${printed.page} as PDF (${size} bytes) on the browser host, to: ${path}\nThe file is removed after ${pdfDays} days.`}],structuredContent:{page:printed.page,path,bytes:size}};
   }
 
