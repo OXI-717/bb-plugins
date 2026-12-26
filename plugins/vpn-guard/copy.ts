@@ -4,7 +4,7 @@ export type Language = UiLanguage;
 export const copy = {
   ru: {
     blockHost:'Заблокировать',unblockHost:'Снять блок',hostBlocked:'Ручной блок этой машины',hostNotBlocked:'Ручного блока нет',globalBlocked:'Общий ручной блок',hostBlockHelp:'Блокировка у машины действует только на её защищённые сессии. Другие машины продолжают работать. Подключение VPN не снимает ручной блок.',
-    statusUnavailable:'Статус недоступен',events:'Журнал событий',noEvents:'Событий пока нет.',checking:'Проверяется',coordinating:'Применяется',coordinatingHelp:'Контроллер выполняет запрос. Проверка защиты продолжает работать.',retryAfter:'Следующая попытка не раньше',
+    statusUnavailable:'Статус недоступен',changes:'Снятие и ослабление защиты',changesHelp:'Здесь до 100 последних записей. Журнал показывает изменения, но сам ничего не останавливает.',noChanges:'Записей пока нет.',changedBy:'Кто',events:'Журнал событий',noEvents:'Событий пока нет.',checking:'Проверяется',coordinating:'Применяется',coordinatingHelp:'Контроллер выполняет запрос. Проверка защиты продолжает работать.',retryAfter:'Следующая попытка не раньше',
     noNativeRecovery:'Нет пауз от Guard',
     nativeScope:'Действует на всех машинах: только встроенные Codex и Claude.',nativeDetails:'Область и ограничения отключения',
     verifiedPolicy:'Обязательная проверка VPN',
@@ -29,7 +29,7 @@ export const copy = {
   },
   en: {
     blockHost:'Block',unblockHost:'Unblock',hostBlocked:'This machine is manually blocked',hostNotBlocked:'No manual block',globalBlocked:'Global manual block',hostBlockHelp:'A machine block affects only its protected sessions. Other machines keep working. VPN recovery does not release a manual block.',
-    statusUnavailable:'Status unavailable',events:'Event history',noEvents:'No events yet.',checking:'Checking',coordinating:'Applying',coordinatingHelp:'A controller request is in progress. Protection checks continue independently.',retryAfter:'Next retry no earlier than',
+    statusUnavailable:'Status unavailable',changes:'Released or weakened protection',changesHelp:'Up to 100 latest entries. The log shows changes and does not stop anything itself.',noChanges:'No entries yet.',changedBy:'By',events:'Event history',noEvents:'No events yet.',checking:'Checking',coordinating:'Applying',coordinatingHelp:'A controller request is in progress. Protection checks continue independently.',retryAfter:'Next retry no earlier than',
     noNativeRecovery:'None paused by Guard',
     nativeScope:'Applies to all machines: native Codex and Claude only.',nativeDetails:'Suspension scope and limits',
     verifiedPolicy:'VPN verification required',

@@ -21,6 +21,7 @@
     {"name": "error", "expect": "unavailable"},
     {"name": "stops", "expect": "history", "params": {"long": "1"}},
     {"name": "events", "expect": "events"},
+    {"name": "changes", "expect": "changes"},
     {"name": "host-block", "expect": "hostBlocked"},
     {"name": "controller", "expect": "controllerProblem"},
     {"name": "long", "expect": "connected", "params": {"long": "1"}}

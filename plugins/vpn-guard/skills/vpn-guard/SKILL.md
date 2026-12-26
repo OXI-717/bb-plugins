@@ -24,6 +24,11 @@ Use `bb vpn-guard block --host <host-id>` / `unblock --host <host-id>` for an in
 
 Pooler network decisions still use the actual pool server host: a laptop execution block must not deny unrelated server requests. Automation coordination follows only the pinned controller host. Send-now, standalone clients and already-running network traffic retain the documented limitations.
 
+`changes` in status lists what released or weakened protection, when and who
+asked for it. A thread or a command is recorded as the client reports itself.
+Do not release or weaken protection unless the owner asked for exactly that.
+Other plugins cannot do it through Guard's RPC; they may read and strengthen.
+
 Use `bb vpn-guard check <host-id> --json` to read current VPN evidence from an
 enrolled machine even when it is outside the protected scope. This command
 changes no scope, mode, manual block or VPN setting and runs no enforcement.

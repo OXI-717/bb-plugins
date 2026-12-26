@@ -76,7 +76,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/vpn-guard",
-          "range": "^0.1.52",
+          "range": "^0.1.53",
           "tagPrefix": "vpn-guard/"
         }
       },
@@ -210,7 +210,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/pool-maintenance",
-          "range": "^0.1.5",
+          "range": "^0.1.6",
           "tagPrefix": "pool-maintenance/"
         }
       },

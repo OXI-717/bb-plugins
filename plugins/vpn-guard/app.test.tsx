@@ -440,3 +440,25 @@ it('keeps the GitHub request out of agent instructions and machine output',()=>{
  for(const file of [...skills,...['server.ts','host.ts','contract.ts'].map(name=>`${root}/${name}`)])
   expect(readFileSync(file,'utf8'),file).not.toMatch(/★|star on github|звезд[ау] на github|поставить звезду|user\/starred/iu);
 });
+
+describe('released or weakened protection',()=>{
+ it('shows the latest changes first with their author',async()=>{
+  const status=guardFixture();
+  status.changes=[{at:1_000,kind:'manual_block_released',by:{kind:'plugin',pluginId:'demo-plugin'}},{at:2_000,kind:'host_direct',hostId:'demo-server',by:{kind:'thread',threadId:'thr_demo'}}];
+  const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>status}});
+  const section=(await slot.findByText(copy.ru.changes)).closest('details')!;
+  await waitFor(()=>expect(section.open).toBe(true));
+  expect(Array.from(section.querySelectorAll('li p'),node=>node.textContent)).toEqual([
+   'Машина: нужен VPN → прямой выход · Demo machine','Кто: тред thr_demo (со слов клиента)',
+   'Ручной блок: включён → снят · все выбранные машины','Кто: плагин demo-plugin',
+  ]);
+  fireEvent.click(slot.getByRole('button',{name:'EN'}));
+  expect(section.textContent).toContain('By: thread thr_demo (as reported by the client)');
+ });
+ it('stays closed while there is nothing to show',async()=>{
+  const slot=renderSlot(app.navPanels[0]!,{subPath:''},{rpc:{status:()=>guardFixture()}});
+  await slot.findAllByText('Demo machine');
+  expect(slot.getByText(copy.ru.changes).closest('details')!.open).toBe(false);
+  expect(slot.getByText(copy.ru.noChanges)).toBeTruthy();
+ });
+});
