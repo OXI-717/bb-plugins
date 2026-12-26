@@ -1,4 +1,6 @@
 // Derived from get-bb/bb plugins/github/server.ts (MIT); see LICENSE.upstream.
+import { readIssueView, readPullView } from "./item-view";
+
 interface GhListEntry {
   number?: unknown;
   title?: unknown;
@@ -35,16 +37,7 @@ export function readApi(
 ) {
   return {
     async getIssue({ repo, number }: { repo: string; number: number }) {
-      const raw = await gh([
-        "issue",
-        "view",
-        String(number),
-        "-R",
-        repo,
-        "--json",
-        "number,title,body,state,author,createdAt,updatedAt,labels,assignees,url,comments",
-      ]);
-      const detail = JSON.parse(raw) as {
+      const detail = (await readIssueView(gh, repo, number)) as {
         comments?: Array<{
           author?: { login?: unknown };
           body?: unknown;
@@ -77,16 +70,8 @@ export function readApi(
     },
 
     async getPull({ repo, number }: { repo: string; number: number }) {
-      const prFields =
-        "number,title,body,state,isDraft,author,createdAt,updatedAt,labels," +
-        "assignees,url,baseRefName,headRefName,additions,deletions," +
-        "changedFiles,reviewDecision,mergeStateStatus,statusCheckRollup," +
-        "comments,reviews,reviewRequests";
-      const [viewRaw, reviewCommentsRaw, filesRaw] = await Promise.all([
-        gh(
-          ["pr", "view", String(number), "-R", repo, "--json", prFields],
-          30_000,
-        ),
+      const [pullView, reviewCommentsRaw, filesRaw] = await Promise.all([
+        readPullView(gh, repo, number),
         gh(
           [
             "api",
@@ -144,7 +129,7 @@ export function readApi(
           slug?: unknown;
         }>;
       }
-      const view = JSON.parse(viewRaw) as GhPullView;
+      const view = pullView as GhPullView;
 
       const checks = (view.statusCheckRollup ?? []).map((entry) => {
         const conclusion = String(

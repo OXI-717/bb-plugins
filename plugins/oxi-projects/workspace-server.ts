@@ -1,5 +1,6 @@
 import {createRepositoryReader} from './github/repository-reads.js';
 import {accountDirectoryRunner} from './github/account-directory.js';
+import {githubHttpRunner,githubRead} from './github/http.js';
 import {parseProjectCatalog,LegacyAccountSelectionError} from './github/catalog-compat';
 import {setupIntegrations,type Integrations} from './integrations-server.js';
 import {setupMemory} from './memory-server.js';
@@ -7,14 +8,14 @@ import {notesContract,notesHostContract,notesConnection} from "./tasknotes-contr
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
 import {project,type Project,contract as githubContract} from './github/contract.js';
-import {accounts,accountClient,listProject,readItem,makeRunner} from './github/api.js';
+import {accounts,accountClient,listProject,readItem,makeRunner,type Runner} from './github/api.js';
 import {rpcContract as autopilotContract} from './autopilot/contract.js';
 import {copy,GITHUB_CLI_FALLBACK_LABEL} from './copy.js';
 import {workspaceContract} from './workspace-contract.js';
 export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb), selectedExtension:()=>Promise<string>=async()=>'') {
  setupMemory(bb,()=>integrations.require('memory'));
  const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},githubAccountCliFallback:{type:'boolean',label:GITHUB_CLI_FALLBACK_LABEL,default:false},projects:{type:'string',label:'Project connections',experimental_multiline:true,default:'[]'}});
- const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(makeRunner(controller.signal), async () => (await settings.get()).githubAccountTokenDirectory, async () => (await settings.get()).githubAccountCliFallback);
+ const controller=new AbortController();bb.onDispose(()=>controller.abort());const runner=accountDirectoryRunner(githubHttpRunner(makeRunner(controller.signal),controller.signal), async () => (await settings.get()).githubAccountTokenDirectory, async () => (await settings.get()).githubAccountCliFallback);
  const readRepository=createRepositoryReader(controller.signal);
  const parse=parseProjectCatalog;
  const read=async()=>parse((await settings.get()).projects);
@@ -82,8 +83,11 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
  async function notesRead(projectId:string,connectionId:string,path:string){const c=await connection(projectId,connectionId);return notesClient.call('read',{connection:c,path},{hostId:c.hostId,timeoutMs:60000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(55000)])});}
  bb.rpc.register(notesContract,{notesList:async({projectId,connectionId})=>{const c=await connection(projectId,connectionId);return notesClient.call('list',c,{hostId:c.hostId,timeoutMs:35000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});},notesRead:({projectId,connectionId,path})=>notesRead(projectId,connectionId,path)});
  async function githubStatus(){const all=await read();return {ghOk:true,ghState:'ready' as const,ghError:null,lastSyncedAt:null,repos:all.flatMap(p=>p.repositories.map(r=>({repo:r.repo,projectId:p.bbProjectId})))};}
- async function ghForRepo(projectId:string,repo:string){const p=await forBb(projectId);const r=p.repositories.find(r=>r.repo===repo);if(!r)throw Error(copy.ru.server.repositoryNotLinked);return accountClient(r.account,runner);}
- function scopedGithub(projectId:string):BbPluginApi {
+ /** A change signs in anew, as before: it is never repeated after a 401 for a remembered login. */
+ async function ghForRepo(projectId:string,repo:string,change=true){const p=await forBb(projectId);const r=p.repositories.find(r=>r.repo===repo);if(!r)throw Error(copy.ru.server.repositoryNotLinked);return accountClient(r.account,runner,change?{maxAge:0}:undefined);}
+ function scopedGithub(projectId:string,signal?:AbortSignal):BbPluginApi {
+  const stop=signal&&AbortSignal.any([controller.signal,signal]);
+  const listRunner:Runner=stop?(args,env,timeout,options)=>runner(args,env,timeout,{...options,signal:stop}):runner;
   return {...bb,sdk:{...bb.sdk,plugins:{...bb.sdk.plugins,callRpc:async(args:any)=>{
    if(args.pluginId!=='github')return bb.sdk.plugins.callRpc(args);
    const input=args.input??{};let result:any;
@@ -91,7 +95,8 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
    else if(args.method==='refresh')result={repos:(await forBb(projectId)).repositories.length,items:0};
    else if(args.method==='listItems'){
     result=await readRepository(async()=>{
-     const p=await forBb(projectId);const listed=await listProject(p,{projectId,repos:[input.repo],account:null,kind:'issue',state:'all'},runner);
+     stop?.throwIfAborted();
+     const p=await forBb(projectId);const listed=await listProject(p,{projectId,repos:[input.repo],account:null,kind:'issue',state:'all'},listRunner);
      if(listed.errors.length)throw Error(listed.errors.map(e=>`${e.repo}: ${e.message}`).join('; '));
      if(listed.limited.length)throw Error(copy.ru.server.listIncomplete+listed.limited.join(', '));
      return {items:listed.items.map(({account,...i})=>i)};
@@ -102,6 +107,6 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
    return args.outputSchema.parse(result);
   }}}} as BbPluginApi;
  }
- function cli(projectId:string){return async(args:string[],timeout?:number)=>{const endpoint=args.find(a=>a.startsWith('repos/'));const repo=endpoint?.match(/^repos\/([^/]+\/[^/?]+)/)?.[1];if(!repo)throw Error(copy.ru.server.requestWithoutRepository);return (await ghForRepo(projectId,repo))(args,timeout);};}
+ function cli(projectId:string){return async(args:string[],timeout?:number)=>{const endpoint=args.find(a=>a.startsWith('repos/'));const repo=endpoint?.match(/^repos\/([^/]+\/[^/?]+)/)?.[1];if(!repo)throw Error(copy.ru.server.requestWithoutRepository);return (await ghForRepo(projectId,repo,!githubRead(args)))(args,timeout);};}
  return {read,forBb,readGithubItem:async(id:string,input:Parameters<typeof readItem>[1])=>readItem(await forBb(id),input,runner),notesRead,githubStatus,scopedGithub,cli,onCatalogChange:(fn:(ids:string[])=>void)=>{onChange=fn;}};
 }
