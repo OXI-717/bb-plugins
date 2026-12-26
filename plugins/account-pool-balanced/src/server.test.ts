@@ -39,6 +39,10 @@ import {
   type AccountPoolPluginOptions,
 } from "./server.js";
 
+// Tests of assigned routes stub fetch. Show it the body and the route that the real one hides in its dispatcher.
+vi.mock("./upstream-transport.js", async original => ({ ...await original<typeof import("./upstream-transport.js")>(),
+  fetchWithoutCopy: (input: RequestInfo | URL, init: RequestInit | undefined, dispatcher: unknown) => fetch(input, { ...init, dispatcher } as RequestInit) }));
+
 // These fake upstreams do not resolve DNS. Explicitly provide the same mock
 // for the IPv4 path; production must never fall back to its ordinary fetch.
 function createAccountPoolPlugin(options:AccountPoolPluginOptions={}) {

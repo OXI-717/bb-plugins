@@ -10,6 +10,10 @@ import { accountPoolConfigSchema, type PoolProvider } from './contracts.js';
 import { ACCOUNT_QUEUE_MAX_WAIT_MS } from './account-admission.js';
 import { AccountStore, PoolAffinityStore, QuotaStore, QUOTA_MIGRATIONS } from './store.js';
 
+// The provider is a stubbed fetch here. Show it the body and the route that the real one hides in its dispatcher.
+vi.mock('./upstream-transport.js', async original => ({ ...await original<typeof import('./upstream-transport.js')>(),
+  fetchWithoutCopy: (input: RequestInfo | URL, init: RequestInit | undefined, dispatcher: unknown) => fetch(input, { ...init, dispatcher } as RequestInit) }));
+
 const TTL = 30 * 60 * 1000;
 const profile = { id: 'fixture-exit', version: 1, label: 'Fixture exit', node: 'fixture-node',
   hostIds: ['host-one'], transport: 'ssh-connect' as const, endpoint: 'http://127.0.0.1:19081',

@@ -31,24 +31,44 @@ export function keepEncoding(dispatcher: Dispatcher): Dispatcher {
   })));
 }
 
+/**
+ * Fetch copies the bytes it is given, and copies them again when it may follow a redirect. For
+ * large prompts those copies force full garbage collections. Give the caller's bytes to the
+ * dispatcher instead, in the form fetch itself uses: one chunk with a known Content-Length.
+ * Every dispatch, a redirect included, starts from the whole body. The caller must not change it.
+ */
+export function fetchWithoutCopy(input: Parameters<typeof fetch>[0], init: KeepEncodingInit | undefined, base: Dispatcher): Promise<Response> {
+  const dispatcher = init?.keepEncoding ? keepEncoding(base) : base;
+  const body = init?.body;
+  if (!(body instanceof ArrayBuffer) || body.byteLength === 0) return fetch(input, { ...init, dispatcher } as RequestInit);
+  const bytes = new Uint8Array(body);
+  const sending = dispatcher.compose(dispatch => (request, handler) => {
+    // After a 303 fetch asks with GET and no body.
+    if (request.method === "GET" || request.method === "HEAD") return dispatch(request, handler);
+    const chunks = (async function* () { yield bytes; })();
+    return dispatch({
+      ...request,
+      headers: { ...request.headers as Record<string, string>, "content-length": String(bytes.byteLength) },
+      body: chunks as unknown as Dispatcher.DispatchOptions["body"],
+    }, handler);
+  });
+  return fetch(input, { ...init, body: null, dispatcher: sending } as RequestInit);
+}
+
 export function createUpstreamTransport() {
   const dispatcher = new EnvHttpProxyAgent({ allowH2: false });
   const proxyEndpoints=['HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'].map(key=>process.env[key]).filter((v):v is string=>!!v);
   const ipv4Tls={family:4} as Parameters<typeof buildConnector>[0];
   const ipv4Dispatcher=new EnvHttpProxyAgent({allowH2:false,connect:{family:4},proxyTls:ipv4Tls,requestTls:ipv4Tls});
-  const select=(base:Dispatcher,init?:KeepEncodingInit)=>init?.keepEncoding?keepEncoding(base):base;
   const ipv4Fetch:typeof fetch=(input,init)=>{
     const url=new URL(input instanceof Request?input.url:String(input));
     for(const proxy of proxyEndpoints){
       if(new URL(proxy).hostname.includes(':'))throw new Error('IPv6 proxy endpoints are not covered by VPN IPv4 evidence.');
     }
     if(url.hostname.includes(':')) throw new Error('IPv6 literals are not covered by VPN IPv4 evidence.');
-    return fetch(input,{...init,dispatcher:select(ipv4Dispatcher,init)} as RequestInit);
+    return fetchWithoutCopy(input,init,ipv4Dispatcher);
   };
-  const upstreamFetch: typeof fetch = (input, init) => {
-    const options = { ...init, dispatcher: select(dispatcher, init) };
-    return fetch(input, options);
-  };
+  const upstreamFetch: typeof fetch = (input, init) => fetchWithoutCopy(input, init, dispatcher);
   return {
     fetch: upstreamFetch,fetchIpv4:ipv4Fetch,
     destroy: async () => {await Promise.all([dispatcher.destroy(),ipv4Dispatcher.destroy()]);},
