@@ -38,7 +38,8 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
   rule and, for a label, the reserved word in it. Values, whole labels and
   unknown names stay out of errors and logs. With `run`, an error that repeats
   any part of an entered value is replaced by its code, and with `sensitive` the
-  text is always left out. Scripts that carry entered values are marked so that
+  text is always left out. This also covers dialogs, and a `sensitive` dialog answer
+  makes the action that enters it sensitive. Scripts that carry entered values are marked so that
   BrowserOS keeps them out of its journal. Errors about the profile or the tool
   set include the shortened text of BrowserOS.
 - **Uncertain results are not repeated:** If BrowserOS cannot confirm an action,

@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { BrowserRejection, cleanArguments, cleanToolReply, parseReply } from './policy.ts';
-import { ArgumentError, dialogAnswer, dialogArmed, outcome, plan, runReply, type Dialog, type Owned, type Reply } from './run-surface.ts';
+import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, plan, runReply, withheld, type Dialog, type Owned, type Reply } from './run-surface.ts';
 import { script } from './run-templates.ts';
 
 // `tools`: the server offers the separate tools; `run`: it offers only the script tool.
@@ -127,7 +127,7 @@ export class BrowserTransport {
         catch(e) {
           const message=e instanceof Error ? e.message : String(e);
           if(message==='SESSION_EXPIRED' || !current.changes || e instanceof BrowserRejection)throw e;
-          throw new Error(`The browser call ended without an answer (${quote(message)}). ${maybeDone}`);
+          throw new Error(`The browser call ended without an answer (${mayRepeat(message,current) ? withheld : quote(message)}). ${maybeDone}`);
         }
         const done=outcome(input.tool,current,result);
         if(done.taskId && done.taskId!==kept.taskId) {

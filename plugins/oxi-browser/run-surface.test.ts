@@ -381,6 +381,30 @@ test('a dialog does not bring an entered value back', async (t) => {
   assert.match(all(plain),/Saved/); assert.equal(plain.structuredContent.dialogs[0].message,'Saved');
 });
 
+test('a sensitive dialog answer hides the reply of the action that enters it', async (t) => {
+  const {browser,call,open}=await setup(t);
+  const page=await open(), secret='Synthetic code 42&7'; let fails=false; const given:string[]=[];
+  browser.clickEffect=async(tab,_ref,view)=>{
+    given.push(await (view.openDialog as (type:string,message:string)=>Promise<string>)('prompt','Enter the code'));
+    tab.address='https://example.com/?'+new URLSearchParams({code:secret});
+    if(fails)throw new Error(`The page refused ${secret}`);
+  };
+  for(fails of [false,true]) {
+    await call(...act(page,'dialog_accept',{text:secret,sensitive:true}));
+    const answer=await call(...act(page,'click',{ref:'e1'})), text=JSON.stringify(answer);
+    assert.equal(answer.isError===true,fails);
+    assert.doesNotMatch(text,/Synthetic|code/);
+    assert.match(all(answer),/A prompt dialog opened and was accepted\.\n[^]*origin=withheld[^]*details withheld/);
+    if(!fails)assert.match(all(answer),/Page changes are not repeated after a sensitive action/);
+    assert.equal(browser.runs.at(-1)!.args.diff,false); assert.match(browser.runs.at(-1)!.code,/^\/\* credential/);
+  }
+  assert.deepEqual(given,['accepted '+secret,'accepted '+secret]);
+  // The flag belongs to the one action that enters the answer. Even without it, a dialog names no address with the value.
+  fails=false; await call(...act(page,'dialog_accept',{text:secret}));
+  const plain=await call(...act(page,'click',{ref:'e1'}));
+  assert.match(all(plain),/origin=withheld\][^]*Enter the code/); assert.match(all(plain),/Page 1000 changes/);
+});
+
 test('popups opened by an action belong to the thread', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open();

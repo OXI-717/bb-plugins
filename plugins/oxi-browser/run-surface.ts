@@ -8,7 +8,7 @@ type Content = {type:'text';text:string} | {type:'image';data:string;mimeType:st
 export type Reply = {content:Content[]; isError?:boolean; structuredContent?:Record<string,unknown>};
 /** What the thread keeps between calls and across expired sessions. */
 export type Owned = {taskId:string|null};
-export type Dialog = {page:number; accept:boolean; text:string|null};
+export type Dialog = {page:number; accept:boolean; text:string|null; sensitive:boolean};
 export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null};
 export type Plan = {code:string; timeout:number; changes:boolean; entered:string[]; sensitive:boolean; render:(value:Args, images:Content[])=>Reply};
 
@@ -77,8 +77,8 @@ function viewText(view:View,page:unknown,title:string):string {
 const maybeDone=' It may have been performed: check the page before you repeat it.';
 /** Lines of the tree down to a level; each level is indented by two spaces. */
 const shallow=(tree:string,levels:number)=>tree.split('\n').filter(line=>/^ */.exec(line)![0].length<levels*2).join('\n');
-const withheld='details withheld because they may repeat an entered value';
-const mayRepeat=(message:string,plan:Pick<Plan,'entered'|'sensitive'>)=>plan.sensitive || plan.entered.some(value=>value!=='' && repeats(message,value));
+export const withheld='details withheld because they may repeat an entered value';
+export const mayRepeat=(message:string,plan:Pick<Plan,'entered'|'sensitive'>)=>plan.sensitive || plan.entered.some(value=>value!=='' && repeats(message,value));
 /** Entered values never come back in an error, not even in part. */
 export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'sensitive'>,uncertain:boolean):string {
   // The call log and the stack behind the first lines describe the script, not the problem.
@@ -87,7 +87,9 @@ export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'
   return `${tool} failed: ${fault.code}: ${message}.${uncertain ? maybeDone : ''}`;
 }
 function repeats(message:string,value:string):boolean {
-  const forms=[value,JSON.stringify(value).slice(1,-1)].filter(Boolean);
+  // In an address the value is encoded.
+  const encoded=new URLSearchParams([['',value]]).toString().slice(1);
+  const forms=[value,JSON.stringify(value).slice(1,-1),encoded,encoded.replaceAll('+','%20')].filter(Boolean);
   if(forms.some(form=>message.includes(form)))return true;
   const windows=new Set<string>();
   for(let i=0;i+8<=message.length;i++)windows.add(message.slice(i,i+8));
@@ -274,7 +276,8 @@ const actKinds=['click','click_at','type','type_at','fill','press','hover','hove
 /** The answer to a dialog is chosen before the action that opens it; see actDialog. */
 export function dialogAnswer(args:Args):Dialog|null {
   if(args.kind!=='dialog_accept' && args.kind!=='dialog_dismiss')return null;
-  return {page:integer(args.page,'page','act'),accept:args.kind==='dialog_accept',text:string(args,'text','act') ?? string(args,'value','act')};
+  return {page:integer(args.page,'page','act'),accept:args.kind==='dialog_accept',text:string(args,'text','act') ?? string(args,'value','act'),
+    sensitive:flag(args,'sensitive','act')===true};
 }
 export const dialogArmed=(dialog:Dialog):Reply=>reply(
   `ok (${dialog.accept ? 'dialog_accept' : 'dialog_dismiss'}). This BrowserOS version closes a dialog before the next call can answer it. `+
@@ -286,7 +289,7 @@ function act(args:Args,make:Make,armed:Dialog|null):Plan {
   if(args.kind==null)return refuse('act: kind is required');
   const kind=choice(args,'kind','act',actKinds,'click');
   const need=<T>(value:T|null,names:string):T=>value===null || value==='' ? refuse(`act ${kind}: ${names} required.`) : value;
-  const text=string(args,'text','act'), value=string(args,'value','act'), sensitive=flag(args,'sensitive','act')===true;
+  const text=string(args,'text','act'), value=string(args,'value','act');
   const clear=flag(args,'clear','act'), ref=string(args,'ref','act');
   const point=()=>({x:need(number(args,'x','act'),'x and y are'),y:need(number(args,'y','act'),'x and y are')});
   const press=()=>({button:choice(args,'button','act',['left','middle','right'],'left'),clickCount:clamp(number(args,'clickCount','act') ?? 1,1,3)});
@@ -314,14 +317,17 @@ function act(args:Args,make:Make,armed:Dialog|null):Plan {
     default: extra={ref:need(ref,'ref is')};
   }
   const dialog=armed?.page===page ? {accept:armed.accept,text:armed.text} : null;
+  // A sensitive answer makes the action that enters it sensitive.
+  const sensitive=flag(args,'sensitive','act')===true || (dialog!==null && armed!.sensitive);
   if(dialog?.text)entered.push(dialog.text);
   const diff=args.diff ?? 'full';
   if(typeof diff!=='number' && !['none','summary','full'].includes(diff as string))return refuse('act: diff must be none, summary, full or a character limit');
   return make('act',{page,kind,...extra,dialog,diff:diff!=='none' && !sensitive},true,result=>{
-    // A page can put an entered value into a dialog, so its text follows the rule for errors.
+    // A page can put an entered value into a dialog or its own address, so both follow the rule for errors.
+    const origin=mayRepeat(String(result.origin ?? ''),{entered,sensitive}) ? 'withheld' : result.origin;
     const seen=(result.dialogs as {type:string;message:string;accepted:boolean}[]).map(item=>mayRepeat(item.message,{entered,sensitive}) ? {...item,message:withheld} : item);
     const dialogs=seen.map(item=>
-      `A ${item.type} dialog opened and was ${item.accepted ? 'accepted' : 'dismissed'}.${item.accepted || dialog ? '' : ' To accept it, call act with kind dialog_accept, then repeat the action.'}\n${untrusted(item.message,result.origin)}`);
+      `A ${item.type} dialog opened and was ${item.accepted ? 'accepted' : 'dismissed'}.${item.accepted || dialog ? '' : ' To accept it, call act with kind dialog_accept, then repeat the action.'}\n${untrusted(item.message,origin)}`);
     const error=result.failed as Fault|undefined;
     if(error) {
       const done=Number(result.done), partly=kind==='fill' && done>0 ? ` The first ${done} field(s) are already filled.` : '';
