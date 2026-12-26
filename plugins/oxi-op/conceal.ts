@@ -89,29 +89,34 @@ function parts(form: Form, length: number, ranges: Range[]) {
 
 /**
  * Replace key values in the full captured text, then cut it to the returned size. A value is found
- * as it is and, from six bytes on, in base64, hex and percent-encoding. This keeps keys that a
- * command prints out of the answer; the command itself has them and can do anything with them.
+ * as it is and, from six bytes on, in base64, hex, percent-encoding and as an escaped JSON
+ * string. This keeps keys that a command prints out of the answer; the command itself has them and can do anything with them.
  */
 export function concealOutput(raw: string, values: string[], alreadyTruncated: boolean) {
     const secrets = [...new Set(values.filter(Boolean))];
     const forms: Form[] = [];
+    const plain = [...secrets];
     const encoded = secrets.map(value => ({value, bytes: Buffer.from(value)})).filter(({bytes}) => bytes.length >= encodedBytes);
     if (encoded.length) {
         const base64 = base64View(raw), hex = hexView(raw);
         const percent = raw.includes('%') || raw.includes('+') ? percentView(raw) : undefined;
         for (const {value, bytes} of encoded) {
+            const escaped = JSON.stringify(value).slice(1, -1);
+            if (escaped !== value) plain.push(escaped);
             forms.push(...base64Forms(bytes, base64), {view: hex, needle: bytes.toString('hex')});
             if (percent) for (const text of new Set([value, value.replaceAll(' ', '+')])) forms.push({view: percent, needle: Buffer.from(text).toString('latin1')});
         }
     }
     const ranges: Range[] = [];
     for (const form of forms) whole(form, ranges);
-    for (const value of secrets) for (let at = raw.indexOf(value); at >= 0; at = raw.indexOf(value, at + value.length)) ranges.push([at, at + value.length]);
-    if (alreadyTruncated) {
+    for (const value of plain) for (let at = raw.indexOf(value); at >= 0; at = raw.indexOf(value, at + value.length)) ranges.push([at, at + value.length]);
+    // Output above the limit is cut below, and its last line can be incomplete as well.
+    const cut = alreadyTruncated || raw.length > outputLimit;
+    if (cut) {
         for (const form of forms) parts(form, raw.length, ranges);
         const from = Int32Array.from({length: raw.length}, (_, index) => index);
         const view = {text: raw, from, to: from.map(index => index + 1)};
-        for (const needle of secrets) parts({view, needle}, raw.length, ranges);
+        for (const needle of plain) parts({view, needle}, raw.length, ranges);
     }
     ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
     const pieces: string[] = [];
@@ -124,6 +129,8 @@ export function concealOutput(raw: string, values: string[], alreadyTruncated: b
         done = to;
     }
     let output = pieces.join('') + raw.slice(done);
+    // Marks longer than the values can also bring the output above the limit.
+    if (!cut && output.length > outputLimit) return concealOutput(raw, values, true);
     const truncated = alreadyTruncated || output.length > outputLimit;
     if (truncated) {
         if (output.length > outputLimit) output = output.slice(-outputLimit);

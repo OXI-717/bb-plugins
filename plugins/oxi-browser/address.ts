@@ -7,8 +7,8 @@ export type Local = {names:string[]; addresses:string[]; ports:ReadonlySet<numbe
 
 const localNames=['localhost','localhost.localdomain','ip6-localhost','ip6-loopback'];
 const metadataNames=['metadata','metadata.google.internal','metadata.goog','instance-data','instance-data.ec2.internal'];
-// Link-local and the fixed IPv6 metadata addresses of two providers.
-const metadataAddresses=['fd00:ec2::254','fd20:ce::254'];
+// Fixed service addresses of cloud providers outside the link-local range.
+const metadataAddresses=['100.100.100.200','168.63.129.16','fd00:ec2::254','fd20:ce::254'];
 
 /** An address as eight groups; IPv4 becomes its mapped form. Null for a name. */
 function groups(host:string):number[]|null {
@@ -68,7 +68,11 @@ export function address(url:string,tool:string,local:Local):string {
   let parsed:URL;
   try{parsed=new URL(url);}catch{throw new ArgumentError(`${tool}: write the whole address, such as https://example.com/`);}
   if(parsed.href==='about:blank')return parsed.href;
-  if(!['http:','https:'].includes(parsed.protocol))throw new ArgumentError(`${tool} refuses ${parsed.protocol} URLs; only http(s) is allowed`);
+  if(!['http:','https:'].includes(parsed.protocol)) {
+    // `localhost:3000` parses as a scheme and a path.
+    const hint=/^\s*(localhost|[\w-]+(\.[\w-]+)+):\d+([/?#]|\s*$)/i.test(url) ? '. Write http:// in front of the address, such as http://localhost:3000/' : '';
+    throw new ArgumentError(`${tool} refuses ${parsed.protocol} URLs; only http(s) is allowed${hint}`);
+  }
   const reason=closed(parsed,local);
   if(reason==='service')throw new ArgumentError(`${tool} refuses link-local and cloud metadata addresses`);
   if(reason==='port')throw new ArgumentError(`${tool} refuses this port of the browser host: it belongs to BB or BrowserOS. Other local ports are open; the closed ones are listed in the plugin settings`);

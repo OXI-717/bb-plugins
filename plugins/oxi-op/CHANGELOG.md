@@ -2,7 +2,7 @@
 
 ## 0.1.32
 
-- Command output conceals a key also in base64 (standard and URL-safe, with or without padding, inside a longer encoded text), hexadecimal and percent-encoded form, and at the cut end of a long output. Values shorter than 6 bytes are concealed only as they are, so that ordinary output stays readable.
+- Command output conceals a key also in base64 (standard and URL-safe, with or without padding, inside a longer encoded text), hexadecimal, percent-encoded and JSON-escaped form, and at the cut end of a long output. Values shorter than 6 bytes are concealed only as they are, so that ordinary output stays readable.
 - The documentation says plainly what this gives: protection against accidental printing. The command receives the key and can do anything with it, so keep only narrowly scoped keys in automation vaults.
 - The broker service no longer serves vault deletion and service accounts. `tidy`, `automate` and `connect-many` keep working: for these calls the plugin starts `op` itself on the owner Mac after the same approval, and macOS or 1Password can ask for confirmation again.
 - If you use the broker, update the plugin first, then replace `op_broker.py` on the Mac and restart its service.

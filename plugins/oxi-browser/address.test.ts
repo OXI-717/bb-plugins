@@ -59,6 +59,7 @@ test('link-local and metadata addresses are closed in every notation, on every p
   'http://169.254.43518/','http://0xa9.0xfe.169.254:3000/','http://%31%36%39.254.169.254/','http://１６９.254.169.254/','http://user:x@169.254.169.254/',
   'http://[::ffff:169.254.169.254]/','http://[::ffff:a9fe:a9fe]/','http://[::a9fe:1]/','http://[64:ff9b::a9fe:a9fe]/','http://[2002:a9fe:a9fe::1]/',
   'http://[fe80::1]/','http://[febf::1]:3000/','http://[fd00:ec2::254]/','http://[fd20:ce:0::254]/',
+  'http://100.100.100.200/','http://1684301000/','http://[::ffff:100.100.100.200]/','http://168.63.129.16:8080/','http://168.63.129.16./',
   'http://metadata.google.internal/','http://METADATA.google.internal./','http://metadata/','http://metadata.goog/','http://instance-data/',
 ],/refuses link-local and cloud metadata addresses/));
 
@@ -72,11 +73,13 @@ test('ports of BB and BrowserOS are closed at every address of the browser host'
   ],/refuses this port of the browser host/);
 });
 
-test('other schemes are closed for both kinds of servers', t=>refused(t,()=>['file:///etc/hosts','chrome://settings','javascript:1','localhost:3000'],/only http\(s\) is allowed/));
+test('other schemes are closed for both kinds of servers', t=>refused(t,()=>['file:///etc/hosts','chrome://settings','javascript:1','data:1','tel:1'],/only http\(s\) is allowed$/));
+
+test('an address without a scheme gets a hint', t=>refused(t,()=>['localhost:3000','LOCALHOST:3000/a','app.example.com:8080/a?b'],/only http\(s\) is allowed\. Write http:\/\/ in front/));
 
 test('own sites, private networks and the web stay open', async t=>{
   const open=['http://localhost:3000/','http://127.0.0.1:5173/a?b=1','http://[::1]:8080/','http://app.localhost:3000/','http://localhost/','https://localhost/',`http://${hostname().toLowerCase()}:3000/`,
-    'http://192.0.2.7:38886/','http://10.0.0.5/','http://169.253.1.1/','http://[fd00::1]/','http://[fec0::1]/','https://example.com:4001/','https://metadata.example.com/','https://169.254.169.254.example.com/'];
+    'http://192.0.2.7:38886/','http://100.100.100.201/','http://168.63.129.17/','http://10.0.0.5/','http://169.253.1.1/','http://[fd00::1]/','http://[fec0::1]/','https://example.com:4001/','https://metadata.example.com/','https://169.254.169.254.example.com/'];
   for(const server of await servers(t)) {
     const made=await server.call('tabs',{action:'new',url:'about:blank'});
     assert.notEqual(made.isError,true);

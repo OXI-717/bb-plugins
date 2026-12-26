@@ -82,6 +82,32 @@ test('a value of several lines is concealed after its beginning was cut', () => 
   assert(!hide('\uFFFD' + key.slice(40) + '\nresult: ok\n', [key], true).includes('MDEy'));
 });
 
+test('output above the returned size is treated as cut', () => {
+  const long = 'synthetic-key-value-for-test', start = long.slice(0, 18);
+  const tail = 'key=' + start;
+  const cut = concealOutput('progress\n'.repeat(5000) + tail, [long], false);
+  assert(cut.truncated && cut.output.endsWith('\nkey=' + mark) && !cut.output.includes(start), cut.output.slice(-60));
+  const encoded = concealOutput('progress\n'.repeat(5000) + 'key=' + base64(long).slice(0, 20), [long], false);
+  assert(encoded.output.endsWith('\nkey=' + mark), encoded.output.slice(-60));
+  // Above the limit as captured, below it once the values are replaced.
+  const shorter = concealOutput((long + '\n').repeat(1500) + tail, [long], false);
+  assert(!shorter.truncated && shorter.output.endsWith('\nkey=' + mark) && !shorter.output.includes(start), shorter.output.slice(-60));
+  // Below the limit as captured, above it once the values are replaced.
+  const longer = concealOutput('zz\n'.repeat(10000) + tail, [long, 'zz'], false);
+  assert(longer.truncated && longer.output.endsWith('\nkey=' + mark), longer.output.slice(-60));
+  // Exactly at the limit nothing is cut.
+  const whole = 'x'.repeat(32768 - tail.length) + tail;
+  assert.deepEqual(concealOutput(whole, [long], false), {output: whole, truncated: false});
+});
+
+test('a value escaped as a JSON string is concealed', () => {
+  for (const secret of ['synthetic "quoted" \\ value', '-----BEGIN SYNTHETIC-----\nQUJDREVGR0hJ\nMDEyMzQ1Njc4\n-----END SYNTHETIC-----\n']) {
+    assert.equal(hide(JSON.stringify({key: secret, ok: 'a "b"\n'}), [secret]), `{"key":"${mark}","ok":"a \\"b\\"\\n"}`);
+    const text = JSON.stringify({key: secret});
+    assert.equal(hide('start\n' + text.slice(0, 30), [secret], true), '{"key":"' + mark);
+  }
+});
+
 test('large output with every form is processed quickly and cut to the returned size', () => {
   const line = `${encodeURIComponent('ключ=1')} ${base64('ordinary text')} 0123456789abcdef a+b\n`;
   const text = line.repeat(Math.ceil(1048576 / line.length)) + base64('u:' + value) + ' ' + encodeURIComponent(value) + '\n';
