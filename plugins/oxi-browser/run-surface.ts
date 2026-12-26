@@ -51,12 +51,12 @@ function integers(args:Args,name:string,tool:string):number[] {
 }
 const clamp=(value:number,low:number,high:number)=>Math.min(high,Math.max(low,Math.round(value)));
 
-/** Same schemes as before: these never lead to a website. */
+/** These never lead to a website, and scripts belong in evaluate_in_page. */
 function address(url:string,tool:string):string {
   let protocol='';
   // The parser drops the whitespace and control characters that browsers ignore as well.
   try{protocol=new URL(url).protocol;}catch{/* The browser reports an incomplete address itself. */}
-  return ['javascript:','file:','data:'].includes(protocol) ? refuse(`${tool} refuses ${protocol} URLs; only http(s) is allowed`) : url;
+  return ['javascript:','vbscript:','file:','data:'].includes(protocol) ? refuse(`${tool} refuses ${protocol} URLs; only http(s) is allowed`) : url;
 }
 
 /** Page text between markers with a one-time number, so that a page cannot imitate the end. */
@@ -74,9 +74,12 @@ function viewText(view:View,page:unknown,title:string):string {
 }
 
 const maybeDone=' It may have been performed: check the page before you repeat it.';
+/** Lines of the tree down to a level; each level is indented by two spaces. */
+const shallow=(tree:string,levels:number)=>tree.split('\n').filter(line=>/^ */.exec(line)![0].length<levels*2).join('\n');
 /** Entered values never come back in an error, not even in part. */
 export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'sensitive'>,uncertain:boolean):string {
-  let message=fault.message.replace(/\s+/g,' ').trim().slice(0,600);
+  // The call log and the stack behind the first lines describe the script, not the problem.
+  let message=fault.message.split(/\n(?:Call log:|\s+at )/)[0]!.replace(/\s+/g,' ').trim().slice(0,600).replace(/\.$/,'');
   if(plan.sensitive || plan.entered.some(value=>repeats(fault.message,value)))message='details withheld because they may repeat an entered value';
   return `${tool} failed: ${fault.code}: ${message}.${uncertain ? maybeDone : ''}`;
 }
@@ -126,8 +129,12 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     }
     case 'snapshot': {
       const id=page(), mode=choice(args,'mode',tool,['full','interactive'],'interactive'), depth=number(args,'depth',tool);
-      const options:Args={...(mode==='full' ? {mode} : {}),...(depth===null ? {} : {depth:clamp(depth,1,100)})};
-      return make('snapshot',{page:id,options},false,value=>readView(tool,value.view as View,{page:id,mode,...(depth===null ? {} : {depth:options.depth})}));
+      const levels=depth===null ? null : clamp(depth,1,100);
+      return make('snapshot',{page:id,options:mode==='full' ? {mode} : {}},false,value=>{
+        const view=value.view as View;
+        // BrowserOS ignores a depth, so the deeper lines are left out here.
+        return readView(tool,view && levels!==null ? {...view,text:shallow(view.text ?? '',levels)} : view,{page:id,mode,...(levels===null ? {} : {depth:levels})});
+      });
     }
     case 'diff': {
       const id=page();
@@ -324,8 +331,9 @@ function actView(view:View,page:number,diff:unknown):string {
   if(!view || view.failed)return viewText(view,page,'changes');
   const text=view.text ?? '';
   if(diff==='summary') {
-    const count=(sign:string)=>text.split('\n').filter(line=>line.startsWith(sign)).length;
-    return `[Page ${page} changes] ${count('+')} added, ${count('-')} removed lines`;
+    // BrowserOS puts its own summary first. Without one, the page may be unread so far.
+    const first=text.split('\n')[0]!;
+    return `[Page ${page} changes] ${first.startsWith('# ') ? first.slice(2) : 'no earlier snapshot to compare with'}`;
   }
   const cap=typeof diff==='number' ? Math.max(0,Math.floor(diff)) : Infinity;
   return viewText(text.length>cap ? {...view,text:`${text.slice(0,cap)}\n... [truncated]`} : view,page,'changes');
@@ -432,7 +440,7 @@ export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   if(typeof body.refused==='string')return done(failure(refusals[body.refused] ?? 'The run was not in the assigned profile.'),body.refused);
   const shown=current.render(body,images);
   // An unconfirmed step is not an error for the script, but the agent has to know about it.
-  if(current.changes && meta.unknown?.length)shown.content.push({type:'text',text:`note: BrowserOS could not confirm one of the steps.${maybeDone}`});
+  if(current.changes && meta.unknown?.length && !shown.content.some(item=>item.type==='text' && item.text.includes(maybeDone.trim())))shown.content.push({type:'text',text:`note: BrowserOS could not confirm one of the steps.${maybeDone}`});
   const group=(body.group as Group|undefined)?.groupId;
   return done(shown,null,typeof body.task==='string' ? body.task : created,group ? [group] : []);
 }

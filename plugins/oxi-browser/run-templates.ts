@@ -67,7 +67,9 @@ tab.on('dialog', async dialog => {
 });
 const at = ref => tab.getByRef(ref);
 const wait = { timeout: 15000 };
-const before = new Set(mine().map(p => p.tabId));
+// The tab list of a run is fixed when it starts, so new tabs are known only from this event.
+const popups = [];
+tab.on('popup', popup => { popups.push(popup); });
 let done = 0;
 const append = async (field, value) => {
   let old;
@@ -109,7 +111,7 @@ try { await kinds[A.kind](); } catch (e) { return { ...out, failed: fault(e), do
 try {
   await settled(tab);
   out.closed = tab.isClosed();
-  out.opened = mine().map(p => p.tabId).filter(id => !before.has(id));
+  out.opened = popups.map(p => p.tabId).filter(id => id !== null);
   if (!out.closed) {
     out.origin = tab.url();
     if (A.diff) out.view = await look(tab, { delta: true });
@@ -183,7 +185,7 @@ return out;
 const origin = tab.url();
 if (A.format === 'console') return { origin, lines: await neo.consoleHistory({ page: tab }) };
 if (A.format === 'text' && !A.markdown.viewportOnly) {
-  const text = await tab.locator(A.selector ? 'css=' + A.selector : 'body').first().innerText({ timeout: 15000 });
+  const text = await tab.locator(A.selector ? 'css=' + A.selector : 'body').first().innerText({ timeout: 5000 });
   return { origin, text: text.slice(0, A.limit), length: text.length };
 }
 const read = await neo.readMarkdown({ page: tab, ...A.markdown });

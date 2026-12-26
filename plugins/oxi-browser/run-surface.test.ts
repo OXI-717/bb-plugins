@@ -4,8 +4,9 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeBrowser } from './fake-browser.ts';
+import live from './live-replies.fixture.json' with { type: 'json' };
 import { allowedTools } from './policy.ts';
-import { markdownLinks, untrusted } from './run-surface.ts';
+import { markdownLinks, outcome, plan, untrusted } from './run-surface.ts';
 import { script, templates, type TemplateName } from './run-templates.ts';
 import { BrowserTransport } from './transport.ts';
 
@@ -62,6 +63,8 @@ test('a session stored for the earlier tools moves to the new ones', async (t) =
 
 test('profile errors carry the words of BrowserOS, shortened', async (t) => {
   const {browser,call,files}=await setup(t);
+  browser.intercept={contains:'selectProfile',reply:live['select-unknown']};
+  await assert.rejects(call('tabs',{}),{message:'Project profile could not be selected (profile_selection_failed): BrowserOS: invalid_input: profile_not_found: bb-no-such-profile'});
   await assert.rejects(call('tabs',{},{profile:'Missing'}),
     {message:'Project profile could not be selected (profile_selection_failed): BrowserOS: profile_not_found: No profile is named "Missing"'});
   browser.intercept={contains:'selectProfile',reply:{isError:true,content:[{type:'text',text:'host / plan_feature_unavailable: '+'x'.repeat(900)}]}};
@@ -251,8 +254,8 @@ test('entered values stay out of errors and of the BrowserOS journal', async (t)
   const cut=await call(...act(page,'type',{text:partly}));
   assert.equal(all(cut),'act failed: broken: details withheld because they may repeat an entered value.');
   // An ordinary error keeps its message; a sensitive one never does.
-  assert.match(all(await call(...act(page,'click',{ref:'e99'}))),/^act click failed: ref_stale: No element for ref e99\.$/);
-  assert.match(all(await call(...act(page,'click',{ref:'e99',sensitive:true}))),/ref_stale: details withheld/);
+  assert.equal(all(await call(...act(page,'click',{ref:'e99'}))),'act click failed: element_detached: locator: e99 is not on the page any more; take a new snapshot.');
+  assert.match(all(await call(...act(page,'click',{ref:'e99',sensitive:true}))),/element_detached: details withheld/);
   assert.doesNotMatch(browser.runs.find(run=>run.args.kind==='click')!.code,/^\/\* credential/);
   const done=await call(...act(page,'fill',{ref:'e1',value:'quiet',sensitive:true}));
   assert.match(all(done),/^ok \(fill\)\nPage changes are not repeated/);
@@ -316,8 +319,8 @@ test('each action keeps its earlier arguments', async (t) => {
   for(const [kind,text] of [['click',/ref is required/],['click_at',/x and y are required/],['type',/text is required/],['fill',/fields\[\] or both ref and value/],['press',/key is required/],['select',/ref and value are required/],['drag',/ref and targetRef are required/],['drag_at',/startX, startY, endX, and endY are required/]] as const) {
     const answer=await call(...act(page,kind)); assert.equal(answer.isError,true); assert.match(all(answer),text);
   }
-  assert.match(all(await call(...act(page,'click',{ref:'e1'}))),/^ok \(click\)\n\[Page 1000 changes\]\n\[UNTRUSTED_PAGE_CONTENT .*\n# changed\n\+ line one/);
-  assert.match(all(await call(...act(page,'click',{ref:'e1',diff:'summary'}))),/1 added, 1 removed lines/);
+  assert.match(all(await call(...act(page,'click',{ref:'e1'}))),/^ok \(click\)\n\[Page 1000 changes\]\n\[UNTRUSTED_PAGE_CONTENT .*\n# changes since .*: 1 added, 1 removed\n@@\n\+- text: one/);
+  assert.match(all(await call(...act(page,'click',{ref:'e1',diff:'summary'}))),/^ok \(click\)\n\[Page 1000 changes\] changes since your last snapshot of this tab: 1 added, 1 removed$/);
   assert.match(all(await call(...act(page,'click',{ref:'e1',diff:4}))),/\n# ch\n\.\.\. \[truncated\]/);
 });
 
@@ -337,7 +340,7 @@ test('dialogs are answered during the action that opens them', async (t) => {
 test('popups opened by an action belong to the thread', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open();
-  browser.clickEffect=tab=>{browser.addTab('https://popup.example/',tab.taskId);};
+  browser.clickEffect=(_tab,_ref,view)=>{(view.openPopup as (address:string)=>void)('https://popup.example/');};
   const answer=await call(...act(page,'click',{ref:'e1'}));
   assert.match(all(answer),/It opened page 1001; the tab is yours/);
   assert.match(all(await call('snapshot',{page:1001})),/popup\.example/);
@@ -355,15 +358,16 @@ test('reading, navigation and pictures keep their earlier replies', async (t) =>
   assert.match(all(await call('navigate',{page,url:'https://nowhere.invalid/'})),/^navigate failed: navigation_failed: net::ERR_NAME_NOT_RESOLVED/);
   assert.equal((await call('navigate',{page,url:'https://example.com/a.zip'})).structuredContent.download,true);
   browser.runs.length=0;
-  for(const url of ['javascript:alert(1)','java\nscript:alert(1)',' file:///etc/hosts','DATA:text/html,x'])for(const [tool,args] of [['navigate',{page,url}],['tabs',{action:'new',url}]] as const)
+  for(const url of ['javascript:alert(1)','java\nscript:alert(1)',' file:///etc/hosts','VBScript:x','DATA:text/html,x'])for(const [tool,args] of [['navigate',{page,url}],['tabs',{action:'new',url}]] as const)
     assert.match(all(await call(tool,args)),/refuses .*only http\(s\) is allowed/);
   assert.equal(browser.runs.length,0);
   const dead=await call('tabs',{action:'new',url:'https://nowhere.invalid/'});
   assert.equal(dead.isError,undefined); assert.match(all(dead),/The tab stays open/);
 
   assert.deepEqual((await call('snapshot',{page,mode:'full',depth:500})).structuredContent,{page,mode:'full',depth:100});
-  assert.deepEqual(browser.runs.at(-1)!.args.options,{mode:'full',depth:100});
-  assert.match(all(await call('diff',{page})),/# changed/);
+  assert.deepEqual(browser.runs.at(-1)!.args.options,{mode:'full'});
+  assert.match(all(await call('snapshot',{page,depth:2})),/\n- heading "Page" \[ref=e1\]:\n  - button "Go" \[ref=e2\]:\n\[END/);
+  assert.match(all(await call('diff',{page})),/# changes since/);
   assert.match(all(await call('read',{page})),/# Title/);
   assert.match(all(await call('read',{page,format:'text',selector:'main'})),/Visible text/);
   assert.match(all(await call('read',{page,format:'console'})),/error: boom/);
@@ -395,6 +399,41 @@ test('tools without a replacement answer clearly, and run stays closed to agents
   assert.equal(allowedTools.has('run'),false);
   await assert.rejects(call('run',{code:'return 1'}),/not exposed/);
   assert.equal(browser.runs.length,1);
+});
+
+test('replies recorded from BrowserOS 0.0.116 are understood', () => {
+  const page=570847286, context={profile:'Example',profileId:'ID',taskName:'x',owned:{taskId:null,groups:[]},dialog:null};
+  const show=(step:keyof typeof live,tool:string,args:Record<string,unknown>)=>{
+    const result=outcome(tool,plan(tool,args,context),live[step]);
+    return {...result,text:all(result.reply as Answer),data:result.reply.structuredContent as any,failed:result.reply.isError===true};
+  };
+  assert.equal(show('unbound-refused','tabs',{}).refused,'profile');
+  const opened=show('tabs-new','tabs',{action:'new',url:'https://example.com'});
+  assert.equal(opened.taskId,'bb-probe-1665'); assert.deepEqual(opened.data,{page,status:200});
+  assert.match(opened.text,/^opened page 570847286\n\[Page 570847286 snapshot\]\n[^]*link "Learn more" \[ref=e13\]/);
+  // Notes for people who write scripts do not reach the agent.
+  for(const step of ['tabs-new','shot-annotated'] as const)assert.doesNotMatch(show(step,step==='tabs-new' ? 'tabs' : 'screenshot',step==='tabs-new' ? {action:'new'} : {page,annotate:true}).text,/Tip:|readOutput/);
+  assert.match(show('shot-annotated','screenshot',{page,annotate:true}).text,/1: link "Learn more" at 1160,896/);
+  assert.equal(show('eval-title','evaluate_in_page',{page,code:'x'}).data.value,'Example Domain');
+  assert.equal(show('eval-throw','evaluate_in_page',{page,code:'x'}).text,'evaluate_in_page failed: page_error: page.evaluate: Error: page says no.');
+  assert.equal(show('eval-timeout','evaluate_in_page',{page,code:'x',timeout:1000}).text,'evaluate_in_page did not finish within 1000ms. It may have been performed: check the page before you repeat it.');
+  assert.equal(show('act-press','act',{page,kind:'press',key:'Enter',diff:'summary'}).text,'ok (press)\n[Page 570847286 changes] changes since your last snapshot of this tab: 1 added, 1 removed');
+  // BrowserOS masks what is typed into a password field.
+  const password=show('act-fill-password','act',{page,kind:'fill',ref:'e18',value:'probe-value-1'});
+  assert.match(password.text,/^ok \(fill\)/); assert.ok(!password.text.includes('probe-value-1'));
+  assert.equal(show('act-fill-partial','act',{page,kind:'fill',fields:[{ref:'e16',value:'Bob'},{ref:'e99999',value:'never-shown'}]}).text,
+    'act fill failed: element_detached: locator.fill: e99999 is not on the page any more; take a new snapshot. The first 1 field(s) are already filled.');
+  assert.match(show('act-select-bad','act',{page,kind:'select',ref:'e22',value:'Purple'}).text,/^act select failed: not_actionable: locator\.selectOption: Timeout 15000ms exceeded\. It may have been performed: [^:]*$/);
+  assert.match(show('act-alert','act',{page,kind:'click',ref:'e28'}).text,/A alert dialog opened and was accepted\./);
+  assert.match(show('upload-missing','upload',{page,ref:'e26',files:['/x']}).text,/^upload failed: invalid_input: .*outside files\.readDirs/);
+  assert.match(show('read-bad-selector','read',{page,selector:'h1['}).text,/^read failed: host_error: The browser could not confirm/);
+  assert.match(show('nav-404','navigate',{page,url:'https://example.com/none'}).text,/\(HTTP 404\)/);
+  assert.deepEqual(show('nav-forward-none','navigate',{page,action:'forward'}).data,{page,navigated:false});
+  const dead=show('nav-dead','navigate',{page,url:'https://probe.invalid/'});
+  assert.equal(dead.failed,true); assert.match(dead.text,/^navigate failed: navigation_failed: page\.goto: net::ERR_CONNECTION_CLOSED at https:\/\/probe\.invalid\/\.\n/);
+  assert.deepEqual(show('group-create','tab_groups',{action:'create',pages:[page]}).data.group.pageIds,[page,570847288]);
+  assert.equal(show('window-create','windows',{action:'create'}).text,'created window 570847292');
+  assert.equal(show('pursue','pursue',{page,goal:'x'}).data.outcome,'handed_back');
 });
 
 test('untrusted text cannot close its frame and links keep nested brackets', () => {

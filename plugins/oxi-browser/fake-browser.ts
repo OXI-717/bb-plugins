@@ -47,7 +47,7 @@ export class FakeBrowser {
 
   private page(tab:FakeTab):Record<string,unknown> {
     const touch=(what:string)=>{if(tab.closed)throw new NeoError('page_closed','Target page has been closed');this.touched.push(`${what} @${tab.tabId}`);};
-    const dialogs:((dialog:unknown)=>void)[]=[];
+    const dialogs:((dialog:unknown)=>void)[]=[], popups:((page:unknown)=>void)[]=[];
     const go=(address:string)=>{tab.address=address;tab.name='Title of '+address;return address.includes('missing') ? {status:()=>404} : {status:()=>200};};
     const locator=(selector:string)=>({
       first:()=>locator(selector),
@@ -55,7 +55,7 @@ export class FakeBrowser {
       innerText:async()=>{touch('innerText '+selector);return 'Visible text of '+tab.address;},
     });
     const element=(ref:string)=>{
-      const known=()=>{if(!/^e[1-9]$/.test(ref))throw new NeoError('ref_stale',`No element for ref ${ref}`);};
+      const known=()=>{if(!/^e[1-9]$/.test(ref))throw new NeoError('element_detached',`locator: ${ref} is not on the page any more; take a new snapshot\nCall log:\n  - waiting for locator('aria-ref=${ref}')\n`);};
       const act=(name:string)=>async()=>{known();touch(`${name} ${ref}`);};
       return {ref,click:async(options:Record<string,unknown>)=>{known();touch(`click ${ref} ${options.button ?? 'left'} ${options.clickCount ?? 1}`);await this.clickEffect?.(tab,ref,page);},
         fill:async(value:string)=>{known();touch(`fill ${ref}`);if(value.includes('reject'))throw new NeoError('fill_failed',`Cannot fill "${value}"`,'unknown');tab.values[ref]=value;},
@@ -70,11 +70,12 @@ export class FakeBrowser {
     const page:Record<string,unknown>={
       tabId:tab.tabId,taskId:tab.taskId,url:()=>tab.address,isClosed:()=>tab.closed,
       title:async()=>{touch('title');return tab.name;},
-      on:(_event:string,listener:(dialog:unknown)=>void)=>{dialogs.push(listener);},
+      on:(event:string,listener:(value:unknown)=>void)=>{(event==='popup' ? popups : dialogs).push(listener);},
+      openPopup:(address:string)=>{const popup=this.page(this.addTab(address,tab.taskId,tab.profile));for(const listener of popups)listener(popup);},
       openDialog:async(type:string,message:string)=>{let result='';for(const listener of dialogs)await listener({type:()=>type,message:()=>message,accept:async(text?:string)=>{result='accepted '+(text ?? '');},dismiss:async()=>{result='dismissed';}});return result;},
       goto:async(address:string)=>{touch('goto '+address);if(address.includes('.invalid'))throw new NeoError('navigation_failed','net::ERR_NAME_NOT_RESOLVED');if(address.endsWith('.zip'))throw new Error('page.goto: Download is starting');tab.history=[...tab.history.slice(0,tab.at+1),address];tab.at=tab.history.length-1;return go(address);},
       goBack:move(-1),goForward:move(1),reload:move(0),
-      ariaSnapshot:async(options:Record<string,unknown>={})=>{touch('snapshot '+JSON.stringify(options));return options.delta ? '# changed\n+ line one\n- line two' : `- heading "Page" [ref=e1]\n- button "Go" [ref=e2]\n# ${tab.address}`;},
+      ariaSnapshot:async(options:Record<string,unknown>={})=>{touch('snapshot '+JSON.stringify(options));return options.delta ? '# changes since your last snapshot of this tab: 1 added, 1 removed\n@@\n+- text: one\n-- text: two' : `- heading "Page" [ref=e1]:\n  - button "Go" [ref=e2]:\n    - text: ${tab.address}`;},
       getByRef:element,locator,
       mouse:{click:async(x:number,y:number)=>touch(`mouse click ${x},${y}`),move:async(x:number,y:number)=>touch(`mouse move ${x},${y}`),down:async()=>touch('mouse down'),up:async()=>touch('mouse up'),wheel:async(x:number,y:number)=>touch(`wheel ${x},${y}`)},
       keyboard:{type:async(text:string)=>{touch('type');if(text.includes('reject'))throw new NeoError('type_failed',`Cannot type "${text}"`,'unknown');},press:async(key:string)=>touch('press '+key)},
@@ -90,9 +91,11 @@ export class FakeBrowser {
   private neo(session:string,current:{task:string|null},made:{id:string;kind:string}[]):Record<string,unknown> {
     const profile=this.sessions.get(session) ?? null;
     const pageOf=(id:number)=>this.page(this.tabs.find(tab=>tab.tabId===id)!);
+    // As in BrowserOS, a run sees the tabs it opened itself and those that existed before it.
+    const known=new Set(this.tabs.map(tab=>tab.tabId));
     const task=(id:string)=>({id,
-      pages:()=>this.tabs.filter(tab=>tab.taskId===id && !tab.closed).map(tab=>this.page(tab)),
-      newPage:async()=>pageOf(this.addTab('about:blank',id,profile ?? 'Default').tabId)});
+      pages:()=>this.tabs.filter(tab=>tab.taskId===id && !tab.closed && known.has(tab.tabId)).map(tab=>this.page(tab)),
+      newPage:async()=>{const tab=this.addTab('about:blank',id,profile ?? 'Default');known.add(tab.tabId);return pageOf(tab.tabId);}});
     const group=(id:string)=>this.groups.get(id) ?? (()=>{throw new NeoError('group_not_found','No such tab group');})();
     return {
       getProfile:async()=>profile===null ? {bound:false,default:{directory:'Default'}}
