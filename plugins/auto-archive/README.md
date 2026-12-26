@@ -289,7 +289,8 @@ its own is reported as not checked.
 Only `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` are asked,
 over HTTPS on the standard port and without following redirects. A checkout names
 its remote itself, and another address could lead a background check to an
-internal service. For your own server, or a repository that was renamed, fetch
+internal service. A login or token inside the address is not used; your credential
+helper answers instead, if it can. For your own server, or a repository that was renamed, fetch
 the branch explicitly (see below). On macOS a remote on the network is never asked: any
 request can start a credential helper that opens a keychain prompt or deletes a
 refused password. There, fetched branches and local remotes have to be enough. Code hosts keep the commits of a

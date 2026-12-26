@@ -96,6 +96,9 @@ async function listRemote(git: Git, open: Opener, checkout: string, remote: stri
   if (open.platform === "darwin" || !URL.canParse(url)) throw new RemoteUnknown();
   const address = new URL(url);
   if (!open.origins.includes(address.origin)) throw new RemoteUnknown();
+  // Every user of the machine can read the arguments of a process.
+  address.username = "";
+  address.password = "";
   // By address and without a repository, so nothing that the checkout configures
   // is used: its credential helper would be a program run by a background check.
   // The settings of the user, including their helper, stay in effect.

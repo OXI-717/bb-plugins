@@ -249,6 +249,28 @@ describe("unsent commits", () => {
       }
     });
 
+    it("keeps a login in the address out of every command line and request", async () => {
+      const { origin, requests } = await listen(false);
+      const sentLogins: unknown[] = [];
+      server!.on("request", (request) => sentLogins.push(request.headers.authorization));
+      const { tree } = setup();
+      git(tree, "remote", "set-url", "origin", `${origin.replace("//", "//example-user:example-password@")}/example.git`);
+      commit(tree, "one");
+      // Git writes down its own arguments and those of the programs it starts.
+      const trace = path.join(root, `trace${serial++}`);
+      vi.stubEnv("GIT_TRACE", trace);
+      try {
+        expect(await ask(tree, 20_000, "linux", [origin])).toEqual({ processes: 0, commits: null, reason: "remote" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      const commands = readFileSync(trace, "utf8");
+      expect(commands).toContain(`${origin}/example.git`);
+      expect(commands).not.toMatch(/example-user|example-password/);
+      expect(requests()).toBeGreaterThan(0);
+      expect(new Set(sentLogins)).toEqual(new Set([undefined]));
+    });
+
     it("does not follow a redirect", async () => {
       const inner = await listen(false);
       const outer = createServer((_request, response) => response.writeHead(302, { Location: `${inner.url}/info/refs?service=git-upload-pack` }).end());
