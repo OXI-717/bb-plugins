@@ -30,6 +30,8 @@
     "management-ui.test.tsx",
     "native-owner-ui.test.tsx",
     "account-journal.tsx",
-    "account-journal.test.tsx"
+    "account-journal.test.tsx",
+    "language-switch.tsx",
+    "language.test.tsx"
   ]
 }
