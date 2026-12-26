@@ -35,7 +35,7 @@ KNOWN_PLUGINS = set(PLUGINS) | {'oxi-op', 'auto-archive', 'oxi-thread-list', 'ox
 SMOKE_PLUGINS = sorted(p.parent.parent.name for p in
                        (Path(__file__).resolve().parents[1] / 'plugins').glob('*/preview/smoke.json'))
 UI_SMOKE_WORKFLOWS = {'.github/workflows/ci-extended.yml'}
-GUARD_UI = {'copy.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
+GUARD_UI = {'copy.ts', 'change-copy.ts', 'protection-changes.ts', 'event-copy.ts', 'status-requests.ts', 'thread-title-reader.ts',
             'ui-fixture.ts', 'contract.ts', 'automation-contract.ts', 'event-journal.ts',
             'remote-evidence.ts', 'passive-state.ts', 'vpn-evidence.ts', 'ui-language.ts'}
 POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'narrow-header.ts', 'ui-language.ts', 'copy.ts', 'use-copy.ts', 'server-text.ts',
