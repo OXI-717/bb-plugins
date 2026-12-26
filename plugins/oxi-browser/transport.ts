@@ -1,9 +1,9 @@
 import manifest from './package.json' with { type: 'json' };
-import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { BrowserRejection, cleanArguments, cleanToolReply, parseReply } from './policy.ts';
-import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, plan, runReply, withheld, type Dialog, type Owned, type Reply } from './run-surface.ts';
+import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, outputPart, plan, runReply, withheld, type Context, type Dialog, type Owned, type Printed, type Reply } from './run-surface.ts';
 import { script } from './run-templates.ts';
 
 // `tools`: the server offers the separate tools; `run`: it offers only the script tool.
@@ -15,6 +15,8 @@ const sessionRenewed='Browser session expired and was renewed. Tabs opened earli
 // Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
 const listsTabs=(tool:string,args:Record<string,unknown>)=>tool==='tabs' && (args.action ?? 'list')==='list' && args.groupId==null;
 const tabsKept='Browser session expired and was renewed. Your tabs that are still open are listed as mine.';
+/** How long printed pages stay on the browser host. */
+const pdfDays=7;
 const maybeDone='It may have been performed: check the page before you repeat it.';
 /** The server's own words, shortened to one line. */
 const quote=(text:unknown,limit=300)=>{const line=String(text ?? '').replace(/\s+/g,' ').trim();return line.length>limit ? line.slice(0,limit)+'…' : line;};
@@ -121,7 +123,8 @@ export class BrowserTransport {
       const dialog=input.tool==='act' ? this.dialogs.get(key) ?? null : null;
       if(dialog && dialog.page===args.page)this.dialogs.delete(key);
       for(let again=false;;again=true) {
-        const current=plan(input.tool,args,{profile:state.profile,profileId:state.profileId!,taskName:'bb-'+key.slice(0,6),owned:kept,dialog});
+        const context:Context={profile:state.profile,profileId:state.profileId!,taskName:'bb-'+key.slice(0,6),owned:kept,dialog};
+        const current=plan(input.tool,args,context);
         let result:unknown;
         try{({result}=await this.request('tools/call',{name:'run',arguments:{code:current.code,timeout:current.timeout}},state,signal));}
         catch(e) {
@@ -134,6 +137,7 @@ export class BrowserTransport {
           kept.taskId=done.taskId;
           await mkdir(dir,{recursive:true,mode:0o700}); await writePrivate(file,kept);
         }
+        if(input.tool==='pdf' && !done.reply.isError)return await this.savePdf(done.reply.structuredContent as Printed,context,join(dataDir,'pdf'),state,signal);
         if(done.refused!=='profile')return done.reply;
         if(again)throw profileError('profile_selection_failed','the run was not in the assigned profile','');
         // The script stopped before touching any page, so choosing the profile again is safe.
@@ -143,6 +147,33 @@ export class BrowserTransport {
       if(e instanceof ArgumentError)return {isError:true,content:[{type:'text',text:e.message}]};
       throw e;
     }
+  }
+
+  /** Copies a printed page from BrowserOS into a private file on this host, part by part. */
+  private async savePdf(printed:Printed,context:Context,dir:string,state:State,signal:AbortSignal):Promise<Reply> {
+    const parts:Buffer[]=[]; let size=0;
+    const failed:Reply={isError:true,content:[{type:'text',text:'pdf: the page was printed, but the file could not be copied from BrowserOS. The page did not change; try again.'}]};
+    for(let offset:number|null=0;offset!==null;) {
+      const {result}=await this.request('tools/call',{name:'run',arguments:{code:outputPart(context,printed,offset),timeout:30_000}},state,signal);
+      const {value,error}=runReply(result), chunk=value as {data?:unknown;next?:number|null}|undefined;
+      if(error || !Array.isArray(chunk?.data))return failed;
+      for(const text of chunk.data){const part=Buffer.from(String(text),'base64');parts.push(part);size+=part.length;}
+      const next:number|null=chunk.next ?? null;
+      // Each part has to move on inside the printed size, so the loop always ends.
+      if(size>printed.bytes || next!==null && (next!==size || next<=offset))return failed;
+      offset=next;
+    }
+    const file=Buffer.concat(parts);
+    if(size!==printed.bytes || file.subarray(0,5).toString('latin1')!=='%PDF-')return failed;
+    await mkdir(dir,{recursive:true,mode:0o700});
+    const path=join(dir,`page-${printed.page}-${randomUUID()}.pdf`);
+    await writeFile(path,file,{mode:0o600,flag:'wx'});
+    // Another thread may clean the same folder now. A file that cannot be removed waits for the next time.
+    for(const name of await readdir(dir).catch(()=>[] as string[])) {
+      const old=join(dir,name);
+      if(/^page-\d+-[0-9a-f-]{36}\.pdf$/.test(name))try{if(Date.now()-(await stat(old)).mtimeMs>pdfDays*86_400_000)await unlink(old);}catch{/* See above. */}
+    }
+    return {content:[{type:'text',text:`Saved page ${printed.page} as PDF (${size} bytes) on the browser host, to: ${path}\nThe file is removed after ${pdfDays} days.`}],structuredContent:{page:printed.page,path,bytes:size}};
   }
 
   private async requireOwnedPage(page:unknown, profileId:string, state:State, signal:AbortSignal): Promise<void> {

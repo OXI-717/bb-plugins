@@ -25,6 +25,9 @@ export class FakeBrowser {
   /** Session → name of the selected profile. A session without one works in Default. */
   readonly sessions=new Map<string,string|null>();
   tools=['run']; version='0.0.116';
+  pdf=Buffer.from('%PDF-1.4 small');
+  readonly outputs=new Map<string,{session:string;data:Buffer}>();
+  history:Record<string,object[]>={};
   /** Confirms a selection without applying it. */
   ignoreSelection=false;
   /** Replaces the answer to the next `run` whose script contains the text. */
@@ -80,6 +83,7 @@ export class FakeBrowser {
       mouse:{click:async(x:number,y:number)=>touch(`mouse click ${x},${y}`),move:async(x:number,y:number)=>touch(`mouse move ${x},${y}`),down:async()=>touch('mouse down'),up:async()=>touch('mouse up'),wheel:async(x:number,y:number)=>touch(`wheel ${x},${y}`)},
       keyboard:{type:async(text:string)=>{touch('type');if(text.includes('reject'))throw new NeoError('type_failed',`Cannot type "${text}"`,'unknown');},press:async(key:string)=>touch('press '+key)},
       waitForLoadState:async()=>{},screenshot:async()=>{touch('screenshot');return png;},
+      pdf:async(options:object)=>{touch('pdf '+JSON.stringify(options));return this.pdf;},
       waitForEvent:async()=>({path:async()=>'/downloads/file.txt',suggestedFilename:()=>'file.txt'}),
       // The page has its own world: only what a page has, and no `neo`.
       evaluate:async(source:string)=>{touch('evaluate');return await runInNewContext(source,{document:{title:tab.name},setTimeout});},
@@ -117,6 +121,12 @@ export class FakeBrowser {
       closeWindow:async(id:number)=>{this.touched.push('closeWindow '+id);for(const tabId of this.windows.get(id)!)this.close(this.tabs.find(tab=>tab.tabId===tabId)!);this.windows.delete(id);},
       activeTab:async()=>({tab:this.tabs[0] ? {tabId:this.tabs[0].tabId,url:this.tabs[0].address,title:this.tabs[0].name} : null}),
       readMarkdown:async(options:{limit:number})=>{const text='# Title\n[More](https://example.com/a_(b)) ![pic](x.png) [More](https://example.com/a_(b))';return {markdown:text.slice(0,options.limit),truncated:text.length>options.limit};},
+      recentHistory:async({maxResults}:{maxResults:number})=>{this.touched.push('recentHistory');return {entries:(this.history[profile ?? 'Default'] ?? []).slice(0,maxResults)};},
+      readOutput:async({outputId,part,offset,limit}:{outputId:string;part:string;offset:number;limit:number})=>{
+        const saved=this.outputs.get(outputId); if(!saved || saved.session!==session || part!=='bytes.pdf')throw new Error('Unknown output part');
+        const data=saved.data.subarray(offset,offset+Math.min(limit,65_536)), end=offset+data.length;
+        return {data:data.toString('base64'),bytes:data.length,nextOffset:end<saved.data.length ? end : null};
+      },
       consoleHistory:async()=>['error: boom'],
       annotatedScreenshot:async()=>({image:png,labels:[{n:1,role:'button',name:'Go',x:10,y:20,width:30,height:40}]}),
       pursue:async({page:_page,...request}:Record<string,unknown>)=>{this.touched.push('pursue');return {outcome:'completed',status:'done',said:String(request.goal)};},
@@ -134,8 +144,12 @@ export class FakeBrowser {
       const images:{type:string;data:string;mimeType:string}[]=[];
       const shown=JSON.stringify(value,(_key,item)=>{
         if(item?.type!=='Buffer')return item;
+        const data=Buffer.from(item.data);
+        // Pictures are shown; any other file is kept for the session and named in the value.
+        if(data.subarray(0,5).toString()==='%PDF-'){const outputId='o'+(++this.made);this.outputs.set(outputId,{session,data});return {outputId,part:'bytes.pdf',bytes:data.length,mimeType:'application/pdf'};}
         images.push({type:'image',data:Buffer.from(item.data).toString('base64'),mimeType:'image/png'}); return `[image at content[${images.length}] (image/png)]`;
       }) ?? 'null';
+      if(Buffer.byteLength(shown)>256*1024)throw new NeoError('result_too_large','The result is too large');
       return {content:[{type:'text',text:shown},...images,{type:'text',text:'Tip: a vendor hint'}],isError:false,_meta:meta({})};
     } catch(e) {
       const error=e as NeoError, shape={owner:'script',code:error.code ?? 'script_error',message:error.message,delivery:error.delivery ?? null};

@@ -201,6 +201,36 @@ return { origin: tab.url(), lines: text.split('\\n').filter(line => regex.test(l
 if (A.annotate) return await neo.annotatedScreenshot({ page: tab });
 return { image: await tab.screenshot(A.options) };
 `,
+  pdf: guard + own + tab + `
+const file = await tab.pdf(A.options);
+if (file.length > A.limit) return { tooLarge: file.length };
+return { bytes: file.length, file };
+`,
+  // BrowserOS keeps returned files for the session that made them. Two parts fit into one reply.
+  output: guard + own + `
+const data = [];
+let next = A.offset;
+while (data.length < 2 && next !== null) {
+  const part = await neo.readOutput({ outputId: A.outputId, part: A.part, offset: next, limit: 65536, encoding: 'base64' });
+  data.push(part.data);
+  next = part.nextOffset ?? null;
+}
+return { data, next };
+`,
+  // BrowserOS reads the history of the profile that the guard has just confirmed.
+  history: guard + `
+const found = (await neo.recentHistory({ maxResults: A.limit })).entries ?? [];
+const entries = [];
+let size = 0;
+for (const e of found.slice(0, A.limit)) {
+  const entry = { id: String(e.id ?? ''), url: String(e.url ?? '').slice(0, 2000), title: String(e.title ?? '').slice(0, 300),
+    lastVisitTime: Number(e.lastVisitTime), visitCount: Number(e.visitCount), typedCount: Number(e.typedCount) };
+  size += JSON.stringify(entry).length;
+  if (size > 80000) return { entries, truncated: true };
+  entries.push(entry);
+}
+return { entries, truncated: false };
+`,
   wait: guard + own + tab + `
 if (A.for === 'time') { await pause(A.ms); return { matched: true }; }
 const deadline = Date.now() + A.ms;

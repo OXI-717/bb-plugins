@@ -28,6 +28,10 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
 - **Websites only:** With `run`, new tabs, navigation and `pursue` destinations
   accept `http:`, `https:` and `about:blank`. Browser pages, extensions,
   `view-source:`, local files and script addresses are refused before a call.
+- **History and PDF:** `history` returns visits of the assigned profile, including
+  those of the user, as untrusted page text. `pdf` prints only tabs of the thread.
+  Its files are readable only by the account that runs the plugin on the browser
+  host. The plugin deletes its own PDF files after seven days, when it saves the next one.
 - **Page code stays in the page:** The code of `evaluate_in_page` is passed to
   the page as text. It cannot reach the surrounding script or its browser access.
 - **Per-thread session isolation:** Each thread owns an independent MCP session
