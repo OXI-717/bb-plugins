@@ -21,6 +21,25 @@ wait or check for idle providers itself. Repeating an owner does not extend the
 window. A foreign owner cannot acquire or release a live pause. Release rechecks
 native queued messages. Output contains operation metadata, never message content.
 
+`status` shows when the pause was set, when it ends and who set it:
+
+```json
+{"lease":{"createdAt":1767258000000,"expiresAt":1767259800000,"setBy":{"kind":"thread","threadId":"thr_example","projectId":"proj_example"}},"scope":"all-hosts-all-projects","schemaVersion":1}
+```
+
+- `setBy.kind` is `thread` for a command from a BB thread and `cli` for any other. A
+  plugin or a script that runs the command counts as `cli`. The client reports this
+  itself and BB does not verify it, so use it to find whom to ask, not as proof. `null` means that an
+  earlier version set the pause.
+- The owner UUID is not in `status`. Only `acquire` and `acquire-drain` return it, to the
+  caller who gave it. Keep it: it releases the pause.
+- `status --owner <operation-uuid> --json` adds `owned`, which tells whether that
+  operation holds the pause.
+
+The installer that Account Pooler carried up to 0.4.157 looks for its UUID in `status`.
+With this version it stops before the update and leaves its pause to end by itself.
+Update Pooler with `bb plugin update account-pool-balanced` instead.
+
 The finite lease persists in plugin KV and is validated on startup. Queued messages
 carry its deadline as sendAt; the core clock re-attempts after expiry without a new
 watchdog/daemon/cron. Plugin unload may clear orphan waits: do not unload this plugin

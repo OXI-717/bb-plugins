@@ -92,3 +92,65 @@ describe('BB dispatch queue integration',()=>{
     }finally{await harness.lifecycle.dispose();}
   });
 });
+describe('who set the pause',()=>{
+  const start=async()=>{
+    const {bb,harness}=createFakePluginHost({pluginId:'pool-maintenance'});await plugin(bb);
+    const call=async(args:string[],context={})=>{const result=await harness.behavior.runCli([...args,'--json'],context);return {...result,value:result.exitCode===0?JSON.parse(result.stdout):null};};
+    return {bb,harness,call};
+  };
+  it.each([
+    ['a thread',{threadId:'thr_synthetic',projectId:'proj_synthetic',cwd:'/synthetic'},{kind:'thread',threadId:'thr_synthetic',projectId:'proj_synthetic'}],
+    ['a command outside a thread',{},{kind:'cli'}],
+    ['a client with an unusable thread name',{threadId:'x\n"y'},{kind:'cli'}],
+  ])('shows %s and hides the owner UUID, also after a reload',async(_name,context,setBy)=>{
+    vi.spyOn(Date,'now').mockReturnValue(1000);
+    const {harness,call}=await start();let current=harness;
+    try{
+      const acquired=await call(['acquire','--owner',A],context);
+      expect(acquired.value).toEqual({lease:{owner:A,createdAt:1000,expiresAt:1801000,setBy},scope:'all-hosts-all-projects',schemaVersion:1});
+      const expected={lease:{createdAt:1000,expiresAt:1801000,setBy},scope:'all-hosts-all-projects',schemaVersion:1};
+      expect((await call(['status'])).value).toEqual(expected);
+      current=(await harness.lifecycle.reload(plugin)).harness;
+      const status=await current.behavior.runCli(['status','--json']);
+      expect(JSON.parse(status.stdout)).toEqual(expected);
+      expect(status.stdout).not.toContain(A);
+      // A refusal does not name the UUID either.
+      expect(JSON.stringify(await current.behavior.runCli(['acquire','--owner',B,'--json']))).not.toContain(A);
+      expect(JSON.stringify(await current.behavior.runCli(['release','--owner',B,'--json']))).not.toContain(A);
+    }finally{await current.lifecycle.dispose();}
+  });
+  it('keeps the first setter and the end when the owner repeats the acquisition from elsewhere',async()=>{
+    let now=1000;vi.spyOn(Date,'now').mockImplementation(()=>now);
+    const {harness,call}=await start();
+    try{
+      await call(['acquire-drain','--owner',A],{threadId:'thr_first'});now=2000;
+      expect((await call(['acquire','--owner',A],{threadId:'thr_second'})).value.lease).toEqual({owner:A,createdAt:1000,expiresAt:3601000,setBy:{kind:'thread',threadId:'thr_first'}});
+    }finally{await harness.lifecycle.dispose();}
+  });
+  it('tells the holder of a UUID whether it holds the pause',async()=>{
+    const {harness,call}=await start();
+    try{
+      expect((await call(['status','--owner',A])).value).toMatchObject({lease:null,owned:false});
+      await call(['acquire','--owner',A]);
+      expect((await call(['status','--owner',A])).value.owned).toBe(true);
+      const other=await call(['status','--owner',B]);
+      expect(other.value.owned).toBe(false);expect(other.stdout).not.toContain(A);
+      expect((await call(['status','--owner','guess'])).exitCode).not.toBe(0);
+      expect((await call(['release','--owner',A])).value).toEqual({lease:null,scope:'all-hosts-all-projects',schemaVersion:1});
+    }finally{await harness.lifecycle.dispose();}
+  });
+  it('takes over the pause of an earlier version and stores one that it can read',async()=>{
+    vi.spyOn(Date,'now').mockReturnValue(2000);
+    const {bb,harness}=createFakePluginHost({pluginId:'pool-maintenance'});
+    try{
+      await bb.storage.kv.set('pause',{owner:A,createdAt:1000,expiresAt:1801000});
+      // The setter of some other pause does not count.
+      await bb.storage.kv.set('pause-set-by',{owner:B,createdAt:1000,setBy:{kind:'cli'}});
+      await plugin(bb);
+      expect(JSON.parse((await harness.behavior.runCli(['status','--json'])).stdout).lease).toEqual({createdAt:1000,expiresAt:1801000,setBy:null});
+      expect((await harness.behavior.runCli(['release','--owner',A,'--json'])).exitCode).toBe(0);
+      await harness.behavior.runCli(['acquire','--owner',B,'--json'],{threadId:'thr_synthetic'});
+      expect(await bb.storage.kv.get('pause')).toEqual({owner:B,createdAt:2000,expiresAt:1802000});
+    }finally{await harness.lifecycle.dispose();}
+  });
+});
