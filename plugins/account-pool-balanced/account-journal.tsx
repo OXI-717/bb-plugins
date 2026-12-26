@@ -18,6 +18,8 @@ const PROVIDERS: Record<PoolProvider, string> = {
 };
 
 export interface JournalNamedAccount { id: string; label?: string; email?: string | null; provider?: PoolProvider }
+/** The name the card of the account has: the address, or the name given by hand. */
+const accountName = (account: JournalNamedAccount) => account.email?.trim() || account.label?.trim() || account.id;
 export interface JournalNamedProject { id: string; name: string }
 export interface JournalNameLookup { accounts: ReadonlyMap<string, string>; projects: ReadonlyMap<string, string> }
 
@@ -52,7 +54,8 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
   const t = JOURNAL_TEXTS[lang], actions: Record<AdminJournalAction, string> = t.actions, reasons: Record<string, string> = t.reasons;
   const label = actions[entry.action] ?? entry.action;
   const target = entry.targetId ? (names.accounts.get(entry.targetId) ?? entry.after?.label ?? entry.before?.label ?? entry.targetId) : "";
-  const subject = target || (entry.provider ? PROVIDERS[entry.provider] : "");
+  const provider = entry.provider ? PROVIDERS[entry.provider] : "";
+  const subject = target || (label.includes(provider) ? "" : provider);
   const header = subject ? `${label} ${subject}` : label;
   if (entry.outcome === "refused") {
     const reason = (entry.reasonCode && reasons[entry.reasonCode]) || entry.reasonCode || t.reasons["action-failed"];
@@ -75,7 +78,7 @@ export function formatJournalSource(entry: AdminJournalEntry, lang: JournalLocal
 }
 
 export function formatJournalTime(at: number, lang: JournalLocale = "ru"): string {
-  try { return new Intl.DateTimeFormat(copy[lang].locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(at)); }
+  try { return new Intl.DateTimeFormat(copy[lang].locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(at)); }
   catch { return new Date(at).toISOString().slice(5, 16).replace("T", " "); }
 }
 
@@ -108,7 +111,7 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
   const effectiveAccount = accountId ?? (accountFilter || undefined);
 
   const names = useMemo<JournalNameLookup>(() => ({
-    accounts: new Map(accounts.map(a => [a.id, a.label || a.email || a.id])),
+    accounts: new Map(accounts.map(a => [a.id, accountName(a)])),
     projects: new Map([...loadedProjects, ...projects].map(p => [p.id, p.name])),
   }), [accounts, loadedProjects, projects]);
 
@@ -155,7 +158,7 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
             <select aria-label={t.accountFilterLabel} className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground" value={accountFilter}
               onChange={e => setAccountFilter(e.target.value)}>
               <option value="">{t.allAccounts}</option>
-              {accounts.filter(a => !effectiveProvider || a.provider === effectiveProvider).map(a => <option key={a.id} value={a.id}>{a.label || a.email || a.id}</option>)}
+              {accounts.filter(a => !effectiveProvider || a.provider === effectiveProvider).map(a => <option key={a.id} value={a.id}>{accountName(a)}</option>)}
             </select>
           )}
           <Button type="button" size="sm" variant="ghost" disabled={loading} onClick={() => void fetchPage(0, false)}>{t.refresh}</Button>

@@ -5,6 +5,7 @@ import {
   AccountJournal,
   describeJournalEntry,
   formatJournalSource,
+  formatJournalTime,
 } from "./account-journal";
 import { copy } from "./copy";
 import { saveUiLanguage } from "./ui-language";
@@ -41,6 +42,19 @@ const SAMPLE_ENTRIES: AdminJournalEntry[] = [
   },
 ];
 
+describe("one entry", () => {
+  const none = { accounts: new Map<string, string>(), projects: new Map<string, string>() };
+  it("names a provider once when the account is not known", () => {
+    const entry = { ...SAMPLE_ENTRIES[1]!, action: "native.set-egress" as const, provider: "agy" as const, targetId: null };
+    expect(describeJournalEntry(entry, none, "ru").match(/Antigravity/g)).toHaveLength(1);
+    expect(describeJournalEntry({ ...entry, action: "routing.set", provider: "codex" }, none, "en")).toContain("Codex");
+  });
+  it("writes the month as a word, as the rest of the page does", () => {
+    expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "en")).toMatch(/10 Feb/);
+    expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "ru")).toMatch(/10 февр/);
+  });
+});
+
 describe("AccountJournal component", () => {
   it("stays collapsed by default, loads on open, resolves account and project names, and paginates", async () => {
     const load = vi.fn(async (query: AdminJournalListInput): Promise<AdminJournalPage> => {
@@ -56,7 +70,7 @@ describe("AccountJournal component", () => {
         pageSize={1}
         accounts={[
           { id: "acc-1", label: "Work Claude", provider: "claude" },
-          { id: "acc-2", label: "Reserve Codex", provider: "codex" },
+          { id: "acc-2", label: "former label", email: "reserve@example.com", provider: "codex" },
         ]}
         projects={[{ id: "proj-1", name: "Core Backend" }]}
       />,
@@ -73,7 +87,7 @@ describe("AccountJournal component", () => {
 
     fireEvent.click(screen.getByRole("button", { name: copy.ru.journal.loadMore }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText("Роль Reserve Codex — Отказ: данные изменились")).toBeTruthy();
+    expect(await screen.findByText("Роль reserve@example.com — Отказ: данные изменились")).toBeTruthy();
     expect(screen.getByText(/Команда · thr_abc123/)).toBeTruthy();
   });
 

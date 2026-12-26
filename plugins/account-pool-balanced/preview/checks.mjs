@@ -83,7 +83,7 @@ async function englishChecks(page, expect, check) {
   await say('the page');
   for (const block of ['Advanced', 'Shared weekly rules', 'Machine tokens', 'Change journal'])
     await page.getByRole('button', {name: block, exact: true}).click();
-  await visible(page.getByText('No changes recorded yet.', {exact: true}));
+  await visible(page.getByText(/claude@example\.com: primary → reserve$/));
   await say('the closed blocks');
   for (const [id, email] of [['claude', 'claude'], ['codex', 'codex'], ['cursor', 'cursor'], ['devin', 'devin'], ['agy', 'native']]) {
     const section = page.locator(`#pool-provider-${id}`);
@@ -106,6 +106,13 @@ async function englishChecks(page, expect, check) {
   await visible(page.getByRole('region', {name: 'Обзор пула'}));
   check(await fits(page), 'the page scrolls sideways in Russian');
   await page.getByRole('button', {name: 'EN', exact: true}).click();
+  // The choice survives a reload, which also puts away the closed menu that a phone keeps below the screen.
+  await page.reload();
+  await visible(page.getByRole('region', {name: 'Pool overview'}));
+  const claude = page.locator('#pool-provider-claude');
+  await claude.getByRole('button', {name: 'Open claude@example.com', exact: true}).click();
+  await visible(claude.getByRole('region', {name: 'claude@example.com'}));
+  await say('the page after a reload');
   await page.evaluate(() => scrollTo(0, 0));
 }
 

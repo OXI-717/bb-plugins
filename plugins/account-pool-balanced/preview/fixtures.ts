@@ -161,6 +161,19 @@ const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeTh
     ...(oldLauncher ? {blocked: "launcher" as const} : {})},
 ]});
 
+/** A change with its former value, one with long names from the command line, and a refusal. */
+function journal(targetId: string | null) {
+  const change = {provider: "claude", targetId, outcome: "ok", reasonCode: null, origin: "bb-client", threadId: null, before: null, after: null};
+  const entries = targetId === null ? [] : [
+    {...change, id: "3", at: now - hour, action: "account.role", before: {role: "primary"}, after: {role: "reserve"}},
+    {...change, id: "2", at: now - 2 * hour, action: "account.projects", origin: "operator-cli", threadId: "thr_example0001",
+      before: {projects: {onlySelected: false, rules: []}},
+      after: {projects: {onlySelected: true, rules: [{projectId: `project-${"name-".repeat(10)}long`, role: "primary"}, {projectId: "example-second", role: "reserve"}]}}},
+    {...change, id: "1", at: now - 3 * hour, action: "native.set-egress", provider: "agy", targetId: null, outcome: "refused", reasonCode: "executor-busy"},
+  ];
+  return {entries, total: entries.length, offset: 0, limit: 30, hasMore: false};
+}
+
 export function fixture(name: string) {
   const accounts = name === "many-long" ? Array.from({length: 12}, (_, i) => httpAccount(i, true))
     : name === "status-fail" ? [httpAccount(0, false)]
@@ -210,6 +223,7 @@ export function fixture(name: string) {
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),
     }),
     "projects.list": rpc["projects.list"].output.parse([]),
+    "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
