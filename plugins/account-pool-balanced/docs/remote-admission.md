@@ -57,6 +57,11 @@ provider key and URL in the child environment. Only authenticated requests
 to listed paths reach the proxy. The bridge refuses redirects and exits
 with the child. Keep HTTP debug tracing disabled.
 
+Grok takes its address from `GROK_CLI_CHAT_PROXY_BASE_URL` or, in newer
+versions with an API key, from `GROK_XAI_API_BASE_URL`. Pooler and the bridge
+set both. A bridge installed before 0.4.179 sets only the first one, so Grok
+gets 401 through it: install the current `scripts/acp-pool.mjs`.
+
 Verify model discovery and one streamed turn per enabled provider. Check
 the selected account, Guard decision and stream completion in the pool
 journal. To roll back the launchers, restore the previous BB-only command

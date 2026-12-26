@@ -11,6 +11,8 @@
 
 **One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB. Requests over 16 MiB share 512 MiB of memory, 256 MiB for one client; one that does not fit gets `POOL_LARGE_REQUESTS_BUSY` and can be repeated shortly.
 
+**Grok with an API key goes through Pooler.** Newer versions of Grok take their address from `GROK_XAI_API_BASE_URL`; Pooler now sets it together with `GROK_CLI_CHAT_PROXY_BASE_URL`. On remote machines install the current `scripts/acp-pool.mjs`, see [remote hosts](docs/remote-admission.md#grok-and-opencode).
+
 `x-original-url`, `x-rewrite-url` and `x-http-method-override` no longer go to the provider.
 
 ## 0.4.178

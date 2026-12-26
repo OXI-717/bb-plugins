@@ -1270,6 +1270,12 @@ export function createAccountPoolPlugin(
           reason: "Grok CLI traffic routed through the Account Pooler hub",
         },
         {
+          // With XAI_API_KEY newer versions take this address and not the one above.
+          name: "GROK_XAI_API_BASE_URL",
+          value: { serverPath: `${hubBasePath(bb.pluginId)}/${GROK_MOUNT_PREFIX}v1` },
+          reason: "Grok CLI traffic with an API key routed through the Account Pooler hub",
+        },
+        {
           name: "XAI_API_KEY",
           value: token,
           reason: "Scoped Account Pooler token; xAI account credentials stay on the server",

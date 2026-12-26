@@ -185,6 +185,8 @@ async function resolveGrokEnv(
   });
   const token = entries.find((entry) => entry.name === "XAI_API_KEY");
   const proxy = entries.find((entry) => entry.name === "GROK_CLI_CHAT_PROXY_BASE_URL");
+  // Which of the two the client takes depends on its version and on the way it signs in.
+  expect(entries.find((entry) => entry.name === "GROK_XAI_API_BASE_URL")?.value).toEqual(proxy?.value);
   const grokHome = entries.find((entry) => entry.name === "GROK_HOME");
   if (token === undefined || typeof token.value !== "string") {
     throw new Error("Grok Account Pool token was not resolved.");
