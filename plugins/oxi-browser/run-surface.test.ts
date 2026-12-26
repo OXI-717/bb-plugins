@@ -76,7 +76,7 @@ test('profile errors carry the words of BrowserOS, shortened', async (t) => {
 test('no script works in Default or in a foreign profile', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open(), session=[...browser.sessions.keys()][0]!;
-  const base={profile:'Example',profileId:'id-example',taskId:[...browser.tasks][0],taskName:'x',page,pages:[page],action:'reload',format:'text',
+  const base={profile:'Example',profileId:'id-example',taskIds:[...browser.tasks],taskName:'x',page,pages:[page],action:'reload',format:'text',
     markdown:{limit:9},options:{},for:'time',ms:0,source:'1',timeout:9,maxChars:9,kind:'click',ref:'e1',url:'https://example.com',groupId:null,title:'t',changes:{},files:[],request:{},windowId:1,pattern:'x',over:'ax',limit:1};
   const run=async(name:TemplateName)=>JSON.parse((await browser.execute(session,script(name,base))).content[0]!.text!);
   for(const selected of [null,'Default']) {
@@ -250,7 +250,7 @@ test('an expired session repeats nothing, and own tabs come back by listing', as
   restart();
   const list=await call('tabs',{});
   assert.deepEqual(list.structuredContent.pages.map((tab:any)=>[tab.page,tab.ownership,tab.groupId]),[[page,'mine',groupId]]);
-  assert.match(all(await call('read',{page})),/Title/);
+  assert.match(all(await call('read',{page})),/Visible text/);
   expire();
   assert.match((await call('tabs',{})).content[0]!.text,/^Browser session expired and was renewed\. Your tabs/);
   // Another thread cannot claim them.
@@ -261,6 +261,77 @@ test('an expired session repeats nothing, and own tabs come back by listing', as
   assert.equal((await call('read',{page})).isError,true);
   assert.notEqual(await open(),page);
   assert.equal((await files('tasks')).length,1);
+});
+
+test('after a pause new tabs work fully, and earlier ones say what they still can', async (t) => {
+  const {browser,dir,call,open,files}=await setup(t);
+  const group=async(pages:number[])=>(await call('tab_groups',{action:'create',pages,title:'Mine'})).structuredContent.group.groupId as string;
+  const early=await open(), second=await open(), earlyGroup=await group([early,second]);
+  assert.equal(browser.tasks.size,1);
+  assert.equal((await call('pursue',{page:early,goal:'x'})).isError,undefined);
+  browser.idle(); browser.touched.length=0;
+  // BrowserOS refuses, nothing happens, and the reply names a way to go on.
+  for(const [tool,args] of [['pursue',{page:early,goal:'x'}],['read',{page:early,format:'console'}],['read',{page:early,format:'links'}],['screenshot',{page:early,annotate:true}]] as const) {
+    const answer=await call(tool,args);
+    assert.equal(answer.isError,true,tool); assert.match(all(answer),/new work session after a pause .* with tabs new and repeat the call there/,tool);
+    assert.doesNotMatch(all(answer),/may have been performed/);
+  }
+  for(const args of [{action:'close',groupId:earlyGroup},{action:'update',groupId:earlyGroup,title:'x'},{action:'ungroup',pages:[early]}])
+    assert.match(all(await call('tab_groups',args)),/refused it.*one by one with tabs close/);
+  assert.match(all(await call('windows',{action:'close',windowId:1})),/refused it.*one by one with tabs close/);
+  assert.ok(!browser.touched.some(item=>/^(pursue|close|update)/.test(item)));
+  const text=await call('read',{page:early});
+  assert.match(all(text),/Visible text[^]*note: plain text without links/); assert.equal(text.structuredContent.truncated,undefined);
+  assert.match(all(await call(...act(early,'click',{ref:'e1'}))),/^ok/);
+
+  // New tabs share one new task, and the thread keeps both sets.
+  browser.runs.length=0;
+  const late=await open(), later=await open();
+  assert.equal(browser.tasks.size,2);
+  // Only the first of them needed the two extra runs.
+  assert.deepEqual(browser.runs.map(run=>Boolean(run.args.fresh)),[false,false,true,false]);
+  assert.match(all(await call('pursue',{page:late,goal:'Open results'})),/"outcome": "completed"/);
+  assert.match(all(await call('read',{page:late})),/# Title/);
+  assert.equal(all(await call('tab_groups',{action:'close',groupId:await group([late])})).startsWith('closed'),true);
+  // Mixed calls: nothing is half done, or the reply says so.
+  const lateGroup=await group([later]);
+  const mixed=await call('tab_groups',{action:'create',groupId:earlyGroup,pages:[later],title:'x'});
+  assert.match(all(mixed),/refused it/); assert.doesNotMatch(all(mixed),/earlier step/);
+  assert.deepEqual([browser.groups.get(earlyGroup)!.title,browser.groups.get(earlyGroup)!.tabIds],['Mine',[early,second]]);
+  assert.match(all(await call('tab_groups',{action:'create',groupId:lateGroup,pages:[early],title:'x'})),/refused it.*An earlier step of this call was already performed\. List tab groups/);
+  assert.deepEqual([browser.groups.get(lateGroup)!.title,browser.groups.get(lateGroup)!.tabIds],['x',[later]]);
+  assert.deepEqual((await call('tabs',{})).structuredContent.pages.map((tab:any)=>[tab.page,tab.ownership]),[[early,'mine'],[second,'mine'],[later,'mine']]);
+  const kept=async()=>JSON.parse(await readFile(join(dir,'tasks',(await files('tasks'))[0]!),'utf8')).taskIds;
+  assert.deepEqual(await kept(),[...browser.tasks]);
+  // A task without open tabs is forgotten with the next new tab.
+  for(const page of [early,second])await call('tabs',{action:'close',page});
+  await open();
+  assert.deepEqual(await kept(),[[...browser.tasks][1]]);
+});
+
+test('tabs kept by version 0.1.7 stay with the thread', async (t) => {
+  const {browser,dir,call,open,files}=await setup(t);
+  const page=await open(), file=join(dir,'tasks',(await files('tasks'))[0]!), {taskIds,...rest}=JSON.parse(await readFile(file,'utf8'));
+  await writeFile(file,JSON.stringify({...rest,taskId:taskIds[0]}));
+  assert.match(all(await call('tabs',{})),/\[mine\]/);
+  await open();
+  assert.equal(browser.tasks.size,1); assert.match(all(await call('read',{page})),/# Title/);
+});
+
+test('each pursue call may bring a new goal after a hand-back', async (t) => {
+  const {browser,dir,call,open,files}=await setup(t);
+  const page=await open(), before=await readFile(join(dir,'tasks',(await files('tasks'))[0]!),'utf8');
+  browser.handBack=true;
+  for(const goal of ['first','second'])assert.equal((await call('pursue',{page,goal})).structuredContent.said,goal);
+  assert.equal(browser.touched.filter(item=>item==='pursue').length,2);
+  assert.equal(await readFile(join(dir,'tasks',(await files('tasks'))[0]!),'utf8'),before);
+});
+
+test('a summary says so when BrowserOS lists no changes', async (t) => {
+  const {browser,call,open}=await setup(t);
+  const page=await open(), view={text:'# whole page: too much differs from your last snapshot to list as changes\n- text: one',origin:'https://example.com/'};
+  browser.intercept={contains:'kinds[A.kind]',reply:{content:[{type:'text',text:JSON.stringify({kind:'click',dialogs:[],view})}]}};
+  assert.equal(all(await call(...act(page,'click',{ref:'e1',diff:'summary'}))),`ok (click)\n[Page ${page} changes] The changes take up more than half of the page, so BrowserOS does not count them. Take a snapshot to see the page.`);
 });
 
 test('entered values stay out of errors and of the BrowserOS journal', async (t) => {
@@ -527,14 +598,14 @@ test('tools without a replacement answer clearly, and run stays closed to agents
 });
 
 test('replies recorded from BrowserOS 0.0.116 are understood', () => {
-  const page=570847286, context={profile:'Example',profileId:'ID',taskName:'x',owned:{taskId:null},dialog:null};
+  const page=570847286, context={profile:'Example',profileId:'ID',taskName:'x',owned:{taskIds:[]},dialog:null};
   const show=(step:keyof typeof live,tool:string,args:Record<string,unknown>)=>{
     const result=outcome(tool,plan(tool,args,context),live[step]);
     return {...result,text:all(result.reply as Answer),data:result.reply.structuredContent as any,failed:result.reply.isError===true};
   };
   assert.equal(show('unbound-refused','tabs',{}).refused,'profile');
   const opened=show('tabs-new','tabs',{action:'new',url:'https://example.com'});
-  assert.equal(opened.taskId,'bb-probe-1665'); assert.deepEqual(opened.data,{page,status:200});
+  assert.equal(opened.created,'bb-probe-1665'); assert.deepEqual(opened.data,{page,status:200});
   assert.match(opened.text,/^opened page 570847286\n\[Page 570847286 snapshot\]\n[^]*link "Learn more" \[ref=e13\]/);
   // Notes for people who write scripts do not reach the agent.
   for(const step of ['tabs-new','shot-annotated'] as const)assert.doesNotMatch(show(step,step==='tabs-new' ? 'tabs' : 'screenshot',step==='tabs-new' ? {action:'new'} : {page,annotate:true}).text,/Tip:|readOutput/);

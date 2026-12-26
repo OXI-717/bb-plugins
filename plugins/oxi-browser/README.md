@@ -92,6 +92,8 @@ Every thread owns a separate MCP transport session persisted privately on the ho
 
 With the separate tools, tabs opened earlier then no longer belong to the thread. Pass your recorded `groupId` to reclaim only your own tab group. With the script tool, the plugin remembers the thread's own set of tabs on the browser host, so open tabs are listed as `mine` again. A browser restart ends that set.
 
+With the script tool, BrowserOS also starts a new work session after about five minutes without calls. Tabs opened before it stay `mine`: snapshots, actions, navigation, `grep`, plain text and ordinary screenshots work. BrowserOS then refuses `pursue`, `read` with links or console messages, annotated screenshots, and changes to groups and windows for them. The reply says so. Open the address in a new tab to use these functions; `read` as markdown falls back to plain text.
+
 ### Multi-step navigation (`project_browser_pursue`)
 
 Use `project_browser_pursue` with an owned tab ID and a target `goal` for multi-step navigation before visual verification. The host confirms that the tab belongs to the current session and confirmed profile before forwarding the call. Pass only non-sensitive text in `values` and labeled URLs in `destinations` — keep passwords, tokens, and card details out of arguments. A label in `values` that contains a word such as `password` or `token` is refused even if its text is harmless; choose a different label. Errors name the argument and its rule, never the text you passed. Optional `maxSteps` defaults to `12` (range `1-40`). After completion or hand-back, inspect the page with `project_browser_read` or `project_browser_screenshot`. BrowserOS neo requires Ultrafast and a configured decisions worker for `pursue`.

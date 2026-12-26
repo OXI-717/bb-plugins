@@ -3,14 +3,14 @@ import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { BrowserRejection, cleanArguments, cleanToolReply, parseReply } from './policy.ts';
-import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, outputPart, plan, runReply, withheld, type Context, type Dialog, type Owned, type Printed, type Reply } from './run-surface.ts';
+import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, outputPart, resetTo, plan, runReply, withheld, type Context, type Dialog, type Owned, type Printed, type Reply } from './run-surface.ts';
 import { script } from './run-templates.ts';
 
 // `tools`: the server offers the separate tools; `run`: it offers only the script tool.
 type Mode = 'tools'|'run';
 type State = {session:string; profile:string; projectId:string; protocol:string; version?:string; mode?:Mode; profileId?:string};
 type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>};
-type Kept = Owned & {profile:string;projectId:string};
+type Kept = Owned & {profile:string;projectId:string;taskId?:string|null};
 const sessionRenewed='Browser session expired and was renewed. Tabs opened earlier are no longer yours: reclaim only your groupId before you act on them.';
 // Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
 const listsTabs=(tool:string,args:Record<string,unknown>)=>tool==='tabs' && (args.action ?? 'list')==='list' && args.groupId==null;
@@ -115,15 +115,16 @@ export class BrowserTransport {
   private async runTool(input:Input,args:Record<string,unknown>,key:string,dataDir:string,state:State,save:()=>Promise<void>,signal:AbortSignal):Promise<Reply> {
     const dir=join(dataDir,'tasks'), file=join(dir,key+'.json');
     const stored=await readJson<Kept>(file);
-    const kept:Kept=stored && stored.profile===state.profile && stored.projectId===state.projectId
-      ? stored : {profile:state.profile,projectId:state.projectId,taskId:null};
+    const kept:Kept={profile:state.profile,projectId:state.projectId,taskIds:[]};
+    // Versions before 0.1.8 kept a single task.
+    if(stored && stored.profile===kept.profile && stored.projectId===kept.projectId)kept.taskIds=stored.taskIds ?? (stored.taskId ? [stored.taskId] : []);
     try {
       const answer=input.tool==='act' ? dialogAnswer(args) : null;
       if(answer) {this.dialogs.set(key,answer);return dialogArmed(answer);}
       const dialog=input.tool==='act' ? this.dialogs.get(key) ?? null : null;
       if(dialog && dialog.page===args.page)this.dialogs.delete(key);
-      for(let again=false;;again=true) {
-        const context:Context={profile:state.profile,profileId:state.profileId!,taskName:'bb-'+key.slice(0,6),owned:kept,dialog};
+      for(let again=false,fresh=false;;) {
+        const context:Context={profile:state.profile,profileId:state.profileId!,taskName:'bb-'+key.slice(0,6),owned:kept,dialog,fresh};
         const current=plan(input.tool,args,context);
         let result:unknown;
         try{({result}=await this.request('tools/call',{name:'run',arguments:{code:current.code,timeout:current.timeout}},state,signal));}
@@ -133,15 +134,20 @@ export class BrowserTransport {
           throw new Error(`The browser call ended without an answer (${mayRepeat(message,current) ? withheld : quote(message)}). ${maybeDone}`);
         }
         const done=outcome(input.tool,current,result);
-        if(done.taskId && done.taskId!==kept.taskId) {
-          kept.taskId=done.taskId;
+        if(done.restart && !fresh) {
+          await this.request('tools/call',{name:'run',arguments:{code:resetTo(context,done.restart),timeout:30_000}},state,signal);
+          fresh=true; continue;
+        }
+        const taskIds=done.taskIds ?? [...new Set([...kept.taskIds,...(done.created ? [done.created] : [])])];
+        if(taskIds.join()!==kept.taskIds.join()) {
+          kept.taskIds=taskIds;
           await mkdir(dir,{recursive:true,mode:0o700}); await writePrivate(file,kept);
         }
         if(input.tool==='pdf' && !done.reply.isError)return await this.savePdf(done.reply.structuredContent as Printed,context,join(dataDir,'pdf'),state,signal);
         if(done.refused!=='profile')return done.reply;
         if(again)throw profileError('profile_selection_failed','the run was not in the assigned profile','');
         // The script stopped before touching any page, so choosing the profile again is safe.
-        await this.confirmProfile(state,signal); await save();
+        await this.confirmProfile(state,signal); await save(); again=true;
       }
     } catch(e) {
       if(e instanceof ArgumentError)return {isError:true,content:[{type:'text',text:e.message}]};
