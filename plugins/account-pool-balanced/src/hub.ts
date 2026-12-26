@@ -3146,8 +3146,9 @@ export class AccountPoolHub {
     if (requestLifetime.aborted) abortFromRequest();
     else requestLifetime.addEventListener("abort", abortFromRequest, { once: true });
     try {
-      const upstreamBody = new ArrayBuffer(body.byteLength);
-      new Uint8Array(upstreamBody).set(body);
+      // Every attempt sends the same bytes: nothing on the way changes them, so none needs its own copy.
+      const upstreamBody = body.buffer instanceof ArrayBuffer && body.byteLength === body.buffer.byteLength
+        ? body.buffer : new Uint8Array(body).buffer;
       const url = adapter.upstreamUrl(
         request,
         this.options.getSettings(),

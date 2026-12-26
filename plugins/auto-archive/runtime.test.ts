@@ -588,6 +588,68 @@ it("revalidates child depth against current ownership before archiving", async (
   expect(h.update).not.toHaveBeenCalled();
 });
 
+it("keeps an errored child across preview and sweep while archiving an idle sibling, until the root window passes", async () => {
+  const cfg7d = { ...config, inactivityDays: 7 };
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { id: "errored", parentThreadId: "child0", status: "error", latestAttentionAt: now - 7 * HOUR },
+    { id: "quiet-idle", parentThreadId: "child0", status: "idle", latestAttentionAt: now - 7 * HOUR },
+  ]);
+  const preview = await runOperation(h.bb, cfg7d, { now, dryRun: true });
+  expect(preview.actions.map((a) => a.rootId)).toEqual(["quiet-idle"]);
+  const applied = await runOperation(h.bb, cfg7d, { now });
+  expect(applied.archivedChildren).toBe(1);
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "quiet-idle" }]]);
+  expect(h.rows.find((r) => r.id === "errored")!.archivedAt).toBeNull();
+  // Once the errored child passes inactivityDays, preview and sweep both archive it.
+  h.rows.find((r) => r.id === "errored")!.latestAttentionAt = now - 7 * DAY - 1;
+  expect((await runOperation(h.bb, cfg7d, { now, dryRun: true })).actions.map((a) => a.rootId)).toEqual(["errored"]);
+  const later = await runOperation(h.bb, cfg7d, { now });
+  expect(later.archivedChildren).toBe(1);
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "quiet-idle" }], [{ threadId: "errored" }]]);
+});
+
+it.each([
+  ["pre-mutation inventory check", 2, "inventory changed"],
+  ["per-action revalidation", 3, "Archive plan changed"],
+] as const)(
+  "keeps a child branch when it turns from idle to error before archiving (%s)",
+  async (_stage, flipAtScan, expectedError) => {
+    const cfg7d = { ...config, inactivityDays: 7 };
+    const h = host({ latestAttentionAt: now }, [
+      { parentThreadId: "root", latestAttentionAt: now },
+      { id: "worker", parentThreadId: "child0", status: "idle", latestAttentionAt: now - 7 * HOUR },
+    ]);
+    const original = h.list.getMockImplementation()!;
+    let scans = 0;
+    h.list.mockImplementation(async (args) => {
+      if (!args.archived && ++scans === flipAtScan) h.rows[2].status = "error";
+      return original(args);
+    });
+    await expect(runOperation(h.bb, cfg7d, { now })).rejects.toThrow(expectedError);
+    expect(h.archive).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a child branch when its grandchild turns from idle to error right before archiving", async () => {
+  const cfg7d = { ...config, inactivityDays: 7 };
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { id: "worker", parentThreadId: "child0", status: "idle", latestAttentionAt: now - 30 * DAY },
+    { id: "grandchild", parentThreadId: "worker", status: "idle", latestAttentionAt: now - 7 * HOUR },
+  ]);
+  const original = h.list.getMockImplementation()!;
+  let scans = 0;
+  h.list.mockImplementation(async (args) => {
+    if (!args.archived && ++scans === 3) h.rows[3].status = "error";
+    return original(args);
+  });
+  await expect(runOperation(h.bb, cfg7d, { now })).rejects.toThrow("Archive plan changed");
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(h.update).not.toHaveBeenCalled();
+});
+
 
 it("rechecks permanent metadata across archived bridges just before a child archive", async () => {
   const h = host({ latestAttentionAt: now }, [
