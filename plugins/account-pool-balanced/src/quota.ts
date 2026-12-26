@@ -12,6 +12,8 @@ import type {
 const PREFIX = "anthropic-ratelimit-unified-";
 const SCOPED_HEADER =
   /^anthropic-ratelimit-unified-7d_(.+)-(utilization|reset|status)$/u;
+export const MONTHLY_WINDOW_MINUTES = 43_200;
+export const UNKNOWN_RESET_PROBE_INTERVAL_MS = 60 * 60 * 1_000;
 
 interface ScopedHeaderValues {
   utilization: number | null;
@@ -239,6 +241,60 @@ export function isSharedQuotaExhausted(
         now,
       ),
     )
+  );
+}
+
+export function isUnknownResetRejection(window: LimitWindow): boolean {
+  return (
+    window.source === "header" &&
+    window.status?.toLowerCase() === "rejected" &&
+    window.resetAt === null
+  );
+}
+
+export function hasUnknownResetRejection(
+  quota: Pick<AccountQuota, "limitWindows">,
+): boolean {
+  return quota.limitWindows.some(isUnknownResetRejection);
+}
+
+export function unknownResetProbeDue(
+  quota: Pick<AccountQuota, "limitWindows">,
+  now: number,
+  intervalMs = UNKNOWN_RESET_PROBE_INTERVAL_MS,
+): boolean {
+  const rejections = quota.limitWindows.filter(isUnknownResetRejection);
+  return (
+    rejections.length > 0 &&
+    rejections.every((window) => now - window.observedAt >= intervalMs)
+  );
+}
+
+export function withoutUnknownResetRejections(quota: AccountQuota): AccountQuota {
+  if (!hasUnknownResetRejection(quota)) return quota;
+  return {
+    ...quota,
+    limitWindows: quota.limitWindows.filter(
+      (window) => !isUnknownResetRejection(window),
+    ),
+  };
+}
+
+export function isMonthlyQuotaExhausted(
+  quota: Pick<AccountQuota, "limitWindows">,
+  now: number,
+  threshold = 1,
+): boolean {
+  return quota.limitWindows.some(
+    (window) =>
+      window.windowMinutes === MONTHLY_WINDOW_MINUTES &&
+      activeWindow(
+        window.utilization,
+        window.status,
+        window.resetAt,
+        threshold,
+        now,
+      ),
   );
 }
 

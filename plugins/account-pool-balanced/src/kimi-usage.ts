@@ -1,7 +1,7 @@
 import { providerEvidenceFromUsage } from './provider-budget.js';
 import { z } from "zod";
-import { EMPTY_FAMILY_WEEKLY, type AccountQuota } from "./contracts.js";
-import { parseReset } from "./quota.js";
+import { EMPTY_FAMILY_WEEKLY, type AccountQuota, type LimitWindow } from "./contracts.js";
+import { isUnknownResetRejection, parseReset } from "./quota.js";
 
 const amountSchema = z.union([z.number(), z.string()]).nullish();
 
@@ -98,9 +98,31 @@ export function kimiQuotaFromUsages(
   const weeklyUtilization = utilization(weekly);
   const rollingUtilization = utilization(rolling);
   if (weeklyUtilization === null && rollingUtilization === null) return null;
+  const rollingWindow: LimitWindow[] =
+    rollingUtilization === null || rollingMinutes === null
+      ? []
+      : [
+          {
+            slot: "primary",
+            windowMinutes: Math.round(rollingMinutes),
+            utilization: rollingUtilization,
+            resetAt: resetAt(rolling),
+            status: null,
+            observedAt: now,
+            source: "usage",
+          },
+        ];
+  const preservedRejections = previous.limitWindows.filter(
+    (window) =>
+      isUnknownResetRejection(window) &&
+      !rollingWindow.some((next) => next.windowMinutes === window.windowMinutes),
+  );
   return {
     accountId,
-    providerBudgetEvidence:providerEvidenceFromUsage('kimi',payload,now),
+    providerBudgetEvidence:
+      preservedRejections.length > 0
+        ? undefined
+        : providerEvidenceFromUsage("kimi", payload, now),
     fiveHourUtilization: rollingUtilization,
     fiveHourResetAt: resetAt(rolling),
     fiveHourStatus: null,
@@ -109,20 +131,7 @@ export function kimiQuotaFromUsages(
     sevenDayStatus: null,
     representativeClaim: previous.representativeClaim,
     familyWeekly: EMPTY_FAMILY_WEEKLY,
-    limitWindows:
-      rollingUtilization === null || rollingMinutes === null
-        ? []
-        : [
-            {
-              slot: "primary",
-              windowMinutes: Math.round(rollingMinutes),
-              utilization: rollingUtilization,
-              resetAt: resetAt(rolling),
-              status: null,
-              observedAt: now,
-              source: "usage",
-            },
-          ],
+    limitWindows: [...rollingWindow, ...preservedRejections],
     observedAt: now,
     heldUntil: previous.heldUntil,
     error: null,
