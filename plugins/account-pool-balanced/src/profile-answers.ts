@@ -65,12 +65,14 @@ const CURSOR_SWITCHES: Rewrite = {
   json: value => ({ ...pick(value, (_, key) => key === "generatedAtMs"), ...(typeof value.config === "string" && value.config ? { config: statsigConfig(value.config) } : {}) }),
 };
 
-/** What the Cursor client asks its dashboard for: plan, quotas, plugins, settings. */
+/**
+ * What the Cursor client asks its dashboard for: plan, quotas, plugins, settings. Reading only. What
+ * installs or removes plugins and marketplaces changes the account for everybody who works on it.
+ */
 const CURSOR_DASHBOARD = new Set([
   "GetHardLimit", "GetCliDownloadUrl", "GetGlobalCommands", "GetTeamAdminSettingsOrEmptyIfNotInTeam", "GetCurrentPeriodUsage",
   "GetPlanInfo", "GetMonthlyBillingCycle", "GetAggregatedUsageEvents", "GetUserPrivacyMode", "ListMarketplacePlugins",
-  "InstallUserPlugin", "UpdateUserPluginInstall", "UninstallUserPlugin", "GetEffectiveUserPlugins", "ResolvePluginsByRef",
-  "ListMarketplaces", "RemoveMarketplace", "RefreshMarketplace", "RegisterMarketplaceAndPlugins", "GetManagedSkills",
+  "GetEffectiveUserPlugins", "ResolvePluginsByRef", "ListMarketplaces", "GetManagedSkills",
 ]);
 const CURSOR_TEAM = new Set(["GetTeams", "GetUserOrganizations", "GetTeamReposOrEmptyIfNotInTeam", "GetTeamHooks", "GetTeamCommands"]);
 

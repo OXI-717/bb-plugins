@@ -436,4 +436,6 @@ This applies to clients of a BB-hosted pool. Machines of BB get every answer as 
   stay. The feature switches of the Cursor client come without the person they were computed for.
 - **Methods about the account only** answer 404 `POOL_ACCOUNT_METHOD`. The dashboard methods that the Cursor client itself uses
   are listed in [`src/profile-answers.ts`](../src/profile-answers.ts); a new one has to be added there.
+- **Plugins of a Cursor account** can be read, not changed: installing, updating and removing plugins and
+  marketplaces answer the same 404. They would change the account for everybody who works on it.
 - **Refusals.** `POOL_MODEL_PINNED_UNAVAILABLE` gives the reason and the time, without the name of the account.

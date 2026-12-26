@@ -105,9 +105,20 @@ describe("an issued key", () => {
   });
 });
 
+const PLUGIN_CHANGES = ["InstallUserPlugin", "UpdateUserPluginInstall", "UninstallUserPlugin", "RegisterMarketplaceAndPlugins", "RemoveMarketplace", "RefreshMarketplace"];
+it.each(PLUGIN_CHANGES)("leaves the plugins of the Cursor account to its owner: %s", async method => {
+  const f = await providerHub("cursor", proto(person));
+  for (const [mount, init] of [["cursor/rpc", dashboard(method)], [`cursor/aiserver.v1.DashboardService/${method}`, {}]] as const) {
+    const refused = await f.send("key", mount, init);
+    expect([refused.status, refused.headers.get("x-bb-pool-error"), f.sent.length]).toEqual([404, "POOL_ACCOUNT_METHOD", 0]);
+  }
+  expect(await bytes(await f.send("machine", "cursor/rpc", dashboard(method)))).toEqual(person);
+});
+
 it("gives an issued key every other answer as it came", async () => {
   const f = await providerHub("cursor", proto(person));
-  for (const path of ["aiserver.v1.DashboardService/GetPlanInfo", "aiserver.v1.AiService/AvailableModels", "agent.v2.AgentService/FutureMethod"])
+  for (const path of ["aiserver.v1.DashboardService/GetPlanInfo", "aiserver.v1.DashboardService/GetEffectiveUserPlugins", "aiserver.v1.DashboardService/ListMarketplaces",
+    "aiserver.v1.DashboardService/ListMarketplacePlugins", "aiserver.v1.DashboardService/ResolvePluginsByRef", "aiserver.v1.AiService/AvailableModels", "agent.v2.AgentService/FutureMethod"])
     expect(await bytes(await f.send("key", "cursor/rpc", cursor(path)))).toEqual(person);
 });
 
