@@ -1,21 +1,32 @@
+import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
 import { readInventory } from "./inventory.js";
+import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  DEFAULT_CHILD_INACTIVITY_HOURS,
+  MAX_RETENTION_HOURS,
   countThreadExclusions,
   affectedSnapshots,
   owners,
   planRoot,
   planPrune,
   planSweep,
+  resolveChildInactivityHours,
   type Config,
   type Plan,
   type Snapshot,
 } from "./policy.js";
 
 export interface Report extends Plan {
-  config: { childMinDepth: number; childInactivityDays: number };
+  config: {
+    childMinDepth: number;
+    childInactivityHours: number;
+    childInactivityDays?: number;
+  };
   dryRun: boolean;
+  /** Set when BB's automation list was unusable, so every thread was protected. */
+  automationsUnavailable?: string;
   scanned: number;
   archivedRoots: number;
   archivedChildren: number;
@@ -63,15 +74,21 @@ function childProbeGroups(snapshots: Snapshot[], rootId: string) {
     remaining: snapshots.filter(t => component.has(t.id) && !narrow.has(t.id)),
   };
 }
+const automationState = (id: string, { ids, unavailable }: AutomationTargets) => ({
+  automation: ids.has(id),
+  ...(unavailable !== undefined ? { automationsUnavailable: unavailable } : {}),
+});
 export async function collect(
   bb: BbPluginApi,
   config: Config,
   now: number,
   signal?: AbortSignal,
   childRootId?: string,
+  absences?: MissingWorkspaces,
 ): Promise<Snapshot[]> {
   // Archived intermediaries still carry cascade edges to live descendants.
   const { rows, changed } = await readInventory(bb, {}, signal);
+  const automations = await readAutomationTargets(bb, signal);
   const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
     id: t.id,
     title: t.title,
@@ -85,6 +102,7 @@ export async function collect(
     pinnedAt: t.pinnedAt,
     workspace: "unknown",
     archived: t.archivedAt !== null,
+    ...(t.archivedAt === null ? automationState(t.id, automations) : {}),
     busy: changed.has(t.id) || t.queuedWork !== "none" || t.hasPendingInteraction ||
       Object.values(t.activity).some((count) => count > 0),
   }));
@@ -113,22 +131,33 @@ export async function collect(
         at = NaN;
       } // Unknown activity protects the tree.
       if (t.environmentId) {
-        let status = statuses.get(t.environmentId);
+        const environmentId = t.environmentId;
+        let status = statuses.get(environmentId);
         if (!status) {
           status = bb.sdk.environments
-            .status({ environmentId: t.environmentId, signal })
-            .then((result) => {
+            .status({ environmentId, signal })
+            .then((result): Snapshot["workspace"] => {
+              // A disk that is briefly offline looks the same, so a missing
+              // directory protects its thread until earlier passes confirm it.
+              if (result.outcome === "unavailable" && result.failure?.code === "path_not_found")
+                return absences?.missing(
+                  environmentId, t.environmentHostId ?? null, result.failure.workspacePath,
+                ) ? "missing" : "unknown";
+              absences?.notMissing(environmentId);
               if (result.outcome === "available")
                 return result.workspace.workingTree.hasUncommittedChanges
-                  ? ("dirty" as const)
-                  : ("clean" as const);
+                  ? "dirty"
+                  : "clean";
               return result.outcome === "not_applicable" &&
                 t.environmentIsWorktree === false
-                ? ("clean" as const)
-                : ("unknown" as const);
+                ? "clean"
+                : "unknown";
             })
-            .catch(() => "unknown" as const);
-          statuses.set(t.environmentId, status);
+            .catch(() => {
+              absences?.notMissing(environmentId);
+              return "unknown" as const;
+            });
+          statuses.set(environmentId, status);
         }
         workspace = await status;
       } else if (t.environmentIsWorktree) workspace = "unknown";
@@ -159,34 +188,58 @@ export async function collect(
   // Completion order must not affect plans or revalidation fingerprints.
   return snapshots.sort((a, b) => a.id.localeCompare(b.id));
 }
+interface OperationOptions {
+  dryRun?: boolean;
+  targetId?: string;
+  signal?: AbortSignal;
+  now?: number;
+  includeChildren?: boolean;
+}
 export async function runOperation(
   bb: BbPluginApi,
   config: Config & { dryRun: boolean },
-  options: {
-    dryRun?: boolean;
-    targetId?: string;
-    signal?: AbortSignal;
-    now?: number;
-    includeChildren?: boolean;
-  } = {},
+  options: OperationOptions = {},
 ): Promise<Report> {
   const now = options.now ?? Date.now();
   const dryRun = config.dryRun || options.dryRun === true;
+  const absences = await MissingWorkspaces.load(bb, now);
+  try {
+    return await operate(bb, config, { ...options, now, dryRun }, absences);
+  } finally {
+    // A directory seen again must be forgotten even if the pass then failed.
+    if (!dryRun) await absences.save(bb);
+  }
+}
+async function operate(
+  bb: BbPluginApi,
+  config: Config,
+  options: OperationOptions & { now: number; dryRun: boolean },
+  absences: MissingWorkspaces,
+): Promise<Report> {
+  const { now, dryRun } = options;
   const build = (rows: Snapshot[]) =>
     options.targetId
       ? planPrune(rows, config, now, options.targetId)
       : planSweep(rows, config, now, options.includeChildren);
-  const snapshots = await collect(bb, config, now, options.signal);
+  const snapshots = await collect(bb, config, now, options.signal, undefined, absences);
+  absences.forgetUnobserved();
   const plan = build(snapshots);
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
+  const automationsUnavailable = snapshots.find(t => t.automationsUnavailable)?.automationsUnavailable;
+  const childInactivityHours =
+    resolveChildInactivityHours(config) ?? DEFAULT_CHILD_INACTIVITY_HOURS;
   const report: Report = {
     ...plan,
     config: {
       childMinDepth: config.childMinDepth ?? 3,
-      childInactivityDays: config.childInactivityDays ?? 1,
+      childInactivityHours,
+      ...(config.childInactivityDays !== undefined
+        ? { childInactivityDays: config.childInactivityDays }
+        : {}),
     },
     dryRun,
+    ...(automationsUnavailable !== undefined ? { automationsUnavailable } : {}),
     scanned,
     exclusions: { scanned, reasons: countThreadExclusions(snapshots, config), overlapping: true },
     archivedChildren: 0,
@@ -201,7 +254,7 @@ export async function runOperation(
   if (dryRun || (!plan.actions.length && !plan.detachIds.length)) return report;
   // Public APIs offer no atomic conditional archive. Re-read before changing
   // anything, and again after detaching, to narrow the unavoidable race.
-  const current = await collect(bb, config, now, options.signal);
+  const current = await collect(bb, config, now, options.signal, undefined, absences);
   if (
     JSON.stringify(affectedSnapshots(current, plan)) !==
     JSON.stringify(affectedSnapshots(snapshots, plan))
@@ -217,7 +270,7 @@ export async function runOperation(
     // Compare to a fresh plan before each action. Any pin, activity, dirty
     // checkout or newly attached descendant aborts the remaining operation.
     const revalidate = async () => planRoot(
-      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined),
+      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences),
       config,
       now,
       action.rootId,
@@ -258,6 +311,49 @@ export function parseDays(raw: string, fieldName = "inactivityDays"): number {
   if (!Number.isFinite(value) || value < 1 || value > 36500)
     throw new Error(`${fieldName} must be between 1 and 36500`);
   return value;
+}
+export function parseHours(
+  raw: string,
+  fieldName = "childInactivityHours",
+): number {
+  const trimmed = raw.trim();
+  const value = Number(trimmed);
+  if (!trimmed || !Number.isFinite(value) || value < 1 || value > MAX_RETENTION_HOURS)
+    throw new Error(`${fieldName} must be between 1 and ${MAX_RETENTION_HOURS}`);
+  return value;
+}
+/**
+ * Priority for child branch inactivity:
+ * 1. Explicit non-empty `childInactivityHours` wins.
+ * 2. Otherwise explicit non-empty legacy `childInactivityDays` (days * 24).
+ * 3. Otherwise default 6 hours.
+ * Any non-empty setting is validated fail-closed even if overridden.
+ */
+export function resolveChildThreshold(
+  rawHours: string | undefined,
+  rawDays: string | undefined,
+): { childInactivityHours: number; childInactivityDays?: number } {
+  const hoursTrimmed = (rawHours ?? "").trim();
+  const daysTrimmed = (rawDays ?? "").trim();
+  const parsedHours = hoursTrimmed
+    ? parseHours(hoursTrimmed, "childInactivityHours")
+    : undefined;
+  const parsedDays = daysTrimmed
+    ? parseDays(daysTrimmed, "childInactivityDays")
+    : undefined;
+  if (parsedHours !== undefined) {
+    return {
+      childInactivityHours: parsedHours,
+      ...(parsedDays !== undefined ? { childInactivityDays: parsedDays } : {}),
+    };
+  }
+  if (parsedDays !== undefined) {
+    return {
+      childInactivityHours: parsedDays * 24,
+      childInactivityDays: parsedDays,
+    };
+  }
+  return { childInactivityHours: DEFAULT_CHILD_INACTIVITY_HOURS };
 }
 export function parseChildMinDepth(raw: string): number {
   const value = Number(raw);
@@ -376,10 +472,16 @@ export async function exclusionStatus(
   config: Pick<Config, "keepThreadIds">,
   signal?: AbortSignal,
 ) {
-  const { rows, permanent } = await liveThreadProtection(bb, signal);
+  const [{ rows, permanent }, automations] = await Promise.all([
+    liveThreadProtection(bb, signal),
+    readAutomationTargets(bb, signal),
+  ]);
   return {
+    ...(automations.unavailable !== undefined ? { automationsUnavailable: automations.unavailable } : {}),
     scanned: rows.size,
-    reasons: countThreadExclusions([...rows.values()].map(t => ({ ...t, permanent: permanent.has(t.id) })), config),
+    reasons: countThreadExclusions([...rows.values()].map(t => ({
+      ...t, permanent: permanent.has(t.id), ...automationState(t.id, automations),
+    })), config),
     overlapping: true,
   };
 }

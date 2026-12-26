@@ -13,6 +13,18 @@ export type ActiveStorageCheck = (
   options?: { signal?: AbortSignal },
 ) => Promise<ActiveStorageStatus>;
 
+export interface ActiveStorageOptions {
+  signal?: AbortSignal;
+  platform?: NodeJS.Platform;
+  procRoot?: string;
+  procTimeoutMs?: number;
+  execFile?: ExecFileRunner;
+}
+
+export interface ActiveStorageSnapshot {
+  check(targetReal: string): ActiveStorageStatus;
+}
+
 /** Resolves with the exit result; `code` is null for a killed or timed out process. */
 export type ExecFileRunner = (
   file: string,
@@ -53,10 +65,45 @@ async function skipVanished<T>(operation: Promise<T>): Promise<T | null> {
   }
 }
 
-async function usedOnLinux(
-  targetReal: string,
+function normalizeProcLink(link: string): string {
+  return link.endsWith(DELETED_SUFFIX)
+    ? link.slice(0, -DELETED_SUFFIX.length)
+    : link;
+}
+
+function stripTrailingSep(target: string): string {
+  let end = target.length;
+  while (end > 1 && target[end - 1] === path.sep) end--;
+  return end === target.length ? target : target.slice(0, end);
+}
+
+function recordPrefixes(
+  used: Set<string>,
+  target: string,
+  scopeRoot?: string,
+): void {
+  if (!target.startsWith(path.sep)) return;
+  const normalized = stripTrailingSep(target);
+  if (scopeRoot !== undefined) {
+    const scopePrefix = scopeRoot.endsWith(path.sep)
+      ? scopeRoot
+      : scopeRoot + path.sep;
+    if (!normalized.startsWith(scopePrefix)) return;
+  }
+  let current = normalized;
+  while (current.length > 0 && current !== scopeRoot) {
+    if (used.has(current)) break;
+    used.add(current);
+    const sep = current.lastIndexOf(path.sep);
+    if (sep <= 0) break;
+    current = current.slice(0, sep);
+  }
+}
+
+async function scanProcLinks(
   procRoot: string,
   timeoutMs: number,
+  onLink: (target: string) => boolean,
   signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = performance.now() + timeoutMs;
@@ -64,19 +111,12 @@ async function usedOnLinux(
     signal?.throwIfAborted();
     if (performance.now() >= deadline) throw new Error("procfs scan timed out");
   };
-  const isInside = (link: string | null) => {
-    if (link === null) return false;
-    const target = link.endsWith(DELETED_SUFFIX)
-      ? link.slice(0, -DELETED_SUFFIX.length)
-      : link;
-    return target === targetReal || target.startsWith(targetReal + path.sep);
-  };
   const pids = (await readdir(procRoot)).filter((name) => /^\d+$/.test(name));
   if (pids.length === 0) throw new Error("No processes visible in procfs");
   for (const pid of pids) {
     checkBudget();
-    if (isInside(await skipVanished(readlink(path.join(procRoot, pid, "cwd")))))
-      return true;
+    const cwd = await skipVanished(readlink(path.join(procRoot, pid, "cwd")));
+    if (cwd !== null && onLink(normalizeProcLink(cwd))) return true;
     const fdDir = path.join(procRoot, pid, "fd");
     const fds = await skipVanished(opendir(fdDir));
     if (fds === null) continue;
@@ -93,13 +133,29 @@ async function usedOnLinux(
         const links = await Promise.all(
           batch.map((fd) => skipVanished(readlink(path.join(fdDir, fd)))),
         );
-        if (links.some(isInside)) return true;
+        for (const link of links) {
+          if (link !== null && onLink(normalizeProcLink(link))) return true;
+        }
       } while (batch.length === FD_BATCH_SIZE);
     } finally {
       await fds.close();
     }
   }
   return false;
+}
+
+async function usedOnLinux(
+  targetReal: string,
+  procRoot: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return scanProcLinks(
+    procRoot,
+    timeoutMs,
+    (target) => target === targetReal || target.startsWith(targetReal + path.sep),
+    signal,
+  );
 }
 
 async function usedOnMac(
@@ -125,13 +181,7 @@ async function usedOnMac(
  */
 export async function checkActiveStorage(
   targetReal: string,
-  options: {
-    signal?: AbortSignal;
-    platform?: NodeJS.Platform;
-    procRoot?: string;
-    procTimeoutMs?: number;
-    execFile?: ExecFileRunner;
-  } = {},
+  options: ActiveStorageOptions = {},
 ): Promise<ActiveStorageStatus> {
   const { signal, platform = process.platform } = options;
   signal?.throwIfAborted();
@@ -152,4 +202,51 @@ export async function checkActiveStorage(
     signal?.throwIfAborted();
     return "active-use-check-failed";
   }
+}
+
+/**
+ * Walks Linux `/proc` once and returns a read-only matcher for preview passes.
+ * Any failure, timeout, empty procfs or out-of-scope lookup fails closed as
+ * `"active-use-check-failed"`. Never use this snapshot for real deletion.
+ */
+export async function snapshotActiveStorage(
+  options: ActiveStorageOptions & { scopeRoot?: string } = {},
+): Promise<ActiveStorageSnapshot> {
+  const { signal, platform = process.platform, scopeRoot } = options;
+  signal?.throwIfAborted();
+  if (platform !== "linux") {
+    return { check: () => "active-use-check-failed" };
+  }
+  const normalizedScope =
+    scopeRoot !== undefined ? stripTrailingSep(scopeRoot) : undefined;
+  const used = new Set<string>();
+  try {
+    await scanProcLinks(
+      options.procRoot ?? "/proc",
+      options.procTimeoutMs ?? PROC_TIMEOUT_MS,
+      (target) => {
+        recordPrefixes(used, target, normalizedScope);
+        return false;
+      },
+      signal,
+    );
+  } catch {
+    signal?.throwIfAborted();
+    return { check: () => "active-use-check-failed" };
+  }
+  const scopePrefix =
+    normalizedScope !== undefined
+      ? normalizedScope.endsWith(path.sep)
+        ? normalizedScope
+        : normalizedScope + path.sep
+      : undefined;
+  return {
+    check(targetReal: string): ActiveStorageStatus {
+      const normalized = stripTrailingSep(targetReal);
+      if (scopePrefix !== undefined && !normalized.startsWith(scopePrefix)) {
+        return "active-use-check-failed";
+      }
+      return used.has(normalized) ? "in-use-by-process" : "unused";
+    },
+  };
 }
