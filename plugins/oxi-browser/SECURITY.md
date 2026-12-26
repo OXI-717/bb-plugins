@@ -24,7 +24,10 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
 - **Own tabs only:** With `run`, page tools work only on tabs of the thread's own
   BrowserOS task. Other tabs appear in the tab list by address and are not
   touched. A group or window closes only if each of its tabs is confirmed as the
-  thread's own.
+  thread's own, checked again on every call.
+- **Websites only:** With `run`, new tabs, navigation and `pursue` destinations
+  accept `http:`, `https:` and `about:blank`. Browser pages, extensions,
+  `view-source:`, local files and script addresses are refused before a call.
 - **Page code stays in the page:** The code of `evaluate_in_page` is passed to
   the page as text. It cannot reach the surrounding script or its browser access.
 - **Per-thread session isolation:** Each thread owns an independent MCP session

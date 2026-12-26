@@ -114,7 +114,7 @@ export class BrowserTransport {
     const dir=join(dataDir,'tasks'), file=join(dir,key+'.json');
     const stored=await readJson<Kept>(file);
     const kept:Kept=stored && stored.profile===state.profile && stored.projectId===state.projectId
-      ? stored : {profile:state.profile,projectId:state.projectId,taskId:null,groups:[]};
+      ? stored : {profile:state.profile,projectId:state.projectId,taskId:null};
     try {
       const answer=input.tool==='act' ? dialogAnswer(args) : null;
       if(answer) {this.dialogs.set(key,answer);return dialogArmed(answer);}
@@ -130,9 +130,8 @@ export class BrowserTransport {
           throw new Error(`The browser call ended without an answer (${quote(message)}). ${maybeDone}`);
         }
         const done=outcome(input.tool,current,result);
-        const groups=[...new Set([...kept.groups,...done.groups])].slice(-20);
-        if((done.taskId && done.taskId!==kept.taskId) || groups.length!==kept.groups.length) {
-          Object.assign(kept,{taskId:done.taskId ?? kept.taskId,groups});
+        if(done.taskId && done.taskId!==kept.taskId) {
+          kept.taskId=done.taskId;
           await mkdir(dir,{recursive:true,mode:0o700}); await writePrivate(file,kept);
         }
         if(done.refused!=='profile')return done.reply;

@@ -7,7 +7,7 @@ type Args = Record<string, unknown>;
 type Content = {type:'text';text:string} | {type:'image';data:string;mimeType:string};
 export type Reply = {content:Content[]; isError?:boolean; structuredContent?:Record<string,unknown>};
 /** What the thread keeps between calls and across expired sessions. */
-export type Owned = {taskId:string|null; groups:string[]};
+export type Owned = {taskId:string|null};
 export type Dialog = {page:number; accept:boolean; text:string|null};
 export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null};
 export type Plan = {code:string; timeout:number; changes:boolean; entered:string[]; sensitive:boolean; render:(value:Args, images:Content[])=>Reply};
@@ -51,12 +51,13 @@ function integers(args:Args,name:string,tool:string):number[] {
 }
 const clamp=(value:number,low:number,high:number)=>Math.min(high,Math.max(low,Math.round(value)));
 
-/** These never lead to a website, and scripts belong in evaluate_in_page. */
+/** Only websites: browser pages and local files would open the browser itself to page tools. */
 function address(url:string,tool:string):string {
-  let protocol='';
-  // The parser drops the whitespace and control characters that browsers ignore as well.
-  try{protocol=new URL(url).protocol;}catch{/* The browser reports an incomplete address itself. */}
-  return ['javascript:','vbscript:','file:','data:'].includes(protocol) ? refuse(`${tool} refuses ${protocol} URLs; only http(s) is allowed`) : url;
+  // The parsed form is sent, so that the browser cannot read the address differently.
+  let parsed:URL;
+  try{parsed=new URL(url);}catch{return refuse(`${tool}: write the whole address, such as https://example.com/`);}
+  return ['http:','https:'].includes(parsed.protocol) || parsed.href==='about:blank' ? parsed.href
+    : refuse(`${tool} refuses ${parsed.protocol} URLs; only http(s) is allowed`);
 }
 
 /** Page text between markers with a one-time number, so that a page cannot imitate the end. */
@@ -103,7 +104,7 @@ const refusals:Record<string,string>={
 /** Chooses the script for one call. Throws ArgumentError when the call cannot be made as given. */
 export function plan(tool:string,args:Args,context:Context):Plan {
   if(notYet[tool])return refuse(notYet[tool]);
-  const base={profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName,groups:context.owned.groups};
+  const base={profile:context.profile,profileId:context.profileId,taskId:context.owned.taskId,taskName:context.taskName};
   const make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered:string[]=[],sensitive=false):Plan=>{
     const values=entered.filter(value=>value!=='');
     return {code:script(name,{...base,...extra},sensitive || values.length>0),timeout:tool==='pursue' ? pursueLimit : callLimit,changes,entered:values,sensitive,render};
@@ -182,6 +183,7 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     case 'pursue': {
       const {page:_page,...request}=args;
       const id=page();
+      if(Array.isArray(request.destinations))request.destinations=request.destinations.map(item=>({...item,url:address(String(item?.url),tool)}));
       return make('pursue',{page:id,request},true,value=>{
         const out=value.out as Args;
         return reply(untrusted(JSON.stringify(out,null,2),value.origin),{page:id,...out});
@@ -425,12 +427,12 @@ export function runReply(result:unknown):{value:unknown;error:RunError|null;text
   return {value,error,text,meta,images:content.filter(item=>item.type==='image')};
 }
 
-export type Outcome={refused:string|null; reply:Reply; taskId:string|null; groups:string[]};
+export type Outcome={refused:string|null; reply:Reply; taskId:string|null};
 export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const {value,error,meta,images}=runReply(result);
   // A task created by a run that failed later still holds its tab.
   const created=meta.tasks?.filter(task=>task.kind==='created').at(-1)?.id ?? null;
-  const done=(shown:Reply,refused:string|null=null,taskId=created,groups:string[]=[]):Outcome=>({refused,reply:shown,taskId,groups});
+  const done=(shown:Reply,refused:string|null=null,taskId=created):Outcome=>({refused,reply:shown,taskId});
   if(error) {
     const uncertain=current.changes && (error.delivery==='unknown' || (error.delivery!=='not_sent' && meta.effects!=='none'));
     return done(failure(describeFault(tool,{code:error.code ?? 'run_failed',message:error.message ?? ''},current,uncertain)));
@@ -441,6 +443,5 @@ export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const shown=current.render(body,images);
   // An unconfirmed step is not an error for the script, but the agent has to know about it.
   if(current.changes && meta.unknown?.length && !shown.content.some(item=>item.type==='text' && item.text.includes(maybeDone.trim())))shown.content.push({type:'text',text:`note: BrowserOS could not confirm one of the steps.${maybeDone}`});
-  const group=(body.group as Group|undefined)?.groupId;
-  return done(shown,null,typeof body.task==='string' ? body.task : created,group ? [group] : []);
+  return done(shown,null,typeof body.task==='string' ? body.task : created);
 }

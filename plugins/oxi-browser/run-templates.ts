@@ -49,7 +49,6 @@ const open = async (p, url) => {
 const groups = `
 const listGroups = async () => (await neo.listTabGroups()).groups ?? [];
 const allMine = ids => { const own = new Set(mine().map(p => p.tabId)); return ids.length > 0 && ids.every(id => own.has(id)); };
-const joinable = group => allMine(group.tabIds ?? []) || A.groups.includes(group.groupId);
 `;
 
 const chosen = `
@@ -154,7 +153,7 @@ if (A.groupId) {
   try {
     const group = (await listGroups()).find(g => g.groupId === A.groupId);
     if (!group) out.group = 'closed';
-    else if (!joinable(group)) out.group = 'foreign';
+    else if (!allMine(group.tabIds ?? [])) out.group = 'foreign';
     else { await neo.addToTabGroup(A.groupId, [tab]); out.group = 'joined'; }
   } catch (e) { out.group = 'failed'; }
 }
@@ -269,7 +268,7 @@ let id = A.groupId;
 if (id) {
   const group = (await listGroups()).find(g => g.groupId === id);
   if (!group) return { refused: 'group' };
-  if (!joinable(group)) return { refused: 'foreign-group' };
+  if (!allMine(group.tabIds ?? [])) return { refused: 'foreign-group' };
   await neo.addToTabGroup(id, chosen);
 } else id = (await neo.createTabGroup({ pages: chosen, title: A.title })).group.groupId;
 if (Object.keys(A.changes).length) await neo.updateTabGroup(id, A.changes);

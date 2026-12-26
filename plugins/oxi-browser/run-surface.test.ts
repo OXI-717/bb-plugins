@@ -76,7 +76,7 @@ test('profile errors carry the words of BrowserOS, shortened', async (t) => {
 test('no script works in Default or in a foreign profile', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open(), session=[...browser.sessions.keys()][0]!;
-  const base={profile:'Example',profileId:'id-example',taskId:[...browser.tasks][0],taskName:'x',groups:[],page,pages:[page],action:'reload',format:'text',
+  const base={profile:'Example',profileId:'id-example',taskId:[...browser.tasks][0],taskName:'x',page,pages:[page],action:'reload',format:'text',
     markdown:{limit:9},options:{},for:'time',ms:0,source:'1',timeout:9,maxChars:9,kind:'click',ref:'e1',url:'https://example.com',groupId:null,title:'t',changes:{},files:[],request:{},windowId:1,pattern:'x',over:'ax',limit:1};
   const run=async(name:TemplateName)=>JSON.parse((await browser.execute(session,script(name,base))).content[0]!.text!);
   for(const selected of [null,'Default']) {
@@ -109,14 +109,14 @@ test('arguments stay data in every script', async (t) => {
   const page=await open(), group=browser.addGroup([page]);
   const attacks=['"); neo.closeWindow(1); ("','\\"); neo.closeWindow(1); //','`${neo.closeWindow(1)}`',"'); neo.closeWindow(1); ('",'\n;neo.closeWindow(1);\n','\u2028neo.closeWindow(1)\u2029','*/ neo.closeWindow(1); /*','</script>','__proto__','$&$1'];
   const calls:((text:string)=>readonly [string,Record<string,unknown>])[]=[
-    text=>['tabs',{action:'new',url:text}],text=>['tabs',{action:'new',groupId:text}],text=>['navigate',{page,url:text}],
+    text=>['tabs',{action:'new',url:'https://example.com/?'+text}],text=>['tabs',{action:'new',groupId:text}],text=>['navigate',{page,url:'https://example.com/#'+text}],
     text=>['tab_groups',{action:'create',pages:[page],title:text}],text=>['tab_groups',{action:'update',groupId:group,title:text}],
     text=>['tab_groups',{action:'update',groupId:text,title:'x'}],text=>['tab_groups',{action:'close',groupId:text}],text=>['tab_groups',{action:'create',pages:[page],groupId:text}],
     text=>act(page,'click',{ref:text}),text=>act(page,'type',{text}),text=>act(page,'fill',{ref:'e1',value:text}),text=>act(page,'fill',{fields:[{ref:text,value:text}]}),
     text=>act(page,'press',{key:text}),text=>act(page,'select',{ref:'e1',value:text}),text=>act(page,'drag',{ref:'e1',targetRef:text}),text=>act(page,'type_at',{x:1,y:1,text}),
     text=>['read',{page,format:'text',selector:text}],text=>['read',{page,selector:text}],text=>['grep',{page,pattern:text}],
     text=>['wait',{page,for:'text',value:text,timeout:0}],text=>['wait',{page,for:'selector',value:text,timeout:0}],
-    text=>['download',{page,ref:text}],text=>['upload',{page,ref:'e1',files:[text]}],text=>['pursue',{page,goal:text,values:{name:text},destinations:[{label:text,url:text}]}],
+    text=>['download',{page,ref:text}],text=>['upload',{page,ref:'e1',files:[text]}],text=>['pursue',{page,goal:text,values:{name:text},destinations:[{label:text,url:'https://example.com/?'+text}]}],
   ];
   const constant=Object.values(templates) as string[];
   await Promise.all(calls.map(async(make,index)=>{
@@ -198,6 +198,14 @@ test('groups and windows close only when every tab in them belongs to the thread
   assert.match(all(await call('windows',{action:'close',windowId:1})),/window stays open/);
   assert.match(all(await call('windows',{action:'close',windowId:77})),/not open/);
   assert.ok(!browser.touched.some(item=>/^(close|update)|addTo/.test(item)));
+
+  // A group this thread made is no longer its own once the user puts a tab into it.
+  const joined=(await call('tab_groups',{action:'create',pages:[page],title:'Joined'})).structuredContent.group.groupId;
+  browser.groups.get(joined)!.tabIds.push(user.tabId); browser.touched.length=0;
+  assert.match(all(await call('tabs',{action:'new',groupId:joined})),/was not added to it/);
+  assert.match(all(await call('tab_groups',{action:'create',groupId:joined,pages:[page],title:'x'})),/contains tabs of the user/);
+  assert.ok(!browser.touched.some(item=>/^update|addTo/.test(item)));
+  browser.groups.delete(joined);
 
   const {group}=(await call('tab_groups',{action:'create',pages:[page],title:'Mine',color:'blue'})).structuredContent;
   assert.deepEqual([group.title,group.color,group.pageIds],['Mine','blue',[page]]);
@@ -358,8 +366,10 @@ test('reading, navigation and pictures keep their earlier replies', async (t) =>
   assert.match(all(await call('navigate',{page,url:'https://nowhere.invalid/'})),/^navigate failed: navigation_failed: net::ERR_NAME_NOT_RESOLVED/);
   assert.equal((await call('navigate',{page,url:'https://example.com/a.zip'})).structuredContent.download,true);
   browser.runs.length=0;
-  for(const url of ['javascript:alert(1)','java\nscript:alert(1)',' file:///etc/hosts','VBScript:x','DATA:text/html,x'])for(const [tool,args] of [['navigate',{page,url}],['tabs',{action:'new',url}]] as const)
+  for(const url of ['javascript:alert(1)','java\nscript:alert(1)',' file:///etc/hosts','VBScript:x','DATA:text/html,x','chrome://extensions','view-source:file:///etc/hosts','view-source:https://example.com','about:config','blob:https://example.com/1','chrome-extension://a/b','localhost:3000'])for(const [tool,args] of [['navigate',{page,url}],['tabs',{action:'new',url}]] as const)
     assert.match(all(await call(tool,args)),/refuses .*only http\(s\) is allowed/);
+  assert.match(all(await call('navigate',{page,url:'example.com'})),/write the whole address/);
+  assert.match(all(await call('pursue',{page,goal:'x',destinations:[{label:'a',url:'chrome://settings'}]})),/pursue refuses chrome: URLs/);
   assert.equal(browser.runs.length,0);
   const dead=await call('tabs',{action:'new',url:'https://nowhere.invalid/'});
   assert.equal(dead.isError,undefined); assert.match(all(dead),/The tab stays open/);
@@ -402,7 +412,7 @@ test('tools without a replacement answer clearly, and run stays closed to agents
 });
 
 test('replies recorded from BrowserOS 0.0.116 are understood', () => {
-  const page=570847286, context={profile:'Example',profileId:'ID',taskName:'x',owned:{taskId:null,groups:[]},dialog:null};
+  const page=570847286, context={profile:'Example',profileId:'ID',taskName:'x',owned:{taskId:null},dialog:null};
   const show=(step:keyof typeof live,tool:string,args:Record<string,unknown>)=>{
     const result=outcome(tool,plan(tool,args,context),live[step]);
     return {...result,text:all(result.reply as Answer),data:result.reply.structuredContent as any,failed:result.reply.isError===true};

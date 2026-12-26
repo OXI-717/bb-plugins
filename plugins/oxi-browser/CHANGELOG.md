@@ -7,7 +7,7 @@
 - Agents still cannot call `run`. The plugin sends its own fixed scripts and passes arguments as data. Each script first checks that it runs in the assigned profile and otherwise does nothing.
 - Errors about profile selection now include the text of BrowserOS, shortened.
 - With the script tool, only tabs opened by the thread can be read, changed or closed. They stay with the thread after its session expires. Tab groups and windows close only when all their tabs belong to the thread.
-- With the script tool, some replies differ. A dialog is answered during the action that opens it, so `dialog_accept` and `dialog_dismiss` apply to the next action. Screenshots ignore `size`. A fixed pause is limited to 60 seconds. Long page text and results are cut, without a file on the browser host.
+- With the script tool, some replies differ. A dialog is answered during the action that opens it, so `dialog_accept` and `dialog_dismiss` apply to the next action. Screenshots ignore `size`. A fixed pause is limited to 60 seconds. Only website addresses can be opened, not pages of the browser itself. Long page text and results are cut, without a file on the browser host.
 - `history` and `pdf` are not available with the script tool yet and say so.
 
 ## 0.1.5
