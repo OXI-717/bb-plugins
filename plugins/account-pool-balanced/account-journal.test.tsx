@@ -105,9 +105,9 @@ describe("one entry", () => {
     }
   });
 
-  it("writes the month as a word, as the rest of the page does", () => {
-    expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "en")).toMatch(/10 Feb/);
-    expect(formatJournalTime(Date.UTC(2026, 1, 10, 12), "ru")).toMatch(/10 февр/);
+  it("writes the time in the zone of the pool and names it, as the rest of the page does", () => {
+    expect(formatJournalTime(Date.UTC(2026, 1, 10, 22, 5), "en")).toMatch(/^11 Feb,? 01:05 MSK$/);
+    expect(formatJournalTime(Date.UTC(2026, 1, 10, 22, 5), "ru")).toMatch(/^11 февр\.,? 01:05 МСК$/);
   });
 });
 
