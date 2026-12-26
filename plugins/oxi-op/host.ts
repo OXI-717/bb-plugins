@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { contract, referencedItems, storeFailureCode, type Route } from './contract.js';
 import { CodedError, errorCode, keyReadFailure, opJson, withUpstreamCalls } from './errors.js';
 import { createKeyCache } from './cache.js';
-import { runProcess, runOwnedProcess, brokerRunner, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, readKeyItem, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences, prepareMigrationVault, readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference } from './core.js';
+import { runProcess, runOwnedProcess, brokerRunner, brokerServes, serviceHealth, storeFields, storeCredential, serviceEnvironment, readOperationBindings, executeOperationBindings, provisionProjectVault, issueServiceAccounts, probeServiceScope, listVaultKeys, execWithKeys, keyReader, readKeyItem, runCommand, overviewVaults, execResolved, runTidy, programAvailable, importFiles, replaceWithReferences, prepareMigrationVault, readMigrationFile, importMigrationPayload, hashMigrationTarget, applyMigrationReference } from './core.js';
 const pending = new Set<string>();
 // BB stops an idle worker after a few minutes, and the cache with it. The lease keeps the worker
 // while there are keys or field names in memory and ends with the last of them.
@@ -42,7 +42,7 @@ const counting = (meter: Meter, run: typeof runProcess): typeof runProcess => (b
 // one, so macOS and 1Password authorise one long-lived service instead of each call.
 const runOp = (route: Route, meter: Meter = {calls: 0}): typeof runProcess =>
     counting(meter, (binary, args, env, input, signal) =>
-        route.authentication === 'desktop' && route.opBroker ? brokerRunner(route.opBroker)(binary, args, env, input, signal) : runProcess(binary, args, env, input, signal));
+        route.authentication === 'desktop' && route.opBroker && brokerServes(args) ? brokerRunner(route.opBroker)(binary, args, env, input, signal) : runProcess(binary, args, env, input, signal));
 async function environment(route: Route, signal: AbortSignal, serviceAccountToken?: string) {
     if (signal.aborted)
         throw new Error('Operation cancelled');

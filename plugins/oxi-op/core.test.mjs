@@ -473,11 +473,40 @@ test('the broker service runs allowed op calls, refuses others and passes input'
   assert.equal(result,'created');
   await writeFile(fake,original);
   await assert.rejects(run('op',['--account','A','run','--','sh'],{}),e=>e.message.includes('[broker-refused]'));
+  for(const args of [['vault','delete','v'],['service-account','create','n','--vault','v:read_items','--raw'],['service-account','ratelimit']])
+   await assert.rejects(run('op',['--account','A',...args],{}),e=>e.message.includes('[broker-refused]'),args.join(' '));
+  assert.match(await run('op',['--account','A','vault','create','n'],{}),/vault\|create/,'the other vault calls stay');
   await assert.rejects(run('op',['item','list'],{}),e=>e.message.includes('[broker-refused]'));
   await assert.rejects(run('op',['--account','A','fail'],{}),e=>e.message.includes('[broker-refused]'));
   await assert.rejects(run('op',['--account','A','item','list','fail'],{}),e=>e.message.includes('[op-exit]')&&e.message.includes('process exit 5'));
  }finally{broker.kill('SIGTERM');await new Promise(r=>setTimeout(r,200));await rm(dir,{recursive:true,force:true});}
  await assert.rejects(brokerRunner(sock)('op',['--account','A','whoami'],{}),e=>e.message.includes('[broker-unavailable]'));
+});
+test('vault removal and service account issue start op directly, everything else uses the configured broker',async t=>{
+ if(!['linux','darwin'].includes(process.platform))return t.skip('POSIX only');
+ const {createServer}=await import('node:net');
+ const dir=await mkdtemp('/tmp/oxop-'),sock=join(dir,'b.sock'),fake=join(dir,'op'),brokered=[];
+ const account=fakeAccount();
+ const broker=createServer(c=>c.once('data',async line=>{
+  const args=JSON.parse(line).args.slice(2);brokered.push(args.slice(0,2).join(' '));
+  c.end(JSON.stringify({code:0,stdout:Buffer.from(await account.run('op',args)).toString('base64')})+'\n');
+ }));
+ await new Promise(resolve=>broker.listen(sock,resolve));
+ await writeFile(fake,'#!/bin/sh\nprintf "%s|" "$@" "bio=$OP_BIOMETRIC_UNLOCK_ENABLED" "tok=${OP_SERVICE_ACCOUNT_TOKEN:-none}" >> "$(dirname "$0")/direct"\necho >> "$(dirname "$0")/direct"\necho synthetic-issued-token\n',{mode:0o755});
+ const host=experimental_createHostEntryHarness(hostEntry);
+ const route={projectId:'target',profile:'setup',hostId:'m',vaultId:'backup-vault',opBinary:fake,opBroker:sock,authentication:'desktop',accountId:'A',requireApproval:true,operations:[]};
+ const direct=()=>readFileSync(join(dir,'direct'),'utf8').trim().split('\n');
+ try{
+  const vaultId='a'.repeat(26);
+  assert.deepEqual((await host.experimental_call('tidy',{route,steps:[{kind:'delete-vault',vaultId}]})).results,[{kind:'delete-vault',ok:true}]);
+  assert.deepEqual(direct(),['--account|A|vault|delete|'+vaultId+'|bio=true|tok=none|']);
+  assert.deepEqual(brokered,['item list','vault list']);
+  const issued=await host.experimental_call('issueServiceAccounts',{route,projectId:'target',vaultName:'Example — Automation',backupVaultId:'backup-vault',accounts:accounts.slice(0,1)});
+  assert.deepEqual(issued.accounts,[{profile:'routine',token:'synthetic-issued-token',recovered:false}]);
+  assert.equal(direct().length,2);
+  assert.match(direct()[1],/^--account\|A\|service-account\|create\|Example pipeline reader\|/);
+  assert(brokered.includes('vault create')&&brokered.includes('item create')&&!brokered.some(call=>/^service-account|^vault delete/.test(call)));
+ }finally{await host.experimental_dispose();await new Promise(resolve=>broker.close(resolve));await rm(dir,{recursive:true,force:true});}
 });
 test('a direct op call gets /dev/null without input and a socket with it, like the broker',async()=>{
  const probe=['-c','if [ -c /dev/stdin ]; then echo null; elif [ -p /dev/stdin ]; then echo fifo; elif [ -S /dev/stdin ]; then echo socket; else echo other; fi'];
@@ -499,7 +528,7 @@ test('cancelling a broker call stops the running op before it can finish a chang
  try{
   for(let i=0;i<100;i++){try{await stat(sock);break;}catch{await new Promise(r=>setTimeout(r,50));}}
   const controller=new AbortController();
-  const pending=brokerRunner(sock)('op',['--account','A','vault','delete','v'],{},undefined,controller.signal).catch(e=>e.message);
+  const pending=brokerRunner(sock)('op',['--account','A','item','delete','v'],{},undefined,controller.signal).catch(e=>e.message);
   await new Promise(r=>setTimeout(r,300));controller.abort();
   assert((await pending).includes('[cancelled]'));
   await new Promise(r=>setTimeout(r,2000));

@@ -23,13 +23,13 @@ function migrate(db, statements) {
 function harness(store=new Map(),filename=':memory:'){
  const remotes=[{serverId:'alpha',label:'Alpha',projectId:'proj_alpha',bridgeHostId:'host_bridge',sshTarget:'remote-alpha',remotePort:38886,allowWrites:true},{serverId:'beta',label:'Beta',projectId:'proj_beta',bridgeHostId:'host_bridge',sshTarget:'remote-beta',remotePort:38886,allowWrites:true}];
  const config={enabled:true,servers:JSON.stringify(remotes)};
- const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active',ownerStatus='active';
+ let rpc;const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active',ownerStatus='active';
  const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map(),warnings=[],infos=[];let dispose,cli,configureAgent;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
  const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
  const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,status:ownerStatus};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
- const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:()=>{}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:msg=>warnings.push(msg),info:msg=>infos.push(msg)},onDispose:fn=>dispose=fn,
+ const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:(_contract,handlers)=>{rpc=handlers;}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:msg=>warnings.push(msg),info:msg=>infos.push(msg)},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
    calls.push({method,...input});
    if(method==='sendMessage'){sends.push(input);return sendResponse(input);}
@@ -55,16 +55,17 @@ function harness(store=new Map(),filename=':memory:'){
    return {status,bodyBase64:Buffer.from(JSON.stringify(result)).toString('base64'),contentType:'application/json'};
   }})},http:{route:(m,p,fn)=>routes.set(`${m} ${p}`,fn),experimental_websocket:(p,fn)=>sockets.set(p,fn)}};
  plugin(bb);
- async function request(path,body,method='POST'){
+ // As from the BB page: the browser adds `Origin`.
+ async function request(path,body,method='POST',headers={origin:'http://primary.invalid'}){
   const url=`http://primary.invalid${path}`;
-  return routes.get(`${method} ${path}`)({req:{json:async()=>body,url,raw:new Request(url,{method,...(method==='POST'?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
+  return routes.get(`${method} ${path}`)({req:{json:async()=>body,url,raw:new Request(url,{method,headers:{...headers,...(method==='POST'?{'content-type':'application/json'}:{})},...(method==='POST'?{body:JSON.stringify(body)}:{})})},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
  async function uiRequest(method,path,body,contentType='application/json'){
   const url=new URL(path,'http://primary.invalid');
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {bb,db,stops,sends,approvals,warnings,infos,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,rpc:()=>rpc,stops,sends,approvals,warnings,infos,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -165,10 +166,42 @@ test('fresh list is never stale and a newly visible thread can be subscribed',as
   const envelope={serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap',body:null};const first=await(await h.request('/proxy',envelope)).json();h.next();const next=await(await h.request('/proxy',envelope)).json();assert.notEqual(first.projects[0].threads[0].title,next.projects[0].threads[0].title);
   h.remoteIds.alpha.add('thr_newalpha');
   const ws={readyState:1,sent:[],send(s){this.sent.push(JSON.parse(s))},close(){this.readyState=3}};
-  const handlers=h.sockets.get('/remote-ws')({url:new URL('http://primary.invalid/remote-ws?serverId=alpha')});await handlers.onOpen(ws);
+  const handlers=h.sockets.get('/remote-ws')({url:new URL('http://primary.invalid/remote-ws?serverId=alpha'),headers:new Headers({origin:'http://primary.invalid'})});await handlers.onOpen(ws);
   await handlers.onMessage(ws,JSON.stringify({type:'subscribe',target:{kind:'thread-detail',threadId:'thr_newalpha'}}));assert.ok(h.calls.some(c=>c.method==='send'&&JSON.parse(c.data).target?.threadId==='thr_newalpha'));
   const conn=h.calls.find(c=>c.method==='connect');h.signals.get('frame')({hostId:'host_bridge',payload:{id:conn.id,data:JSON.stringify({type:'changed',entity:'thread',id:'thr_private',metadata:{projectId:'proj_alpha'}})}});
   assert.equal(ws.sent.at(-1).entity,'project');assert.equal(ws.sent.at(-1).id,'proj_alpha');await handlers.onClose();
+ }finally{await h.dispose();}
+});
+test('a direct read follows allowAgentReads, the BB page reads as before',async()=>{
+ const h=harness();try{
+  const allow=value=>{h.remotes[0].allowAgentReads=value;h.config.servers=JSON.stringify(h.remotes);};
+  const open=async headers=>{
+   const ws={readyState:1,sent:[],send(s){this.sent.push(JSON.parse(s))},close(){this.readyState=3}};
+   const handlers=h.sockets.get('/remote-ws')({url:new URL('http://primary.invalid/remote-ws?serverId=alpha'),headers:new Headers(headers)});
+   await handlers.onOpen(ws);const connected=ws.readyState===1;await handlers.onClose();return connected;
+  };
+  const list={serverId:'alpha',method:'GET',path:'/api/v1/sidebar-bootstrap',body:null};
+  for(const envelope of [detail(),list]){
+   const refused=await h.request('/proxy',envelope,'POST',{});
+   assert.equal(refused.status,403);assert.equal((await refused.json()).error.code,'federation_read_denied');
+  }
+  assert.equal(await open({}),false);assert.deepEqual(h.calls,[],'nothing reaches the remote server');
+  for(const headers of [{origin:'http://primary.invalid'},{'sec-fetch-site':'same-origin'},{referer:'http://primary.invalid/'}])
+   assert.equal((await h.request('/proxy',detail(),'POST',headers)).status,200);
+  assert.equal(await open({origin:'http://primary.invalid'}),true);
+  allow(true);
+  assert.equal((await h.request('/proxy',detail(),'POST',{})).status,200);assert.equal(await open({}),true);
+ }finally{await h.dispose();}
+});
+test('the handoff source serves other plugins, and direct callers with allowAgentReads',async()=>{
+ const h=harness();try{
+  const input={serverId:'alpha',projectId:'proj_alpha',threadId:'thr_alpha'};
+  const read=context=>h.rpc().handoffSource(input,context);
+  for(const context of [undefined,{},{experimental_caller:{kind:'client'}}])await assert.rejects(()=>read(context),/not enabled/);
+  assert.deepEqual(h.calls,[]);
+  assert.equal((await read({experimental_caller:{kind:'plugin',pluginId:'example'}})).thread.id,'thr_alpha');
+  h.remotes[0].allowAgentReads=true;h.config.servers=JSON.stringify(h.remotes);
+  assert.equal((await read({experimental_caller:{kind:'client'}})).thread.id,'thr_alpha');
  }finally{await h.dispose();}
 });
 const detail=(id='thr_alpha')=>({serverId:'alpha',method:'GET',path:`/api/v1/threads/${id}`,body:null});
@@ -242,7 +275,7 @@ test('actual upstream blocks config changed during the awaited probe',async()=>{
 test('timeline subscriptions forward only verified subscribed thread frames',async()=>{
  const h=harness();try{
   const ws={readyState:1,sent:[],send(s){this.sent.push(JSON.parse(s))},close(){this.readyState=3}};
-  const handlers=h.sockets.get('/remote-ws')({url:new URL('http://primary.invalid/remote-ws?serverId=alpha')});await handlers.onOpen(ws);
+  const handlers=h.sockets.get('/remote-ws')({url:new URL('http://primary.invalid/remote-ws?serverId=alpha'),headers:new Headers({origin:'http://primary.invalid'})});await handlers.onOpen(ws);
   const target={kind:'thread-timeline',threadId:'thr_alpha',segmentLimit:null,deferContent:true};
   const conn=h.calls.find(c=>c.method==='connect');
   const emit=t=>h.signals.get('frame')({hostId:'host_bridge',payload:{id:conn.id,data:JSON.stringify({type:'thread-timeline',target:t,timeline:{tag:'test',rows:[]}})}});

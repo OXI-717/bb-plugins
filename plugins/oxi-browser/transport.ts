@@ -3,13 +3,14 @@ import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { BrowserRejection, cleanArguments, cleanToolReply, parseReply } from './policy.ts';
-import { ArgumentError, dialogAnswer, dialogArmed, mayRepeat, outcome, outputPart, resetTo, plan, runReply, withheld, type Context, type Dialog, type Owned, type Printed, type Reply } from './run-surface.ts';
+import { ArgumentError, checkedAddresses, localHost } from './address.ts';
+import { dialogAnswer, dialogArmed, mayRepeat, outcome, outputPart, resetTo, plan, runReply, withheld, type Context, type Dialog, type Owned, type Printed, type Reply } from './run-surface.ts';
 import { script } from './run-templates.ts';
 
 // `tools`: the server offers the separate tools; `run`: it offers only the script tool.
 type Mode = 'tools'|'run';
 type State = {session:string; profile:string; projectId:string; protocol:string; version?:string; mode?:Mode; profileId?:string};
-type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>};
+type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>;closedPorts?:number[]};
 type Kept = Owned & {profile:string;projectId:string;taskId?:string|null};
 const sessionRenewed='Browser session expired and was renewed. Tabs opened earlier are no longer yours: reclaim only your groupId before you act on them.';
 // Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
@@ -194,7 +195,10 @@ export class BrowserTransport {
   }
 
   async call(input:Input, dataDir:string, signal:AbortSignal):Promise<unknown> {
-    const args=cleanArguments(input.tool,input.args);
+    let args=cleanArguments(input.tool,input.args);
+    // Before the first request, and the same for both kinds of servers. The port of BrowserOS is always closed.
+    try{args=checkedAddresses(input.tool,args,localHost([...(input.closedPorts ?? []),Number(new URL(this.endpoint).port)]));}
+    catch(e){if(e instanceof ArgumentError)return {isError:true,content:[{type:'text',text:e.message}]};throw e;}
     const key=createHash('sha256').update(input.threadId).digest('hex');
     const prior=this.queues.get(key) ?? Promise.resolve();
     const job=prior.catch(()=>{}).then(async()=>{
