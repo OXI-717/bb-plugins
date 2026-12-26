@@ -9,7 +9,7 @@ export type Reply = {content:Content[]; isError?:boolean; structuredContent?:Rec
 /** What the thread keeps between calls and across expired sessions. */
 export type Owned = {taskIds:string[]};
 export type Dialog = {page:number; accept:boolean; text:string|null; sensitive:boolean};
-export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null};
+export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null; fresh?:boolean};
 export type Plan = {code:string; timeout:number; changes:boolean; entered:string[]; sensitive:boolean; render:(value:Args, images:Content[])=>Reply};
 
 const callLimit=75_000;
@@ -111,7 +111,7 @@ const refusals:Record<string,string>={
 
 /** Chooses the script for one call. Throws ArgumentError when the call cannot be made as given. */
 export function plan(tool:string,args:Args,context:Context):Plan {
-  const base={profile:context.profile,profileId:context.profileId,taskIds:context.owned.taskIds,taskName:context.taskName};
+  const base={profile:context.profile,profileId:context.profileId,taskIds:context.owned.taskIds,taskName:context.taskName,fresh:context.fresh===true};
   const make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered:string[]=[],sensitive=false):Plan=>{
     const values=entered.filter(value=>value!=='');
     return {code:script(name,{...base,...extra},sensitive || values.length>0),timeout:tool==='pursue' ? pursueLimit : callLimit,changes,entered:values,sensitive,render};
@@ -469,8 +469,10 @@ export function runReply(result:unknown):{value:unknown;error:RunError|null;text
   return {value,error,text,meta,images:content.filter(item=>item.type==='image')};
 }
 
-/** `taskIds` replaces the kept tasks; `created` is added to them. */
-export type Outcome={refused:string|null; reply:Reply; taskIds:string[]|null; created:string|null};
+/** The script that lets the next run start in the current work session; see `own` in run-templates.ts. */
+export const resetTo=(context:Context,task:string):string=>script('reset',{profile:context.profile,profileId:context.profileId,task});
+/** `taskIds` replaces the kept tasks; `created` is added to them. With `restart` nothing was done yet. */
+export type Outcome={restart?:string; refused:string|null; reply:Reply; taskIds:string[]|null; created:string|null};
 export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const {value,error,meta,images}=runReply(result);
   // A task created by a run that failed later still holds its tab.
@@ -483,6 +485,7 @@ export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   }
   if(!value || typeof value!=='object')return done(failure(`${tool} failed: BrowserOS returned an unexpected reply.${current.changes ? maybeDone : ''}`));
   const body=value as Args;
+  if(typeof body.restart==='string')return {...done(failure('BrowserOS began a new work session.')),created:null,restart:body.restart};
   if(typeof body.refused==='string')return done(failure(refusals[body.refused] ?? 'The run was not in the assigned profile.'),body.refused);
   const shown=current.render(body,images);
   // An unconfirmed step is not an error for the script, but the agent has to know about it.

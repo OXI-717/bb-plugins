@@ -285,8 +285,11 @@ test('after a pause new tabs work fully, and earlier ones say what they still ca
   assert.match(all(await call(...act(early,'click',{ref:'e1'}))),/^ok/);
 
   // New tabs share one new task, and the thread keeps both sets.
+  browser.runs.length=0;
   const late=await open(), later=await open();
   assert.equal(browser.tasks.size,2);
+  // Only the first of them needed the two extra runs.
+  assert.deepEqual(browser.runs.map(run=>Boolean(run.args.fresh)),[false,false,true,false]);
   assert.match(all(await call('pursue',{page:late,goal:'Open results'})),/"outcome": "completed"/);
   assert.match(all(await call('read',{page:late})),/# Title/);
   assert.equal(all(await call('tab_groups',{action:'close',groupId:await group([late])})).startsWith('closed'),true);

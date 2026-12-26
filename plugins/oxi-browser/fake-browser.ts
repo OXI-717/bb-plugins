@@ -20,8 +20,10 @@ export class FakeBrowser {
   readonly profiles=new Map([['Example','id-example'],['Default','id-default']]);
   readonly tabs:FakeTab[]=[];
   readonly tasks=new Set<string>();
-  /** Task → the work session that made it. BrowserOS starts a new one after a pause. */
+  /** Task → its work session. BrowserOS starts a new session after a pause. */
   readonly families=new Map<string,string>();
+  /** The task that a session's next run starts in: the last one its previous run named. */
+  private readonly current=new Map<string,string>();
   /** Ends every `pursue` with a hand-back. */
   handBack=false;
   private works=0; private opened=0; private readonly handed=new Set<string>();
@@ -39,7 +41,7 @@ export class FakeBrowser {
   intercept:{contains:string;reply?:unknown;drop?:boolean}|null=null;
   clickEffect:((tab:FakeTab,ref:string,page:Record<string,unknown>)=>Promise<void>|void)|null=null;
   /** Five minutes without calls: the transport session stays, the work session behind it changes. */
-  idle():void {this.works+=1;this.handed.clear();}
+  idle():void {this.works+=1;this.handed.clear();this.current.clear();}
   private server:Server|null=null; private next=1000; private made=0;
 
   addTab(address:string,taskId:string|null=null,profile='Example',windowId=1):FakeTab {
@@ -106,8 +108,12 @@ export class FakeBrowser {
     const known=new Set(this.tabs.map(tab=>tab.tabId));
     const task=(id:string)=>({id,
       pages:()=>this.tabs.filter(tab=>tab.taskId===id && !tab.closed && known.has(tab.tabId)).map(tab=>this.page(tab)),
-      newPage:async()=>{const tab=this.addTab('about:blank',id,profile ?? 'Default');known.add(tab.tabId);return pageOf(tab.tabId);}});
+      newPage:async()=>{const tab=this.addTab('about:blank',id,profile ?? 'Default');known.add(tab.tabId);return pageOf(tab.tabId);},
+      close:async()=>{touch(id,'closed');for(const tab of this.tabs)if(tab.taskId===id && !tab.closed)this.close(tab);this.tasks.delete(id);}});
     const family=`${session}/${this.works}`;
+    // A new task joins the work session of the task that this run started in, even if that one is over.
+    const joins=this.families.get(this.current.get(session) ?? '') ?? family;
+    const touch=(id:string,kind:string)=>{const note=made.find(item=>item.id===id);if(!note)made.push({id,kind});else if(kind==='closed')note.kind=kind;};
     // Methods of BrowserOS itself take only tabs of the current work session; page operations take any.
     const check=(ids:number[])=>{for(const id of ids)if(this.families.get(this.tabs.find(tab=>tab.tabId===id)?.taskId ?? '')!==family)throw new NeoError('page_not_in_task',"this tab is not one of your task's tabs");};
     const group=(id:string)=>this.groups.get(id) ?? (()=>{throw new NeoError('group_not_found','No such tab group');})();
@@ -118,8 +124,8 @@ export class FakeBrowser {
         if(!this.profiles.has(name))throw new NeoError('profile_not_found',`No profile is named "${name}"`);
         if(!this.ignoreSelection)this.sessions.set(session,name);return {bound:true,binding:{browserProfileId:this.profiles.get(name),name}};
       },
-      createTask:async(name:string)=>{const id=`${name}-${++this.made}`;this.tasks.add(id);this.families.set(id,family);this.handed.delete(session);current.task=id;made.push({id,kind:'created'});return task(id);},
-      task:async(id:string)=>{if(!this.tasks.has(id))throw new NeoError('task_not_found','No such task');current.task=id;return task(id);},
+      createTask:async(name:string)=>{const id=`${name}-${++this.made}`;this.tasks.add(id);this.families.set(id,joins);this.handed.delete(session);current.task=id;touch(id,'created');return task(id);},
+      task:async(id:string)=>{if(!this.tasks.has(id))throw new NeoError('task_not_found','No such task');current.task=id;touch(id,'fetched');return task(id);},
       listTabGroups:async()=>({groups:[...this.groups.values()].map(item=>({...item,tabIds:[...item.tabIds]}))}),
       createTabGroup:async({pages,title}:{pages:{tabId:number}[];title:string})=>{const ids=pages.map(page=>page.tabId);check(ids);return {group:this.groups.get(this.addGroup(ids,title))};},
       updateTabGroup:async(id:string,changes:object)=>{check(group(id).tabIds);this.touched.push('updateTabGroup '+id);Object.assign(group(id),changes);},
@@ -169,6 +175,8 @@ export class FakeBrowser {
     } catch(e) {
       const error=e as NeoError, shape={owner:'script',code:error.code ?? 'script_error',message:error.message,delivery:error.delivery ?? null};
       return {content:[{type:'text',text:`${shape.owner} / ${shape.code}: ${shape.message}`}],isError:true,_meta:meta({status:'error',effects:'none',error:shape})};
+    } finally {
+      for(const {id,kind} of made)if(kind!=='closed')this.current.set(session,id);else if(this.current.get(session)===id)this.current.delete(session);
     }
   }
 

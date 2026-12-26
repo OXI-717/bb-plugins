@@ -14,22 +14,32 @@ if (P?.bound !== true || P.binding?.browserProfileId !== A.profileId || P.bindin
  * After about five minutes without calls BrowserOS starts a new work session. Page operations go
  * on, but its own methods (`neo.pursue`, `neo.readMarkdown`, tab groups) then refuse the tabs of
  * earlier tasks for good. So new tabs always go into a task of the current session.
+ *
+ * A new task joins the session of the task that the run started in, and a run starts in the last
+ * task its predecessor named. Naming the earlier tasks keeps their tabs from being closed by
+ * BrowserOS, but would also draw new tasks into the earlier session. `ownTask` therefore asks for
+ * a restart: `reset` closes an empty task in a run of its own, and the next run starts afresh.
  */
 const own = `
 const fault = e => ({ code: String(e?.code ?? e?.name ?? 'error').slice(0, 80), message: String(e?.message ?? e).slice(0, 4000), delivery: e?.delivery ?? null });
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const isEarlier = e => e?.code === 'page_not_in_task';
 const tasks = [];
+const freshTask = async () => {
+  const task = await neo.createTask(A.taskName);
+  return { task, taskIds: [...tasks.filter(item => pagesOf(item).length > 0).map(item => item.id), task.id] };
+};
 for (const id of A.taskIds) { try { tasks.push(await neo.task(id)); } catch (e) { if (e?.code !== 'task_not_found') throw e; } }
 const pagesOf = task => task.pages().filter(p => p.tabId !== null && !p.isClosed());
 const mine = () => tasks.flatMap(pagesOf);
 const ownTask = async () => {
+  if (A.fresh || tasks.length === 0) return await freshTask();
   const used = tasks.filter(task => pagesOf(task).length > 0), last = used.at(-1);
   // BrowserOS does not tell which session a task belongs to, but it refuses an earlier one at once.
   const current = last && await Promise.race([pause(3000).then(() => true),
     neo.readMarkdown({ page: pagesOf(last)[0], selector: 'title', limit: 1 }).then(() => true, e => !isEarlier(e))]);
-  const task = current ? await neo.task(last.id) : await neo.createTask(A.taskName);
-  return { task, taskIds: [...new Set([...used.map(item => item.id), task.id])] };
+  if (!current) return { restart: (await neo.createTask(A.taskName)).id };
+  return { task: await neo.task(last.id), taskIds: used.map(item => item.id) };
 };
 const look = async (p, options) => {
   try { return { text: await p.ariaSnapshot(options), origin: p.url() }; }
@@ -134,6 +144,7 @@ return out;
 `;
 
 export const templates = {
+  reset: guard + `await (await neo.task(A.task)).close();\nreturn {};`,
   // The only script without the guard: it chooses the profile for later runs and touches no page.
   select: `return await neo.selectProfile({ name: A.profile });`,
 
@@ -160,7 +171,8 @@ return { page: { page: active.tabId, url: String(active.url ?? known.url() ?? ''
   browserProfileId: A.profileId, ownership: isOwn ? 'mine' : known.taskId ? 'other-agent' : 'user' } };
 `,
   tabsNew: guard + own + load + groups + `
-const { task, taskIds } = await ownTask();
+const { task, taskIds, restart } = await ownTask();
+if (restart) return { restart };
 const tab = await task.newPage();
 const out = { taskIds, page: tab.tabId };
 if (A.url !== 'about:blank') Object.assign(out, await open(tab, A.url));
@@ -304,7 +316,8 @@ return { origin: tab.url(), out };
   // Lists name only what belongs to the bound profile, whatever BrowserOS returns.
   windowsList: guard + `return { windows: ((await neo.listWindows()).windows ?? []).filter(w => w.browserProfileId === A.profileId) };`,
   windowsCreate: guard + own + `
-const { taskIds } = await ownTask();
+const { taskIds, restart } = await ownTask();
+if (restart) return { restart };
 return { taskIds, window: (await neo.openWindow()).window };
 `,
   // A window closes with all its tabs, so each of them must be proven to be ours first.
