@@ -69,6 +69,28 @@ priority threads, callers, the sign-in machine, stuck places and the access chec
 [CLI command](docs/native-agy.md#removing-an-account). See
 [Antigravity](docs/native-agy.md) and the [account card](NATIVE-ACCOUNT-SETTINGS.md).
 
+## Addresses of the providers
+
+`bb pool config set anthropicUpstreamBaseUrl <address>` and its counterparts for the other providers
+take an https address on the provider's own server, with any path. The list of servers is in
+[`src/upstream-hosts.ts`](src/upstream-hosts.ts). Before every request Pooler checks the address again,
+and it follows no redirects.
+
+To use a server of your own, such as a company gateway, name it in the environment of the BB
+**server** and restart BB:
+
+```sh
+BB_POOL_UPSTREAM_ORIGINS="claude=https://gateway.example,grok=http://127.0.0.1:8080"
+```
+
+Each entry allows one origin (scheme, host and port) for one provider: `claude`, `codex`, `kimi`,
+`zai`, `opencode-go`, `neuraldeep`, `cursor`, `devin` or `grok`. Only these entries may use http.
+Then save the address with `bb pool config set`. When you remove an entry, requests stop going to
+that server until you save another address.
+
+An address saved before Pooler had this list goes on working. It can be changed only to an accepted
+one. The Pooler page and `bb pool status` name every address that is not the provider's own.
+
 ## Reading the overview
 
 The HTTP count comes from the hub’s `status.get.inFlight`. It includes

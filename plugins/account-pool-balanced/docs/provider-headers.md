@@ -14,6 +14,7 @@ pool: [`src/forward-headers.ts`](../src/forward-headers.ts).
 | `authorization`, `proxy-authorization`, `cookie`, `x-api-key`, `api-key`, `x-goog-api-key`, `x-xai-token-auth` | The caller has a key for Pooler only. Pooler sets the access of the account. |
 | `chatgpt-account-id`, `openai-organization`, `openai-project`, `anthropic-organization-id`, `x-goog-user-project` | They name an account at the provider, and Pooler chooses the account. |
 | `forwarded`, `via`, `x-forwarded-*`, `x-real-ip`, `true-client-ip`, `cf-*`, `cdn-loop`, `tailscale-*` and the names that other proxies use for the address of a caller | They come from proxies and tunnels in front of Pooler. The provider would see the addresses of different people on one account. |
+| `x-original-url`, `x-rewrite-url`, `x-http-method-override` | They ask for another path or method than the request has. Pooler has checked the request itself. |
 | `x-bb-*` | Between BB, Pooler and their launchers. |
 | `x-request-id` of exactly 32 lowercase hexadecimal characters | The label of a gateway in front of Pooler. Other values are the caller's own and pass. |
 | Any header that contains the key of the caller | A copy of the key under a name that Pooler does not know. |

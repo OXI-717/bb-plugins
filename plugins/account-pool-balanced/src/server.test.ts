@@ -185,6 +185,8 @@ async function resolveGrokEnv(
   });
   const token = entries.find((entry) => entry.name === "XAI_API_KEY");
   const proxy = entries.find((entry) => entry.name === "GROK_CLI_CHAT_PROXY_BASE_URL");
+  // Which of the two the client takes depends on its version and on the way it signs in.
+  expect(entries.find((entry) => entry.name === "GROK_XAI_API_BASE_URL")?.value).toEqual(proxy?.value);
   const grokHome = entries.find((entry) => entry.name === "GROK_HOME");
   if (token === undefined || typeof token.value !== "string") {
     throw new Error("Grok Account Pool token was not resolved.");
@@ -655,7 +657,7 @@ describe("Account Pool plugin", () => {
       dataDir,
       sdk: sdkStubs(),
     });
-    await createAccountPoolPlugin({ vpnPayload: async (timestamp) => vpnProof(timestamp, "connected")})(host.bb);
+    await createAccountPoolPlugin({ upstreamOrigins: "claude=http://127.0.0.1:9000", vpnPayload: async (timestamp) => vpnProof(timestamp, "connected")})(host.bb);
     cleanups.push(async () => {
       await host.harness.lifecycle.dispose();
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -731,7 +733,7 @@ describe("Account Pool plugin", () => {
       "config",
       "set",
       "grokUpstreamBaseUrl",
-      "https://grok.example/v1",
+      "https://api.x.ai/v2",
     ]);
     expect(grokSet.exitCode).toBe(0);
     expect((await host.harness.behavior.runCli([
@@ -743,7 +745,7 @@ describe("Account Pool plugin", () => {
     expect(await host.harness.behavior.callRpc("config.get", null)).toMatchObject({
       codexScopedReplayProjectId: "proj_fixture", codexScopedReplayWindowMs: 12_000,
     });
-    expect(grokSet.stdout).toContain("grokUpstreamBaseUrl: https://grok.example/v1");
+    expect(grokSet.stdout).toContain("grokUpstreamBaseUrl: https://api.x.ai/v2");
   });
 
   it.each([
@@ -8531,11 +8533,10 @@ it('denies a project-bound client revoked while reading its body',async()=>{
  const file=path.join(fixture.dataDir,'bound.token');
  await fixture.host.harness.behavior.runCli(['client','add','slow','--output',file,'--project','project-one']);
  const token=(await fs.readFile(file,'utf8')).trim();
- const original=Request.prototype.arrayBuffer;
- const body=vi.spyOn(Request.prototype,'arrayBuffer').mockImplementationOnce(async function(this:Request){
+ const body=vi.spyOn(Request.prototype,'body','get').mockImplementationOnce(()=>new ReadableStream<Uint8Array<ArrayBuffer>>({async start(controller){
   await fixture.host.harness.behavior.runCli(['client','revoke','slow']);
-  return original.call(this);
- });
+  controller.enqueue(new TextEncoder().encode('{}'));controller.close();
+ }}));
  try {
   const response=await fixture.host.harness.behavior.fetchHttp('POST','/v1/messages',{headers:authHeaders(token),body:'{}'});
   expect(response.status).toBe(403);await response.text();expect(attempts).toEqual([]);
@@ -9045,8 +9046,10 @@ describe('trusted automation account admission', () => {
     outbound.mockClear();
     for(const route of routes[provider]) {
       const response=await request(token,route);
-      expect(response.status,route).toBe(403);
-      expect(response.headers.get('x-bb-pool-error')).toBe('POOL_ACCOUNT_POLICY');
+      // These are for no issued key, whatever the account allows.
+      const closed=/\/(?:GetUserJwt|RegisterMarketplaceAndPlugins)$/.test(route);
+      expect(response.status,route).toBe(closed?404:403);
+      expect(response.headers.get('x-bb-pool-error')).toBe(closed?'POOL_ACCOUNT_METHOD':'POOL_ACCOUNT_POLICY');
       await response.text();
     }
     expect(outbound).not.toHaveBeenCalled();

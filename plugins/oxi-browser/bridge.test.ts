@@ -318,7 +318,7 @@ test('run and indirect runtime capabilities are denied before any upstream traff
 
 test('registration and CLI preserve tool allowlist, binding settings, and deadlines', async ({mock}) => {
   const {default: plugin} = await import('./server.ts');
-  const settings = {browserHost:'synthetic-host',projectProfiles:'{"example":"Example"}',threadProfiles:'{}'};
+  const settings = {browserHost:'synthetic-host',projectProfiles:'{"example":"Example"}',threadProfiles:'{}',closedLocalPorts:'38886, 4001'};
   const before = JSON.stringify(settings);
   const registered: string[] = [];
   let cli: any;
@@ -351,7 +351,7 @@ test('registration and CLI preserve tool allowlist, binding settings, and deadli
   await assert.rejects(pursue.execute({...args,session:'foreign'},ctx),/Invalid pursue arguments/);
   assert.equal(hostCalls.length,0);
   await pursue.execute(args,ctx);
-  assert.deepEqual(hostCalls[0],['call',{threadId:'synthetic',projectId:'example',profile:'Example',tool:'pursue',args},
+  assert.deepEqual(hostCalls[0],['call',{threadId:'synthetic',projectId:'example',profile:'Example',tool:'pursue',args,closedPorts:[38886,4001]},
     {hostId:'synthetic-host',signal:ctx.signal,timeoutMs:140_000}]);
   const timeout=mock.method(AbortSignal,'timeout');
   try {
@@ -363,6 +363,10 @@ test('registration and CLI preserve tool allowlist, binding settings, and deadli
     timeout.mock.restore();
   }
   assert.equal(JSON.stringify(settings),before);
+  const made=hostCalls.length;
+  settings.closedLocalPorts='38886, bb';
+  await assert.rejects(pursue.execute(args,ctx),/Invalid closed local ports setting/);
+  assert.equal(hostCalls.length,made,'an unreadable list stops the call');
 });
 
 test('granular declarations retain per-tool inputs, required fields and operation enums', () => {

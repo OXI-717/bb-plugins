@@ -1,3 +1,4 @@
+import type { UpstreamHosts } from './upstream-hosts.js';
 import { CatalogTrace, type CatalogTimeline } from './catalog-diagnostics.js';
 import { brotliCompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
@@ -670,6 +671,7 @@ it.each(['early-overload','early-missing', 'late-overload', 'reset-after-retry',
     const originAddress = origin.address();
     if (!originAddress || typeof originAddress === 'string') throw Error('Fixture origin unavailable');
     f.settings.codexUpstreamBaseUrl = `https://127.0.0.1:${originAddress.port}`;
+    vi.spyOn((f.hub as unknown as { options: { upstreamHosts: UpstreamHosts } }).options.upstreamHosts, 'allows').mockReturnValue(true);
     const proxy = http.createServer();
     let connects = 0;
     proxy.on('connect', (request, socket, head) => {
@@ -2038,7 +2040,7 @@ it('Codex catalog rechecks Guard after host preparation', async () => {
 it('Codex catalog separates upstream base URLs and refuses an expired queued hit', async () => {
   const f = await catalogFixture();
   await f.get();
-  f.settings.codexUpstreamBaseUrl = 'https://other.example/catalog';
+  f.settings.codexUpstreamBaseUrl = 'https://chatgpt.com/other/catalog';
   await f.get();
   expect(f.send).toHaveBeenCalledTimes(2);
   f.prepare.mockImplementationOnce(async () => { f.advance(5000); });

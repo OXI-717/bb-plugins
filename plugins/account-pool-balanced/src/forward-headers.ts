@@ -22,6 +22,8 @@ const REQUEST_DROPPED: ReadonlySet<string> = new Set([
   // where from, so the provider would see the addresses of different people on one account.
   "forwarded", "via", "x-real-ip", "true-client-ip", "x-client-ip", "x-cluster-client-ip", "x-original-forwarded-for",
   "fly-client-ip", "fastly-client-ip", "x-envoy-external-address",
+  // They ask for another path or method than the request has. Pooler has checked the request itself.
+  "x-original-url", "x-rewrite-url", "x-http-method-override",
   // A mark of the tunnel in front of Pooler. The same network in front of a provider takes it for a loop.
   "cdn-loop",
 ]);

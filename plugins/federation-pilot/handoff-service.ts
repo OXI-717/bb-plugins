@@ -13,12 +13,14 @@ export function createHandoffs(d: Dependencies) {
     throw Error('Remote handoff creation and upload are disabled under this policy.');
   }
   return {
-    async source(raw: unknown) {
+    /** Another plugin reads under its own rules; a direct call needs `allowAgentReads`. */
+    async source(raw: unknown, fromPlugin = false) {
       const input = handoffSourceSchema.parse(raw);
       const c = await d.selected(input.serverId);
       if (!c.permissions.includes('read') || c.projectId !== input.projectId) {
         throw Error('Remote handoff source is outside the configured read scope.');
       }
+      if (!fromPlugin && !c.allowAgentReads) throw Error('Agent reads are not enabled for this server.');
       const member = async () => {
         await d.exclusive(c, [input.projectId, input.threadId]);
         const thread = await d.get(c, `/api/v1/threads/${input.threadId}`);
