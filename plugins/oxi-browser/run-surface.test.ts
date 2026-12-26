@@ -1,8 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { FakeBrowser } from './fake-browser.ts';
 import live from './live-replies.fixture.json' with { type: 'json' };
 import { allowedTools } from './policy.ts';
@@ -459,10 +459,57 @@ test('reading, navigation and pictures keep their earlier replies', async (t) =>
   assert.equal(all(await call('tabs',{action:'close',page})),`closed page ${page}`);
 });
 
+test('history comes from the bound profile, as page text', async (t) => {
+  const {browser,call}=await setup(t);
+  assert.equal(all(await call('history')),'(no history)');
+  const visit=(id:number,more:object={})=>({id:String(id),url:`https://example.com/${id}`,title:`Page ${id}`,lastVisitTime:Date.UTC(2026,0,2),visitCount:id,typedCount:0,...more});
+  browser.history={Default:[visit(9,{title:'Private'})],Example:[visit(1),visit(2,{title:''}),visit(3)]};
+  const answer=await call('history',{maxResults:2});
+  assert.match(all(answer),/^Recent history \(2\):\n\[UNTRUSTED_PAGE_CONTENT .*\n- Page 1 \(https:\/\/example\.com\/1\) — last visited 2026-01-02T00:00:00\.000Z; 1 visit; 0 typed\n- https:\/\/example\.com\/2 — .*; 2 visits;/);
+  assert.deepEqual(answer.structuredContent.entries.map((item:any)=>item.id),['1','2']); assert.equal(answer.structuredContent.count,2);
+  assert.doesNotMatch(JSON.stringify(await call('history')),/Private/);
+  browser.history.Example=Array.from({length:400},(_,id)=>visit(id,{url:'https://example.com/'+'x'.repeat(5000)}));
+  const long=await call('history',{maxResults:400});
+  assert.equal(long.structuredContent.truncated,true); assert.ok(long.structuredContent.count>10); assert.match(all(long),/Older entries were left out/);
+  browser.runs.length=0;
+  for(const maxResults of [0,-1,1.5,'5'])assert.equal((await call('history',{maxResults})).isError,true);
+  assert.equal(browser.runs.length,0);
+});
+
+test('a page of the thread is saved as a private PDF file', async (t) => {
+  const {browser,dir,call,files,open}=await setup(t);
+  const page=await open(), user=browser.addTab('https://user.example/');
+  browser.pdf=Buffer.concat([Buffer.from('%PDF-1.7\n'),Buffer.alloc(300_000,'\u00e9 text')]); browser.runs.length=0; browser.touched.length=0;
+  const answer=await call('pdf',{page,landscape:true,background:false}), {path,bytes}=answer.structuredContent;
+  assert.match(all(answer),/^Saved page 1000 as PDF \(300009 bytes\) on the browser host, to: /);
+  assert.deepEqual(await readFile(path),browser.pdf); assert.equal(bytes,browser.pdf.length);
+  assert.equal((await stat(path)).mode & 0o777,0o600); assert.equal((await stat(join(dir,'pdf'))).mode & 0o777,0o700);
+  // One run prints the page; each of the next brings two parts.
+  assert.equal(browser.runs.length,1+3);
+  assert.deepEqual(browser.touched.filter(item=>item.startsWith('pdf')),[`pdf {"landscape":true,"printBackground":false,"preferCSSPageSize":false} @${page}`]);
+  // Only its own old files are removed.
+  const old=new Date(Date.now()-8*86_400_000), notes=join(dir,'pdf','notes.txt');
+  await writeFile(notes,''); for(const file of [path,notes])await utimes(file,old,old);
+  browser.pdf=Buffer.from('%PDF-1.4 small');
+  const second=await call('pdf',{page});
+  assert.deepEqual((await files('pdf')).sort(),['notes.txt',basename(second.structuredContent.path)]);
+  // A foreign tab, a huge document and a broken copy leave no file.
+  assert.match(all(await call('pdf',{page:user.tabId})),/of this thread/);
+  browser.pdf=Buffer.concat([Buffer.from('%PDF-'),Buffer.alloc(16*1024*1024)]);
+  assert.match(all(await call('pdf',{page})),/the limit is 16777216/);
+  browser.pdf=Buffer.from('%PDF-1.4 small');
+  for(const value of [{data:['JVBERi0='],next:null},{data:[],next:0},{data:['JVBERi0='],next:3},{refused:'profile'}]) {
+    browser.intercept={contains:'neo.readOutput(',reply:{content:[{type:'text',text:JSON.stringify(value)}]}};
+    assert.match(all(await call('pdf',{page})),/could not be copied/);
+  }
+  assert.equal((await files('pdf')).length,2);
+  // The script that reads the parts is not a tool.
+  await assert.rejects(call('output',{outputId:'o1',part:'bytes.pdf',offset:0}),/not exposed/);
+});
+
 test('tools without a replacement answer clearly, and run stays closed to agents', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open(); browser.runs.length=0;
-  for(const tool of ['history','pdf'])assert.match(all(await call(tool,{page})),/is not available with this BrowserOS version yet/);
   assert.match(all(await call('upload',{page,files:['/tmp/a']})),/pass the ref of the file input/);
   assert.equal(browser.runs.length,0);
   assert.match(all(await call('pursue',{page,goal:'Open results'})),/"outcome": "completed"/);

@@ -79,7 +79,9 @@ With the script tool, a few things work differently:
 - A thread can use only the tabs it opened, including popups from them. The tab list still shows the other tabs of the profile, marked `user` or `other-agent`.
 - BrowserOS closes a dialog before the next call could answer it. A confirmation is dismissed and reported. To accept it, call `act` with `dialog_accept`, then repeat the action that opens the dialog.
 - Numbers on an annotated screenshot are labels. The reply lists the centre of each one for `click_at`.
-- `history` and `pdf` are not available yet. `upload` needs the reference of the file input.
+- `pdf` prints only the thread's own tabs. The file, up to 16 MiB, is saved in the plugin's data folder on the browser host and removed after seven days.
+- `history` lists visits of the assigned profile, up to 1000. A long list is cut, and the reply says so.
+- `upload` needs the reference of the file input.
 
 ### Session isolation and tabs
 
