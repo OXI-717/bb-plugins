@@ -5,7 +5,10 @@ import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   checkActiveStorage,
+  snapshotActiveStorage,
   type ActiveStorageCheck,
+  type ActiveStorageOptions,
+  type ActiveStorageSnapshot,
   type ActiveStorageStatus,
 } from "./active-storage.js";
 import { readInventory, type Inventory } from "./inventory.js";
@@ -450,6 +453,8 @@ export async function runRetention(
     /** Wall clock compared with file mtimes; read again for every check by default. */
     fsNow?: number;
     checkActiveUse?: ActiveStorageCheck;
+    /** Overrides forwarded to built-in active-storage checks (primarily for tests). */
+    activeStorageOptions?: Omit<ActiveStorageOptions, "signal">;
     /** Overrides of the limits for measuring one directory. */
     scanLimits?: Partial<StorageScanLimits>;
     /** Kept by the caller between passes; previews neither read nor change it. */
@@ -489,7 +494,32 @@ export async function runRetention(
   const deferrals: ActiveDeferrals =
     (dryRun ? undefined : options.activeDeferrals) ??
     { files: new Set(), deletes: new Set() };
-  const checkActiveUse = options.checkActiveUse ?? checkActiveStorage;
+  const freshCheckActiveUse: ActiveStorageCheck =
+    options.checkActiveUse ??
+    ((targetReal, opts) =>
+      checkActiveStorage(targetReal, { ...options.activeStorageOptions, ...opts }));
+  const effectivePlatform =
+    options.activeStorageOptions?.platform ?? process.platform;
+  // Dry-run previews on Linux walk /proc once and reuse the snapshot across
+  // candidates. Real removal and deletion always run fresh per-directory checks.
+  let previewSnapshotPromise: Promise<ActiveStorageSnapshot> | null = null;
+  const previewCheckActiveUse: ActiveStorageCheck =
+    !dryRun || options.checkActiveUse || effectivePlatform !== "linux"
+      ? freshCheckActiveUse
+      : async (targetReal, opts) => {
+          opts?.signal?.throwIfAborted();
+          if (!previewSnapshotPromise) {
+            const scopeRoot = storageRootDir
+              ? await realpath(storageRootDir).catch(() => undefined)
+              : undefined;
+            previewSnapshotPromise = snapshotActiveStorage({
+              ...options.activeStorageOptions,
+              scopeRoot,
+              signal: opts?.signal,
+            });
+          }
+          return (await previewSnapshotPromise).check(targetReal);
+        };
   /** Why the measurement alone rules out removing the directory, or null. */
   const keepReason = (measured: LocalStorageMeasurement): string | null => {
     if (measured.skippedReason) return measured.skippedReason;
@@ -503,9 +533,10 @@ export async function runRetention(
   };
   const processUse = async (
     targetReal: string,
+    checker: ActiveStorageCheck = freshCheckActiveUse,
   ): Promise<Exclude<ActiveStorageStatus, "unused"> | null> => {
     try {
-      const status = await checkActiveUse(targetReal, { signal: options.signal });
+      const status = await checker(targetReal, { signal: options.signal });
       return status === "unused" ? null : status;
     } catch {
       options.signal?.throwIfAborted();
@@ -516,6 +547,7 @@ export async function runRetention(
    * Why a thread's local directory must not be removed right now, or null.
    * The directory is measured after the slower process check, so anything
    * created while processes were being inspected is noticed as well.
+   * Always uses fresh per-directory checks, never a preview snapshot.
    */
   const activeStorageReason = async (threadId: string): Promise<string | null> => {
     if (!storageRootDir) return null;
@@ -531,7 +563,7 @@ export async function runRetention(
     const reason = keepReason(before);
     if (reason) return reason;
     if (before.newestMtimeMs === null || !before.path) return null;
-    return (await processUse(before.path)) ?? keepReason(await measure());
+    return (await processUse(before.path, freshCheckActiveUse)) ?? keepReason(await measure());
   };
   const fileItems: FileCleanupItemReport[] = [];
   const notRemovable: { id: string; path: string }[] = [];
@@ -600,7 +632,9 @@ export async function runRetention(
           id: candidate.id,
           path: (path.relative(measured.path, measured.blockedBy) || ".").slice(0, 200),
         });
-      const active = keepReason(measured) ?? (await processUse(measured.path));
+      const active =
+        keepReason(measured) ??
+        (await processUse(measured.path, previewCheckActiveUse));
       if (active) {
         activeFileSkips++;
         deferrals.files.add(candidate.id);

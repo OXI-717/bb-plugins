@@ -4,14 +4,22 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkActiveStorage, type ExecFileRunner } from "./active-storage.js";
+import {
+  checkActiveStorage,
+  snapshotActiveStorage,
+  type ExecFileRunner,
+} from "./active-storage.js";
 
-/** Counts concurrent readlink calls without changing their behaviour. */
-const links = vi.hoisted(() => ({ active: 0, peak: 0 }));
+/** Counts concurrent readlink calls and readdir calls without changing their behaviour. */
+const links = vi.hoisted(() => ({ active: 0, peak: 0, procReaddirs: 0, watchedProc: null as string | null }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readdir: (async (target: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
+      if (links.watchedProc && String(target) === links.watchedProc) links.procReaddirs++;
+      return actual.readdir(target, ...(rest as []));
+    }) as typeof actual.readdir,
     readlink: async (target: string) => {
       links.peak = Math.max(links.peak, ++links.active);
       try {
@@ -116,6 +124,59 @@ describe("checkActiveStorage on linux", () => {
   it("propagates abort instead of reporting a status", async () => {
     const proc = await makeProc({ "10": { cwd: "/" } });
     await expect(check(proc, AbortSignal.abort())).rejects.toThrow();
+  });
+});
+
+describe("snapshotActiveStorage on linux", () => {
+  it("matches cwd, open files, deleted links and ignores sibling prefixes in one /proc pass", async () => {
+    const scopeRoot = "/srv/data/thread-storage";
+    const candidates = Array.from({ length: 200 }, (_, i) => `${scopeRoot}/thr_${i}`);
+    const proc = await makeProc({
+      "10": { cwd: `${scopeRoot}/thr_10/state`, fds: ["/dev/null", "socket:[1]"] },
+      "11": { cwd: "/", fds: [`${scopeRoot}/thr_100/job.lock (deleted)`] },
+      "12": { cwd: `${scopeRoot}/thr_10b`, fds: [`${scopeRoot}/thr_10b/file`, scopeRoot] },
+    });
+
+    links.watchedProc = proc;
+    try {
+      links.procReaddirs = 0;
+      for (const candidate of candidates) {
+        await checkActiveStorage(candidate, { platform: "linux", procRoot: proc });
+      }
+      expect(links.procReaddirs).toBe(200);
+
+      links.procReaddirs = 0;
+      const snapshot = await snapshotActiveStorage({
+        platform: "linux",
+        procRoot: proc,
+        scopeRoot,
+      });
+      expect(links.procReaddirs).toBe(1);
+      expect(snapshot.check(`${scopeRoot}/thr_10`)).toBe("in-use-by-process");
+      expect(snapshot.check(`${scopeRoot}/thr_100`)).toBe("in-use-by-process");
+      expect(snapshot.check(`${scopeRoot}/thr_1`)).toBe("unused");
+      expect(snapshot.check(`${scopeRoot}/thr_0`)).toBe("unused");
+      expect(links.procReaddirs).toBe(1);
+      // Out-of-scope lookup fails closed because the snapshot only indexed scopeRoot.
+      expect(snapshot.check("/srv/other/thr_1")).toBe("active-use-check-failed");
+    } finally {
+      links.watchedProc = null;
+    }
+  });
+
+  it("fails closed on empty, missing, broken, timed-out procfs or non-linux platform, and propagates abort", async () => {
+    const empty = await makeTempDir("aa-snap-empty-");
+    expect((await snapshotActiveStorage({ platform: "linux", procRoot: path.join(empty, "missing") })).check(TARGET)).toBe("active-use-check-failed");
+    expect((await snapshotActiveStorage({ platform: "linux", procRoot: empty })).check(TARGET)).toBe("active-use-check-failed");
+    const broken = await makeProc({ "10": { cwd: "/" } });
+    await writeFile(path.join(broken, "10", "fd", "3"), "not a symlink");
+    expect((await snapshotActiveStorage({ platform: "linux", procRoot: broken })).check(TARGET)).toBe("active-use-check-failed");
+    const valid = await makeProc({ "10": { cwd: "/", fds: ["/dev/null"] } });
+    expect((await snapshotActiveStorage({ platform: "linux", procRoot: valid, procTimeoutMs: 0 })).check(TARGET)).toBe("active-use-check-failed");
+    expect((await snapshotActiveStorage({ platform: "darwin" })).check(TARGET)).toBe("active-use-check-failed");
+    await expect(
+      snapshotActiveStorage({ platform: "linux", procRoot: valid, signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
   });
 });
 

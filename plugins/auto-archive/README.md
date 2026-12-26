@@ -44,18 +44,11 @@ The timestamp persists across reloads and upgrades. Preview reports
 `backlogRoots`: currently quiet roots older than the threshold whose entire
 live tree was already inactive before installation, including protected roots.
 
-Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds reasons independently (counts may overlap).
+Permanent metadata protects a thread and its ancestors (📌 protection uses the explicit-or-fallback title); `status` counts live pinned / 📌 prefix / permanent / keepThreadIds / automation target reasons independently from the thread list and metadata without probing events or workspaces (counts may overlap), and reports `plannedBranches` together with `plannedBranchesAt` from the last completed sweep that checked both roots and child branches (or `null` with `plannedBranchesNote` if none has run yet). A sweep without child branches and `prune` do not change that plan.
 
 ### Quiet child branches
 
-Once per UTC day the sweep also checks branches at depth 3 or deeper (the root
-has depth 1). The default child threshold is one day. An active or permanent
-parent can keep working while its quiet child branch is archived. To preserve
-a child orchestrator, mark the child itself **Permanent thread**. Each live
-thread in a child archive must be idle or in error, have a clean workspace
-and pass the protection, activity and unarchive-grace checks. A child archive
-leaves active work attached. An ambiguous ownership path is skipped. Every live
-thread in a child branch must have activity at or after installation.
+Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean workspace or one [confirmed missing](#missing-directories), and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
 
 Use `bb auto-archive run --dry-run --list-ids` to see every planned branch ID
 grouped by root and child. Regular previews report both counts even when the
@@ -66,7 +59,9 @@ detailed lists are truncated. A manual preview can be run at any time.
 ```sh
 bb plugin config auto-archive set inactivityDays 14
 bb plugin config auto-archive set childMinDepth 3
-bb plugin config auto-archive set childInactivityDays 1
+bb plugin config auto-archive set childInactivityHours 6
+# Legacy override (used only when childInactivityHours is unset):
+# bb plugin config auto-archive set childInactivityDays 1
 bb plugin config auto-archive set keepThreadIds '["thr_example"]'
 bb plugin config auto-archive set detachActiveDescendants false
 bb plugin config auto-archive set dryRun true
@@ -83,6 +78,12 @@ bb auto-archive status
 
 `keepThreadIds` is a JSON array in a string setting. Invalid settings fail
 closed. `childMinDepth` must be an integer of at least 2.
+`childInactivityHours` accepts finite numbers from 1 through 876000 (default `6`
+when both `childInactivityHours` and `childInactivityDays` are empty).
+Precedence for child branch inactivity: explicit `childInactivityHours` wins;
+otherwise an explicit legacy `childInactivityDays` (`days * 24` hours) is kept
+so existing configurations do not silently change; otherwise the 6-hour default
+applies. Any non-empty setting is still validated fail-closed.
 `childInactivityDays`, `inactivityDays`, `clearArchivedFilesAfterDays`, and
 `exportDeleteAfterDays` accept finite numbers from 1 through 36500.
 `unarchiveGraceMultiplier` accepts 1 through 10 (default `2`).
@@ -163,7 +164,12 @@ under one of these reasons:
   changes them.
 
 File cleanup applies the checks before counting reclaimable bytes, so previews
-exclude active directories, and repeats them right before removal. Export +
+exclude active directories, and repeats them right before removal. On Linux,
+`retention --dry-run` collects active paths from `/proc` once and reuses that
+snapshot across preview candidates (any snapshot failure or incompleteness fails
+closed as `active-use-check-failed`). Real cleanup and deletion never reuse a
+preview snapshot and always run a fresh per-directory check right before
+removing files or deleting a thread. Export +
 delete applies them before the export and again right before deletion; an active
 thread also blocks deletion of its owners. Threads skipped by the first check do
 not use up `retentionMaxPerRun`; instead, each action stops its pass after 100
@@ -234,14 +240,53 @@ block the affected ancestor; independent safe ancestors may still qualify.
 Without `--dry-run`, prune still previews while the global `dryRun` setting
 is true. Enable real actions only after reviewing the preview.
 
+## Automation targets
+
+BB disables every automation of a thread as soon as a run finds that thread
+archived, and restoring the thread does not turn them on again. A live thread
+that an enabled automation prompts, recurring or one-shot and in any project,
+is therefore protected in sweeps and `prune`, like a permanent thread: neither
+it nor any thread above it that would take it along is archived, while its own
+quiet child branches still can be. A disabled automation protects nothing.
+
+Each inventory reads the complete list with one request to BB's `automations`
+plugin, and it is read again right before every archive. If the plugin is
+stopped or disabled, the request fails, or an entry is damaged or has an
+unexpected form, nothing is archived: `automationsUnavailable` in the report
+and in `status` gives the reason, and `exclusions.reasons` counts the threads.
+Only a BB without that plugin counts as having no automations.
+
 ## Workspaces, races and partial operations
 
 The plugin uses `sdk.environments.status` on the environment's owning host.
 Any `workingTree.hasUncommittedChanges` (including untracked files) protects
 that thread and its ancestors. This also protects ordinary Git checkouts.
 Non-Git environments explicitly reported as non-worktrees need no Git guard.
-Offline, missing or unknown workspace status protects the tree. No local
-filesystem or worktree deletion is performed.
+Offline or unreachable hosts, permission errors, and any other unreadable or
+unknown workspace status protect the tree. The plugin itself deletes no
+workspace, but see below for what BB does after an archive.
+
+### Missing directories
+
+A removed directory and one on a disconnected disk look the same: the owning
+host answers `path_not_found`. A missing directory therefore keeps protecting
+its thread until real passes have found the same path on the same machine
+missing in an unbroken series that began at least one hour ago. With hourly
+passes this takes the second or third one. The count starts again when the
+directory is back, its status is unknown, the path or machine differs, or the
+last observation is more than three hours old. Previews apply the same rule but
+never start or advance the count, and neither do passes with `dryRun=true`.
+After confirmation only the workspace guard is lifted; pin, permanent, keep
+list, hidden, queued or running work, recent activity and live descendants still
+protect the thread.
+
+**Remaining risk:** a disk can stay disconnected for longer than that. The
+archived thread can be restored, but BB retires a managed worktree once no live
+thread uses it, by default five minutes after the archive, and removes its
+directory together with uncommitted and untracked files. If the disk returns
+before that removal, those files are lost; if it returns later, they stay on the
+disk but BB no longer tracks the worktree. Mark threads whose worktrees live on
+a removable disk as permanent, or commit their work before disconnecting it.
 
 Operations are serialized within the plugin. Before writes, before each
 archive entry point and after branch detachment, the plugin rechecks activity,

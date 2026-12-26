@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -9,6 +9,7 @@ import {
   opendir,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
   utimes,
@@ -27,6 +28,30 @@ import {
   runRetention,
   type StorageScanLimits,
 } from "./retention.js";
+
+const procSpy = vi.hoisted(() => ({
+  watchRoot: null as string | null,
+  redirectRealProc: null as string | null,
+  scans: 0,
+  realProcScans: 0,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: (async (target: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
+      const targetStr = String(target);
+      if (procSpy.watchRoot && targetStr === procSpy.watchRoot) {
+        procSpy.scans++;
+      } else if (procSpy.redirectRealProc && targetStr === "/proc") {
+        procSpy.scans++;
+        procSpy.realProcScans++;
+        return actual.readdir(procSpy.redirectRealProc, ...(rest as []));
+      }
+      return actual.readdir(target, ...(rest as []));
+    }) as typeof actual.readdir,
+  };
+});
 
 const NOW = 100 * DAY;
 const tempDirs: string[] = [];
@@ -1149,5 +1174,203 @@ describe("storage with restricted directories", () => {
       });
       expect(deleteCalls).toHaveLength(0);
     });
+  });
+});
+
+describe("retention --dry-run single /proc snapshot vs fresh check on real removal", () => {
+  const archived = (id: string) => makeRow(id, { archivedAt: NOW - 20 * DAY });
+  const automated = (id: string) =>
+    makeRow(id, { originPluginId: "workflows", archivedAt: NOW - 45 * DAY });
+
+  async function makeProc(
+    processes: Record<string, { cwd?: string; fds?: string[] }>,
+  ): Promise<string> {
+    const root = await realpath(await makeTempDir("aa-ret-proc-"));
+    for (const [pid, entry] of Object.entries(processes)) {
+      await mkdir(path.join(root, pid, "fd"), { recursive: true });
+      if (entry.cwd) await symlink(entry.cwd, path.join(root, pid, "cwd"));
+      for (const [index, target] of (entry.fds ?? []).entries()) {
+        await symlink(target, path.join(root, pid, "fd", String(index)));
+      }
+    }
+    return root;
+  }
+
+  it("scans /proc exactly once across 200 candidates in dry-run and matches busy directories", async () => {
+    const dataDir = await realpath(await makeTempDir("aa-ret-bench-"));
+    const ids = Array.from({ length: 200 }, (_, i) => `thr_${String(i).padStart(3, "0")}`);
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const busyCwdDir = path.join(dataDir, "thread-storage", "thr_005", "state");
+    const busyFdFile = path.join(dataDir, "thread-storage", "thr_150", "state", "job.lock");
+    const procProcesses: Record<string, { cwd?: string; fds?: string[] }> = {
+      "9990001": { cwd: busyCwdDir, fds: ["/dev/null"] },
+      "9990002": { cwd: "/", fds: [`${busyFdFile} (deleted)`, "socket:[42]"] },
+    };
+    for (let i = 0; i < 48; i++) {
+      procProcesses[String(9990100 + i)] = { cwd: "/", fds: ["/dev/null"] };
+    }
+    const procRoot = await makeProc(procProcesses);
+    const { bb } = makeHarness(ids.map(archived), { dataDir });
+
+    procSpy.watchRoot = procRoot;
+    procSpy.redirectRealProc = procRoot;
+    procSpy.scans = 0;
+    procSpy.realProcScans = 0;
+    try {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        {
+          dryRun: true,
+          limit: 200,
+          now: NOW,
+          activeStorageOptions: { platform: "linux", procRoot },
+        },
+      );
+      expect(procSpy.scans).toBe(1);
+      expect(procSpy.realProcScans).toBe(0);
+      expect(report.fileCleanup.skipped["in-use-by-process"]).toBe(2);
+      expect(report.fileCleanup.candidateCount).toBe(198);
+      expect(report.fileCleanup.clearedCount).toBe(0);
+      expect(report.fileCleanup.items.map((i) => i.id)).not.toContain("thr_005");
+      expect(report.fileCleanup.items.map((i) => i.id)).not.toContain("thr_150");
+    } finally {
+      procSpy.watchRoot = null;
+      procSpy.redirectRealProc = null;
+    }
+  }, 30_000);
+
+  it.each([
+    ["empty procfs", async () => realpath(await makeTempDir("aa-ret-empty-proc-")), undefined],
+    [
+      "broken fd entry",
+      async () => {
+        const root = await makeProc({ "9990010": { cwd: "/" } });
+        await writeFile(path.join(root, "9990010", "fd", "3"), "not-a-symlink");
+        return root;
+      },
+      undefined,
+    ],
+    [
+      "timed-out snapshot",
+      async () => makeProc({ "9990010": { cwd: "/", fds: ["/dev/null"] } }),
+      0,
+    ],
+  ])("treats every dry-run candidate as busy when the /proc snapshot fails (%s)", async (_name, makeBrokenProc, procTimeoutMs) => {
+    const dataDir = await realpath(await makeTempDir("aa-ret-fail-"));
+    const ids = ["thr_000", "thr_001", "thr_002"];
+    await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const procRoot = await makeBrokenProc();
+    const { bb } = makeHarness(ids.map(archived), { dataDir });
+
+    procSpy.watchRoot = procRoot;
+    procSpy.redirectRealProc = procRoot;
+    procSpy.scans = 0;
+    procSpy.realProcScans = 0;
+    try {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        {
+          dryRun: true,
+          limit: 10,
+          now: NOW,
+          activeStorageOptions: { platform: "linux", procRoot, procTimeoutMs },
+        },
+      );
+      expect(procSpy.scans).toBe(1);
+      expect(procSpy.realProcScans).toBe(0);
+      expect(report.fileCleanup.candidateCount).toBe(0);
+      expect(report.fileCleanup.reclaimableBytes).toBe(0);
+      expect(report.fileCleanup.skipped["active-use-check-failed"]).toBe(3);
+    } finally {
+      procSpy.watchRoot = null;
+      procSpy.redirectRealProc = null;
+    }
+  });
+
+  it("uses fresh per-directory /proc checks before real file removal and catches a newly opened file", async () => {
+    const dataDir = await realpath(await makeTempDir("aa-ret-real-"));
+    const ids = ["thr_000", "thr_001", "thr_002"];
+    const dirs = await Promise.all(ids.map((id) => makeStorage(dataDir, id)));
+    const procRoot = await makeProc({ "9990020": { cwd: "/", fds: ["/dev/null"] } });
+    const { bb } = makeHarness(ids.map(archived), {
+      dataDir,
+      onBeforeGet: (threadId) => {
+        if (threadId === "thr_001") {
+          symlinkSync(dirs[1].file, path.join(procRoot, "9990020", "fd", "99"));
+        }
+      },
+    });
+
+    procSpy.watchRoot = procRoot;
+    procSpy.redirectRealProc = procRoot;
+    procSpy.scans = 0;
+    procSpy.realProcScans = 0;
+    try {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableArchivedFileCleanup: true }),
+        {
+          dryRun: false,
+          limit: 10,
+          now: NOW,
+          activeStorageOptions: { platform: "linux", procRoot },
+        },
+      );
+      expect(procSpy.realProcScans).toBe(0);
+      // Fresh check per candidate + fresh pre-removal recheck (3 + 3 = 6), never a cached snapshot.
+      expect(procSpy.scans).toBeGreaterThanOrEqual(6);
+      expect(report.fileCleanup.clearedCount).toBe(2);
+      expect(report.fileCleanup.skipped["recheck-in-use-by-process"]).toBe(1);
+      expect(existsSync(dirs[0].dir)).toBe(false);
+      expect(existsSync(dirs[1].file)).toBe(true);
+      expect(existsSync(dirs[2].dir)).toBe(false);
+    } finally {
+      procSpy.watchRoot = null;
+      procSpy.redirectRealProc = null;
+    }
+  });
+
+  it("uses fresh per-directory /proc checks before real automated export+delete", async () => {
+    const dataDir = await realpath(await makeTempDir("aa-ret-real-del-"));
+    const exportDir = await realpath(await makeTempDir("aa-ret-real-del-out-"));
+    const { dir, file } = await makeStorage(dataDir, "thr_del");
+    const procRoot = await makeProc({ "9990030": { cwd: "/", fds: ["/dev/null"] } });
+    const { bb, deleteCalls } = makeHarness([automated("thr_del")], {
+      dataDir,
+      onBeforeGet: (_threadId, callIndex) => {
+        if (callIndex === 2) {
+          symlinkSync(dir, path.join(procRoot, "9990030", "fd", "99"));
+        }
+      },
+    });
+
+    procSpy.watchRoot = procRoot;
+    procSpy.redirectRealProc = procRoot;
+    procSpy.scans = 0;
+    procSpy.realProcScans = 0;
+    try {
+      const report = await runRetention(
+        bb,
+        makeConfig({ enableAutomatedExportDelete: true, exportDir }),
+        {
+          dryRun: false,
+          limit: 10,
+          now: NOW,
+          activeStorageOptions: { platform: "linux", procRoot },
+        },
+      );
+      expect(procSpy.realProcScans).toBe(0);
+      expect(procSpy.scans).toBeGreaterThanOrEqual(2);
+      expect(report.exportDelete.exportedCount).toBe(1);
+      expect(report.exportDelete.deletedCount).toBe(0);
+      expect(report.exportDelete.skipped["recheck-in-use-by-process"]).toBe(1);
+      expect(deleteCalls).toHaveLength(0);
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      procSpy.watchRoot = null;
+      procSpy.redirectRealProc = null;
+    }
   });
 });
