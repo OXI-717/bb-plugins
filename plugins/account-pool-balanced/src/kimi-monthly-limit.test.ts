@@ -610,7 +610,9 @@ describe("Kimi monthly limit handling", () => {
         modelCalls += 1;
         if (modelCalls === 2) {
           return new Promise<Response>((_resolve, reject) => {
-            request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+            // The signal of a Request goes quiet once the Request itself is collected.
+            const signal = init!.signal!;
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
           });
         }
         return modelCalls === 1 ? monthlyLimit429("monthly usage limit") : recovered.promise;

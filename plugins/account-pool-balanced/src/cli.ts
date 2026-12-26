@@ -6,7 +6,7 @@ import {
 import { modelRulesSchema } from "./model-rules.js";
 import {nativeProbeInputSchema} from './native-probe-wire.js';
 import { clientAccountScopeSchema } from "./client-scope.js";
-import type {PoolMaintenance} from './maintenance.js';
+import type {MaintenanceStatus,PoolMaintenance} from './maintenance.js';
 import {z} from 'zod';
 import type {CursorStream} from './network-flights.js';
 import {guardProbeSchema,type GuardProbeInput, type runGuardProbe} from './guard-server.js';
@@ -57,7 +57,8 @@ interface ParsedFlags {
 }
 
 const HELP = [
-  "  bb pool maintenance <status|acquire-graceful|acquire-upgrade|seal-upgrade|acquire|interrupt|release> [--owner <uuid>] --json",
+  "  bb pool maintenance status [--owner <uuid>] --json",
+  "  bb pool maintenance <acquire-graceful|acquire-upgrade|seal-upgrade|acquire|interrupt|release> --owner <uuid> --json",
   "Usage:",
   "  bb pool egress status --json",
   "  bb pool egress display-name <profile-id> <version> <name>",
@@ -456,7 +457,7 @@ export function registerPoolCli(
   grokLogin?: GrokDeviceLogin,
   guardProbe?:(input:GuardProbeInput)=>ReturnType<typeof runGuardProbe>,
   streamProbe?:(threadId:string,requestId?:string)=>{streams:CursorStream[];interrupted?:boolean},
-  maintenance?: Pick<PoolMaintenance,'status'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {warmStatus?:(owner:string)=>Promise<object>;interrupt:(owner:string)=>Promise<ReturnType<PoolMaintenance['status']>>},
+  maintenance?: Pick<PoolMaintenance,'shownStatus'|'acquire'|'release'> & Partial<Pick<PoolMaintenance,'acquireGraceful'|'acquireUpgrade'|'sealUpgrade'>> & {warmStatus?:(owner:string)=>Promise<object>;interrupt:(owner:string)=>Promise<MaintenanceStatus>},
   nativePreflight?:(input:import('./native-probe-wire.js').NativeProbeInput)=>Promise<object>,
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
   nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
@@ -604,7 +605,8 @@ export function registerPoolCli(
         if(argv[0]==='maintenance'){
           if(!maintenance)throw Error('Model maintenance unavailable');
           let result:object;
-          if(argv[1]==='status'&&argv.length===3&&argv[2]==='--json')result=maintenance.status();
+          if(argv[1]==='status'&&argv.length===3&&argv[2]==='--json')result=maintenance.shownStatus();
+          else if(argv[1]==='status'&&argv.length===5&&argv[2]==='--owner'&&argv[4]==='--json')result=maintenance.shownStatus(z.uuid().parse(argv[3]));
           else if (argv.length===5&&argv[2]==='--owner'&&argv[4]==='--json'&&
             (argv[1]==='acquire-graceful'||argv[1]==='acquire-upgrade'||argv[1]==='seal-upgrade')) {
             const method = argv[1]==='acquire-graceful' ? 'acquireGraceful' : argv[1]==='acquire-upgrade' ? 'acquireUpgrade' : 'sealUpgrade';

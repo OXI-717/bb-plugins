@@ -4,11 +4,15 @@ export const maintenanceLeaseSchema = z.object({
   owner: z.uuid(), createdAt: z.number().int().nonnegative(), expiresAt: z.number().int().positive(),
   upgrade: z.enum(['draining', 'sealed']).optional(),
 }).strict().refine(value => value.expiresAt > value.createdAt && value.expiresAt - value.createdAt <= 1_800_000);
+const { owner: _owner, ...shownLease } = maintenanceLeaseSchema.shape;
+/** What anyone may read. The owner's UUID ends the pause, so only the command that names it gets it back. */
 export const maintenanceStatusSchema = z.object({
-  schemaVersion: z.literal(1), scope: z.literal('all-model-clients'), transportInFlight:z.number().int().nonnegative(), lease: maintenanceLeaseSchema.nullable(),
+  schemaVersion: z.literal(1), scope: z.literal('all-model-clients'), transportInFlight:z.number().int().nonnegative(), lease: z.object(shownLease).strict().nullable(),
   nativeDrain: z.literal(true).optional(),
 }).strict();
 type Lease = z.infer<typeof maintenanceLeaseSchema>;
+type ShownStatus = z.infer<typeof maintenanceStatusSchema>;
+export type MaintenanceStatus = Omit<ShownStatus, 'lease'> & { lease: Lease | null };
 
 export class PoolMaintenanceError extends Error {
   readonly code = 'POOL_MAINTENANCE';
@@ -33,9 +37,20 @@ export class PoolMaintenance {
   private currentLease(): Lease | null {
     return this.lease && this.lease.expiresAt > this.now() ? this.lease : null;
   }
-  status(): z.infer<typeof maintenanceStatusSchema> {
+  /** With the owner's UUID: for the pool itself and for the answer to that owner's own command. */
+  status(): MaintenanceStatus {
     const lease = this.currentLease();
     return {schemaVersion: 1, scope: 'all-model-clients', transportInFlight:this.activity(), nativeDrain:true, lease: lease ? {...lease} : null};
+  }
+  /** Without the owner's UUID. A caller who names one learns whether it holds the pause. */
+  shownStatus(): ShownStatus;
+  shownStatus(owner: string): ShownStatus & { owned: boolean };
+  shownStatus(owner?: string) {
+    const { lease, ...status } = this.status();
+    const owned = owner === undefined ? {} : { owned: lease?.owner === z.uuid().parse(owner) };
+    if (!lease) return { ...status, lease, ...owned };
+    const { owner: _held, ...shown } = lease;
+    return { ...status, lease: shown, ...owned };
   }
   get nativeAdmission() {
     const lease = this.currentLease();
