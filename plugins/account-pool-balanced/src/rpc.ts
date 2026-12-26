@@ -373,7 +373,8 @@ const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournal
     if (s === "scope") return { action: "client.scope-policy", targetId, input: { accountScope: p?.accountScope } };
     return s === "limits" ? { action: "client.limits-policy", targetId, input: { clientLimits: p?.limits } } : null;
   },
-  maintenance: a => (a[1] && CLI_MAINT[a[1]] ? { action: CLI_MAINT[a[1]]!, targetId: cliFlag(a, "--owner") ?? null, input: {} } : null),
+  // The owner's UUID ends the pause: the journal does not show it.
+  maintenance: a => (a[1] && CLI_MAINT[a[1]] ? { action: CLI_MAINT[a[1]]!, targetId: null, input: {} } : null),
   native: a => {
     const [, s, x, y] = a;
     if (s === "configure" && x) { const e = cliJson(x) as Record<string, unknown> | undefined; return { action: "native.configure", provider: "agy", targetId: typeof e?.accountId === "string" ? e.accountId : null, input: { executorId: e?.id, hostId: e?.hostId, enabled: e?.enabled, autopilotAllowed: e?.autopilotAllowed } }; }
@@ -417,7 +418,7 @@ export function createRpcHandlers(
   nativeAccounts: () => Promise<NativeAccounts> = async () => ({managed: false, accounts: []}),
   nativeSetProjects: (accountId:string,projects:import('./contracts.js').AccountProjects,revision:string)=>Promise<null> = async()=>{throw Error('Native project settings unavailable');},
   nativePrefer:(executorId:string,revision:string)=>Promise<null> = async()=>{throw Error('Native account selection unavailable');},
-  maintenance?: Pick<PoolMaintenance,'status'>,
+  maintenance?: Pick<PoolMaintenance,'shownStatus'>,
   nativeUpdateAccount:(input:NativeAccountUpdate)=>Promise<null> = async()=>{throw Error('Native settings unavailable');},
   nativeProbe:(input:NativeProbeInput)=>Promise<NativeProbeResult> = async input=>({...input,status:'runtime-unavailable',verified:false,observedAt:Date.now(),catalog:[]}),
   selection?: {choices:(threadId:string)=>Promise<ThreadAccountChoices>;switch:(threadId:string,accountId:string|null)=>Promise<z.infer<typeof localChoicesSchema>>;move:(input:NativeMoveThreadInput)=>Promise<NativeThreadChoices>},
@@ -439,7 +440,7 @@ export function createRpcHandlers(
     "remoteSubscription.set": input => external().set(input),
     "remoteSubscription.refresh": () => external().refresh(),
     "remoteSubscription.clear": () => external().clear(),
-    "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.status();},
+    "maintenance.status":()=>{if(!maintenance)throw Error('Maintenance unavailable');return maintenance.shownStatus();},
     "native.accounts": () => nativeAccounts(),
     "native.checkStopped": ({leaseId}) => checkNativeStopped(leaseId),
     "native.leaseDetail": ({leaseId}) => owner().leaseDetail(leaseId),

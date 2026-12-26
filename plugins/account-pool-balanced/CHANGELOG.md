@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Codex through an external pool stops when the client leaves.** The pool that serves this BB is told at once and does not go on with the answer.
+- **`bb pool maintenance status --json` shows the pause without the UUID of its owner.** That UUID ends the pause; only the commands that name it get it back. `status --owner <uuid> --json` adds `owned`: whether this owner holds the pause. The journal does not show the UUID either.
+
 ## 0.4.179
 
 **Requests go to the provider's own servers.** Pooler accepts an https address on a server of the provider, with any path, and checks it again before each request. A refusal names the accepted servers. It follows no redirects.

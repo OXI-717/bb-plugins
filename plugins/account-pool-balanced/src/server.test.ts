@@ -9026,7 +9026,12 @@ describe('trusted automation account admission', () => {
     const readiness=await readCliReadiness(fixture.host.harness.behavior.runCli, "project-one");
     expect(readiness.find(row=>row.provider===provider)?.reason).toBe('paused');
     expect((await fixture.host.harness.behavior.runCli(['maintenance','release','--owner','22222222-2222-4222-8222-222222222222','--json'])).exitCode).toBe(1);
-    expect(await fixture.host.harness.behavior.callRpc('maintenance.status',null)).toEqual(snapshot);
+    const {owner:_owner,...lease}=snapshot.lease,shown={...snapshot,lease};
+    const status=async(...named:string[])=>JSON.parse((await fixture.host.harness.behavior.runCli(['maintenance','status',...named,'--json'])).stdout);
+    expect(await fixture.host.harness.behavior.callRpc('maintenance.status',null)).toEqual(shown);
+    expect(await status()).toEqual(shown);
+    expect(await status('--owner',owner)).toEqual({...shown,owned:true});
+    expect(await status('--owner','22222222-2222-4222-8222-222222222222')).toEqual({...shown,owned:false});
     expect((await fixture.host.harness.behavior.runCli(['maintenance','release','--owner',owner,'--json'])).exitCode).toBe(0);
     const restored=await fixture.host.harness.behavior.callRpc('status.get',null) as {routing:Record<string,boolean>};
     expect(restored.routing[provider]).toBe(true);

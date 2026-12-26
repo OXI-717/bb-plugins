@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexRelay, type RelayContext, type RelayRoute } from "./codex-relay.js";
 import { PoolMaintenance, PoolMaintenanceError } from "./maintenance.js";
 import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
+import { NetworkFlights } from "./network-flights.js";
 
 const day = 86_400_000;
 const thread = { hostId: "host", projectId: "project", threadId: "thread" };
@@ -303,5 +306,59 @@ describe("the check before a turn", () => {
     f.send.mockImplementation(async () => models());
     expect(await f.relay.ready(thread)).toBe(true);
     expect([...limits.keys()]).toEqual([4000]);
+  });
+});
+
+describe("the request of a client whose answer is still running", () => {
+  setFlagsFromString("--expose-gc");
+  const collectGarbage = runInNewContext("gc") as () => void;
+  const settle = async () => {
+    for (let round = 0; round < 6; round++) {
+      await new Promise(resolve => { setImmediate(resolve); });
+      collectGarbage();
+    }
+  };
+  /** Nothing here keeps the Request: like a server that has passed it on. */
+  async function running(send?: (upstream: typeof fetch) => typeof fetch) {
+    const f = fixture(), client = new AbortController();
+    let body!: ReadableStreamDefaultController<Uint8Array>, signal!: AbortSignal;
+    const upstream: typeof fetch = async (_input, init) => {
+      signal = init!.signal!;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller; controller.enqueue(new Uint8Array([1])); } }),
+        { headers: { "content-type": "text/event-stream" } });
+    };
+    f.send.mockImplementation(send ? send(upstream) : upstream);
+    const key = f.issue();
+    const start = async () => {
+      const req = new Request("https://client.example/responses", { method: "POST", body: "{}", signal: client.signal, headers: { authorization: "Bearer " + key } });
+      return { response: await f.relay.relay(req, "/responses"), request: new WeakRef(req) };
+    };
+    const { response, request } = await start();
+    await settle();
+    return { client, body, signal, request, reader: response.body!.getReader() };
+  }
+
+  it.each(["itself", "through the network checks"])("still tells the pool that the client left: %s", async how => {
+    const flights = (upstream: typeof fetch): typeof fetch => {
+      const network = new NetworkFlights(upstream, () => new AbortController().signal, async () => {});
+      return (input, init) => network.fetch("codex", input, init, "before-response");
+    };
+    const f = await running(how === "itself" ? undefined : flights);
+    expect(f.signal.aborted).toBe(false);
+    f.client.abort();
+    expect(f.signal.aborted).toBe(true);
+    void f.reader;
+  });
+
+  it.each(["ends", "fails", "is cancelled"])("lets go of it when the answer %s", async how => {
+    const f = await running();
+    expect(f.request.deref()).toBeDefined();
+    await f.reader.read();
+    if (how === "ends") { f.body.close(); expect((await f.reader.read()).done).toBe(true); }
+    else if (how === "fails") { f.body.error(new Error("synthetic")); await expect(f.reader.read()).rejects.toThrow("synthetic"); }
+    else await f.reader.cancel();
+    await settle();
+    expect(f.request.deref()).toBeUndefined();
+    expect(f.reader).toBeDefined();
   });
 });

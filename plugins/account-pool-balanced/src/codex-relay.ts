@@ -4,6 +4,7 @@ import { POOL_TOKEN_HEADER } from "./contracts.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { VpnRequiredError } from "./network-errors.js";
 import { guardUnreadable } from "./network-flights.js";
+import { releaseAfter } from "./request-limit.js";
 import { CLIENT_VERSION } from "./subscription-wire.js";
 
 export type RelayContext = { hostId: string; projectId?: string | null; threadId?: string | null };
@@ -66,6 +67,12 @@ export async function readBounded(response: Response, maxBytes: number): Promise
     }
     return Buffer.concat(chunks).toString("utf8");
   } finally { void reader.cancel().catch(() => {}); }
+}
+
+/** Node passes the client's leaving on only while its Request exists: keep it until the body ends, fails or is cancelled. */
+function heldUntilDone(response: Response, req: Request): Response {
+  const held = new Set([req]);
+  return releaseAfter(response, req.signal, () => held.clear());
 }
 
 /**
@@ -223,7 +230,8 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (req) confirm(pool);
       const outgoing = returnedHeaders(response.headers, "relay");
       outgoing.set("cache-control", "no-store");
-      return { response: new Response(response.body, { status: response.status, headers: outgoing }), failure: null };
+      const answer = new Response(response.body, { status: response.status, headers: outgoing });
+      return { response: req ? heldUntilDone(answer, req) : answer, failure: null };
     } catch (error) {
       if (current === generation && networkRefusal(error)) distrust();
       return failed(503, transientError(error) ? "transient" : "refused");

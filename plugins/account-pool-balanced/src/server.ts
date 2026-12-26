@@ -926,7 +926,7 @@ export function createAccountPoolPlugin(
         assertOwner();
         return {...status,leases};
       },
-      status:()=>maintenance.status(),
+      shownStatus:maintenance.shownStatus.bind(maintenance),
       acquire:async(owner:string)=>{
         const status=await maintenance.acquire(owner);
         // Responses of the previous plugin version do not follow this version's pause signal.

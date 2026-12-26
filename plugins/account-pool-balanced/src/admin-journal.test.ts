@@ -459,6 +459,7 @@ describe("End-to-end plugin integration", () => {
     expect(full.entries.some(e => e.action === "maintenance.release" && e.outcome === "refused" && e.reasonCode === "busy")).toBe(true);
     expect(JSON.stringify(full)).not.toContain(SECRETS[0]);
     expect(JSON.stringify(full)).not.toContain(clientToken);
+    expect(JSON.stringify(full)).not.toContain(owner1);
 
     // Read-only CLI `bb pool journal`.
     const cliJson = await pool.runCli(["journal", "--account", added.id, "--limit", "2", "--json"]);

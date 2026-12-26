@@ -121,3 +121,17 @@ it('latches native admission while persisting the upgrade and clears a failed ac
   expect(gate.nativeAdmission).toBe('open');
   expect(maintenanceStatusSchema.parse({schemaVersion:1,scope:'all-model-clients',transportInFlight:0,lease:null}).nativeDrain).toBeUndefined();
 });
+
+it('shows the pause without the UUID that ends it and tells a named owner whether it is theirs',async()=>{
+  const gate=new PoolMaintenance(async()=>{},()=>100);
+  expect(gate.shownStatus()).toEqual({schemaVersion:1,scope:'all-model-clients',transportInFlight:0,nativeDrain:true,lease:null});
+  expect(gate.shownStatus(owner).owned).toBe(false);
+  expect((await gate.acquireUpgrade(owner)).lease?.owner).toBe(owner);
+  expect(gate.shownStatus()).toEqual({schemaVersion:1,scope:'all-model-clients',transportInFlight:0,nativeDrain:true,
+    lease:{createdAt:100,expiresAt:1_800_100,upgrade:'draining'}});
+  expect(gate.shownStatus(owner)).toEqual({...gate.shownStatus(),owned:true});
+  expect(gate.shownStatus(foreign)).toEqual({...gate.shownStatus(),owned:false});
+  expect(()=>gate.shownStatus('not-a-uuid')).toThrow();
+  expect(maintenanceStatusSchema.parse(gate.shownStatus())).toEqual(gate.shownStatus());
+  expect(()=>maintenanceStatusSchema.parse(gate.status())).toThrow();
+});
