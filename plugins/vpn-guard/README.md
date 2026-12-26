@@ -27,6 +27,14 @@ Enable `bb pool config set vpnGuardEnabled true` (**Obey VPN Guard**) after upgr
 - `networkDecision` and `networkDecisionV2` accept `grok` as a protected provider under the same pool, VPN, and manual-block checks; unknown provider names remain rejected by the contract.
 - No BB core rebuild or OS firewall change is required; direct/native `Send-now` and independent maintenance remain outside the strict guarantee.
 
+## Log of released protection
+
+Every release or weakening of protection is written to a separate log: when it happened, what changed from what to what, and who asked for it. It covers a released manual block, the switch to Observe, a machine that is no longer protected or goes out directly, native plugin suspension that is turned off, and what Guard itself releases after the VPN returns. The page shows the latest entries under "Released or weakened protection", `bb vpn-guard status` returns them as `changes`, and BB's plugin log gets one line for each.
+
+- Another BB plugin is named by BB itself. Other plugins can read and strengthen protection, but Guard refuses to release or weaken it for them.
+- A thread or a `bb` command is recorded as the client reports itself, and the entry says so. The page cannot be told from other BB clients.
+- The log shows that protection was released. It does not stop anyone who acts on behalf of the BB owner.
+
 ## Works well with
 
 Install any of these with `bb plugin install <id>@oxi-public`. The [plugin stacks](../../README.md#3-curated-plugin-stacks) show complete sets.

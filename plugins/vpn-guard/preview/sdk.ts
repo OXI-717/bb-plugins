@@ -26,6 +26,14 @@ if(scenario==='events'){
   {at:Date.now()-5000,kind:'native_paused',pluginId:'provider-codex'},
   {at:Date.now(),kind:'automation_failed',reason:'controller_unavailable'}];
 }
+if(scenario==='changes'){
+ const at=Date.now();
+ status.changes=[{at:at-50000,kind:'state_reset',by:{kind:'guard'}},
+  {at:at-40000,kind:'manual_block_released',by:{kind:'client'}},
+  {at:at-30000,kind:'host_direct',hostId:'demo-server',by:{kind:'thread',threadId:'thr_demo'}},
+  {at:at-20000,kind:'native_restored',pluginId:'provider-codex',by:{kind:'guard'}},
+  {at:at-10000,kind:'mode_observe',by:{kind:'cli'}}];
+}
 if(scenario==='controller'){
  status.coordinateAutomations=true;status.automationControllerPath='/controller/oxi-auto';
  status.automations.busy=true;status.automations.needsReconcile=true;
