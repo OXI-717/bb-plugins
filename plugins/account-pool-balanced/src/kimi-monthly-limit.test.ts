@@ -13,7 +13,7 @@ import {
 import { createHub } from "./hub.js";
 import { NativeQuota } from "./native-quota.js";
 import { readOperationalStatus } from "./operational-status.js";
-import { MONTHLY_WINDOW_MINUTES, UNKNOWN_RESET_PROBE_INTERVAL_MS } from "./quota.js";
+import { MONTHLY_WINDOW_MINUTES, UNANSWERED_PROBE_INTERVAL_MS, UNKNOWN_RESET_PROBE_INTERVAL_MS } from "./quota.js";
 import { RequestJournal } from "./request-journal.js";
 import { createAccountPoolPlugin, type AccountPoolPluginOptions } from "./server.js";
 import {
@@ -597,7 +597,8 @@ describe("Kimi monthly limit handling", () => {
     expect(modelCalls).toBe(2);
   });
 
-  it("waits another hour after a client cancels the hourly check", async () => {
+  it("allows one new check a minute after a client cancels the hourly check", async () => {
+    const recovered = deferred<Response>();
     let clock = Date.parse("2026-09-17T08:00:00.000Z");
     let modelCalls = 0;
     const fixture = await createKimiFixture({
@@ -612,7 +613,7 @@ describe("Kimi monthly limit handling", () => {
             request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
           });
         }
-        return modelCalls === 1 ? monthlyLimit429("monthly usage limit") : Response.json({ id: "recovered" });
+        return modelCalls === 1 ? monthlyLimit429("monthly usage limit") : recovered.promise;
       },
     });
     expect((await fixture.send()).status).toBe(400);
@@ -621,15 +622,55 @@ describe("Kimi monthly limit handling", () => {
     const client = new AbortController();
     const cancelled = Promise.resolve(fixture.send(undefined, undefined, client.signal)).catch(() => null);
     await vi.waitFor(() => expect(modelCalls).toBe(2));
+    // The minute starts when the client leaves, however long the check had been waiting.
+    clock += 5 * UNANSWERED_PROBE_INTERVAL_MS;
     client.abort();
     await cancelled;
 
-    clock += UNKNOWN_RESET_PROBE_INTERVAL_MS - 1;
+    expect((await fixture.send()).status).toBe(400);
+    clock += UNANSWERED_PROBE_INTERVAL_MS - 1;
     expect((await fixture.send()).status).toBe(400);
     expect(modelCalls).toBe(2);
     clock += 1;
-    expect((await fixture.send()).status).toBe(200);
+    const next = fixture.send();
+    await vi.waitFor(() => expect(modelCalls).toBe(3));
+    expect((await fixture.send()).status).toBe(400);
     expect(modelCalls).toBe(3);
+    recovered.resolve(Response.json({ id: "recovered" }));
+    expect((await next).status).toBe(200);
+  });
+
+  it("waits the full hour after any refusal of Kimi, also when the client left while reading it", async () => {
+    let clock = Date.parse("2026-09-17T08:00:00.000Z");
+    let modelCalls = 0;
+    const client = new AbortController();
+    const fixture = await createKimiFixture({
+      now: () => clock,
+      accounts: [{ label: "kimi-one", apiKey: "kimi-test-refused", priority: 100 }],
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.startsWith("https://usages.example/")) return Response.json({});
+        modelCalls += 1;
+        if (modelCalls === 1) return monthlyLimit429("monthly usage limit");
+        if (modelCalls === 2) return Response.json({ error: { type: "server_error", message: "synthetic" } }, { status: 500 });
+        // The client leaves while the text of the refusal is still on its way.
+        if (modelCalls === 3) return new Response(new ReadableStream({
+          pull() { client.abort(); return new Promise(() => undefined); },
+        }, { highWaterMark: 0 }), { status: 429 });
+        return Response.json({ id: "recovered" });
+      },
+    });
+    expect((await fixture.send()).status).toBe(400);
+    clock += UNKNOWN_RESET_PROBE_INTERVAL_MS;
+    for (const [sent, signal] of [[2, undefined], [3, client.signal]] as const) {
+      await Promise.resolve(fixture.send(undefined, undefined, signal)).catch(() => null);
+      expect(modelCalls).toBe(sent);
+      clock += UNKNOWN_RESET_PROBE_INTERVAL_MS - 1;
+      expect((await fixture.send()).status).toBe(400);
+      expect(modelCalls).toBe(sent);
+      clock += 1;
+    }
+    expect((await fixture.send()).status).toBe(200);
   });
 
   it("persists the monthly mark across Pooler restart and keeps secrets and subscription URLs out of journals", async () => {

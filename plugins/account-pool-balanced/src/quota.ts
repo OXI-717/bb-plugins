@@ -14,6 +14,8 @@ const SCOPED_HEADER =
   /^anthropic-ratelimit-unified-7d_(.+)-(utilization|reset|status)$/u;
 export const MONTHLY_WINDOW_MINUTES = 43_200;
 export const UNKNOWN_RESET_PROBE_INTERVAL_MS = 60 * 60 * 1_000;
+/** After a check that got no answer from the provider, for example because its client left. */
+export const UNANSWERED_PROBE_INTERVAL_MS = 60 * 1_000;
 
 interface ScopedHeaderValues {
   utilization: number | null;

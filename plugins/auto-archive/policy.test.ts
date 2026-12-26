@@ -9,6 +9,7 @@ import {
   type Snapshot,
   type Config,
 } from "./policy.js";
+const HOUR = 3_600_000;
 const now = 100 * DAY;
 const config: Config = {
   inactivityDays: 14,
@@ -148,6 +149,24 @@ describe("archive policy", () => {
           ),
         ),
       ).toEqual([]);
+  });
+  it("allows archiving a quiet thread when its working directory is definitely missing, while keeping dirty, unknown and other protections", () => {
+    const rows = [
+      t("missing-root", { workspace: "missing" }),
+      t("dirty-root", { workspace: "dirty" }),
+      t("unknown-root", { workspace: "unknown" }),
+      t("missing-pinned", { workspace: "missing", pinnedAt: 1 }),
+      t("missing-permanent", { workspace: "missing", permanent: true }),
+      t("missing-kept", { workspace: "missing" }),
+      t("missing-hidden", { workspace: "missing", visibility: "hidden" }),
+      t("missing-busy", { workspace: "missing", busy: true }),
+      t("missing-running", { workspace: "missing", status: "running" }),
+      t("missing-with-live-child", { workspace: "missing" }),
+      t("live-child", { parentThreadId: "missing-with-live-child", latestAttentionAt: now }),
+    ];
+    expect(
+      ids(planSweep(rows, { ...config, keepThreadIds: ["missing-kept"] }, now)),
+    ).toEqual(["missing-root"]);
   });
 });
 describe("prune", () => {
@@ -295,7 +314,7 @@ describe("permanent metadata", () => {
     ];
     expect(
       countThreadExclusions(rows, { ...config, keepThreadIds: ["a", "c"] }),
-    ).toEqual({ pinned: 1, pinPrefix: 1, permanent: 1, keepThreadIds: 2 });
+    ).toEqual({ pinned: 1, pinPrefix: 1, permanent: 1, keepThreadIds: 2, automation: 0, automationsUnavailable: 0 });
   });
 });
 it("preserves legacy pin-prefix protection from fallback without uppercase fallback protection", () => {
@@ -306,7 +325,7 @@ it("preserves legacy pin-prefix protection from fallback without uppercase fallb
     pinned: 0,
     pinPrefix: 1,
     permanent: 0,
-    keepThreadIds: 0,
+    keepThreadIds: 0, automation: 0, automationsUnavailable: 0,
   });
 });
 
@@ -341,7 +360,7 @@ describe("child inactivity", () => {
     t("parent", { parentThreadId: "root", status: "running" }),
     t("worker", {
       lifecycleOwnerThreadId: "parent",
-      latestAttentionAt: now - DAY,
+      latestAttentionAt: now - 6 * HOUR,
       ...extra,
     }),
   ];
@@ -363,16 +382,44 @@ describe("child inactivity", () => {
     expect(planSweep(rows, config, now, false).actions).toEqual([]);
   });
 
-  it("uses root level one and configurable child depth and age", () => {
+  it("uses root level one, default 6h child cutoff, explicit hours, legacy days compatibility and keeps root cutoff at 14 days", () => {
     const rows = branch().slice(0, 2);
     rows[1].status = "idle";
     expect(ids(planSweep(rows, config, now))).toEqual([]);
     expect(ids(planSweep(rows, { ...config, childMinDepth: 2 }, now))).toEqual(["parent"]);
-    expect(ids(planSweep(branch(), { ...config, childInactivityDays: 2 }, now))).toEqual([]);
+    // Default 6 hours inclusive: 6h quiet is eligible, 6h - 1ms stays live.
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 6 * HOUR }), config, now))).toEqual(["worker"]);
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 6 * HOUR + 1 }), config, now))).toEqual([]);
+    // Root inactivity threshold stays 14 days and is unaffected by the 6h child cutoff.
+    expect(ids(planSweep([t("young-root", { latestAttentionAt: now - 6 * HOUR })], config, now))).toEqual([]);
+    expect(ids(planSweep([t("young-root", { latestAttentionAt: now - 13 * DAY })], config, now))).toEqual([]);
+    // Non-power-of-two hour boundary (7h) must remain exact without day-fraction rounding drift.
+    const cfg7h: Config = { ...config, childInactivityHours: 7 };
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 7 * HOUR }), cfg7h, now))).toEqual(["worker"]);
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 7 * HOUR + 1 }), cfg7h, now))).toEqual([]);
+    // Legacy childInactivityDays remains compatible when childInactivityHours is unset.
+    expect(ids(planSweep(branch({ latestAttentionAt: now - DAY }), { ...config, childInactivityDays: 2 }, now))).toEqual([]);
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 2 * DAY }), { ...config, childInactivityDays: 2 }, now))).toEqual(["worker"]);
+    // Explicit childInactivityHours takes precedence over legacy childInactivityDays.
+    const both: Config = { ...config, childInactivityHours: 6, childInactivityDays: 2 };
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 6 * HOUR }), both, now))).toEqual(["worker"]);
+    // Invalid childInactivityHours fails closed.
+    for (const bad of [0, -1, NaN, Infinity]) {
+      expect(ids(planSweep(branch({ latestAttentionAt: now - 10 * DAY }), { ...config, childInactivityHours: bad }, now))).toEqual([]);
+    }
+    // Missing working copy does not protect a quiet child by itself.
+    expect(ids(planSweep(branch({ workspace: "missing" }), config, now))).toEqual(["worker"]);
+  });
+
+  it("extends the hourly child threshold with unarchiveGraceMultiplier", () => {
+    const ext = { ...config, unarchiveGraceMultiplier: 2 };
+    // 6h * 2 = 12h after one unarchive.
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 11 * HOUR, unarchiveCount: 1 }), ext, now))).toEqual([]);
+    expect(ids(planSweep(branch({ latestAttentionAt: now - 12 * HOUR, unarchiveCount: 1 }), ext, now))).toEqual(["worker"]);
   });
 
   it.each([
-    { latestAttentionAt: now - DAY + 1 }, { latestAttentionAt: NaN },
+    { latestAttentionAt: now - 6 * HOUR + 1 }, { latestAttentionAt: NaN },
     { latestAttentionAt: 0 }, { busy: true }, { status: "running" },
     { pinnedAt: 1 }, { titleFallback: "📌 worker", title: null },
     { permanent: true }, { visibility: "hidden" },
@@ -380,7 +427,7 @@ describe("child inactivity", () => {
     { lastUnarchivedAt: now }, { unarchiveCount: 1 },
   ] satisfies Partial<Snapshot>[])("keeps an ineligible cascade member: %j", (extra) => {
     const rows = [...branch(), t("leaf", {
-      parentThreadId: "worker", latestAttentionAt: now - DAY, ...extra,
+      parentThreadId: "worker", latestAttentionAt: now - 6 * HOUR, ...extra,
     })];
     const settings = { ...config, unarchiveGraceMultiplier: 2 };
     expect(planSweep(rows, settings, now).actions).toEqual([]);

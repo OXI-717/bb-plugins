@@ -4,7 +4,7 @@
 
 **A Kimi account whose monthly limit is used up leaves routing.** Before, Pooler did not recognise this refusal: Kimi names the monthly limit only in the text of the answer. The client got the refusal although another Kimi account had room. Now the request goes on to the next account, and the used up one waits.
 
-- Kimi does not say when the month ends. So at most one ordinary request per hour checks the account, and a success brings it back. The mark survives a restart of Pooler and the regular reading of the 5-hour and weekly quota.
+- Kimi does not say when the month ends. So at most one ordinary request per hour checks the account, and a success brings it back. A check that ends without an answer, for example because its client left, may be repeated after a minute. The mark survives a restart of Pooler and the regular reading of the 5-hour and weekly quota.
 - The account shows the monthly limit as used up, with an unknown reset. When no other account is left, the refusal names the monthly limit too.
 
 Also changed:

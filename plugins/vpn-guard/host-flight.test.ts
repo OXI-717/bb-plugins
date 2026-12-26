@@ -165,7 +165,8 @@ it.each(['no_route','no_core','probe_failed','manual_block','pool_policy_denied'
       expect(answer).toMatchObject({allowed:false,temporary:reason==='pool_policy_unavailable',reason,timings:{totalMs:0}});
       if(reason.startsWith('pool_policy')){
         expect(answer).not.toHaveProperty('hostConfirmed');
-        expect(s.get).not.toHaveBeenCalled();
+        // The machine is asked for together with the policy. Nobody waits for that answer here.
+        expect(s.get).toHaveBeenCalledTimes(1);
         expect(s.read).not.toHaveBeenCalled();
       }
     }finally{await dispose(s);}
@@ -774,7 +775,7 @@ it.each([
     expect(result).not.toHaveProperty('hostConfirmed');
     const expected=slow==='catalog'
       ?{poolPolicyMs:300,hostsListMs:null,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:3700}
-      :{poolPolicyMs:300,hostsListMs:400,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:3300};
+      :{poolPolicyMs:300,hostsListMs:400,readStateRpcMs:null,readStateHostMs:null,stageAtTimeout:stage,stageElapsedMs:3600};
     expect(result.timings).toEqual({totalMs:4000,hostsListJoined:false,readStateJoined:false,...expected});
     const snapshot=structuredClone(result);
     // A late reply after the decision was returned must not alter it.
@@ -963,11 +964,15 @@ it('preserves the timeout stage when execution resumes after the deadline before
   const s=await setup();
   const clock=vi.spyOn(performance,'now').mockReturnValue(0);
   try {
+    // The machine answers after the policy, which is asked at the same time.
     s.get.mockImplementationOnce(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,1));
       clock.mockReturnValue(4300);
       return makeHostResponse({id:hosts[0]});
     });
-    const result=await s.nativeV4(hosts[0],checkIds[0]!);
+    const pending=s.nativeV4(hosts[0],checkIds[0]!);
+    await vi.advanceTimersByTimeAsync(1);
+    const result=await pending;
     expect(result).toMatchObject({allowed:false,reason:'timeout',timings:{totalMs:4300,stageAtTimeout:'hosts_list'}});
     const line=s.fake.harness.logEntries.map(e=>e.message).find(m=>m.startsWith('VPN Guard admission timing '))!;
     expect(JSON.parse(line.slice(line.indexOf('{')))).toMatchObject({deadlineOverrunMs:300,maxTimerLagMs:4050});

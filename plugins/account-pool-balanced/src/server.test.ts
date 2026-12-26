@@ -2977,12 +2977,15 @@ describe("Account Pool plugin", () => {
     const writeFile = vi.spyOn(fs, "writeFile");
     try {
       expect(await tokens.authenticate(token)).toBe("host-one");
+      await tokens.settled();
       now += 30_000;
       expect(await tokens.authenticate(token)).toBe("host-one");
       expect(await tokens.authenticate("A".repeat(43))).toBeNull();
+      await tokens.settled();
       expect(writeFile).toHaveBeenCalledTimes(1);
       now += 30_000;
       expect(await tokens.authenticate(token)).toBe("host-one");
+      await tokens.settled();
       expect(writeFile).toHaveBeenCalledTimes(2);
     } finally {
       writeFile.mockRestore();
