@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.31
+
+- Listing agent keys again (`oxi_op_keys`, `bb oxi-op keys`) costs one `op` call when nothing has changed, instead of one per item plus one. The list of items is always requested from 1Password; field names of items with the same version and date come from the memory of the machine, and only new and changed items are read. The memory never holds values, is separate for each project, profile, machine, vault and service account, and is emptied by `cache-clear`, by writes through the plugin and by settings changes. `cacheTtlSeconds` 0 turns it off.
+- A key list is refused by a daily limit only if the items that must be read do not fit, not the whole vault.
+- Key lists bypass the cache of `op` itself, so a change made in 1Password is seen by the next list.
+
 ## 0.1.30
 
 - An open window follows a language chosen in another OXI plugin or in another tab at once, without a reload, and keeps the values already typed (#605).
