@@ -118,6 +118,12 @@ export default function plugin(bb: BbPluginApi) {
         const values = cacheSettings(await settings.get());
         return {...values, instance: cacheInstance, epoch: commonEpoch + (vaultEpochs.get(vaultId) ?? 0)};
     };
+    /** The policy for a call that may leave something in the memory of this machine. */
+    const reusePolicy = async ({vaultId, hostId}: Route) => {
+        const cache = await cachePolicy(vaultId);
+        if (cache.ttlSeconds) cacheMachines.add(hostId);
+        return cache;
+    };
     const clearMachines = (selection: {projectId?: string; vaultId?: string}, timeoutMs = 5000) => Promise.all([...cacheMachines].map(async hostId => {
         const cleared = await rawHost.call('clearCache', selection, {hostId, timeoutMs}).then(x => x.cleared, () => undefined);
         return {hostId, cleared};
@@ -842,7 +848,7 @@ export default function plugin(bb: BbPluginApi) {
     }
     async function listAgentKeys(profile: string, ctx: OperationContext) {
         const {route, serviceAccountToken} = await agentAccess(profile, ctx);
-        return JSON.stringify(await host.call('listKeys', {route, serviceAccountToken}, {hostId: route.hostId, signal: ctx.signal}));
+        return JSON.stringify(await host.call('listKeys', {route, serviceAccountToken, cache: await reusePolicy(route)}, {hostId: route.hostId, signal: ctx.signal}));
     }
     const keysSchema = z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/).refine(x => !x.startsWith('OP_'), 'OP_ variables are reserved'), keyReferenceSchema).refine(x => Object.keys(x).length >= 1 && Object.keys(x).length <= 20, 'request one to twenty keys');
     async function sessionThread(ctx: OperationContext) {
@@ -937,8 +943,7 @@ export default function plugin(bb: BbPluginApi) {
         return journal.run('exec', profile, ctx, async progress => {
             await progress('running');
             const start = async (client: typeof host) => {
-                const cache = await cachePolicy(route.vaultId);
-                if (cache.ttlSeconds) cacheMachines.add(route.hostId);
+                const cache = await reusePolicy(route);
                 return client.call('exec', {route, serviceAccountToken, argv, keys, ...(cwd ? {cwd} : {}), timeoutSeconds, cache, refresh}, {hostId: route.hostId, signal: ctx.signal});
             };
             let result = await start(host).catch(error => {
@@ -966,7 +971,7 @@ export default function plugin(bb: BbPluginApi) {
             return JSON.stringify({completed: true, ...result});
         }, label, useEmergencyReserve ? {useEmergencyReserve} : {});
     }
-    bb.agents.registerTool({name: 'oxi_op_keys', description: 'List the agent keys of the current project (item titles and field names only, never values). Works on the machine of this session without owner approval when the project has automatic agent access.', parameters: z.object({profile: z.string().min(1).max(80).default('routine')}).strict(), execute: ({profile}, ctx) => toolOutcome(() => listAgentKeys(profile, ctx))});
+    bb.agents.registerTool({name: 'oxi_op_keys', description: 'List the agent keys of the current project (item titles and field names only, never values). Works on the machine of this session without owner approval when the project has automatic agent access. It uses daily 1Password calls: do not call it when the item title and field name are already known.', parameters: z.object({profile: z.string().min(1).max(80).default('routine')}).strict(), execute: ({profile}, ctx) => toolOutcome(() => listAgentKeys(profile, ctx))});
     bb.agents.registerTool({name: 'oxi_op_exec', description: 'Run a command on this session machine with project keys in environment variables. With the default agent profile (routine) it needs no approval. With a critical profile such as default, the owner approves one card naming the command and entries, then 1Password on the owner Mac; use it for one-off work like SSH with a root password (for example sshpass -e with SSHPASS). Map each variable to an item title and field (oxi_op_keys lists agent keys; for critical entries use the exact title the owner gave). Agent keys are reused from memory for a limited time; pass refresh:true only after the target service rejected a key that was replaced in 1Password, never on every run. Pass fallbackDesktop:true only when the owner explicitly asks for emergency manual access while the service account is blocked (op-rate-limited, project-budget-exceeded, account-budget-exceeded): the owner approves a card and 1Password on the owner Mac reads the same agent vault. Never set it on your own after a failure, in a loop or in an automation; it cannot be combined with refresh. Pass useEmergencyReserve:true only when the owner explicitly asks for an urgent command after account-reserve-protected: if ordinary daily calls are used up, the owner approves a card that opens the last calls, kept for manual emergencies, for this one command. It is refused in sessions started by an automation. Key values are removed from the returned output; never print, save or commit them.', parameters: z.object({argv: z.array(z.string()).min(1).max(200), keys: keysSchema, timeoutSeconds: z.number().int().min(1).max(600).default(120), profile: z.string().min(1).max(80).default('routine'), refresh: z.boolean().default(false), fallbackDesktop: z.boolean().default(false), useEmergencyReserve: z.boolean().default(false)}).strict(), execute: ({argv, keys, timeoutSeconds, profile, refresh, fallbackDesktop, useEmergencyReserve}, ctx) => toolOutcome(() => execAgentCommand(argv, keys, profile, timeoutSeconds, {refresh, fallbackDesktop, useEmergencyReserve}, ctx))});
     bb.agents.registerTool({ name: 'oxi_op_run', description: 'Run an owner-configured operation using current project secrets. Only a completion result is returned; command output and secret values are suppressed. Missing routing requires project setup; never fall back to Keychain, chat or shell password commands.', parameters: z.object({ operation: z.string().min(1), profile: profileParameter }).strict(), execute: ({operation, profile}, ctx) => toolOutcome(() => runConfigured(operation, profile, ctx)) });
     async function inspectVault(kind: 'inventory' | 'check' | 'verify', profile: string, registryTitle: string | undefined, ctx: OperationContext) {
@@ -1110,7 +1115,7 @@ export default function plugin(bb: BbPluginApi) {
                     for(const hostId of hosts){
                         const route={...reader,hostId,opBinary:reader.sessionHosts![hostId]};
                         try{
-                            const listed=await host.call('listKeys',{route,serviceAccountToken:tokens.routine},{hostId,signal:ctx.signal});
+                            const listed=await host.call('listKeys',{route,serviceAccountToken:tokens.routine,cache:await reusePolicy(route)},{hostId,signal:ctx.signal});
                             const result=await host.call('exec',{route,serviceAccountToken:tokens.routine,argv:['/bin/sh','-c','test -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" || exit 7; if command -v sha256sum >/dev/null; then printf %s "$K" | sha256sum; else printf %s "$K" | shasum -a 256; fi; printf "%s\\n" "$K"'],keys:{K:{item:title,field:'password'}},timeoutSeconds:60},{hostId,signal:ctx.signal});
                             rows.push({hostId,keyListed:listed.items.some(x=>x.item===title&&x.fields.includes('password')),exitCode:result.exitCode,valueMatched:result.output.includes(expected),valueConcealed:!result.output.includes(value)&&result.output.includes('<concealed>')});
                         }catch(error){rows.push({hostId,failed:failureReason(error)});}

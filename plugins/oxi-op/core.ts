@@ -1,4 +1,5 @@
 import {publishNote} from './registry.js';
+import type {ItemNames, ItemRevision} from './item-names.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
@@ -335,28 +336,43 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
 export type KeyReference = {item: string; field: string};
 // Titles and field labels only; values are never returned by this listing.
 export const listedItems = 200;
-export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity, available: Available = {project: maxCalls}) {
-    const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json'], env, undefined, signal));
+const revisionOf = ({id, version, updated_at}: Partial<ItemRevision>): ItemRevision | undefined =>
+    id && Number.isInteger(version) && typeof updated_at === 'string' && updated_at ? {id, version: version!, updated_at} : undefined;
+/** The list itself always asks 1Password; with `known` names only new and changed items are read. */
+export async function listVaultKeys(run: Runner, env: NodeJS.ProcessEnv, vaultId: string, signal?: AbortSignal, maxCalls = Infinity, available: Available = {project: maxCalls}, known?: ItemNames) {
+    // op answers from a cache of its own unless told otherwise. An old list would hide a change, and
+    // an old item would be remembered under the new version.
+    const options = known ? ['--cache=false'] : [];
+    const items = opJson(await run('op', ['item', 'list', '--vault', vaultId, '--format=json', ...options], env, undefined, signal));
     if (!Array.isArray(items)) throw new Error('Invalid item list');
     const entries = items.slice(0, listedItems).filter(entry => typeof entry?.id === 'string' && typeof entry?.title === 'string');
-    // The list itself was one call. Stop here if the items do not fit, instead of reading some of them.
-    if (entries.length + 1 > maxCalls) throw budgetRefusal(entries.length + 1, available);
-    const result: {item: string; fields: string[]}[] = new Array(entries.length);
+    known?.retainOnly(new Set(entries.map(entry => entry.id)));
+    const result: {item: string; fields: string[]}[] = [];
+    const missing: {index: number; id: string; revision?: ItemRevision}[] = [];
+    for (const [index, entry] of entries.entries()) {
+        const revision = revisionOf(entry);
+        const fields = revision && known?.recall(revision);
+        result.push({item: entry.title, fields: fields ?? []});
+        if (!fields) missing.push({index, id: entry.id, revision});
+    }
+    // The list itself was one call. Stop here if the reads do not fit, instead of making some of them.
+    if (missing.length + 1 > maxCalls) throw budgetRefusal(missing.length + 1, available);
     let next = 0;
     let failed = false;
-    // A few requests at a time: one per item is unavoidable, a serial chain is not. The first
+    // A few requests at a time: one per unknown item is unavoidable, a serial chain is not. The first
     // failure stops the other workers so a rate limit is not hammered further.
     const worker = async () => {
-        while (next < entries.length && !failed && !signal?.aborted) {
-            const index = next++;
+        while (next < missing.length && !failed && !signal?.aborted) {
+            const {index, id, revision} = missing[next++];
             let item;
-            try {item = opJson(await run('op', ['item', 'get', entries[index].id, '--vault', vaultId, '--format=json'], env, undefined, signal));}
+            try {item = opJson(await run('op', ['item', 'get', id, '--vault', vaultId, '--format=json', ...options], env, undefined, signal));}
             catch (error) {failed = true; throw error;}
             const fields = Array.isArray(item.fields) ? item.fields.map((field: {label?: unknown}) => field.label).filter((label: unknown): label is string => typeof label === 'string' && label.length > 0 && !label.includes('/')) : [];
-            result[index] = {item: entries[index].title, fields: [...new Set(fields as string[])]};
+            result[index].fields = [...new Set(fields as string[])];
+            if (revision) known?.keep(revision, result[index].fields);
         }
     };
-    await Promise.all(Array.from({length: Math.min(4, entries.length)}, worker));
+    await Promise.all(Array.from({length: Math.min(4, missing.length)}, worker));
     return {items: result};
 }
 export type CommandResult = {exitCode: number; output: string; truncated: boolean; timedOut: boolean; escapedProcess: boolean};

@@ -1168,6 +1168,29 @@ test('setup of several projects asks for approval only if the shared limit cover
   assert.match((await one).stdout, /^Cancelled/);
 });
 
+test('listing keys again costs one call until a write, a changed setting or cache-clear', async t => {
+  const s = await stand(t, {routes: binary => [agentRoute(binary), agentRoute(binary, {profile: 'intake', requireApproval: true, allowAgentCommands: false})]});
+  await s.file('list', JSON.stringify(['one', 'two'].map(id => ({id, title: id, version: 1, updated_at: '2026-01-01T00:00:00Z'}))));
+  await s.item('one', {f: 'synthetic-secret-1'}); await s.item('two', {f: 'synthetic-secret-2'});
+  const cost = async () => {
+    const before = [await s.count(), (await budgetOf(s)).projectUpstreamCalls24h];
+    const listed = await agentTool(s, 'oxi_op_keys');
+    assert.deepEqual(listed, {items: [{item: 'one', fields: ['f']}, {item: 'two', fields: ['f']}]});
+    const calls = await s.count() - before[0];
+    assert.equal((await budgetOf(s)).projectUpstreamCalls24h - before[1], calls, 'the budget counts the real calls');
+    return calls;
+  };
+  assert.deepEqual([await cost(), await cost()], [3, 1]);
+  assert.equal((await s.cli(['cache-clear'])).cleared, true);
+  assert.deepEqual([await cost(), await cost()], [3, 1]);
+  await approve(s, () => s.h.behavior.runCli(['verify', '--profile', 'intake'], context));
+  assert.deepEqual([await cost(), await cost()], [3, 1], 'a write through the plugin, whatever its outcome');
+  await s.h.behavior.setSettings({cacheTtlSeconds: 900});
+  assert.deepEqual([await cost(), await cost()], [3, 1]);
+  await s.h.behavior.setSettings({cacheTtlSeconds: 0});
+  assert.deepEqual([await cost(), await cost()], [3, 3]);
+});
+
 test('the process that holds the cache is kept while it has entries, and released afterwards', async t => {
   const s = await stand(t);
   await s.item('Example', {credential: 'synthetic-secret-1'});
