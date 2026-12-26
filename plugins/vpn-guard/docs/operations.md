@@ -89,6 +89,25 @@ The collapsible RU/EN event history retains at most 100 records in plugin KV: ob
 
 «Журнал событий» хранит последние 100 наблюдений и действий с временем и причиной. История доступна после перезапуска; старые события задним числом не создаются. Ошибка записи журнала не отключает защиту. История не является доказательством полного прекращения сетевого трафика или уже выполняющихся скриптов.
 
+### Released or weakened protection / Снятие и ослабление защиты
+
+A separate log keeps up to 100 changes that release or weaken protection, so frequent VPN events do not push them out. While Guard's own entries take more than half of the log, the oldest of them go first. `status.changes` returns `at`, `kind`, `by` and, where it applies, `hostId` or `pluginId`:
+
+| `kind` | What changed |
+|---|---|
+| `manual_block_released` | the block of one machine (`hostId`) or of all selected machines was released |
+| `mode_observe` | Enforce was switched to Observe |
+| `host_unprotected`, `host_direct` | a machine left the protected scope or no longer needs a VPN |
+| `native_suspension_off`, `native_restored` | suspension of native plugins was turned off, or a plugin paused by Guard was enabled |
+| `ambiguous_acknowledged` | an entry that waited for review was cleared |
+| `automation_disconnected`, `automation_controller` | the schedule controller was disconnected or replaced |
+| `automation_released`, `automation_resumed` | Guard released its own hold, or schedules were resumed |
+| `state_reset` | saved protection state could not be read at start, and the initial one is used |
+
+`by.kind` is `plugin` (named by BB), `thread` or `cli` (as the client reports itself), `client` (the page or another BB client) or `guard`. Only Guard's automatic recovery and start are written as `guard`. A call by another plugin that would release or weaken protection is refused, changes nothing and leaves a warning in the plugin log; reading and strengthening stay open. The log does not stop anyone who acts on behalf of the BB owner. A failed write leaves a warning and never undoes the change or interrupts protection.
+
+Отдельный журнал хранит до 100 записей о снятии и ослаблении защиты: когда, что было и что стало, кто попросил. Плагин называет сам BB. Тред и команда записываются со слов клиента, а страницу нельзя отличить от другого клиента BB. Автоматический возврат после восстановления VPN записан как действие самого Guard. Другим плагинам Guard отказывает в снятии и ослаблении, читать и усиливать защиту они могут. Журнал показывает снятие, но не останавливает того, кто действует от имени владельца BB.
+
 ### Thread stop history
 
 “Previously stopped by Guard” is a bounded history of up to 100 distinct thread IDs, not a count of threads currently blocked or awaiting continuation. Recorded threads may already be active, finished, archived or deleted. Expand the section to open a recorded thread using BB navigation; opening it does not send a message. Guard does not automatically continue stopped agent threads. Automation schedule recovery and native plugin recovery are separate.

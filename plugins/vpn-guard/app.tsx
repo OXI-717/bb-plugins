@@ -5,6 +5,7 @@ import { copy, readableError, type Language } from './copy.js';
 import { createStatusRequests, createStatusReads } from './status-requests.js';
 import {readUiLanguage,saveUiLanguage,subscribeUiLanguage} from './ui-language.js';
 import {eventText,eventTime} from './event-copy.js';
+import {authorText,changeText} from './change-copy.js';
 import {StoppedThreads} from './stopped-threads.js';
 import './app.css';
 
@@ -134,6 +135,11 @@ export function GuardPage() {
       {!canRestore&&<p className="vg-help">{t.restoreBlocked}</p>}</>}
       {!!status?.ambiguousPluginChanges.length&&<><p className="vg-help">{t.ambiguous}</p>{status.ambiguousPluginChanges.map(id=><div key={id} className="vg-journal"><code>{id}</code><button type="button" disabled={!ready} onClick={()=>void change(()=>rpc.call('acknowledgeAmbiguous',{pluginId:id,acknowledgeReviewed:true}))}>{t.ack}</button></div>)}</>}
       <details className="vg-inline-details"><summary>{t.nativeDetails}</summary><p className="vg-help">{t.nativeHelp}</p></details>
+    </details>
+    <details className="vg-section" open={!!status?.changes?.length}><summary>{t.changes}</summary>
+      <p className="vg-help">{t.changesHelp}</p>
+      {!status?.changes?.length&&<p className="vg-help">{t.noChanges}</p>}
+      <ol className="vg-events">{status?.changes?.slice().reverse().map((entry,index)=><li key={`${entry.at}:${index}`}><time className="vg-help" dateTime={new Date(entry.at).toISOString()}>{eventTime(entry.at,language)}</time><p>{changeText(entry,language,status.hosts.find(h=>h.id===entry.hostId)?.name)}</p><p className="vg-help">{t.changedBy}: {authorText(entry.by,language)}</p></li>)}</ol>
     </details>
     <details className="vg-section"><summary>{t.events}</summary>
       {!status?.events?.length&&<p className="vg-help">{t.noEvents}</p>}

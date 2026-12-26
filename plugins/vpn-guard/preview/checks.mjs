@@ -61,12 +61,23 @@ export async function checks(page, scenario, check) {
       check(await main.locator('.vg-stop-history > li').count() === 3, 'missing stops');
       await main.locator('.vg-stop-history').scrollIntoViewIfNeeded();
       break;
-    case 'events':
-      await main.locator('summary').filter({hasText: t.events}).click();
-      await visible(main.locator('.vg-events time').nth(2));
-      check(await main.locator('.vg-events p').count() === 3, 'missing events');
-      await main.locator('.vg-events').scrollIntoViewIfNeeded();
+    case 'events': {
+      const summary = main.locator('summary').filter({hasText: t.events});
+      const events = summary.locator('..').locator('.vg-events');
+      await summary.click();
+      await visible(events.locator('time').nth(2));
+      check(await events.locator('p').count() === 3, 'missing events');
+      await events.scrollIntoViewIfNeeded();
       break;
+    }
+    case 'changes': {
+      // Open without a click: a release must be seen.
+      const changes = main.locator('summary').filter({hasText: t.changes}).locator('..').locator('.vg-events');
+      await visible(changes.locator('time').nth(4));
+      check(await changes.locator('p.vg-help').filter({hasText: t.changedBy}).count() === 5, 'missing authors');
+      await changes.scrollIntoViewIfNeeded();
+      break;
+    }
     case 'hostBlocked':
       await visible(machines.getByText(t.hostBlocked, {exact: true}));
       await visible(machines.getByText(t.hostNotBlocked, {exact: true}));

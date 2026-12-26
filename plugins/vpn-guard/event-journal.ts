@@ -10,7 +10,11 @@ export const guardEventSchema=z.object({
 export type GuardEvent=z.infer<typeof guardEventSchema>;
 export function eventJournal(initial:unknown,save:(events:GuardEvent[])=>Promise<void>,onError:()=>void) {
   const parsed=z.array(guardEventSchema).max(100).safeParse(initial);
-  let events=parsed.success?parsed.data:[];
+  return journalOf(guardEventSchema,parsed.success?parsed.data:[],save,onError);
+}
+/** By default the last 100 entries. Writes go one after another, and a failed one never interrupts protection. */
+export function journalOf<T extends {at:number}>(schema:z.ZodType<T>,initial:T[],save:(events:T[])=>Promise<void>,onError:()=>void,trim=(entries:T[])=>entries.slice(-100)) {
+  let events=initial;
   let writing:Promise<void>|null=null;
   let dirty=false;
   let closed=false;
@@ -24,10 +28,10 @@ export function eventJournal(initial:unknown,save:(events:GuardEvent[])=>Promise
   return {
     snapshot:()=>[...events],
     close:()=>{closed=true;dirty=false;},
-    append(event:Omit<GuardEvent,'at'>) {
+    append(event:Omit<T,'at'>) {
       if(closed)return Promise.resolve();
-      const entry=guardEventSchema.parse(Object.fromEntries(Object.entries({...event,at:Date.now()}).filter(([,value])=>value!==undefined)));
-      events=[...events,entry].slice(-100);dirty=true;
+      const entry=schema.parse(Object.fromEntries(Object.entries({...event,at:Date.now()}).filter(([,value])=>value!==undefined)));
+      events=trim([...events,entry]);dirty=true;
       return flush();
     },
   };

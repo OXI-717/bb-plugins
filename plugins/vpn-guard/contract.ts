@@ -3,6 +3,7 @@ import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import {automationInputSchema,automationReplySchema,automationStatusSchema} from './automation-contract.js';
 import {guardEventSchema} from './event-journal.js';
+import {changeSchema} from './protection-changes.js';
 
 export const evidenceSchema=z.object({state:z.enum(['connected','disconnected','unknown']),assurance:z.enum(['verified_ipv4','system_ipv4','unverified','invalid']),source:z.enum(['incy','tailscale']).optional(),reason:z.string(),updatedAt:z.number().nullable(),probeAt:z.number().nullable(),failedProbeAt:z.number().int().nonnegative().optional()});
 export const hostContract = defineRpcContract({
@@ -48,6 +49,8 @@ export const statusSchema = z.object({
   stoppedThreadIds: z.array(z.string()),
   stopHistory:z.array(stopObservationSchema).max(100).optional(),
   events:z.array(guardEventSchema).max(100).default([]),
+  /** What released or weakened protection, and who asked for it. */
+  changes:z.array(changeSchema).max(100).default([]),
   limitations: z.array(z.string()),
   automations:z.object({status:automationStatusSchema.nullable(),error:z.string().nullable(),held:z.boolean(),needsReconcile:z.boolean(),busy:z.boolean().default(false),lastAttemptAt:z.number().nullable().default(null),lastSuccessAt:z.number().nullable().default(null),retryAt:z.number().nullable().default(null)}),
   pool:z.object({linked:z.boolean().nullable(),vpnPolicyVersion:z.literal(2).nullable(),error:z.string().nullable()}),

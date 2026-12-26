@@ -9,7 +9,9 @@ import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from '@get-bb/p
 import { z } from 'zod';
 import { admissionAllowed, admissionHardDenial, admissionTemporaryDenial, admissionTimingsSchema, configurationSchema, directUnconfirmed, hostContract, rpcContract, stopObservationSchema, stopReasonSchema } from './contract.js';
 import { abortableDelay } from './delay.js';
-import {eventJournal,type GuardEvent} from './event-journal.js';
+import {eventJournal,journalOf,type GuardEvent} from './event-journal.js';
+import {changeText,authorText} from './change-copy.js';
+import {changeSchema,cliAuthor,GUARD,readChanges,rpcAuthor,trimChanges,weakenings,type Author,type Weakening} from './protection-changes.js';
 import {pollLog} from './poll-log.js';
 import {automaticStopRecovery} from './auto-recovery.js';
 import { protectedProvider, PROTECTED_PROVIDERS, type VpnState } from './state.js';
@@ -25,6 +27,7 @@ const SLOW_ADMISSION_LOG_MS=1000;
 const POLL_RPC_MAX_MS=7500;
 const POLL_RPC_LOG_INTERVAL_MS=5000;
 const EVENTS = 'protection-events-v1';
+const CHANGES = 'protection-changes-v1';
 class AutomationPolicyChanged extends Error {constructor(){super('Automation policy changed; retry required');}}
 const NATIVE_PLUGINS = ['provider-codex','provider-claude-code'] as const;
 const LIMITATIONS = [
@@ -79,6 +82,9 @@ export default async function plugin(bb: BbPluginApi) {
   bb.onDispose(()=>{disposed=true;lifetime.abort();coordinationRequested=false;});
   const journal=eventJournal(await bb.storage.kv.get(EVENTS),events=>bb.storage.kv.set(EVENTS,events),()=>{if(!disposed)bb.log.warn('VPN Guard event journal write failed');});
   bb.onDispose(()=>journal.close());
+  // Apart from the events: frequent VPN events must not push these entries out.
+  const changeLog=journalOf(changeSchema,readChanges(await bb.storage.kv.get(CHANGES)),entries=>bb.storage.kv.set(CHANGES,entries),()=>{if(!disposed)bb.log.warn('Журнал снятия защиты не сохранён / The log of released protection was not saved.');},trimChanges);
+  bb.onDispose(()=>changeLog.close());
   const pollLines=pollLog(summary=>bb.log.debug(`VPN Guard poll summary ${JSON.stringify(summary)}`));
   bb.onDispose(()=>pollLines.close());
   automationFailed=journal.snapshot().slice().reverse().find(e=>e.kind==='automation_failed'||e.kind==='automation_recovered')?.kind==='automation_failed';
@@ -89,6 +95,21 @@ export default async function plugin(bb: BbPluginApi) {
   function event(value:Omit<GuardEvent,'at'>) {
     if(disposed)return;
     try {void journal.append(value);}catch {bb.log.warn('VPN Guard event rejected');}
+  }
+  /** Settles when the log is saved. It never fails: the change itself has been made. */
+  async function record(by:Author,changes:readonly Weakening[]):Promise<void> {
+    for(const change of changes) {
+      try {
+        bb.log.info(`VPN Guard: ${changeText({...change,by},'ru')}, ${authorText(by,'ru')} / ${changeText({...change,by},'en')}, ${authorText(by,'en')}`);
+        await changeLog.append({...change,by});
+      } catch {bb.log.warn('Запись о снятии защиты отклонена / An entry about released protection was rejected.');}
+    }
+  }
+  /** Other plugins may read and strengthen protection, but not weaken it. BB itself names the calling plugin. */
+  function assertMayWeaken(by:Author,changes:readonly Weakening[]) {
+    if(by.kind!=='plugin'||!changes.length)return;
+    bb.log.warn(`Плагину ${by.pluginId} отказано в снятии защиты / Plugin ${by.pluginId} was refused to release protection`);
+    throw Error('Другой плагин не может снимать или ослаблять защиту / Another plugin cannot release or weaken protection');
   }
   /** The next attempt may start at once, and a new series of failures starts at the quick pace. */
   function resetAutomationRetry() {automationRetryAt=null;automationFailures=0;automationNextStatusAt=null;}
@@ -166,8 +187,10 @@ export default async function plugin(bb: BbPluginApi) {
   if ((config.mode==='enforce' || config.manualBlock) && config.hostIds.length===0) config={...config,mode:'observe',manualBlock:false};
   if(config.suspendNativePluginsGlobally || config.directHostIds.some(id=>!config.hostIds.includes(id)))config={...config,directHostIds:[]};
   if(loaded.success)await bb.storage.kv.set(CONFIG,config);
-  const storedOwned=z.array(z.string()).safeParse(await bb.storage.kv.get<unknown>(JOURNAL));
-  const storedPending=z.array(z.string()).safeParse(await bb.storage.kv.get<unknown>(PENDING));
+  await record(GUARD,loaded.success?weakenings(loaded.data,config):rawConfig!=null?[{kind:'state_reset'}]:[]);
+  const rawOwned=await bb.storage.kv.get<unknown>(JOURNAL),rawPending=await bb.storage.kv.get<unknown>(PENDING);
+  const storedOwned=z.array(z.string()).safeParse(rawOwned),storedPending=z.array(z.string()).safeParse(rawPending);
+  if((rawOwned!=null&&!storedOwned.success)||(rawPending!=null&&!storedPending.success))await record(GUARD,[{kind:'state_reset'}]);
   const storedStopped=z.array(z.string()).safeParse(await bb.storage.kv.get<unknown>(STOPPED));
   let owned=new Set((storedOwned.success?storedOwned.data:[]).filter(id=>NATIVE_PLUGINS.includes(id as typeof NATIVE_PLUGINS[number])));
   let pending=new Set((storedPending.success?storedPending.data:[]).filter(id=>NATIVE_PLUGINS.includes(id as typeof NATIVE_PLUGINS[number])));
@@ -303,9 +326,9 @@ export default async function plugin(bb: BbPluginApi) {
     let pool:{linked:boolean|null,vpnPolicyVersion:2|null,error:string|null}={linked:null,vpnPolicyVersion:null,error:null};
     try {const raw=await poolPolicy();pool={linked:raw.vpnGuardEnabled,vpnPolicyVersion:raw.vpnPolicyVersion,error:null};}catch{pool.error='Pooler linkage unavailable';}
     return {mode:config.mode,manualBlock:config.manualBlock,manualBlockHostIds:config.manualBlockHostIds,serverHostId,hostIds:config.hostIds,directHostIds:config.directHostIds,suspendNativePluginsGlobally:config.suspendNativePluginsGlobally,coordinateAutomations:config.coordinateAutomations,automationControllerPath:config.automationControllerPath,automationHostId:config.automationHostId,
-      hosts,protectedProviders:PROTECTED_PROVIDERS,ownedDisabledPlugins:[...owned],ambiguousPluginChanges:[...pending],stoppedThreadIds:[...stopped],stopHistory:[...stopHistory],events:journal.snapshot(),limitations:LIMITATIONS,pool,automations:{status:automationStatus,error:automationError,held:automationBinding!==null||bindingCorrupt,needsReconcile:automationDesired===null,busy:automationBusy||automationTask!==null,lastAttemptAt:lastAutomationAttempt,lastSuccessAt:lastAutomationSuccess,retryAt:automationRetryAt}};
+      hosts,protectedProviders:PROTECTED_PROVIDERS,ownedDisabledPlugins:[...owned],ambiguousPluginChanges:[...pending],stoppedThreadIds:[...stopped],stopHistory:[...stopHistory],events:journal.snapshot(),changes:changeLog.snapshot(),limitations:LIMITATIONS,pool,automations:{status:automationStatus,error:automationError,held:automationBinding!==null||bindingCorrupt,needsReconcile:automationDesired===null,busy:automationBusy||automationTask!==null,lastAttemptAt:lastAutomationAttempt,lastSuccessAt:lastAutomationSuccess,retryAt:automationRetryAt}};
   }
-  async function saveConfig(next:Configuration) {
+  async function saveConfig(next:Configuration,by:Author,changes:readonly Weakening[]) {
     await bb.storage.kv.set(CONFIG,next);
     const previous=config;config=next;automationPolicyVersion++;resetAutomationRetry();automationError=null;
     for(const id of previous.hostIds)if(!next.hostIds.includes(id)){
@@ -318,6 +341,7 @@ export default async function plugin(bb: BbPluginApi) {
       if(previous.manualBlockHostIds.includes(hostId)!==next.manualBlockHostIds.includes(hostId))
         event({kind:next.manualBlockHostIds.includes(hostId)?'manual_block_on':'manual_block_off',hostId,reason:'manual_block'});
     }
+    await record(by,changes);
   }
   async function saveOwned() {await bb.storage.kv.set(JOURNAL,[...owned]);}
   async function savePending() {await bb.storage.kv.set(PENDING,[...pending]);}
@@ -348,7 +372,7 @@ export default async function plugin(bb: BbPluginApi) {
     if(config.manualBlock) throw new Error("Release the manual block before restoring native plugins.");
     if((automatic&&config.hostIds.length===0)||(await Promise.all(config.hostIds.map(hostId=>networkState(hostId)))).some(state=>state!=='connected')) throw new Error('Selected machines must be connected before restoring native plugins.');
   }
-  async function restoreOwned(automatic=false) {
+  async function restoreOwned(by:Author,automatic=false) {
     await assertNativeRecovery(automatic);
     const {plugins}=await bb.sdk.plugins.list();
     for(const id of [...owned]) {
@@ -368,6 +392,7 @@ export default async function plugin(bb: BbPluginApi) {
       owned=next;
       nativeProblem=null;event({kind:'native_restored',pluginId:id as 'provider-codex'|'provider-claude-code'});
       advancePolicy();
+      await record(by,[{kind:'native_restored',pluginId:id}]);
     }
   }
   async function turnIdentity(threadId:string){
@@ -459,7 +484,7 @@ export default async function plugin(bb: BbPluginApi) {
     automationStatus=reply;automationNotice=null;
     return reply;
   }
-  async function resumeAutomations(binding:{hostId:string;executable:string},automatic:boolean,inspected:AutomationStatus|null=null) {
+  async function resumeAutomations(binding:{hostId:string;executable:string},by:Author,automatic:boolean,inspected:AutomationStatus|null=null) {
     // Resume needs a live revision, which release responses do not carry. A status
     // read just before in the same attempt has it; the controller checks the
     // revision again under its lock.
@@ -470,6 +495,7 @@ export default async function plugin(bb: BbPluginApi) {
     const restored=await controller('resume',binding,true,report.restoreRevision,automatic);
     if(restored.errors.length||restored.blocked||restored.recoveryPending)throw Error('Automation recovery is incomplete; inspect controller status');
     event({kind:'automation_restored',hostId:binding.hostId});
+    await record(by,[{kind:'automation_resumed',hostId:binding.hostId}]);
   }
   function directSchedulerHost(snapshot:Awaited<ReturnType<typeof status>>) {
     return snapshot.hosts.find(h=>h.id===snapshot.serverHostId&&h.selected&&h.networkMode==='direct');
@@ -525,6 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
         if(report.holds.some(h=>h.owner===`vpn-guard:${instanceId}`))throw Error('Automation protection hold was not released; retry required');
         const releasedHost=automationBinding.hostId;
         await bb.storage.kv.set('automation-hold-binding-v1',null);automationBinding=null;
+        await record(GUARD,[{kind:'automation_released',hostId:releasedHost}]);
         assertAutomationCurrent();event({kind:'automation_release',hostId:releasedHost});
         if(report.errors.length)automationNotice='Automation recovery is incomplete; inspect controller status';
       } else if(config.coordinateAutomations&&controllerHostId&&config.automationControllerPath) {
@@ -535,7 +562,7 @@ export default async function plugin(bb: BbPluginApi) {
         if(idle>RECONCILE_INTERVAL_MS&&!inspected.recoveryPending)rest=idle;
       }
       if(!wants&&!automationBinding&&config.coordinateAutomations&&controllerHost?.selected&&!manuallyBlocked(controllerHost.id)&&(controllerHost.networkMode==='direct'?controllerHost.available:controllerHost.vpn==='connected')&&config.automationControllerPath&&automationStatus?.recoveryPending) {
-        await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},true,inspected);
+        await resumeAutomations({hostId:controllerHost.id,executable:config.automationControllerPath},GUARD,true,inspected);
       }
       assertAutomationCurrent();automationDesired=wants;lastCoordinatedVersion=automationPolicyVersion;automationError=automationNotice;
       automationNextStatusAt=rest===null?null:Date.now()+rest;
@@ -575,7 +602,7 @@ export default async function plugin(bb: BbPluginApi) {
       failures.push(...await stopProtected(verdicts));
     }
     if(!config.manualBlock&&states.size>0&&[...states.values()].every(state=>state==='connected')&&owned.size>0) {
-      try {await restoreOwned(true);}
+      try {await restoreOwned(GUARD,true);}
       catch(error) {if(nativeProblem!=='restore'){nativeProblem='restore';event({kind:'native_restore_failed',reason:String(error).includes('connected')?'vpn_unavailable':'operation_failed'});}failures.push(new Error(`native recovery: ${String(error)}`));}
     }
     requestCoordination();
@@ -594,52 +621,66 @@ export default async function plugin(bb: BbPluginApi) {
     }
     if(failures.length) throw new AggregateError(failures,`VPN Guard reconcile failed: ${failures.map(error=>error.message).join('; ')}`);
   }
-  async function update(next:Configuration) {
+  async function update(next:Configuration,by:Author) {
     if(next.directHostIds.length&&next.suspendNativePluginsGlobally)throw Error('Direct hosts require host-scoped protection; global native suspension would block unrelated machines.');
     if(next.manualBlockHostIds.some(id=>!next.hostIds.includes(id)))throw Error('Release the machine manual block before removing its protection.');
     if(next.directHostIds.some(id=>!next.hostIds.includes(id)))throw Error('Direct host must be selected.');
     if((next.mode==='enforce' || next.manualBlock) && next.hostIds.length===0) throw new Error('Select at least one machine before enforcement.');
-    await saveConfig(next);
+    const changes=weakenings(config,next);
+    assertMayWeaken(by,changes);
+    await saveConfig(next,by,changes);
     await reconcile();
     return status();
   }
-  async function setHosts(hostIds:string[]) {
+  async function setHosts(hostIds:string[],by:Author) {
     const unique=[...new Set(hostIds)];
     if(config.coordinateAutomations&&config.automationHostId&&!unique.includes(config.automationHostId))throw Error('Disconnect the automation controller before removing its host');
     if(unique.some(id=>!config.hostIds.includes(id))) {
       const available=new Set((await bb.sdk.hosts.list()).map(h=>h.id));
       if(unique.some(id=>!available.has(id) && !config.hostIds.includes(id))) throw new Error('A newly selected machine is not enrolled.');
     }
-    return update({...config,hostIds:unique,directHostIds:config.directHostIds.filter(id=>unique.includes(id))});
+    return update({...config,hostIds:unique,directHostIds:config.directHostIds.filter(id=>unique.includes(id))},by);
   }
-  async function setHostManualBlock(hostId:string,blocked:boolean) {
+  async function setHostManualBlock(hostId:string,blocked:boolean,by:Author) {
     if(blocked&&!config.hostIds.includes(hostId))throw Error('Select the machine before blocking it.');
     const ids=new Set(config.manualBlockHostIds);
     if(blocked)ids.add(hostId);else ids.delete(hostId);
-    return update({...config,manualBlockHostIds:[...ids]});
+    return update({...config,manualBlockHostIds:[...ids]},by);
   }
-  async function setAutomationHost(hostId:string|null) {
+  async function setAutomationHost(hostId:string|null,by:Author) {
     if(hostId===config.automationHostId)return status();
     if(automationBinding||automationBusy||automationTask)throw Error('Release the controller hold and wait until it is not busy before changing its host');
     const resolved=hostId??(await bb.sdk.system.config()).primaryHostId;
     const enrolled=await bb.sdk.hosts.list();
     if(!resolved||!config.hostIds.includes(resolved)||!enrolled.some(h=>h.id===resolved))throw Error('Automation host must be selected and enrolled');
+    const next={...config,automationHostId:hostId};
+    assertMayWeaken(by,weakenings(config,next));
     automationStatus=null;automationError=null;
-    return update({...config,automationHostId:hostId});
+    return update(next,by);
   }
-  async function setDirectHosts(hostIds:string[]) {
+  async function setDirectHosts(hostIds:string[],by:Author) {
     const unique=[...new Set(hostIds)];
     const enrolled=new Set((await bb.sdk.hosts.list()).map(h=>h.id));
     if(unique.some(id=>!config.hostIds.includes(id)||!enrolled.has(id)))throw Error('Direct host must be selected and enrolled.');
-    return update({...config,directHostIds:unique});
+    return update({...config,directHostIds:unique},by);
   }
-  async function acknowledgeAmbiguous(pluginId:string,reviewed:boolean) {
+  async function restoreAll(by:Author) {
+    assertMayWeaken(by,[...owned].map(pluginId=>({kind:'native_restored' as const,pluginId})));
+    await restoreOwned(by);
+    await bb.experimental_hooks.recheck('message.dispatch');
+    recheckDirty=false;
+    return status();
+  }
+  async function acknowledgeAmbiguous(pluginId:string,reviewed:boolean,by:Author) {
     if(!reviewed) throw new Error('Review the plugin state before acknowledging this journal entry.');
     if(!pending.has(pluginId)) throw new Error('No ambiguous entry for this plugin.');
+    const released:Weakening[]=[{kind:'ambiguous_acknowledged',pluginId}];
+    assertMayWeaken(by,released);
     const next=new Set(pending);next.delete(pluginId);
     await bb.storage.kv.set(PENDING,[...next]);
     pending=next;
     advancePolicy();
+    await record(by,released);
     await bb.experimental_hooks.recheck('message.dispatch');
     recheckDirty=false;
     return status();
@@ -735,6 +776,8 @@ export default async function plugin(bb: BbPluginApi) {
     return rpcContract.networkDecisionV5.output.parse({schema:'bb-vpn-guard/network-decision/5',hostId,allowed,temporary:unconfirmed!==undefined,reason:unconfirmed??reason});
   }
   type AdmissionContext=ExperimentalPluginRpcHandlerContext&{readonly experimental_signal?:AbortSignal};
+  /** An older BB passes no context. */
+  type CallerContext=ExperimentalPluginRpcHandlerContext|undefined;
   async function networkDecisionV3(
     {hostId,provider,checkId}:z.infer<typeof rpcContract.networkDecisionV3.input>,
     context:AdmissionContext,
@@ -1095,14 +1138,16 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract,{
     resumeThread:({threadId,stoppedAt})=>resumeThread(threadId,stoppedAt),
     automationIdentity:()=>({instanceId}),
-    setAutomationHost:({hostId})=>serial(()=>setAutomationHost(hostId)),
-    setAutomationCoordination:({enabled,executable})=>serial(async()=>{
+    setAutomationHost:({hostId},context:CallerContext)=>serial(()=>setAutomationHost(hostId,rpcAuthor(context))),
+    setAutomationCoordination:({enabled,executable},context:CallerContext)=>serial(async()=>{
       if(enabled&&(!executable||!executable.startsWith('/')))throw Error('An absolute automation controller path is required');
       if(enabled){const selected=config.automationHostId??(await bb.sdk.system.config()).primaryHostId;if(!selected||!config.hostIds.includes(selected))throw Error('Select the automation controller host before connecting protection');}
       if((automationBinding||automationBusy||automationTask)&&executable!==config.automationControllerPath)throw Error('Release the controller hold before changing the executable');
-      return update({...config,coordinateAutomations:enabled,automationControllerPath:executable});
+      return update({...config,coordinateAutomations:enabled,automationControllerPath:executable},rpcAuthor(context));
     }),
-    automationAction:({action})=>{
+    automationAction:({action},context:CallerContext)=>{
+      const by=rpcAuthor(context);
+      if(action==='resume')assertMayWeaken(by,[{kind:'automation_resumed'}]);
       const requestedRevision=automationPolicyVersion;
       // An explicit pause is protection too: it waits for no read, release or recovery.
       if(action==='pause'){pausesWaiting++;yieldingCall?.abort();}
@@ -1116,7 +1161,7 @@ export default async function plugin(bb: BbPluginApi) {
       const scheduler=directSchedulerHost(snapshot);
       if(action==='resume'&&(manuallyBlocked(controllerHostId)||(scheduler!==undefined&&manuallyBlocked(scheduler.id))||automationBinding||snapshot.hosts.some(h=>h.id===controllerHostId&&h.selected&&(h.networkMode==='direct'?!h.available:h.vpn!=='connected'))))throw Error('Release protection blocks and verify VPN before resuming');
       const binding={hostId:controllerHostId,executable:config.automationControllerPath};
-      if(action==='resume')await resumeAutomations(binding,false);
+      if(action==='resume')await resumeAutomations(binding,by,false);
       else {
         const report=await controller(action,binding);
         if(report.errors.length)throw Error('Automation action incomplete; inspect controller status');
@@ -1133,18 +1178,18 @@ export default async function plugin(bb: BbPluginApi) {
     networkDecisionV3,
     networkDecisionV4,
     networkDecisionV4Poll,
-    setDirectHosts:({hostIds})=>serial(()=>setDirectHosts(hostIds)),
+    setDirectHosts:({hostIds},context:CallerContext)=>serial(()=>setDirectHosts(hostIds,rpcAuthor(context))),
     status:()=>status(),
-    setHostManualBlock:({hostId,blocked})=>serial(()=>setHostManualBlock(hostId,blocked)),
-    setManualBlock:({blocked})=>serial(()=>update({...config,manualBlock:blocked})),
-    setMode:({mode})=>serial(()=>update({...config,mode})),
-    setHosts:({hostIds})=>serial(()=>setHosts(hostIds)),
-    setGlobalSuspension:({enabled,acknowledgeGlobalImpact})=>serial(()=>{
+    setHostManualBlock:({hostId,blocked},context:CallerContext)=>serial(()=>setHostManualBlock(hostId,blocked,rpcAuthor(context))),
+    setManualBlock:({blocked},context:CallerContext)=>serial(()=>update({...config,manualBlock:blocked},rpcAuthor(context))),
+    setMode:({mode},context:CallerContext)=>serial(()=>update({...config,mode},rpcAuthor(context))),
+    setHosts:({hostIds},context:CallerContext)=>serial(()=>setHosts(hostIds,rpcAuthor(context))),
+    setGlobalSuspension:({enabled,acknowledgeGlobalImpact},context:CallerContext)=>serial(()=>{
       if(enabled && !acknowledgeGlobalImpact) throw new Error('Global native plugin suspension needs explicit acknowledgment.');
-      return update({...config,suspendNativePluginsGlobally:enabled});
+      return update({...config,suspendNativePluginsGlobally:enabled},rpcAuthor(context));
     }),
-    restoreOwned:()=>serial(async()=>{await restoreOwned();await bb.experimental_hooks.recheck('message.dispatch');recheckDirty=false;return status();}),
-    acknowledgeAmbiguous:({pluginId,acknowledgeReviewed})=>serial(()=>acknowledgeAmbiguous(pluginId,acknowledgeReviewed)),
+    restoreOwned:(_input,context:CallerContext)=>serial(()=>restoreAll(rpcAuthor(context))),
+    acknowledgeAmbiguous:({pluginId,acknowledgeReviewed},context:CallerContext)=>serial(()=>acknowledgeAmbiguous(pluginId,acknowledgeReviewed,rpcAuthor(context))),
   });
   bb.cli.register({
     name:'vpn-guard',summary:'Observe and guard selected BB machines',
@@ -1162,7 +1207,8 @@ export default async function plugin(bb: BbPluginApi) {
       {name:'restore-owned',summary:'Explicitly restore Guard-owned native plugins',usage:'bb vpn-guard restore-owned'},
       {name:'acknowledge-ambiguous',summary:'Clear a reviewed ambiguous journal entry without changing plugin state',usage:'bb vpn-guard acknowledge-ambiguous <plugin-id> --reviewed'},
     ],
-    async run(argv) {
+    async run(argv,context) {
+      const by=cliAuthor(context);
       const [command,...args]=argv.filter(a=>a!=='--json');
       try {
         let result;
@@ -1173,21 +1219,21 @@ export default async function plugin(bb: BbPluginApi) {
           const {readAt:_readAt,...observed}=await readHost(hostId);
           result={hostId,selected:config.hostIds.includes(hostId),...observed};
         }
-        else if((command==='block'||command==='unblock') && args.length===2 && args[0]==='--host') result=await serial(()=>setHostManualBlock(args[1]!,command==='block'));
-        else if((command==='block'||command==='unblock') && args.length===0) result=await serial(()=>update({...config,manualBlock:command==='block'}));
-        else if(command==='enforce' && args.length===0) result=await serial(()=>update({...config,mode:'enforce'}));
-        else if(command==='observe' && args.length===0) result=await serial(()=>update({...config,mode:'observe'}));
+        else if((command==='block'||command==='unblock') && args.length===2 && args[0]==='--host') result=await serial(()=>setHostManualBlock(args[1]!,command==='block',by));
+        else if((command==='block'||command==='unblock') && args.length===0) result=await serial(()=>update({...config,manualBlock:command==='block'},by));
+        else if(command==='enforce' && args.length===0) result=await serial(()=>update({...config,mode:'enforce'},by));
+        else if(command==='observe' && args.length===0) result=await serial(()=>update({...config,mode:'observe'},by));
         else if(command==='hosts' && args.length>0) {
           const hostIds=args.length===1 && args[0]==='none'?[]:args;
-          result=await serial(()=>setHosts(hostIds));
+          result=await serial(()=>setHosts(hostIds,by));
         } else if(command==='automation-host' && args.length===1) {
-          result=await serial(()=>setAutomationHost(args[0]==='server'?null:args[0]));
+          result=await serial(()=>setAutomationHost(args[0]==='server'?null:args[0]!,by));
         } else if(command==='direct-hosts' && args.length>0) {
-          result=await serial(()=>setDirectHosts(args.length===1&&args[0]==='none'?[]:args));
+          result=await serial(()=>setDirectHosts(args.length===1&&args[0]==='none'?[]:args,by));
         } else if(command==='global-suspend' && ((args.length===2 && args[0]==='on' && args[1]==='--ack-global')||(args.length===1 && args[0]==='off'))) {
-          result=await serial(()=>update({...config,suspendNativePluginsGlobally:args[0]==='on'}));
-        } else if(command==='restore-owned' && args.length===0) result=await serial(async()=>{await restoreOwned();await bb.experimental_hooks.recheck('message.dispatch');recheckDirty=false;return status();});
-        else if(command==='acknowledge-ambiguous' && args.length===2 && args[1]==='--reviewed') result=await serial(()=>acknowledgeAmbiguous(args[0],true));
+          result=await serial(()=>update({...config,suspendNativePluginsGlobally:args[0]==='on'},by));
+        } else if(command==='restore-owned' && args.length===0) result=await serial(()=>restoreAll(by));
+        else if(command==='acknowledge-ambiguous' && args.length===2 && args[1]==='--reviewed') result=await serial(()=>acknowledgeAmbiguous(args[0]!,true,by));
         else return {exitCode:1,stderr:'Usage: bb vpn-guard status|check|hosts|direct-hosts|automation-host|block|unblock|enforce|observe|global-suspend|restore-owned|acknowledge-ambiguous'};
         return {exitCode:0,stdout:JSON.stringify(result)};
       } catch(error) {return {exitCode:1,stderr:String(error)};}
