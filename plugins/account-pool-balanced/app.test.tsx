@@ -109,6 +109,7 @@ function status(
     kimi: null,
     zai: null,
     "opencode-go": null,
+    opendesign: null,
     neuraldeep: null, agy: null,
     cursor: null,
     devin: null,
@@ -131,6 +132,7 @@ function status(
       kimi: true,
       zai: true,
       "opencode-go": true,
+      opendesign: true,
     neuraldeep: true, agy: true,
       cursor: true,
       devin: true,
@@ -229,6 +231,7 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     zaiUpstreamBaseUrl: "https://api.z.ai/api/coding/paas/v4",
     opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
     opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
+    opendesignUpstreamBaseUrl: "https://amr-link.open-design.ai/v1",
     neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
     cursorUpstreamBaseUrl: "https://api2.cursor.sh",
     devinUpstreamBaseUrl: "https://server.codeium.com",
@@ -374,9 +377,9 @@ it("offers the VPN switch for every provider and changes only the chosen one", a
   await view.findByRole("checkbox", { name: "Только через VPN Grok" });
   const box = (name: string) => view.getByRole("checkbox", { name: `Только через VPN ${name}` }) as HTMLInputElement;
   await waitFor(() => expect(box("Grok").disabled).toBe(false));
-  expect(view.getAllByRole("checkbox", { name: /^Только через VPN / })).toHaveLength(10);
+  expect(view.getAllByRole("checkbox", { name: /^Только через VPN / })).toHaveLength(11);
   for (const name of ["Claude", "Codex", "Cursor", "Devin"]) expect(box(name).checked, name).toBe(true);
-  for (const name of ["Kimi For Coding", "Z.ai Coding Plan", "OpenCode Go", "Grok"]) expect(box(name).checked, name).toBe(false);
+  for (const name of ["Kimi For Coding", "Z.ai Coding Plan", "OpenCode Go", "OpenDesign", "Grok"]) expect(box(name).checked, name).toBe(false);
   fireEvent.click(box("Grok"));
   await waitFor(() => expect(box("Grok").checked).toBe(true));
   expect(view.rpcCalls.filter(call => call.method === "config.set").map(call => call.input))
@@ -1167,7 +1170,7 @@ describe("Account Pool settings", () => {
     const live = deferred<PoolStatus>();
     const slot = render([], { "status.get": () => live.promise });
     const providerLoaders = slot.getAllByText("Загрузка…").filter(element => !element.closest("details"));
-    expect(providerLoaders).toHaveLength(10);
+    expect(providerLoaders).toHaveLength(11);
     live.resolve(status());
     expect(await slot.findByText("person@example.com")).toBeTruthy();
   });
@@ -1387,7 +1390,7 @@ describe("Account Pool settings", () => {
     const slot = render([], { "account.add": () => account({ provider: "devin" }) });
     await slot.findByRole("switch", {name:"Направлять треды Antigravity"});
     const addButtons = await slot.findAllByRole("button", { name: "Добавить аккаунт" });
-    fireEvent.pointerDown(addButtons[8]!);
+    fireEvent.pointerDown(addButtons[9]!);
     expect(slot.queryByText("Вход в Codex", { selector: "span.block" })).toBeNull();
     fireEvent.click(await slot.findByText("Добавить PAT…"));
     const dialog = await slot.findByRole("dialog", { name: "Добавить PAT Devin" });
@@ -1396,6 +1399,24 @@ describe("Account Pool settings", () => {
     await waitFor(() => expect(slot.rpcCalls).toContainEqual({
       method: "account.add",
       input: { provider: "devin", source: { kind: "api-key", apiKey: "cog_synthetic" }, label: null, priority: 100 },
+    }));
+  });
+
+  it("adds an OpenDesign API key from its card without offering provider sign-in", async () => {
+    const slot = render([], {
+      "account.add": () => account({ provider: "opendesign", kind: "api-key", label: "OpenDesign fixture" }),
+    });
+    await slot.findByRole("switch", { name: "Направлять треды OpenDesign" });
+    const addButtons = await slot.findAllByRole("button", { name: "Добавить аккаунт" });
+    fireEvent.pointerDown(addButtons[7]!);
+    expect(slot.queryByText("Вход в Codex", { selector: "span.block" })).toBeNull();
+    fireEvent.click(await slot.findByText("Добавить API-ключ…"));
+    const dialog = await slot.findByRole("dialog", { name: "Добавить API-ключ OpenDesign" });
+    fireEvent.change(slot.getByLabelText("API-ключ OpenDesign"), { target: { value: "synthetic-opendesign-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Добавить ключ" }));
+    await waitFor(() => expect(slot.rpcCalls).toContainEqual({
+      method: "account.add",
+      input: { provider: "opendesign", source: { kind: "api-key", apiKey: "synthetic-opendesign-key" }, label: null, priority: 100 },
     }));
   });
 
@@ -1622,6 +1643,7 @@ describe("Account Pool settings", () => {
           kimi: null,
           zai: null,
           "opencode-go": null,
+          opendesign: null,
     neuraldeep: null, agy: null,
           cursor: null,
           devin: null,
@@ -1635,7 +1657,7 @@ describe("Account Pool settings", () => {
     expect(advancedTrigger.compareDocumentPosition(overviewTrigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(overviewTrigger);
     expect(details?.open).toBe(true);
-    expect(within(slot.getByRole("region", { name: "Выбранные аккаунты" })).getAllByText("Не выбран")).toHaveLength(9);
+    expect(within(slot.getByRole("region", { name: "Выбранные аккаунты" })).getAllByText("Не выбран")).toHaveLength(10);
     expect(slot.getAllByText("Текущий")).toHaveLength(1);
     expect(slot.getAllByText("Резерв")).toHaveLength(1);
     expect(slot.getByText("потолок сейчас 39% (15%→98%)")).toBeTruthy();
@@ -1644,7 +1666,7 @@ describe("Account Pool settings", () => {
   it("uses email instead of display names in the overview, rows and account dialog", async () => {
     const named = account({ label: "Synthetic Display Name", email: "identity@example.com" });
     const slot = render([named], {
-      "status.get": () => status([named], { claude: named.id, codex: null, kimi: null, zai: null, "opencode-go": null,
+      "status.get": () => status([named], { claude: named.id, codex: null, kimi: null, zai: null, "opencode-go": null, opendesign: null,
     neuraldeep: null, agy: null, cursor: null, devin: null, grok: null }),
     });
     fireEvent.click(await slot.findByText("Выбранные аккаунты", { selector: "summary" }));

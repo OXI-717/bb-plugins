@@ -91,7 +91,7 @@ describe("one entry", () => {
   const url = "https://api.example.com", ref = { id: "exit-one", version: 1 };
   const EVERY: Required<AdminJournalState> = {
     anthropicUpstreamBaseUrl: url, codexUpstreamBaseUrl: url, kimiUpstreamBaseUrl: url, zaiUpstreamBaseUrl: url, opencodeGoUpstreamBaseUrl: url,
-    opencodeFreeUpstreamBaseUrl: url, neuraldeepUpstreamBaseUrl: url, cursorUpstreamBaseUrl: url, devinUpstreamBaseUrl: url, grokUpstreamBaseUrl: url,
+    opencodeFreeUpstreamBaseUrl: url, opendesignUpstreamBaseUrl: url, neuraldeepUpstreamBaseUrl: url, cursorUpstreamBaseUrl: url, devinUpstreamBaseUrl: url, grokUpstreamBaseUrl: url,
     kind: "oauth", sourceKind: "import", label: "one", email: "one@example.com", enabled: true, role: "reserve", priority: 5, order: [ID],
     projects: { onlySelected: true, rules: [{ projectId: "proj", role: "primary" }] }, cap: { early: 0.4, late: 0.8 },
     weeklyBudget: { rule: { mode: "fixed", ceiling: 50 }, override: null }, modelRules: [{ pattern: "claude-*", mode: "allow" }],

@@ -18,11 +18,11 @@ async function setup(provider:PoolProvider,providerId:string){
  await host.harness.behavior.callRpc('account.setEmail',{accountId:account.id,email:'account@example.com',expectedEmail:null});
  if(provider==='devin')await host.harness.behavior.callRpc('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-secondary'},label:'Secondary fixture',priority:0});
  const env=await host.harness.behavior.resolveProviderEnv(provider==='devin'?'claude-code':providerId,{threadId:'thread-one',projectId:'project-one',hostId:'host-one'});
- const key=env.find(entry=>['ANTHROPIC_AUTH_TOKEN','CURSOR_API_KEY','OXI_DEVIN_POOL_TOKEN','KIMI_API_KEY','ZAI_API_KEY','OPENCODE_API_KEY'].includes(entry.name));
+ const key=env.find(entry=>['ANTHROPIC_AUTH_TOKEN','CURSOR_API_KEY','OXI_DEVIN_POOL_TOKEN','KIMI_API_KEY','ZAI_API_KEY','OPENCODE_API_KEY','OPENDESIGN_API_KEY'].includes(entry.name));
  expect(typeof key?.value).toBe('string');return {host,account,token:key!.value as string};
 }
 it.each([
- ['claude','claude-code','/v1/messages'],['kimi','acp-opencode-kimi','/kimi/v1/messages'],['zai','acp-opencode-zai','/zai/v1/chat/completions'],['opencode-go','acp-opencode-go','/opencode-go/v1/chat/completions'],['cursor','acp-oxi-cursor','/cursor/rpc'],['devin','acp-oxi-devin-pool','/devin/exa.seat_management_pb.SeatManagementService/GetUserStatus'],
+ ['claude','claude-code','/v1/messages'],['kimi','acp-opencode-kimi','/kimi/v1/messages'],['zai','acp-opencode-zai','/zai/v1/chat/completions'],['opencode-go','acp-opencode-go','/opencode-go/v1/chat/completions'],['opendesign','acp-opencode-opendesign','/opendesign/v1/chat/completions'],['cursor','acp-oxi-cursor','/cursor/rpc'],['devin','acp-oxi-devin-pool','/devin/exa.seat_management_pb.SeatManagementService/GetUserStatus'],
 ] as const)('shows only the observed %s account in its own thread',async(provider,providerId,route)=>{
  const {host,account,token}=await setup(provider,providerId);
  expect(await host.harness.behavior.callRpc('thread.account',{threadId:'thread-one'})).toMatchObject({state:'unobserved',account:null});

@@ -68,6 +68,7 @@ import {
   opencodeGoUpstreamPathSuffix,
   isOpenCodeGoFreeModelBody,
   OPENCODE_GO_MOUNT_PREFIX,
+  OPENDESIGN_MOUNT_PREFIX,
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
 import {
@@ -1331,6 +1332,7 @@ export class AccountPoolHub {
         zai: activeFor("zai"),
         "opencode-go":
           activeFor("opencode-go"),
+        opendesign: activeFor("opendesign"),
         neuraldeep: activeFor("neuraldeep"),
         agy: activeFor("agy"),
         cursor: activeFor("cursor"),
@@ -3679,7 +3681,7 @@ export class AccountPoolHub {
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
-      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
+      (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "opendesign" || adapter.provider === "neuraldeep");
     if (resetAt !== null) {
       const resetText = openCodeQuota
         ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
@@ -3835,6 +3837,19 @@ export function createHub(options: {
         // The Go Messages wire authenticates upstream the Anthropic way too.
         upstreamApiKeyHeader: "x-api-key",
         parseUsages: opencodeGoQuotaFromUsages,
+      }),
+    ],
+    [
+      "opendesign",
+      createOpenAiCompatibleAdapter({
+        provider: "opendesign",
+        upstreamName: "OpenDesign",
+        mountPrefix: OPENDESIGN_MOUNT_PREFIX,
+        upstreamBaseUrl: (settings) => settings.opendesignUpstreamBaseUrl,
+        // OpenDesign offers Chat Completions, Responses and Anthropic Messages on
+        // the same host; clients authenticate Messages with x-api-key.
+        inboundToken: (headers) => headers.get("x-api-key"),
+        upstreamApiKeyHeader: "x-api-key",
       }),
     ],
     [

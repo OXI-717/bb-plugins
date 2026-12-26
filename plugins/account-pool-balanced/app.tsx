@@ -161,6 +161,7 @@ const PROVIDERS: Array<{ id: PoolProvider; title: string }> = [
   { id: "agy", title: "Antigravity" },
   { id: "neuraldeep", title: "NeuralDeep" },
   { id: "opencode-go", title: "OpenCode Go" },
+  { id: "opendesign", title: "OpenDesign" },
   { id: "cursor", title: "Cursor" },
   { id: "devin", title: "Devin" },
   { id: "grok", title: "Grok" },
@@ -187,6 +188,7 @@ function configDrafts(config: AccountPoolConfig): Record<ConfigField, string> {
     zaiUpstreamBaseUrl: config.zaiUpstreamBaseUrl,
     opencodeGoUpstreamBaseUrl: config.opencodeGoUpstreamBaseUrl,
     opencodeFreeUpstreamBaseUrl: config.opencodeFreeUpstreamBaseUrl,
+    opendesignUpstreamBaseUrl: config.opendesignUpstreamBaseUrl,
     neuraldeepUpstreamBaseUrl: config.neuraldeepUpstreamBaseUrl,
     cursorUpstreamBaseUrl: config.cursorUpstreamBaseUrl,
     devinUpstreamBaseUrl: config.devinUpstreamBaseUrl,
@@ -450,7 +452,7 @@ function hasQuotaValue(slot: Pick<QuotaSlot, "utilization" | "resetAt" | "status
 
 function quotaCollectionState(account: AccountSummary, slots: QuotaSlot[]) {
   if (account.quotaCollection === "error" || account.status === "error") return "error";
-  if (account.quotaCollection === "no-data" || account.provider === "grok") return "no-data";
+  if (account.quotaCollection === "no-data" || account.provider === "grok" || account.provider === "opendesign") return "no-data";
   return slots.some(hasQuotaValue) ? null : "pending";
 }
 
@@ -1189,6 +1191,7 @@ function AccountPoolSettings() {
     zaiUpstreamBaseUrl: null,
     opencodeGoUpstreamBaseUrl: null,
     opencodeFreeUpstreamBaseUrl: null,
+    opendesignUpstreamBaseUrl: null,
     neuraldeepUpstreamBaseUrl: null,
     cursorUpstreamBaseUrl: null,
     devinUpstreamBaseUrl: null,

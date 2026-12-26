@@ -23,7 +23,7 @@ bb pool account cap <id> <early> <late>
 bb pool account cap <id> off
 bb pool account refresh <id>
 bb pool status [--json]
-bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]
+bb pool routing <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> [--off]
 bb pool config
 bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|grokUpstreamBaseUrl|switchThreshold|parentMode|routingStrategy|reserveDrainHours|restDays> <value>
 bb pool token rotate --machine <id-or-name>

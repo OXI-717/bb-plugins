@@ -75,7 +75,7 @@ const HELP = [
   "  bb pool account login-poll --session <id> [--provider codex|grok]",
   "  printf '%s\\n' \"$CLAUDE_AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
   "  bb pool account add --provider claude --api-key-stdin [--label <text>] [--priority <n>]",
-  "  bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+  "  bb pool account add --provider <kimi|zai|opencode-go|opendesign|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
   "  bb pool account list [--json]",
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
@@ -85,7 +85,7 @@ const HELP = [
   '  bb pool account projects <id> <JSON|off>',
   "  bb pool account cap <id> <early> <late>",
   "  bb pool account cap <id> off",
-  "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
+  "  bb pool account reorder <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> <id>...",
   "  bb pool account refresh <id>",
   "  bb pool status [--json]",
   "  bb pool status --read-only [--project <id>] --json",
@@ -110,9 +110,9 @@ const HELP = [
   "  bb pool guard-probe --provider cursor [--delay-stage guard-rpc] [--delay-ms 4100] [--delay-attempts first|all] [--json]",
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
   "  bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]",
-  "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
+  "  bb pool routing <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
-  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+  "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|opendesignUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
   "  bb pool token rotate --machine <id-or-name>",
   "  bb pool client add <name> --output <new-private-file-on-server> [--project <project-id>] [--purpose autopilot] [--account-scope-json <json>]",
   "  bb pool client revoke <name>",
@@ -287,6 +287,7 @@ function formatConfig(config: AccountPoolConfig): string {
     `zaiUpstreamBaseUrl: ${config.zaiUpstreamBaseUrl}`,
     `opencodeGoUpstreamBaseUrl: ${config.opencodeGoUpstreamBaseUrl}`,
     `opencodeFreeUpstreamBaseUrl: ${config.opencodeFreeUpstreamBaseUrl}`,
+    `opendesignUpstreamBaseUrl: ${config.opendesignUpstreamBaseUrl}`,
     `neuraldeepUpstreamBaseUrl: ${config.neuraldeepUpstreamBaseUrl}`,
     `cursorUpstreamBaseUrl: ${config.cursorUpstreamBaseUrl}`,
     `devinUpstreamBaseUrl: ${config.devinUpstreamBaseUrl}`,
@@ -349,6 +350,7 @@ function parseConfigUpdate(
       zaiUpstreamBaseUrl: value,
     });
   }
+  if (key === "opendesignUpstreamBaseUrl") return accountPoolConfigSetInputSchema.parse({ opendesignUpstreamBaseUrl: value });
   if (key === "neuraldeepUpstreamBaseUrl") return accountPoolConfigSetInputSchema.parse({ neuraldeepUpstreamBaseUrl: value });
   if (key === "opencodeFreeUpstreamBaseUrl") {
     return {
@@ -415,7 +417,7 @@ function parseConfigUpdate(
     });
   }
   throw new Error(
-    "Config key must be anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, codexHostCatalogs, kimiUpstreamBaseUrl, zaiUpstreamBaseUrl, opencodeGoUpstreamBaseUrl, opencodeFreeUpstreamBaseUrl, cursorUpstreamBaseUrl, devinUpstreamBaseUrl, grokUpstreamBaseUrl, nativeQuotaRefreshSeconds, switchThreshold, fiveHourSwitchThreshold, weeklySwitchThreshold, routingStrategy, reserveDrainHours, restDays, vpnOnlyProviders, vpnStatusFile, browserHostId, vpnGuardEnabled, pinnedFailover, or busyOverflow.",
+    "Config key must be anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, codexHostCatalogs, kimiUpstreamBaseUrl, zaiUpstreamBaseUrl, opencodeGoUpstreamBaseUrl, opencodeFreeUpstreamBaseUrl, opendesignUpstreamBaseUrl, neuraldeepUpstreamBaseUrl, cursorUpstreamBaseUrl, devinUpstreamBaseUrl, grokUpstreamBaseUrl, nativeQuotaRefreshSeconds, switchThreshold, fiveHourSwitchThreshold, weeklySwitchThreshold, routingStrategy, reserveDrainHours, restDays, vpnOnlyProviders, vpnStatusFile, browserHostId, vpnGuardEnabled, pinnedFailover, or busyOverflow.",
   );
 }
 
@@ -471,7 +473,7 @@ export function registerPoolCli(
         summary:
           "Sign in to Claude, Codex, or Grok; import supported credentials; or add an API key",
         usage:
-          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider <codex|grok> --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex|grok|agy> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+          "bb pool account add --provider <claude|codex|grok> --login\nbb pool account add --provider <codex|grok> --login --account-id <id>\nbb pool account add --provider <claude|codex> --import [--label <text>] [--priority <n>]\nbb pool account add --provider <claude|codex|grok|agy> --draft --email <email> [--label <name>]\nbb pool account add --provider <claude|kimi|zai|opencode-go|opendesign|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
       },
       {
         name: "account-login-poll",
@@ -522,7 +524,7 @@ export function registerPoolCli(
       {
         name: "account-reorder",
         summary: "Set the complete failover order for one provider",
-        usage: "bb pool account reorder <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> <id>...",
+        usage: "bb pool account reorder <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> <id>...",
       },
       {
         name: "account-refresh",
@@ -544,7 +546,7 @@ export function registerPoolCli(
       {
         name: "routing",
         summary: "Enable or disable pooled routing for one provider",
-        usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
+        usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|opendesign|neuraldeep|agy|cursor|devin|grok> [--off]",
       },
       {
         name: "config",
@@ -555,7 +557,7 @@ export function registerPoolCli(
         name: "config-set",
         summary: "Update one Account Pooler routing configuration value",
         usage:
-          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
+          "bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|opendesignUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
       },
       {
         name: "token-rotate",

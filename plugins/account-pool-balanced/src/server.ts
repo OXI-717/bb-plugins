@@ -86,6 +86,7 @@ import { DEVIN_MOUNT_PREFIX, DEVIN_PROXIED_PATHS } from "./devin-adapter.js";
 import { GROK_MOUNT_PREFIX } from "./grok-adapter.js";
 import {
   OPENCODE_GO_MOUNT_PREFIX,
+  OPENDESIGN_MOUNT_PREFIX,
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
 import { PoolOperations } from "./operations.js";
@@ -781,7 +782,7 @@ export function createAccountPoolPlugin(
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
-      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
+      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-opendesign':'opendesign','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
@@ -930,7 +931,7 @@ export function createAccountPoolPlugin(
     // Only the existing local HTTP routes support manual selection.
     const pickerProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin',
-      'acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go',
+      'acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-opendesign':'opendesign','acp-opencode-go':'opencode-go',
       'acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi',
     };
     const observedProviders:Readonly<Record<string,PoolProvider>>={...pickerProviders,'acp-agy':'agy','acp-grok':'grok'};
@@ -1289,6 +1290,13 @@ export function createAccountPoolPlugin(
         baseUrlEnv: "OXI_NEURALDEEP_BASE_URL",
       },
       {
+        provider: "opendesign",
+        mountPrefix: OPENDESIGN_MOUNT_PREFIX,
+        providerId: "acp-opencode-opendesign",
+        keyEnv: "OPENDESIGN_API_KEY",
+        baseUrlEnv: "OXI_OPENDESIGN_BASE_URL",
+      },
+      {
         provider: "opencode-go",
         mountPrefix: OPENCODE_GO_MOUNT_PREFIX,
         providerId: "acp-opencode-go",
@@ -1396,9 +1404,9 @@ export function createAccountPoolPlugin(
       // Go and Z.ai clients under the same token and project admission.
       bb.http.route("GET", `/${entry.mountPrefix}v1/models`,
         context => hub.handle(context.req.raw, entry.provider), { auth: "none" });
-      // OpenCode Go multiplexes Anthropic Messages next to Chat Completions
-      // and Responses on the same base URL — route all three wires through.
-      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
+      // OpenCode Go and OpenDesign multiplex Anthropic Messages next to Chat
+      // Completions and Responses on the same base URL — route all three wires through.
+      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : entry.provider === "opendesign" ? ["chat/completions", "responses", "messages"] : ["chat/completions", "responses", "models"])) {
         bb.http.route(
           "POST",
           `/${entry.mountPrefix}v1/${route}`,

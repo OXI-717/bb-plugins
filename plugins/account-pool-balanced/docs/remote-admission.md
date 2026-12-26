@@ -47,8 +47,8 @@ exec "$REAL_OPENCODE_ROUTE" "$@"
 
 The original commands must be named `grok` and `opencode-route` and live
 outside the launcher directory. Keep `--pool-only` first, followed by
-`opencode-go`, `opencode-zai`, `opencode-neuraldeep`, `opencode-kimi` or
-`opencode-kimi-highspeed`, then `acp`. The catalog-only OpenCode command
+`opencode-go`, `opencode-opendesign`, `opencode-zai`, `opencode-neuraldeep`,
+`opencode-kimi` or `opencode-kimi-highspeed`, then `acp`. The catalog-only OpenCode command
 reads its static model list without opening a session.
 
 The bridge requires the exact provider mount under the BB loopback
@@ -86,7 +86,7 @@ process exits successfully. A Claude 404 uses the CLI initialization
 models. Codex needs a usable model list from its configured provider.
 
 OpenCode can use a separate listing command. For clients that query the
-gateway directly, Go, Z.ai and NeuralDeep accept authenticated GET model
+gateway directly, Go, OpenDesign, Z.ai and NeuralDeep accept authenticated GET model
 requests. The existing Go and Z.ai POST paths remain available. With Grok
 routing enabled, missing accounts keep the isolated profile and the pool
 route so the gateway can report `POOL_NO_ACCOUNTS`.

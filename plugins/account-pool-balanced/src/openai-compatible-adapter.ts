@@ -16,6 +16,7 @@ import { parseRequestBody } from "./request-body.js";
 
 export const ZAI_MOUNT_PREFIX = "zai/";
 export const OPENCODE_GO_MOUNT_PREFIX = "opencode-go/";
+export const OPENDESIGN_MOUNT_PREFIX = "opendesign/";
 
 export const WIRE_PROTOCOL_REFUSAL_CODE = "unsupported_wire_protocol";
 
@@ -95,7 +96,7 @@ export interface OpenAiCompatibleAdapterOptions {
   upstreamName: string;
   mountPrefix: string;
   upstreamBaseUrl: (settings: AccountPoolConfig) => string;
-  usagesUrl: string;
+  usagesUrl?: string;
   normalizeUpstreamPathSuffix?: (
     upstreamPath: string,
     body: Uint8Array,
@@ -105,7 +106,7 @@ export interface OpenAiCompatibleAdapterOptions {
   upstreamApiKeyHeader?: string;
   freeUpstreamBaseUrl?: (settings: AccountPoolConfig) => string;
   freeUpstreamBody?: (body: Uint8Array) => boolean;
-  parseUsages: (
+  parseUsages?: (
     accountId: string,
     payload: unknown,
     previous: AccountQuota,
@@ -181,8 +182,9 @@ export function createOpenAiCompatibleAdapter(
     async refreshSecret(context) {
       return { secret: context.secret, refreshed: false };
     },
-    refreshesApiKeyUsage: true,
+    refreshesApiKeyUsage: options.usagesUrl !== undefined,
     async refreshUsage(context) {
+      if (options.usagesUrl === undefined || options.parseUsages === undefined) return;
       if(options.provider==='opencode-go'||options.provider==='neuraldeep')context.quotas.put({...context.quotas.get(context.account.id),providerBudgetEvidence:undefined});
       const secret = await context.freshSecret();
       if (secret.kind !== "api-key") return;
@@ -199,7 +201,7 @@ export function createOpenAiCompatibleAdapter(
         return "error";
       }
       const payload: unknown = await response.json().catch(() => null);
-      const quota = options.parseUsages(
+      const quota = options.parseUsages!(
         context.account.id,
         payload,
         context.quotas.get(context.account.id),

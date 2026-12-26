@@ -482,12 +482,13 @@ export class PoolOperations {
     ]);
     const history=this.hub.trafficHistory(0,1);
     const hostNames = new Map(hosts.map((host) => [host.id, host.name]));
-    const [claude, codex, kimi, zai, opencodeGo, neuraldeep, agy, cursor, devin, grok] = await Promise.all([
+    const [claude, codex, kimi, zai, opencodeGo, opendesign, neuraldeep, agy, cursor, devin, grok] = await Promise.all([
       this.routing.isProviderEnabled("claude"),
       this.routing.isProviderEnabled("codex"),
       this.routing.isProviderEnabled("kimi"),
       this.routing.isProviderEnabled("zai"),
       this.routing.isProviderEnabled("opencode-go"),
+      this.routing.isProviderEnabled("opendesign"),
       this.routing.isProviderEnabled("neuraldeep"),
       this.routing.isProviderEnabled("agy"),
       this.routing.isProviderEnabled("cursor"),
@@ -516,6 +517,7 @@ export class PoolOperations {
         kimi,
         zai,
         "opencode-go": opencodeGo,
+        opendesign,
         neuraldeep,
         agy,
         cursor,

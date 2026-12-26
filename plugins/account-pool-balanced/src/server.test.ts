@@ -294,7 +294,7 @@ function testJwt(payload: object): string {
 async function createFixture(args: {
   upstreamUrl: string;
   options?: AccountPoolPluginOptions;
-  provider?: "claude" | "codex" | "kimi" | "zai" | "opencode-go" | "neuraldeep" | "cursor" | "devin" | "grok";
+  provider?: "claude" | "codex" | "kimi" | "zai" | "opencode-go" | "opendesign" | "neuraldeep" | "cursor" | "devin" | "grok";
   source?: "api-key" | "import";
   apiKey?: string;
   priority?: number;
@@ -319,6 +319,7 @@ async function createFixture(args: {
     zaiUpstreamBaseUrl: args.upstreamUrl,
     opencodeGoUpstreamBaseUrl: args.upstreamUrl,
     opencodeFreeUpstreamBaseUrl: "https://free-upstream.example",
+    opendesignUpstreamBaseUrl: args.upstreamUrl,
     neuraldeepUpstreamBaseUrl: args.upstreamUrl,
     cursorUpstreamBaseUrl: args.upstreamUrl,
     devinUpstreamBaseUrl: args.upstreamUrl,
@@ -378,6 +379,8 @@ async function createFixture(args: {
                 "OXI_ZAI_BASE_URL",
               )
             ).token
+          : args.provider === "opendesign"
+            ? (await resolveAcpEnv(host, "acp-opencode-opendesign", "OPENDESIGN_API_KEY", "OXI_OPENDESIGN_BASE_URL")).token
           : args.provider === "neuraldeep"
             ? (await resolveAcpEnv(host, "acp-opencode-neuraldeep", "NEURALDEEP_API_KEY", "OXI_NEURALDEEP_BASE_URL")).token
           : args.provider === "opencode-go"
@@ -512,6 +515,7 @@ describe("Account Pool config schema", () => {
       zaiUpstreamBaseUrl: "https://api.z.ai/api/coding/paas/v4",
       opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
       opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
+      opendesignUpstreamBaseUrl: "https://amr-link.open-design.ai/v1",
       neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
@@ -698,6 +702,7 @@ describe("Account Pool plugin", () => {
       zaiUpstreamBaseUrl: "https://api.z.ai/api/coding/paas/v4",
       opencodeGoUpstreamBaseUrl: "https://opencode.ai/zen/go/v1",
       opencodeFreeUpstreamBaseUrl: "https://opencode.ai/inference/openai/v1",
+      opendesignUpstreamBaseUrl: "https://amr-link.open-design.ai/v1",
       neuraldeepUpstreamBaseUrl: "https://api.neuraldeep.ru/v1",
       cursorUpstreamBaseUrl: "https://api2.cursor.sh",
       devinUpstreamBaseUrl: "https://server.codeium.com",
@@ -1274,6 +1279,58 @@ describe("Account Pool plugin", () => {
     const status = statusReportSchema.parse(JSON.parse((await fixture.host.harness.behavior.runCli(["status","--json"])).stdout));
     const quota = status.accounts.find(account=>account.id===fixture.account.id)!;
     expect(JSON.stringify(quota)).not.toContain("synthetic-neuraldeep-key");
+  });
+
+  it("routes OpenDesign with its API key over Chat, Responses, Messages and model discovery", async () => {
+    const requests: Request[] = [];
+    const fixture = await createFixture({upstreamUrl:"https://upstream.example/v1",provider:"opendesign",apiKey:"synthetic-opendesign-key",options:{fetch:async(input, init)=>{
+      const request = new Request(input, init);
+      requests.push(request);
+      if (request.method === "GET" && new URL(request.url).pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "deepseek-v4.1-flash", object: "model" }] });
+      }
+      return new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+    }}});
+    const body = JSON.stringify({model:"deepseek-v4.1-flash",messages:[{role:"user",content:"synthetic"}],stream:true});
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/opendesign/v1/chat/completions", {headers:authHeaders(fixture.key),body});
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("[DONE]");
+    expect(requests[0]?.url).toBe("https://upstream.example/v1/chat/completions");
+    expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-opendesign-key");
+    expect(requests[0]?.headers.get("x-api-key")).toBe("synthetic-opendesign-key");
+    expect(requests[0]?.headers.has("x-bb-account-pool-token")).toBe(false);
+    expect(await requests[0]?.text()).toBe(body);
+
+    const responses = await fixture.host.harness.behavior.fetchHttp("POST", "/opendesign/v1/responses", {headers:authHeaders(fixture.key),body:JSON.stringify({model:"deepseek-v4.1-flash",input:"hi"})});
+    expect(responses.status).toBe(200);
+    expect(requests[1]?.url).toBe("https://upstream.example/v1/responses");
+    expect(await responses.text()).toContain("[DONE]");
+
+    const messages = await fixture.host.harness.behavior.fetchHttp("POST", "/opendesign/v1/messages", {
+      headers:{"x-api-key":fixture.key,"anthropic-version":"2023-06-01","content-type":"application/json"},
+      body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:64,messages:[{role:"user",content:"hi"}]}),
+    });
+    expect(messages.status).toBe(200);
+    expect(requests[2]?.url).toBe("https://upstream.example/v1/messages");
+    expect(requests[2]?.headers.get("x-api-key")).toBe("synthetic-opendesign-key");
+    expect(requests[2]?.headers.get("anthropic-version")).toBe("2023-06-01");
+    await messages.text();
+
+    const models = await fixture.host.harness.behavior.fetchHttp("GET", "/opendesign/v1/models", {headers:authHeaders(fixture.key)});
+    expect(models.status).toBe(200);
+    expect(requests[3]?.method).toBe("GET");
+    expect(requests[3]?.url).toBe("https://upstream.example/v1/models");
+    await models.text();
+
+    const before = requests.length;
+    await fixture.host.harness.behavior.callRpc("account.refreshUsage", { accountId: fixture.account.id });
+    expect(requests).toHaveLength(before);
+    const status = statusReportSchema.parse(JSON.parse((await fixture.host.harness.behavior.runCli(["status","--json"])).stdout));
+    const account = status.accounts.find(account=>account.id===fixture.account.id)!;
+    expect(JSON.stringify(account)).not.toContain("synthetic-opendesign-key");
+    const configured = await fixture.host.harness.behavior.runCli(["config","set","opendesignUpstreamBaseUrl","https://alt.open-design.example/v1"]);
+    expect(configured.exitCode).toBe(0);
+    expect(configured.stdout).toContain("opendesignUpstreamBaseUrl: https://alt.open-design.example/v1");
   });
 
   it("holds NeuralDeep to the ceilings of the account and the pool", async () => {
@@ -3093,7 +3150,7 @@ describe("Account Pool plugin", () => {
     expect(help.stdout).toContain("--code-stdin");
     expect(help.stdout).toContain("--api-key-stdin");
     expect(help.stdout).toContain(
-      "bb pool account add --provider <kimi|zai|opencode-go|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
+      "bb pool account add --provider <kimi|zai|opencode-go|opendesign|neuraldeep|cursor|devin|grok> --api-key-stdin [--label <text>] [--priority <n>]",
     );
     expect(help.stdout).not.toContain("--api-key <key>");
     expect(help.stdout).toContain("management <unlock|execute|lock> --request-stdin (deprecated)");
@@ -7382,6 +7439,7 @@ describe("Account Pool plugin", () => {
       kimi: true,
       zai: true,
       "opencode-go": true,
+      opendesign: true,
       neuraldeep: true,
       agy: true,
       cursor: true,
@@ -8046,6 +8104,7 @@ describe("sequential pool recovery", () => {
       kimi: null,
       zai: null,
       "opencode-go": null,
+      opendesign: null,
       neuraldeep: null,
       agy: null,
       cursor: null,
@@ -8680,9 +8739,9 @@ describe('VPN Guard linked network policy',()=>{
     fixture.host.harness.sdk.stub('plugins.callRpc',call);
     await fixture.host.harness.behavior.callRpc('config.set',{vpnGuardEnabled:true});
     const status=statusSchema.parse(await fixture.host.harness.behavior.callRpc('status.get',null));
-    expect(maxActive).toBe(8);
-    expect(call).toHaveBeenCalledTimes(8);
-    expect(status.vpn?.blockedProviders).toEqual(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
+    expect(maxActive).toBe(9);
+    expect(call).toHaveBeenCalledTimes(9);
+    expect(status.vpn?.blockedProviders).toEqual(['codex','claude','cursor','devin','opencode-go','opendesign','neuraldeep','agy','grok']);
     expect(outbound).not.toHaveBeenCalled();
   });
   it('rechecks the server binding after every slow successful Guard RPC',async()=>{
@@ -9605,7 +9664,7 @@ describe("cached provider readiness", () => {
     const result=await f.host.harness.behavior.runCli(["readiness","--project","project-one","--json"]);
     expect(result.exitCode).toBe(0);
     const entries=JSON.parse(result.stdout);
-    expect(entries).toHaveLength(10);
+    expect(entries).toHaveLength(11);
     expect(entries.find((x:{provider:string})=>x.provider==="agy")).toMatchObject({ready:false,reason:"no-enabled-account",projectId:"project-one"});
     expect(result.stdout).not.toContain("sk-account");
   });

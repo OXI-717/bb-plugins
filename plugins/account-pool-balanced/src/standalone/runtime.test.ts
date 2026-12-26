@@ -119,6 +119,29 @@ it("authenticates generic and direct Cursor routes and answers exchange locally"
   ]);
 });
 
+it("routes OpenDesign paths, model discovery and x-api-key credentials through standalone admission", async () => {
+  const pool = await openPool(await directory(), { vpnOnlyProviders: [] });
+  cleanups.push(() => pool.close());
+  const calls: Array<{ method: string; path: string; credential: string | null }> = [];
+  pool.hub.handle = async request => {
+    calls.push({ method: request.method, path: new URL(request.url).pathname, credential: request.headers.get("x-bb-account-pool-token") });
+    return Response.json({ ok: true });
+  };
+  const token = await pool.tokens.forHost("external-opendesign");
+  const server = await listenPool(pool, { port: 0 });
+  cleanups.push(() => server.close());
+  expect((await fetch(`${server.url}/opendesign/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" })).status).toBe(200);
+  expect((await fetch(`${server.url}/opendesign/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" })).status).toBe(200);
+  expect((await fetch(`${server.url}/opendesign/v1/messages`, { method: "POST", headers: { "x-api-key": token }, body: "{}" })).status).toBe(200);
+  expect((await fetch(`${server.url}/opendesign/v1/models`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+  expect(calls).toEqual([
+    { method: "POST", path: "/opendesign/v1/chat/completions", credential: token },
+    { method: "POST", path: "/opendesign/v1/responses", credential: token },
+    { method: "POST", path: "/opendesign/v1/messages", credential: token },
+    { method: "GET", path: "/opendesign/v1/models", credential: token },
+  ]);
+});
+
 it("refuses unrelated nonempty directories, including BB state", async () => {
   const dir = await directory();
   await writeFile(path.join(dir, "bb.db"), "synthetic marker");

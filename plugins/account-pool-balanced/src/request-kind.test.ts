@@ -8,6 +8,7 @@ const request = (path: string, headers?: HeadersInit) =>
 it.each<[PoolProvider, string]>([
   ["codex", "/v1/responses"], ["codex", "/v1/responses/compact"], ["codex", "/v1/images/generations"], ["codex", "/v1/alpha/search"],
   ["claude", "/v1/messages"], ["kimi", "/kimi/v1/messages"], ["zai", "/zai/v1/chat/completions"], ["opencode-go", "/opencode-go/v1/messages"],
+  ["opendesign", "/opendesign/v1/chat/completions"], ["opendesign", "/opendesign/v1/responses"], ["opendesign", "/opendesign/v1/messages"],
   ["neuraldeep", "/neuraldeep/v1/chat/completions"], ["grok", "/grok/v1/chat/completions"], ["agy", "/agy/v1beta/models/fixture:generateContent"],
   ["devin", "/devin/exa.api_server_pb.ApiServerService/GetChatMessage"],
   ["cursor", "/cursor/agent.v1.AgentService/Run"], ["cursor", "/cursor/agent.v1.AgentService/RunSSE"], ["cursor", "/cursor/agent.v1.AgentService/RunPoll"],
@@ -16,7 +17,7 @@ it.each<[PoolProvider, string]>([
 ])("treats %s %s as a model request", (provider, path) => { expect(isModelRequest(request(path), provider)).toBe(true); });
 
 it.each<[PoolProvider, string]>([
-  ["codex", "/v1/models"], ["claude", "/claude/v1/models"], ["zai", "/zai/v1/models"], ["agy", "/agy/v1beta/models"],
+  ["codex", "/v1/models"], ["claude", "/claude/v1/models"], ["zai", "/zai/v1/models"], ["opendesign", "/opendesign/v1/models"], ["agy", "/agy/v1beta/models"],
   ["claude", "/v1/messages/count_tokens"], ["kimi", "/kimi/v1/messages/count_tokens"],
   ["grok", "/grok/v1/settings"], ["grok", "/grok/v1/feedback/config"], ["grok", "/grok/v1/user"],
   ["devin", "/devin/exa.auth_pb.AuthService/GetUserJwt"], ["devin", "/devin/exa.api_server_pb.ApiServerService/GetCliModelConfigs"],
